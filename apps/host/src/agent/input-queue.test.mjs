@@ -4950,6 +4950,61 @@ test('context recovery: a recovery whose replay was accepted is neither awaited 
   assert.equal(r.errorRows('recovery-rebuilt').length, 0, 'no error row for a recovery that succeeded');
 });
 
+test('companion context rebuild refuses a running or stopped task with queued input and rebuilds an idle task once', { timeout: 10_000 }, async t => {
+  const rebuilt = [];
+  const h = createHarness({ createContextRecoveryRollover: () => ({
+    claim: () => 'idle', tryRecover: async () => false, prepareUnhealthySession: async () => false, cancelRecovery() {},
+    async prepareNativeSessionRecovery(id, target, check) { check(); rebuilt.push([id, target]); },
+  }) });
+  t.after(() => h.queue.dispose());
+  const id = 'companion-restart';
+  await enqueue(h, id, { clientId: 'running', text: 'work' });
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}), 'busy');
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'later' });
+  await h.queue.stop(id);
+  assert.equal(h.queue.isTurnRunning(id), false);
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(h.queue.hasPendingQueuedWork(id), true, 'the queued message is kept');
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['queued']);
+  assert.deepEqual(rebuilt, []);
+  assert.equal(await h.queue.rebuildCompanionContext('companion-idle', () => {}), 'rebuilt');
+  assert.deepEqual(rebuilt, [['companion-idle', null]]);
+  h.queue.holdForDesktop('profile is held');
+  await assert.rejects(h.queue.rebuildCompanionContext('companion-idle', () => {}), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(rebuilt, [['companion-idle', null]]);
+});
+
+test('companion context rebuild refuses a task while its context recovery rebuilds and replays, and leaves the recovery to finish on its own', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
+  const r = await assembledRecovery(t);
+  const { maker, queue } = r.h;
+  const id = 'restart-recovery';
+  const recovery = Promise.withResolvers();
+  t.after(() => recovery.resolve());
+  const close = maker.closeSession.bind(maker);
+  const closing = Promise.withResolvers();
+  maker.closeSession = async sessionId => { closing.resolve(); await recovery.promise; return close(sessionId); };
+  const first = await r.overflow(id);
+  await closing.promise;
+  await waitFor(() => !queue.isTurnRunning(id));
+  assert.equal(queue.isTurnRecovering(id), true);
+  assert.equal(queue.hasPendingQueuedWork(id), false);
+  const rebuilds = r.rows(id, 'context_rebuild').length;
+  assert.equal(await queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(queue.isTurnRecovering(id), true);
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds);
+  maker.closeSession = close;
+  recovery.resolve();
+  await waitFor(() => { const next = maker.sessions.get(id); return next && next !== first && next.sent.length === 1; });
+  const replayed = maker.sessions.get(id);
+  assert.equal(await queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds + 1);
+  replayed.emit({ type: 'done', data: {}, sessionTurnGeneration: replayed.generation, sessionInstanceId: replayed.instanceId });
+  await waitFor(() => !queue.isTurnRecovering(id) && !queue.isTurnRunning(id) && !queue.hasPendingQueuedWork(id));
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds + 1);
+  assert.equal(r.rows(id, 'error').length, 0);
+});
+
 test('context recovery: two tasks recovering at shutdown share one wait limit', { timeout: 10_000 }, async t => {
   const rollover = { claim: (_id, _turn, recoverable) => (recoverable ? 'claimed' : 'idle'), tryRecover: () => new Promise(() => {}) };
   const r = recoveryHarness(t, rollover);

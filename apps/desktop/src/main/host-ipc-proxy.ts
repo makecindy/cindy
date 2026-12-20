@@ -14,6 +14,7 @@ import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryP
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
+import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
@@ -388,16 +389,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, signal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+    callerSignal.throwIfAborted();
+    const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
     const leases = stream ? connectedLeases : documentLeases;
     const old = leases.get(id);
     if (original && old) {
-      requireOriginalLease(old, signal);
+      requireOriginalLease(old, callerSignal);
       if (old.isCaptureTraffic || old.instance !== instance || old.stream !== stream || !matchesHostIpcOwnerStamp(old.owner, owner))
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
-    if (old?.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+    if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
       return acquireDocument(old);
     }
     if (old) finishDocument(id, 'release', leases);
@@ -704,7 +707,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     explicitInstance?: string,
     isCurrent?: (instance: string) => boolean,
   ): Promise<unknown> {
-    const scope = documentPolicy.documentScope(entry.channel, args);
+    const draftBotCreate = entry.channel === 'local-db:bots:create' &&
+      args[0] != null && typeof args[0] === 'object' && !Array.isArray(args[0]) &&
+      'creationDraftToken' in args[0] &&
+      args[0].creationDraftToken !== undefined && args[0].creationDraftToken !== null && args[0].creationDraftToken !== '';
+    const scope = documentPolicy.documentScope(draftBotCreate ? 'local-db:bots:create:v2' : entry.channel, args);
     const connected = scope === 'connection';
     let stream = connected ? deps.modelConnection?.() : undefined;
     if (connected && !stream && entry.channel === 'setup-migration:first-run-guide' && document?.id &&
@@ -736,11 +743,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     });
     const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
       args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
-    if (piPreRunHook || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
+    if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
-      } else if (piPreRunHook) {
+      } else if (piPreRunHook || draftBotCreate) {
         throw unsupported(extended ?? entry);
       } else if (entry.access === 'write') {
         const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
@@ -1273,6 +1280,7 @@ export function registerHostIpcProxies(input: {
   readonly vault?: () => VaultWindow | undefined;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
+  readonly nativeControls?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
@@ -1353,6 +1361,7 @@ export function registerHostIpcProxies(input: {
   const privacyDispatch = createPrivacyDispatch();
   const registered: string[] = [];
   for (const entry of entries) {
+    if (input.nativeControls?.includes(entry)) continue;
     const admit = input.admit[entry.sender];
     if (entry.ipcKind === 'event') {
       input.ipcMain.removeAllListeners?.(entry.channel);
@@ -1431,6 +1440,9 @@ export function registerHostIpcProxies(input: {
       }
       if (entry.channel === 'maker:provider:import:file' || entry.channel === 'maker:provider:import:confirm') {
         return invokeProviderImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
+      }
+      if (entry.channel === 'ghosts:card:action') {
+        return invokeCardActionWithMailPicker(event, document, args, body => input.proxy.invoke(entry, [body], document));
       }
       if (isSessionShareWindowChannel(entry.channel)) {
         return invokeSessionShareImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));

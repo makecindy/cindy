@@ -37,7 +37,8 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
-import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { hostLocalAgentControl, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -651,6 +652,11 @@ import { createDelegatedPersonalization } from './host-settings/personalization-
 import { markCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
 import { cloudLoginWindowLifecycle, registerCloudSettingsClientIpc } from './cloud-settings-client/runtime.js';
+import {
+  createHostCloudLoginRuntimeHooks,
+  invokeHostCloudLoginWindow,
+  isHostCloudLoginChannel,
+} from './host-window-adapters/cloudLoginWindow.desktop.js';
 import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
 import {
@@ -864,7 +870,7 @@ import {
   isComputerDriverMaintenancePaused,
 } from './host-platform/computer-maintenance-lease.js';
 import * as usageReporting from './product-token-usage/reporting.js';
-import { initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermissionChange } from './analyticsSettingsService';
+import { invokeAnalyticsPreference, initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermissionChange } from './analyticsSettingsService';
 import { initCrashDiagnosisService } from './crash-diagnosis';
 import {
   initLogUploadService,
@@ -2209,9 +2215,11 @@ function installHostClientMode(): boolean {
       return picked.canceled || picked.filePaths.length === 0 ? null : picked.filePaths[0];
     },
   });
+  const localAgentControl = hostLocalAgentControl(HOST_IPC_ENTRIES);
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
+    nativeControls: [localAgentControl],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
@@ -2230,6 +2238,10 @@ function installHostClientMode(): boolean {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'analytics:settings-set-enabled' || entry.channel === 'analytics:settings-reset-enabled') {
+        return invokeAnalyticsPreference({ scope: readMemberOwner, connection: () => modelConnection },
+          document.signal, entry.channel, args, body => ipcProxy.invoke(entry, [body], document));
       }
       if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
       if (isNativeOAuthAction(entry.channel)) {
@@ -2252,6 +2264,10 @@ function installHostClientMode(): boolean {
           },
         });
         return invokeHostConsent(entry.channel, accept, body => ipcProxy.invoke(entry, [body], document));
+      }
+      if (isHostCloudLoginChannel(entry.channel)) {
+        return invokeHostCloudLoginWindow(event, entry.channel, args, document, (key, body, caller) =>
+          ipcProxy.invoke(findHostIpcEntry(key)!, [body], caller));
       }
       if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
         && regionalClientGate.phase() === 'remote') {
@@ -2677,6 +2693,15 @@ function installHostClientMode(): boolean {
     },
     onError: message => hostIpcLog.warn(message),
   }));
+  const localAgentRelay = superviseLocalAgentWindow({
+    main: () => mainWindowRef, proxy: ipcProxy, control: localAgentControl,
+    document: contents => capturePickerDocument?.(contents),
+    warn: () => console.warn('[bootstrap-electron] local application confirmation relay will retry'),
+  });
+  app.on('browser-window-created', (_event, window) => {
+    window.webContents.on('did-finish-load', localAgentRelay.kick);
+  });
+  onQuit('host-local-agent-relay', localAgentRelay.stop);
   const channelUsage = createIpcChannelUsage({
     mode: 'client',
     file: ipcUsageReportFile,
@@ -2905,7 +2930,10 @@ function installHostClientMode(): boolean {
     expectedRelease: delegation.expectedRelease,
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
-    onWallpaperProgressReady: hostWindowRoles.ready,
+    onWallpaperProgressReady: port => {
+      hostWindowRoles.ready(port);
+      localAgentRelay.kick();
+    },
     onModelConnection: stream => {
       modelConnection = stream;
       if (stream) migrationConfirmations.emit('guide-ready', stream);
@@ -3744,7 +3772,7 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
   createInprocClient: (options) => createInprocDbClient(options),
   setCurrentDbClient(client, userId) {
     setCurrentDbClient(client, userId);
-    usageReporting.prepareTokenReporting();
+    if (!hostClientMode) usageReporting.prepareTokenReporting();
   },
   clearCurrentDbClient(client) {
     if (!client || tryGetDbClient() === client) stopVideoSettlementRecovery();
@@ -6616,19 +6644,23 @@ const registerIpcHandlers = () => {
     });
     registerHostSettingsIpc(broadcastDatabaseSizeWarningChanged);
   }
-  if (cloudInstancesEnabled()) registerCloudSettingsClientIpc({
-    title: () => t('cloudSettings.onboarding.initialize'),
-    isOpenSender: (sender) => isResourceUsageOpenSender({
+  if (cloudInstancesEnabled()) {
+    const isOpenSender = (sender: Electron.WebContents) => isResourceUsageOpenSender({
       sender, mainWindow: mainWindowRef,
       senderWindow: BrowserWindow.fromWebContents(sender), isSecondaryAppWindow,
-    }),
-    createWindow: () => createResourceUsageWindow(undefined, {
-      title: t('cloudSettings.onboarding.initialize'),
-      preload: 'cloudLoginWindowPreload.js', query: 'cloudLoginWindow', hash: '/cloud-login-window',
-      width: 760, height: 720, minWidth: 600, minHeight: 640,
-      register: markCloudLoginWindow, loginCaptcha: true,
-    }),
-  });
+    });
+    registerCloudSettingsClientIpc({
+      title: () => t('cloudSettings.onboarding.initialize'),
+      isOpenSender,
+      ...(hostClientMode ? { hostWindow: createHostCloudLoginRuntimeHooks(isOpenSender) } : {}),
+      createWindow: () => createResourceUsageWindow(undefined, {
+        title: t('cloudSettings.onboarding.initialize'),
+        preload: 'cloudLoginWindowPreload.js', query: 'cloudLoginWindow', hash: '/cloud-login-window',
+        width: 760, height: 720, minWidth: 600, minHeight: 640,
+        register: markCloudLoginWindow, loginCaptcha: true,
+      }),
+    });
+  }
   ipcMain.handle('database-size-warning:get-settings', (event) => {
     assertTrustedAppRendererEvent(event);
     const state = readDatabaseSizeWarningSettingsState();
@@ -11691,7 +11723,7 @@ async function initializeReadyDesktop(): Promise<void> {
     interrupt: usageReporting.interruptTokenReporting,
     revokeAll: usageReporting.revokeAllTokenReporting,
     report: usageReporting.reportTokenUsage,
-  });
+  }, hostClientMode);
   initLogUploadService();
   initStructuredDiagnosticsService();
   initCrashDiagnosisService();

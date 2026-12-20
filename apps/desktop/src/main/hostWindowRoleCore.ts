@@ -1,3 +1,4 @@
+import { normalizeOllamaPullName } from '../shared/localModelRuntime.js';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron';
 import type { HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
@@ -11,6 +12,7 @@ import {
   type CaptureTrafficWindowRole,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL } from '../shared/appearanceSettings.js';
+import { MARKET_INSTALL_PROGRESS_PUSH_CHANNEL } from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 import { createIpcError } from '../shared/ipc-errors.js';
 import type { ModelPageConnection } from '../shared/officialModelPaging.js';
 import type { HostIpcOwnerView } from './host-ipc-proxy.js';
@@ -84,6 +86,13 @@ export function createHostWindowRoles(source: WindowSource) {
   };
   const targets = new WeakMap<AbortSignal, Target>();
   const captureTargets = new WeakMap<AbortSignal, CaptureTarget>();
+  const documentSignals = new Map<string, AbortSignal>();
+  const trackDocument = (id: string, signal: AbortSignal) => {
+    documentSignals.set(id, signal);
+    signal.addEventListener('abort', () => {
+      if (documentSignals.get(id) === signal) documentSignals.delete(id);
+    }, { once: true });
+  };
   let main: Target | undefined;
   let ready: HostWallpaperStream | undefined;
   let generation = 0;
@@ -116,6 +125,7 @@ export function createHostWindowRoles(source: WindowSource) {
       main = target;
     }
     targets.set(signal, target);
+    trackDocument(doc.id, signal);
     signal.addEventListener('abort', () => {
       targets.delete(signal);
       if (main === target) main = undefined;
@@ -166,6 +176,7 @@ export function createHostWindowRoles(source: WindowSource) {
       revoke,
     };
     captureTargets.set(signal, target);
+    trackDocument(doc.id, signal);
     signal.addEventListener('abort', () => {
       captureTargets.delete(signal);
     }, { once: true });
@@ -274,6 +285,12 @@ export function createHostWindowRoles(source: WindowSource) {
       if (active.aborted || ready !== progress || !current()) expired();
       target.check();
     };
+    progress.subscribeMarketInstallProgress?.(documentId, active, (event, stamp) => {
+      check();
+      if (matchesHostIpcOwnerStamp(stamp, ownerStamp)) {
+        target.frame.send(MARKET_INSTALL_PROGRESS_PUSH_CHANNEL, event, ownerStamp);
+      }
+    });
     return {
       signal: active, senderId: target.senderId,
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
@@ -316,6 +333,18 @@ export function createHostWindowRoles(source: WindowSource) {
       stop: () => lifetime.abort(),
       subscribe(channel: string, args: readonly unknown[]) {
         check();
+        const model = channel === 'maker:local-model:pull' ? 'pull' : channel === 'maker:local-model:install' ? 'install' : null;
+        if (model) {
+          if (!progress.models) expired();
+          const name = typeof args[0] === 'string' && normalizeOllamaPullName(args[0]);
+          const downloadId = randomUUID();
+          const unsubscribe = progress.models(documentId, downloadId, model, active, value => {
+            check();
+            if (model === 'pull' && value.name !== name) return;
+            target.frame.send(model === 'pull' ? 'maker:local-model:pull-progress' : 'maker:local-model:install-progress', value);
+          });
+          return { downloadId, unsubscribe };
+        }
         const kind = channel === 'appearance-settings:ensure-wallpaper-image' ? 'image'
           : channel === 'appearance-settings:ensure-wallpaper-video' ? 'video' : undefined;
         if (!kind) return;
@@ -342,6 +371,7 @@ export function createHostWindowRoles(source: WindowSource) {
       }, doc, target.role, channel, identity.privateKey);
     },
     capture, captureTrafficWindow, open, replaceMain() { main?.revoke(); },
+    documentSignal: (id: string) => documentSignals.get(id),
     ready(stream: HostWallpaperStream) {
       if (stream.signal.aborted || ready === stream) return;
       const challenge = stream.windowChallenge;

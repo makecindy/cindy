@@ -12,6 +12,8 @@ export type ModelWriteScope = {
   ownerStillActive?: () => boolean;
   signal?: AbortSignal;
   beforeDispatch?: () => void;
+  installation?: (value: import('../../shared/localModelRuntime.js').LocalRuntimeInstallProgress) => void;
+  pulling?: (value: import('../../shared/localModelRuntime.js').LocalModelPullProgress) => void;
 };
 
 export function ownerKey(owner?: LocalModelOwnerScope | null) {
@@ -37,12 +39,12 @@ export function matchOperation(owner: LocalModelOwnerScope | null, scope?: Model
 export function createModelWrites(read: (() => LocalModelOwnerScope) | undefined, authorize: (event: unknown) => void) {
   let writer: ReturnType<typeof sharedWriter> | undefined;
   const shutdown = new AbortController();
-  async function run<T>(event: unknown, work: (scope: ModelWriteScope, check: () => void) => Promise<T>): Promise<T> {
+  async function run<T>(event: unknown, work: (scope: ModelWriteScope, check: () => void) => Promise<T>, lifetime?: AbortSignal): Promise<T> {
     authorize(event);
     const owner = read && { ...read() };
     if (shutdown.signal.aborted || isAppSessionBoundaryPending() || !owner?.dataOwnerId) refused();
     const stopped = new AbortController();
-    const signal = AbortSignal.any([shutdown.signal, stopped.signal]);
+    const signal = AbortSignal.any([shutdown.signal, stopped.signal, ...(lifetime ? [lifetime] : [])]);
     const off = onAppSessionInvalidated(() => stopped.abort());
     while (writer?.users === 0) await writer.completion;
     if (signal.aborted) {

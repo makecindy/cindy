@@ -24,7 +24,7 @@ import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../..
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
 import { createHostSessionMovePorts } from '../../agent/session-move.js';
-import type { hostRuntimeLayout } from '../../runtime-layout.mjs';
+import { hostPackagedReleaseIdentity, type hostRuntimeLayout } from '../../runtime-layout.mjs';
 import path from 'node:path';
 import { HOOK_CONTROL_EVENT } from '../../../../desktop/src/shared/hookControlIpc.js';
 import { companionHomes, inactiveCompanionCopyIds, isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
@@ -88,7 +88,10 @@ import type { createEventHub } from '../../events.mjs';
 import type { createHostMessageStore } from '../../message-store.js';
 import type { createHostServerApi } from '../../server-api.js';
 import type { createHostSshRuntime } from '../../ssh/runtime.js';
+import { createReleasedSshLaunchFence } from '../../ssh/sshLaunchFenceCore.js';
 import type { HostAssemblySources } from '../context.js';
+
+const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseIdentity);
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
@@ -103,9 +106,9 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
+    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
-  > | null;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed'>> | null;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly account: { authenticated: boolean; realm: string | null };
@@ -386,8 +389,17 @@ export function createLiveRuntimePorts(source: {
         c.check(); assertRevision(); authorize(confirmed);
       };
       const receipt = authorize.receipt;
+      type Origin = NonNullable<typeof receipt>['taskOrigin'];
+      let origin: Origin;
+      let originResolved = false;
       const scoped = Object.assign(check, { receipt: receipt && {
-        taskOrigin: receipt.taskOrigin && { ...receipt.taskOrigin, check },
+        get taskOrigin(): Origin {
+          if (originResolved) return origin;
+          originResolved = true;
+          const value = receipt.taskOrigin;
+          origin = value && { ...value, check };
+          return origin;
+        },
         get committed() { return receipt.committed; },
         set committed(value: boolean) { receipt.committed = value; },
         assertTarget: (instance: string, revision: string) => { check(); receipt.assertTarget(instance, revision); },
@@ -532,6 +544,11 @@ export function batchOneSources(s: BatchSource, source: {
   type Queue = NonNullable<ReturnType<NonNullable<BatchOnePorts['sessions']>['queue']>>;
   const queue: Queue = { sessionControls: writer =>
     originalQueue.sessionControls(writer) };
+  const publish = (channel: string, payload: unknown) => {
+    if (!source.current()) missing();
+    s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
+  };
+  const builtinGhostsDir = (s.layout as { builtinGhostsDir?: string } | undefined)?.builtinGhostsDir;
   const market: NonNullable<BatchOnePorts['market']> = {
     profileDir: s.profileDir, admission: s.admission, sessionControlAdmission: s.sessionControlAdmission,
     layout: s.layout, hostWriteRefusal: s.hostWriteRefusal, serverApi: s.serverApi,
@@ -539,13 +556,22 @@ export function batchOneSources(s: BatchSource, source: {
     get accountUser() { return s.accountUser; }, get currentSessionToken() { return s.currentSessionToken; },
     inputQueue: { profileHoldGeneration: () => originalQueue.profileHoldGeneration(),
       profileHoldReason: () => originalQueue.profileHoldReason() },
+    publish,
+    idleUpgrade: {
+      readSyncGlobalBusy: () =>
+        isAppSessionBoundaryPending()
+        || s.taskWriteAdmission.isOwnerBoundaryPending()
+        || Boolean(s.hostWriteRefusal() || originalQueue.profileHoldReason())
+        || originalQueue.hasRunningTurns()
+        || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())),
+    },
+    ...(typeof builtinGhostsDir === 'string' ? { builtinGhostsDir } : {}),
+    hostLog: s.hostLog,
+    readTargetedConfirmations: () => s.targetedConfirmations,
+    accountEmail: () => s.accountUser?.email ?? null,
   };
   const graph = s.agentGraph;
   const token = () => s.currentSessionToken;
-  const publish = (channel: string, payload: unknown) => {
-    if (!source.current()) missing();
-    s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
-  };
   const ssh = wireRemoteSsh(s);
   const database = getCurrentDbClientSnapshot();
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
@@ -647,7 +673,7 @@ export function batchOneSources(s: BatchSource, source: {
           ? { runtime: management, pool: runtime.pool } : null,
         directory: { profileDir: s.profileDir, homeDir: homedir(), captureWriteAdmission() {
           return captureHostTaskWriteAdmission(s.taskWriteAdmission, { owner: s.taskWriteAdmission.readOwnerStamp() });
-        } },
+        }, captureLaunchFence: releasedSshLaunchFence },
         noSessionReferences(id) {
           if (!database || database !== getCurrentDbClientSnapshot() || !database.client.withMemberDatabase) missing();
           const row = database.client.withMemberDatabase(db => db.prepare(
@@ -783,6 +809,11 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     official: { isCompanionShadowed, publish: payload =>
       publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload }) },
     assertImOwner: original, listAdoptable: () => original().listAdoptable(),
+    historyWrites: graph ? {
+      getMaker: () => { check(); return graph.maker; },
+      executor: () => { check(); return queue.historyExecutor(); },
+      contextRecovery: () => { check(); return graph.contextRecovery; },
+    } : undefined,
     taskArchive: {
       runtime() {
         const stopBusy = s.hostSessionStop?.busy;

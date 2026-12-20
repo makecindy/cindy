@@ -2947,11 +2947,28 @@ describe("remote desktop controls", () => {
       ?.iceRoute;
   };
 
+  it("shortens only the automatic direct attempt when the same session already has a usable relay", async () => {
+    fixture.trickleIce = fixture.iceTransportPolicy = true;
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    fixture.apiFetch.mockResolvedValue({
+      iceServers: [{ urls: ["turns:sg.example.test:5349?transport=tcp"], username: "unit", credential: "placeholder" }],
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await connect();
+    expect(await offerRoute("1")).toBe("direct");
+    expect(sent().findLast((m) => m.type === "answer")).toMatchObject({ attemptId: "1", directFallbackReady: true });
+    await viewerMessage({ type: "fallback", attemptId: "1", reason: "connect-timeout" });
+    expect(await offerRoute("2")).toBeUndefined();
+    expect(sent().findLast((m) => m.type === "answer")).not.toHaveProperty("directFallbackReady");
+    expect(fixture.apiFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("tries direct video first while the device link is direct and lets the service choose after it fails", async () => {
     fixture.trickleIce = fixture.iceTransportPolicy = true;
     fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
     await connect();
     expect(await offerRoute("1")).toBe("direct");
+    expect(sent().findLast((m) => m.type === "answer")).not.toHaveProperty("directFallbackReady");
     await viewerMessage({ type: "fallback", attemptId: "1", reason: "connect-timeout" });
     expect(await offerRoute("2")).toBeUndefined();
     await viewerMessage({ type: "fallback", attemptId: "2", reason: "connect-timeout" });

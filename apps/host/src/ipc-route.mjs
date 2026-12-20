@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { modelOperation } from './ipc/modelProgressCore.ts';
 import { createHostDocumentRegistry, getHostDocumentLifetime } from './ipc/document-lifetime.ts';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
@@ -202,6 +203,7 @@ export function createHostIpcRoute(deps) {
         (channel === 'appearance-settings:ensure-wallpaper-image' || channel === 'appearance-settings:ensure-wallpaper-video') &&
         typeof body.downloadId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.downloadId)
         ? { wallpaperDownloadId: body.downloadId } : {}),
+      ...(trustedNativeClient && stream && validDocument && modelOperation(channel, body.downloadId)),
       ...(focus ? { focus } : {}),
       ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),

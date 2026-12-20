@@ -25,12 +25,12 @@ import {
   parseMemberTokenLimitCommand,
   readOwnedMemberTokenLimitStatus,
 } from './providerShareMemberTokenLimitCore.js';
+import { executeProviderShareRunLimitsCommand, parseProviderShareRunLimitsCommand } from './providerShareRunLimitsCore.js';
 import {
   readMemberBudgetStatus,
   readMemberTokenLimitStatus,
   supportsMemberBudget,
 } from './providerShareBudgetRuntime.js';
-import { isRemoteAgentLimitsPatch } from '../../shared/remoteAgentLimits.js';
 import { supportsSubscriptionFastPolicy, unifiedModelKeyId, type AgentKind } from '@cindy/model-providers';
 import { providerFastPolicy } from '../maker-host/provider-fast-policy-store.js';
 import { notifySubscriptionFastPolicyChanged } from '../maker-host/subscription-fast-policy.js';
@@ -740,11 +740,10 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return { action: 'insights', shareId: text(value.shareId, 'shareId', 128), includeUsage: value.includeUsage };
     case 'get-run-limits':
     case 'reset-run-limits':
+    case 'set-run-limits':
+      return parseProviderShareRunLimitsCommand(value);
     case 'shared-provider-ids':
       return { action: value.action };
-    case 'set-run-limits':
-      if (!isRemoteAgentLimitsPatch(value.limits)) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
-      return { action: value.action, limits: { ...value.limits } };
     case 'owned':
       if (value.includeUsage !== undefined && typeof value.includeUsage !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid owned usage scope');
       return { action: 'owned', range: usageRange(value.range),
@@ -1445,13 +1444,10 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     }
     case 'get-run-limits':
     case 'set-run-limits':
-    case 'reset-run-limits': {
-      if (command.action !== 'get-run-limits') {
-        await saveRemoteAgentLimits(command.action === 'reset-run-limits' ? null : command.limits);
-        assertCurrent();
-      }
-      return { ...readRemoteAgentLimitsState(), usage: remoteAgentLimitUsage() };
-    }
+    case 'reset-run-limits':
+      return executeProviderShareRunLimitsCommand(command, {
+        read: readRemoteAgentLimitsState, save: value => saveRemoteAgentLimits(value), usage: remoteAgentLimitUsage,
+      }, assertCurrent);
     case 'shared-provider-ids':
       return {
         ready: running,
