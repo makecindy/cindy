@@ -1,0 +1,43 @@
+import type { createRemoteModelAccessStore } from '../../../desktop/src/main/device-link/remoteModelAccessCore.js';
+import { readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../../../desktop/src/main/remote-agent/host/limitsStore.js';
+import {
+  createProviderShareLocalPolicy,
+  type ProviderShareLocalPolicySources,
+} from '../agent/wave4/providerShareLocalPolicyCore.js';
+
+type PluginEngineEntry = { providerId: string; name: string; models: ReadonlyArray<{ id: string; displayName?: string }> };
+
+export interface HostProviderShareLocalPolicyDeps {
+  remoteModelAccess: Pick<ReturnType<typeof createRemoteModelAccessStore>, 'read' | 'set' | 'setTokenLimit'>;
+  pluginEngines(): readonly PluginEngineEntry[];
+  captureOwner(): () => void;
+  assertCurrent(): void;
+  usage?: ProviderShareLocalPolicySources['usage'];
+  members?: ProviderShareLocalPolicySources['members'];
+  listProviders?: ProviderShareLocalPolicySources['listProviders'];
+  shareLabel?: ProviderShareLocalPolicySources['shareLabel'];
+  afterSaved?: ProviderShareLocalPolicySources['afterSaved'];
+}
+
+export function createHostProviderShareLocalPolicy(deps: HostProviderShareLocalPolicyDeps) {
+  const access = deps.remoteModelAccess;
+  return createProviderShareLocalPolicy({
+    limits: { read: readRemoteAgentLimitsState, save: (value, check) => saveRemoteAgentLimits(value, check) },
+    ...(deps.usage ? { usage: deps.usage } : {}),
+    access: {
+      read: (providerId, memberId) => access.read(providerId, memberId),
+      save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
+        access.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
+      readLimit: (providerId, memberId) => access.read(providerId, memberId).memberTokenLimit,
+      setLimit: (providerId, memberId, tokenLimit, assertScope, assertOwner) =>
+        access.setTokenLimit(providerId, memberId, tokenLimit, assertScope, assertOwner),
+    },
+    ...(deps.members ? { members: deps.members } : {}),
+    ...(deps.listProviders ? { listProviders: deps.listProviders } : {}),
+    ...(deps.shareLabel ? { shareLabel: deps.shareLabel } : {}),
+    ...(deps.afterSaved ? { afterSaved: deps.afterSaved } : {}),
+    pluginEngine: providerId => deps.pluginEngines().find(entry => entry.providerId === providerId),
+    captureOwner: () => deps.captureOwner(),
+    assertCurrent: () => deps.assertCurrent(),
+  });
+}
