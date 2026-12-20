@@ -80,6 +80,7 @@ const h = vi.hoisted(() => ({
   push: vi.fn(), replace: vi.fn(), back: vi.fn(), scrollTo: vi.fn(),
   navigation: { index: 0, routes: [{ params: {} }] } as any,
   hardwareBack: null as null | (() => boolean),
+  sessionEntry: undefined as 'drillDown' | undefined,
   hookCalls: vi.fn(),
   local: null as any,
   discarded: [] as any[],
@@ -619,7 +620,7 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
     state: kind === 'ready' ? { kind, group: data } : kind === 'error' ? { kind, message: 'x' } : { kind },
   };
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
-    el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId }))));
+    el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId, sessionEntry: h.sessionEntry }))));
 }
 
 beforeEach(() => {
@@ -632,7 +633,7 @@ beforeEach(() => {
   clearChatServerMediaCache();
   h.management = null;
   h.cloudRows = null;
-  h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null;
+  h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null; h.sessionEntry = undefined;
   vi.clearAllMocks();
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
@@ -5007,6 +5008,16 @@ describe('mobile group threads', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
   });
 
+  it('keeps the task link when returning from a topic opened directly from a task', async () => {
+    h.chat.server = true;
+    h.sessionEntry = 'drillDown';
+    await render(threadGroup(), 'ready', rootId, '');
+    await click('botGroup.back');
+    expect(h.replace).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: {
+      groupId: 'g1', messageId: rootId, sessionEntry: 'drillDown',
+    } });
+  });
+
   it('returns to the retained group only when it is the previous route; cold notifications locate their own root', async () => {
     h.chat.server = true;
     await render(threadGroup(), 'ready', rootId, '');
@@ -5021,6 +5032,22 @@ describe('mobile group threads', () => {
 });
 
 vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ visible, children }: any) => visible ? children : null }));
+
+it('lets Android Back pop a source-group link and keeps the header back on the originating task', async () => {
+  h.platform.OS = 'android';
+  h.sessionEntry = 'drillDown';
+  await render(null, 'missing');
+  expect(h.hardwareBack).toBeNull();
+  await click('botGroup.leave');
+  expect(h.leave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ back: h.back }));
+});
+
+it('returns to Home with Android Back from a task-list group', async () => {
+  h.platform.OS = 'android';
+  await render(null, 'missing');
+  await act(async () => { expect(h.hardwareBack?.()).toBe(true); });
+  expect(h.leave).toHaveBeenCalledExactlyOnceWith();
+});
 
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 

@@ -20,6 +20,7 @@ const harness = vi.hoisted(() => ({
   userId: 'user-privacy-1' as string | null,
   localMode: false,
   boundaryPending: false,
+  delegated: false,
   handlers: new Map<string, (event: object, ...args: unknown[]) => unknown>(),
   broadcasts: [] as Array<{ channel: string; payload: unknown }>,
   quitHooks: [] as Array<{ name: string; fn: () => unknown; phase?: string }>,
@@ -94,7 +95,7 @@ vi.mock('../security/trustedAppRenderer.js', () => ({
 vi.mock('../authManager', () => ({
   getAccessToken: () => null,
   getActiveAuthRealm: () => 'cn',
-  getCurrentUserId: () => harness.userId,
+  getCurrentUserId: () => harness.delegated ? null : harness.userId,
   getDeviceId: () => 'device-privacy-test',
   getAuthState: () =>
     harness.userId
@@ -300,6 +301,7 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     harness.userId = 'user-privacy-1';
     harness.localMode = false;
     harness.boundaryPending = false;
+    harness.delegated = false;
     harness.logUploadTarget = {
       project: 'p',
       logstore: 'l',
@@ -348,6 +350,53 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     while (cleanups.length > 0) {
       cleanups.pop()?.();
     }
+  });
+
+  it('keeps signed-out consent local and resumes the delegated reporter only after an explicit verified change', async () => {
+    const { root, appDataDir, profileDir } = createTempProfile('attached-analytics-native-');
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const m = await loadModules();
+    attachClient(m.attachedCore, appDataDir, profileDir, 'cn');
+    const file = path.join(profileDir, 'analytics-settings.json');
+    fs.writeFileSync(file, JSON.stringify({ analyticsEnabled: false }));
+    harness.delegated = true;
+    harness.userId = null;
+    const reporter = {
+      prepare: m.reporting.prepareTokenReporting, interrupt: m.reporting.interruptTokenReporting,
+      revokeAll: m.reporting.revokeAllTokenReporting, report: m.reporting.reportTokenUsage,
+    };
+    m.analyticsService.initAnalyticsSettingsService(reporter, true);
+    expect(harness.handlers.has('analytics:settings-set-enabled')).toBe(false);
+    expect(harness.handlers.has('analytics:settings-reset-enabled')).toBe(false);
+    const accept = harness.handlers.get('analytics:consent-accept')!;
+    expect(await accept({})).toMatchObject({ privacyConsentAccepted: true, allowed: false });
+    expect(harness.handlers.get('analytics:legal-terms-accept')!({})).toMatchObject({ legalTermsUpdateRequired: false });
+    harness.userId = 'user-privacy-1';
+    const owner = { dataOwnerId: harness.userId, ownerGeneration: 7 };
+    const lifetime = new AbortController();
+    const stream = { id: 'synthetic', instance: 'host', owner, signal: lifetime.signal };
+    const calls: string[] = [];
+    const submit = (enabled: boolean) => m.analyticsService.invokeAnalyticsPreference({
+      scope: () => owner, connection: () => stream,
+    }, lifetime.signal, 'analytics:settings-set-enabled', [enabled], async body => {
+      const step = (body as { step: string }).step;
+      calls.push(step);
+      if (step === 'finish') fs.writeFileSync(file, JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: enabled }));
+      expect((body as { reporting: boolean }).reporting).toBe(true);
+      return { step, ticket: step + calls.length, batch: false, enabled, consent: true, customized: true };
+    });
+    await expect(submit(true)).resolves.toMatchObject({ allowed: true });
+    expect(calls).toEqual(['drain', 'apply', 'finish']);
+    await expect(submit(false)).resolves.toMatchObject({ allowed: false });
+    await expect(submit(true)).resolves.toMatchObject({ allowed: true });
+    expect(() => reporter.revokeAll()).toThrow();
+    expect(m.reporting.captureModelChoice('auto')).toBeUndefined();
+    lifetime.abort();
+    await expect(submit(true)).rejects.toThrow();
+    expect(calls).toHaveLength(9);
+    await reporter.report();
+    expect(harness.netFetch).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(profileDir, m.revocationCore.TOKEN_GRANTS_FILE))).toBe(false);
   });
 
   it('P1-1: revoking analytics in attached mode clears business product-token-grants and SQLite window, verifies receipt, leaves isolated decoys untouched, and persists across restart', async () => {

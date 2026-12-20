@@ -1,0 +1,101 @@
+import type { WecomConfigState } from '@cindy/im';
+import type { BotImWecomRegistrationBeginResult } from '../../../desktop/src/shared/botImConnection.js';
+import {
+  REGIONAL_REGISTRATION_PUSH_CHANNELS,
+  type RegionalRegistrationChannel,
+} from '../agent/wave4/regionalRegistrationCore.js';
+import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
+import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
+import type { HostFamilyAssembly } from './context.js';
+
+const imStatusFields = {
+  kind: 'required',
+  appId: 'optional',
+  reason: 'optional',
+  code: 'optional',
+} as const;
+
+const wecomConfigFields = {
+  result: {
+    status: 'required',
+    botId: 'required',
+    ownerUserId: 'required',
+    lifecycleAnnouncement: 'required',
+  } satisfies ResultFields<Omit<WecomConfigState, 'saveErrorStatus'>>,
+  'result.status': imStatusFields,
+} as const;
+
+const wecomSetConfigFields = {
+  result: {
+    status: 'required',
+    saveErrorStatus: 'optional',
+    botId: 'required',
+    ownerUserId: 'required',
+    lifecycleAnnouncement: 'required',
+  } satisfies ResultFields<WecomConfigState>,
+  'result.status': imStatusFields,
+  'result.saveErrorStatus': imStatusFields,
+} as const;
+
+const wecomRegistrationBeginFields = {
+  result: {
+    ok: 'required',
+    scode: 'optional',
+    verificationUrl: 'optional',
+    qrPageUrl: 'optional',
+    expiresIn: 'optional',
+    runId: 'optional',
+    error: 'optional',
+  } satisfies ResultFields<BotImWecomRegistrationBeginResult>,
+} as const;
+
+const okFields = {
+  result: { ok: 'required' },
+} as const;
+
+const lifecycleAnnouncementFields = {
+  result: {
+    ok: 'required',
+    lifecycleAnnouncement: 'required',
+  },
+} as const;
+
+const resultFields = {
+  'botImConnection:wecom-registration-begin': wecomRegistrationBeginFields,
+  'botImConnection:wecom-registration-cancel': okFields,
+  'wecomBot:disconnect': wecomConfigFields,
+  'wecomBot:get-status': wecomConfigFields,
+  'wecomBot:reconnect': wecomConfigFields,
+  'wecomBot:registration-begin': wecomRegistrationBeginFields,
+  'wecomBot:registration-cancel': okFields,
+  'wecomBot:set-config': wecomSetConfigFields,
+  'wecomBot:set-lifecycle-announcement': lifecycleAnnouncementFields,
+} as const;
+
+type Channel = keyof typeof resultFields & RegionalRegistrationChannel;
+
+export interface RegionalRegistrationSources {
+  readonly captureRegionalRegistration: (
+    request: HostIpcHandlerContext,
+    channel: Channel,
+  ) => (args: readonly unknown[]) => Promise<unknown>;
+}
+
+export const wave4ImRegionalRegistrationFamily = {
+  family: 'wave4-im-regional-registration',
+  ports: {
+    captureRegionalRegistration: 'lazy',
+  },
+  nativeOwnerPushChannels: [...REGIONAL_REGISTRATION_PUSH_CHANNELS],
+  resultFields,
+  bind(ctx: RegionalRegistrationSources) {
+    const bind = (name: Channel): HostIpcBinding => (args, request) => {
+      getHostDocumentLifetime(request);
+      return ctx.captureRegionalRegistration(request, name)(args);
+    };
+    return Object.fromEntries((Object.keys(resultFields) as Channel[]).map(name => [name, bind(name)]));
+  },
+} satisfies Omit<HostFamilyAssembly, 'ports' | 'bind'> & {
+  readonly ports: { readonly [K in keyof RegionalRegistrationSources]: 'lazy' };
+  bind(ctx: RegionalRegistrationSources): Record<string, HostIpcBinding>;
+};

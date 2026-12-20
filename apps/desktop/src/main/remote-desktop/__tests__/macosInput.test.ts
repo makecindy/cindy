@@ -59,6 +59,7 @@ it.skipIf(process.platform !== 'darwin')(
         ['--handoff-qr'],
         ['--privacy-input'],
         ['--away-guard'],
+        ['--away-guard', '--lock-signal'],
         ['--lock-keys'],
         ['--lock-screen'],
         ['--verify-owner', 'remove the privacy screen'],

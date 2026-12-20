@@ -1,4 +1,5 @@
 import {
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   parseByokProvidersResponse,
   parseByokCredentialsResponse,
   type ByokProvidersResponse,
@@ -70,6 +71,7 @@ export function sha256Hex(input: string): string {
 }
 
 export interface ByokCache {
+  clearGuideCopy(owner: ByokOwner): void;
   load(owner: ByokOwner): { catalog: ByokProvidersResponse; connections: ByokConnection[]; capabilities?: string[] } | null;
   save(
     owner: ByokOwner,
@@ -81,7 +83,7 @@ export interface ByokCache {
 export const byokCacheKey = (owner: ByokOwner) =>
   `byok_cache_${sha256Hex(JSON.stringify([owner.cacheScope, owner.organizationId]))}`;
 
-export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
+function readSavedByokCache(owner: ByokOwner, raw: string, now: () => number) {
   const saved = JSON.parse(raw);
   if (
     saved.scope !== owner.cacheScope ||
@@ -91,6 +93,12 @@ export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
     saved.savedAt > now()
   )
     return null;
+  return saved;
+}
+
+export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
+  const saved = readSavedByokCache(owner, raw, now);
+  if (!saved) return null;
   const capabilities = Array.isArray(saved.capabilities) && saved.capabilities.every((item: unknown) => typeof item === "string") ? saved.capabilities as string[] : [];
   const catalog = parseByokProvidersResponse(saved.catalog, capabilities, true);
   const credentials = parseByokCredentialsResponse(saved.credentials);
@@ -126,6 +134,25 @@ export function createByokCache(
         return saved && { catalog: saved.catalog, connections: saved.connections, capabilities: saved.capabilities };
       } catch {
         return null;
+      }
+    },
+    clearGuideCopy(owner) {
+      if (!owner.cacheScope) return;
+      try {
+        const key = byokCacheKey(owner);
+        const raw = io.read(key);
+        const saved = raw && readSavedByokCache(owner, raw, now);
+        if (!saved || !Array.isArray(saved.catalog?.capabilities) ||
+          !saved.catalog.capabilities.includes(BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY) ||
+          !Array.isArray(saved.catalog.providers)) return;
+        const { capabilities, providers, ...catalog } = saved.catalog;
+        const remaining = capabilities.filter((capability: unknown) => capability !== BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY);
+        io.write(key, JSON.stringify({ ...saved, catalog: {
+          ...catalog,
+          ...(remaining.length ? { capabilities: remaining } : {}),
+          providers: (providers as Record<string, unknown>[]).map(({ upstreamGuide: _guide, ...provider }) => provider),
+        } }));
+      } catch {
       }
     },
     save(owner, catalog, connections, capabilities = []) {

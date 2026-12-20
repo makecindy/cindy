@@ -56,12 +56,12 @@ export function parseFilePeerPreview(value: unknown): NormalizedFilePeerPreview 
 }
 
 export type FilePeerRequest =
-  | { action: "caps" }
+  | { action: "caps"; purpose?: "task-copy" }
   | { action: "offer"; sdp: string; sessionBound?: boolean; purpose?: "plugin-package" }
   | { action: "open"; connection: string; url: string; range?: FilePeerRange; preview?: NormalizedFilePeerPreview; videoCompat?: FilePeerVideoCompat }
   | { action: "attachment"; connection: string; request: Record<string, unknown> }
   | { action: "close"; connection: string }
-  | { action: "stream-open"; sessionBound?: boolean }
+  | { action: "stream-open"; sessionBound?: boolean; purpose?: "task-copy" }
   | { action: "stream-rpc"; connection: string; payload: string; body?: string; timeoutMs?: number }
   | { action: "stream-read"; connection: string; ticket: string; offset: number; maxBytes: number };
 
@@ -98,7 +98,7 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
   if (!value || typeof value !== "object")
     throw new Error("INVALID_FILE_PEER_REQUEST");
   const v = value as Record<string, unknown>;
-  if (v.action === "caps") return { action: "caps" };
+  if (v.action === "caps") return { action: "caps", ...(v.purpose === "task-copy" ? { purpose: v.purpose } : {}) };
   if (
     v.action === "offer" &&
     typeof v.sdp === "string" &&
@@ -109,7 +109,10 @@ export function parseFilePeerRequest(value: unknown): FilePeerRequest {
       ...(v.sessionBound === true ? { sessionBound: true } : {}),
       ...(v.purpose === "plugin-package" ? { purpose: v.purpose } : {}),
     };
-  if (v.action === "stream-open") return { action: "stream-open", ...(v.sessionBound === true ? { sessionBound: true } : {}) };
+  if (v.action === "stream-open") return { action: "stream-open",
+    ...(v.sessionBound === true ? { sessionBound: true } : {}),
+    ...(v.purpose === "task-copy" ? { purpose: v.purpose } : {}),
+  };
   if (typeof v.connection !== "string" || !/^[a-f0-9-]{36}$/.test(v.connection))
     throw new Error("INVALID_FILE_PEER_REQUEST");
   if (v.action === "stream-rpc" && typeof v.payload === "string" && v.payload.length > 0 && v.payload.length <= STREAM_RPC_MAX_PAYLOAD

@@ -1099,7 +1099,7 @@ describe('readUsageHistoryWith', () => {
 });
 
 describe('production cache and empty payload', () => {
-  it.each([5, 6, 7, 8, 9, 10, 11, 12])('recomputes old caches and reuses v12 cache (version %i)', async (version) => {
+  it.each([5, 6, 7, 8, 9, 10, 11, 12, 13])('recomputes old caches and reuses v13 cache (version %i)', async (version) => {
     setActiveLedgerCurrency('CNY');
     const usd: RegionalMoney = { amount: 10, currency: 'USD', approximate: false, kind: 'actual-cost' };
     const cached = emptyUsageHistoryPayload();
@@ -1111,8 +1111,8 @@ describe('production cache and empty payload', () => {
     await writeFile(file, JSON.stringify({ version, optsKey: 'user=user-a|days=30', payload: cached }));
     vi.mocked(getAllSpendDays).mockResolvedValue([{ day: TODAY, monies: [usd] }]);
     const result = await readUsageHistory({ days: 30 });
-    expect(result.totals.today.amount).toBe(version === 12 ? 67 : 10);
-    expect(result.stale).toBe(version === 12);
+    expect(result.totals.today.amount).toBe(version === 13 ? 67 : 10);
+    expect(result.stale).toBe(version === 13);
     await readUsageHistory({ days: 30, forceRefresh: true });
   });
 
@@ -1182,7 +1182,7 @@ describe('production cache and empty payload', () => {
         ),
       );
       expect(raw).toMatchObject({
-        version: 12,
+        version: 13,
         optsKey: 'user=user-a|days=30',
         payload: {
           totals: {
@@ -1277,6 +1277,22 @@ describe('multi-device scope', () => {
       inputTokens: 15,
       outputTokens: 7,
     });
+  });
+
+  it('unions providers only for active years and the chosen computers, keeping legacy peers partial', async () => {
+    const year = TODAY.slice(0, 4);
+    const shared = 'a'.repeat(24);
+    const base = makeDeps({
+      getProviderYears: () => ({ [year]: [shared, 'b'.repeat(24)] }),
+      getModelUsageSince: async () => [modelRow(TODAY, 'codex', 'gpt-5.5', actual(0), { inputTokens: 10 })],
+    });
+    const remote = { ...peerRows, providerYears: { [year]: [shared, 'c'.repeat(24)], 2019: [shared] } };
+    const snapshot = { peerRows: new Map([['one', remote], ['legacy', peerRows]]) };
+    const read = (id: string) => readUsageHistoryWith(usageHistoryDepsForScope(base, id, snapshot), { modelDays: 'all' });
+    expect((await read('all')).providersByYear).toEqual({ [year]: { count: 3, partial: true } });
+    expect((await read('one')).providersByYear).toEqual({ [year]: { count: 2, partial: false } });
+    expect((await read('local')).providersByYear).toEqual({ [year]: { count: 2, partial: false } });
+    expect((await readUsageHistoryWith(base)).providersByYear).toBeUndefined();
   });
 
   it('aggregates local plus peer rows for all devices, and only the peer for a device scope', async () => {
