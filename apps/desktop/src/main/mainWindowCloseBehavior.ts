@@ -7,12 +7,41 @@ export function cancelPendingWindowHide(window: object): void {
   pendingHides.get(window)?.();
 }
 
-interface MinimizableWindow extends LinuxCloseBehaviorWindow, WindowsTrayWindow {
+export interface HideableFullscreenWindow extends WindowsTrayWindow {
   once(event: 'leave-full-screen' | 'show' | 'focus' | 'closed', listener: () => void): unknown;
   removeListener(
     event: 'leave-full-screen' | 'show' | 'focus' | 'closed',
     listener: () => void,
   ): unknown;
+}
+
+interface MinimizableWindow extends LinuxCloseBehaviorWindow, HideableFullscreenWindow {}
+
+export function hideWindowAfterLeavingFullscreen(window: HideableFullscreenWindow): void {
+  cancelPendingWindowHide(window);
+  if (!window.isFullScreen()) {
+    window.hide();
+    return;
+  }
+  const cancel = (): void => {
+    if (pendingHides.get(window) === cancel) pendingHides.delete(window);
+    window.removeListener('leave-full-screen', hide);
+    for (const event of ['show', 'focus', 'closed'] as const) window.removeListener(event, cancel);
+  };
+  const hide = (): void => {
+    if (pendingHides.get(window) !== cancel) return;
+    cancel();
+    if (!window.isDestroyed()) window.hide();
+  };
+  pendingHides.set(window, cancel);
+  window.once('leave-full-screen', hide);
+  for (const event of ['show', 'focus', 'closed'] as const) window.once(event, cancel);
+  try {
+    window.setFullScreen(false);
+  } catch (error) {
+    cancel();
+    throw error;
+  }
 }
 
 export function isHyprlandDesktop(env: NodeJS.ProcessEnv): boolean {
@@ -45,29 +74,7 @@ export function minimizeDesktopWindow(
     options.onTrayError();
     return;
   }
-  if (!window.isFullScreen()) {
-    window.hide();
-    return;
-  }
-  const cancel = (): void => {
-    if (pendingHides.get(window) === cancel) pendingHides.delete(window);
-    window.removeListener('leave-full-screen', hide);
-    for (const event of ['show', 'focus', 'closed'] as const) window.removeListener(event, cancel);
-  };
-  const hide = (): void => {
-    if (pendingHides.get(window) !== cancel) return;
-    cancel();
-    if (!window.isDestroyed()) window.hide();
-  };
-  pendingHides.set(window, cancel);
-  window.once('leave-full-screen', hide);
-  for (const event of ['show', 'focus', 'closed'] as const) window.once(event, cancel);
-  try {
-    window.setFullScreen(false);
-  } catch (error) {
-    cancel();
-    throw error;
-  }
+  hideWindowAfterLeavingFullscreen(window);
 }
 
 export interface LinuxCloseBehaviorWindow {
