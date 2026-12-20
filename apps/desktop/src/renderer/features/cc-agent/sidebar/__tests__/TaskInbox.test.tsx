@@ -239,6 +239,24 @@ it('uses an in-flight remote run only for its own row while activity is missing'
   }
 });
 
+it('shows a newly bound remote run as working even after an earlier completion was read', () => {
+  const session = { id: 'recurring', source: 'scheduler', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', [session]);
+  act(() => applyRemoteSessionActivity('studio', { sessionId: session.id, phase: 'completed', attention: false }));
+  const empty = new Set<string>();
+  const view = render(<TaskInbox sessions={[session]} activeSessionId={session.id}
+    priorityContext={{ runningSessionIds: empty, attentionSessionIds: empty }}
+    runningSessionIds={empty} attachedSessionIds={empty} notifications={empty}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const [, working] = view.container.querySelectorAll('section');
+  act(() => remoteProjectsStore.applyScheduleRunPatch('studio', {
+    scheduleId: 'job', runId: 'r2', sessionId: session.id, status: 'bound',
+  }));
+  expect(working.querySelector('[data-device="studio"]')).toBeTruthy();
+  act(() => remoteProjectsStore.applyScheduleRunPatch('studio', { scheduleId: 'job', runId: 'r2', sessionId: session.id, status: 'terminal' }));
+  expect(working.querySelector('[data-device="studio"]')).toBeFalsy();
+});
+
 it('keeps an unread remote automation in Pending when there is no activity replay', () => {
   const tasks = ['studio', 'other'].map(deviceLinkDeviceId => ({
     id: 'scheduled', title: deviceLinkDeviceId, status: 'active', deviceLinkDeviceId,

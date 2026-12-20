@@ -3,7 +3,6 @@ import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   getRemoteSessionActivity,
-  getRemoteSessionLifecycle,
   useRemoteRunningActivityAtByRow,
   type RemoteSessionActivityPhase,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -52,7 +51,6 @@ export function remoteInboxPhase(
   if (!deviceId) return undefined;
   const phase = getRemoteSessionActivity(id, deviceId)?.phase;
   if (phase || (connection && connection !== 'connected') || !runningScheduleRows.has(sessionRowKey(session))) return phase;
-  if (getRemoteSessionLifecycle(id, deviceId)) return undefined;
   return pendingInteraction && getSessionDeviceId(id) === deviceId ? 'needs-interaction' : 'running';
 }
 
