@@ -80,7 +80,7 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
     const local = { planId: plan.planId };
     const skills = (keys as string[]).filter(key => key.startsWith('skill:')).map(key => plan.skills.find(skill => skill.key === key));
     if (skills.some(item => !item || item.state !== 'ready' || !item.localTransfer)) expired();
-    if ((keys as string[]).some(key => key.startsWith('settings:') && !plan.settings.some(item => item.key === key))) expired();
+    if ((keys as string[]).some(key => key.startsWith('settings:') && !plan.settings.some(item => item.key === key && item.state === 'ready'))) expired();
     answer = await service.apply({ planId: plan.planId, keys: [...keys], approvedPluginKeys: [] }, ports.senderId,
       async () => false, progress);
     await delivery;

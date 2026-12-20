@@ -63,7 +63,7 @@ import { snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fi
 import { createSetupTransferSource, requestSetupTransfer } from '../../../desktop/src/main/setup-migration/transfer.js';
 import { pack as packSkillZip } from '../../../desktop/src/main/skillhub/zipPacker.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from '../../../desktop/src/main/maker-host/override-settings-file.js';
-import { getMemorySettingsStore } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
+import { getMemorySettingsStore, memoryPortableSettingsFor } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import { answerSetupWindow, dispatchSetupApply, installSetupHostApply, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -1930,7 +1930,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       access: () => ({ remoteControlEnabled: false, keepAwake: false }),
       looksNew: async () => true, legacyMigrated: () => false, checklistItemDone: item => effects.checklistDone(item),
       listDevices: unused, invokeRemote: unused,
-      settingsGroups: [{ id: 'collaboration', settings }, { id: 'memory', settings: portableOverrideSettings(getMemorySettingsStore(f.account)) }],
+      settingsGroups: [{ id: 'collaboration', settings }, { id: 'memory', settings: memoryPortableSettingsFor(f.account) }],
       readState: () => store.readStrict(), writeState: unused,
       updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value),
         { assertWritable: check, preserveDefaults: true, publishLocked }),
@@ -2421,6 +2421,23 @@ test('setup apply moves memory settings to Host with or without a Skill instead 
       assert.deepEqual(again.settings.map(item => item.state), ['present', 'present']);
     });
   }
+});
+
+test('setup preview sees memory settings another process wrote, and Host refuses a memory item that is no longer ready', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ settings: [{ id: 'memory', values: { maker: false } }], transfer: 2 });
+  const stale = await f.a.plan();
+  assert.deepEqual(stale.settings.map(item => [item.key, item.state]), [['settings:memory', 'ready']]);
+  await fs.writeFile(path.join(f.account, 'memory-settings.json'), JSON.stringify({ maker: false }));
+  await assert.rejects(f.a.apply({ planId: stale.planId, keys: ['settings:memory'], approvedPluginKeys: [] }),
+    (error: { code?: string }) => error.code === 'SETUP_PLAN_EXPIRED');
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.continued], [0, 0, 0]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  const fresh = await f.a.plan();
+  assert.deepEqual(fresh.settings.map(item => [item.key, item.state]), [['settings:memory', 'present']]);
+  await fs.writeFile(path.join(f.account, 'memory-settings.json'), JSON.stringify({}));
+  const reset = await f.a.plan();
+  assert.deepEqual(reset.settings.map(item => [item.key, item.state]), [['settings:memory', 'ready']]);
 });
 
 test('setup apply keeps a selection whole on Desktop when the rest also needs the source computer to confirm a transfer', async t => {

@@ -13,8 +13,7 @@ import {
   setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { getMemorySettingsStore } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
-import { portableOverrideSettings } from '../../../desktop/src/main/maker-host/override-settings-file.js';
+import { memoryPortableSettingsFor } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import { SETUP_HOST_SETTINGS_GROUPS } from '../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -61,7 +60,7 @@ export interface SetupHostExecutionSources {
 }
 
 function setupHostSettingsGroups(root: string): SetupSettingsGroup[] {
-  return [{ id: 'memory', settings: portableOverrideSettings(getMemorySettingsStore(root)) }]
+  return [{ id: 'memory', settings: memoryPortableSettingsFor(root) }]
     .filter(group => SETUP_HOST_SETTINGS_GROUPS.has(group.id));
 }
 
