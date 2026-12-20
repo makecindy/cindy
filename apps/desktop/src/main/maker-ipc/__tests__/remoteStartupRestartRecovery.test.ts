@@ -543,14 +543,20 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     coordinator.wakeSession('sess-release', 'idle');
     await vi.advanceTimersByTimeAsync(0);
     coordinator.move('sess-release', 'c-held', 0);
-    expect(coordinator.getProjection('sess-release').autoResumePending).toMatchObject({ attempt: 1 });
+    const waiting = coordinator.getProjection('sess-release');
+    expect(waiting.autoResumePending).toMatchObject({ attempt: 1 });
+    expect(waiting.pendingQueue.map(item => [item.clientId, item.waitingForRemoteAccount]))
+      .toEqual([['c-held', undefined], ['c-head', true]]);
     expect(unsubs).toHaveLength(1);
     shouldSucceed = true;
     coordinator.releaseHold('sess-release', 'c-held');
     expect(unsubs[0]).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(0);
-    expect(coordinator.getProjection('sess-release').autoResumePending).toBeUndefined();
-    expect(coordinator.getProjection('sess-release').recovery).toBeNull();
+    const released = coordinator.getProjection('sess-release');
+    expect(released.autoResumePending).toBeUndefined();
+    expect(released.recovery).toBeNull();
+    expect(released.pendingQueue.map(item => [item.clientId, item.waitingForRemoteAccount]))
+      .toEqual([['c-head', undefined]]);
     expect(sentClientIds).toEqual(['c-held']);
     coordinator.clearSession('sess-release');
 

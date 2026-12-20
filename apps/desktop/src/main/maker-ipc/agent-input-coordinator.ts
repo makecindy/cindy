@@ -5986,11 +5986,12 @@ export class AgentInputCoordinator {
   }
 
   private toProjection(sessionId: string, state: SessionInputState): AgentInputProjection {
+    const dispatchHead = this.queueDispatchHead(state);
     const lease = state.remoteStartupLease;
     const waitingForDevice = state.recovery?.kind === 'queue-head' && (
       typeof this.queueHeadWaits.get(state.recovery) === 'string' ||
       (lease && state.autoResumePending === lease.info && state.recovery.clientId === lease.clientId
-        && state.pendingQueue[0]?.clientId === lease.clientId)
+        && dispatchHead?.clientId === lease.clientId)
     ) ? state.recovery.clientId : null;
     const pendingQueue = state.pendingQueue.map((item) => {
       const projected = this.toProjectedItem(item);
@@ -5999,7 +6000,7 @@ export class AgentInputCoordinator {
       return projected;
     });
     const groupSwitchHeld = isProviderGroupSwitchHoldLive(state);
-    const head = this.queueDispatchHead(state) ?? state.pendingQueue[0];
+    const head = dispatchHead ?? state.pendingQueue[0];
     const restoredRefusal = state.queuePausedByRestore && !state.recovery && head && this.queuedRemoteCompatRefusals.has(head)
       ? `[${REMOTE_COMPAT_QUEUE_REFUSAL}]` : null;
     const turnError = groupSwitchHeld || (state.autoResumePending?.reason === 'orca-report-preparation'
