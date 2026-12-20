@@ -117,6 +117,17 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
   });
 
+  it('carries cloud instance names up to the 512-character instance limit in the login window results', () => {
+    const open = findHostIpcEntry('cloud-login-window:open')!;
+    const ready = findHostIpcEntry('cloud-login-window:ready')!;
+    for (const length of [256, 257, 512, 513]) {
+      const target = { deviceId: 'cloud-a', name: 'n'.repeat(length), ordinal: 1 };
+      const expected = length <= 512 ? null : 'value.target.name is too long';
+      expect.soft(checkHostIpcValue(open.result, { generation: 1, target, reused: false }), `open ${length}`).toBe(expected);
+      expect.soft(checkHostIpcValue(ready.result, { generation: 1, target }), `ready ${length}`).toBe(expected);
+    }
+  });
+
   it('names an unexpected result key but never an unexpected argument key, which is caller data', () => {
     const entry = findHostIpcEntry('plugin-author:department-members')!;
     const identity = 'synthetic-person@example.invalid';
@@ -225,11 +236,13 @@ describe('host IPC registry', () => {
       'maker:hook-control:provider-bind-revoke',
       'maker:hook-control:provider-bind-select',
       'maker:hook-control:provider-bind-start',
+      'maker:hook-control:provider-open-action',
       'maker:hook-control:set-provider-companion',
       'maker:hook-control:set-provider-default-workspace',
       'maker:hook-control:set-provider-enabled',
     ]);
     const argsFor = (channel: string, provider: string) => {
+      if (channel.endsWith('provider-open-action')) return [{ provider, action: 'connect' }];
       if (channel.endsWith('set-provider-enabled')) return [{ provider, enabled: true }];
       if (channel.endsWith('set-provider-default-workspace')) return [{ provider, alias: null }];
       if (channel.endsWith('set-provider-companion')) return [{ provider, botId: null, expectedBotId: null }];

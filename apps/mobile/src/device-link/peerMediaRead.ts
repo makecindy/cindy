@@ -41,8 +41,9 @@ export function createPlaybackReader(
   const blocks = new Map<number, Block>();
   const probes = new Set<number>();
   const replay = new Map<number, Uint8Array>();
-  let measure = playbackRateSampler(device);
-  let window = createMediaReadWindow(peerStreamPath(device));
+  const initialPath = peerStreamPath(device);
+  let window = createMediaReadWindow(initialPath);
+  let measure = playbackRateSampler(device, initialPath);
   let closed = false, legacy = false;
   const check = (signal?: AbortSignal) => {
     assertFileReadActive(signal);
@@ -80,7 +81,7 @@ export function createPlaybackReader(
         const ms = Date.now() - started;
         if (purpose !== 'download' && sample === window && data.length === BLOCK && peerStreamPath(device) === path) {
           sample.observe(ms, background);
-          if (path === 'relay') measure(data.length, started, started + ms);
+          if (path) measure(data.length, started, started + ms);
         }
         if (purpose !== 'download' && replay.size >= 12) {
           for (const offset of replay.keys()) {
@@ -128,7 +129,7 @@ export function createPlaybackReader(
       check(signal);
       const offset = cursor - (cursor - prefix.length) % BLOCK;
       const path = peerStreamPath(device);
-      if (path !== window.path) { window = createMediaReadWindow(path); measure = playbackRateSampler(device); }
+      if (path !== window.path) { window = createMediaReadWindow(path); measure = playbackRateSampler(device, path); }
       const { limit } = window;
       if (!background) trim(offset);
       const entry = load(offset, background ? 'download' : 'play', !background && end - cursor < 32 * 1024);

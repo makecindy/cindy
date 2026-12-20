@@ -154,6 +154,7 @@ import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
 import { resetMobileAgentNetMediaRoutes } from './agentNetMediaRouteStore';
 import { MobileAgentNetEngine } from './agentNetNative';
+import { diagnosticNetworkType } from './diagnosticNetworkType';
 import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice, restartMobileConnectionAfterRejoin } from './deviceRejoin';
 import { currentSelfHostedRelayFrameAuth } from './selfHostedRelayFrameAuth';
 import {
@@ -2679,8 +2680,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }
         previousNetwork = network;
         const effectiveAppState = getEffectiveAppState();
+        const reportedType = diagnosticNetworkType(network);
         mobileDebugLog('debug', 'device-link', 'network path notification', {
-          type: network.type,
+          type: reportedType,
+          ...(reportedType !== network.type ? { reportedBy: 'native-interface' } : {}),
           connected: network.isConnected,
           reachable: network.isInternetReachable,
           appState: AppState.currentState,

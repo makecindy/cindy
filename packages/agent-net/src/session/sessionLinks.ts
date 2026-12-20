@@ -49,6 +49,7 @@ const SESSION_REPLACE_GRACE_MS = 5_000;
 const READ_REPLACE_WAIT_MS = 5_000;
 const SLOW_REQUEST_LOG_MS = 1_000;
 const READ_STALL_WINDOW_MS = 4_000;
+const SINGLE_FILE_STALL_MS = 8_000;
 const WATCHED_READ_CHANNELS = new Set([
   'local-db:sessions:list', 'local-db:sessions:get', 'local-db:messages:view',
   'maker:model-catalog:read', 'maker:remote-resources:list', 'maker:session-background-activity',
@@ -111,6 +112,14 @@ interface PeerState {
     hadOutbound: boolean;
     hadInbound: boolean;
   } | null;
+  fileWatch?: {
+    session: SessionHandle;
+    pending: number;
+    foreground: number;
+    progressAt: number;
+    reported?: boolean;
+    timer?: ReturnType<typeof setTimeout>;
+  };
   readWatch?: {
     session: SessionHandle;
     pending: Map<string, Set<{ startedAt: number }>>;
@@ -515,7 +524,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       peer.outbound = 'idle';
       peer.outboundLost = false;
       peer.outboundClosed = true;
-      this.clearReadWatch(peer);
+      this.clearAllReadWatches(peer);
       const closeError = new DeviceLinkError('LINK_NOT_OPEN', `control link closed locally (${reason})`);
       this.listingReadCoalescer.cancelPeer(dst, closeError);
       this.retiredReadInvokes.clear(dst);
@@ -586,6 +595,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           retired && retired.length > 0 ? () => this.retiredReadInvokes.acknowledge(dst, retired) : undefined,
           setUnderlyingControls,
           noteRequestWritten,
+          isMediaPlaybackRead(tagged) ? !!playbackDemand : options?.background !== true,
         );
         const result = transfer ? await transfer.decode(raw) : raw;
         if (transfer?.retryWithoutBase()) return { result, retry: 'remaining-budget' };
@@ -645,7 +655,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const send = () => executeWire(payload, timeoutMs, directGuards, directGuards, () => options?.preSend?.());
     return (bypassInvokeScheduling(payload) ? send() : this.scheduler.run(dst, priority, slotBudgetMs, send,
       { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), playbackRead: isMediaPlaybackRead(payload), request: diagnosticRequest, source: options?.diagnosticSource ?? 'client' },
-      options?.cancelWhileQueued)).catch(logAdmissionError);
+      options?.cancelWhileQueued, typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined)).catch(logAdmissionError);
   }
 
   isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }
@@ -773,7 +783,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     this.deltaBases.clear();
     for (const peer of this.peers.values()) {
       this.clearReplaceGrace(peer);
-      this.clearReadWatch(peer);
+      this.clearAllReadWatches(peer);
       this.clearDirectStallWatch(peer);
     }
     this.peers.clear();
@@ -854,7 +864,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const peer = this.peers.get(src);
     if (peer) {
       this.clearReplaceGrace(peer);
-      this.clearReadWatch(peer);
+      this.clearAllReadWatches(peer);
       this.clearDirectStallWatch(peer);
       peer.offers.clear();
       if (reason !== 'transport-timeout') {
@@ -882,7 +892,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (!peer) return;
     const pendingOffline = peer.pendingReplaceOffline;
     this.clearReplaceGrace(peer);
-    this.clearReadWatch(peer);
+    this.clearAllReadWatches(peer);
     this.clearDirectStallWatch(peer);
     const hadCurrentLink = peer.outbound !== 'idle' || peer.inbound;
     const hadOutbound = peer.outbound !== 'idle' || !!pendingOffline?.hadOutbound;
@@ -947,6 +957,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     onDispatched?: () => void,
     setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
     onWritten?: () => void,
+    foregroundRead = false,
   ): Promise<InvokeResultPayload> {
     let session = this.live(dst);
     if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
@@ -987,10 +998,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           sentPath = this.options.path?.(dst);
         }
         if (peer.outboundClosed && !unlinkedSessions) throw new DeviceLinkError('LINK_NOT_OPEN', 'control link closed locally');
-        const finishRead = this.watchRead(dst, peer, activeSession, channel);
+        const fileRead = isFilePeerStreamRead(payload);
+        const fileWatch = fileRead ? this.watchFileRead(dst, peer, activeSession, foregroundRead) : undefined;
+        const finishRead = fileRead ? fileWatch?.finish : this.watchRead(dst, peer, activeSession, channel);
         try {
           const pending = activeSession.request(channel, args ?? [], { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,
-            unordered: idempotentRead, ...(finishRead ? { onResultStarted: finishRead } : {}),
+            unordered: idempotentRead, ...(fileWatch ? { onResultProgress: fileWatch.progress } : finishRead ? { onResultStarted: finishRead } : {}),
             ...(lane ? { lane } : {}), ...(resumeOnlyReplay ? { extra: { ...extra, agentNetResumeOnly: true } }
               : Object.keys(extra).length ? { extra } : {}) });
           setUnderlyingControls?.({
@@ -1211,6 +1224,70 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       clearTimeout(pending.timer);
       peer.pendingReplaceOffline = null;
     }
+  }
+
+  private clearAllReadWatches(peer: PeerState): void {
+    this.clearReadWatch(peer);
+    clearTimeout(peer.fileWatch?.timer);
+    delete peer.fileWatch;
+  }
+
+  private watchFileRead(dst: string, peer: PeerState, session: SessionHandle, foreground: boolean) {
+    if (this.stopped || !this.options.onDirectStall || isScopedPeer(dst) || this.options.path?.(dst) !== 'direct') return;
+    if (peer.fileWatch?.session !== session) {
+      clearTimeout(peer.fileWatch?.timer);
+      peer.fileWatch = { session, pending: 0, foreground: 0, progressAt: performance.now() };
+    }
+    const watch = peer.fileWatch;
+    const arm = () => {
+      if (watch.reported || watch.timer || !watch.pending || (watch.pending === 1 && !watch.foreground)) return;
+      const windowMs = watch.pending > 1 ? READ_STALL_WINDOW_MS : SINGLE_FILE_STALL_MS;
+      const started = performance.now();
+      const delay = Math.max(1, Math.ceil(windowMs - (started - watch.progressAt)));
+      watch.timer = setTimeout(() => {
+        watch.timer = undefined;
+        if (this.stopped || peer.fileWatch !== watch || this.live(dst) !== session || !watch.pending) return;
+        if (this.options.path?.(dst) !== 'direct') {
+          delete peer.fileWatch;
+          return;
+        }
+        const now = performance.now();
+        if (now - started >= delay + windowMs) watch.progressAt = now;
+        const idleMs = now - watch.progressAt;
+        if (idleMs < windowMs) return arm();
+        watch.reported = true;
+        this.options.log.info(`agent-net file reads stalled peer=${shortDeviceRef(dst)} pending=${watch.pending} idleMs=${Math.round(idleMs)}`);
+        this.reportDirectStall(dst, peer);
+      }, delay);
+      (watch.timer as { unref?: () => void }).unref?.();
+    };
+    watch.pending++;
+    if (foreground) watch.foreground++;
+    if (watch.pending === 2) {
+      clearTimeout(watch.timer);
+      watch.timer = undefined;
+      watch.progressAt = performance.now();
+    }
+    arm();
+    let finished = false;
+    const finish = () => {
+      if (finished || peer.fileWatch !== watch) return;
+      finished = true;
+      clearTimeout(watch.timer);
+      watch.timer = undefined;
+      if (foreground) watch.foreground--;
+      watch.reported = false;
+      watch.progressAt = performance.now();
+      if (--watch.pending === 0) delete peer.fileWatch;
+      else arm();
+    };
+    return { finish, progress: (complete: boolean) => {
+      if (finished || peer.fileWatch !== watch) return;
+      if (complete) return finish();
+      watch.reported = false;
+      watch.progressAt = performance.now();
+      arm();
+    } };
   }
 
   private clearReadWatch(peer: PeerState): void {

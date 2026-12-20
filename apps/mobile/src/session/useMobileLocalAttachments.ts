@@ -561,8 +561,8 @@ export function useMobileLocalAttachments(
           name: buildPastedImageFileName(index, classified.ext),
           size: 0,
           mimeType: mimeTypeForPastedImageExt(classified.ext),
-          resolve: async () => {
-            const resolved = await resolvePastedImageAsset(uri, index);
+          resolve: async (signal) => {
+            const resolved = await resolvePastedImageAsset(uri, index, { signal });
             return { uri: resolved.uri, name: resolved.fileName, mimeType: resolved.mimeType };
           },
           cleanupLocalUris: ownsLocalFile ? cleanupPastedImageLocalUris : undefined,

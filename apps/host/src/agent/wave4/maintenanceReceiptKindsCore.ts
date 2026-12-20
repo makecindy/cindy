@@ -49,48 +49,54 @@ function fileProvablyAbsentSync(filePath: string): boolean {
   }
 }
 
-async function classifyWorkspaceReceiptOnDisk(
-  ownerRoot: string,
-  target: MaintenanceTarget,
-  registrarToken: string | undefined,
-): Promise<ReceiptDiskState> {
-  const migrationsDir = path.join(ownerRoot, 'workspace-migrations');
-  const fileName = workspaceJournalFileName(target.receipt.botId);
+type WorkspaceJournalRecord = {
+  version?: unknown;
+  id?: unknown;
+  botId?: unknown;
+  pid?: unknown;
+  processToken?: unknown;
+  processIdentity?: { startedAtMs?: unknown; executablePath?: unknown } | null;
+  phase?: unknown;
+  backupRemaining?: unknown;
+};
+
+async function readWorkspaceJournalRecord(
+  directory: string,
+  segments: readonly string[],
+): Promise<{ record: WorkspaceJournalRecord } | { reason: string }> {
   let raw: Buffer | null;
   try {
-    const dir = openMaintenanceDirectory(migrationsDir);
+    const dir = openMaintenanceDirectory(directory);
     try {
-      raw = await readBoundedFileNoFollow(path.join(dir.path, fileName), 16 * 1024);
+      raw = await readBoundedFileNoFollow(path.join(dir.path, ...segments), 16 * 1024);
     } finally {
       dir.close();
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { state: 'unknown', reason: `Workspace migration journal unreadable: ${message}` };
+    return { reason: `Workspace migration journal unreadable: ${message}` };
   }
   if (!raw) {
-    return { state: 'unknown', reason: 'Workspace migration journal missing or unreadable' };
+    return { reason: 'Workspace migration journal missing or unreadable' };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw.toString('utf8'));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { state: 'unknown', reason: `Workspace migration journal corrupt: ${message}` };
+    return { reason: `Workspace migration journal corrupt: ${message}` };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { state: 'unknown', reason: 'Workspace migration journal invalid structure' };
+    return { reason: 'Workspace migration journal invalid structure' };
   }
-  const receipt = parsed as {
-    version?: unknown;
-    id?: unknown;
-    botId?: unknown;
-    pid?: unknown;
-    processToken?: unknown;
-    processIdentity?: { startedAtMs?: unknown; executablePath?: unknown } | null;
-    phase?: unknown;
-    backupRemaining?: unknown;
-  };
+  return { record: parsed as WorkspaceJournalRecord };
+}
+
+function journalIdentityMismatch(
+  receipt: WorkspaceJournalRecord,
+  target: MaintenanceTarget,
+  registrarToken: string | undefined,
+): string | null {
   if (
     receipt.version !== 1 ||
     receipt.id !== target.receipt.receiptId ||
@@ -102,11 +108,15 @@ async function classifyWorkspaceReceiptOnDisk(
     receipt.processIdentity.startedAtMs !== target.receipt.registrar.startedAtMs ||
     receipt.processIdentity.executablePath !== target.receipt.registrar.executablePath
   ) {
-    return { state: 'unknown', reason: 'Workspace migration journal identity mismatch' };
+    return 'Workspace migration journal identity mismatch';
   }
   if (registrarToken !== undefined && receipt.processToken !== registrarToken) {
-    return { state: 'unknown', reason: 'Workspace migration journal registrar token mismatch' };
+    return 'Workspace migration journal registrar token mismatch';
   }
+  return null;
+}
+
+function classifyJournalPhase(receipt: WorkspaceJournalRecord): ReceiptDiskState {
   if (typeof receipt.phase !== 'string') {
     return { state: 'unknown', reason: 'Workspace migration journal phase missing' };
   }
@@ -122,6 +132,47 @@ async function classifyWorkspaceReceiptOnDisk(
     return { state: 'terminal', terminal: receipt.phase, backupRemaining };
   }
   return { state: 'unknown', reason: `Workspace migration journal unknown phase: ${receipt.phase}` };
+}
+
+async function classifySupersededWorkspaceReceipt(
+  migrationsDir: string,
+  target: MaintenanceTarget,
+  registrarToken: string | undefined,
+): Promise<ReceiptDiskState> {
+  const botDigest = createHash('sha256').update(target.receipt.botId).digest('hex');
+  const archived = await readWorkspaceJournalRecord(migrationsDir, ['history', botDigest, `${target.receipt.receiptId}.json`]);
+  if ('reason' in archived) {
+    return { state: 'unknown', reason: 'Workspace migration journal identity mismatch' };
+  }
+  const mismatch = journalIdentityMismatch(archived.record, target, registrarToken);
+  if (mismatch) return { state: 'unknown', reason: mismatch };
+  const verdict = classifyJournalPhase(archived.record);
+  if (verdict.state !== 'terminal') {
+    return { state: 'unknown', reason: 'Workspace migration journal superseded while still active' };
+  }
+  return verdict;
+}
+
+async function classifyWorkspaceReceiptOnDisk(
+  ownerRoot: string,
+  target: MaintenanceTarget,
+  registrarToken: string | undefined,
+): Promise<ReceiptDiskState> {
+  const migrationsDir = path.join(ownerRoot, 'workspace-migrations');
+  const current = await readWorkspaceJournalRecord(migrationsDir, [workspaceJournalFileName(target.receipt.botId)]);
+  if ('reason' in current) {
+    return { state: 'unknown', reason: current.reason };
+  }
+  if (
+    typeof current.record.id === 'string' &&
+    current.record.id !== target.receipt.receiptId &&
+    current.record.botId === target.receipt.botId
+  ) {
+    return classifySupersededWorkspaceReceipt(migrationsDir, target, registrarToken);
+  }
+  const mismatch = journalIdentityMismatch(current.record, target, registrarToken);
+  if (mismatch) return { state: 'unknown', reason: mismatch };
+  return classifyJournalPhase(current.record);
 }
 
 export const workspaceMaintenanceReceiptKind: MaintenanceReceiptKind = {

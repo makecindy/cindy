@@ -56,6 +56,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from './newMakerDraftKeys';
+import { captureNewTaskDraftSubmission } from './newTaskDraftSubmission';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { readLegacyTeamMember } from './workerTeamDraft';
@@ -885,7 +886,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   useLayoutEffect(() => {
     activeDraftPage.current = {};
     return () => { activeDraftPage.current = null; };
-  }, [location.key]);
+  }, [location.key, NEW_MAKER_DRAFT_KEY]);
   const navigate = useNavigate();
   const dialogueTargetRequest = useMemo(
     () => readNewMakerDialogueTargetRequest(location.state),
@@ -5860,10 +5861,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           return false;
         }
       }
-      if (baseRepo || (!isDeviceLinkDraft && effectiveWritableDirs.length === 0)) {
-        flushDraft(NEW_MAKER_DRAFT_KEY);
-      }
-      const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+      const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
+      const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        if (stillOnSubmittingPage()) attachmentState.clearFiles();
+      });
+      const sourceDraft = submission.draft;
       const shouldRememberPermission =
         !isDeviceLinkDraft && sourceDraft?.permissionModeOverride !== undefined;
       const targetDraft = getDraft();
@@ -6099,13 +6102,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 ...preview, editAfterFailure, ...(failureMessage !== undefined && { failureMessage }),
               });
             };
-            const stillOnSubmittingPage =
-              submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            }
-            if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
               setAlternateModel(null);
               setRemoteDraftPluginEngine(null);
               setRemoteDraftModelGroup(null);
@@ -6495,13 +6493,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
             });
-            const stillOnSubmittingPage =
-              submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            }
-            if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
               setAlternateModel(null);
               pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
@@ -6601,10 +6594,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           });
           const rehydratedFiles = await rehomeDraftAttachments(files, newSession.id);
           const sendWorkingDir = selectedWorkingDir ?? newSession.workingDir;
-          const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-          const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
+          const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;
           const preNavBrowserComments = rewriteBrowserCommentsFromRehomedFiles(
-            preNavDraft?.browserComments,
+            sourceDraft?.browserComments,
             rehydratedFiles,
           );
           const restoreEngineFirstMessageDraft = () => {
@@ -6619,8 +6611,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             clearSessionStarting(newSession.id);
           };
           const handOffAndNavigate = () => {
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (!stillOnSubmittingPage()) return;
             setAlternateModel(null);
             resetDraftWorkspaceAfterSend();
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
@@ -6690,6 +6682,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(existingMessage ?? accessMessage ?? t('ccAgent.draft.createSessionFailed'));
           }
         } finally {
+          submission.dispose();
           endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
           if (baseRepo) setWtCreatingInfo(null);
           markSendInFlight(false);
@@ -6966,10 +6959,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           return false;
         }
       }
-      if (!isDeviceLinkDraft && effectiveWritableDirs.length === 0) {
-        flushDraft(NEW_MAKER_DRAFT_KEY);
-      }
-      const sourceDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+      const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
+      const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        if (stillOnSubmittingPage()) attachmentState.clearFiles();
+      });
+      const sourceDraft = submission.draft;
       const shouldRememberPermission =
         !isDeviceLinkDraft && sourceDraft?.permissionModeOverride !== undefined;
       const shouldRememberRemotePermission = Boolean(
@@ -7399,12 +7394,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               };
               remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure, failureMessage });
             };
-            const stillOnSubmittingPage = submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            }
-            if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
               setAlternateModel(null);
               pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
@@ -7765,14 +7756,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               },
             });
 
-            const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-            const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
-            const preNavBrowserComments = preNavDraft?.browserComments ?? [];
-            navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            attachmentState.clearFiles();
-            setAlternateModel(null);
-            resetDraftWorkspaceAfterSend();
+            const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;
+            const preNavBrowserComments = sourceDraft?.browserComments ?? [];
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
+              setAlternateModel(null);
+              resetDraftWorkspaceAfterSend();
+              navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
+            }
 
             void (async () => {
               let rehomedFiles = files;
@@ -8166,13 +8157,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               writableDirs: effectiveWritableDirs,
               providerId,
             });
-            const stillOnSubmittingPage =
-              submittingPage !== null && activeDraftPage.current === submittingPage;
-            if (stillOnSubmittingPage || getComposerDraft(NEW_MAKER_DRAFT_KEY) === sourceDraft) {
-              clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            }
-            if (stillOnSubmittingPage) {
-              attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (stillOnSubmittingPage()) {
               setAlternateModel(null);
               pendingWorkspaceToken = beginPendingCreatedWorkspace();
               resetDraftWorkspaceAfterSend();
@@ -8352,10 +8338,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
           const rehydratedFiles = await rehomeDraftAttachments(files, newSession.id);
           const sendWorkingDir = workingDir ?? newSession.workingDir;
-          const preNavDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
-          const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;
+          const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;
           const preNavBrowserComments = rewriteBrowserCommentsFromRehomedFiles(
-            preNavDraft?.browserComments,
+            sourceDraft?.browserComments,
             rehydratedFiles,
           );
           const restoreFirstMessageDraft = () => {
@@ -8373,6 +8358,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             clearSessionStarting(newSession.id);
           };
           const navigateToSession = () => {
+            if (!needsSlashHandoff && !stillOnSubmittingPage()) return;
             navigate(orcaNavTarget ?? `/cc-agent/${newSession.id}`, {
               replace: true,
               flushSync: true,
@@ -8382,8 +8368,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             });
           };
           const handOffDraftToSession = () => {
-            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-            attachmentState.clearFiles();
+            submission.clearIfUnchanged();
+            if (!stillOnSubmittingPage()) return;
             setAlternateModel(null);
             resetDraftWorkspaceAfterSend();
           };
@@ -8567,6 +8553,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(existingMessage ?? accessMessage ?? t('ccAgent.draft.createSessionFailed'));
           }
         } finally {
+          submission.dispose();
           endPendingCreatedTaskWorkspace(pendingWorkspaceToken);
           setWtCreatingInfo(null);
           markSendInFlight(false);
@@ -8673,8 +8660,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         providerId: chatInitialProviderId,
         effectiveFastMode,
       };
+      const dataOwnerAtGoal = getDataOwnerGeneration();
+      const isCurrentDataOwner = () =>
+        dataOwnerAtGoal.dataOwnerId === dataOwnerId &&
+        isDataOwnerGenerationCurrent(dataOwnerAtGoal);
+      const submittingPage = activeDraftPage.current;
+      const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
+      let submittedTeamWorkspace: string | undefined;
+      const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        if (stillOnSubmittingPage() || submittedTeamWorkspace !== undefined) {
+          setAlternateModel(null);
+          resetDraftWorkspaceAfterSend();
+        }
+      });
       const shouldRememberPermission =
-        !isDeviceLinkDraft && getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride !== undefined;
+        !isDeviceLinkDraft && submission.draft?.permissionModeOverride !== undefined;
       const shouldRememberRemotePermission = Boolean(
         isDeviceLinkDraft && effectiveDeviceLinkDeviceId && remoteDraftPermissionForDevice !== null,
       );
@@ -8699,10 +8700,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ) {
           throw new Error(t('ccAgent.draft.deviceStillLoading'));
         }
-        const dataOwnerAtGoal = getDataOwnerGeneration();
-        const isCurrentDataOwner = () =>
-          dataOwnerAtGoal.dataOwnerId === dataOwnerId &&
-          isDataOwnerGenerationCurrent(dataOwnerAtGoal);
         let resolvedDisplayedBranch: string | null | undefined;
         let resolvedBranchPreferenceError = false;
         if (
@@ -9251,9 +9248,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             } catch {
             }
           })();
-          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-          setAlternateModel(null);
-          resetDraftWorkspaceAfterSend();
+          submission.clearIfUnchanged();
           navigate(`/cc-agent/${remoteSessionId}`, { replace: true });
           return;
         }
@@ -9403,8 +9398,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!isCurrentDataOwner()) return;
           if (!goalBindingConfirmed) toast.warning(t('modelGroups.picker.bindingUnconfirmed'));
         }
-        const readSourceDraftSnapshot = () => JSON.stringify([getComposerDraft(NEW_MAKER_DRAFT_KEY), getDraft()]);
-        let submittedDraftSnapshot: string | undefined;
         let goalAccepted = false;
         try {
           if (newTaskTeam) {
@@ -9412,7 +9405,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
             rememberRecoverableHandoff(newSession.id, 'goal', objective);
             navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
-            submittedDraftSnapshot = readSourceDraftSnapshot();
+            submittedTeamWorkspace = JSON.stringify(getDraft());
             const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now(), leadTitle: newSession.title });
             if (!isCurrentDataOwner()) return;
             if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
@@ -9465,13 +9458,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           throw err;
         }
         makerChatStore.autoNameSession(newSession.id, objective, capabilityAgentKind);
-        if (newTaskTeam) flushDraft(NEW_MAKER_DRAFT_KEY);
-        if (!newTaskTeam || readSourceDraftSnapshot() === submittedDraftSnapshot) {
-          clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-          setAlternateModel(null);
-          resetDraftWorkspaceAfterSend();
-        }
-        if (!newTaskTeam) {
+        if (!newTaskTeam || JSON.stringify(getDraft()) === submittedTeamWorkspace) submission.clearIfUnchanged();
+        if (!newTaskTeam && stillOnSubmittingPage()) {
           navigate(`/cc-agent/${newSession.id}`, {
             replace: true,
             state: orcaWorkersRevealState ? { orcaWorkersReveal: orcaWorkersRevealState } : undefined,
@@ -9498,6 +9486,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         throw error;
       } finally {
+        submission.dispose();
         releaseFirstInputHandoff?.();
         setWtCreatingInfo(null);
         markSendInFlight(false);

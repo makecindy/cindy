@@ -107,9 +107,7 @@ function getVoiceInputBridge() {
 
 type VisibleTextChangePayload = {
   runId: string;
-  visibleDraft?: string;
-  submittedText?: string;
-  refinedText?: string;
+  textChars: number;
   segmentIds: string[];
   reason: string;
   source?: VoiceInputDraftSource;
@@ -672,27 +670,6 @@ export function useVoiceInput(
     stopEngine,
   ]);
 
-  const readEditorSnapshot = useCallback(() => {
-    const target = optionsRef.current?.textTarget;
-    if (target) {
-      const range = target.getSelection();
-      return { inputValue: target.getText(), selectionStart: range.from, selectionEnd: range.to };
-    }
-    const current = editorRef.current;
-    if (!current || current.isDestroyed) {
-      return {
-        inputValue: '',
-        selectionStart: 0,
-        selectionEnd: 0,
-      };
-    }
-    return {
-      inputValue: current.state.doc.textContent,
-      selectionStart: current.state.selection.from,
-      selectionEnd: current.state.selection.to,
-    };
-  }, []);
-
   const readEditorSelectionRange = useCallback((): EditorTextRange | null => {
     if (optionsRef.current?.textTarget) return optionsRef.current.textTarget.getSelection();
     const current = editorRef.current;
@@ -1145,12 +1122,8 @@ export function useVoiceInput(
   ), [t]);
 
   const recordVisibleTextChanged = useCallback((payload: VisibleTextChangePayload) => {
-    log.debug('visible_text_changed', {
-      at: Date.now(),
-      ...payload,
-      ...readEditorSnapshot(),
-    });
-  }, [readEditorSnapshot]);
+    log.debug('visible_text_changed', { at: Date.now(), ...payload });
+  }, []);
 
   const insertSubmittedText = useCallback((
     text: string,
@@ -1240,7 +1213,7 @@ export function useVoiceInput(
     if (!segmentId) {
       log.debug('refinement skipped: missing segment id', {
         runId: event.runId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1248,7 +1221,7 @@ export function useVoiceInput(
       log.debug('refinement skipped: submitted range missing', {
         runId: event.runId,
         segmentId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1256,7 +1229,7 @@ export function useVoiceInput(
       log.debug('refinement skipped: editor unavailable', {
         runId: event.runId,
         segmentId,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1266,9 +1239,10 @@ export function useVoiceInput(
       log.debug('refinement skipped: submitted range out of bounds', {
         runId: event.runId,
         segmentId,
-        range,
+        start: range.start,
+        end: range.end,
         docSize: state.doc.content.size,
-        refinedText: event.text,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1278,9 +1252,9 @@ export function useVoiceInput(
     if (currentText !== range.submittedText && currentText !== basedOnText) {
       log.debug('refinement skipped: submitted range changed', {
         segmentId,
-        currentText,
-        expectedText: range.submittedText,
-        refinedText: event.text,
+        currentChars: currentText.length,
+        expectedChars: range.submittedText.length,
+        refinedChars: event.text.length,
       });
       return false;
     }
@@ -1566,7 +1540,7 @@ export function useVoiceInput(
           setDraftSource(event.source);
           recordVisibleTextChanged({
             runId: event.runId,
-            visibleDraft: event.text,
+            textChars: event.text.length,
             segmentIds: [event.segment.id],
             reason: event.source === 'stable' ? 'asr_stable' : 'asr_partial',
             source: event.source,
@@ -1634,7 +1608,7 @@ export function useVoiceInput(
               });
               recordVisibleTextChanged({
                 runId: event.runId,
-                submittedText: event.text,
+                textChars: event.text.length,
                 segmentIds: [event.segment.id],
                 reason: 'submitted',
               });
@@ -1684,7 +1658,7 @@ export function useVoiceInput(
           if (applyRefinedText(event)) {
             recordVisibleTextChanged({
               runId: event.runId,
-              refinedText: event.text,
+              textChars: event.text.length,
               segmentIds: event.range.segmentIds,
               reason: 'refined',
             });

@@ -1,3 +1,4 @@
+import { observeRelayEvent } from '../debug/androidCrashWork';
 import * as Network from 'expo-network';
 import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
 import { subscribeAppForegroundState } from '@/platform/appForegroundState';
@@ -563,6 +564,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
       onRelayConnected: (connectAttempt) => {
         if (attempt !== openAttempt) return;
+        if (receivedLiveDirectory) observeRelayEvent('reconnected');
         relayReconnected = receivedLiveDirectory;
         const route = current?.socket.relayRoute?.();
         mobileDebugLog('info', 'device-link', 'agent-net relay connected', {
@@ -572,6 +574,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       },
       onRelayConnectFailed: (reason, connectAttempt, retryMs) => {
         if (attempt !== openAttempt) return;
+        if (retryMs > 0) observeRelayEvent('retry');
         if (connectAttempt === 1 || connectAttempt === 3 || connectAttempt % 10 === 0) {
           mobileDebugLog('warn', 'device-link', 'agent-net relay connect failed', {
             reason,

@@ -3,11 +3,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
-vi.mock('@cindy/maker-core', () => ({
+vi.mock('@cindy/maker-core', async () => ({
+  ...await vi.importActual<typeof import('../../../../../../packages/maker-core/src/session-send-outcome.js')>(
+    '../../../../../../packages/maker-core/src/session-send-outcome.js'),
   LOCAL_AGENT_CLIENT: Symbol('local-agent-client'),
-  assertSendDispatched: (result: { accepted: boolean }) => {
-    if (!result.accepted) throw new Error('not dispatched');
-  },
 }));
 import { openLocalAgentRuntime, resolveLocalAgentClaudeSessionId } from '../runtime.js';
 import { createLocalAgentGroupRouteResolver, type LocalAgentRouteResolver } from '../groupRoute.js';
