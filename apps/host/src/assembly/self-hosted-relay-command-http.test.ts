@@ -15,6 +15,7 @@ import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shar
 import { createDeviceCredential, initializeRelay } from '../../../../packages/device-link-relay/src/index.ts';
 import { SELF_HOSTED_RELAY_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/selfHostedRelay.js';
 import {
+  activeOwnerScopeKey,
   commitVolatileAppSession,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
@@ -251,6 +252,7 @@ function desktopRoute(f: Awaited<ReturnType<typeof fixture>>, owner: string, des
     handBackAs: null as RelayRouteDocument | null };
   const route = createSelfHostedRelayHostRoute({
     owner: () => (isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp().dataOwnerId ?? null),
+    scope: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
     handoverPort: () => (s.running ? s.port : null),
     idle: () => true,
     async handOver() {
