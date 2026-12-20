@@ -24,6 +24,7 @@ import {
   appendBrowserCommentToDraft, clearDraft, clearDraftAndNotify, flushComposerDraftPersistence, getDraft as getComposerDraft,
   plainTextToTiptapDoc, resetComposerDraftSyncForTest, saveDraft as saveComposerDraft, setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
+import { captureNewTaskDraftSubmission } from '@/features/cc-agent/newTaskDraftSubmission';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
@@ -493,6 +494,27 @@ function trackStagingWrites(storageKey: string, writes: string[]) {
     return setItem.call(this, name, value);
   });
 }
+
+it('opens an empty new task when its editor unmounted before the first send was handed off', () => {
+  const key = remoteNewMakerDraftKey('draft-handoff');
+  const input = <ChatInput {...props} sessionId={undefined} draftKey={key} deviceLinkDeviceId="draft-handoff" onSend={vi.fn()} />;
+  const view = render(input);
+  act(() => { h.editor!.commands.setContent('First message'); });
+  const submission = captureNewTaskDraftSubmission(key, () => true, () => clearDraftAndNotify(key, { reason: 'sent' }));
+  try {
+    expect(submission.draft?.text).toEqual(h.editor!.getJSON());
+    view.unmount();
+    expect(getComposerDraft(key)).not.toBe(submission.draft);
+    expect(getComposerDraft(key)?.text).toEqual(submission.draft?.text);
+    submission.clearIfUnchanged();
+    render(input);
+    expect(h.editor!.isEmpty).toBe(true);
+  } finally {
+    submission.dispose();
+    cleanup();
+    clearDraft(key);
+  }
+});
 
 it('keeps the unconfirmed staging of the composing draft when its own input unmounts', async () => {
   const key = 'staging-ime-unmount-self';

@@ -141,6 +141,7 @@ function SwipeableSessionRowInner({
   const rowKey = `${instanceId}:${session.id}`;
   const pinnedAt = session.pinnedAt;
   const { selected: wallpaper } = useWallpaper();
+  const [actionsReady, setActionsReady] = useState(false);
   const [swipingRow, setSwipingRow] = useState<string | null>(null);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -266,6 +267,7 @@ function SwipeableSessionRowInner({
   const handleOpenStartDrag = useCallback(
     () => {
       if (!methodsRef.current) return;
+      setActionsReady(true);
       dragActiveRef.current = true;
       const { registry, rowKey, session } = gestureInputs.current;
       if (wallpaper !== 'none') setSwipingRow(rowKey);
@@ -374,6 +376,7 @@ function SwipeableSessionRowInner({
   const renderLeftActions = useCallback(
     (_progress: SharedValue<number>, translation: SharedValue<number>) => {
       translationRef.current = translation;
+      if (!actionsReady) return <View style={styles.pinShell} />;
       return (
         <LeftActionsPanel
           pinLabel={pinLabel}
@@ -390,6 +393,7 @@ function SwipeableSessionRowInner({
       );
     },
     [
+      actionsReady,
       pinLabel,
       pinned,
       handlePinPress,
@@ -407,6 +411,7 @@ function SwipeableSessionRowInner({
   const renderRightActions = useCallback(
     (_progress: SharedValue<number>, translation: SharedValue<number>) => {
       translationRef.current = translation;
+      if (!actionsReady) return <View style={styles.rightShell} />;
       return (
         <RightActionsPanel
           archiveLabel={handledIm ? t('devices.list.menu.inbox.wake') : completeAction ? t('devices.list.menu.inbox.complete') : statusLabel}
@@ -428,6 +433,7 @@ function SwipeableSessionRowInner({
       );
     },
     [
+      actionsReady,
       statusAction,
       statusLabel,
       leftFullSwipeCommitted,

@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { devNull } from 'node:os';
@@ -48,7 +49,7 @@ export async function forgetReservationRef(meta: WorktreeMeta, guard: () => void
 export async function isReservationReleased(meta: WorktreeMeta, guard: () => void): Promise<boolean> {
   await checkPath(meta);
   try {
-    await fs.lstat(meta.path);
+    await fs.lstat(meta.path, { bigint: true });
     return false;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -85,23 +86,83 @@ export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Pr
 export async function checkReservation(meta: WorktreeMeta): Promise<void> {
   await checkPath(meta);
   const file = path.join(meta.path, '.git');
-  const stat = await fs.lstat(file);
-  if (!(await fs.lstat(meta.path)).isDirectory() || !stat.isFile() || stat.size > 100 ||
+  const stat = await fs.lstat(file, { bigint: true });
+  if (!(await fs.lstat(meta.path, { bigint: true })).isDirectory() || !stat.isFile() || stat.size > 100n ||
       await fs.readFile(file, 'utf8') !== marker(meta) || !(await reservationRef(meta)).present) {
     throw new Error('The project snapshot reservation changed');
   }
 }
 
+const markerSidecar = '._.git';
+
+async function isAppleDoubleMarkerSidecar(directory: string): Promise<boolean> {
+  const sidecar = path.join(directory, markerSidecar);
+  if (!(await fs.lstat(sidecar, { bigint: true })).isFile()) return false;
+  const handle = await fs.open(sidecar, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile()) return false;
+    const header = Buffer.alloc(50);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    if (bytesRead !== header.length || header.readUInt32BE(0) !== 0x00051607 ||
+        header.readUInt32BE(4) !== 0x00020000 || header.readUInt16BE(24) !== 2) return false;
+    const finderInfoOffset = header.readUInt32BE(30);
+    const finderInfoLength = header.readUInt32BE(34);
+    const resourceForkOffset = header.readUInt32BE(42);
+    const resourceForkLength = header.readUInt32BE(46);
+    return header.readUInt32BE(26) === 9 && finderInfoOffset === header.length && finderInfoLength >= 32 &&
+      header.readUInt32BE(38) === 2 && resourceForkOffset >= finderInfoOffset + finderInfoLength &&
+      BigInt(resourceForkOffset + resourceForkLength) <= stat.size;
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Promise<void> {
+  const reserved = await fs.lstat(meta.path, { bigint: true });
+  const checkDirectory = async () => {
+    await checkPath(meta);
+    const current = await fs.lstat(meta.path, { bigint: true });
+    if (!current.isDirectory() || current.dev !== reserved.dev || current.ino !== reserved.ino) {
+      throw new Error('The reserved project directory changed');
+    }
+  };
   await checkReservation(meta);
-  if ((await fs.readdir(meta.path)).length !== 1) throw new Error('The reserved directory contains files');
+  await checkDirectory();
+  const entries = await fs.readdir(meta.path);
+  if (entries.length !== 1 || entries[0] !== '.git') {
+    if (process.platform !== 'darwin' || entries.length !== 2 || !entries.includes('.git') ||
+        !entries.includes(markerSidecar) || !(await isAppleDoubleMarkerSidecar(meta.path))) {
+      throw new Error('The reserved directory contains files');
+    }
+    await checkReservation(meta);
+    await checkDirectory();
+  }
   guard();
   const file = path.join(meta.path, '.git');
   await fs.unlink(file);
   try {
-    await fs.rmdir(meta.path);
+    for (let attempt = 0; ; attempt++) {
+      if (attempt > 0 && !(await reservationRef(meta, guard)).present) {
+        throw new Error('The project snapshot reservation changed');
+      }
+      await checkDirectory();
+      if ((await fs.readdir(meta.path)).length !== 0) throw new Error('The reserved directory contains files');
+      guard();
+      try {
+        await fs.rmdir(meta.path);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || attempt >= 3 || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
+        await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+      }
+    }
   } catch (error) {
-    await fs.writeFile(file, marker(meta), { flag: 'wx' }).catch(() => undefined);
+    await checkDirectory().then(async () => {
+      if (process.platform === 'darwin' && (await fs.readdir(meta.path)).includes(markerSidecar)) return;
+      await fs.writeFile(file, marker(meta), { flag: 'wx', mode: 0o600 });
+    }).catch(() => undefined);
     throw error;
   }
 }

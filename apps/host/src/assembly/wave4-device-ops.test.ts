@@ -1,6 +1,7 @@
+import { fork } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
 import { createFileCallerCapture, currentFileDocument } from '../../../desktop/src/main/cindy-files/localFileActionsCore.js';
 import { answerCindyFileWindow, installCindyFileWindow, invokeCindyFileWindow } from '../../../desktop/src/main/cindy-files/cindyFileWindowCore.js';
 import { createPendingCindyInstallQueue } from '../../../desktop/src/main/cindy-brain/openFileInstallCore.js';
@@ -38,7 +39,11 @@ import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } fro
 import { hostAssemblySources } from './wiring/index.js';
 
 import { SETUP_SNAPSHOT_CHANNEL } from '@cindy/device-link';
+import type { SetupWriter } from '../../../desktop/src/main/setup-migration/setupExecutionCore.js';
 import { snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fixtures.js';
+import { createSetupTransferSource, requestSetupTransfer } from '../../../desktop/src/main/setup-migration/transfer.js';
+import { pack as packSkillZip } from '../../../desktop/src/main/skillhub/zipPacker.js';
+import { createOverrideSettingsFile, portableOverrideSettings } from '../../../desktop/src/main/maker-host/override-settings-file.js';
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import { answerSetupWindow, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -52,6 +57,7 @@ const status = 'maker:android:status';
 const sources = 'setup-migration:sources';
 const dismiss = 'setup-migration:dismiss';
 const reset = 'task-export-directory:reset';
+const taskManagement = 'task-management:request';
 const entries = HOST_IPC_FAMILIES['wave4-device-ops'];
 
 async function fixture(context: TestContext) {
@@ -454,7 +460,43 @@ test('native proxy does not replay a committed dismissal after losing the respon
   assert.equal((await read(f.migration)).suggestionDismissed, true);
 });
 
-async function setupWindows(t: TestContext) {
+test('task-management:request handles read, update, protect, reset and blocks wrong owner or hold over HTTP', async t => {
+  const f = await fixture(t);
+  const a = await f.open();
+  const stamp = { ownerId: f.owner.dataOwnerId!, ownerGeneration: f.owner.ownerGeneration };
+
+  assert.deepEqual(await ok(a.invoke(taskManagement, { operation: 'read' })), { enabled: true, days: 7 });
+  assert.deepEqual(await ok(a.invoke(taskManagement, {
+    operation: 'update',
+    owner: stamp,
+    patch: { enabled: false, days: 12 },
+  })), { enabled: false, days: 12 });
+  assert.equal(await ok(a.invoke(taskManagement, {
+    operation: 'protect',
+    value: { ...stamp, viewed: ['task-1'], drafts: [] },
+  })), undefined);
+  await rejected(a.invoke(taskManagement, {
+    operation: 'reset',
+    owner: { ownerId: 'wrong-owner', ownerGeneration: stamp.ownerGeneration },
+  }));
+  f.hold();
+  await rejected(a.invoke(taskManagement, { operation: 'read' }));
+  await rejected(a.invoke(taskManagement, { operation: 'reset', owner: stamp }));
+  f.state.held = false;
+  assert.deepEqual(await ok(a.invoke(taskManagement, { operation: 'reset', owner: stamp })), { enabled: true, days: 7 });
+
+  const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] } | undefined;
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(slow);
+    const sample = slow.first.find(ms => ms > 0);
+    assert.ok(sample);
+    t.diagnostic('seed=' + slow.seed + ' positive_ms=' + sample);
+  }
+});
+
+type SetupTransferPort = ReturnType<Parameters<typeof createSetupMigrationService>[0]['transfer']>;
+
+async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort, 'transfer' | 'importLocalSkill'>> = {}) {
   const f = await fixture(t);
   const client = new WebSocket(f.url.replace('http:', 'ws:') + '/control/platform/socket', {
     headers: { authorization: 'Bearer ' + f.token, 'x-cindy-host-instance': 'device-host' },
@@ -478,18 +520,40 @@ async function setupWindows(t: TestContext) {
   const unused = (): never => assert.fail('Unexpected migration effect');
   const state = {
     writes: [] as string[], progress: [] as string[], recent: true, now: 100,
-    beforeWrite: async () => {}, lost: false, generation: 1,
+    beforeWrite: async () => {}, beforeLookup: async () => {}, lost: false, generation: 1,
+    writer: undefined as SetupWriter | undefined, installed: new Set<string>(), checks: 0, plansReady: false, afterCheck: async () => {},
   };
-  const service = createSetupMigrationService({
+  const settingsPath = path.join(f.account, 'portable.json');
+  const openSettings = () => createOverrideSettingsFile({
+    filePath: () => settingsPath,
+    label: 'setup-readback',
+    defaults: { limit: 1 },
+    normalize: raw => ({ limit: (raw as { limit: number }).limit }),
+    log: { info() {}, warn() {} },
+  });
+  const settings = portableOverrideSettings(openSettings());
+  const layoutPath = path.join(f.account, 'layout.json');
+  const openLayout = () => createOverrideSettingsFile({
+    filePath: () => layoutPath,
+    label: 'setup-layout',
+    defaults: { width: 1, theme: 'light' },
+    normalize: raw => ({ width: (raw as { width: number }).width, theme: (raw as { theme: string }).theme }),
+    log: { info() {}, warn() {} },
+  });
+  const layoutFile = openLayout();
+  const layout = portableOverrideSettings(layoutFile);
+  const createService = () => createSetupMigrationService({
     platform: 'darwin', now: () => state.now, ownerKey: original, hostClient: true,
+    executionRoot: () => f.account,
     targetGhosts: () => [], catalog: async () => new Map(), marketNames: async () => new Set(),
     localSkills: async () => new Map(), providerIds: async () => new Set(), mcpIds: async () => new Set(),
     builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: unused,
     access: () => ({ remoteControlEnabled: false, keepAwake: false }),
     looksNew: async () => state.recent, legacyMigrated: () => false, checklistItemDone: () => false,
-    listDevices: unused, invokeRemote: unused, settingsGroups: [],
+    listDevices: unused, invokeRemote: unused, settingsGroups: [{ id: 'collaboration', settings }, { id: 'layout', settings: layout }],
     readState: () => store.readStrict(), writeState: unused,
-    updateState: (edit, check) => store.updateAtomic(({ value }) => edit(value), { assertWritable: check, preserveDefaults: true }),
+    updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value),
+      { assertWritable: check, preserveDefaults: true, publishLocked }),
     source: {
       platform: 'darwin', now: Date.now, settingsGroups: [], readRendererPrefs: unused, readPlugins: unused,
       pluginSetupReady: unused, readMarketSources: unused, readSkills: unused, readMcpServers: unused,
@@ -497,21 +561,28 @@ async function setupWindows(t: TestContext) {
       readHints: unused, readSshHosts: unused,
     },
     transfer: () => ({
-      transfer: unused, createProvider: unused, createMcpServer: unused, hasBuiltinKey: unused, storeBuiltinKey: unused,
+      transfer: port.transfer ?? unused, createProvider: unused, createMcpServer: unused, hasBuiltinKey: unused, storeBuiltinKey: unused,
       pluginInstanceKey: unused, storePluginSecrets: unused, generateSshKey: unused, addSshHost: unused,
+      importLocalSkill: port.importLocalSkill,
     }),
     apply: {
       marketNames: unused, addMarketSource: unused, pluginDetail: unused, installPlugin: unused,
       findGhost: () => null, setPluginEnabled: unused, setSkillEnabled: unused, pluginSetupMissing: unused,
-      findSkill: async () => null,
-      async installSkill(name) {
+      async findSkill(name) {
+        await state.beforeLookup();
+        return state.installed.has(name) ? { absolutePath: path.join(f.account, name),
+          version: '1', catalogScope: 'market', enabled: true } : null;
+      },
+      async installSkill(name, _scope, writer) {
+        state.writer = writer;
         await state.beforeWrite();
         state.writes.push(name);
         return { absolutePath: path.join(f.account, name) };
       },
     },
   });
-  installSetupWindow({
+  let service = createService();
+  const bind = () => installSetupWindow({
     service, owner: original,
     capture(sender) {
       const generation = state.generation;
@@ -519,6 +590,8 @@ async function setupWindows(t: TestContext) {
       return { senderId: sender.id, document: sender, generation, assertCurrent: check, assertDelivery: check };
     },
   });
+  bind();
+  const restart = () => { service = createService(); bind(); };
   async function window(id: number) {
     const api = await f.open();
     const controller = new AbortController();
@@ -536,8 +609,13 @@ async function setupWindows(t: TestContext) {
     }
     async function invoke(name: string, ...args: unknown[]) {
       return invokeSetupWindow(event, { id: api.doc, signal: controller.signal }, name, args, async payload => {
+        state.plansReady ||= !!(payload as { consume?: string }).consume;
         const response = await api.invoke(name, payload);
         if (response.status !== 200) throw Error(JSON.stringify(response.body));
+        if (name === preview && state.plansReady && (payload as { ticket?: string }).ticket) {
+          ++state.checks;
+          await state.afterCheck();
+        }
         if (state.lost) throw Error('Lost receipt');
         return response.body.result;
       });
@@ -551,7 +629,7 @@ async function setupWindows(t: TestContext) {
       apply: (request: unknown) => service.applyWindowRequest(request, id, unused, () => state.progress.push(api.doc)),
     };
   }
-  return { ...f, disconnect, a: await window(1), b: await window(2), effects: state };
+  return { ...f, restart, openSettings, settings, settingsPath, openLayout, layoutFile, layoutPath, ledger: path.join(f.account, 'setup-migration-apply.json'), disconnect, a: await window(1), b: await window(2), effects: state };
 }
 
 test('setup guide commits once on disk and dismissal shares the original owner file', async t => {
@@ -735,6 +813,9 @@ test('setup selected items settle independently but a partial attempt cannot be 
   assert.deepEqual(answer.results.map(item => item.outcome), ['done', 'failed']);
   await assert.rejects(f.a.apply(request));
   assert.equal(writes, 2);
+  const ledger = await read(f.ledger);
+  assert.deepEqual(ledger.current.effects.map((entry: { result: string }) => entry.result),
+    ['returned', 'unknown', 'returned']);
   assert.deepEqual(f.effects.writes, ['sample']);
 });
 
@@ -1001,4 +1082,692 @@ test('Cindy file checks hold just before index swap and verifies the committed i
   assert.deepEqual(await f.importFile(f.issue()), { type: 'invalid' });
   assert.ok(swapped);
   assert.equal(f.ui.broadcasts, 0);
+});
+
+test('setup drains the original writer before taking a new selection and invalidates earlier previews', async t => {
+  const f = await setupWindows(t);
+  const first = await f.a.plan();
+  const concurrent = await f.b.plan();
+  const stale = await f.b.plan();
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  f.effects.beforeWrite = async () => { entered.resolve(); await finish.promise; };
+  const writing = f.a.apply(first);
+  try {
+    await Promise.race([entered.promise, writing.then(() => assert.fail('writer never called'))]);
+    await assert.rejects(f.b.apply(concurrent));
+    assert.equal((await read(f.ledger)).current.effects[0].result, 'pending');
+    assert.deepEqual(f.effects.writes, []);
+  } finally {
+    finish.resolve();
+    await writing;
+  }
+  await assert.rejects(f.b.apply(stale));
+  assert.deepEqual(f.effects.writes, ['sample']);
+  const contents = await fs.readFile(f.ledger, 'utf8');
+  assert.doesNotMatch(contents, /sample|peer|synthetic-a|skill:|absolutePath/);
+  assert.equal(JSON.parse(contents).current.settled, true);
+});
+
+test('setup a hold cycle during lookup blocks dispatch even when resumed before the next effect', async t => {
+  const f = await setupWindows(t);
+  const plan = await f.a.plan();
+  f.effects.beforeLookup = async () => { f.hold(); f.state.held = false; };
+  await assert.rejects(f.a.apply(plan));
+  assert.deepEqual(f.effects.writes, []);
+  assert.deepEqual((await read(f.ledger)).current.effects, []);
+  await absent(f.migration);
+});
+
+test('setup disconnect after the first effect preserves uncertainty and requires a fresh preview', async t => {
+  const f = await setupWindows(t);
+  const skill = f.session.value.skills[0];
+  f.session.value = snapshot({ skills: [skill, { ...skill, name: 'second' }] });
+  const plan = await f.a.invoke(preview, 'peer') as { planId: string };
+  const selection = { planId: plan.planId, keys: ['skill:sample', 'skill:second'], approvedPluginKeys: [] };
+  f.effects.beforeWrite = async () => { ++f.session.epoch; };
+  await assert.rejects(f.a.apply(selection));
+  const interrupted = (await read(f.ledger)).current;
+  assert.equal(interrupted.settled, false);
+  assert.equal(interrupted.effects.length, 1);
+  assert.equal(interrupted.effects[0].result, 'pending');
+  assert.deepEqual(f.effects.progress, [f.a.api.doc]);
+  await absent(f.migration);
+  await assert.rejects(f.a.apply(selection));
+  f.effects.beforeWrite = async () => {};
+  const next = await f.b.invoke(preview, 'peer') as { planId: string };
+  assert.deepEqual(f.effects.writes, ['sample']);
+  await f.b.apply({ ...selection, planId: next.planId, keys: ['skill:second'] });
+  const receipt = await read(f.ledger);
+  assert.deepEqual(receipt.interrupted, interrupted);
+  assert.notEqual(receipt.current.run, interrupted.run);
+  assert.deepEqual(f.effects.writes, ['sample', 'second']);
+});
+
+for (const reason of ['navigation', 'owner', 'lease', 'window', 'stream'] as const) {
+  test('setup rejects late completion on ' + reason + ' retirement', async t => {
+    const f = await setupWindows(t);
+    const plan = await f.a.plan();
+    f.effects.beforeWrite = async () => {
+      switch (reason) {
+        case 'navigation': f.a.controller.abort(); break;
+        case 'owner': f.switchOwner('synthetic-b'); break;
+        case 'lease': await f.release(); break;
+        case 'window': await f.a.api.retire(); break;
+        case 'stream': f.disconnect(); break;
+      }
+    };
+    await assert.rejects(f.a.apply(plan));
+    assert.deepEqual(f.effects.writes, ['sample']);
+    assert.deepEqual(f.effects.progress, [f.a.api.doc]);
+    assert.equal((await read(f.ledger)).current.effects[0].result, 'pending');
+    await absent(f.migration);
+  });
+}
+
+test('setup lost final reply cannot roll back or repeat a settled run', async t => {
+  const f = await setupWindows(t);
+  const plan = await f.a.plan();
+  const rename = sync.renameSync;
+  let delay = 0;
+  t.mock.method(sync, 'renameSync', (from: string, to: string) => {
+    const start = performance.now();
+    rename(from, to);
+    if (to === f.ledger) delay = performance.now() - start;
+  });
+  f.effects.afterCheck = async () => {
+    if (sync.existsSync(f.ledger) && (await read(f.ledger)).current.settled) f.effects.lost = true;
+  };
+  await assert.rejects(f.a.apply(plan), /Lost receipt/);
+  assert.ok(f.effects.checks > 1);
+  assert.equal((await read(f.migration)).lastRun.sourceDeviceId, 'peer');
+  const receipt = (await read(f.ledger)).current;
+  assert.equal(receipt.settled, true);
+  assert.deepEqual(receipt.effects.map((entry: { result: string }) => entry.result), ['returned', 'returned']);
+  f.effects.lost = false;
+  await assert.rejects(f.a.apply(plan));
+  assert.deepEqual(f.effects.writes, ['sample']);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(Reflect.has(rename, Symbol.for('cindy.testSlowFs')));
+    assert.ok(delay > 0);
+    t.diagnostic('setup seed=' + process.env.CINDY_TEST_SLOW_FS_SEED + ' pid=' + process.pid +
+      ' setup-migration-apply.json renameMs=' + delay.toFixed(3));
+  }
+});
+
+test('setup unreadable receipt cannot be replaced by a concurrent or fresh attempt', async t => {
+  const f = await setupWindows(t);
+  const request = await f.a.plan();
+  await fs.writeFile(f.ledger, '{"current":');
+  await assert.rejects(f.a.apply(request));
+  await assert.rejects(f.b.plan());
+  assert.equal(await fs.readFile(f.ledger, 'utf8'), '{"current":');
+  assert.deepEqual(f.effects.writes, []);
+});
+
+test('setup new preview cannot redispatch an unresolved operation without reconciliation', async t => {
+  const f = await setupWindows(t);
+  const first = await f.a.plan();
+  f.effects.beforeWrite = async () => { ++f.session.epoch; };
+  await assert.rejects(f.a.apply(first));
+  assert.deepEqual(f.effects.writes, ['sample']);
+  const prior = (await read(f.ledger)).current;
+  assert.equal(prior.effects[0].result, 'pending');
+  f.effects.beforeWrite = async () => {};
+  const next = await f.b.plan();
+  assert.notEqual(first.planId, next.planId);
+  const retry = await f.b.apply(next);
+  assert.deepEqual(f.effects.writes, ['sample']);
+  assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+});
+
+test('setup a no-write interruption cannot hide a prior unresolved dispatch from the ledger', async t => {
+  const f = await setupWindows(t);
+  const first = await f.a.plan();
+  f.effects.beforeWrite = async () => { ++f.session.epoch; };
+  await assert.rejects(f.a.apply(first));
+  const prior = (await read(f.ledger)).current;
+  assert.equal(prior.effects[0].result, 'pending');
+  f.effects.beforeWrite = async () => {};
+  const second = await f.b.plan();
+  f.effects.beforeLookup = async () => { f.hold(); f.state.held = false; };
+  await assert.rejects(f.b.apply(second));
+  const mid = await read(f.ledger);
+  assert.deepEqual(mid.interrupted, prior);
+  assert.equal(mid.current.effects.length, 0);
+  f.effects.beforeLookup = async () => {};
+  const skill = f.session.value.skills[0];
+  f.session.value = snapshot({ skills: [skill, { ...skill, name: 'second' }] });
+  const next = await f.a.invoke(preview, 'peer') as { planId: string };
+  await f.a.apply({ planId: next.planId, keys: ['skill:second'], approvedPluginKeys: [] });
+  assert.deepEqual(f.effects.writes, ['sample', 'second']);
+  const ledger = await read(f.ledger);
+  assert.deepEqual(ledger.interrupted, prior);
+});
+
+test('setup restart verifies the previous target before releasing an uncertain installation', async t => {
+  const f = await setupWindows(t);
+  f.effects.beforeWrite = async () => { ++f.session.epoch; };
+  await assert.rejects(f.a.apply(await f.a.plan()));
+  f.restart();
+  f.effects.beforeWrite = async () => {};
+  f.effects.installed.add('sample');
+  f.effects.beforeLookup = async () => { ++f.session.epoch; };
+  await assert.rejects(f.b.apply(await f.b.plan()));
+  assert.equal((await read(f.ledger)).interrupted.effects[0].result, 'pending');
+  f.effects.beforeLookup = async () => {};
+  const skill = f.session.value.skills[0];
+  f.session.value = snapshot({ skills: [{ ...skill, version: '2' }] });
+  assert.equal((await f.b.apply(await f.b.plan())).results[0].outcome, 'failed');
+  f.session.value = snapshot({ skills: [skill] });
+  const confirmed = await f.b.apply(await f.b.plan());
+  assert.equal(confirmed.results[0].outcome, 'skipped');
+  assert.deepEqual(f.effects.writes, ['sample']);
+  f.restart();
+  f.effects.installed.clear();
+  assert.equal((await f.a.apply(await f.a.plan())).results[0].outcome, 'done');
+  assert.deepEqual(f.effects.writes, ['sample', 'sample']);
+});
+
+test('setup a returned result with no matching domain readback cannot be replayed after restart', async t => {
+  const f = await setupWindows(t);
+  await f.a.apply(await f.a.plan());
+  const original = (await read(f.ledger)).current;
+  assert.equal(original.settled, true);
+  assert.equal(original.effects[0].result, 'returned');
+  f.restart();
+  const retry = await f.b.apply(await f.b.plan());
+  assert.equal(retry.results[0].code, 'PRECONDITION_FAILED');
+  assert.deepEqual(f.effects.writes, ['sample']);
+});
+
+function priorRun(source: string, key: string) {
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+  return { run: randomUUID(), settled: false, source: hash(source),
+    effects: [{ key: hash(key), result: 'pending' }] };
+}
+
+test('setup legacy main and backup both survive interleaved attempts across devices and selections', async t => {
+  const f = await setupWindows(t);
+  const first = priorRun('peer', 'skill:sample');
+  const second = priorRun('peer', 'skill:second');
+  const third = priorRun('other', 'skill:third');
+  await fs.writeFile(f.ledger, JSON.stringify({ current: second, interrupted: third }));
+  await fs.writeFile(f.ledger + '.bak', JSON.stringify({ current: first }));
+  const skill = f.session.value.skills[0];
+  const names = ['sample', 'second', 'third'];
+  f.session.value = snapshot({ skills: names.map(name => ({ ...skill, name })) });
+  const select = async () => {
+    const plan = await f.b.invoke(preview, 'peer') as { planId: string };
+    return f.b.apply({ planId: plan.planId, keys: names.map(name => 'skill:' + name), approvedPluginKeys: [] });
+  };
+  assert.deepEqual((await select()).results.map(item => item.outcome), ['failed', 'failed', 'done']);
+  f.restart();
+  assert.deepEqual((await select()).results.map(item => item.outcome), ['failed', 'failed', 'failed']);
+  assert.deepEqual(f.effects.writes, ['third']);
+  const ledger = await read(f.ledger);
+  for (const prior of [first, second, third]) {
+    assert.deepEqual([ledger.interrupted, ...ledger.outstanding].find(entry => entry.run === prior.run), prior);
+  }
+});
+
+test('setup refuses a malformed backup and exhausted recovery budget without evicting older effects', async t => {
+  const f = await setupWindows(t);
+  const prior = priorRun('peer', 'skill:older');
+  const contents = JSON.stringify({ current: prior });
+  await fs.writeFile(f.ledger, contents);
+  await fs.writeFile(f.ledger + '.bak', '{}');
+  await assert.rejects(f.a.plan());
+  const backup = priorRun('peer', 'skill:extra');
+  backup.effects = Array.from({ length: 8192 }, (_, i) => priorRun('peer', 'skill:' + i).effects[0]);
+  const previous = JSON.stringify({ current: backup });
+  await fs.writeFile(f.ledger + '.bak', previous);
+  await assert.rejects(f.a.apply(await f.a.plan()));
+  assert.equal(await fs.readFile(f.ledger, 'utf8'), contents);
+  assert.equal(await fs.readFile(f.ledger + '.bak', 'utf8'), previous);
+  assert.deepEqual(f.effects.writes, []);
+});
+
+for (const change of ['hold', 'device', 'owner'] as const) {
+  test('setup final receipt checks ' + change + ' after durable settlement', async t => {
+    const f = await setupWindows(t);
+    const plan = await f.a.plan();
+    let committed = false;
+    f.state.beforeSend = async () => {
+      if (!sync.existsSync(f.ledger) || !(await read(f.ledger)).current.settled) return;
+      committed = true;
+      if (change === 'hold') f.hold();
+      if (change === 'device') f.session.epoch++;
+      if (change === 'owner') f.switchOwner('synthetic-b');
+    };
+    if (change === 'hold') assert.equal((await f.a.apply(plan)).results[0].outcome, 'done');
+    else await assert.rejects(f.a.apply(plan));
+    assert.ok(committed);
+    assert.deepEqual(f.effects.writes, ['sample']);
+    assert.equal((await read(f.ledger)).current.settled, true);
+    await assert.rejects(f.a.apply(plan));
+  });
+}
+
+test('setup a competing ledger change before dispatch is not overwritten', async t => {
+  const f = await setupWindows(t);
+  const prior = priorRun('peer', 'skill:foreign');
+  const bytes = JSON.stringify({ current: prior });
+  f.effects.beforeLookup = async () => { await fs.writeFile(f.ledger, bytes); };
+  await assert.rejects(f.a.apply(await f.a.plan()));
+  assert.deepEqual(f.effects.writes, []);
+  assert.equal(await fs.readFile(f.ledger, 'utf8'), bytes);
+});
+
+test('setup pending provider cannot fall back to the renderer or suppress an independent skill', async t => {
+  const f = await setupWindows(t);
+  const prior = priorRun('peer', 'provider:demo');
+  await fs.writeFile(f.ledger, JSON.stringify({ current: prior }));
+  f.session.value = snapshot({ skills: f.session.value.skills, providers: [
+    { id: 'demo', name: 'Demo', auth: 'apiKey', config: { id: 'demo' } },
+  ] });
+  const selection = await f.a.plan();
+  const result = await f.a.apply({ ...selection, keys: [...selection.keys, 'provider:demo'] });
+  assert.deepEqual(result.handledKeys, ['provider:demo']);
+  assert.deepEqual(result.results.find(item => item.key === 'provider:demo'),
+    { key: 'provider:demo', outcome: 'failed', code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(f.effects.writes, ['sample']);
+  assert.deepEqual((await read(f.ledger)).interrupted, prior);
+});
+
+test('setup reconciles under the settings lock without trusting stale preferences or overwriting a later choice', async t => {
+  const f = await setupWindows(t);
+  const rename = sync.renameSync;
+  let delay = 0;
+  let writes = 0;
+  t.mock.method(sync, 'renameSync', (from: string, to: string) => {
+    const start = performance.now();
+    rename(from, to);
+    if (to === f.settingsPath) {
+      if (++writes === 1) delay = performance.now() - start;
+    }
+  });
+  f.session.value = snapshot({ settings: [{ id: 'collaboration', values: { limit: 3 } }] });
+  const apply = async () => {
+    const { planId } = await f.a.invoke(preview, 'peer') as { planId: string };
+    return f.a.apply({ planId, keys: ['settings:collaboration'], approvedPluginKeys: [] });
+  };
+  assert.equal((await apply()).results[0].outcome, 'done');
+  assert.equal(writes, 1);
+  assert.deepEqual(f.settings.readCustomized(), { limit: 3 });
+  await f.openSettings().writePatchAtomic({ limit: 9 });
+  assert.equal((await apply()).results[0].outcome, 'failed');
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 9 });
+  await f.openSettings().writePatchAtomic({ limit: 3 });
+  assert.equal((await apply()).results[0].outcome, 'skipped');
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  assert.equal(writes, 3);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(Reflect.has(rename, Symbol.for('cindy.testSlowFs')));
+    assert.ok(delay > 0);
+    t.diagnostic('setup seed=' + process.env.CINDY_TEST_SLOW_FS_SEED + ' pid=' + process.pid +
+      ' portable.json renameMs=' + delay.toFixed(3));
+  }
+});
+
+for (const boundary of ['settings', 'summary'] as const) {
+  for (const revoke of ['hold', 'device'] as const) {
+    test('setup revalidates ' + revoke + ' after acquiring the ' + boundary + ' writer', async t => {
+      const f = await setupWindows(t);
+      f.session.value = snapshot({ settings: [{ id: 'collaboration', values: { limit: 3 } }] });
+      const { planId } = await f.a.invoke(preview, 'peer') as { planId: string };
+      const target = boundary === 'settings' ? f.settingsPath : f.migration;
+      const open = fs.open;
+      let changed = false;
+      t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+        const handle = await open(...args);
+        if (args[0] === target + '.lock' && args[1] === 'wx') {
+          changed = true;
+          if (revoke === 'device') f.session.epoch++;
+          else { f.hold(); f.state.held = false; }
+        }
+        return handle;
+      });
+      await assert.rejects(f.a.apply({ planId, keys: ['settings:collaboration'], approvedPluginKeys: [] }));
+      assert.equal(changed, true);
+      await absent(target);
+      assert.equal((await read(f.ledger)).current.settled, false);
+      if (boundary === 'summary') assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+    });
+  }
+}
+
+test('setup delivers once when hold starts at the summary rename', async t => {
+  const f = await setupWindows(t);
+  const plan = await f.a.plan();
+  const rename = sync.renameSync;
+  let publications = 0;
+  t.mock.method(sync, 'renameSync', (from: string, to: string) => {
+    rename(from, to);
+    if (to === f.migration) { publications++; f.hold(); }
+  });
+  assert.equal((await f.a.apply(plan)).results[0].outcome, 'done');
+  assert.equal(publications, 1);
+  assert.equal((await read(f.ledger)).current.settled, true);
+  assert.equal((await read(f.migration)).lastRun.sourceDeviceId, 'peer');
+  f.state.held = false;
+  await assert.rejects(f.a.apply(plan));
+  assert.deepEqual(f.effects.writes, ['sample']);
+});
+
+test('setup excludes a live writer in another process and recovers after exit between publish and receipt', async t => {
+  const f = await setupWindows(t);
+  f.session.value = snapshot({ settings: [{ id: 'collaboration', values: { limit: 3 } }] });
+  const previewSettings = async () => {
+    const { planId } = await f.a.invoke(preview, 'peer') as { planId: string };
+    return { planId, keys: ['settings:collaboration'], approvedPluginKeys: [] };
+  };
+  const old = await previewSettings();
+  const worker = new URL('../test-support/setup-migration-process.ts', import.meta.url);
+  const child = fork(worker, [f.account], {
+    execArgv: [...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', './src/loaders/test-slow-fs.ts'] : []),
+      '--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const exit = once(child, 'exit');
+  try {
+    const [state] = await Promise.race([once(child, 'message'), exit]);
+    assert.equal(state, 'published');
+    assert.equal((await read(f.ledger)).current.effects[0].result, 'pending');
+    assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+    await assert.rejects(f.a.apply(old), { code: 'PRECONDITION_FAILED' });
+    await assert.rejects(previewSettings());
+  } finally {
+    if (child.connected) child.disconnect();
+    assert.deepEqual(await exit, [0, null]);
+  }
+  const lock = f.ledger + '.lock';
+  const past = new Date(Date.now() - 60_000);
+  await fs.utimes(lock, past, past);
+  const original = await fs.stat(f.settingsPath, { bigint: true });
+  f.restart();
+  const next = await f.a.apply(await previewSettings());
+  assert.equal(next.results[0].outcome, 'skipped');
+  assert.equal((await read(f.ledger)).current.settled, true);
+  assert.equal((await read(f.ledger)).interrupted, undefined);
+  const recovered = await fs.stat(f.settingsPath, { bigint: true });
+  assert.equal(recovered.ino, original.ino);
+  assert.equal(recovered.mtimeNs, original.mtimeNs);
+  await absent(lock);
+});
+
+test('setup install guard expires with the effect and rechecks a changed peer before install', async t => {
+  const f = await setupWindows(t);
+  f.effects.beforeWrite = async () => {
+    const writer = f.effects.writer;
+    assert.ok(writer);
+    writer.assertCurrent();
+    await writer.check();
+    f.session.epoch++;
+    await writer.check();
+  };
+  await assert.rejects(f.a.apply(await f.a.plan()));
+  assert.deepEqual(f.effects.writes, []);
+  const writer = f.effects.writer;
+  assert.ok(writer);
+  assert.throws(writer.assertCurrent);
+  await assert.rejects(writer.check());
+  assert.equal((await read(f.ledger)).current.effects[0].result, 'pending');
+  await absent(f.migration);
+});
+
+test('setup hold after settings publication prevents the next write and resumes by locked readback', async t => {
+  const f = await setupWindows(t);
+  f.session.value = snapshot({ settings: [{ id: 'collaboration', values: { limit: 3 } }] });
+  const apply = async () => {
+    const { planId } = await f.a.invoke(preview, 'peer') as { planId: string };
+    return f.a.apply({ planId, keys: ['settings:collaboration'], approvedPluginKeys: [] });
+  };
+  let interrupted = false;
+  f.state.beforeSend = async () => {
+    if (!interrupted && sync.existsSync(f.settingsPath)) {
+      interrupted = true;
+      f.hold();
+    }
+  };
+  await assert.rejects(apply());
+  assert.ok(interrupted);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  await absent(f.migration);
+  const original = await fs.stat(f.settingsPath, { bigint: true });
+  f.state.held = false;
+  f.restart();
+  assert.equal((await apply()).results[0].outcome, 'skipped');
+  assert.equal((await fs.stat(f.settingsPath, { bigint: true })).mtimeNs, original.mtimeNs);
+  assert.equal((await read(f.ledger)).current.settled, true);
+});
+
+async function layoutWindows(t: TestContext) {
+  const f = await setupWindows(t);
+  f.session.value = snapshot({ settings: [{ id: 'layout', values: { width: 5, theme: 'dark' } }] });
+  const customized = () => portableOverrideSettings(f.openLayout()).readCustomized();
+  const request = (planId: string) => ({ planId, keys: ['settings:layout'], approvedPluginKeys: [] });
+  const migrate = async (window: typeof f.a = f.a) => {
+    const plan = await window.invoke(preview, 'peer') as import('../../../desktop/src/shared/setupMigration.js').SetupMigrationPlan;
+    const state = plan.settings.find(item => item.key === 'settings:layout')?.state;
+    return { state, results: (await window.apply(request(plan.planId))).results };
+  };
+  await f.layoutFile.writePatchAtomic({ theme: 'blue' });
+  const first = await migrate();
+  assert.equal(first.state, 'ready');
+  assert.deepEqual(first.results, [{ key: 'settings:layout', outcome: 'done' }]);
+  assert.deepEqual(customized(), { width: 5, theme: 'blue' });
+  await f.layoutFile.writePatchAtomic({ theme: 'light' });
+  assert.deepEqual(customized(), { width: 5 });
+  return { ...f, customized, migrate, request };
+}
+
+test('setup a key kept during migration and later cleared to default is migrated again like the desktop main line', async t => {
+  const f = await layoutWindows(t);
+  const second = await f.migrate();
+  assert.equal(second.state, 'ready');
+  assert.deepEqual(second.results, [{ key: 'settings:layout', outcome: 'done' }]);
+  assert.deepEqual(f.customized(), { width: 5, theme: 'dark' });
+  assert.equal((await read(f.ledger)).current.settled, true);
+  const third = await f.migrate();
+  assert.deepEqual(third.results, [{ key: 'settings:layout', outcome: 'skipped' }]);
+  assert.deepEqual(f.customized(), { width: 5, theme: 'dark' });
+  assert.doesNotMatch(await fs.readFile(f.ledger, 'utf8'), /width|theme|dark|blue|layout/);
+});
+
+for (const change of ['reverted', 'edited', 'source', 'legacy'] as const) {
+  test('setup an earlier settings receipt is still refused when the migrated value was ' + change, async t => {
+    const f = await layoutWindows(t);
+    let expected: Record<string, unknown> = { width: 5 };
+    if (change === 'reverted') {
+      await f.layoutFile.writePatchAtomic({ width: 1 });
+      expected = {};
+    }
+    if (change === 'edited') {
+      await f.layoutFile.writePatchAtomic({ width: 7 });
+      expected = { width: 7 };
+    }
+    if (change === 'source') f.session.value = snapshot({ settings: [{ id: 'layout', values: { width: 6, theme: 'dark' } }] });
+    if (change === 'legacy') {
+      const ledger = await read(f.ledger);
+      assert.ok(ledger.current.effects.some((entry: { written?: string[] }) => entry.written?.length === 1));
+      for (const run of [ledger.current, ledger.interrupted, ...(ledger.outstanding ?? [])]) {
+        for (const entry of run?.effects ?? []) delete entry.written;
+      }
+      await fs.writeFile(f.ledger, JSON.stringify(ledger), { mode: 0o600 });
+    }
+    const before = await fs.readFile(f.layoutPath).catch(() => null);
+    const second = await f.migrate();
+    assert.equal(second.state, 'ready');
+    assert.deepEqual(second.results, [{ key: 'settings:layout', outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    assert.deepEqual(f.customized(), expected);
+    assert.deepEqual(await fs.readFile(f.layoutPath).catch(() => null), before);
+  });
+}
+
+test('setup the resumed write for a cleared kept key stops on an account switch at the settings writer', async t => {
+  const f = await layoutWindows(t);
+  const open = fs.open;
+  let locks = 0;
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] === f.layoutPath + '.lock' && args[1] === 'wx' && ++locks === 2) f.switchOwner('synthetic-b');
+    return handle;
+  });
+  const before = await fs.readFile(f.layoutPath).catch(() => null);
+  await assert.rejects(f.migrate());
+  assert.equal(locks, 2);
+  assert.deepEqual(f.customized(), { width: 5 });
+  assert.deepEqual(await fs.readFile(f.layoutPath).catch(() => null), before);
+  assert.equal((await read(f.ledger)).current.settled, false);
+});
+
+test('setup the resumed write for a cleared kept key excludes a concurrent attempt and writes once', async t => {
+  const f = await layoutWindows(t);
+  const first = await f.a.invoke(preview, 'peer') as { planId: string };
+  const concurrent = await f.b.invoke(preview, 'peer') as { planId: string };
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const open = fs.open;
+  let locks = 0;
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] === f.layoutPath + '.lock' && args[1] === 'wx' && ++locks === 2) {
+      entered.resolve();
+      await finish.promise;
+    }
+    return handle;
+  });
+  const writing = f.a.apply(f.request(first.planId));
+  try {
+    await Promise.race([entered.promise, writing.then(() => assert.fail('resumed write never started'))]);
+    await assert.rejects(f.b.apply(f.request(concurrent.planId)));
+    assert.deepEqual(f.customized(), { width: 5 });
+  } finally {
+    finish.resolve();
+  }
+  assert.deepEqual((await writing).results, [{ key: 'settings:layout', outcome: 'done' }]);
+  assert.deepEqual(f.customized(), { width: 5, theme: 'dark' });
+  assert.deepEqual((await f.migrate(f.b)).results, [{ key: 'settings:layout', outcome: 'skipped' }]);
+  assert.deepEqual(f.customized(), { width: 5, theme: 'dark' });
+});
+
+async function peerTransferWindows(t: TestContext) {
+  const source = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'setup-peer-source-')));
+  t.after(() => fs.rm(source, { recursive: true, force: true }));
+  await fs.mkdir(path.join(source, 'sample'));
+  await fs.writeFile(path.join(source, 'sample', 'SKILL.md'), '---\nname: sample\ndescription: Synthetic\n---\nSynthetic sample\n');
+  const wire = {
+    allow: false, confirms: 0, packs: 0, requests: 0, installs: [] as string[],
+    fail: undefined as undefined | ((action: string, reply: () => Promise<unknown>) => Promise<unknown>),
+  };
+  const peer = createSetupTransferSource({
+    ownerKey: () => 'synthetic-peer', requesterName: async () => 'This', describeSecrets: async () => [],
+    describeSshHosts: async () => [], describeSkills: async names => [...names],
+    async packSkill(name) {
+      wire.packs++;
+      return packSkillZip(path.join(source, name), { timeoutMs: 30_000 });
+    },
+    sshKeyFingerprint: () => null,
+    async confirm() {
+      wire.confirms++;
+      return wire.allow;
+    },
+    collectSecrets: async () => assert.fail('Unexpected secrets'), authorizeSsh: async () => assert.fail('Unexpected SSH'),
+  });
+  const answer = async (op: unknown) => {
+    try {
+      return await peer(op, 'controller');
+    } catch (error) {
+      const code = /\b(?:SETUP|SKILL)_[A-Z0-9_]+\b/.exec((error as Error).message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
+      throw Object.assign(new Error(`[${code}] setup transfer unavailable`), { code: 'IPC_ERROR' });
+    }
+  };
+  const f = await setupWindows(t, {
+    transfer: input => requestSetupTransfer({
+      randomId: randomUUID,
+      invoke: async (_target, op) => {
+        const action = (op as { action: string }).action;
+        if (action === 'transfer') wire.requests++;
+        return wire.fail ? wire.fail(action, () => answer(op)) : answer(op);
+      },
+    }, { deviceId: 'peer', ...input }),
+    async importLocalSkill(name, archive) {
+      assert.ok(archive.length > 0);
+      wire.installs.push(name);
+      return { absolutePath: path.join(source, 'installed', name) };
+    },
+  });
+  f.session.value = snapshot({ transfer: 2, skills: [
+    { name: 'sample', version: null, enabled: true, catalogScope: null, origin: null },
+  ] });
+  const ledger = async () => (await read(f.ledger)) as {
+    current: { settled: boolean; effects: { key: string; result: string }[] };
+  };
+  const step = async () => (await ledger()).current.effects.find(entry => entry.key === createHash('sha256').update('transfer|skill:sample').digest('hex'))?.result;
+  return { ...f, wire, ledger, step };
+}
+
+test('setup a refusal on the source computer lets a fresh preview ask again and installs the Skill once', async t => {
+  const f = await peerTransferWindows(t);
+  const first = await f.a.plan();
+  const refused = await f.a.apply(first);
+  assert.deepEqual(refused.results, [{ key: 'skill:sample', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' }]);
+  assert.deepEqual([f.wire.requests, f.wire.confirms, f.wire.packs, f.wire.installs.length], [1, 1, 0, 0]);
+  assert.equal(await f.step(), 'returned');
+  assert.equal((await f.ledger()).current.settled, true);
+  f.wire.allow = true;
+  const again = await f.b.plan();
+  assert.notEqual(again.planId, first.planId);
+  const retry = await f.b.apply(again);
+  assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'done' }]);
+  assert.deepEqual([f.wire.requests, f.wire.confirms, f.wire.packs], [2, 2, 1]);
+  assert.deepEqual(f.wire.installs, ['sample']);
+  assert.ok((await f.ledger()).current.effects.every(entry => entry.result === 'returned'));
+});
+
+for (const [name, code, message, allowed] of [
+  ['a timeout that mentions the refusal', 'INVOKE_TIMEOUT', 'lost response while waiting for SETUP_TRANSFER_DECLINED or acceptance', false],
+  ['a reset link that mentions the refusal', 'PEER_RESET', 'lost response while waiting for SETUP_TRANSFER_DECLINED or acceptance', false],
+  ['a plain timeout', 'INVOKE_TIMEOUT', 'lost response', false],
+  ['a lost reply after the source allowed', 'INVOKE_TIMEOUT', 'lost response after SETUP_TRANSFER_DECLINED', true],
+  ['an unreadable reply after the source allowed', 'IPC_ERROR', '[INTERNAL] invalid invoke result transfer: SETUP_TRANSFER_DECLINED', true],
+] as const) {
+  test(`setup ${name} stays unknown and is not requested again after a fresh preview`, async t => {
+    const f = await peerTransferWindows(t);
+    f.wire.allow = allowed;
+    f.wire.fail = async (action, reply) => {
+      if (action !== 'transfer') return reply();
+      if (allowed) await reply();
+      throw Object.assign(new Error(message), { code });
+    };
+    const first = await f.a.plan();
+    const answer = await f.a.apply(first);
+    assert.equal(answer.results[0].outcome, 'failed');
+    assert.equal(await f.step(), 'unknown');
+    const again = await f.b.plan();
+    assert.notEqual(again.planId, first.planId);
+    const retry = await f.b.apply(again);
+    assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    assert.deepEqual([f.wire.requests, f.wire.confirms, f.wire.installs.length], [1, allowed ? 1 : 0, 0]);
+  });
+}
+
+test('setup a refusal while fetching an allowed Skill does not reuse the old approval on the next preview', async t => {
+  const f = await peerTransferWindows(t);
+  f.wire.allow = true;
+  f.wire.fail = async (action, reply) => {
+    if (action !== 'skill-chunk') return reply();
+    f.wire.fail = undefined;
+    throw Object.assign(new Error('[SETUP_TRANSFER_DECLINED] setup transfer unavailable'), { code: 'IPC_ERROR' });
+  };
+  const first = await f.a.plan();
+  const refused = await f.a.apply(first);
+  assert.deepEqual(refused.results, [{ key: 'skill:sample', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' }]);
+  assert.equal(await f.step(), 'returned');
+  assert.deepEqual(f.wire.installs, []);
+  const again = await f.b.plan();
+  const retry = await f.b.apply(again);
+  assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'done' }]);
+  assert.deepEqual([f.wire.requests, f.wire.confirms], [2, 2]);
+  assert.deepEqual(f.wire.installs, ['sample']);
 });

@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
 
+import { Switch } from '@/components/ui/switch';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   Copy,
@@ -17,6 +18,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 
 import { basename, cn } from '@/lib/utils';
+import { useLiveView } from '@/lib/liveView';
 import { createLogger } from '@/lib/logger';
 import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
 import { prefillThemeCreatorDraft } from '@/lib/themeCreatorDraft';
@@ -390,6 +392,7 @@ function FontSizeRow({
 }
 
 export function AppearanceSection() {
+  const liveView = useLiveView();
   const navigate = useNavigate();
   const { theme, setTheme, familyId, setFamily } = useTheme();
   const {
@@ -861,6 +864,22 @@ export function AppearanceSection() {
               }
             />
 
+            {liveView.available && (
+              <SettingsRow
+                id={appearanceSettings.liveView.targetId}
+                title={t(appearanceSettings.liveView.titleKey)}
+                hint={<span id="live-view-hint">{t(appearanceSettings.liveView.descriptionKey)}</span>}
+                trailing={
+                  <Switch
+                    data-setting-id={appearanceSettings.liveView.id}
+                    aria-label={t(appearanceSettings.liveView.titleKey)}
+                    aria-describedby="live-view-hint"
+                    checked={liveView.enabled}
+                    onCheckedChange={liveView.toggle}
+                  />
+                }
+              />
+            )}
             <LayoutResetControl />
             <ChatLayoutSettings />
           </SettingsCard>

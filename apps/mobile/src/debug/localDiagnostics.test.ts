@@ -26,6 +26,7 @@ vi.mock("expo-file-system", () => ({
     uri = "file:///cache/cindy-diagnostics.json";
     exists = true;
     write = files.write;
+    writeSync = files.write;
     delete = files.remove;
   },
   Paths: { cache: "file:///cache" },
@@ -539,6 +540,129 @@ describe("local journal persistence", () => {
       expect(JSON.parse(storage.setItem.mock.calls[0]![1]).enabled).toBe(false);
     } finally {
       stop();
+    }
+  });
+
+  it("includes stored native crashes in upload snapshot and export even when debug recording is off, and clears them on clearDiagnostics", async () => {
+    vi.stubEnv("EXPO_PUBLIC_CINDY_DIAGNOSTICS", "");
+    const native = await import("./nativeCrashDiagnostics");
+    const clearNative = vi.fn(async () => true);
+    const crashAt = Date.now() - 5_000;
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () =>
+          JSON.stringify([
+            {
+              id: "exit:1:700",
+              source: "exit_info",
+              timestampMs: crashAt,
+              pid: 700,
+              reason: "native_crash",
+              status: 11,
+              foreground: true,
+              pssBucket: "256m-512m",
+              detailTrace: "native-tombstone: SIGSEGV, libhermes.so",
+              autoReported: false,
+            },
+          ]),
+        clearStoredCrashes: clearNative,
+      }),
+      launchStorage: null,
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      const snapshot = await log.diagnosticSnapshot();
+      expect(log.diagnosticsEnabled()).toBe(false);
+      expect(snapshot).toEqual([
+        {
+          at: crashAt,
+          event: "native crash",
+          fields: {
+            exitId: "exit:1:700",
+            source: "exit_info",
+            reason: "native_crash",
+            status: 11,
+            foreground: "true",
+            sizeBucket: "256m-512m",
+            trace: "native-tombstone: SIGSEGV, libhermes.so",
+          },
+        },
+      ]);
+
+      await log.exportDiagnostics();
+      expect(files.write).toHaveBeenCalledTimes(1);
+      expect(String(files.write.mock.calls[0]![0])).toContain("native-tombstone: SIGSEGV, libhermes.so");
+
+      await log.clearDiagnostics();
+      expect(clearNative).toHaveBeenCalledTimes(1);
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
+  });
+
+  it("retains distinct native exits with the same timestamp and reason", async () => {
+    const native = await import("./nativeCrashDiagnostics");
+    const timestampMs = Date.now() - 5000;
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () => JSON.stringify([1, 2, 2].map(pid => ({
+          id: `exit:${timestampMs}:${pid}`, pid, timestampMs, source: "exit_info", reason: "signaled", status: 9,
+        }))),
+      }),
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      expect((await log.diagnosticSnapshot()).map(item => item.fields.exitId)).toEqual([
+        `exit:${timestampMs}:1`, `exit:${timestampMs}:2`,
+      ]);
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null });
+    }
+  });
+
+  it("retains older stored crashes in diagnosticSnapshot even when 500 newer routine events exist", async () => {
+    const now = Date.now();
+    const crashAt = now - 60_000;
+    storage.getItem.mockResolvedValue(
+      JSON.stringify({
+        enabled: true,
+        events: Array.from({ length: 500 }, (_, index) => ({
+          at: now - 10_000 + index,
+          event: "app active",
+          fields: {},
+        })),
+      }),
+    );
+    const native = await import("./nativeCrashDiagnostics");
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () =>
+          JSON.stringify([
+            {
+              id: "exit:old:701",
+              source: "exit_info",
+              timestampMs: crashAt,
+              pid: 701,
+              reason: "anr",
+              status: 0,
+              foreground: true,
+              autoReported: false,
+            },
+          ]),
+      }),
+      launchStorage: null,
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      const snapshot = await log.diagnosticSnapshot();
+      expect(snapshot).toHaveLength(500);
+      expect(snapshot[0]).toMatchObject({
+        at: crashAt,
+        event: "native crash",
+        fields: { reason: "anr" },
+      });
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
     }
   });
 });
