@@ -233,7 +233,7 @@ export interface DesktopControllerDeps {
   directFiles?(peer: string): boolean;
   clipboardVersion?(): Promise<string>;
   stopClipboardVersion?(): void;
-  privacyScreen?(enabled: boolean, isCurrent: () => boolean): Promise<void>;
+  privacyScreen?(enabled: boolean, isCurrent: () => boolean, purpose?: 'protected-start'): Promise<void>;
   stopPrivacyScreen?(): void;
   hostMute?(enabled: boolean): Promise<void>;
   stopHostMute?(): Promise<void>;
@@ -396,6 +396,9 @@ export class RemoteDesktopController {
   }
   get leaseId(): string | null {
     return this.active?.lease ?? null;
+  }
+  get privacyActive(): boolean {
+    return this.active?.privacyActive === true;
   }
   get changingDisplay(): boolean {
     return this.displayChanging && !this.switchingScreen;
@@ -1255,7 +1258,7 @@ export class RemoteDesktopController {
       if (!current()) cancel();
     }, 250);
     try {
-      await Promise.race([this.deps.privacyScreen!(true, current), cancellation]);
+      await Promise.race([this.deps.privacyScreen!(true, current, 'protected-start'), cancellation]);
       check();
       if (this.inputStarting) throw new Error('DESKTOP_BUSY');
       input = Promise.resolve().then(() => {

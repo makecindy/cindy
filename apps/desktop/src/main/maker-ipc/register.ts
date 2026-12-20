@@ -1793,6 +1793,7 @@ import {
   setPendingCredentialSwitchReader,
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
+import { createSubscriptionModelRediscovery } from './providerModelRefreshCore.js';
 import { refreshBuiltinProviderModels, refreshModelsWithCatalog } from '../maker-host/provider-model-refresh.js';
 import {
   configureProviderModelAutoRefresh,
@@ -2330,7 +2331,7 @@ async function resolveSessionUsageResetAt(
   const agentKind = row?.agentKind && row.agentKind !== 'acp' ? dbToMakerAgentKind(row.agentKind) : null;
   if (!row || !agentKind) return null;
   const { providerId, modelId } = resolveSessionRuntimeRoute(sessionId, agentKind, row);
-  return resolveSessionUsageReset({ agentKind, providerId, modelId,
+  return resolveSessionUsageReset({ sessionId, agentKind, providerId, modelId,
     agentDeviceId: row.agentDeviceId ?? null, remoteHostId: row.remoteHostId ?? null,
     sdkSessionId: row.sdkSessionId ?? null }, signals, {
     now: () => Date.now(),
@@ -9921,13 +9922,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isTrustedAppRendererEvent(event as Parameters<typeof isTrustedAppRendererEvent>[0]),
     isRemoteContextRead: () => isDeviceLinkInvoke()
       && readDeviceLinkModelSelectionOrigin() === 'owner',
-    rediscoverModels: async (providerId) => {
-      const ref = resolveSubscriptionPoolProviderRef(providerId);
-      if (ref && !(await getMaker().refreshAgentLocalModels(ref.kind === 'anthropic' ? 'claude-code' : 'codex', {
-        providerId, credentialMode: 'oauth-bearer',
-      }))) throw new Error('Subscription model discovery did not produce a current snapshot');
-      return null;
-    },
+    rediscoverModels: createSubscriptionModelRediscovery({
+      resolvePoolProvider: resolveSubscriptionPoolProviderRef,
+      isCodexAccountProvider,
+      codexAccountState,
+      getScopeKey: () => getActiveAppSession().generation,
+      refreshAgentLocalModels: (agent, options) => getMaker().refreshAgentLocalModels(agent, options),
+    }),
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
     requestByokPickerRefresh: () => options.requestByokPickerRefresh(),

@@ -1081,10 +1081,14 @@ export async function hasRestoredPooledCodexQuota(scope: string, taskId: string,
   const usage = providerGroupMemberUsageState(info.usage ?? {}, model?.replace(/^chatgpt\//, ''), Date.now(), 'codex');
   return usage.quota !== null && !usage.limited;
 }
+function canInferCodexAccount(taskId: string, id: string): boolean {
+  return !apiKeyPoolMembers('openai').length && !legacyApiKeyPoolBinding(taskId, 'openai')
+    && accountProviderId('openai', id) === 'openai';
+}
+
 export function isOrphanedCodexAccount(taskId: string, id: string): boolean {
   const pool = readPool('openai');
-  if (!pool || pool.disconnected || apiKeyPoolMembers('openai').length || legacyApiKeyPoolBinding(taskId, 'openai')
-    || accountProviderId('openai', id) !== 'openai') return false;
+  if (!pool || pool.disconnected || !canInferCodexAccount(taskId, id)) return false;
   const original = pool.accounts.find(account => account.id === id);
   return original ? original.paused : id === 'default' || id.startsWith(`cindy-${accountOwnerPrefix()}-`);
 }
@@ -1095,9 +1099,11 @@ export function codexSubscriptionAccountForHistoryHome(historyHome: string, loca
   const ids = new Set([...pool.accounts.map(a => a.id), ...Object.values(pool.legacyCodexAccounts ?? {})]);
   const matches = [...ids].filter(id => path.resolve(directoryFor('openai', id)) === path.resolve(historyHome));
   if (matches.length > 1) throw new Error('Codex history account is ambiguous');
-  if (!matches.length && localTaskId && isOrphanedCodexAccount(localTaskId, 'default')
-    && samePhysicalPath(historyHome, getCodexHome())) return 'default';
-  return matches[0];
+  if (matches.length || !localTaskId || pool.disconnected) return matches[0];
+  if (!samePhysicalPath(historyHome, getCodexHome()) || !canInferCodexAccount(localTaskId, 'default')) return;
+  const system = pool.accounts.find(account => account.id === 'default');
+  if (!system || system.paused) return 'default';
+  if (ids.size === 1 && !system.linkedLogin && !legacyCodexDefault('openai') && defaultAccountBound('openai')) return 'default';
 }
 function updatePool(
   provider: SubscriptionProvider,

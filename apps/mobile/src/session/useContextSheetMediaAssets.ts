@@ -3,6 +3,7 @@ import { Linking, Platform } from 'react-native';
 import * as MediaLibrary from 'expo-media-library/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { i18n } from '@/i18n';
+import { runMobileImageWork } from './mobileImageWorkQueue';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
   planMobileImageLongEdgeResize,
@@ -171,6 +172,7 @@ async function statLocalFileSize(uri: string): Promise<number | null> {
 
 export async function resolveContextSheetMediaAssetForUpload(
   asset: ContextSheetMediaAsset,
+  signal?: AbortSignal,
 ): Promise<{ uri: string; filename: string; width?: number; height?: number; size?: number | null; optimized?: boolean }> {
   let info: MediaLibrary.AssetInfo | undefined;
   try {
@@ -192,18 +194,23 @@ export async function resolveContextSheetMediaAssetForUpload(
   if (size == null || size > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) {
     return { filename: asset.filename, uri, width, height, size };
   }
-  const context = ImageManipulator.manipulate(uri);
-  const resize = planMobileImageLongEdgeResize(width, height);
-  if (resize) context.resize(resize);
-  const image = await context.renderAsync();
-  try {
-    const saved = await image.saveAsync({ compress: HEIC_JPEG_COMPRESS, format: SaveFormat.JPEG });
-    const filename = HEIC_EXT_PATTERN.test(asset.filename)
-      ? asset.filename.replace(HEIC_EXT_PATTERN, '.jpg')
-      : `${asset.filename}.jpg`;
-    return { filename, uri: saved.uri, width: saved.width, height: saved.height, optimized: true };
-  } finally {
-    image.release();
-    context.release();
-  }
+  const saved = await runMobileImageWork(uri, signal, async () => {
+    const context = ImageManipulator.manipulate(uri);
+    try {
+      const resize = planMobileImageLongEdgeResize(width, height);
+      if (resize) context.resize(resize);
+      const image = await context.renderAsync();
+      try {
+        return await image.saveAsync({ compress: HEIC_JPEG_COMPRESS, format: SaveFormat.JPEG });
+      } finally {
+        image.release();
+      }
+    } finally {
+      context.release();
+    }
+  });
+  const filename = HEIC_EXT_PATTERN.test(asset.filename)
+    ? asset.filename.replace(HEIC_EXT_PATTERN, '.jpg')
+    : `${asset.filename}.jpg`;
+  return { filename, uri: saved.uri, width: saved.width, height: saved.height, optimized: true };
 }

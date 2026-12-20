@@ -1,4 +1,4 @@
-import { analyzeYear, storyFrames, storyWords, cursorPosition } from '@usage/recapStory';
+import { prepareYearRecap, storyFrames, storyWords, cursorPosition } from '@usage/recapStory';
 import { buildYearRecaps, recapScenes, sceneDuration } from '@usage/yearRecap';
 import { recapThemes } from '@usage/recapThemes';
 import { createRecapMovie } from '@usage/recapMovie';
@@ -14,7 +14,7 @@ const clock = (ms) => Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000
 const pauseFrame = () => new Promise((r) => requestAnimationFrame(r));
 const makeCanvas = () => document.createElement('canvas');
 
-window.loadRecap = async ({ history, year, locale, source, reduced, copy, connections }) => {
+window.loadRecap = async ({ history, year, locale, source, partial, reduced, copy, connections }) => {
   const t = RECAP_LABELS[locale] || RECAP_LABELS[locale.startsWith('zh') ? 'zh-CN' : 'en'];
   const canvas = byId('canvas'),
     progress = byId('progress'),
@@ -29,7 +29,6 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
   selector.disabled = years.length === 1;
   selector.setAttribute('aria-label', t.year);
   const words = storyWords((k) => t[k.split('.').pop()]);
-  words.connected = source;
   let data,
     scenes,
     theme = 'story',
@@ -60,7 +59,7 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
   };
   function title() {
     return [
-      source,
+      data.desk?.partial && !partial ? source + ' · ' + t.partial : source,
       data.first.replaceAll('-', '.') + ' – ' + data.through.replaceAll('-', '.'),
       t.includesCache,
     ].join('   /   ');
@@ -142,9 +141,8 @@ window.loadRecap = async ({ history, year, locale, source, reduced, copy, connec
     }
   }
   async function changeYear(value) {
-    data = years.find((row) => row.year === value) || years[0];
+    data = prepareYearRecap(years.find((row) => row.year === value) || years[0], history, connections);
     selector.value = data.year;
-    data.story = analyzeYear(data, history, connections);
     if (!data.story && theme === 'story') theme = 'mountains';
     scenes = storyFrames(data, recapScenes(data, locale, t), words, locale);
     total = elapsed = 0;

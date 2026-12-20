@@ -435,13 +435,14 @@ function bodyPeers(mode: 'v2' | 'v1' | 'inline-fallback' = 'v2', deferBackground
     }
     if (end) bodyToCaller(key, null);
   };
-  const trickleFrame = async (everyMs: number) => {
+  const trickleFrame = async (everyMs: number, pauseAfter = -1, pauseMs = 0) => {
     const { lane, bytes } = frames.shift()!;
     toCaller(lane, bytes.subarray(0, 2));
     toCaller(lane, bytes.subarray(2, 23));
     for (let i = 23; i < bytes.length; i += 10_000) {
       await vi.advanceTimersByTimeAsync(everyMs);
       toCaller(lane, bytes.subarray(i, i + 10_000));
+      if (i === 23 + 10_000 * (pauseAfter - 1)) await vi.advanceTimersByTimeAsync(pauseMs);
     }
   };
   return { caller, callee, bodies, requests, pushes, trickle, trickleFrame, bodyToCaller, sentToCaller: () => toCallerBytes };
@@ -523,6 +524,37 @@ it('keeps a foreground phone history head ahead of older pages and background pr
   }
   await Promise.all(pending);
   expect(dispatched).toEqual(['visible', 'current', 'older', 'prefetch']);
+  links.stop();
+});
+
+it.each(['v2', 'v1', 'inline-fallback'] as const)('%s: counts file progress across the worker and probes only a stopped stream', async mode => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const { caller, callee, bodies, requests, trickle, trickleFrame } = bodyPeers(mode);
+  const { links, stalled } = watchWorkerReads(caller, 'direct');
+  const payload = { channel: 'device-link:file-peer', args: [{ action: 'stream-read', ticket: 't', connection: 'c', offset: 0, maxBytes: 262144 }] };
+  const result = { ok: true, result: 'i'.repeat(190_000) };
+  const read = links.invoke('peer', payload, 60_000);
+  callee.respond(requests[0], { ok: true, result });
+  if (mode === 'v2') await trickle([...bodies.keys()][0], 20, 1_000, true);
+  else await trickleFrame(1_000);
+  await expect(read).resolves.toEqual(result);
+  expect(stalled).not.toHaveBeenCalled();
+  const next = links.invoke('peer', payload, 60_000);
+  callee.respond(requests[1], { ok: true, result });
+  if (mode === 'v2') {
+    const key = [...bodies.keys()][1];
+    await trickle(key, 3, 3_000);
+    expect(stalled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(stalled.mock.calls).toEqual([['peer']]);
+    await trickle(key, 20, 10, true);
+  } else {
+    await trickleFrame(1_000, 3, 8_500);
+    expect(stalled.mock.calls).toEqual([['peer']]);
+  }
+  await expect(next).resolves.toEqual(result);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(stalled).toHaveBeenCalledOnce();
   links.stop();
 });
 
