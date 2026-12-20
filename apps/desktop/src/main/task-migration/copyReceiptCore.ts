@@ -30,6 +30,25 @@ export function verifyCommittedCopyProject(record: IncomingMigration) {
   if (!record.copyProof || copyDirectory(record.workingDir) !== record.copyProof.directory) conflict();
 }
 
+const digestText = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function validMoveProof(record: IncomingMigration) {
+  const proof = record.copyProof;
+  if (!proof) return false;
+  const { dividerId, autoContinue, prompt, accepting } = proof;
+  const continued = record.move?.continued;
+  if (dividerId === undefined) {
+    return record.move === undefined && autoContinue === undefined && prompt === undefined && accepting === undefined;
+  }
+  const expected = { autoContinue: autoContinue === true, divided: true, ...(continued && { continued: true }) };
+  return /^[0-9a-f-]{36}$/.test(dividerId) && isDeepStrictEqual(record.move, expected) &&
+    (autoContinue === undefined || autoContinue === true) &&
+    (prompt === undefined) === (accepting === undefined) &&
+    (accepting === undefined || (autoContinue === true && typeof prompt === 'string' && prompt.length > 0 &&
+      prompt.length <= 16384 && digestText(accepting) && record.stage === 'active')) &&
+    (continued === undefined || (continued === true && accepting !== undefined));
+}
+
 function stamp(file: string) {
   const info = lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (!info?.isFile() || !info.ino || info.nlink !== 1n ||
@@ -44,7 +63,7 @@ export async function reconcilePeerCopy(
   const proof = record.copyProof;
   const caller = getDeviceLinkInvokeContext();
   const db = getCurrentDbClientSnapshot();
-  if (!proof || record.move !== undefined || record.workers || record.newProject || record.receiveFailed || record.commitWriter ||
+  if (!proof || !validMoveProof(record) || record.workers || record.newProject || record.receiveFailed || record.commitWriter ||
       record.id !== record.sessionId || record.id !== request.id || record.sourceDeviceId !== peer ||
       record.sourceSessionId !== request.sourceSessionId || !record.receiverDeviceId || record.receiverDeviceId === peer ||
       !caller || caller.sharedTask || caller.controllerDeviceId !== peer || caller.channel !== TASK_MIGRATION_CHANNEL ||
@@ -89,6 +108,14 @@ export async function reconcilePeerCopy(
     throw new Error('MIGRATION_CANNOT_CANCEL');
   }
   if (row.matched !== 1) conflict();
+  if (proof.dividerId) {
+    const divider = await db.client.queryOne<{ id: string }>(
+      "SELECT id FROM messages WHERE session_id = ? AND client_id = ? AND role = 'assistant' AND agent_meta = ?",
+      [record.id, `task-move:${record.id}:in`, JSON.stringify({ taskMove: { direction: 'in', from: '', to: '' } })],
+    );
+    current();
+    if (divider?.id !== proof.dividerId) conflict();
+  }
   committed = true;
   current();
   const active = { ...record, stage: 'active' as const, commitPending: false };

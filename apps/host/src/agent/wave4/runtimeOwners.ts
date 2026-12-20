@@ -129,6 +129,7 @@ import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProte
 import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.js';
 import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
 import { assembleTaskCopySource } from '../../assembly/task-copy.js';
+import type { TaskArrival } from './taskArrivalCore.js';
 import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
@@ -972,6 +973,7 @@ export interface BatchTwoPorts {
   taskLink?(): TaskCopyReceiverLink | null;
   taskVersion?(): string | undefined;
   drainTaskHistories?(): Promise<void>;
+  taskArrival?: TaskArrival;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
