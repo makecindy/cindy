@@ -359,6 +359,7 @@ import {
 import type {
   SidebarTabReturnedPayload,
   SidebarTabWindowFocusOptions,
+  SidebarTabWindowFocusResult,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowsState,
 } from '../shared/sidebarTabWindow';
@@ -2213,7 +2214,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     open: (request: SidebarTabWindowOpenRequest): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:open', request),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<boolean | void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<SidebarTabWindowFocusResult | void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),

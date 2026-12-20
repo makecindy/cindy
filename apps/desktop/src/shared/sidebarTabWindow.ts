@@ -35,6 +35,8 @@ export interface SidebarTabWindowAssignmentPayload extends SidebarTabWindowAssig
   revealStatePatch?: SidebarTabWindowFocusPatch;
 }
 
+export type SidebarTabWindowFocusResult = boolean | 'preview-slot-conflict';
+
 export interface SidebarTabWindowFocusOptions {
   userInitiated?: boolean;
   statePatch?: SidebarTabWindowFocusPatch;

@@ -67,6 +67,7 @@ function isSameNavigationUrl(a: string, b: string): boolean {
 export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabBodyProps) {
   const { t } = useTranslation();
   const { tabId, sessionId } = ctx;
+  const { url: savedUrl, title: savedTitle, favicon: savedFavicon, isAudible: savedAudible } = state;
   const deviceLinkDeviceId = ctx.deviceLinkDeviceId;
   const tabVisible = active === true && shellVisible !== false;
   const [chromeOverlayOpen, setChromeOverlayOpen] = useState(false);
@@ -130,20 +131,20 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       if (
         isSameNavigationUrl(browser.url, suppress.staleUrl) &&
         !isSameNavigationUrl(browser.url, suppress.targetUrl) &&
-        isSameNavigationUrl(state.url || 'about:blank', suppress.targetUrl)
+        isSameNavigationUrl(savedUrl || 'about:blank', suppress.targetUrl)
       ) return;
     }
 
     const patch: Partial<WebBrowserState> = {};
-    if (browser.url && browser.url !== state.url) patch.url = browser.url;
-    if (browser.title && browser.title !== state.title) patch.title = browser.title;
+    if (browser.url && browser.url !== savedUrl) patch.url = browser.url;
+    if (browser.title && browser.title !== savedTitle) patch.title = browser.title;
     if (browser.favicon !== null) {
       const favicon = browser.favicon === '' ? null : normalizePersistableFavicon(browser.favicon);
-      if ((browser.favicon === '' || favicon !== null) && favicon !== state.favicon) patch.favicon = favicon;
+      if ((browser.favicon === '' || favicon !== null) && favicon !== savedFavicon) patch.favicon = favicon;
     }
-    if (browser.isAudible !== state.isAudible) patch.isAudible = browser.isAudible;
+    if (browser.isAudible !== savedAudible) patch.isAudible = browser.isAudible;
     if (Object.keys(patch).length > 0) ctx.patchState(patch);
-  }, [browser.url, browser.title, browser.favicon, browser.isAudible, ctx, state, tabId]);
+  }, [browser.url, browser.title, browser.favicon, browser.isAudible, ctx, savedUrl, savedTitle, savedFavicon, savedAudible, tabId]);
 
   useEffect(() => {
     if (!isNativePopup || !nativeBrowser.closed) return;

@@ -1,13 +1,14 @@
 import type { BrowserWindow, WebContents } from 'electron';
 import { broadcastWindowHiddenState } from '../windowHiddenBroadcast.js';
 
-import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
+import type { RsbPluginPreview, RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
   SidebarTabReturnSnapshot,
   SidebarTabReturnedPayload,
   SidebarTabWindowAssignment,
   SidebarTabWindowAssignmentPayload,
   SidebarTabWindowFocusOptions,
+  SidebarTabWindowFocusResult,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowTabRef,
   SidebarTabWindowsState,
@@ -72,7 +73,7 @@ function snapshotBoundTo(
 
 export class SidebarTabWindowsController {
   private readonly slots = new Map<string, WindowSlot>();
-  private readonly tabToWindow = new Map<string, string>();
+  private readonly tabToWindow = new Map<string, { windowId: string; preview?: RsbPluginPreview }>();
   private readonly tabTopicKeys = new Map<string, string>();
   private readonly tearingDownSlots = new Set<WindowSlot>();
   private windowSeq = 0;
@@ -152,7 +153,7 @@ export class SidebarTabWindowsController {
     slot.pendingPosition = request.position ?? null;
     slot.pendingReveals.clear();
     this.slots.set(windowId, slot);
-    this.tabToWindow.set(request.tabId, windowId);
+    this.tabToWindow.set(request.tabId, { windowId });
     if (request.topicKey) this.tabTopicKeys.set(request.tabId, request.topicKey);
     this.broadcast();
     if (slot.rendererReady) this.deliverAssignment(slot);
@@ -187,7 +188,7 @@ export class SidebarTabWindowsController {
       ...slot.assignment.tabs,
       { tabId: request.tabId, sessionId: request.sessionId },
     ];
-    this.tabToWindow.set(request.tabId, slot.assignment.windowId);
+    this.tabToWindow.set(request.tabId, { windowId: slot.assignment.windowId });
     if (request.topicKey) this.tabTopicKeys.set(request.tabId, request.topicKey);
   }
 
@@ -196,7 +197,7 @@ export class SidebarTabWindowsController {
     const ref = slot.assignment.tabs.find((tab) => tab.tabId === tabId) ?? null;
     if (!ref) return null;
     slot.assignment.tabs = slot.assignment.tabs.filter((tab) => tab.tabId !== tabId);
-    if (this.tabToWindow.get(tabId) === slot.assignment.windowId) this.tabToWindow.delete(tabId);
+    if (this.tabToWindow.get(tabId)?.windowId === slot.assignment.windowId) this.tabToWindow.delete(tabId);
     this.tabTopicKeys.delete(tabId);
     slot.adoptedSnapshots.delete(tabId);
     slot.pendingReveals.delete(tabId);
@@ -208,18 +209,30 @@ export class SidebarTabWindowsController {
   }
 
   private slotForTab(tabId: string): WindowSlot | null {
-    const windowId = this.tabToWindow.get(tabId);
+    const windowId = this.tabToWindow.get(tabId)?.windowId;
     const slot = windowId ? this.slots.get(windowId) : undefined;
     return slot ?? null;
   }
 
-  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): boolean {
-    const slot = this.slotForTab(tabId);
+  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): SidebarTabWindowFocusResult {
+    const binding = this.tabToWindow.get(tabId);
+    if (!binding) return false;
+    const slot = this.slots.get(binding.windowId);
     if (!slot || slot.win.isDestroyed()) return false;
     const navigation = options.statePatch?.pluginPreviewNavigation;
     if (navigation && (slot.tearingDown || !slot.assignment?.tabs.some(
       (tab) => tab.tabId === tabId && tab.sessionId === navigation.sessionId,
     ))) return false;
+    if (navigation) {
+      const preview = navigation.pluginPreview;
+      const claimed = binding.preview;
+      if (claimed && claimed.ownerStamp.dataOwnerId === preview.ownerStamp.dataOwnerId &&
+          claimed.ownerStamp.ownerGeneration === preview.ownerStamp.ownerGeneration &&
+          (claimed.instanceId !== preview.instanceId || claimed.slot !== preview.slot)) {
+        return 'preview-slot-conflict';
+      }
+      binding.preview = preview.slot ? preview : undefined;
+    }
     if (navigation || (!slot.visible && slot.pendingOpen)) {
       if (slot.rendererReady) {
         this.deliverAssignment(slot, tabId, options.statePatch);
@@ -318,7 +331,7 @@ export class SidebarTabWindowsController {
   ): boolean {
     const slot = this.slotForSender(sender);
     if (!slot?.assignment) return false;
-    const existingWindow = this.tabToWindow.get(tabId);
+    const existingWindow = this.tabToWindow.get(tabId)?.windowId;
     if (existingWindow) return existingWindow === slot.assignment.windowId;
     if (
       sessionId !== null &&
@@ -332,7 +345,7 @@ export class SidebarTabWindowsController {
       slot.assignment = { ...slot.assignment, sessionId };
     }
     slot.assignment.tabs = [...slot.assignment.tabs, { tabId, sessionId }];
-    this.tabToWindow.set(tabId, slot.assignment.windowId);
+    this.tabToWindow.set(tabId, { windowId: slot.assignment.windowId });
     if (topicKey) this.tabTopicKeys.set(tabId, topicKey);
     const bound = snapshotBoundTo(snapshot, tabId, sessionId);
     if (bound) slot.adoptedSnapshots.set(tabId, bound);
@@ -636,7 +649,7 @@ export class SidebarTabWindowsController {
     if (assignment && this.slots.get(assignment.windowId) === slot) {
       this.slots.delete(assignment.windowId);
       for (const tab of assignment.tabs) {
-        if (this.tabToWindow.get(tab.tabId) === assignment.windowId) {
+        if (this.tabToWindow.get(tab.tabId)?.windowId === assignment.windowId) {
           this.tabToWindow.delete(tab.tabId);
         }
         this.tabTopicKeys.delete(tab.tabId);
@@ -759,7 +772,7 @@ export class SidebarTabWindowsController {
     if (assignment && this.slots.get(assignment.windowId) === slot) {
       this.slots.delete(assignment.windowId);
       for (const tab of assignment.tabs) {
-        if (this.tabToWindow.get(tab.tabId) === assignment.windowId) {
+        if (this.tabToWindow.get(tab.tabId)?.windowId === assignment.windowId) {
           this.tabToWindow.delete(tab.tabId);
         }
         this.tabTopicKeys.delete(tab.tabId);

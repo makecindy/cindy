@@ -171,39 +171,32 @@ export async function openUrlInSidebarBrowser(
   const slotKey = pluginPreview?.slot;
   const urlKey = !slotKey && pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
   if (pluginPreview && (slotKey || urlKey)) {
-    const bucket = getBucket(hostSessionId);
-    const isSamePlugin = (tab: (typeof bucket.tabs)[number]) => matchesPluginPreview(tab, pluginPreview);
-    let match: (typeof bucket.tabs)[number] | undefined;
-    if (slotKey) {
-      match = bucket.tabs.find((tab) => {
-        if (!isSamePlugin(tab)) return false;
-        const state = tab.state as { pluginPreview?: { slot?: unknown } };
-        return state.pluginPreview?.slot === slotKey;
-      });
-      if (!match) {
-        const legacyMatches = bucket.tabs.filter((tab) => {
-          if (!isSamePlugin(tab)) return false;
-          const state = tab.state as { pluginPreview?: { slot?: unknown } };
-          return typeof state.pluginPreview?.slot !== 'string';
+    const conflictingTabIds = new Set<string>();
+    while (true) {
+      const bucket = getBucket(hostSessionId);
+      const previews = bucket.tabs.filter((tab) => !conflictingTabIds.has(tab.id) && matchesPluginPreview(tab, pluginPreview));
+      const getPreviewState = (tab: (typeof previews)[number]) => tab.state as PluginPreviewTabState;
+      const legacy = previews.filter((tab) => typeof getPreviewState(tab).pluginPreview?.slot !== 'string');
+      const match = slotKey
+        ? previews.find((tab) => getPreviewState(tab).pluginPreview?.slot === slotKey) ??
+          legacy.find((tab) => tab.id === bucket.activeTabId) ?? legacy.at(-1)
+        : legacy.find((tab) => {
+          const candidateUrl = getPreviewState(tab).url;
+          return typeof candidateUrl === 'string' && previewUrlKey(candidateUrl) === urlKey;
         });
-        match = legacyMatches.find((tab) => tab.id === bucket.activeTabId) ?? legacyMatches.at(-1);
-      }
-    } else if (urlKey) {
-      match = bucket.tabs.find((tab) => {
-        if (!isSamePlugin(tab)) return false;
-        const state = tab.state as { url?: unknown; pluginPreview?: { slot?: unknown } };
-        return typeof state.pluginPreview?.slot !== 'string' &&
-          typeof state.url === 'string' && previewUrlKey(state.url) === urlKey;
-      });
-    }
-    if (match) {
+      if (!match) break;
+
       if (!isTabHostedHere(match.id) && (slotKey || pluginPreview.reload)) {
         const routed = await window.electronAPI.sidebarTabWindow.focus(match.id, {
           userInitiated: false,
           statePatch: { pluginPreviewNavigation: { sessionId: hostSessionId, url, pluginPreview } },
         });
-        if (routed !== true) return 'stale-context';
-        return isCurrent() ? 'routed' : 'stale-context';
+        if (!isCurrent()) return 'stale-context';
+        if (routed === 'preview-slot-conflict') {
+          conflictingTabIds.add(match.id);
+          continue;
+        }
+        return routed === true ? 'routed' : 'stale-context';
       }
       await updatePluginPreviewBrowserTab(match.id, { sessionId: hostSessionId, url, pluginPreview }, isCurrent);
       if (!isCurrent()) return 'stale-context';

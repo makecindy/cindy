@@ -123,7 +123,7 @@ const plugin: TabKindPlugin<WebBrowserState> = {
         };
       }
     }
-    return { url, title, favicon, isAudible: false, ...(pluginPreview ? { pluginPreview } : {}) };
+    return { url, title, favicon, isAudible: obj.isAudible === true, ...(pluginPreview ? { pluginPreview } : {}) };
   },
 };
 

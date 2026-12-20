@@ -20,6 +20,8 @@ import {
 import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import * as sidebarTabs from '../../../store';
 import { BrowserTabBody } from '../BrowserTabBody';
+import { getTabKind, hydrateTabState } from '../../../registry';
+import '../index';
 import { useLocalHtmlAutoReload } from '../useLocalHtmlAutoReload';
 
 const toastMocks = vi.hoisted(() => ({
@@ -1239,6 +1241,27 @@ describe('BrowserTabBody queued plugin preview navigation', () => {
     cleanup();
     vi.clearAllMocks();
     browserState = makeBrowserState();
+  });
+
+  it('stabilizes live audio after the tab state is hydrated again', () => {
+    const url = 'https://example.com/audio';
+    const plugin = getTabKind('web-browser');
+    const patchState = vi.fn();
+    const hydrate = (isAudible: boolean) =>
+      hydrateTabState(plugin, { url, title: '', favicon: null, isAudible }) as { isAudible: boolean };
+    browserState = makeBrowserState({ url, isAudible: true });
+    const view = render(renderBrowserTab(url, patchState, true, hydrate(false)));
+    expect(patchState).toHaveBeenCalledExactlyOnceWith({ isAudible: true });
+
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    expect(patchState).toHaveBeenCalledTimes(1);
+
+    browserState = makeBrowserState({ url, isAudible: false });
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(false)));
+    expect(patchState).toHaveBeenCalledTimes(2);
+    expect(patchState).toHaveBeenLastCalledWith({ isAudible: false });
   });
 
   it('navigates an already-mounted visible tab in place and reloads when URL matches', () => {

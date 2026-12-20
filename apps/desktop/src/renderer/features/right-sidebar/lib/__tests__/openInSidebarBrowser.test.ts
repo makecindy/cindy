@@ -305,6 +305,32 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s1').tabs).toEqual([tab]);
   });
 
+  it('reuses the claimed popped-out tab and opens only one tab for a concurrent competing slot', async () => {
+    const options = previewOptions('_root__taptap-play');
+    const start = 'https://example.com/legacy';
+    await openUrlInSidebarBrowser('s1', start, options);
+    const [legacy] = getBucket('s1').tabs;
+    __setSidebarTabWindowsStateForTest({
+      [legacy.id]: { windowId: 'popup', sessionId: 's1', open: true },
+    });
+    const focus = vi.fn(async (_tabId, opts) =>
+      opts.statePatch.pluginPreviewNavigation.pluginPreview.slot === 'alpha' ? true : 'preview-slot-conflict',
+    );
+    window.electronAPI.sidebarTabWindow = { focus } as unknown as Window['electronAPI']['sidebarTabWindow'];
+    const open = (slot: string, url: string) =>
+      openUrlInSidebarBrowser('s1', url, { pluginPreview: { ...options.pluginPreview, slot } });
+
+    await expect(Promise.all([
+      open('alpha', 'https://example.com/alpha'),
+      open('beta', 'https://example.com/beta'),
+      open('beta', 'https://example.com/beta-next'),
+    ])).resolves.toEqual(['routed', 'opened', 'opened']);
+    expect(getBucket('s1').tabs).toMatchObject([
+      { id: legacy.id, state: { url: start } },
+      { state: { url: 'https://example.com/beta-next', pluginPreview: { slot: 'beta' } } },
+    ]);
+  });
+
   it('keeps one tab for concurrent slot preview requests in the same session', async () => {
     const slotPreview = {
       userInitiated: false,

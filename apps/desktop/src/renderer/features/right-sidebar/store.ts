@@ -356,10 +356,9 @@ function validateTabStateSize(state: unknown): void {
 function sanitizeHydratedTabState(kind: string, raw: unknown): unknown {
   if (kind !== 'web-browser' || !raw || typeof raw !== 'object') return raw;
   const state = raw as Record<string, unknown>;
-  if (typeof state.favicon !== 'string') return raw;
-  const normalized = normalizePersistableFavicon(state.favicon);
-  if (normalized === state.favicon) return raw;
-  return { ...state, favicon: normalized };
+  const favicon = typeof state.favicon === 'string' ? normalizePersistableFavicon(state.favicon) : state.favicon;
+  if (favicon === state.favicon && state.isAudible !== true) return raw;
+  return { ...state, favicon, ...(state.isAudible === true ? { isAudible: false } : {}) };
 }
 
 export function getBucket(sessionId: string | null | undefined): TabBucket {

@@ -1,3 +1,4 @@
+import type { SidebarTabWindowAssignmentPayload } from '../../../shared/sidebarTabWindow.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 
@@ -383,6 +384,33 @@ describe('SidebarTabWindowsController', () => {
       { payload: { revealTabId: 'tab-a', revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/a' } } } },
       { payload: { revealTabId: 'tab-b', revealStatePatch: { focusMessageId: 'focus' } } },
     ]);
+  });
+
+  it.each([false, true])('keeps a preview tab bound to one slot when rendererReady=%s', (ready) => {
+    const h = makeHarness();
+    h.controller.open(request('tab-legacy'));
+    const win = h.created[0];
+    if (ready) h.controller.markRendererReady(h.wc(win));
+    const send = (slot: string, url: string) => h.controller.focus('tab-legacy', {
+      userInitiated: false, statePatch: { pluginPreviewNavigation: {
+        sessionId: 's1', url,
+        pluginPreview: {
+          instanceId: '_root__taptap-play', slot,
+          ownerStamp: { dataOwnerId: 'user-a', ownerGeneration: 1 },
+        },
+      } },
+    });
+    expect(send('alpha', 'http://localhost/first')).toBe(true);
+    expect(send('beta', 'http://localhost/other')).toBe('preview-slot-conflict');
+    expect(send('alpha', 'http://localhost/latest')).toBe(true);
+    if (!ready) h.controller.markRendererReady(h.wc(win));
+    const previews = h.sends.filter(({ payload }) =>
+      (payload as SidebarTabWindowAssignmentPayload | undefined)?.revealStatePatch?.pluginPreviewNavigation,
+    );
+    expect(previews).toHaveLength(ready ? 2 : 1);
+    expect(previews.at(-1)).toMatchObject({
+      payload: { revealStatePatch: { pluginPreviewNavigation: { url: 'http://localhost/latest' } } },
+    });
   });
 
   it('returns the tab to the sidebar with its snapshot on merge-back and tears down gracefully before closing', () => {

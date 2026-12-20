@@ -275,6 +275,15 @@ describe('RSB store', () => {
       expect(ipc.list).toHaveBeenCalledTimes(2);
     });
 
+    it('clears the persisted audio indicator when rehydrating a browser tab', async () => {
+      ipc.list.mockResolvedValueOnce({
+        tabs: [{ id: 'tab-audio', kind: 'web-browser', state: { url: 'https://example.com/', isAudible: true } }],
+        activeTabId: 'tab-audio',
+      });
+      await store.ensureHydrated('reopened-audio');
+      expect(store.getBucket('reopened-audio').tabs[0].state).toMatchObject({ isAudible: false });
+    });
+
     it('discards requests from the old host before rehydrating the newer preview address', async () => {
       const sessionId = 'host-transition-preview';
       const tab = await store.addTab(sessionId, 'web-browser', { url: 'http://localhost/old' });
