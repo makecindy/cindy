@@ -87,7 +87,7 @@ import type { ApprovedPluginSkillSnapshot } from '../../../desktop/src/main/cind
 import { createManagedSkills } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createLogger, type Logger } from '../../../desktop/src/main/logger.js';
-import { hostBlobStore, hostMediaIngest } from '../media-store.js';
+import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
 import type { HostChromiumReadiness } from './chromium-readiness.js';
@@ -125,6 +125,8 @@ import { throwHostPluginInstallError, throwHostPluginMutationError } from './rem
 import { revealAllPluginHiddenTasks, revokePluginTaskOwnership } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
 import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/sessionHiddenCore.js';
 import { createHostPluginChangeChecks } from './pluginChangeChecksCore.js';
+import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
+import type { HostPluginOneshotTextPorts } from './pluginOneshotTextCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
@@ -133,6 +135,7 @@ import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
 let activeRuntimeProbe: ((id: string) => boolean) | null = null;
@@ -170,6 +173,7 @@ interface PluginRuntimeOptions {
   createSandbox?: typeof createHeadlessPluginSandbox;
   assets?: Awaited<ReturnType<typeof prepareHostPluginAssets>>;
   scheduleDeferredRestartCheck?(check: () => void): () => void;
+  oneshotText?: Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'>;
 }
 
 const DEFERRED_RESTART_CHECK_MS = 5_000;
@@ -711,6 +715,25 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     ghost: id => getGhost(id) ?? undefined,
     deliver: (id, message) => { void sandbox.deliver(id, message).catch(() => false); },
   });
+  const cindyRequests = createHostPluginCindyRequests({
+    getGhost,
+    owner: () => {
+      if (!current() || pausedReason() || !matchesHostIpcOwnerStamp(runtimeOwner, getActiveDataOwnerPushStamp())) return null;
+      const db = getCurrentDbClientSnapshot();
+      return db?.userId === options.ownerId ? { key: `${db.userId}:${db.clientEpoch}`, db: db.client.drizzle } : null;
+    },
+    ingest: (params, db) => hostMediaIngest.ingestMedia(params, db),
+    compensationScope: ownerKey => hostMediaJournal.captureMediaRefCompensationScope(ownerKey),
+    sniff: buffer => {
+      const sniffed = sniffMediaMime(buffer);
+      return sniffed && hostBlobStore.supportedMime(sniffed) ? sniffed : null;
+    },
+    ...(options.oneshotText ? { oneshot: {
+      ...options.oneshotText,
+      pendingCallSignal: (id: string, callId: string) => dispatcher.getPendingCallSignal(id, callId),
+    } } : {}),
+    log,
+  });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
   const taskOrigins = createPluginTaskOrigins();
   taskOrigins.reset(true);
@@ -827,6 +850,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     catalogServicesForCapabilities: options.catalogServicesForCapabilities,
     pluginWindowPrompts: options.pluginWindowPrompts,
     windowOpens: options.pluginWindowPrompts?.windowOpens,
+    cindyRequests,
     focusedSessionOf: document => (current() ? documentFocus.get(document) ?? null : null),
     nativeUi,
     changeChecks,

@@ -6,6 +6,7 @@ import type {
 import type { TelegramPersonaConfig } from '../../../desktop/src/main/im/telegram/behaviorStore.js';
 import {
   createImColdSettingsCore,
+  type DiscordLifecycleSetResult,
   type TelegramPersonaSetResult,
 } from '../agent/imColdSettingsCore.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
@@ -63,6 +64,9 @@ export const imColdSettingsFamily = {
     'botImConnection:archive-lane': lanesFields,
     'botImConnection:list-lanes': lanesFields,
     'botImConnection:reset-lane': lanesFields,
+    'discordBot:set-lifecycle-announcement': {
+      result: { ok: required, lifecycleAnnouncement: required } satisfies ResultFields<DiscordLifecycleSetResult>,
+    },
     'feishuBot:set-lifecycle-announcement': {
       result: { ok: required } satisfies ResultFields<{ ok: true }>,
     },
@@ -78,6 +82,7 @@ export const imColdSettingsFamily = {
       'botImConnection:archive-lane': bind((scope, payload) => core.archiveBotImLane(scope, payload)),
       'botImConnection:list-lanes': bind((scope, payload) => core.listBotImLanes(scope, payload)),
       'botImConnection:reset-lane': bind((scope, payload) => core.resetBotImLane(scope, payload)),
+      'discordBot:set-lifecycle-announcement': bind((scope, payload) => core.setDiscordLifecycleAnnouncement(scope, payload)),
       'feishuBot:set-lifecycle-announcement': bind((scope, payload) => core.setFeishuLifecycleAnnouncement(scope, payload)),
       'telegramBot:set-behavior': bind((scope, payload) => core.setTelegramBehavior(scope, payload)),
       'telegramBot:set-group-activation': bind((scope, payload) => core.setTelegramGroupActivation(scope, payload)),

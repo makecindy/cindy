@@ -261,43 +261,6 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 任务 view 只绑定实际本机任务，全局 view 不借用当前任务。分区沿原页面的主题、CSP 和小状态显隐，
 不接管内置任务列表与布局树，也不支持 `presentation:"popover"`。
 
-### 任务徽标
-
-在 `mcpApps.host.contributions` 中声明
-`{"id":"cache","position":"session.badge","kind":"status","title":"预计缓存剩余时间"}`。
-只支持 `status`，不能绑定工具或页面。安装获准且插件启用后，宿主按需提供侧栏可见区域附近的本机任务 ID。
-这个位置不提供消息正文。用户可在「任务信息」里关闭「插件徽标」。
-
-在 `main.js` 中保存插件估算的绝对到期时间。估算变化时调用 `updateEstimate`，清除时传入 `null`。
-重新收到需求时复用原来的时间，避免每次滚动都重置倒计时。
-
-```js
-const deadlines = new Map();
-function updateEstimate(sessionId, expiresAt) {
-  if (expiresAt == null) deadlines.delete(sessionId);
-  else deadlines.set(sessionId, expiresAt);
-  return cindy.ui.updateContribution('cache', () => expiresAt == null
-    ? { visible: false }
-    : { visible: true, title: '预计缓存剩余时间', expiresAt }, { sessionId });
-}
-function publishVisible() {
-  for (const [sessionId, expiresAt] of deadlines) {
-    if (cindy.ui.hasConsumers('cache', { sessionId })) void updateEstimate(sessionId, expiresAt);
-  }
-}
-cindy.onHostMessage(message => {
-  if (message.type === 'ui-consumers') publishVisible();
-});
-await cindy.ping();
-publishVisible();
-```
-
-每次更新必须指定 `{ sessionId }`，不支持广播或消息目标。悬停展示插件名和 `title`。
-`expiresAt` 是 Unix 毫秒时间戳。宿主显示剩余整分钟数（向上取整），剩余 5 分钟内提示，1 分钟内警示，到期移除。
-也可传 `value`（单行，最多 12 个 UTF-16 代码单元，如 `"40%"`）代替分钟数，
-用 `tone`（`neutral`、`success`、`warning` 或 `danger`）指定状态色。只传短文本时需主动清除。
-同一行按入口顺序展示首个可见且未过期的徽标。隐藏时间或空间不足时，宿主优先保留原有信息。
-
 ### 输入补全
 
 ```json
@@ -426,3 +389,40 @@ Cindy 设置页展示原生字段，搜索可按插件名、字段及选项定�
 页面负责遵守 reducedMotion 和窗口可见状态，停用时不要依赖最后一条通知。
 
 本接口不提供会话标识、鼠标屏幕坐标、按键、草稿或消息正文。页面无需声明 draft、context 或 composer-state。高频事件在本机窗口内投递，沿用现有页面隔离和工具授权。
+
+## 任务徽标
+
+在 `mcpApps.host.contributions` 中声明
+`{"id":"cache","position":"session.badge","kind":"status","title":"预计缓存剩余时间"}`。
+只支持 `status`，不能绑定工具或页面。安装获准且插件启用后，宿主按需提供侧栏可见区域附近的本机任务 ID。
+这个位置不提供消息正文。用户可在「任务信息」里关闭「插件徽标」。
+
+在 `main.js` 中保存插件估算的绝对到期时间。估算变化时调用 `updateEstimate`，清除时传入 `null`。
+重新收到需求时复用原来的时间，避免每次滚动都重置倒计时。
+
+```js
+const deadlines = new Map();
+function updateEstimate(sessionId, expiresAt) {
+  if (expiresAt == null) deadlines.delete(sessionId);
+  else deadlines.set(sessionId, expiresAt);
+  return cindy.ui.updateContribution('cache', () => expiresAt == null
+    ? { visible: false }
+    : { visible: true, title: '预计缓存剩余时间', expiresAt }, { sessionId });
+}
+function publishVisible() {
+  for (const [sessionId, expiresAt] of deadlines) {
+    if (cindy.ui.hasConsumers('cache', { sessionId })) void updateEstimate(sessionId, expiresAt);
+  }
+}
+cindy.onHostMessage(message => {
+  if (message.type === 'ui-consumers') publishVisible();
+});
+await cindy.ping();
+publishVisible();
+```
+
+每次更新必须指定 `{ sessionId }`，不支持广播或消息目标。悬停展示插件名和 `title`。
+`expiresAt` 是 Unix 毫秒时间戳。宿主显示剩余整分钟数（向上取整），剩余 5 分钟内提示，1 分钟内警示，到期移除。
+也可传 `value`（单行，最多 12 个 UTF-16 代码单元，如 `"40%"`）代替分钟数，
+用 `tone`（`neutral`、`success`、`warning` 或 `danger`）指定状态色。只传短文本时需主动清除。
+同一行按入口顺序展示首个可见且未过期的徽标。隐藏时间或空间不足时，宿主优先保留原有信息。

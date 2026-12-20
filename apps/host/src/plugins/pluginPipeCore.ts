@@ -24,6 +24,7 @@ import type { HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmations
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
 import type { HostPluginChangeChecks } from './pluginChangeChecksCore.js';
+import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginPipeQueries } from './pluginPipeQueryCore.js';
 
@@ -81,6 +82,7 @@ export interface HostPluginPipePorts {
   catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
   pluginWindowPrompts?: Pick<HostPluginWindowPrompts, 'handleFormRequest' | 'handleModelPickerRequest' | 'handleConfirmRequest'>;
   windowOpens?: HostPluginWindowOpens;
+  cindyRequests?: HostPluginCindyRequests;
   focusedSessionOf?(document: string): string | null;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
   changeChecks?: Pick<HostPluginChangeChecks, 'request' | 'result'>;
@@ -385,6 +387,10 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         const updated = ports.replaceRecommendations(id, request?.items);
         if (updated.ok) ports.publishRecommendationsChanged();
         return updated;
+      }
+      if ((type === 'cindy-request' || type === 'model-request') && ports.cindyRequests?.handles(payload)) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.cindyRequests.handle(id, payload, canWrite, signal);
       }
       if ((type === 'change-checks-request' || type === 'change-check-result') && ports.changeChecks) {
         if (!isLive()) throw new Error(rejectionMessage());

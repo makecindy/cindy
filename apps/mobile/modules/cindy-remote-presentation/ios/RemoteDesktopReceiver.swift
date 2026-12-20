@@ -542,11 +542,14 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       }
       guard let video = transceiver.receiver.track as? RTCVideoTrack else { return }
       self.resetStats()
-      if let sink = self.sink { self.track?.remove(sink) }
+      if let sink = self.sink {
+        sink.onFrame = nil
+        self.track?.remove(sink)
+      }
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in
-        guard let self, !self.stopped else { return }
-        guard self.onFrame(frame) else { return }
+        guard let self, !self.stopped else { return true }
+        guard self.onFrame(frame) else { return false }
         if !self.frameReady {
           self.frameReady = true
           self.updateFirstFrameDeadline(active: false)
@@ -554,6 +557,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
           self.post("videoFrameReady")
           self.post("streaming")
         }
+        return true
       }
       self.sink = sink
       self.track = video
@@ -621,15 +625,17 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
 }
 
 private final class RemoteDesktopFrameSink: NSObject, RTCVideoRenderer {
-  var onFrame: ((RTCVideoFrame) -> Void)?
+  var onFrame: ((RTCVideoFrame) -> Bool)?
   private let lock = NSLock()
   private var latest: RTCVideoFrame?
+  private var revision = 0
   private var queued = false
   func setSize(_ size: CGSize) {}
   func renderFrame(_ frame: RTCVideoFrame?) {
     guard let frame else { return }
     lock.lock()
     latest = frame
+    revision &+= 1
     if queued { lock.unlock(); return }
     queued = true
     lock.unlock()
@@ -637,10 +643,21 @@ private final class RemoteDesktopFrameSink: NSObject, RTCVideoRenderer {
       guard let self else { return }
       self.lock.lock()
       let frame = self.latest
+      let revision = self.revision
       self.latest = nil
       self.queued = false
       self.lock.unlock()
-      if let frame { self.onFrame?(frame) }
+      if let frame { self.deliver(frame, revision: revision, retries: 2) }
+    }
+  }
+  private func deliver(_ frame: RTCVideoFrame, revision: Int, retries: Int) {
+    guard onFrame?(frame) == false, retries > 0 else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+      guard let self else { return }
+      self.lock.lock()
+      let current = self.revision == revision
+      self.lock.unlock()
+      if current { self.deliver(frame, revision: revision, retries: retries - 1) }
     }
   }
 }

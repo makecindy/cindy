@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
-import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -10,13 +10,14 @@ import {
   subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
-import { isRemoteTaskRunning } from '../lib/sidebarPriorityContext';
+import { remoteInboxPhase, isRemoteTaskRunning } from '../lib/sidebarPriorityContext';
+import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { useInboxWorkingRow } from './inboxWorkingRegistry';
 import { sessionRowKey } from './sessionRowKey';
 
 export function useInboxWorkingTask(session: Session, inboxMode: boolean, localRunning: boolean): boolean {
   const workingFromInbox = useInboxWorkingRow(sessionRowKey(session));
-  const remotePhase = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase;
+  const runningScheduleRows = useRemoteRunningScheduleRows();
   const starting = useStartingSessionIds().has(session.id);
   const islandPhase = useAgentIslandActivity(session.id)?.phase;
   const localWaiting = useSyncExternalStore(makerChatStore.subscribeAll, () => {
@@ -29,6 +30,8 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
       info?.hasPendingInputHandoff,
     );
   });
+  const remotePhase = useSyncExternalStore(subscribeRemoteSessionActivity,
+    () => remoteInboxPhase(session, runningScheduleRows, localWaiting));
   const headerSessions = useMemo(() => [session], [session]);
   const followingSessions = useActiveFollowUpSessions(headerSessions);
   const inflightSilencedSessions = useSyncExternalStore(

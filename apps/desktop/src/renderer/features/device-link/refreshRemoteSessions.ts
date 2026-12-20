@@ -255,7 +255,7 @@ export async function readRemoteScheduleIndex(
       );
   const snapshot = raw as Partial<ScheduleSidebarIndexSnapshot> | null;
   if (!Array.isArray(snapshot?.runs)) throw new Error('Invalid remote schedule index');
-  return projectScheduleSidebarIndex(snapshot.runs);
+  return { index: projectScheduleSidebarIndex(snapshot.runs), policies: snapshot.inflightPolicies };
 }
 
 export type ReadAndSyncRemoteScheduleIndexResult =
@@ -717,13 +717,13 @@ async function runRefreshRemoteDeviceSchedule(
         const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
         try {
           const indexRead = { seq: ++scheduleIndexReadSeq, startedAt: Date.now() };
-          const index = await readRemoteScheduleIndex(
+          const { index, policies } = await readRemoteScheduleIndex(
             deviceId,
             opts.background !== undefined ? { background: opts.background } : undefined,
           );
           if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
             return { result: 'superseded' };
-          if (!pendingIndex.commit(index)) return { result: 'superseded' };
+          if (!pendingIndex.commit(index, policies)) return { result: 'superseded' };
           committedIndex = index;
           if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
             lastScheduleIndexRead.set(deviceId, indexRead);
