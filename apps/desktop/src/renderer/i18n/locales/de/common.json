@@ -16239,6 +16239,7 @@
         "thinking": "Denkt nach…",
         "speaking": "Spricht…",
         "paused": "Pausiert · Mikrofon aus",
+        "notStarted": "Anruf nicht gestartet",
         "error": "Sprachverbindung unterbrochen · Mikrofon aus",
         "question": "Wähle eine Option · sag ihre Nummer oder ihren Namen",
         "confirmation": "Wartet auf deine Bestätigung · Mikrofon aus",
@@ -16256,6 +16257,7 @@
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
         "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort",
+        "companionSpeechUnsupported": "Die aktuelle Engine deines Freundes unterstützt keine Anrufe mit Sprachsynthese. Wähle in den Spracheinstellungen Echtzeit-Audio oder wechsle die Engine und versuche es erneut.",
         "modelUnavailable": "Auf dem entfernten Computer ist kein Sprachmodell eingerichtet. Prüfe dort Einstellungen → Sprache.",
         "unsupportedHost": "Der entfernte Computer unterstützt keine entfernten Sprachanrufe. Aktualisiere dort die App und versuche es erneut.",
         "hostOffline": "Der entfernte Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut."
