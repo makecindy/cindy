@@ -177,6 +177,11 @@ export function createScheduledModelScope(deps: {
     baseline: ScheduledModelBaseline,
     profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
   ) => boolean;
+  reconcileBinding?: (
+    sessionId: string,
+    baseline: ScheduledModelBaseline,
+    profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
+  ) => void | Promise<void>;
   isBusy: (sessionId: string) => boolean;
   apply: (sessionId: string, profile: ScheduledModelSelection) => Promise<void | ScheduledModelSelection>;
   createId: () => string;
@@ -261,6 +266,11 @@ export function createScheduledModelScope(deps: {
       const baseline = parseScheduledModelBaseline(row?.baseline);
       if (!baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
       if (baseline.pendingBotProfileVersion) return;
+      const pendingChoice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
+      if (row && !pendingChoice && deps.reconcileBinding) {
+        await deps.reconcileBinding(sessionId, baseline, row.profile);
+        assertOwner(owner);
+      }
       if (row && deps.clearNoop && isNoopScheduledModelBaseline(baseline, row.profile)) {
         if (deps.bindingMatchesBaseline?.(sessionId, baseline, row.profile) === false) return;
         const cleared = await deps.clearNoop(sessionId, row.baseline!, baseline);
@@ -268,8 +278,7 @@ export function createScheduledModelScope(deps: {
         if (!cleared) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
         return;
       }
-      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
-      if (choice?.kind === 'route' || choice?.kind === 'manual') return;
+      if (pendingChoice?.kind === 'route' || pendingChoice?.kind === 'manual') return;
       const restoreProfile = deps.resolveRestoreProfile ? deps.resolveRestoreProfile(baseline) : baseline;
       let restoredProfile: void | ScheduledModelSelection;
       try {

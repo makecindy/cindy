@@ -859,6 +859,7 @@ describe('persisted alignment', () => {
     });
     const retargetScheduledBaseline = vi.fn(async () => true);
     const retireScheduledBaseline = vi.fn(async () => true);
+    const guard = vi.fn();
     const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: to.providerId }));
     const result = await runModelGroupBeforeSend({
       readSession: async () => ({
@@ -878,6 +879,7 @@ describe('persisted alignment', () => {
       commitRoutePick: vi.fn(),
       retargetScheduledBaseline,
       retireScheduledBaseline,
+      assertRouteCurrent: guard,
     }, 'session', { scheduled: true });
     expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment', target: to } });
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
@@ -886,7 +888,7 @@ describe('persisted alignment', () => {
     expect(retargetScheduledBaseline).not.toHaveBeenCalled();
     expect(retireScheduledBaseline).toHaveBeenCalledWith('session', rawBaseline, {
       agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null,
-    });
+    }, guard);
     expect(readModelGroupSessionBinding('session')?.alignment).toBeUndefined();
     expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(targetKey);
   });
@@ -1285,6 +1287,35 @@ describe('persisted alignment', () => {
     expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
     const binding = readModelGroupSessionBinding(sessionId)!;
     expect(setModelGroupAlignment([{ sessionId, from: binding, alignment }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-b',
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
+  });
+
+  it('recovers a canceled accountless retarget with its canonical key', async () => {
+    const sessionId = 'recover-canonical-canceled';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    const binding = readModelGroupSessionBinding(sessionId)!;
+    expect(setModelGroupAlignment([{ sessionId, from: binding, alignment }])).toBe(true);
+    expect(clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId)).toBe(1);
     const rawBaseline = JSON.stringify({
       scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
       agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,

@@ -329,6 +329,7 @@ export function createRetireScheduledBaseline(ports: {
     sessionId: string,
     expectedBaseline: string,
     target: RetireScheduledBaselineTarget,
+    assertCurrent?: () => void,
   ): Promise<boolean> => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
     const db = getDbClient().drizzle;
@@ -341,6 +342,7 @@ export function createRetireScheduledBaseline(ports: {
     const savedMode = savedBaseline?.permissionMode;
     const nextPermissionMode = savedMode === undefined ? undefined : await ports.resolvePermissionMode(target, savedMode);
     if (!sessionRuntimeControlOwnerEpochMatches(owner)) return false;
+    assertCurrent?.();
     const updated = await db.update(sessions).set({
       scheduledModelBaseline: null,
       ...(nextPermissionMode && nextPermissionMode !== current.permissionMode

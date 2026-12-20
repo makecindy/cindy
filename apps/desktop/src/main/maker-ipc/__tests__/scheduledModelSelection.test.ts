@@ -169,6 +169,20 @@ describe('one-run automation model preferences', () => {
     expect(h.state().baseline).not.toBeNull();
   });
 
+  it('reconciles a retargeted binding before restoring a non-noop baseline', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    h.automate();
+    const clearNoop = vi.fn(async () => true);
+    const reconcileBinding = vi.fn(async () => {});
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop, reconcileBinding });
+    await scope.restoreBeforeSend('task');
+    expect(reconcileBinding).toHaveBeenCalledOnce();
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).toHaveBeenCalledOnce();
+    expect(h.state().baseline).toBeNull();
+  });
+
   it('restores a genuinely different runtime through the original restoration path', async () => {
     const h = scopeFixture();
     const clearNoop = vi.fn(async () => true);

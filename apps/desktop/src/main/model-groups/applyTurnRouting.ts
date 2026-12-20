@@ -96,6 +96,7 @@ export interface RunModelGroupBeforeSendPorts {
       model: string;
       agentDeviceId: string | null;
     },
+    assertCurrent?: () => void,
   ): Promise<boolean>;
   retargetScheduledBaseline?(
     sessionId: string,
@@ -357,8 +358,19 @@ export async function runModelGroupBeforeSend(
         const alignedMatchesLive = !!aligned && (aligned.targetKey === liveKey
           || (modelGroupCandidateAccountId(aligned.targetKey) === undefined
             && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey));
+        const baselineAccountKey = savedScheduledBaseline?.accountId && baselineKey
+          && modelGroupCandidateBaseKey(binding.pickedKey) === modelGroupCandidateBaseKey(baselineKey)
+          ? modelGroupCandidateKey({
+              agentKind: asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind)) ?? agentKind,
+              providerId: savedScheduledBaseline.providerId ?? '',
+              model: savedScheduledBaseline.model,
+              agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
+                ? savedScheduledBaseline.agentDeviceId : (row.agentDeviceId ?? undefined),
+              accountId: savedScheduledBaseline.accountId,
+            })
+          : baselineKey;
         const recoveredKey = savedScheduledBaseline
-          ? (baselineRouteMatchesRow ? (alignedMatchesLive ? aligned!.targetKey : liveKey) : null)
+          ? (baselineRouteMatchesRow ? (alignedMatchesLive ? aligned!.targetKey : baselineAccountKey) : null)
           : (alignedMatchesLive ? aligned!.targetKey : null);
         const canonicalAccountless = modelGroupCandidateBaseKey(binding.pickedKey)
             === modelGroupCandidateBaseKey(liveKey)
@@ -701,12 +713,16 @@ export async function runModelGroupBeforeSend(
       commitRoute();
 
       if (recoveringScheduledBaseline && row.scheduledModelBaseline) {
-        await ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, {
+        const retireTarget = {
           agentKind: makerToDbEngineKind(targetMakerAgent),
           providerId: committedProviderId,
           model: committedModel,
           agentDeviceId: switchDecision.target.agentDeviceId,
-        }).catch((error) => {
+        };
+        const retire = ports.assertRouteCurrent
+          ? ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget, ports.assertRouteCurrent)
+          : ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget);
+        await retire?.catch((error) => {
           log.warn('model group failed to retire scheduled baseline after switch', {
             sessionId,
             error: error instanceof Error ? error.message : String(error),

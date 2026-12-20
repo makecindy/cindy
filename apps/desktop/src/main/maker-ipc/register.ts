@@ -14682,6 +14682,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
       });
     },
+    reconcileBinding: (sessionId, baseline, profile) => {
+      const binding = peekModelGroupSessionBinding(sessionId);
+      if (!binding || binding.alignment || !baseline.providerId) return;
+      const kind = profile.agentKind === 'claude-code' ? 'cc' : profile.agentKind;
+      if (kind !== 'cc' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') return;
+      const key = modelGroupCandidateKey({
+        agentKind: kind,
+        providerId: baseline.providerId,
+        model: baseline.model,
+        agentDeviceId: baseline.agentDeviceId !== undefined
+          ? baseline.agentDeviceId : (profile.agentDeviceId ?? undefined),
+      });
+      if (binding.pickedKey === key) return;
+      bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
+        ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+      });
+    },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
     resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,

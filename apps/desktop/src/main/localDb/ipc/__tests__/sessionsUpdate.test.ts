@@ -3889,6 +3889,12 @@ describe('task snooze persistence', () => {
       agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
     })).toBe(false);
 
+    await expect(retire(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
+    }, () => { throw new Error('stale'); })).rejects.toThrow('stale');
+    expect(h.sqlite!.prepare('SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?')
+      .get(sessionId)).toEqual({ baseline: rawBaseline });
+
     expect(await retire(sessionId, rawBaseline, {
       agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
     })).toBe(true);
