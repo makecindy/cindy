@@ -277,6 +277,61 @@ describe('projectTaskInboxView', () => {
     expect(sections.get('ordinary')).toBe('inbox');
   });
 
+  it('puts a manual continuation of a teammate scheduler task in Pending', async () => {
+    const res = await projectTaskInboxView(
+      [makeRow('manual-continuation', {
+        source: 'scheduler',
+        projectDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        workingDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        lastUserMessageOrigin: '',
+        lastTurnInboxPolicy: null,
+      })],
+      { view: 'all' },
+      { now: () => NOW, readActivity: async id => idleActivity(id, { phase: 'completed', attention: true }) },
+    );
+    expect(res.tasks.map(task => [task.id, task.section])).toEqual([['manual-continuation', 'inbox']]);
+
+    const scheduled = await projectTaskInboxView(
+      [makeRow('scheduled-turn', {
+        source: 'scheduler',
+        projectDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        workingDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        lastUserMessageOrigin: 'scheduler',
+        lastTurnInboxPolicy: 'silent',
+      })],
+      { view: 'all' },
+      { now: () => NOW, readActivity: async id => idleActivity(id, { phase: 'completed', attention: true }) },
+    );
+    expect(scheduled.tasks.map(task => [task.id, task.section])).toEqual([['scheduled-turn', null]]);
+
+    const legacy = await projectTaskInboxView(
+      [makeRow('legacy-scheduled-turn', {
+        source: 'scheduler',
+        projectDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        workingDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+      })],
+      { view: 'all' },
+      { now: () => NOW, readActivity: async id => idleActivity(id, { phase: 'completed', attention: true }) },
+    );
+    expect(legacy.tasks.map(task => [task.id, task.section])).toEqual([['legacy-scheduled-turn', null]]);
+
+    const muted = await projectTaskInboxView(
+      [makeRow('muted-manual-continuation', {
+        source: 'scheduler',
+        projectDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        workingDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        lastUserMessageOrigin: '',
+      })],
+      { view: 'all' },
+      {
+        now: () => NOW,
+        readActivity: async id => idleActivity(id, { phase: 'completed', attention: true }),
+        isProjectMuted: () => true,
+      },
+    );
+    expect(muted.tasks.map(task => [task.id, task.section])).toEqual([['muted-manual-continuation', null]]);
+  });
+
   it('surfaces a teammate routine in inbox when filtered by teammateId', async () => {
     const routine = makeRow('teammate-routine', {
       source: 'bot',

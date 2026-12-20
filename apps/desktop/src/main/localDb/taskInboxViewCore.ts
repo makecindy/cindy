@@ -27,6 +27,7 @@ import {
   botProfiles,
   botProfileVersions,
   botSessionLinks,
+  messages,
   orcaTeams,
   orcaWorkers,
   schedules,
@@ -85,6 +86,7 @@ export interface TaskInboxRow {
   activeTurnStartedAt: number | null;
   lastTurnEndedAt: number | null;
   lastTurnInboxPolicy?: string | null;
+  lastUserMessageOrigin?: string | null;
   clearedAt: number | null;
   createdAt: number;
   updatedAt?: number | null;
@@ -459,6 +461,20 @@ const companionNameSql = sql<string | null>`(
   LIMIT 1
 )`;
 
+const lastUserMessageOriginSql = sql<string | null>`(
+  SELECT CASE
+    WHEN json_valid(tail.agent_meta)
+      THEN COALESCE(json_extract(tail.agent_meta, '$.origin.kind'), '')
+    ELSE ''
+  END
+  FROM messages tail
+  WHERE tail.session_id = sessions.id
+    AND tail.role = 'user'
+    AND tail.rewind_at IS NULL
+  ORDER BY tail.created_at DESC, tail.rowid DESC
+  LIMIT 1
+)`;
+
 export async function queryVisibleTaskInboxRows(
   db: DbClient['drizzle'],
   options: QueryTaskInboxRowsOptions = {},
@@ -507,6 +523,7 @@ export async function queryVisibleTaskInboxRows(
       activeTurnStartedAt: sessions.activeTurnStartedAt,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       lastTurnInboxPolicy: sessions.lastTurnInboxPolicy,
+      lastUserMessageOrigin: lastUserMessageOriginSql,
       clearedAt: sessions.clearedAt,
       createdAt: sessions.createdAt,
       updatedAt: sessions.updatedAt,
@@ -654,8 +671,11 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
       const inputAt = canonical
         ? Math.max(row.userSendAt ?? 0, row.lastTurnEndedAt ?? 0) || null
         : row.userSendAt;
+      const manualSchedulerContinuation = row.source === 'scheduler' &&
+        typeof row.lastUserMessageOrigin === 'string' && row.lastUserMessageOrigin !== 'scheduler';
       const isTeammateTask =
         !canonical &&
+        !manualSchedulerContinuation &&
         isTeammateOwnInboxTask({
           source: row.source,
           companion: row.companionRole ? { role: row.companionRole } : null,
