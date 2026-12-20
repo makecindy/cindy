@@ -4,9 +4,18 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 1;
+export const SETUP_HOST_EXECUTION_VERSION = 3;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
+
+export function isSetupHostSkill(item: { state: string; localTransfer?: true },
+  version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return item.state === 'ready' && (item.localTransfer === true || version >= 3);
+}
+
+export function isSetupHostExecutionKey(key: unknown): key is string {
+  return typeof key === 'string' && key.startsWith('skill:');
+}
 
 export type SetupHostExecutionRequest = {
   planId: string;
@@ -14,6 +23,7 @@ export type SetupHostExecutionRequest = {
   name: string;
   snapshot: SetupSnapshot;
   keys: readonly string[];
+  continues: boolean;
 };
 
 type Op = Record<string, unknown>;
@@ -34,7 +44,7 @@ export function createSetupWindowHandoff(input: {
 }) {
   const { request } = input;
   if (!request.keys.length || new Set(request.keys).size !== request.keys.length ||
-      request.keys.some(key => !key.startsWith('skill:'))) expired();
+      request.keys.some(key => !isSetupHostExecutionKey(key))) expired();
   let offer: string | undefined;
   let finished: SetupMigrationResult[] | undefined;
   const offered = (op: Op) => {
@@ -57,7 +67,7 @@ export function createSetupWindowHandoff(input: {
           offer = sealed.offer;
           input.current();
           return { offer, token: sealed.token, deviceId: request.deviceId, name: request.name,
-            snapshot: request.snapshot, keys: [...request.keys] };
+            snapshot: request.snapshot, keys: [...request.keys], continues: request.continues };
         }
         case 'check':
           offered(op);

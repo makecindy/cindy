@@ -84,7 +84,6 @@ import {
   buildFileBrowserGridItems,
   buildWorkdirPathLevels,
   fileThumbKind,
-  filterFileNameMatches,
   normalizeRemoteOpDirEntries,
   parentRelPath,
   summarizeFileBrowserGrid,
@@ -118,6 +117,10 @@ import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionSt
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { lacksInlinePreview } from '@/session/pdfSystemOpen';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import {
+  filterFileNameMatchesFromIndex,
+  precomputeFileNameSearchIndex,
+} from '@cindy/maker-shared/file-browser-grid';
 import type { RemoteSession } from '@/session/types';
 import { fontWeight, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { docThumbSnippetType, iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens';
@@ -693,9 +696,13 @@ function RemoteFileBrowserContent() {
     return () => { cancelled = true; };
   }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
 
+  const nameSearchIndex = useMemo(
+    () => (fileIndex ? precomputeFileNameSearchIndex(fileIndex.files) : null),
+    [fileIndex],
+  );
   const searchMatches = useMemo(
-    () => (searchOpen && searchMode === 'name' && fileIndex ? filterFileNameMatches(fileIndex.files, query) : []),
-    [fileIndex, query, searchMode, searchOpen],
+    () => (searchOpen && searchMode === 'name' && nameSearchIndex ? filterFileNameMatchesFromIndex(nameSearchIndex, query) : []),
+    [nameSearchIndex, query, searchMode, searchOpen],
   );
 
   useFocusEffect(useCallback(() => {

@@ -186,6 +186,17 @@ vi.mock("@/auth/authOwnerGeneration", () => ({
     return () => { h.authListeners.delete(listener); };
   },
 }));
+const parseFormSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
+vi.mock("@cindy/maker-shared/ghost-card-form", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@cindy/maker-shared/ghost-card-form")>();
+  return {
+    ...actual,
+    parseGhostCardForm: (...args: Parameters<typeof actual.parseGhostCardForm>) => {
+      parseFormSpy.calls.push(args);
+      return actual.parseGhostCardForm(...args);
+    },
+  };
+});
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let unmount: (() => void) | undefined;
 afterEach(() => {
@@ -2168,4 +2179,27 @@ it('opens the current task shortcut once through the card lease and removes stop
   running = true;
   await act(async () => root.render(<ShortcutTask id="other" />));
   expect(container.textContent).toBe('');
+});
+
+it('parses an unchanged card payload once across re-renders', async () => {
+  parseFormSpy.calls.length = 0;
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return { effects: [] };
+    return { result: { confirms: [] } };
+  });
+  const data = {
+    pluginId: 'practice',
+    revision: 'one',
+    form: [{ name: 'body', label: 'Message', value: 'Initial', multiline: true }],
+    items: [{ id: 'send', label: 'Send', disabled: false, submit: true }],
+  };
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = () => act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 'session', callId: 'call', data,
+  })));
+  await render();
+  await render();
+  await render();
+  expect(parseFormSpy.calls.filter(([form]) => form === data.form)).toHaveLength(1);
 });
