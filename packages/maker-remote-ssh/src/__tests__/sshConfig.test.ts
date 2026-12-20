@@ -1278,6 +1278,40 @@ describe('managed config writers', () => {
       expect(await leftovers()).toEqual([]);
     });
 
+    it('does not publish when write authority is lost while the retry rereads the config', async () => {
+      const original = '# original\nHost existing\n';
+      await fs.writeFile(mainConfig, original);
+      let authority = true;
+      let retrying = false;
+      const rename = fs.rename.bind(fs);
+      const readFile = fs.readFile.bind(fs);
+      const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (!retrying) {
+          retrying = true;
+          throw lockedByReader();
+        }
+        return rename(from, to);
+      });
+      const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (file: Parameters<typeof fs.readFile>[0], options?: Parameters<typeof fs.readFile>[1]) => {
+        const content = await readFile(file, options);
+        if (retrying && file === mainConfig) authority = false;
+        return content;
+      }) as typeof fs.readFile);
+      asPlatform('win32');
+      try {
+        await expect(ensureManagedConfigInclude(mainConfig, managedConfig, () => {
+          if (!authority) throw Object.assign(new Error('writer lost'), { code: 'WRITER_LOST' });
+        })).rejects.toMatchObject({ code: 'WRITER_LOST' });
+        expect(renameSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        readSpy.mockRestore();
+        renameSpy.mockRestore();
+      }
+      expect(authority).toBe(false);
+      await expect(fs.readFile(mainConfig, 'utf8')).resolves.toBe(original);
+      expect(await leftovers()).toEqual([]);
+    });
+
     it('does not retry a refused rename outside Windows', async () => {
       const original = '# original\nHost existing\n';
       await fs.writeFile(mainConfig, original);

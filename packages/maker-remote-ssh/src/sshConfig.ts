@@ -1558,6 +1558,7 @@ async function renameOverConfig(
       await new Promise((resolve) => setTimeout(resolve, delay));
       assertCurrent?.();
       if (await readRawConfig(target) !== expectedContent) throw preparedUpdateConflict();
+      assertCurrent?.();
     }
   }
 }
