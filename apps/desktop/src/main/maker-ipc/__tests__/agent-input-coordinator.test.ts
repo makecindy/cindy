@@ -1,3 +1,5 @@
+import { buildPeerAttachmentRef } from '@cindy/device-link';
+import { QUEUED_PEER_ATTACHMENT_GRANTS, bindQueuedPeerAttachmentGrants } from '../queuedPeerAttachmentAuthorization.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
@@ -8430,6 +8432,57 @@ describe('AgentInputCoordinator send transaction', () => {
       .toEqual(['original-client', 'original-client']);
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
     expect(mocks.createMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each([0, 1, 2])('refuses a queued peer grant when policy becomes invalid at check %s', async (validChecks) => {
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    const sid = 'queued-peer-policy';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    let checks = 0;
+    const policy = () => checks++ < validChecks;
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      mobile: true, controllerDeviceId: 'phone', queuedPeerPolicyCurrent: policy,
+    });
+    const ref = buildPeerAttachmentRef({
+      ticket: '27e231d4-f317-47d2-98e4-99d736f8fe75', size: 1, sha256: 'a'.repeat(64), mimeType: 'video/mp4',
+    });
+    h.coordinator.enqueue(sid, makeItem('existing', 'existing'));
+    await expect(enqueue({}, sid, makeItem('denied', 'attachment', {
+      durableDelivery: true,
+      persistedContent: JSON.stringify({ text: 'attachment', files: [{ path: ref, mimeType: 'video/mp4' }] }),
+    }))).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
+    await enqueue({}, sid, makeItem('later', 'later text', { durableDelivery: true }));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['existing', 'later']);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it('retains the queued peer grant and the original queue head through a transfer failure and explicit retry', async () => {
+    const h = createHarness();
+    const sid = 'queued-peer-retry';
+    const ref = buildPeerAttachmentRef({
+      ticket: '27e231d4-f317-47d2-98e4-99d736f8fe75', size: 1, sha256: 'a'.repeat(64), mimeType: 'video/mp4',
+    });
+    const identity = { ownerId: 'fixture-owner', accountId: 'fixture-account', deviceId: 'phone', controlVersion: 0, deviceVersion: 0 };
+    const first = makeItem('peer-video', 'video', {
+      durableDelivery: true,
+      persistedContent: JSON.stringify({ text: 'video', files: [{ path: ref, mimeType: 'video/mp4' }] }),
+      sourceDevice: { deviceId: 'forged-phone', platform: 'mobile' },
+    });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { mobile: true, controllerDeviceId: 'phone' });
+    h.sendToAgent.mockRejectedValueOnce(Object.assign(new Error('Attachment transfer failed'), { code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' }));
+    await enqueue({}, sid, first);
+    await flush();
+    expect(h.sendToAgent.mock.calls[0][3][QUEUED_PEER_ATTACHMENT_GRANTS]).toEqual([{ ...identity, ref }]);
+    const failed = latestProjection(h.projections);
+    expect(failed.pendingQueue.map(q => q.clientId)).toEqual(['peer-video']);
+    expect(failed.recovery).toEqual({ kind: 'queue-head', clientId: 'peer-video' });
+    expect(Object.getOwnPropertySymbols(failed.pendingQueue[0])).toEqual([]);
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls[1][3][QUEUED_PEER_ATTACHMENT_GRANTS]).toEqual([{ ...identity, ref }]);
+    expect(latestProjection(h.projections).pendingQueue).toHaveLength(0);
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
   });
 
   it('rolls back every pre-accept send failure to the queue head and retries by typed recovery', async () => {
@@ -27661,6 +27714,48 @@ describe('AgentInputCoordinator manual queue merge', () => {
     expect(() => h.coordinator.mergeManualQueue(sid, ['a', 'b'])).toThrow();
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(result.pendingQueue);
     h.coordinator.clearSession(sid);
+  });
+
+  it('retains only the merged queue attachments and their authenticated grants across a restart', async () => {
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    const sid = 'peer-grant-manual-merge';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    const identity = { ownerId: 'account-owner', accountId: 'account', deviceId: 'phone', controlVersion: 0, deviceVersion: 0 };
+    const refs = ['27e231d4-f317-47d2-98e4-99d736f8fe75', '27e231d4-f317-47d2-98e4-99d736f8fe76'].map(ticket =>
+      buildPeerAttachmentRef({ ticket, size: 1, sha256: 'a'.repeat(64), mimeType: 'video/mp4' }));
+    for (const [index, clientId] of ['a', 'b'].entries()) {
+      const item = makeItem(clientId, clientId, {
+        durableDelivery: true,
+        files: [{ id: clientId, name: clientId + '.mp4', path: refs[index],
+          ext: 'mp4', mimeType: 'video/mp4', size: 1, category: 'file' }],
+      });
+      bindQueuedPeerAttachmentGrants(item, identity);
+      h.coordinator.enqueue(sid, item);
+    }
+    h.coordinator.mergeManualQueue(sid, ['a', 'b']);
+    h.coordinator.enqueue(sid, makeItem('later', 'later text'));
+    const edited = h.coordinator.getProjection(sid).pendingQueue[0];
+    h.coordinator.updateText(sid, 'a', edited.text.replace('a', 'edited a'));
+    const saved = JSON.parse(JSON.stringify(h.persistQueueSnapshot.mock.calls.at(-1)![1]));
+    expect(saved[0].queuedPeerAttachmentGrants).toEqual(refs.map(ref => ({ ...identity, ref })));
+    expect(saved.map((row: AgentInputQueuedMessage) => row.clientId)).toEqual(['a', 'later']);
+    const restored = createHarness({ awaitQueuePersistence: async () => {} });
+    restored.setLoadQueueSnapshot(async () => saved);
+    await restored.coordinator.ensureQueueRestored(sid);
+    expect(restored.coordinator.resumeRestoredQueueForStartup(sid)).toBe(true);
+    await flush();
+    expect({ error: restored.coordinator.getProjection(sid).error, recovery: restored.coordinator.getProjection(sid).recovery,
+      queue: restored.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId),
+      sends: restored.sendToAgent.mock.calls.length }).toEqual({ error: null, recovery: null, queue: ['later'], sends: 1 });
+    expect(restored.sendToAgent.mock.calls[0]?.[3][QUEUED_PEER_ATTACHMENT_GRANTS]).toEqual(refs.map(ref => ({ ...identity, ref })));
+    restored.setRunning(false);
+    restored.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(restored.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'later text' });
+    expect(restored.sendToAgent.mock.calls[1]?.[3][QUEUED_PEER_ATTACHMENT_GRANTS]).toBeUndefined();
+    h.coordinator.clearSession(sid);
+    restored.coordinator.clearSession(sid);
   });
 
   it('dispatches each part with its own attachment after editing or adding another message', async () => {

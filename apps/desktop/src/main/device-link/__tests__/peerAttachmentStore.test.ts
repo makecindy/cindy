@@ -6,6 +6,7 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 const state = vi.hoisted(() => ({ root: '', peer: 'a', current: true }));
 vi.mock('../../appSessionState', () => ({ ownerScopedUserDataPath: () => state.root }));
+vi.mock('../settings-store.desktop.js', () => ({ readQueuedPeerAttachmentPolicy: () => ({ controlVersion: 0, deviceVersion: 0 }) }));
 vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({}),
   isDataOwnerBroadcastScopeCurrent: () => state.current,

@@ -17,6 +17,7 @@ import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { bindQueuedPeerAttachmentGrants, queuedPeerAttachmentRefs } from '../queuedPeerAttachmentAuthorization.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
@@ -250,6 +251,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   remote?: boolean;
   mobile?: boolean;
   controllerDeviceId?: string;
+  queuedPeerPolicyCurrent?: () => boolean;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
@@ -293,6 +295,12 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
         ? stampSharedTaskInput(item, options.sharedTask.capture, options.sharedTask.task)
         : item,
     getCurrentDbClientSnapshot: () => owner,
+    bindQueuedPeerAttachmentGrants, queuedPeerAttachmentRefs,
+    isQueuedPeerIdentityCurrent: (identity: unknown) => !!identity && (options.queuedPeerPolicyCurrent?.() ?? true),
+    captureQueuedPeerIdentity: () => remote && mobile && !options.sharedTask && (options.queuedPeerPolicyCurrent?.() ?? true) ? {
+      ownerId: "fixture-owner", accountId: "fixture-account", deviceId: options.controllerDeviceId ?? "phone",
+      controlVersion: 0, deviceVersion: 0,
+    } : undefined,
     assertBotDmThreadInputAllowed: (sid: string) => options.assertBotDmThreadInputAllowed?.(sid),
     isDeviceLinkInvoke: () => remote,
     getDeviceLinkInvokeContext: () => remote ? {

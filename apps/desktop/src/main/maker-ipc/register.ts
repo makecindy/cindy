@@ -538,6 +538,7 @@ import { isRetainableProjectSession } from '../../shared/sessionSource.js';
 import { initializePluginOauthCards } from '../plugin-oauth/cards.js';
 import { currentOauthIdentityScope, loadOauthSigningKey } from '../plugin-oauth/desktopIdentity.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
+import { captureQueuedPeerIdentity, isQueuedPeerIdentityCurrent } from '../device-link/peerAttachmentStore.js';
 import {
   deviceAccessGeneration,
   isControllerAccessAllowed,
@@ -1452,6 +1453,7 @@ import {
   restoreQueuedAttachmentParts,
 } from './normalizeAttachments.desktop.js';
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
+import { bindQueuedPeerAttachmentGrants, queuedPeerAttachmentRefs } from './queuedPeerAttachmentAuthorization.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
@@ -27090,6 +27092,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       const inputOwner = getCurrentDbClientSnapshot();
+      const queuedPeerIdentity = deviceLinkInvoke && (item as Partial<AgentInputQueuedMessage> | null)?.durableDelivery === true
+        ? captureQueuedPeerIdentity() : undefined;
       await assertBotDmThreadInputAllowed(sid, inputOwner);
       await withSessionPermissionChange(sid, async () => undefined);
       if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
@@ -27159,6 +27163,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return deviceLinkInvoke
           ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
           : inputCoordinator.getProjection(sid);
+      }
+      const requiresQueuedPeerIdentity = deviceLinkInvoke && parsed.durableDelivery === true
+        && isMobileControllerInvoke() && !pluginLink?.sharedTask && queuedPeerAttachmentRefs(parsed).size > 0;
+      if (requiresQueuedPeerIdentity && !isQueuedPeerIdentityCurrent(queuedPeerIdentity)) {
+        throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
       }
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
@@ -27271,6 +27280,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
+          if (deviceLinkInvoke && parsed.durableDelivery === true) {
+            if (requiresQueuedPeerIdentity && !isQueuedPeerIdentityCurrent(queuedPeerIdentity)) {
+              throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
+            }
+            bindQueuedPeerAttachmentGrants(input, queuedPeerIdentity);
+          }
           return inputCoordinator.enqueue(sid, input, {
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
@@ -27931,7 +27946,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!inputCoordinator.hasPendingQueueItem(sid, cid)) {
         return inputCoordinator.getProjection(sid);
       }
-      const materialized = await materializeQueuedOssAttachmentsDeferred(sid, parsed);
+      const editOwner = getCurrentDbClientSnapshot();
+      const currentItem = inputCoordinator.getProjection(sid).pendingQueue.find(item => item.clientId === cid);
+      const retainedPeerRefs = queuedPeerAttachmentRefs(currentItem);
+      const parsedPeerRefs = queuedPeerAttachmentRefs(parsed);
+      const requiresEditIdentity = remote && currentItem?.durableDelivery && isMobileControllerInvoke()
+        && !getDeviceLinkInvokeContext()?.sharedTask && [...parsedPeerRefs].some(ref => !retainedPeerRefs.has(ref));
+      const editIdentity = requiresEditIdentity ? captureQueuedPeerIdentity() : undefined;
+      if (requiresEditIdentity && !editIdentity) {
+        throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
+      }
+      const deferPeerRefs = currentItem?.durableDelivery && editIdentity ? parsedPeerRefs : retainedPeerRefs;
+      const materialized = await materializeQueuedOssAttachmentsDeferred(sid, parsed, { deferPeerRefs });
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
         cid,
@@ -27973,7 +27999,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sid,
           cid,
           update,
-          (updated, previous) => stampQueuedEditProvenance(sid, updated, remote, editor, previous),
+          (updated, previous) => {
+            if (editOwner !== getCurrentDbClientSnapshot()) throw new Error('Account changed while editing queued input');
+            if (requiresEditIdentity && !isQueuedPeerIdentityCurrent(editIdentity)) {
+              throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
+            }
+            const stamped = stampQueuedEditProvenance(sid, updated, remote, editor, previous);
+            bindQueuedPeerAttachmentGrants(stamped, previous.durableDelivery ? editIdentity : undefined, previous);
+            return stamped;
+          },
           (item as { attachmentEditApproval?: unknown }).attachmentEditApproval,
         );
         acceptedByCoordinator = result.updated;

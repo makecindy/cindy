@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
+import { buildPeerAttachmentRef } from '@cindy/device-link';
 
 const mocks = vi.hoisted(() => ({
   getDbClient: vi.fn(),
@@ -751,6 +752,50 @@ describe('agent input queue snapshot durability boundary', () => {
     await expect(readInputDeliveryReceipts('receipt-invalid', ['id-a'])).rejects.toThrow();
     where.mockRejectedValueOnce(new Error('db unavailable'));
     await expect(readInputDeliveryReceipts('receipt-invalid', ['id-a'])).rejects.toThrow('db unavailable');
+  });
+
+  it('round-trips queued peer grants separately and rejects inline, duplicate and mismatched markers', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);
+      INSERT INTO sessions (id) VALUES ('peer-grant');
+    `);
+    mocks.getDbClient.mockReturnValue({
+      drizzle: drizzle(sqlite),
+      query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args),
+    });
+    const sid = 'peer-grant';
+    const ref = buildPeerAttachmentRef({
+      ticket: '27e231d4-f317-47d2-98e4-99d736f8fe75', size: 1, sha256: 'a'.repeat(64), mimeType: 'video/mp4',
+    });
+    const item: AgentInputQueuedMessage = { ...queued('video', 'original'), durableDelivery: true, persistedContent: JSON.stringify({ files: [{ path: ref }] }) };
+    const grants = [{ ref, ownerId: 'owner', accountId: 'account', deviceId: 'phone', controlVersion: 0, deviceVersion: 0 }];
+    const marker = { type: 'queue-peer-attachment-grants', sessionId: sid, clientId: item.clientId, grants };
+    const readPayload = () => JSON.parse(sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').pluck().get(sid) as string);
+    const overwrite = (rows: unknown[]) => sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ? WHERE session_id = ?').run(JSON.stringify(rows), sid);
+    try {
+      await saveAgentInputQueueSnapshot(sid, [{ ...item, queuedPeerAttachmentGrants: grants }]);
+      expect(readPayload()).toEqual([item, marker]);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...item, queuedPeerAttachmentGrants: grants }]);
+      expect(await loadAgentInputQueueSnapshotCounts([sid])).toEqual({ [sid]: 1 });
+      for (const rows of [
+        [{ ...item, queuedPeerAttachmentGrants: grants }],
+        [item, marker, marker],
+        [item, { ...marker, sessionId: 'different-session' }],
+        [item, { ...marker, clientId: 'different-message' }],
+        [item, { ...marker, grants: [...grants, ...grants] }],
+      ]) {
+        overwrite(rows);
+        expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([item]);
+      }
+      const replacement = { ...item, persistedContent: 'attachment removed' };
+      overwrite([replacement, marker]);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([replacement]);
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('round-trips local task action auth as a separate marker and ignores inline, tampered, or duplicate markers', async () => {
