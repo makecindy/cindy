@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { chromium } from 'playwright-core';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, HOST_WINDOW_KEY_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, HOST_WINDOW_KEY_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -19,6 +19,7 @@ import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostWindowRoles, nativeWindowPublicKeySpki } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { localAgentRegistration } from '../../../desktop/src/main/local-agent/attachedCore.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
@@ -379,8 +380,9 @@ async function createFixture(context: TestContext) {
     type Listener = Parameters<Registration['ipcMain']['handle']>[1];
     const handlers = new Map<string, Listener>();
     const trusted = new Set<unknown>(windows.map(w => w.sender));
+    const localAgent = localAgentRegistration(HOST_IPC_ENTRIES, true).control!;
     registerHostIpcProxies({
-      entries: [entry], proxy, aliases: [HOST_PLUGIN_UI_ALIAS],
+      entries: [entry, localAgent], proxy, aliases: [HOST_PLUGIN_UI_ALIAS], nativeControls: [localAgent],
       ipcMain: { removeHandler: name => { handlers.delete(name); }, handle: (name, fn) => { handlers.set(name, fn); } },
       admit: {
         'trusted-app-renderer': event => { if (!trusted.has(event.sender)) throw new Error('[PERMISSION_DENIED] untrusted renderer'); },
@@ -389,6 +391,8 @@ async function createFixture(context: TestContext) {
       },
       trackWebContents(fn) { track = fn as never; for (const w of windows) fn(w.sender as never); },
     });
+    assert.equal(handlers.has(localAgent.channel), false);
+    assert.equal(handlers.has(MCP_APPS_INVOKE), true);
     state.stream = await connect();
     const renderer = async (index: number, epoch: string, interests: unknown[], sender: unknown = windows[index]!.sender): Promise<unknown> =>
       handlers.get(MCP_APPS_INVOKE)!({ sender, senderFrame: windows[index]!.frame } as never, null, { op: 'native-interest', epoch, entries: interests });

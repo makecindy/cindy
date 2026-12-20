@@ -13,6 +13,7 @@ import {
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
@@ -775,6 +776,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     migrateCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['migrateProjectSchedules']>) {
       assertActive();
       return host.getProjectAutomationLoader().migrateProjectSchedules(...args);
+    },
+    async assertCompanionProjectSchedulesMovable(dir: string) {
+      assertActive();
+      const key = (value: string) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+      for (const schedule of await host.getScheduleStorage().list()) {
+        if (!schedule.workingDir || key(schedule.workingDir) !== key(dir)) continue;
+        if (!projects && schedule.source === 'project')
+          throwIpcError('INVALID_PARAMS', unsupportedScheduleMessage('project automations'));
+        assertSupportedSchedule(schedule);
+      }
+      assertActive();
     },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();

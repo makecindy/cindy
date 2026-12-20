@@ -1,3 +1,4 @@
+import { createMediaRoster } from '../agent/wave4/mediaRosterCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { onAppSessionCommitted } from '../../../desktop/src/main/appSessionState.js';
 import type { createAccountDeletionCommit } from '../agent/wave4/accountDeletionCommit.js';
@@ -35,6 +36,7 @@ type Stream = {
   signal: AbortSignal;
   current?(stamp: HostIpcOwnerStamp): boolean;
   readonly windowSignal?: AbortSignal;
+  readonly windowKey?: KeyObject;
   isTransportDisconnectOnly?(): boolean;
   takeWindowBinding?(stamp: HostIpcOwnerStamp): AnyWindowBinding | undefined;
   authorizeCaptureRetiring?(
@@ -81,6 +83,14 @@ export function getHostDocumentLifetime(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
   return life.signal;
+}
+
+const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
+
+export function requireSignedNativeWindow(context: object) {
+  const signal = getHostDocumentLifetime(context);
+  const window = nativeWindows.get(context) ?? deny();
+  return { ...window, signal };
 }
 
 type Request = HostIpcHandlerContext;
@@ -253,6 +263,7 @@ export function createHostDocumentRegistry(now = Date.now) {
     pending?: () => boolean; instance: string; windowBinding?: AnyWindowBinding; captureRetiring?: boolean;
     closeReason?: 'explicit' | 'expired' | 'stream-closed'; stream?: Stream; used: Map<string, number>;
   };
+  const trackDocument = createMediaRoster();
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
   const retiredCaptureTickets = new Map<string, { stream: Stream; instance: string; ticket: string }>();
@@ -372,6 +383,7 @@ export function createHostDocumentRegistry(now = Date.now) {
       const next: Document = { instance: scope.instance, windowBinding, stream, document: scope.document, born, created,
         ticket: randomUUID(), abort: new AbortController(), expires: 0, used: new Map() };
       active.set(id, next);
+      if (stream) trackDocument({ signal: next.abort.signal, owner: scope.owner, document: scope.document });
       const lifetime = windowBinding ? stream?.windowSignal : stream?.signal;
       lifetime?.addEventListener('abort', () => {
         if (active.get(id) === next && (stream?.signal.aborted || !next.pending?.())) {
@@ -436,6 +448,9 @@ export function createHostDocumentRegistry(now = Date.now) {
           if (picks.some(pick => pick.expiresAt <= now())) deny();
         }, assertDirectories };
       } });
+      if (life.windowBinding && !isCaptureTrafficWindowBinding(life.windowBinding) && life.stream?.windowKey) {
+        nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
+      }
       if (reply) {
         const ctx = context as Request;
         const { stream, born, document, instance, windowBinding } = life;

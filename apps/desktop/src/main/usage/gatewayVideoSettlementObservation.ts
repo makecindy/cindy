@@ -1,4 +1,4 @@
-import type { GatewayVideoBillingTarget } from './gatewayMediaBilling.js';
+import type { GatewayVideoBillingTarget } from './gatewayMediaBillingCore.js';
 import type { GatewayVideoBillingProjection } from './gatewayVideoSettlementHeader.js';
 import type { GatewayVideoSettlementBinding } from './gatewayVideoSettlementRecord.js';
 
