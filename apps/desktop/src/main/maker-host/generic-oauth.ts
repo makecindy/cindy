@@ -822,8 +822,10 @@ async function discoverGenericOAuthModels(
   oauth: OAuthProviderDescriptor,
   discoveryUrl?: string,
   agent?: AgentKind,
-  isCurrent: () => boolean = () => true,
+  isOwnerCurrent: () => boolean = () => true,
 ): Promise<DiscoveredModel[] | null> {
+  const login = getGenericOAuthLoginGeneration(providerId);
+  const isCurrent = () => isOwnerCurrent() && getGenericOAuthLoginGeneration(providerId) === login;
   const configuredUrl = discoveryUrl ?? oauth.modelsDiscoveryUrl;
   if (!configuredUrl || !isCurrent()) return null;
   let token: string | null;

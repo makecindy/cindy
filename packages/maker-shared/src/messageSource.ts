@@ -563,7 +563,7 @@ export function describeMessageSourceSender(sender: MessageSourceSender): string
     }
     case 'plugin': {
       if (sender.pluginId.startsWith('local-app:')) return `由本机应用${formatSourceRef(sender.name, 'app_id', sender.pluginId.slice(10))} 发送`;
-      if (sender.pluginId.startsWith('mcp-app:')) return `由 MCP App${formatSourceRef(sender.name, 'mcp_server_id', sender.pluginId.slice(8))} 发送`;
+      if (sender.pluginId.startsWith('mcp-app:')) return `由交互视图${formatSourceRef(sender.name, 'mcp_server_id', sender.pluginId.slice(8))} 发送`;
       const peer = readPeerSource(sender.pluginId);
       if (peer) return `由${formatSourceRef(sender.name, 'member_id', peer.actorId)} 的 Cindy 通过 Cindy 消息发来`;
       const plugin = `由插件${formatSourceRef(sender.name, 'plugin_id', sender.pluginId)}`;

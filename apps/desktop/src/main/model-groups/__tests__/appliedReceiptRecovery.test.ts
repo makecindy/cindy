@@ -12,6 +12,7 @@ import {
 } from '../../localDb/sessionModelChoice';
 import { createModelGroupHandlers } from '../handlersCore';
 import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler';
+import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../maker-ipc/sessionRuntimeControl';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting';
 import { evaluateModelGroupBeforeSend } from '../turnRouting';
 import {
@@ -428,6 +429,34 @@ it.each([true, false])('never sends on the temporary model after the deferred ro
   if (restored) await expect(route).resolves.toEqual({ switched: false });
   else await expect(route).rejects.toThrow('scheduled model has not been restored');
   expect((await ports.readSession(sid))?.model).toBe(restored ? 'saved' : 'A');
+});
+
+it.each([
+  { runtime: alt, effort: 'high', fastMode: false, reapply: true },
+  { runtime: target, effort: 'low', fastMode: false, reapply: true },
+  { runtime: target, effort: 'high', fastMode: true, reapply: true },
+  { runtime: target, effort: 'high', fastMode: false, reapply: false },
+] as const)('checks the runtime before skipping a saved route ($runtime.model, $effort, fast=$fastMode)', async ({
+  runtime, effort, fastMode, reapply,
+}) => {
+  const { store, ports } = open();
+  db.exec("UPDATE sessions SET model='B', provider_id='b', effort='high'");
+  await store.write(sid, { kind: 'route', selection, options: {} });
+  const applySameEngineRoute = vi.fn(ports.applySameEngineRoute);
+  try {
+    acceptSessionRuntimeMutation({
+      sessionId: sid, source: 'fallback', profile: { ...runtime, effort, fastMode }, deferred: false,
+    });
+    await runModelGroupBeforeSend({ ...ports, applySameEngineRoute }, sid);
+    if (reapply) {
+      expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ model: 'B', providerId: 'b', effort: 'high', fastMode: false }));
+    } else {
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+    }
+    expect(await store.read(sid)).toBeNull();
+  } finally {
+    clearSessionRuntimeControlState(sid);
+  }
 });
 
 it('commits an unchanged route through runtime when the saved permission needs to be restored', async () => {

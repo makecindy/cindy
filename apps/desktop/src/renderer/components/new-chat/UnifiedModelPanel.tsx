@@ -1,5 +1,5 @@
 import { useByokGroupQuota } from './useByokGroupQuota';
-import { getGroupedUpstreamAccess, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
+import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { useRemoteModelFavorites, type FavoriteStore } from '@/state/useRemoteModelFavorites';
 import type { ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import {
@@ -180,6 +180,9 @@ function boundPluginDisplayEntry(providerId: string, modelId: string, model?: Ca
     ...(model?.group === undefined ? {} : { group: model.group }),
     ...(model?.sortOrder === undefined ? {} : { sortOrder: model.sortOrder }),
     ...(model?.description === undefined ? {} : { description: model.description }),
+    ...(model?.availability === undefined ? {} : { availability: model.availability }),
+    ...(model?.upstreamAccess ? { upstreamAccess: model.upstreamAccess } : {}),
+    ...(model?.upstreamGuide ? { upstreamGuide: model.upstreamGuide } : {}),
     capabilities: {},
   };
 }
@@ -1666,11 +1669,11 @@ function UnifiedModelPanelContent({
   const showUpstreamApplication = useUpstreamApplicationDialog();
   const lockedRowProps = (entry: ModelDisplayEntry, interactive: boolean, grouped = false) => {
     const paymentRequired = entry.availability === 'requires_payment';
-    const access = paymentRequired ? entry.upstreamAccess : undefined;
+    const access = upstreamApplicationForModel(entry.providerId, entry);
     if (access) return {
       paymentRequired,
       upstreamApplication: { access, grouped },
-      ...(interactive ? { onPaymentRequired: () => showUpstreamApplication(localizedModelName(entry.displayName, t), access) } : {}),
+      ...(interactive ? { onPaymentRequired: () => showUpstreamApplication(localizedModelName(entry.displayName, t), providerLabel(entry.providerId), access) } : {}),
     };
     return {
       paymentRequired,
@@ -1679,7 +1682,7 @@ function UnifiedModelPanelContent({
       ...(interactive && onPaymentRequired ? { onPaymentRequired } : {}),
     };
   };
-  const rowUpstreamAccess = ({ entry }: UnifiedListRow) => entry.availability === 'requires_payment' ? entry.upstreamAccess : undefined;
+  const rowUpstreamAccess = ({ entry }: UnifiedListRow) => upstreamApplicationForModel(entry.providerId, entry);
   const focusedProviderAccess = listRail.kind === 'provider'
     ? getGroupedUpstreamAccess(sections.flatMap(section => section.rows), row =>
         row.entry.providerId === listRail.providerId ? rowUpstreamAccess(row) : undefined)
@@ -2103,16 +2106,20 @@ function UnifiedModelPanelContent({
     [widthSizerActive, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
   );
   const widthSizerRef = useRef<HTMLDivElement>(null);
-  const [widthMeasure, setWidthMeasure] = useState<ReturnType<typeof createWidthMeasure> | null>(null);
+  const [sizingFont, setSizingFont] = useState(() => {
+    if (!widthSizerActive || typeof document === 'undefined') return null;
+    const family = getComputedStyle(document.body).fontFamily || 'sans-serif';
+    return { family, measure: createWidthMeasure(family) };
+  });
+  const widthMeasure = sizingFont?.measure;
   useLayoutEffect(() => {
     const probe = widthSizerRef.current;
     if (!probe) return;
-    let family = '';
     const update = (fontsChanged = false) => {
       const next = getComputedStyle(probe).fontFamily || 'sans-serif';
-      if (family === next && !fontsChanged) return;
-      family = next;
-      setWidthMeasure(() => createWidthMeasure(family));
+      setSizingFont(current => current?.family === next && !fontsChanged
+        ? current
+        : { family: next, measure: createWidthMeasure(next) });
     };
     const onFontsLoaded = () => update(true);
     const onResize = () => update();
@@ -2273,6 +2280,7 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={null}
+        {...lockedRowProps(row.entry, !measurementOnly)}
         pluginMark={measurementOnly ? <span className="h-3 w-3 shrink-0" /> : (
           <>
             <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />

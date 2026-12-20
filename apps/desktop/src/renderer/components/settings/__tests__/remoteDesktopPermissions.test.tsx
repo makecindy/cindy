@@ -132,3 +132,24 @@ it('keeps the granted row inactive and removes drag instructions when the servic
   expect(screen.queryByText('remoteDesktop.standbyDragHint')).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
 });
+
+it('suspends permission checks while hidden and reflects changes on return', async () => {
+  vi.useFakeTimers();
+  const permissions = vi.fn(async () => ({ screenRecording: 'missing', accessibility: 'granted' }));
+  Object.assign(window, { electronAPI: { platform: 'darwin', remoteDesktop: { permissions } } });
+  const root = document.documentElement;
+  try {
+    render(<RemoteDesktopPermissions />);
+    await act(async () => {});
+    expect(permissions).toHaveBeenCalledTimes(1);
+    await act(async () => { root.setAttribute('data-app-hidden', ''); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(permissions).toHaveBeenCalledTimes(1);
+    permissions.mockResolvedValue({ screenRecording: 'granted', accessibility: 'granted' });
+    await act(async () => { root.removeAttribute('data-app-hidden'); });
+    expect(permissions).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: /remoteDesktop.screenRecording/ })).toBeNull();
+  } finally {
+    root.removeAttribute('data-app-hidden');
+  }
+});

@@ -1459,7 +1459,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }}
             variant="icon" consumeAutoOpen={canAutoOpenInviteMenu ? consumeInviteMenuRequest : undefined} />}
         {(headerGroup.supportsPersonalMentionHistory || mentionHistory) && !direct && (
-          <GroupMentionHistoryButton key={`mentions-${headerGroup.id}`} mentions={mentionHistory?.unreadMentions} open={mentionListOpen} onOpenChange={setMentionListOpen} onOpen={pauseMentionReading} onLocate={locateMention} saving={mentionHistory?.saving} retryRead={mentionHistory?.retryRead} />
+          <GroupMentionHistoryButton
+            key={`mentions-${headerGroup.id}`}
+            mentions={mentionHistory?.unreadMentions}
+            open={mentionListOpen}
+            onOpenChange={setMentionListOpen}
+            onOpen={pauseMentionReading}
+            onLocate={locateMention}
+            onMarkAllRead={mentionHistory?.markMentionsRead}
+            saving={mentionHistory?.saving}
+            retryRead={mentionHistory?.retryRead}
+          />
         )}
         {headerGroup.serverBacked && !direct && (
           <ChromeIconButton

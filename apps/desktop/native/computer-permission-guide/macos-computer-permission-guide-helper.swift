@@ -756,7 +756,15 @@ private final class PermissionCardController: NSViewController {
     private var lastCompletedPermission: Permission = .accessibility
     private var step: (index: Int, total: Int)?
     private var listName: String?
-    var livePaneTitle: String?
+    var livePaneTitle: String? {
+        didSet {
+            if permission == .complete {
+                livePaneTitle = oldValue
+                return
+            }
+            if oldValue != livePaneTitle { render() }
+        }
+    }
     private var closeTimer: Timer?
     var onClose: (() -> Void)?
     var onComplete: (() -> Void)?
@@ -961,11 +969,11 @@ private final class PermissionCardController: NSViewController {
         let target = permission == .complete ? lastCompletedPermission : permission
         switch target {
         case .accessibility, .complete:
-            if protectionOverride {
-                if let livePaneTitle, !livePaneTitle.isEmpty { return livePaneTitle }
-                return GuideCopy.protectionOverrideTitle
+            if let livePaneTitle, !livePaneTitle.isEmpty,
+               protectionOverride || SettingsTarget.controlTitles.contains(livePaneTitle) {
+                return livePaneTitle
             }
-            return copy.accessibility
+            return protectionOverride ? GuideCopy.protectionOverrideTitle : copy.accessibility
         case .screenRecording:
             if remoteDesktop && (locale == .zhCN || locale == .lzhHans) && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15 {
                 return GuideCopy.recordingWithAudio
@@ -1298,12 +1306,26 @@ private func axBool(_ element: AXUIElement) -> Bool? {
     }
 }
 
+private func stripAppBundleExtension(_ name: String) -> String {
+    name.suffix(4).lowercased() == ".app" ? String(name.dropLast(4)) : name
+}
+
 private func matchListName(_ title: String, candidates: [String]) -> Int? {
     if let exact = candidates.firstIndex(of: title) { return exact }
-    let folded = title.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-    return candidates.firstIndex {
-        $0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil) == folded
-    }.map { $0 + candidates.count }
+    let stripped = stripAppBundleExtension(title)
+    if let exact = candidates.firstIndex(where: { stripAppBundleExtension($0) == stripped }) {
+        return candidates.count + exact
+    }
+    func fold(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    }
+    let folded = fold(title)
+    if let match = candidates.firstIndex(where: { fold($0) == folded }) {
+        return 2 * candidates.count + match
+    }
+    let strippedFolded = stripAppBundleExtension(folded)
+    return candidates.firstIndex { stripAppBundleExtension(fold($0)) == strippedFolded }
+        .map { 3 * candidates.count + $0 }
 }
 
 private final class SettingsListProbe {
@@ -1382,17 +1404,17 @@ private final class SettingsListProbe {
     }
 
     private func outlineHasToggles(_ outline: AXUIElement) -> Bool {
-        for row in axChildren(outline).prefix(4) {
+        let rows = axChildren(outline).filter { axString($0, kAXRoleAttribute) == "AXRow" }
+        for row in rows.prefix(4) {
             for cell in axChildren(row) {
                 for item in axChildren(cell) where (axString(item, "AXIdentifier") ?? "").hasSuffix("_Toggle") {
                     return true
                 }
             }
         }
-        return axChildren(outline).isEmpty == false && axChildren(outline).allSatisfy { axString($0, kAXRoleAttribute) == "AXRow" }
-            && axChildren(outline).contains { row in
-                axChildren(row).contains { cell in axChildren(cell).contains { axString($0, kAXRoleAttribute) == "AXCheckBox" } }
-            }
+        return rows.contains { row in
+            axChildren(row).contains { cell in axChildren(cell).contains { axString($0, kAXRoleAttribute) == "AXCheckBox" } }
+        }
     }
 
     private func matchingRow(in outline: AXUIElement) -> SettingsListRow? {
@@ -1731,7 +1753,7 @@ private final class PermissionGuideCoordinator {
            revealAttempts < 4, probe.needsReveal(snapshot), probe.reveal(snapshot) {
             revealAttempts += 1
         }
-        if let title = settingsInfo.title, !title.isEmpty { cardController.livePaneTitle = title }
+        if !complete, let title = settingsInfo.title, !title.isEmpty { cardController.livePaneTitle = title }
         cardController.present(mode, listName: row?.title)
 
         placeCard(settingsFrame: settingsFrame, settingsWindow: settingsInfo.windowNumber)
@@ -1902,6 +1924,10 @@ private struct SettingsTarget {
     private static let recordingTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).screenRecording })
         .union([GuideCopy.recordingWithAudio, "Screen & System Audio Recording", "Screen and System Audio Recording"])
     private static let accessibilityTitles = Set(GuideLocale.allCases.map { GuideCopy.resolve($0).accessibility })
+    static let controlTitles: Set<String> = [
+        GuideCopy.protectionOverrideTitle, "设备控制和数据访问", "裝置控制與資料取用",
+        "Device Control & Data Access", "Device Control and Data Access",
+    ]
 
     private var process: pid_t?
     private var number: Int?
@@ -1911,8 +1937,8 @@ private struct SettingsTarget {
     private func matchesRequest(_ title: String, requested: Pane?) -> Bool {
         switch requested {
         case .screenRecording: return Self.recordingTitles.contains(title)
-        case .accessibility: return Self.accessibilityTitles.contains(title)
-        case .protectionOverride: return title == GuideCopy.protectionOverrideTitle
+        case .accessibility: return Self.accessibilityTitles.contains(title) || Self.controlTitles.contains(title)
+        case .protectionOverride: return Self.controlTitles.contains(title)
         case nil: return false
         }
     }

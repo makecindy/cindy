@@ -1201,7 +1201,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     ]);
   });
 
-  it('returns pending for a shared ACP input right after enqueue and drops it after restart', async () => {
+  it('returns pending for a shared ACP input and preserves it after restart', async () => {
     const sid = 'shared-plugin-receipt';
     const sqlite = new Database(':memory:');
     sqlite.exec([
@@ -1244,9 +1244,11 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       const restarted = createHarness();
       restarted.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
       await restarted.coordinator.ensureQueueRestored(sid);
-      expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([
+        expect.objectContaining({ clientId: item.clientId, createOpts: task, sharedTaskAuthor: author }),
+      ]);
       await expect(readInputDeliveryReceipts(sid, [item.clientId])).resolves.toEqual([
-        { clientId: item.clientId, state: 'unknown' },
+        { clientId: item.clientId, state: 'pending' },
       ]);
     } finally {
       clearCurrentDbClient();
@@ -8428,6 +8430,37 @@ describe('AgentInputCoordinator send transaction', () => {
       .toEqual(['original-client', 'original-client']);
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
     expect(mocks.createMessage).toHaveBeenCalledOnce();
+  });
+
+  it('preserves Pi queue order across a refused context switch and manual retry', async () => {
+    const h = createHarness();
+    h.setAgentKind('pi');
+    const sid = 'pi-model-reselection';
+    const ids = ['q-1', 'q-2', 'q-3'];
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockRejectedValueOnce(new Error('[MODEL_CONTEXT_USAGE_UNKNOWN] cannot verify usage'));
+    h.setRunning(true);
+    for (const id of ids) h.coordinator.enqueue(sid, makeItem(id, id));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    const blocked = h.coordinator.getProjection(sid);
+    expect(blocked.recovery).toMatchObject({ kind: 'queue-head', clientId: ids[0] });
+    expect(blocked.pendingQueue.map(item => item.clientId)).toEqual(ids);
+    h.coordinator.refreshQueuedRoute(sid, { model: 'larger', providerId: 'same-source' });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    await h.coordinator.retryLastError(sid, ids[0]);
+    await flush();
+    for (let i = 1; i < ids.length; i++) {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+    }
+    expect(h.sendToAgent.mock.calls.slice(1).flatMap(call => queuedSendClientIds(call[3]))).toEqual(ids);
+    expect(mocks.createMessage).toHaveBeenCalledTimes(ids.length);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
   it('rolls back every pre-accept send failure to the queue head and retries by typed recovery', async () => {

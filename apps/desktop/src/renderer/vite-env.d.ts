@@ -850,6 +850,7 @@ interface CCAgentStreamEvent {
   agentMeta?: import('@/lib/ccAgent.types').AgentMeta;
   /** Host-owned SDK boundary claim; claimed done/status events are not product completion. */
   turnContinuationId?: number;
+  hostTurn?: { runtime: string; seq: number };
   /** Idle/host compact is not a product turn; must not finalize live streaming. */
   turnScope?: 'turn' | 'background';
   /**
@@ -1950,6 +1951,9 @@ interface ElectronAPI {
         iconDataUrl?: string;
         sessionId: string;
         url: string;
+        reuseExisting?: true;
+        slot?: string;
+        reload?: true;
       }) => void,
     ) => () => void;
     /**
@@ -2398,6 +2402,7 @@ interface ElectronAPI {
     setDetached: (
       detached: boolean,
       handoff?: import('../shared/rightSidebarWindow').RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow').SidebarReturnPhase,
     ) => Promise<{ detached: boolean; lastOpen: boolean; open: boolean }>;
     /** 子窗口 mount 时拉主窗上报的渲染上下文(main 缓存的最后一份)。 */
     getContext: () => Promise<{
@@ -2491,7 +2496,7 @@ interface ElectronAPI {
     focus: (
       tabId: string,
       options?: import('../shared/sidebarTabWindow').SidebarTabWindowFocusOptions,
-    ) => Promise<void>;
+    ) => Promise<import('../shared/sidebarTabWindow').SidebarTabWindowFocusResult | void>;
     closeForTab: (tabId: string) => Promise<void>;
     /** 主窗口:把弹在独立窗口里的全局页签交回侧栏(任务页签不支持)。 */
     returnTab?: (tabId: string) => Promise<boolean>;
@@ -4817,6 +4822,8 @@ interface ElectronAPI {
   getFullscreenState: () => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
 
+  onWallpaperOcclusionChange?: (callback: (occluded: boolean) => void) => () => void;
+
   /** 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 ——
    *  backgroundThrottling 关闭时 document.visibilityState 会一直停在 visible。 */
   onWindowHiddenChange: (callback: (hidden: boolean, windowHidden?: boolean) => void) => () => void;
@@ -5235,7 +5242,7 @@ interface ElectronAPI {
     }>;
     syncCodexAuth: (id: string) => Promise<{
       ok: true;
-      daemonRestart: { ok: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
+      daemonRestart: { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed'; detail?: string };
     }>;
     // SSH key setup wizard
     listLocalKeys: () => Promise<{ keys: LocalSshKeyInfo[] }>;
@@ -5447,6 +5454,9 @@ interface ElectronAPI {
     onSharedProjectPrefsChanged: (
       cb: (view: import('../shared/hookControlIpc').SharedProjectPrefsView) => void,
     ) => () => void;
+    listFeishuGroups?: (appId: string) => Promise<{ groups: import('../shared/feishuGroupSettings').FeishuMentionedGroup[]; hook?: import('../shared/hookControlIpc').SlackHookView }>;
+    setFeishuGroupSettings?: (appId: string, settings: import('../shared/feishuGroupSettings').FeishuGroupSettings) =>
+      Promise<{ hook: import('../shared/hookControlIpc').SlackHookView }>;
     getTelegramBehavior: (bindingId: string) => Promise<{
       behavior: import('../shared/hookControlIpc').TelegramHookBehaviorState;
     }>;

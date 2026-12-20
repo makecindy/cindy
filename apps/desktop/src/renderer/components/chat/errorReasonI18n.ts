@@ -1,3 +1,4 @@
+import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import type { TFunction } from 'i18next';
 import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
@@ -41,6 +42,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'permission-tighten-interrupt-failed': 'logic.errors.permissionTightenInterruptFailed',
   'runtime-selection-cancelled': 'newChat.chatInput.switchFailed',
   'codex-auto-review-unavailable': 'logic.errors.codexAutoReviewUnavailable',
+  [WORKTREE_RESERVATION_CONFLICT_REASON]: 'logic.errors.worktreeReservationConflict',
   'host-shell-command-blocked': 'logic.errors.hostShellCommandBlocked',
   upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',
   bridge_upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',

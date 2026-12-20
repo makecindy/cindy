@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-contributions:handoff-accept",
+  "row": "| `plugin-contributions:handoff-accept` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

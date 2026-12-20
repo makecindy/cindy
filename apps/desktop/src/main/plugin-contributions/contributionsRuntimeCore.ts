@@ -423,8 +423,8 @@ export function createContributionsRuntime(ports: ContributionsRuntimePorts) {
     return queries(scope, assertCaller).cancelPluginReview(pluginId, release);
   }
 
-  async function myPluginReviewTarget(pluginId: string, releaseId: string) {
-    const api = ports.api();
+  async function myPluginReviewTarget(pluginId: string, releaseId: string, scope?: ContributionRequestScope) {
+    const api = ports.api(undefined, scope);
     const detail = await api.detail(pluginId);
     let cursor: string | undefined;
     do {
