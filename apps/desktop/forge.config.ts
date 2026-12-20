@@ -2043,6 +2043,14 @@ const config: ForgeConfig = {
         );
         if (desktopBlurBuild.error || desktopBlurBuild.status !== 0)
           throw new Error('Native desktop blur build failed');
+        const macosDiskSpaceBuild = spawnSync(
+          process.execPath,
+          [path.join(__dirname, 'native/macos-disk-space/build.mjs'),
+            path.join(__dirname, 'resources/tools/macos-disk-space/cindy-macos-disk-space.node'), arch],
+          { stdio: 'inherit' },
+        );
+        if (macosDiskSpaceBuild.error || macosDiskSpaceBuild.status !== 0)
+          throw new Error('Native macOS disk-space build failed');
         const loginItemBuild = spawnSync(process.execPath, [
           path.join(__dirname, 'native/login-item/build.mjs'),
           path.join(__dirname, 'resources/tools/login-item/cindy-login-item.node'), arch,

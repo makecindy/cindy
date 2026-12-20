@@ -1,6 +1,7 @@
 import { STORAGE_CHECKOUT_SAMPLE, STORAGE_OVERVIEW_PROBE_CANDIDATES, STORAGE_PROBE_CANDIDATES, startWorktreeProbeMetric, withWorktreeProbeEntry, readWorktreeStorageCursor, writeWorktreeStorageCursor, shareWorktreeProbeScan } from './worktreeProbeDemand.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import nodeFs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -67,6 +68,38 @@ type RuntimeGuard = <T>(task: (isHeld: () => boolean) => Promise<T>) => Promise<
 let runtimeGuard: RuntimeGuard = (task) => task(() => false);
 export function configureWorktreeCleanupRuntimeGuard(next: RuntimeGuard): void { runtimeGuard = next; }
 const log = createLogger('idleWorktreeCleanup');
+
+interface MacImportantCapacityNative {
+  volumeAvailableCapacityForImportantUsage(path: string): number | null;
+}
+
+let macImportantCapacityNative: MacImportantCapacityNative | null | undefined;
+
+function readMacImportantCapacity(pathname: string): number | null {
+  if (process.platform !== 'darwin') return null;
+  if (macImportantCapacityNative === undefined) {
+    const resourcesPath = typeof process.resourcesPath === 'string' ? process.resourcesPath : null;
+    if (!resourcesPath) {
+      macImportantCapacityNative = null;
+    } else {
+      try {
+        const native = createRequire(__filename)(
+          path.join(resourcesPath, 'tools/macos-disk-space/cindy-macos-disk-space.node'),
+        ) as Partial<MacImportantCapacityNative>;
+        macImportantCapacityNative = typeof native.volumeAvailableCapacityForImportantUsage === 'function'
+          ? native as MacImportantCapacityNative
+          : null;
+      } catch {
+        macImportantCapacityNative = null;
+      }
+    }
+  }
+  try {
+    return macImportantCapacityNative?.volumeAvailableCapacityForImportantUsage(pathname) ?? null;
+  } catch {
+    return null;
+  }
+}
 
 const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
 const DU_TIMEOUT_MS = 2_000;
@@ -747,6 +780,10 @@ export async function readWorktreeDiskSnapshot(baseRepo: string, includeSpace = 
 
 export async function readVolumeDiskSpace(
   dirPath: string,
+  options?: {
+    platform?: NodeJS.Platform;
+    readImportantCapacity?: (path: string) => number | null;
+  },
 ): Promise<{ freeBytes: number; totalBytes: number } | null> {
   const statfsFn = (fs as { statfs?: typeof nodeFs.statfs }).statfs;
   if (typeof statfsFn !== 'function') return null;
@@ -754,8 +791,24 @@ export async function readVolumeDiskSpace(
     const stats = await statfsFn(dirPath, { bigint: true });
     const bsize = BigInt(stats.bsize);
     const total = bsize * BigInt(stats.blocks);
-    const free = bsize * BigInt(stats.bavail);
-    if (total <= 0n || free < 0n) return null;
+    const fallbackFree = bsize * BigInt(stats.bavail);
+    if (total <= 0n || fallbackFree < 0n) return null;
+    const platform = options?.platform ?? process.platform;
+    let free = fallbackFree;
+    if (platform === 'darwin') {
+      const readImportantCapacity = options?.readImportantCapacity ?? readMacImportantCapacity;
+      let importantCapacity: number | null = null;
+      try {
+        importantCapacity = readImportantCapacity(dirPath);
+      } catch {
+        importantCapacity = null;
+      }
+      if (importantCapacity !== null && Number.isFinite(importantCapacity) && importantCapacity >= 0) {
+        const important = BigInt(Math.min(Math.floor(importantCapacity), Number.MAX_SAFE_INTEGER));
+        free = important > total ? total : important;
+      }
+    }
+    if (free < 0n) return null;
     const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
     return {
       freeBytes: Number(free > maxSafe ? maxSafe : free),
