@@ -17,6 +17,13 @@ import {
   BROWSER_NAVIGATION_FUSE_LIMIT,
   useBrowserWebview,
 } from '../useBrowserWebview';
+import {
+  clearAllBrowserTabNavigations,
+  consumeBrowserTabNavigation,
+  peekBrowserTabNavigation,
+  queueBrowserTabNavigation,
+  settleBrowserTabNavigation,
+} from '../../lib/browserTabNavigation';
 
 interface MockWebview {
   isConnected?: boolean;
@@ -180,6 +187,7 @@ describe('useBrowserWebview', () => {
   });
 
   afterEach(() => {
+    clearAllBrowserTabNavigations();
     cleanup();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
@@ -285,6 +293,48 @@ describe('useBrowserWebview', () => {
     });
 
     expect(result!.crash).toEqual({ reason: 'killed', cause: 'resource-memory' });
+  });
+
+  it.each(['link', 'same document'])('keeps a guest %s navigation ahead of an uncommitted preview', (kind) => {
+    let browser!: UseBrowserWebviewResult;
+    render(createElement(HookProbe, { visible: true, onResult: (value) => { browser = value; } }));
+    const pending = queueBrowserTabNavigation('tab-a', 'https://example.com/preview', { deferred: true });
+    const destination = kind === 'link' ? 'https://example.com/linked' : 'https://www.taptap.cn/#linked';
+    act(() => {
+      if (kind === 'link') {
+        mockWebview.dispatch('will-navigate', { url: destination });
+        expect(peekBrowserTabNavigation('tab-a')).toBeUndefined();
+        mockWebview.dispatch('did-navigate', { url: destination });
+      } else {
+        mockWebview.dispatch('did-navigate-in-page', { url: destination, isMainFrame: true });
+      }
+      settleBrowserTabNavigation('tab-a', pending, true);
+    });
+    expect(browser.url).toBe(destination);
+    expect(consumeBrowserTabNavigation('tab-a')).toBeUndefined();
+  });
+
+  it('keeps the deferred preview through child events, host navigation and hidden guest navigation', async () => {
+    let browser!: UseBrowserWebviewResult;
+    const onResult = (value: UseBrowserWebviewResult) => { browser = value; };
+    const hostTarget = 'https://www.taptap.cn/#host';
+    const hostLoad = Promise.withResolvers<void>();
+    mockWebview.loadURL.mockReturnValueOnce(hostLoad.promise);
+    const view = render(createElement(HookProbe, { visible: true, onResult }));
+    act(() => browser.navigate(hostTarget));
+    const pending = queueBrowserTabNavigation('tab-a', 'https://example.com/preview', { deferred: true });
+    act(() => {
+      mockWebview.dispatch('did-navigate-in-page', { url: 'https://child.example.com/#linked', isMainFrame: false });
+      mockWebview.dispatch('did-navigate-in-page', { url: hostTarget, isMainFrame: true });
+    });
+    expect(peekBrowserTabNavigation('tab-a')).toBe(pending);
+    await act(async () => hostLoad.resolve());
+    view.rerender(createElement(HookProbe, { visible: false, onResult }));
+    act(() => {
+      mockWebview.dispatch('will-navigate', { url: 'https://example.com/background' });
+      mockWebview.dispatch('did-navigate-in-page', { url: 'https://www.taptap.cn/#background', isMainFrame: true });
+    });
+    expect(peekBrowserTabNavigation('tab-a')).toBe(pending);
   });
 
   it('keeps the top-level comment URL after child navigation and follows main navigation', async () => {

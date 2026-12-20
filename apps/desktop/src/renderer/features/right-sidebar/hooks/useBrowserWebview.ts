@@ -10,6 +10,7 @@ import {
   parseInvalidGuestInstanceId,
 } from '@/lib/webviewCall';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
+import { cancelBrowserTabNavigation } from '../lib/browserTabNavigation';
 import {
   consumePendingKillCause,
   reportRsbBrowserTab,
@@ -224,6 +225,9 @@ export function useBrowserWebview(
     const onFavicon = (e: Electron.PageFaviconUpdatedEvent) => {
       setFavicon(selectPersistableFavicon(e.favicons));
     };
+    const onGuestNavigate = () => {
+      if (visibleRef.current && isWebviewLive(entry.webview)) cancelBrowserTabNavigation(tabId);
+    };
     const observeGuestCommit = (reportedUrl: string) => {
       const matchesCommitted = isSameNavigationUrl(reportedUrl, committedUrlRef.current);
       if (matchesCommitted && (
@@ -244,7 +248,12 @@ export function useBrowserWebview(
       refreshNav();
     };
     const onDidNavigateInPage = (e: Electron.DidNavigateInPageEvent) => {
-      if (e.isMainFrame) observeGuestCommit(e.url);
+      if (e.isMainFrame && observeGuestCommit(e.url)) {
+        const operation = pendingNavigation.current;
+        if (!operation || (operation.kind === 'load' && !isSameNavigationUrl(operation.url, e.url))) {
+          onGuestNavigate();
+        }
+      }
       refreshNav();
     };
     const onStartLoading = () => {
@@ -296,6 +305,7 @@ export function useBrowserWebview(
 
     entry.webview.addEventListener('page-title-updated', onTitle);
     entry.webview.addEventListener('page-favicon-updated', onFavicon);
+    entry.webview.addEventListener('will-navigate', onGuestNavigate);
     entry.webview.addEventListener('did-navigate', onDidNavigate);
     entry.webview.addEventListener('did-navigate-in-page', onDidNavigateInPage);
     entry.webview.addEventListener('did-start-loading', onStartLoading);
@@ -325,6 +335,7 @@ export function useBrowserWebview(
     return () => {
       entry.webview.removeEventListener('page-title-updated', onTitle);
       entry.webview.removeEventListener('page-favicon-updated', onFavicon);
+      entry.webview.removeEventListener('will-navigate', onGuestNavigate);
       entry.webview.removeEventListener('did-navigate', onDidNavigate);
       entry.webview.removeEventListener('did-navigate-in-page', onDidNavigateInPage);
       entry.webview.removeEventListener('did-start-loading', onStartLoading);
