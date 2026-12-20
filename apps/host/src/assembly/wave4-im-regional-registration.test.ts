@@ -1105,6 +1105,97 @@ test('personal WeCom QR success refuses a bot a teammate already holds (APP_IN_U
   assert.equal((status.body.result as { botId: string | null }).botId, null);
 });
 
+test('personal WeCom QR success and a concurrent set-config commit one at a time on the session queue and keep one consistent bot', async t => {
+  const h = await setupHarness(t, { useTimers: true });
+  const winA = h.openDirectDocument('win-a');
+  const winB = h.openDirectDocument('win-b');
+  const begin = await winA.call('wecomBot:registration-begin');
+  assert.equal((begin.body.result as { ok: boolean }).ok, true);
+  h.socketState.autoConnect = false;
+  const connectsBefore = h.socketState.connectCalls;
+  t.mock.timers.tick(3100);
+  await waitUntil(() => h.socketState.connectCalls === connectsBefore + 1);
+  assert.equal(h.socketState.connectCalls, connectsBefore + 1);
+  const qrSocket = h.socketState.sockets.at(-1)!;
+  assert.equal(qrSocket.options.botId, 'wx-qr-bot');
+
+  let manualDone = false;
+  const manual = winB.call('wecomBot:set-config', [{ botId: 'wx-manual', secret: 'manual-sec' }]).finally(() => { manualDone = true; });
+  await waitUntil(() => h.socketState.connectCalls > connectsBefore + 1, 1500);
+  assert.equal(h.socketState.connectCalls, connectsBefore + 1, 'set-config must wait for the QR commit on the session queue');
+  assert.equal(manualDone, false);
+
+  qrSocket.completeConnect();
+  await waitUntil(() => winA.docEvents.some(e => e.channel === 'wecomBot:registration-status' && (e.payload as { status: string }).status === 'success'));
+  await waitUntil(() => h.socketState.connectCalls === connectsBefore + 2);
+  const manualSocket = h.socketState.sockets.at(-1)!;
+  assert.equal(manualSocket.options.botId, 'wx-manual');
+  manualSocket.completeConnect();
+  const saved = await manual;
+  assert.equal(saved.status, 200);
+  assert.equal(manualDone, true);
+
+  assert.equal(qrSocket.isConnected, false);
+  assert.deepEqual(h.socketState.sockets.filter(s => s.isConnected), [manualSocket]);
+  const status = await winB.call('wecomBot:get-status');
+  assert.equal((status.body.result as { botId: string | null }).botId, 'wx-manual');
+  assert.deepEqual((status.body.result as { status: unknown }).status, { kind: 'connected', appId: 'wx-manual' });
+});
+
+test('personal WeCom QR success and a concurrent teammate registration for the same bot commit one at a time: exactly one owner, the other refused', async t => {
+  const h = await setupHarness(t, {
+    useTimers: true,
+    fetchHandler: async (input, _init, beforeDispatch) => {
+      beforeDispatch();
+      const url = new URL(input);
+      if (url.origin === WECOM_QR_ORIGIN && url.pathname === WECOM_QR_GENERATE_PATH) {
+        return Response.json({ errcode: 0, data: { scode: 'race-sc', auth_url: 'https://work.weixin.qq.com/qr/race' } });
+      }
+      if (url.origin === WECOM_QR_ORIGIN && url.pathname === WECOM_QR_QUERY_PATH) {
+        return Response.json({ errcode: 0, data: { status: 'success', bot_info: { botid: 'wx-race', secret: 'race-sec' } } });
+      }
+      return Response.json({ errcode: 404 }, { status: 404 });
+    },
+  });
+  const winA = h.openDirectDocument('win-a');
+  const winB = h.openDirectDocument('win-b');
+  const personal = await winA.call('wecomBot:registration-begin');
+  assert.equal((personal.body.result as { ok: boolean }).ok, true);
+  const team = await winB.call('botImConnection:wecom-registration-begin', [{ botId: 'bot-active' }]);
+  assert.equal((team.body.result as { ok: boolean }).ok, true);
+  h.socketState.autoConnect = false;
+  const connectsBefore = h.socketState.connectCalls;
+  t.mock.timers.tick(3100);
+  await waitUntil(() => h.socketState.connectCalls > connectsBefore);
+  await waitUntil(() => h.socketState.connectCalls > connectsBefore + 1, 1500);
+  assert.equal(h.socketState.connectCalls, connectsBefore + 1, 'only one commit may open a socket for the bot at a time');
+  h.socketState.autoConnect = true;
+  h.socketState.sockets.at(-1)!.completeConnect();
+
+  const finished = (channel: string) => (e: RegionalPushFrame) => e.channel === channel
+    && ['success', 'error'].includes((e.payload as { status: string }).status);
+  await waitUntil(() => winA.docEvents.some(finished('wecomBot:registration-status'))
+    && winB.docEvents.some(finished('botImConnection:wecom-registration-status')));
+  for (let i = 0; i < 10; i += 1) await setImmediate();
+  const personalOutcome = (winA.docEvents.filter(finished('wecomBot:registration-status')).at(-1)!.payload as { status: string }).status;
+  const teamOutcome = (winB.docEvents.filter(finished('botImConnection:wecom-registration-status')).at(-1)!.payload as { status: string }).status;
+  assert.deepEqual([personalOutcome, teamOutcome].sort(), ['error', 'success']);
+
+  assert.equal(h.socketState.sockets.filter(s => s.isConnected).length, 1);
+  const status = await winA.call('wecomBot:get-status');
+  const personalBot = (status.body.result as { botId: string | null }).botId;
+  const teammateRecords = listBotImConnections().filter(r => r.botContextId === 'wx-race');
+  if (personalOutcome === 'success') {
+    assert.equal(personalBot, 'wx-race');
+    assert.equal(teammateRecords.length, 0);
+    assert.equal(h.runtime.activeTeammateConnectionIds().length, 0);
+  } else {
+    assert.equal(personalBot, null);
+    assert.equal(teammateRecords.length, 1);
+    assert.equal(h.runtime.activeTeammateConnectionIds().length, 1);
+  }
+});
+
 test('concurrent WeCom callers during a hold drain share one owner session, and handover then dispose retire every socket', async t => {
   const h = await setupHarness(t);
   const winA = h.openDirectDocument('win-a');

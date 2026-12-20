@@ -159,6 +159,7 @@ type WecomRuntimeLease = {
 };
 export interface WecomIMOptions {
   captureOwnership?(botId: string): WecomRuntimeLease;
+  serializeRegistrationCommit?<T>(commit: () => Promise<T>): Promise<T>;
   clientFactory?: (options: WSClientOptions) => WSClient;
   now?: () => number;
   secretKeyPrefix?: string;
@@ -649,9 +650,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
               botId: poll.result.botId,
               secret: poll.result.secret,
             }, registration);
-          const state = accountScope
-            ? await accountScope.run(accountToken, apply)
-            : await apply();
+          const commit = () => {
+            if (!isCurrent()) throw new Error("WECOM_REGISTRATION_CANCELLED");
+            return accountScope ? accountScope.run(accountToken, apply) : apply();
+          };
+          const serialize = this.options.serializeRegistrationCommit;
+          const state = serialize ? await serialize(commit) : await commit();
           if (!isCurrent()) return;
           if (state.saveErrorStatus?.kind === "error") {
             broadcast({

@@ -878,6 +878,7 @@ export function createRegionalRegistrationRuntime(
           return !readPersonalChannelChoice('wecom', session.root).companionBotId
             && imChatMembersAllowed('wecom', createdIm.getConfigState().botId ?? '', chatId, session.root);
         },
+        serializeRegistrationCommit: commit => trackBackground(session, enqueue(session, commit)),
         captureOwnership() {
           const beginRun = registrationBeginScope.getStore();
           if (beginRun?.phase === 'starting') {
