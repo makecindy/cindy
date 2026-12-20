@@ -7467,6 +7467,42 @@ describe('makerChatStore text delta batching', () => {
     expect(delivered).toEqual(['first', 'next']);
   });
 
+  it('backs off offline enqueue retries, then immediately delivers the same message on presence recovery', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    const attempts: string[] = [];
+    let online = false;
+    deviceLinkInvoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'maker:input:enqueue') {
+        const queued = args[1] as AgentInputQueuedMessage;
+        attempts.push(queued.clientId);
+        if (!online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] target offline');
+        return projection(SESSION_ID, { pendingQueue: [queued] });
+      }
+      throw new Error(`unexpected remote channel: ${channel}`);
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'retry offline', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toHaveLength(1);
+    remoteProjectsStore.setDeviceSessions('device-2', 'Unrelated Mac', []);
+    for (const delay of [1500, 3000, 6000, 12000, 24000, 30000, 30000]) {
+      const before = attempts.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(attempts).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toHaveLength(before + 1);
+    }
+
+    online = true;
+    onPresenceChanged?.({ deviceId: 'device-1', online: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toHaveLength(9);
+    expect(new Set(attempts).size).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(attempts).toHaveLength(9);
+  });
+
   it('keeps a remote message locally when known offline and pumps it after relay recovery', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
