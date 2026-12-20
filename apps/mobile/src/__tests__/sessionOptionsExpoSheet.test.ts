@@ -98,7 +98,7 @@ vi.mock('@/session/SessionActionSheetFrame', () => ({
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => createElement('span', null, children) }));
 vi.mock('@/session/BlurBackdrop', () => ({ BlurBackdrop: () => null }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
-  ['Archive', 'ArchiveRestore', 'Clock', 'Folder', 'GitFork', 'Link2', 'Mail', 'Pencil', 'Pin', 'PinOff', 'Sparkles', 'Trash2']
+  ['Archive', 'ArchiveRestore', 'Clock', 'Folder', 'GitFork', 'Link2', 'Mail', 'MailOpen', 'Pencil', 'Pin', 'PinOff', 'Sparkles', 'Trash2']
     .map(name => [name, () => null]),
 ));
 vi.mock('@/theme', () => ({
@@ -285,6 +285,21 @@ describe('SessionOptionsExpoSheet 菜单接线', () => {
     expect(enabled.props.onAction).toHaveBeenCalledExactlyOnceWith('fork');
     expect(button(renderSheet({ allowFork: false }).tree)).toBeUndefined();
     expect(button(renderSheet({ allowFork: true, sharingOnly: true }).tree)).toBeUndefined();
+  });
+  it.each([['ios', 'Button'], ['android', 'button']])('%s renders the mark-as-read row with its translated label only when the task is unread', (os, type) => {
+    platform.os = os;
+    const row = (tree: unknown) => collectByType(tree, type!).find(item => menuRowId(item) === 'home.sessionActions.markRead');
+    const labelOf = (item: Element) => type === 'button'
+      ? item.props['aria-label']
+      : collectByType(item.props.children, 'Text')[0]?.props.children;
+    const offered = renderSheet({ allowMarkRead: true });
+    const markRead = row(offered.tree);
+    expect(markRead).toBeDefined();
+    expect(labelOf(markRead!)).toBe(i18n.t('session.row.markRead'));
+    menuRowPress(markRead!)();
+    expect(offered.props.onAction).toHaveBeenCalledExactlyOnceWith('markRead');
+    expect(row(renderSheet({ allowMarkRead: false }).tree)).toBeUndefined();
+    expect(row(renderSheet({ allowMarkRead: true, sharingOnly: true }).tree)).toBeUndefined();
   });
   it('每个菜单项把自己的 action 透传给 onAction(含删除)', () => {
     const { props, tree } = renderSheet();

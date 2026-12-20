@@ -307,6 +307,7 @@ function DeviceDetailScreenContent() {
     actionSheetSession,
     allowMenuFork,
     allowMenuMarkUnread,
+    allowMenuMarkRead,
     closeRenameSession,
     confirmRenameSession,
     handleSessionSheetAction,
@@ -320,6 +321,7 @@ function DeviceDetailScreenContent() {
   } = useSessionListActions({
     animateListChange, preferredRpcDeviceId: deviceId,
     isDeviceOffline: () => deviceUnresponsive,
+    getCachedUnreadRunIds: (sessionId) => scheduleIndex.get(sessionId)?.unreadRunIds ?? [],
     forkNavigation: screenFocused && deviceId ? { scope: deviceId, open: child => guardedPush({
       pathname: '/sessions/[sessionId]', params: { sessionId: child.id, deviceId, deviceName },
     }) } : undefined,
@@ -560,6 +562,7 @@ function DeviceDetailScreenContent() {
         actionSheetSession={actionSheetSession}
         allowFork={allowMenuFork}
         allowMarkUnread={allowMenuMarkUnread}
+        allowMarkRead={allowMenuMarkRead}
         closeRenameSession={closeRenameSession}
         confirmRenameSession={confirmRenameSession}
         handleSessionSheetAction={handleSessionSheetAction}
@@ -846,6 +849,7 @@ function DeviceDetailSessionRow({
 function SessionListActionOverlays({
   allowFork,
   allowMarkUnread,
+  allowMarkRead,
   snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
   actionSheetSession,
   closeRenameSession,
@@ -859,6 +863,7 @@ function SessionListActionOverlays({
 }: {
   allowFork: boolean;
   allowMarkUnread: boolean;
+  allowMarkRead: boolean;
   snoozeSessionTarget: RemoteSession | null;
   confirmSnooze(until: string): void;
   closeSnooze(): void;
@@ -880,6 +885,7 @@ function SessionListActionOverlays({
       <SessionOptionsPresenter
         allowFork={allowFork}
         allowMarkUnread={allowMarkUnread}
+        allowMarkRead={allowMarkRead}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
         onClose={() => setActionSheetSession(null)}

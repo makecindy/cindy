@@ -6,7 +6,7 @@ import {
   type MobileSessionBulkPatch,
 } from '@/session/sessionSelection';
 
-export type SessionSwipeAction = 'pin' | 'unpin' | 'markUnread' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
+export type SessionSwipeAction = 'pin' | 'unpin' | 'markRead' | 'markUnread' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
 
 export interface SessionOptionsContext {
   pinnedSection?: true;
@@ -273,6 +273,7 @@ export function buildSessionActionMenu(
   allowAiRename = false,
   allowFork = false,
   allowMarkUnread = false,
+  allowMarkRead = false,
 ): SessionActionMenuItem[] {
   const pinToggle = pinToggleAction(pinnedAt);
   const statusToggle = statusToggleAction(status);
@@ -280,6 +281,9 @@ export function buildSessionActionMenu(
     { action: 'rename', label: i18n.t('session.menu.renameAction') },
     ...(allowAiRename ? [{ action: 'aiRename' as const, label: i18n.t('devices.list.renameSession.aiAction') }] : []),
     { action: pinToggle.action, label: pinToggle.label },
+    ...(allowMarkRead
+      ? [{ action: 'markRead' as const, label: i18n.t('session.row.markRead') }]
+      : []),
     ...(allowMarkUnread && status === 'active'
       ? [{ action: 'markUnread' as const, label: i18n.t('session.menu.markAsUnread') }]
       : []),
@@ -294,7 +298,7 @@ export function buildSessionActionMenu(
 }
 
 export function swipeActionPatch(
-  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake' | 'markUnread'>,
+  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake' | 'markRead' | 'markUnread'>,
   now?: number,
 ): MobileSessionBulkPatch {
   return mobileSessionBulkPatch(action, now);

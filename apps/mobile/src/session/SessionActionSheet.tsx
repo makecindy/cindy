@@ -12,6 +12,7 @@ import {
   GitFork,
   Link2,
   Mail,
+  MailOpen,
   Pencil,
   Sparkles,
   Pin,
@@ -46,6 +47,7 @@ const ACTION_ICONS: Record<SessionSwipeAction, LucideIcon> = {
   snooze: Clock,
   wake: Clock,
   delete: Trash2,
+  markRead: MailOpen,
   markUnread: Mail,
   pin: Pin,
   rename: Pencil,
@@ -61,6 +63,7 @@ export function SessionActionSheet({
   allowAiRename,
   allowFork,
   allowMarkUnread,
+  allowMarkRead,
   copyLink,
   onAction,
   onMove,
@@ -77,6 +80,7 @@ export function SessionActionSheet({
   allowAiRename?: boolean;
   allowFork?: boolean;
   allowMarkUnread?: boolean;
+  allowMarkRead?: boolean;
   copyLink?: { label: string; onPress(): void };
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
@@ -96,7 +100,7 @@ export function SessionActionSheet({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const nativeSheet = Platform.OS === "android";
-  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork, allowMarkUnread);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork, allowMarkUnread, allowMarkRead);
 
   return (
     <SessionActionSheetFrame

@@ -34,6 +34,7 @@ type SessionOptionsProps = {
   allowAiRename?: boolean;
   allowFork?: boolean;
   allowMarkUnread?: boolean;
+  allowMarkRead?: boolean;
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
   onOpenSharing?(): void;
@@ -171,6 +172,7 @@ function SessionOptionsExpoSheet({
   allowAiRename,
   allowFork,
   allowMarkUnread,
+  allowMarkRead,
   copyLink,
   onAction,
   onMove,
@@ -189,7 +191,7 @@ function SessionOptionsExpoSheet({
   useEffect(() => {
     if (!visible) setTagsExpanded(false);
   }, [visible]);
-  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork, allowMarkUnread);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork, allowMarkUnread, allowMarkRead);
   const regular = menu.filter(
     (item) => !item.destructive && item.action !== 'archive' && item.action !== 'restore',
   );

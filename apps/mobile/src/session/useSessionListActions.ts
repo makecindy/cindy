@@ -98,6 +98,19 @@ export function canMarkSessionUnread(
   return true;
 }
 
+export function canMarkSessionRead(
+  session: RemoteSession | null | undefined,
+  state: {
+    liveActivity: ReturnType<typeof remoteSessionStore.getSessionLiveActivity>;
+    hasUnreadScheduleRuns?: boolean;
+  },
+): boolean {
+  if (!session) return false;
+  return state.liveActivity?.attention === true
+    || state.hasUnreadScheduleRuns === true
+    || hasPendingSessionInterruption(session);
+}
+
 function isMarkUnreadUnsupportedError(error: unknown): boolean {
   if (isWorktreeChannelNotAllowedError(error)) return true;
   const text = error instanceof Error ? error.message : String(error ?? '');
@@ -448,7 +461,7 @@ export function useSessionListActions(options?: {
 
   const runSwipeAction = useCallback((
     session: RemoteSession,
-    action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake' | 'markUnread'>,
+    action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake' | 'markRead' | 'markUnread'>,
     options: {
       skipScheduleConfirm?: boolean;
       inboxComplete?: boolean;
@@ -700,6 +713,10 @@ export function useSessionListActions(options?: {
     }
     if (action === 'markUnread') {
       void markSessionUnreadRef.current(session);
+      return;
+    }
+    if (action === 'markRead') {
+      void markSessionReadRef.current(session);
       return;
     }
     runSwipeAction(session, action);
@@ -1023,6 +1040,9 @@ export function useSessionListActions(options?: {
     });
   }, [createSwipeHapticReceipt, executeMarkSessionRead]);
 
+  const markSessionReadRef = useRef(markSessionRead);
+  markSessionReadRef.current = markSessionRead;
+
   const markSessionUnread = useCallback(async (session: RemoteSession): Promise<boolean> => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) {
@@ -1240,6 +1260,17 @@ export function useSessionListActions(options?: {
           )
         : null,
       runStatus: actionSheetSession ? remoteSessionStore.getSessionRunStatus(actionSheetSession.id) : undefined,
+      hasUnreadScheduleRuns: actionSheetSession
+        ? (getCachedUnreadRunIdsRef.current?.(actionSheetSession.id)?.length ?? 0) > 0
+        : false,
+    }),
+    allowMenuMarkRead: canMarkSessionRead(actionSheetSession, {
+      liveActivity: actionSheetSession
+        ? remoteSessionStore.getSessionLiveActivity(
+            actionSheetSession.id,
+            actionSheetSession.deviceLinkDeviceId ?? actionSheetSession.canonicalDeviceId,
+          )
+        : null,
       hasUnreadScheduleRuns: actionSheetSession
         ? (getCachedUnreadRunIdsRef.current?.(actionSheetSession.id)?.length ?? 0) > 0
         : false,

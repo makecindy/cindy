@@ -901,7 +901,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     actionSheetContext,
-    allowMenuAiRename, allowMenuFork, allowMenuMarkUnread, aiRenameBusy, generateAiRename,
+    allowMenuAiRename, allowMenuFork, allowMenuMarkUnread, allowMenuMarkRead, aiRenameBusy, generateAiRename,
     archiveSession,
     closeRenameSession,
     confirmRenameSession,
@@ -5406,6 +5406,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         allowAiRename={allowMenuAiRename}
         allowFork={allowMenuFork}
         allowMarkUnread={allowMenuMarkUnread}
+        allowMarkRead={allowMenuMarkRead}
         inboxMode={sessionOptionsInboxMode(taskListMode === 'inbox', actionSheetContext)}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
@@ -6688,6 +6689,7 @@ function HomeSessionRowInner({
   const accessibilityActions = [
     ...(canMoveUp && onMoveDirection ? [{ name: 'moveUp', label: t('message.queue.moveUp') }] : []),
     ...(canMoveDown && onMoveDirection ? [{ name: 'moveDown', label: t('message.queue.moveDown') }] : []),
+    ...(canOpenOptions && attention ? [{ name: 'markRead', label: t('session.row.markRead') }] : []),
     ...(disableLongPressOptions && canOpenOptions ? [{ name: 'options', label: t('session.row.moreOptions') }] : []),
   ];
   const openGroupPrimary = () => {
@@ -6733,6 +6735,12 @@ function HomeSessionRowInner({
               break;
             case 'moveDown':
               onMoveDirection?.(item.session.id, 1);
+              break;
+            case 'markRead':
+              if (swipe) {
+                swipe.registry.closeOpenRow();
+                swipe.onMarkRead(latestMobileSessionRow(item).session as RemoteSession);
+              }
               break;
             case 'options':
               if (swipe) {

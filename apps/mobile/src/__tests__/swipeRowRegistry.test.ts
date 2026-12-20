@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import {
@@ -6,6 +8,8 @@ import {
   statusToggleAction,
   swipeActionPatch,
 } from '@/session/swipeRowRegistry';
+
+const LOCALES = ['de', 'en', 'es', 'fr', 'id', 'ja', 'ko', 'pt-BR', 'pt-PT', 'zh-CN', 'zh-Hans-x-lzh', 'zh-Hant-x-lzh', 'zh-TW'];
 
 describe('statusToggleAction', () => {
   it('archives active tasks and restores archived ones', () => {
@@ -41,6 +45,19 @@ describe('buildSessionActionMenu', () => {
     expect(
       buildSessionActionMenu(null, 'archived', undefined, false, false, true).map((item) => item.action),
     ).toEqual(['rename', 'pin', 'restore', 'delete']);
+  });
+
+  it('includes markRead with the translated swipe label only when the task is unread', async () => {
+    const actions = (allowMarkRead: boolean, allowMarkUnread = false) =>
+      buildSessionActionMenu(null, 'active', undefined, false, false, allowMarkUnread, allowMarkRead);
+    expect(actions(true).map((item) => item.action)).toEqual(['rename', 'pin', 'markRead', 'archive', 'delete']);
+    expect(actions(true, true).map((item) => item.action)).toEqual(['rename', 'pin', 'markRead', 'markUnread', 'archive', 'delete']);
+    expect(actions(false).some((item) => item.action === 'markRead')).toBe(false);
+    for (const locale of LOCALES) {
+      await i18n.changeLanguage(locale);
+      const resource = JSON.parse(readFileSync(resolve(process.cwd(), `src/i18n/locales/${locale}/session.json`), 'utf8'));
+      expect(actions(true).find((item) => item.action === 'markRead')?.label).toBe(resource.row.markRead);
+    }
   });
 });
 

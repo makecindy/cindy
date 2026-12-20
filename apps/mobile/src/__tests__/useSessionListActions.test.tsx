@@ -8,7 +8,7 @@ import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { ForkRequest } from '@cindy/maker-shared/fork-request';
-import { useSessionListActions } from '@/session/useSessionListActions';
+import { canMarkSessionRead, useSessionListActions } from '@/session/useSessionListActions';
 import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } from '@/session/scheduleIndex';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
@@ -2375,5 +2375,78 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     });
     expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
     unregisterViewed();
+  });
+});
+
+describe('mark as read from the task options sheet', () => {
+  const unread = {
+    ...task,
+    id: 'sheet-read-1',
+    deviceLinkDeviceId: 'host',
+    canonicalDeviceId: 'host',
+    status: 'active',
+    title: 'Finished review',
+    userSendAt: '2026-12-10T00:00:00.000Z',
+  } as RemoteSession;
+  const attention = {
+    sessionId: 'sheet-read-1',
+    phase: 'completed',
+    attention: true,
+    compactDetail: 'old',
+  };
+
+  function showOptions(session: RemoteSession) {
+    remoteSessionStore.setDeviceSessions('host', 'Host', [session]);
+    act(() => { actions.showSessionOptions(session); });
+  }
+
+  it('offers mark-as-read only while the task has something unread', () => {
+    mount('host');
+    showOptions(unread);
+    expect(actions.allowMenuMarkRead).toBe(false);
+    remoteSessionStore.applySessionActivity('host', attention);
+    showOptions({ ...unread });
+    expect(actions.allowMenuMarkRead).toBe(true);
+    expect(actions.allowMenuMarkUnread).toBe(false);
+    expect(buildSessionActionMenu(unread.pinnedAt, unread.status, undefined, false, false, false, actions.allowMenuMarkRead)
+      .map((item) => item.action)).toEqual(['rename', 'pin', 'markRead', 'archive', 'delete']);
+  });
+
+  it('treats live attention, unread automation runs and a pending interruption as unread', () => {
+    const live = { phase: 'completed', attention: true } as ReturnType<typeof remoteSessionStore.getSessionLiveActivity>;
+    expect(canMarkSessionRead(unread, { liveActivity: live })).toBe(true);
+    expect(canMarkSessionRead(unread, { liveActivity: null, hasUnreadScheduleRuns: true })).toBe(true);
+    expect(canMarkSessionRead({ ...unread, interruptedTurnStartedAt: 10, activeTurnStartedAt: 10 }, { liveActivity: null })).toBe(true);
+    expect(canMarkSessionRead(unread, { liveActivity: null })).toBe(false);
+    expect(canMarkSessionRead(null, { liveActivity: live })).toBe(false);
+  });
+
+  async function warmScheduleIndex() {
+    await loadSharedSessionScheduleIndex('host', createMobileMakerTransport({ deviceId: 'host', invoke: mocks.invoke as RemoteInvoke }));
+    mocks.invoke.mockClear();
+    mocks.playHaptic.mockClear();
+  }
+  const sent = () => ({
+    requests: mocks.invoke.mock.calls.map(([, channel, args]) => [channel, args]),
+    haptics: mocks.playHaptic.mock.calls,
+  });
+
+  it('routes the choice through the swipe mark-read action with its haptic and no other write', async () => {
+    mount('host');
+    remoteSessionStore.setDeviceSessions('host', 'Host', [unread]);
+    remoteSessionStore.applySessionActivity('host', attention);
+    act(() => { actions.showSessionOptions(unread); });
+    expect(actions.allowMenuMarkRead).toBe(true);
+    await warmScheduleIndex();
+    await act(async () => { actions.handleSessionSheetAction('markRead'); });
+    const fromSheet = sent();
+    expect(fromSheet.requests).toEqual([['notification:clear-session-attention', ['sheet-read-1', 'explicit']]]);
+    expect(fromSheet.haptics).toEqual([['read']]);
+    expect(remoteSessionStore.getSessionLiveActivity('sheet-read-1', 'host')?.attention ?? false).toBe(false);
+    remoteSessionStore.applySessionActivity('host', attention);
+    await warmScheduleIndex();
+    await act(async () => { actions.sessionSwipeControls.onMarkRead(unread); });
+    expect(sent()).toEqual(fromSheet);
+    expect(Alert.alert).not.toHaveBeenCalled();
   });
 });
