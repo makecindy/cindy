@@ -40,7 +40,11 @@ void mountPage({
   render: ctx => ctx.case === 'acp-after-switch' || ctx.case === 'acp-unknown-source'
     ? <AcpQuotaAfterSwitch unknown={ctx.case === 'acp-unknown-source'} /> : (
     <div className="p-4">
-      {ctx.case === 'history'
+      {ctx.case === 'context-usage-unknown'
+        ? <ErrorBanner agentKind="pi" inputNotDispatched queuedSendRecovery
+            error="[MODEL_CONTEXT_USAGE_UNKNOWN] current context usage is unknown and the target window cannot be verified to retain it"
+            retryText="original input" onReselectFailedModel={() => {}} onRetry={() => {}} />
+        : ctx.case === 'history'
         ? <ErrorMessageCard message={error} />
         : ctx.case === 'acp-host-routed-history'
           ? <ErrorMessageCard message="Individual quota reached." reason="acp-usage-limit"
