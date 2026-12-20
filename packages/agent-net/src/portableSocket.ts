@@ -128,6 +128,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private lastLinkOpens = new Map<string, { id: string; via?: number }>();
   private connections = 0;
   private closed = false;
+  private recoveryCheck?: ReturnType<typeof setTimeout>;
+  private hadConnectedPeer = false;
   private ready = false;
   private arriving = true;
   private localHello: HelloPayload | null = null;
@@ -215,6 +217,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           socket.lan?.updatePort?.(port);
           options.onUdpRebound?.(reason);
         },
+        onFatal: () => socket.close(1006),
         onIncoming: (channel) => socket.adopt(channel, false),
       });
       if (socket.closed) {
@@ -758,12 +761,38 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private memberAccepted(deviceId: string): boolean {
     return !this.peerRule.refused.has(deviceId) && (this.peerRule.allowed === null || this.peerRule.allowed.has(deviceId));
   }
+  private recoverPeerPaths(): void {
+    if (!this.ready || !this.uplink || this.closed) return;
+    for (const [id, timer] of this.redials) {
+      if (this.peers.has(id) || this.dialing.has(id) || !this.roster.get(id)?.online || !this.authorized(id)) continue;
+      clearTimeout(timer);
+      this.redials.delete(id);
+      this.redialSteps.delete(id);
+      void this.dial(id).catch(() => this.scheduleRedial(id));
+    }
+    if (!this.hadConnectedPeer || this.peers.size || this.recoveryCheck) return;
+    this.recoveryCheck = setTimeout(() => {
+      this.recoveryCheck = undefined;
+      if (this.closed || !this.uplink || this.peers.size) return;
+      for (const [id, view] of this.roster) {
+        if (view.online && !this.isSelfPeer(id) && this.authorized(id)) {
+          this.close(1006);
+          return;
+        }
+      }
+    }, REDIAL_MAX_MS);
+    unrefTimer(this.recoveryCheck);
+  }
   networkChanged(options?: NetworkChangedOptions): void {
     if (this.closed) return;
     this.options.client.resetMediaRoutes?.();
     this.transport?.networkChanged?.(options);
     if (!this.uplink) this.reconnectRelayNow(false);
-    else this.uplink.probeRelay?.();
+    else {
+      this.uplink.probeRelay?.();
+      this.recoverPeerPaths();
+      void this.refreshDirectory().catch(() => undefined);
+    }
   }
   refreshLocalCandidates(): void {
     if (!this.closed) this.transport?.refreshLocalCandidates?.();
@@ -913,7 +942,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.({ resetWebRtcBackoff: false }); }
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
-      uplink.onDatagram((id, data) => this.receive(id, data));
+      this.recoverPeerPaths();
+      uplink.onDatagram((id, data) => { if (this.uplink === uplink) this.receive(id, data); });
       uplink.on('directory', () => {
         if (this.closed || this.uplink !== uplink) return;
         this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
@@ -1259,6 +1289,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     });
     if (!retired && !closed) {
       this.peers.set(deviceId, peer);
+      this.hadConnectedPeer = true;
+      if (this.recoveryCheck) clearTimeout(this.recoveryCheck);
+      this.recoveryCheck = undefined;
       if (previous) {
         previous.channel.close();
         this.trackDrainingChannel(previous.channel);
@@ -1503,6 +1536,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private closeWithCode(code: number | Promise<number>): void {
     if (this.closed) return;
     this.closed = true; this.generation++;
+    if (this.recoveryCheck) clearTimeout(this.recoveryCheck);
     clearTimeout(this.openTimer);
     for (const timer of this.drainingChannels.values()) clearTimeout(timer);
     this.notificationAbort.abort(); this.notifyQueue = [];
