@@ -8996,6 +8996,24 @@ assertRouteCurrent();
       reconnectStallSliceStartedAt = 0;
     }
 
+    function hasOrdinaryReconnectDeadline(): boolean {
+      return isReconnectStallCurrent() && !reconnectStallCapacitySignal
+        && reconnectStallTimeoutBudgetMs === CODEX_RECONNECT_STALL_TIMEOUT_MS;
+    }
+
+    function clearReconnectDeadlineWhileRetrying(): void {
+      const retry = hasOrdinaryReconnectDeadline() ? reconnectStallAttempt : null;
+      clearReconnectStall();
+      if (!retry) return;
+      rawEventQueuePush({
+        type: 'error', source: 'codex',
+        data: {
+          message: `Reconnecting... ${retry.attempt}/${retry.maxAttempts}`,
+          isTerminal: false, willRetry: true, retryProgressOnly: true, codexReconnectTimeoutActive: false,
+        },
+      });
+    }
+
     function consumeObservedCapacityAfterRecovery(): void {
       if (reconnectStallCapacitySignal) {
         upstreamCapacityIgnoredThrough = Math.max(
@@ -12685,7 +12703,7 @@ assertRouteCurrent();
         if (params.item.type === 'contextCompaction' && !compactingTurnIds.has(params.turnId)) {
           compactingTurnIds.add(params.turnId);
           if (params.turnId === currentTurnId) {
-            clearReconnectStall();
+            clearReconnectDeadlineWhileRetrying();
             turnRetryTracker.reset();
           }
         }
@@ -12996,7 +13014,7 @@ assertRouteCurrent();
         }
         if (params.message.startsWith(CODEX_HTTPS_FALLBACK_WARNING_PREFIX)) {
           log.info('codex fell back to HTTPS transport; reconnect deadline cleared', { threadId });
-          clearReconnectStall();
+          clearReconnectDeadlineWhileRetrying();
         }
       },
       error: (params) => {
@@ -13219,9 +13237,8 @@ assertRouteCurrent();
           ...eventQueue,
           push(ev: AgentEvent): boolean {
             if (reconnect && ev.type === 'error' && ev.data && typeof ev.data === 'object' && !isTerminalAgentErrorEvent(ev)) {
-              const codexReconnectTimeoutActive = isReconnectStallCurrent()
-                && reconnectStallTurnId === (params.turnId || currentTurnId)
-                && !reconnectStallCapacitySignal && reconnectStallTimeoutBudgetMs === CODEX_RECONNECT_STALL_TIMEOUT_MS;
+              const codexReconnectTimeoutActive = hasOrdinaryReconnectDeadline()
+                && reconnectStallTurnId === (params.turnId || currentTurnId);
               return eventQueue.push({ ...ev, data: { ...ev.data, codexReconnectTimeoutActive } });
             }
             if (ev.type === 'error' && isTerminalAgentErrorEvent(ev)) {

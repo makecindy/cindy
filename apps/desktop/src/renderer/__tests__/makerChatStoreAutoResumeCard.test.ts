@@ -831,6 +831,18 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
       codexReconnectTimeoutActive: !isTerminal,
     },
   });
+  it('drops only the deadline on HTTPS fallback without creating a fresh retry', () => {
+    const event = reconnectEvent('Reconnecting... 3/5', false);
+    const pending = handleStreamEvent(EMPTY_SESSION_STATE, event);
+    const fallback = { ...event, data: { ...event.data, retryProgressOnly: true, codexReconnectTimeoutActive: false } };
+    expect(composerReconnect(pending)?.codexReconnect).toBe(true);
+    const updated = handleStreamEvent(pending, fallback);
+    expect(composerReconnect(updated)).toMatchObject({ attempt: 3, maxAttempts: 5 });
+    expect(composerReconnect(updated)?.codexReconnect).toBeUndefined();
+    expect(updated.messages).toHaveLength(pending.messages.length);
+    expect(composerReconnect(handleStreamEvent(EMPTY_SESSION_STATE, fallback))).toBeNull();
+  });
+
   const stateWithCindyPending = (error = PENDING_INFO.error) => {
     const pendingCard = {
       ...serverMessage({

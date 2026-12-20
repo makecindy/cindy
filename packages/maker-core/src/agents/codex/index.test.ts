@@ -35219,6 +35219,12 @@ describe('CodexAgent reconnect-stall watchdog', () => {
         threadId: 'start-thread-id', turnId: 'turn-1',
         item: { id: 'compact-1', type: 'contextCompaction' },
       } as never);
+      if (reconnectFirst) {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(seen).toContainEqual(expect.objectContaining({
+          type: 'error', data: expect.objectContaining({ codexReconnectTimeoutActive: false, retryProgressOnly: true }),
+        }));
+      }
       emitReconnect(handlers, reconnectFirst ? 2 : 1);
       await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
       expect(seen).toContainEqual(expect.objectContaining({
@@ -35730,6 +35736,11 @@ describe('CodexAgent reconnect-stall watchdog', () => {
 
       await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
 
+      expect(seen.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+        expect.objectContaining({ message: 'Reconnecting... 1/5', codexReconnectTimeoutActive: true }),
+        expect.objectContaining({ message: 'Reconnecting... 1/5', codexReconnectTimeoutActive: false,
+          retryProgressOnly: true, isTerminal: false, willRetry: true }),
+      ]);
       expect(seen).not.toContainEqual(expect.objectContaining({
         type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled' }),
       }));

@@ -6030,6 +6030,12 @@ export function handleStreamEvent(
       ? errorData.hostProjectionVersion as AgentInputProjection['hostProjectionVersion'] : undefined;
     if (eventVersion && previousVersion?.host === eventVersion.host && eventVersion.sequence < previousVersion.sequence
         && errorData.errorInstanceId !== inputState.errorInstanceId) return inputState;
+    if (event.source === 'codex' && errorData.retryProgressOnly === true && errorData.codexReconnectTimeoutActive === false) {
+      const card = stateAtIngress.messages.find(row => row.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID)?.systemCardData;
+      if (card?.codexReconnect !== true) return stateAtIngress;
+      const { codexReconnect: _, ...generic } = card;
+      return { ...stateAtIngress, messages: upsertCodexReconnectPendingCard(stateAtIngress.messages, generic) };
+    }
   }
   let counts: ReturnType<typeof modelRetryCounts> = null;
   let legacyRateLimit: ReturnType<typeof parseTerminalRateLimitRetryProgress> = null;
