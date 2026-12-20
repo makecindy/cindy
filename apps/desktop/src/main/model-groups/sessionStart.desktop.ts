@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
 
+import { getSelfDeviceId } from '../device-link/index.js';
+import { findReceivedShare, parseProviderShareAgentDeviceId } from '../device-link/providerShareGuest.js';
+import { isPlaceholderDeviceName, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -27,6 +30,30 @@ async function userMessageAt(sessionId: string, clientId: string): Promise<numbe
   const value = row?.createdAt as unknown;
   const at = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : Number.NaN;
   return Number.isFinite(at) ? at : null;
+}
+
+export function resolveDesktopModelGroupLocationName(agentDeviceId: string): string {
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  if (shareId) {
+    const share = findReceivedShare(shareId, { retainUnavailable: true });
+    const ownerName = share?.owner?.displayName?.trim();
+    if (ownerName) {
+      return t('providerShare.received.fromOwner' as never, { name: ownerName } as never) as string;
+    }
+    return t('bots.cloud.unknownDevice' as never) as string;
+  }
+  try {
+    const raw = readLastKnownDeviceNames()[agentDeviceId];
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed && trimmed !== agentDeviceId && !isPlaceholderDeviceName(trimmed)) {
+      return trimmed;
+    }
+    if (agentDeviceId === getSelfDeviceId()) {
+      return t('bots.cloud.thisComputer' as never) as string;
+    }
+  } catch {
+  }
+  return t('bots.cloud.unknownDevice' as never) as string;
 }
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
@@ -65,7 +92,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
   },
   t: (key, values) => t(key as never, values as never) as string,
   locale: () => getResolvedMainLocale(),
-  locationName: () => t('bots.cloud.unknownDevice' as never) as string,
+  locationName: resolveDesktopModelGroupLocationName,
   now: () => Date.now(),
   createToken: () => randomUUID(),
   innerChoice: async (sessionId, route) => {

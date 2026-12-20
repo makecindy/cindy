@@ -1,0 +1,61 @@
+import { describe, expect, it, vi } from 'vitest';
+
+const state = {
+  selfDeviceId: 'self-dev',
+  lastKnownDeviceNames: {} as Record<string, string>,
+  shares: new Map<string, { owner?: { displayName?: string } }>(),
+};
+
+vi.mock('../../device-link/index.js', () => ({
+  getSelfDeviceId: () => state.selfDeviceId,
+}));
+vi.mock('../../device-link/providerShareGuest.js', () => ({
+  parseProviderShareAgentDeviceId: (id: string) => (id.startsWith('share:') ? id.slice(6) : null),
+  findReceivedShare: (shareId: string) => state.shares.get(shareId) ?? null,
+}));
+vi.mock('../../device-link/settings-store.desktop.js', () => ({
+  readLastKnownDeviceNames: () => state.lastKnownDeviceNames,
+  isPlaceholderDeviceName: (name: string) => {
+    const normalized = name.trim().toLowerCase();
+    return normalized === 'unknown' || normalized === 'no';
+  },
+}));
+vi.mock('../../i18n.desktop.js', () => ({
+  getResolvedMainLocale: () => 'zh-CN',
+  t: (key: string, values?: Record<string, unknown>) =>
+    key === 'providerShare.received.fromOwner' ? `来自 ${values?.name} 的分享` : key,
+}));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: vi.fn() }));
+vi.mock('../../localDb/schema.js', () => ({ messages: {} }));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({ bindSessionPluginEngineAccount: vi.fn() }));
+vi.mock('../../provider-group/bindings.desktop.js', () => ({ markProviderGroupReleased: vi.fn(), readProviderGroupBinding: vi.fn() }));
+vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: vi.fn() }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({ bindSessionSubscriptionAccount: vi.fn(), readSubscriptionSessionAccount: vi.fn() }));
+vi.mock('../desktopResolver.js', () => ({
+  localProviderView: vi.fn(),
+  refreshAutoModelGroupRoutes: vi.fn(),
+  resolveDesktopBoundScheduleModelGroup: vi.fn(),
+  resolver: { resolve: vi.fn(), commit: vi.fn() },
+}));
+vi.mock('../sessionBindings.js', () => ({ bindModelGroupSession: vi.fn() }));
+vi.mock('../startBridge.js', () => ({ registerModelGroupStartBridge: vi.fn() }));
+
+import { resolveDesktopModelGroupLocationName } from '../sessionStart.desktop';
+
+describe('resolveDesktopModelGroupLocationName', () => {
+  it('resolves sharer display names, cached own device names, self device, and clean fallback', () => {
+    state.lastKnownDeviceNames = { 'dev-workstation': 'Workstation', 'dev-bad': 'unknown' };
+    state.shares.set('s1', { owner: { displayName: 'Alice' } });
+
+    expect(resolveDesktopModelGroupLocationName('share:s1')).toBe('来自 Alice 的分享');
+    expect(resolveDesktopModelGroupLocationName('share:missing')).toBe('bots.cloud.unknownDevice');
+    expect(resolveDesktopModelGroupLocationName('dev-workstation')).toBe('Workstation');
+    expect(resolveDesktopModelGroupLocationName('dev-bad')).toBe('bots.cloud.unknownDevice');
+    expect(resolveDesktopModelGroupLocationName('self-dev')).toBe('bots.cloud.thisComputer');
+    expect(resolveDesktopModelGroupLocationName('dev-unknown')).toBe('bots.cloud.unknownDevice');
+  });
+});
