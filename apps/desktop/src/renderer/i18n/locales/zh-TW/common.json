@@ -16164,6 +16164,7 @@
         "thinking": "正在思考…",
         "speaking": "正在朗讀…",
         "paused": "已暫停 · 麥克風已關閉",
+        "notStarted": "通話未開始",
         "error": "語音連線已中斷 · 麥克風已關閉",
         "question": "等待選擇 · 可說選項編號或名稱",
         "confirmation": "等待你的確認 · 麥克風已關閉",
@@ -16181,6 +16182,7 @@
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
         "guideOutdated": "模型的語音設定已變更，請開啟語音設定後再試一次。",
         "speechTimeout": "語音回應逾時",
+        "companionSpeechUnsupported": "目前的夥伴引擎不支援語音合成通話。請在語音設定中選擇即時語音，或切換夥伴引擎後重試。",
         "modelUnavailable": "對方電腦尚未設定可用的語音模型，請在該電腦的「設定 → 語音」中檢查。",
         "unsupportedHost": "對方電腦暫不支援遠端語音對話，請升級對方電腦上的應用程式後重試。",
         "hostOffline": "對方電腦已離線或連線中斷，恢復連線後可重新開始。"
@@ -24834,6 +24836,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "自訂",
+        "roleName": "自訂角色名稱",
+        "customRoleRequired": "請輸入自訂角色名稱",
+        "identityConflict": "此欄位已在其他地方修改。放棄這項變更即可使用最新值。",
+        "saveChanges": "儲存變更",
+        "saving": "儲存中…",
+        "saved": "已儲存",
+        "saveAndContinue": "儲存並繼續",
+        "editingMember": "正在編輯 {{name}}",
+        "remainingChanges": "已儲存部分變更，請重試其餘項目。",
+        "deferred-engine": "引擎已切換，請確認權限模式後再儲存。",
+        "clearPendingMembers": "清除待新增成員",
         "contextConfirmationRequired": "新模型的上下文視窗較小。請開啟該成員的任務切換模型，本次修改已保留。",
         "runtime": "執行設定",
         "saveRuntime": "儲存執行設定",
@@ -27923,6 +27937,8 @@
     "pluginLoginBusy": "正在登入，請等候本次登入結束。",
     "pluginLoginUnsupported": "插件不支援此登入方式。",
     "pluginLoginInvalidSecret": "插件無法使用此金鑰，請檢查後再試一次。",
+    "pluginLoginFailed": "插件無法完成登入，請再試一次。",
+    "pluginLoginUnconfirmed": "插件回報登入成功，但無法確認帳號狀態。請再試一次。",
     "existing": {
       "menu": "更多新增方式",
       "connect": "連接既有登入…",

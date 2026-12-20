@@ -108,7 +108,7 @@ function Task({ taskId }: { taskId: string }) {
 function CodexReconnect() {
   const state = handleStreamEvent(EMPTY_SESSION_STATE, {
     sessionId, type: 'error', source: 'codex',
-    data: { message: 'Reconnecting... 3/5', isTerminal: false, willRetry: true },
+    data: { message: 'Reconnecting... 3/5', isTerminal: false, willRetry: true, codexReconnectTimeoutActive: true },
   });
   const card = state.messages.find(message => message.systemCardType === 'auto-resume-pending');
   return <div className="min-h-screen bg-[var(--surface)] p-4" data-ui-page-subject data-testid="auto-resume">

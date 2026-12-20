@@ -30,9 +30,10 @@ sources:
   - "apps/desktop/src/renderer/assets/recapCharts.ts"
   - "apps/desktop/src/main/usage/recapProviderYears.ts"
   - "packages/maker-shared/src/recapConnections.ts"
+  - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-19
-verifiedRevision: 14dce39eaa70c544e024bb0e24d5134e47c372df
+verified: 2026-12-20
+verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -43,6 +44,12 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Why don’t I see a year in review card?
+
+From December 15 through January 7, Cindy shows an invitation on the desktop new task page and mobile home screen if you had token usage on at least seven days in the year being reviewed. The days can be spread out. Using multiple computers on the same day counts once.
+
+You can still open your year in review from **Settings → Usage history** after just one day of usage or after opening or dismissing the invitation.
 
 ## Why does my year in review show fewer subscriptions than expected?
 

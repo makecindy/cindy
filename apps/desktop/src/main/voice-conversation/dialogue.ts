@@ -40,6 +40,7 @@ import {
 import {
   isVoiceCompanionBindingValid,
   isVoiceSessionBindingValid,
+  readVoiceCompanionBinding,
   readVoiceCompanionRoute,
   readVoiceSessionRoute,
 } from './semanticExit.js';
@@ -376,6 +377,12 @@ function formatMainChatTurnTime(
   }
 }
 
+export class CompanionSpeechUnsupportedError extends Error {
+  constructor() {
+    super('call_model_unavailable');
+  }
+}
+
 export class CompanionCallDialogue {
   private context: VoiceCallContext | undefined;
   private readonly excludedFromNativeResume = new Set<string>();
@@ -679,10 +686,17 @@ export class CompanionCallDialogue {
   async start(): Promise<void> {
     this.assertActive();
     const isCompanion = Boolean(this.input.botId);
-    const bindingValid = isCompanion
-      ? (await this.readActiveRoute()) !== null || (this.input.mode === 'realtime' && (await this.hasValidTargetBinding()))
-      : await this.hasValidTargetBinding();
-    if (!bindingValid || !this.db) throw new Error('call_model_unavailable');
+    if (!this.db) throw new Error('call_model_unavailable');
+    if (this.input.botId) {
+      const binding = await readVoiceCompanionBinding(this.input.botId, this.input.sessionId);
+      this.assertActive();
+      if (!binding) throw new Error('call_model_unavailable');
+      if (binding === 'realtime-only' && this.input.mode !== 'realtime') {
+        throw new CompanionSpeechUnsupportedError();
+      }
+    } else if (!(await this.hasValidTargetBinding())) {
+      throw new Error('call_model_unavailable');
+    }
 
     let name = 'Cindy';
     let identity = '';

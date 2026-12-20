@@ -5,6 +5,7 @@ import {
   createPluginConfirmationWindowCapabilities,
   type HostPluginWindowPrompts,
 } from '../agent/wave4/pluginConfirmationsCore.js';
+import { createHostPluginWindowOpens, type HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import {
   createWave4CaptureTrafficRegistrar,
   createWave4WindowRegistrar,
@@ -36,8 +37,22 @@ export interface Wave4ConfirmationsWiringPorts {
 
 export interface Wave4ConfirmationsWiring {
   confirmations: ReturnType<typeof createHostConfirmations>;
-  pluginWindowPrompts: HostPluginWindowPrompts;
+  pluginWindowPrompts: HostPluginWindowPrompts & { readonly windowOpens: HostPluginWindowOpens };
   close(): void;
+}
+
+export function withPluginWindowOpens<T extends HostPluginWindowPrompts>(
+  prompts: T,
+  confirmations: Pick<ReturnType<typeof createHostConfirmations>, 'selectMainPromptDocument'>,
+  ports: Pick<Wave4ConfirmationsWiringPorts, 'readOwnerStamp' | 'now' | 'log'>,
+): T & { readonly windowOpens: HostPluginWindowOpens } {
+  const windowOpens = createHostPluginWindowOpens({
+    selectMainDocument: () => confirmations.selectMainPromptDocument(),
+    readOwnerStamp: ports.readOwnerStamp,
+    ...(ports.now ? { now: ports.now } : {}),
+    log: ports.log,
+  });
+  return Object.assign(prompts, { windowOpens });
 }
 
 export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPorts): Wave4ConfirmationsWiring {
@@ -57,7 +72,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     onCaptureTrafficRegistered: createWave4CaptureTrafficRegistrar(ports.bindConfirmations),
   }));
   activeConfirmations = confirmations;
-  const pluginWindowPrompts = createHostPluginWindowPrompts({
+  const prompts = createHostPluginWindowPrompts({
     confirmations,
     admission: ports.admission,
     lease: ports.lease,
@@ -67,6 +82,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
     ...(ports.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: ports.confirmTimeoutMs } : {}),
     log: ports.log,
   });
+  const pluginWindowPrompts = withPluginWindowOpens(prompts, confirmations, ports);
   return {
     confirmations,
     pluginWindowPrompts,

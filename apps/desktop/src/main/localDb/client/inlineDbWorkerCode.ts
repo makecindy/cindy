@@ -15,7 +15,7 @@ import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartRecei
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
 import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
-import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
+import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
@@ -95,6 +95,8 @@ const reviewSourceLeaseToken = ${reviewSourceLeaseToken.toString()};
 const readReviewRunOwner = ${readReviewRunOwner.toString()};
 const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
 const planMessageDelete = ${planMessageDelete.toString()};
+const isHostLeaseDatabaseName = ${isHostLeaseDatabaseName.toString()};
+const isVerifiedHostLeaseSchema = ${isVerifiedHostLeaseSchema.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const admitWorkerTransaction = ${admitWorkerTransaction.toString()};
 const memberFenceVersion = ${memberFenceVersion.toString()};
@@ -545,6 +547,7 @@ function readLocalWorktreeReferences() {
         readonly: true, fileMustExist: true,
         ...(workerData && workerData.nativeBinding ? { nativeBinding: workerData.nativeBinding } : {}),
       });
+      if (!isCurrent && isHostLeaseDatabaseName(path.basename(file)) && isVerifiedHostLeaseSchema(nextDb)) return;
       const references = nextDb.transaction(() => nextDb.prepare(worktreeReferenceQuery(nextDb)).all())();
       rows.push(...references.map((row) => ({ ...row, currentDatabase: isCurrent })));
     } catch (error) {

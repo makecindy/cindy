@@ -16164,6 +16164,7 @@
         "thinking": "생각 중…",
         "speaking": "읽는 중…",
         "paused": "일시 중지 · 마이크 꺼짐",
+        "notStarted": "통화가 시작되지 않음",
         "error": "음성 연결이 끊어졌습니다 · 마이크 꺼짐",
         "question": "선택 대기 중 · 옵션 번호나 이름을 말하세요",
         "confirmation": "확인 대기 · 마이크 꺼짐",
@@ -16181,6 +16182,7 @@
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
         "guideOutdated": "모델의 음성 설정이 변경되었습니다. 음성 설정을 열고 다시 시도하세요.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다",
+        "companionSpeechUnsupported": "현재 동반자 엔진은 음성 합성 통화를 지원하지 않습니다. 음성 설정에서 실시간 음성을 선택하거나 동반자 엔진을 변경한 후 다시 시도하세요.",
         "modelUnavailable": "상대 컴퓨터에 사용 가능한 음성 모델이 설정되어 있지 않습니다. 해당 컴퓨터의 설정 → 음성에서 확인하세요.",
         "unsupportedHost": "상대 컴퓨터는 원격 음성 대화를 지원하지 않습니다. 해당 컴퓨터의 앱을 업데이트한 후 다시 시도하세요.",
         "hostOffline": "상대 컴퓨터가 오프라인이거나 연결이 끊겼습니다. 다시 연결한 후 시도하세요."
@@ -24834,6 +24836,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "사용자 지정",
+        "roleName": "사용자 지정 역할 이름",
+        "customRoleRequired": "사용자 지정 역할 이름을 입력하세요",
+        "identityConflict": "이 필드가 다른 곳에서 변경되었습니다. 편집 내용을 버리면 최신 값을 사용할 수 있습니다.",
+        "saveChanges": "변경 사항 저장",
+        "saving": "저장 중…",
+        "saved": "저장됨",
+        "saveAndContinue": "저장하고 계속",
+        "editingMember": "{{name}} 편집 중",
+        "remainingChanges": "일부 변경 사항을 저장했습니다. 나머지 항목을 다시 시도하세요.",
+        "deferred-engine": "엔진이 전환되었습니다. 권한 모드를 확인한 뒤 다시 저장하세요.",
+        "clearPendingMembers": "추가 예정 멤버 지우기",
         "contextConfirmationRequired": "새 모델의 컨텍스트 창이 더 작습니다. 이 멤버의 작업을 열어 모델을 전환하세요. 변경 사항은 유지됩니다.",
         "runtime": "실행 설정",
         "saveRuntime": "실행 설정 저장",
@@ -27923,6 +27937,8 @@
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",
     "pluginLoginUnsupported": "플러그인이 이 로그인 방식을 지원하지 않습니다.",
     "pluginLoginInvalidSecret": "플러그인이 이 키를 사용할 수 없습니다. 키를 확인하고 다시 시도하세요.",
+    "pluginLoginFailed": "플러그인에서 로그인을 완료하지 못했습니다. 다시 시도하세요.",
+    "pluginLoginUnconfirmed": "플러그인에서 로그인에 성공했다고 알렸지만 계정 상태를 확인할 수 없습니다. 다시 시도하세요.",
     "existing": {
       "menu": "계정 추가 방법",
       "connect": "기존 로그인 연결…",

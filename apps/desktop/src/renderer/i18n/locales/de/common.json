@@ -16239,6 +16239,7 @@
         "thinking": "Denkt nach…",
         "speaking": "Spricht…",
         "paused": "Pausiert · Mikrofon aus",
+        "notStarted": "Anruf nicht gestartet",
         "error": "Sprachverbindung unterbrochen · Mikrofon aus",
         "question": "Wähle eine Option · sag ihre Nummer oder ihren Namen",
         "confirmation": "Wartet auf deine Bestätigung · Mikrofon aus",
@@ -16256,6 +16257,7 @@
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
         "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort",
+        "companionSpeechUnsupported": "Die aktuelle Engine deines Freundes unterstützt keine Anrufe mit Sprachsynthese. Wähle in den Spracheinstellungen Echtzeit-Audio oder wechsle die Engine und versuche es erneut.",
         "modelUnavailable": "Auf dem entfernten Computer ist kein Sprachmodell eingerichtet. Prüfe dort Einstellungen → Sprache.",
         "unsupportedHost": "Der entfernte Computer unterstützt keine entfernten Sprachanrufe. Aktualisiere dort die App und versuche es erneut.",
         "hostOffline": "Der entfernte Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut."
@@ -24977,6 +24979,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Benutzerdefiniert",
+        "roleName": "Benutzerdefinierter Rollenname",
+        "customRoleRequired": "Gib einen eigenen Rollennamen ein",
+        "identityConflict": "Dieses Feld wurde an anderer Stelle geändert. Verwirf deine Eingabe, um den neuesten Wert zu verwenden.",
+        "saveChanges": "Änderungen speichern",
+        "saving": "Wird gespeichert…",
+        "saved": "Gespeichert",
+        "saveAndContinue": "Speichern und fortfahren",
+        "editingMember": "{{name}} wird bearbeitet",
+        "remainingChanges": "Einige Änderungen wurden gespeichert. Versuche es mit den übrigen erneut.",
+        "deferred-engine": "Die Engine wurde gewechselt. Prüfe den Berechtigungsmodus vor dem erneuten Speichern.",
+        "clearPendingMembers": "Hinzuzufügende Mitglieder entfernen",
         "contextConfirmationRequired": "Das neue Modell hat ein kleineres Kontextfenster. Öffne die Aufgabe dieses Mitglieds, um das Modell zu wechseln. Deine Änderungen bleiben erhalten.",
         "runtime": "Laufzeitkonfiguration",
         "saveRuntime": "Laufzeitkonfiguration speichern",
@@ -28086,6 +28100,8 @@
     "pluginLoginBusy": "Eine Anmeldung läuft bereits. Warte, bis sie abgeschlossen ist.",
     "pluginLoginUnsupported": "Das Plugin unterstützt diese Anmeldemethode nicht.",
     "pluginLoginInvalidSecret": "Das Plugin kann diesen Schlüssel nicht verwenden. Prüfe ihn und versuche es erneut.",
+    "pluginLoginFailed": "Das Plugin konnte die Anmeldung nicht abschließen. Versuche es erneut.",
+    "pluginLoginUnconfirmed": "Das Plugin meldet eine erfolgreiche Anmeldung, aber der Kontostatus konnte nicht bestätigt werden. Versuche es erneut.",
     "existing": {
       "menu": "Weitere Anmeldeoptionen",
       "connect": "Vorhandene Anmeldung verbinden…",

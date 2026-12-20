@@ -28,6 +28,8 @@ sources:
   - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
+  - "apps/desktop/src/renderer/components/chat/PendingQueueBubble.tsx"
+  - "apps/desktop/src/renderer/lib/makerChatStore.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/mobile/src/session/useSessionListActions.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
@@ -54,7 +56,7 @@ sources:
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-20
-verifiedRevision: 271b8d912b89ebca5002b960c1bed6de0307b3b8
+verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -104,7 +106,7 @@ verifiedRevision: 271b8d912b89ebca5002b960c1bed6de0307b3b8
 
 ## 为什么 Codex 重连到 3/5 就停了？
 
-桌面端的 **本轮重连 3/5** 表示 Codex 正在进行本轮的第 3 次重连。从首次提示重连开始，如果连续 2 分钟没有进展，即使还有重连次数，Cindy 也会中断本轮。每次重连共用这 2 分钟。
+桌面端的 **本轮重连 3/5** 表示 Codex 正在进行本轮的第 3 次重连。从首次提示重连开始，如果连续 2 分钟没有进展，即使还有重连次数，Cindy 也会中断本轮。每次重连共用这 2 分钟。自动压缩上下文时，这个计时器不会运行，Cindy 只显示重连次数。
 
 使用本机 OpenAI 连接时，如果反复断流，Codex 可能在同一轮改用 HTTP 继续。请先等待输出，避免重复发送。如果随后看到 **正在自动继续**，此处的次数单独计算，表示本轮中断后尝试继续任务的次数。
 
@@ -120,7 +122,7 @@ verifiedRevision: 271b8d912b89ebca5002b960c1bed6de0307b3b8
 
 在手机上，切换智能路由失败时，可以留在选择器里展开错误详情，查看各个来源不可用的原因。自动继续期间，如果后续消息已暂停，点 **继续发送队列** 可以恢复排队消息的发送。
 
-- 新建任务或发送失败时，按提示重试、换模型或返回编辑。已保留的消息可以从更多菜单删除。如果还在确认是否送达，先重新确认，避免重复发送。
+- 新建任务或发送失败时，按提示重试、换模型或返回编辑。已保留的消息可以从更多菜单删除。短暂断线后，Cindy 会尝试自动恢复发送。如果仍显示「发送结果未确认」，点一次 **重试**。Cindy 会核对送达状态，必要时补发原消息。
 - 输入 `/` 或 `@` 时，列表只加载了一部分也可以选择已有选项。点 **重试** 可重新加载。附件预览失败时，先按提示检查电脑连接、文件位置或访问权限，再重试取回。
 - 自动化报错时，点 **查看自动化** 核对最近的运行记录。如果上一次点 **立即运行** 后没有收到回执，确认任务没有启动后再试，以免重复执行。
 

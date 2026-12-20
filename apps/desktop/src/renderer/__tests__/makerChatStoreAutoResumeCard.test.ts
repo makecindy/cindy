@@ -772,10 +772,19 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     projectionCapability: state.continuationInFlightProjectionCapability,
   });
 
+  it.each([false, undefined])('omits the deadline when the Host reports compaction or no timeout status (%s)', (active) => {
+    const state = handleStreamEvent(EMPTY_SESSION_STATE, {
+      sessionId: SID, source: 'codex', type: 'error',
+      data: { message: 'Reconnecting... 2/5', isTerminal: false, willRetry: true, codexReconnectTimeoutActive: active },
+    });
+    expect(composerReconnect(state)).toMatchObject({ attempt: 2, maxAttempts: 5 });
+    expect(composerReconnect(state)?.codexReconnect).toBeUndefined();
+  });
+
   it('keeps the ordinary Codex timeout off a capacity retry without native retry fields', () => {
     const state = handleStreamEvent(EMPTY_SESSION_STATE, {
       sessionId: SID, source: 'codex', type: 'error',
-      data: { message: 'Reconnecting... 2/5', reason: 'upstream-overload', isTerminal: false, willRetry: true },
+      data: { message: 'Reconnecting... 2/5', reason: 'upstream-overload', isTerminal: false, willRetry: true, codexReconnectTimeoutActive: true },
     });
     expect(composerReconnect(state)).toMatchObject({ attempt: 2, maxAttempts: 5 });
     expect(composerReconnect(state)?.codexReconnect).toBeUndefined();
@@ -789,7 +798,7 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     };
     const pending = handleStreamEvent(generating, {
       sessionId: SID, source, type: 'error',
-      data: { message: 'Reconnecting... 1/5', isTerminal: false, willRetry: true },
+      data: { message: 'Reconnecting... 1/5', isTerminal: false, willRetry: true, codexReconnectTimeoutActive: true },
     });
     expect(composerReconnect(pending)).toMatchObject({ attempt: 1, maxAttempts: 5 });
     expect(composerReconnect(pending)?.codexReconnect).toBe(source === 'codex' ? true : undefined);
@@ -819,6 +828,7 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
       message,
       isTerminal,
       willRetry: !isTerminal,
+      codexReconnectTimeoutActive: !isTerminal,
     },
   });
   const stateWithCindyPending = (error = PENDING_INFO.error) => {

@@ -28,6 +28,8 @@ sources:
   - "apps/mobile/src/session/WorktreeBranchSheet.tsx"
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
+  - "apps/desktop/src/renderer/components/chat/PendingQueueBubble.tsx"
+  - "apps/desktop/src/renderer/lib/makerChatStore.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/mobile/src/session/useSessionListActions.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
@@ -54,7 +56,7 @@ sources:
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-20
-verifiedRevision: 271b8d912b89ebca5002b960c1bed6de0307b3b8
+verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -104,7 +106,7 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 
 ## Why did Codex stop at reconnect 3/5?
 
-On desktop, **Reconnect 3/5 this turn** means Codex is making its third connection retry in the current turn. If the task makes no progress for two minutes from the first reconnect notice, Cindy stops the turn even if retries remain. A new retry does not restart the timer.
+On desktop, **Reconnect 3/5 this turn** means Codex is making its third connection retry in the current turn. If the task makes no progress for two minutes from the first reconnect notice, Cindy stops the turn even if retries remain. A new retry does not restart the timer. During automatic context compaction, the timer is off and Cindy shows only the retry count.
 
 If the local OpenAI connection repeatedly drops, Codex may switch to HTTP in the same turn. Wait for output before resending. If Cindy later shows **Continuing automatically**, that counter tracks attempts to resume the task after the turn stopped.
 
@@ -120,7 +122,7 @@ To use another model, tap **Change Model**, choose an available model, then tap 
 
 On your phone, if a route switch fails, expand the error in the picker to see why each source was unavailable. If later messages are paused while the current session waits for an automatic retry, you can resume the queue separately.
 
-- If creating a session or sending a message fails, follow the prompt to retry, change models, or edit the message. You can delete a saved message from its More menu. If delivery is uncertain, check its status before resending.
+- If creating a session or sending a message fails, follow the prompt to retry, change models, or edit the message. You can delete a saved message from its More menu. After a brief disconnection, Cindy tries to recover automatically. If delivery is still unconfirmed, tap **Retry** once. Cindy checks the delivery status and resends the original message if needed.
 - When a `/` or `@` list loads only partly, you can still select available items or tap **Retry**. If an attachment preview fails, check the computer connection, file location, or access permissions and try fetching it again.
 - Tap **View automation** on a failure notice to check recent runs. If you didn’t receive confirmation after tapping **Run now**, check whether the automation started before running it again.
 
