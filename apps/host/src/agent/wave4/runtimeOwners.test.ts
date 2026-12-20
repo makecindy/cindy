@@ -4,7 +4,7 @@ import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import { bindTaskRestoreRetention } from '../task-restore.js';
 import { subscribeHostComposerDraftChanges } from '../composer-drafts.js';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createPublicKey, randomBytes, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -64,10 +64,14 @@ import { once } from 'node:events';
 import { announceHostWindowKey } from '../../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy } from '../../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
-import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey, type Wave4OwnerSources } from './runtimeOwners.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar, createHostWindowKeyBinding, receiveHostWindowKey, settleCloseSteps, type Wave4OwnerSources } from './runtimeOwners.js';
 
 const entry: HostIpcEntry = { channel: 'fixture:rotate', contractVersion: 1, documentScope: 'connection',
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } };
+const tokenFor = (issuer: string, subject: string) => {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ iss: issuer, sub: subject })}.sig`;
+};
 
 type RoomMode = 'local' | 'cloud';
 async function ownerFixture(context: TestContext, rooms?: RoomMode) {
@@ -727,6 +731,22 @@ test('managed window startup pins only the matching process key once', async () 
   assert.equal(await receiveHostWindowKey(id, ordinary), undefined);
 });
 
+test('managed window keys stay pinned while unmanaged attachments can announce and keep one key instance', () => {
+  const other = generateKeyPairSync('ed25519').publicKey;
+  const managed = createHostWindowKeyBinding(nativeWindowPublicKey);
+  assert.equal(managed.bind(other), false);
+  assert.equal(managed.bind(nativeWindowPublicKey), true);
+  assert.equal(managed.read(), nativeWindowPublicKey);
+  const attached = createHostWindowKeyBinding();
+  assert.equal(attached.read(), undefined);
+  assert.equal(attached.bind(other), true);
+  assert.equal(attached.read(), other);
+  const copy = createPublicKey(other.export({ type: 'spki', format: 'pem' }));
+  assert.equal(attached.bind(copy), true);
+  assert.equal(attached.read(), other);
+  assert.equal(createHostWindowKeyBinding(other).bind(generateKeyPairSync('ed25519').publicKey), false);
+});
+
 async function roomKey(instanceId: string) {
   const relay = spawn(process.execPath, ['-e', 'process.on("message", packet => process.send(packet))'],
     { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
@@ -1191,12 +1211,16 @@ const wave4Keys = {
   ],
   workerLifecycle: [
     'maker:set-extra-dirs', 'maker:session:disable-orca', 'maker:worker:dispatch-ui-assignment',
-    'maker:rewind:commit', 'maker:schedule:generate-pre-run-hook',
+    'maker:schedule:generate-pre-run-hook',
+  ],
+  sessionHistory: [
+    'maker:navigate-session-tree', 'maker:rewind:commit',
   ],
   deviceOps: [
+    'cindy-files:open',
     'maker:android:prepare-adb', 'maker:android:set-adb-path', 'maker:android:set-default-device',
     'maker:android:status', 'task-export-directory:reset', 'setup-migration:dismiss',
-    'setup-migration:sources',
+    'setup-migration:sources', 'setup-migration:first-run-guide', 'setup-migration:preview',
   ],
 } as const;
 
@@ -1244,7 +1268,7 @@ async function secondFixture(t: TestContext) {
   return { ...f, second, channel, trace, hold };
 }
 
-test('batch two binds only the 67 named operations and preserves the original batch', async t => {
+test('batch two binds only the 71 named operations and preserves the original batch', async t => {
   const f = await secondFixture(t);
   const window = f.page('bindings');
   const access = window.captureWave4();
@@ -1256,7 +1280,7 @@ test('batch two binds only the 67 named operations and preserves the original ba
       keys.add(name);
     }
   }
-  assert.equal(keys.size, 67);
+  assert.equal(keys.size, 71);
   assert.ok(access.operation('accountMarket', 'auth:account-deletion:confirm'));
   for (const key of ['wechatBot:authorize', 'discordBot:list-channels', 'constructor', 'telegramBot:start'])
     assert.ok(!access.operation('im', key));
@@ -1267,7 +1291,7 @@ test('batch two binds only the 67 named operations and preserves the original ba
   await assert.rejects(access.operation('workerLifecycle', 'maker:set-extra-dirs')!([null, []]), /directory list/);
   await assert.rejects(access.operation('workerLifecycle', 'maker:session:disable-orca')!(['task']), /Orca unavailable/);
   await assert.rejects(access.operation('workerLifecycle', 'maker:worker:dispatch-ui-assignment')!([]), /Orca unavailable/);
-  await assert.rejects(access.operation('workerLifecycle', 'maker:rewind:commit')!([]), /sessionId/);
+  await assert.rejects(access.operation('sessionHistory', 'maker:rewind:commit')!([]), /sessionId/);
   await assert.rejects(access.operation('plugins', 'ghosts:library-overview')!(['missing']));
   await assert.rejects(access.operation('credentials', 'maker:llamacpp:files')!(['../invalid']));
   assert.partialDeepStrictEqual(await access.operation('workerLifecycle', 'maker:schedule:generate-pre-run-hook')!(
@@ -1511,7 +1535,7 @@ const thirdOperations = {
   chatRooms: [
     ...['continue', 'create', 'delete', 'plan-continue', 'plan-dismiss', 'plan-edit', 'plan-retry', 'plan-start',
       'set-members', 'stop', 'update'].map(name => 'maker:bot-group:' + name),
-    ...['listThreads', 'previewInvite', 'reactors', 'readers', 'thread', 'followThread', 'reply', 'shareToMain']
+    ...['listThreads', 'previewInvite', 'reactors', 'reactors-page', 'readers', 'thread', 'followThread', 'reply', 'shareToMain']
       .map(name => 'maker:chat-server:' + name),
   ],
   plugins: ['plugin-publisher:start-installed', 'plugin-publisher:resolve-confirm',
@@ -1556,6 +1580,9 @@ async function thirdFixture(t: TestContext) {
   type Entry = NonNullable<ReturnType<NonNullable<Wave4OwnerSources['third']>['groupEntry']>>;
   const entry: Entry = {
     captureConnectionLifetime: () => ({ identity: signal, signal, assertCurrent: () => signal.throwIfAborted() }),
+    readGroupDetail: async () => deny(),
+    isHiddenGroup: () => false, hasChatWorkspace: () => false, upgradedRoom: async () => null,
+    firstGroupPage: () => null, watchDepartures: () => () => undefined,
     nativeGroupCommands(grant) {
       return { assertReceipt: grant.checkReceipt, hasReceipt: () => true, async stopRound(id: unknown) {
         grant.check();
@@ -1583,7 +1610,7 @@ async function thirdFixture(t: TestContext) {
   f.owners.registerSessionWindow(page.captureWave4().scope.registration, {
     role: 'main', send: deny,
     async captureRoom(ctx) {
-      return { run: execute => execute(), capture(request, id) {
+      return { snapshot: undefined, run: execute => execute(), capture(request, id) {
         assert.equal(request, ctx);
         assert.equal(ctx.callerDocument, 'original');
         assert.ok(id === undefined || id === room);
@@ -1607,10 +1634,10 @@ async function thirdFixture(t: TestContext) {
   return { ...f, page, other, third, room, connection, hold, revokeRoom: () => revision++, startScheduler };
 }
 
-test('batch three binds fifty internal operations to their own areas and refuses stale calls', async t => {
+test('batch three binds fifty-one internal operations to their own areas and refuses stale calls', async t => {
   const f = await thirdFixture(t);
   const names = Object.values(thirdOperations).flat();
-  assert.equal(new Set(names).size, 50);
+  assert.equal(new Set(names).size, 51);
   const bound = [];
   for (const area of Object.keys(thirdOperations) as Array<keyof typeof thirdOperations>) {
     const capture = f.page.captureWave4();
@@ -1747,7 +1774,8 @@ test('batch three calls the original help model once per step and rejects a late
 });
 async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: RoomMode) {
   const self = randomUUID(), groupId = randomUUID(), rootId = randomUUID(), planId = randomUUID();
-  const person = { id: self, externalId: 'fixture', kind: 'human', name: 'Human' };
+  const issuer = 'https://auth.invalid';
+  const person = { id: self, externalId: `${issuer}#fixture`, kind: 'human', name: 'Human' };
   const bots = ['one', 'two'].map(externalId => ({ id: randomUUID(), kind: 'bot', name: externalId, externalId, homeDeviceId: 'away' }));
   const actors = [person, ...bots];
   const members = actors.map(actor => ({ ...actor, ownerActorId: self, state: 'joined', guestAccess: 'none',
@@ -1834,7 +1862,7 @@ async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: Ro
     const endpoint = () => 'http://127.0.0.1:' + address.port;
     const send = createHostGroupChatRequest({ endpoint, serverApi });
     f.roomPorts.entry = createHostGroupEntry({
-      endpoint, token: () => 'fixture', openSocket: async url => ws = new WebSocket(url),
+      endpoint, token: () => tokenFor(issuer, 'fixture'), openSocket: async url => ws = new WebSocket(url),
       changed: id => changes.push(id), profileHeld: () => f.state.held, profileHoldGeneration: () => f.state.generation,
       captureAccess: deny, request: (...args) => send(endpoint(), ...args),
       execution: { deviceId: () => 'device', log: error => subscribed.reject(error),
@@ -1874,7 +1902,7 @@ async function attachRooms(f: Awaited<ReturnType<typeof ownerFixture>>, mode: Ro
   };
 }
 
-test('room wiring runs thirteen cloud operations on two endorsed streams', async t => {
+test('room wiring runs fourteen cloud operations on two endorsed streams', async t => {
   const f = await managedWindows(t, 'cloud');
   const { groupId, rootId, planId, writes } = f.rooms!;
   const a = await f.window('main'), b = await f.window('secondary');
@@ -1894,6 +1922,7 @@ test('room wiring runs thirteen cloud operations on two endorsed streams', async
   assert.equal(preview.groupId, groupId);
   await invoke(a, 'readers', { groupId, messageId: rootId });
   await invoke(b, 'reactors', { groupId, messageId: rootId, emoji: '👍' });
+  await invoke(b, 'reactors-page', { groupId, messageId: rootId, emoji: '👍' });
   await invoke(a, 'thread', { ...topic, markRead: false });
   assert.equal(writes.length, 0);
   assert.equal((await invoke(b, 'thread', { ...topic, markRead: true })).readBefore, 11);
@@ -1910,7 +1939,7 @@ test('room wiring runs thirteen cloud operations on two endorsed streams', async
   for (const action of ['start', 'continue', 'retry', 'edit', 'dismiss'])
     await invoke(b, 'plan-' + action, { groupId, planId, ...(action === 'edit' ? { action: 'remove', position: 1 } : {}) });
   assert.deepEqual(writes.slice(4).map(w => w.action), ['start', 'continue', 'retry', 'remove', 'dismiss']);
-  assert.equal(seen.size, 13);
+  assert.equal(seen.size, 14);
   assert.equal(f.registered.get(a.doc.id), 'main');
   assert.equal(f.registered.get(b.doc.id), 'secondary');
   assert.equal(f.registered.size, 2);
@@ -1960,7 +1989,8 @@ test('room wiring fails closed for six local commands without a local writer', a
   const { groupId, writes } = f.rooms!;
   for (const action of ['create', 'update', 'set-members', 'delete', 'continue', 'stop']) {
     const payload = ['create', 'update', 'set-members'].includes(action) ? { groupId, name: 'Group', botIds: ['one', 'two'] } : groupId;
-    assert.equal((await a.room('maker:bot-group:' + action, payload)).status, 403);
+    const refused = await a.room('maker:bot-group:' + action, payload);
+    assert.deepEqual([refused.status, refused.body.error?.code], [500, 'INTERNAL']);
   }
   assert.deepEqual(f.calls, []);
   assert.equal(writes.length, 0);
@@ -1993,3 +2023,26 @@ for (const change of ['hold', 'room', 'database', 'account', 'lease', 'connectio
       assert.equal(result.body.result, undefined);
     }
   });
+
+test('closing batch three runs every step once and drains the rest when one throws or rejects', async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  const traffic = new Promise<void>(resolve => { release = resolve; });
+  const first = new Error('maintenance retire failed');
+  let settled = false;
+  const closing = settleCloseSteps([
+    () => { calls.push('maintenance'); throw first; },
+    () => { calls.push('publisher'); throw new Error('publisher retire failed'); },
+    () => { calls.push('project'); },
+    async () => { calls.push('imports'); throw new Error('imports drain failed'); },
+    async () => { calls.push('plugin'); },
+    () => { calls.push('traffic'); return traffic; },
+  ]).finally(() => { settled = true; });
+  assert.deepEqual(calls, ['maintenance', 'publisher', 'project', 'imports', 'plugin', 'traffic']);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(settled, false);
+  release();
+  await assert.rejects(closing, error => error === first);
+  assert.deepEqual(calls, ['maintenance', 'publisher', 'project', 'imports', 'plugin', 'traffic']);
+});

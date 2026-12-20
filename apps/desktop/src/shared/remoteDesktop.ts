@@ -28,12 +28,15 @@ export const DESKTOP_LOCAL = {
   NATIVE_FRAME: 'remote-desktop:native-frame',
   NATIVE_AUDIO: 'remote-desktop:native-audio',
   LIVE_SCREEN_FRAMES: 'remote-desktop:live-screen-frames',
+  GPU_CAPTURE: 'remote-desktop:gpu-capture',
   WINDOWS_SUPPORT: 'remote-desktop:windows-support',
   PERMISSIONS: 'remote-desktop:permissions',
   OPEN_PERMISSION: 'remote-desktop:open-permission',
   DISMISS_GUIDE: 'remote-desktop:dismiss-permission-guide',
   GUIDE_CHANGED: 'remote-desktop:permission-guide-changed',
 } as const;
+export const DESKTOP_GPU_CAPTURE_CANVAS = 'cindy-gpu-capture';
+export const DESKTOP_GPU_CAPTURE_FRAME = 'cindy-gpu-capture-frame';
 export interface DesktopHostCommand {
   iceServers?: DesktopIceServer[];
   iceTransportPolicy?: DesktopIceTransportPolicy;
@@ -59,6 +62,9 @@ export interface DesktopHostCommand {
   nativeCapture?: boolean;
   preferNativeVideo?: boolean;
   continuousNativeCapture?: boolean;
+  gpuCapture?: boolean;
+  gpuFallback?: boolean;
+  restoreDisplayCapture?: boolean;
   nativeAudio?: boolean;
   cursorOverlay?: boolean;
   liveScreen?: boolean;
@@ -92,6 +98,7 @@ export type WindowsDesktopSupport = 'ready' | 'missing' | 'installRequired' | 'u
 export type LocalDesktopPermissions = RemoteDesktopPermissions & {
   appBundlePath?: string;
   permissionAppName?: string;
+  permissionAppIcon?: string;
   separateWindowRetries?: DesktopPermission[];
   accessibilityChosenAppsOnly?: true;
 };
@@ -108,10 +115,28 @@ export interface RemoteDesktopApi {
 export interface NativeCaptureFrame extends RemoteDesktopCursorFrame {
   change?: number;
 }
+export interface NativeBinaryFrame extends Omit<NativeCaptureFrame, 'jpeg'> {
+  jpegBytes: Uint8Array<ArrayBuffer>;
+  pacedFps?: number;
+}
 export interface NativeUnchangedFrame {
   unchanged: true;
+  coalescing?: true;
   cursor: RemoteDesktopCursor | null;
 }
+export interface NativeTextureFrame extends Omit<NativeCaptureFrame, 'jpeg'> {
+  textureId: string;
+  width: number;
+  height: number;
+  pacedFps: number;
+}
+export type NativeVideoFrame =
+  | string
+  | NativeCaptureFrame
+  | NativeBinaryFrame
+  | NativeTextureFrame
+  | NativeUnchangedFrame
+  | null;
 export interface DesktopCaptureApi {
   stop(): Promise<void>;
   registerHost(): Promise<void>;
@@ -122,10 +147,14 @@ export interface DesktopCaptureApi {
   nativeFrame(
     lease: string,
     keyframe?: boolean,
-  ): Promise<string | NativeCaptureFrame | NativeUnchangedFrame | null>;
+  ): Promise<NativeVideoFrame>;
+  drawNativeTexture?(textureId: string, canvasId: string): boolean;
   nativeAudio?(lease: string): Promise<Uint8Array>;
   liveScreenFrames?(lease: string, keyframe: boolean): Promise<Uint8Array[] | null>;
-  input(lease: string, sequence: number, events: DesktopInput[]): Promise<void>;
+  gpuCapture?(lease: string): Promise<boolean>;
+  stopGpuCapture?(lease: string, offerId: string): Promise<boolean>;
+  gpuFallback?(lease: string): Promise<string | null>;
+  input(lease: string, sequence: number, events: DesktopInput[], unordered?: boolean): Promise<void>;
   request?(lease: string, request: unknown): Promise<DesktopChannelResult>;
 }
 export type DesktopChannelResult = { ok: true; result: unknown } | { ok: false; error: string };

@@ -24,6 +24,8 @@ const sessionInstanceId = 'task-instance';
 const cases = [
   { filename: 'final.mp4', buffer: Buffer.from('000000106674797069736f6d00000000', 'hex'), key: 'xdt_video_urls', action: 'import_media' },
   { filename: 'track.mp3', buffer: Buffer.from('fffb9064', 'hex'), key: 'xdt_audio_urls', action: 'import_media' },
+  { filename: 'voice.webm', buffer: Buffer.from('1a45dfa3874282847765626d18538067ff1654ae6b8dae8b8381028686415f4f505553', 'hex'), key: 'xdt_audio_urls', action: 'import_media' },
+  { filename: 'clip.webm', buffer: Buffer.from('1a45dfa3874282847765626d18538067ff1654ae6b92ae8b8381028686415f4f505553ae83838101', 'hex'), key: 'xdt_video_urls', action: 'import_media' },
   { filename: 'image.png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64'), key: 'xdt_image_urls', action: 'import_image' },
 ] as const;
 
@@ -136,6 +138,15 @@ test('Node Host tools keep local audio, video and image imports readable and tas
     await fs.unlink(source);
     const { absPath } = hostBlobStore.resolveSafe(result.url);
     assert.deepEqual(await fs.readFile(absPath), buffer);
+    if (filename.endsWith('.webm')) {
+      const opened = await hostBlobStore.openBlobFile(result.url);
+      try {
+        assert.equal(opened.mimeType, key === 'xdt_audio_urls' ? 'audio/webm' : 'video/webm');
+        assert.deepEqual(await opened.file.readFile(), buffer);
+      } finally {
+        await opened.file.close();
+      }
+    }
     expectedRefs.push({
       hash: createHash('sha256').update(buffer).digest('hex'), ref_kind: 'session-attachment', ref_id: sessionId,
       origin_session_id: sessionId, origin_kind: 'tool',

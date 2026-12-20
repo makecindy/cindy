@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Animated, { Easing, cancelAnimation, useAnimatedProps, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Path } from 'react-native-svg';
 import { getCachedReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -154,6 +154,6 @@ export function CountUp({ text, locale, delay = 0, play }: { text: string; local
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [play, delay]);
-  const render = progress < 1 ? countUpFrames(text, locale) : null;
-  return render ? render(fillCurve(progress)) : text;
+  const animator = useMemo(() => countUpFrames(text, locale), [text, locale]);
+  return progress < 1 && animator ? animator(fillCurve(progress)) : text;
 }

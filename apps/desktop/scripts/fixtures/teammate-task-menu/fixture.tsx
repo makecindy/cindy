@@ -3,6 +3,7 @@ import { AppFrame, forbid, mountPage } from '../../ui-page/harness';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { CCAgentSidebarUpper } from '../../../src/renderer/features/cc-agent/CCAgentSidebarUpper';
+import { SessionNotificationProvider } from '../../../src/renderer/features/cc-agent/SessionNotificationProvider';
 import { ConversationSearchProvider } from '../../../src/renderer/features/cc-agent/sidebar/conversationSearchContext';
 
 const owner = { dataOwnerId: 'menu-fixture', ownerGeneration: 1 };
@@ -71,9 +72,11 @@ void mountPage({
   render: () => (
     <WorktreeProvider>
       <ConversationSearchProvider>
-        <AppFrame header={false} sidebar={<CCAgentSidebarUpper />}>
-          <Workspace />
-        </AppFrame>
+        <SessionNotificationProvider>
+          <AppFrame header={false} sidebar={<CCAgentSidebarUpper />}>
+            <Workspace />
+          </AppFrame>
+        </SessionNotificationProvider>
       </ConversationSearchProvider>
     </WorktreeProvider>
   ),

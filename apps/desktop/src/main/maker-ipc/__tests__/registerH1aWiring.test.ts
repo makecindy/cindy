@@ -227,6 +227,43 @@ describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_
     expect(grant).toHaveBeenCalledTimes(change === 'stable' ? 1 : 0);
   });
 
+  it.each(['unobserved', 'navigation', 'replacement', 'receipt', 'revision', 'install', 'retry'])(
+    'binds the plugin retry to the original task observation: %s', async change => {
+      const { event, navigate, documents } = documentFixture();
+      const gate = new PluginWriteAccessGate();
+      const key = JSON.stringify(['plugin', 'task']);
+      let revision = 1, identity = 'installed';
+      const decline = () => gate.request(key, identity, 'auto', false, async () => ({ granted: false }));
+      await decline();
+      const get = vi.fn(async () => ({ revision } as never));
+      const confirm = vi.fn(async () => ({ granted: true }));
+      registerTaskWriteRecovery(documents, gate, () => identity, () => ({ get }), async (_, request, explicit, check) => {
+        expect(request).toMatchObject({ kind: 'requestWriteAccess', mode: 'auto' });
+        check();
+        return gate.request(key, identity, 'auto', explicit, confirm);
+      });
+      const observe = () => handlers.get('maker:get-plugin-write-access-recovery')!({ ...event }, 'task');
+      const retry = () => handlers.get('maker:retry-plugin-write-access')!({ ...event }, 'task');
+      if (change !== 'unobserved') await expect(observe()).resolves.toMatchObject({ available: true });
+      if (change === 'navigation') navigate();
+      if (change === 'receipt') receipt.payload = '{"different":true}';
+      if (change === 'revision') revision++;
+      if (change === 'install') identity = 'installed-again';
+      if (change === 'replacement' || change === 'install') {
+        await gate.request(key, 'other', 'auto', false, async () => ({ granted: false }));
+        await decline();
+      }
+      if (change !== 'retry') {
+        await expect(retry()).rejects.toThrow();
+        expect(confirm).not.toHaveBeenCalled();
+        await expect(observe()).resolves.toMatchObject({ available: true });
+      }
+      await expect(retry()).resolves.toMatchObject({ granted: true });
+      await expect(retry()).resolves.toEqual({ granted: false, available: false });
+      expect(confirm).toHaveBeenCalledOnce();
+    },
+  );
+
   it('stops the avatar cache write after document navigation', async () => {
     const { documents, event, navigate } = documentFixture();
     const put = vi.fn(async () => 'saved');

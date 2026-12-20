@@ -252,6 +252,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   controllerDeviceId?: string;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
+  assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
+  prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
@@ -291,6 +293,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
         ? stampSharedTaskInput(item, options.sharedTask.capture, options.sharedTask.task)
         : item,
     getCurrentDbClientSnapshot: () => owner,
+    assertBotDmThreadInputAllowed: (sid: string) => options.assertBotDmThreadInputAllowed?.(sid),
     isDeviceLinkInvoke: () => remote,
     getDeviceLinkInvokeContext: () => remote ? {
       controllerDeviceId: options.controllerDeviceId ?? 'lead-computer',
@@ -319,7 +322,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
-    prepareDeviceLinkAutoTitle: async () => noop,
+    prepareDeviceLinkAutoTitle: options.prepareAutoTitle ?? (async () => noop),
     queuedAttachmentOwnership: { activateCurrentOwner: noop },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
     ...Object.fromEntries([

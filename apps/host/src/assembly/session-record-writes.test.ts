@@ -404,7 +404,7 @@ async function fixture(context: TestContext) {
   };
 }
 
-test('session-record-writes registers only ready channels, keeps unclosed lifecycle keys unmounted, and wires lazily', () => {
+test('session-record-writes registers only its own channels, leaves lifecycle keys to the finalization family, and wires lazily', () => {
   assert.deepEqual(
     entries.map(e => e.channel),
     [edit, restore],
@@ -412,10 +412,11 @@ test('session-record-writes registers only ready channels, keeps unclosed lifecy
   assert.equal(hostIpcFingerprint(entries[0]), '5d302e00166e1d06');
   assert.equal(hostIpcFingerprint(entries[1]), '7146f19ecc9e48d0');
 
-  const registered = new Set(HOST_IPC_ENTRIES.map(e => e.channel));
-  assert.equal(registered.has('local-db:sessions:discard-unused'), false);
-  assert.equal(registered.has('local-db:sessions:patch-meta'), false);
-  assert.equal(registered.has('local-db:sessions:project-archive'), false);
+  for (const channel of ['local-db:sessions:discard-unused', 'local-db:sessions:patch-meta', 'local-db:sessions:project-archive']) {
+    assert.deepEqual(HOST_IPC_ENTRIES.filter(e => e.channel === channel).map(e => e.channel), [channel]);
+    assert.ok(!entries.some(e => e.channel === channel), channel);
+    assert.ok(HOST_IPC_FAMILIES['session-record-finalization'].some(e => e.channel === channel), channel);
+  }
 
   const reads: PropertyKey[] = [];
   const proxy = new Proxy({}, {

@@ -10,6 +10,17 @@ const globalsSource = readFileSync(resolve(__dirname, '..', 'styles', 'globals.c
 const globalsCss = parse(globalsSource);
 
 describe('chat and wallpaper CSS invalidation guards', () => {
+  it('keeps focus scrolling from moving the window title bar with the app root', () => {
+    let overflow: string | undefined;
+    globalsCss.walkRules((rule) => {
+      if (!rule.selectors.includes('#root')) return;
+      rule.walkDecls('overflow', (decl) => {
+        overflow = decl.value;
+      });
+    });
+    expect(overflow).toBe('clip');
+  });
+
   it('gates automation inline layout behind an explicit container attribute without :has() on .msg-stream-items', () => {
     const selectors: string[] = [];
     globalsCss.walkRules((rule) => {

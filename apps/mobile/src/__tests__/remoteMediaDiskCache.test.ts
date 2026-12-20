@@ -35,6 +35,30 @@ const URL_B = 'xdt-image://cache/b.png';
 const URL_C = 'xdt-image://cache/c.png';
 
 describe('remoteMediaDiskCache', () => {
+  it('defers deletion of playing versions until their last consumer releases them', async () => {
+    const { io, files } = memoryIO();
+    const cache = createRemoteMediaDiskCache(io);
+    const store = (version: string) => cache.store(URL_A, 'file:///movie', 'video/mp4', 1000, version.repeat(64));
+    await store('a');
+    const old = (await cache.lookup(URL_A))!;
+    const release = cache.protect(URL_A, old.uri);
+    const releaseShare = cache.protect(URL_A, old.uri);
+    await store('b');
+    expect((await cache.lookup(URL_A))!.uri).not.toBe(old.uri);
+    expect(() => cache.protect(URL_A, old.uri)).toThrow('MEDIA_SOURCE_CHANGED');
+    expect(files.size).toBe(2);
+    release();
+    expect(files.size).toBe(2);
+    releaseShare();
+    expect(files.size).toBe(1);
+    const close = cache.protect(URL_A);
+    await cache.remove(URL_A);
+    expect(await cache.lookup(URL_A)).toBeNull();
+    expect(files.size).toBe(1);
+    close();
+    expect(files.size).toBe(0);
+  });
+
   it('reclaims only idle videos under pressure and protects mounted players across cache handles', async () => {
     const h = memoryIO();
     let capacity = 10_000;

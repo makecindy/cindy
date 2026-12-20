@@ -4,6 +4,7 @@ import { constants as fsConstants, lstatSync, realpathSync, type Stats } from 'n
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { assertSameMediaDirectory } from './mediaDirectory.js';
+import { isAudioOnlyWebm } from '@cindy/maker-shared/webm-audio';
 export type BlobScope = 'blobs' | 'client-wallpaper' | 'org-splash';
 
 export interface WrittenBlob {
@@ -38,68 +39,69 @@ export interface BlobStorePaths {
   getUserDataDir(): string;
 }
 
+const SCHEME = 'cindy-media';
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.glb': 'model/gltf-binary',
+};
+
+const EXT_BY_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'audio/webm': '.webm',
+  'video/quicktime': '.mov',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
+  'audio/mp4': '.m4a',
+  'audio/ogg': '.ogg',
+  'model/gltf-binary': '.glb',
+};
+
+export function blobUrl(hash: string, ext: string, scope: BlobScope = 'blobs'): string {
+  return `${SCHEME}://${scope}/${hash}${ext}`;
+}
+
+export function extForMime(mimeType: string): string | null {
+  return EXT_BY_MIME[mimeType] ?? null;
+}
+
+export function supportedMime(mimeType: string): boolean {
+  return Boolean(EXT_BY_MIME[mimeType]);
+}
+
+export function mimeForExt(ext: string): string | null {
+  return MIME_BY_EXT[ext] ?? null;
+}
+
 export function createBlobStore(ports: BlobStorePaths) {
   const { getUserDataDir } = ports;
 
-
-  const SCHEME = 'cindy-media';
   const HOST_BLOBS = 'blobs';
   const destLocks = new Map<string, Promise<unknown>>();
 
   const HASH_RE = /^[0-9a-f]{64}$/;
-
-  const MIME_BY_EXT: Record<string, string> = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.gif': 'image/gif',
-    '.webp': 'image/webp',
-    '.mp4': 'video/mp4',
-    '.webm': 'video/webm',
-    '.mov': 'video/quicktime',
-    '.mp3': 'audio/mpeg',
-    '.wav': 'audio/wav',
-    '.m4a': 'audio/mp4',
-    '.ogg': 'audio/ogg',
-    '.glb': 'model/gltf-binary',
-  };
-
-  const EXT_BY_MIME: Record<string, string> = {
-    'image/png': '.png',
-    'image/jpeg': '.jpg',
-    'image/gif': '.gif',
-    'image/webp': '.webp',
-    'video/mp4': '.mp4',
-    'video/webm': '.webm',
-    'video/quicktime': '.mov',
-    'audio/mpeg': '.mp3',
-    'audio/wav': '.wav',
-    'audio/mp4': '.m4a',
-    'audio/ogg': '.ogg',
-    'model/gltf-binary': '.glb',
-  };
 
   function getBlobsRoot(scope: BlobScope = 'blobs'): string {
     if (scope !== 'blobs' && scope !== 'client-wallpaper' && scope !== 'org-splash') {
       throw new Error('cindy-media: invalid scope');
     }
     return path.join(getUserDataDir(), 'cindy-media', scope);
-  }
-
-  function blobUrl(hash: string, ext: string, scope: BlobScope = 'blobs'): string {
-    return `${SCHEME}://${scope}/${hash}${ext}`;
-  }
-
-  function extForMime(mimeType: string): string | null {
-    return EXT_BY_MIME[mimeType] ?? null;
-  }
-
-  function supportedMime(mimeType: string): boolean {
-    return Boolean(EXT_BY_MIME[mimeType]);
-  }
-
-  function mimeForExt(ext: string): string | null {
-    return MIME_BY_EXT[ext] ?? null;
   }
 
   async function writeBlob(params: BlobSource & {
@@ -512,7 +514,7 @@ export function createBlobStore(ports: BlobStorePaths) {
   async function readFile(url: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const { absPath, mimeType } = resolveSafe(url);
     const buffer = await fs.readFile(absPath);
-    return { buffer, mimeType };
+    return { buffer, mimeType: mimeType === 'video/webm' && isAudioOnlyWebm(buffer) ? 'audio/webm' : mimeType };
   }
 
   function parseClientWallpaperUrl(url: string): { hash: string; ext: string } | null {
@@ -621,7 +623,15 @@ export function createBlobStore(ports: BlobStorePaths) {
       ) {
         throw new Error('cindy-media: media changed while opening');
       }
-      return { file, totalSize: Number(stat.size), mimeType };
+      const totalSize = Number(stat.size);
+      if (mimeType === 'video/webm') {
+        const header = Buffer.alloc(Math.min(64 * 1024, totalSize));
+        const { bytesRead } = await file.read(header, 0, header.length, 0);
+        if (isAudioOnlyWebm(header.subarray(0, bytesRead), { allowPartialSegment: bytesRead < totalSize })) {
+          return { file, totalSize, mimeType: 'audio/webm' };
+        }
+      }
+      return { file, totalSize, mimeType };
     } catch (error) {
       await file.close();
       throw error;

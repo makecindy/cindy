@@ -93,6 +93,8 @@ describe('publishImage', () => {
   it.each([
     ['final.mp4', '000000106674797069736f6d00000000', 'video/mp4', 'xdt_video_urls'],
     ['track.mp3', 'fffb9064', 'audio/mpeg', 'xdt_audio_urls'],
+    ['recording.webm', '1a45dfa3874282847765626d18538067ff1654ae6b8dae8b8381028686415f4f505553', 'audio/webm', 'xdt_audio_urls'],
+    ['clip.webm', '1a45dfa3874282847765626d18538067ff1654ae6b92ae8b8381028686415f4f505553ae83838101', 'video/webm', 'xdt_video_urls'],
   ])('stores %s independently of the original file and pins it to the task', async (name, hex, mimeType, key) => {
     const buffer = Buffer.from(hex, 'hex');
     const file = path.join(workdir, name);

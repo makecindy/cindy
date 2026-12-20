@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { isAudioOnlyWebm } from '@cindy/maker-shared/webm-audio';
 import { authorizedSessionPathStillBound, type SessionPathAuthorization } from '@cindy/mcps';
 import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.js';
 import type { createMediaIngest } from './ingestCore.js';
@@ -71,17 +72,17 @@ export function createLocalMediaPublisher(ports: LocalMediaPublisherPorts) {
     try {
       const file = await fs.open(source.absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
-        const stat = await file.stat();
+        const stat = await file.stat({ bigint: true });
         if (!stat.isFile() || stat.size > MAX_IMPORT_BYTES) return { ok: false, errorCode: 'MEDIA_TOO_LARGE', message: '媒体文件类型或大小已变化，请重新选择。' };
-        const bytes = Buffer.alloc(stat.size + 1);
+        const bytes = Buffer.alloc(Number(stat.size) + 1);
         let length = 0;
         while (length < bytes.length) {
           const read = await file.read(bytes, length, bytes.length - length, length);
           if (!read.bytesRead) break;
           length += read.bytesRead;
         }
-        const bound = await fs.stat(source.absPath);
-        if (length !== stat.size || bound.dev !== stat.dev || bound.ino !== stat.ino) {
+        const bound = await fs.stat(source.absPath, { bigint: true });
+        if (BigInt(length) !== stat.size || bound.dev !== stat.dev || bound.ino !== stat.ino) {
           return { ok: false, errorCode: 'MEDIA_SOURCE_CHANGED', message: '读取期间媒体文件发生变化，请重试。' };
         }
         buffer = bytes.subarray(0, length);
@@ -94,11 +95,12 @@ export function createLocalMediaPublisher(ports: LocalMediaPublisherPorts) {
     if (!isCurrent() || !await authorizedSessionPathStillBound(context.workingDir, source.absPath)) {
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: '媒体路径或任务权限已变化，请重试。' };
     }
-    const mimeType = sniffMediaMime(buffer, source.mimeType);
-    if (imageOnly && !mimeType?.startsWith('image/')) return { ok: false, errorCode: 'INVALID_IMAGE', message: '文件内容不是受支持的图片。' };
-    if (!mimeType || (!imageOnly && mimeType !== source.mimeType)) {
+    const sniffed = sniffMediaMime(buffer, source.mimeType);
+    if (imageOnly && !sniffed?.startsWith('image/')) return { ok: false, errorCode: 'INVALID_IMAGE', message: '文件内容不是受支持的图片。' };
+    if (!sniffed || (!imageOnly && sniffed !== source.mimeType)) {
       return { ok: false, errorCode: 'INVALID_INPUT', message: '无法识别音视频内容，或文件格式与扩展名不符。' };
     }
+    const mimeType = sniffed === 'video/webm' && isAudioOnlyWebm(buffer) ? 'audio/webm' : sniffed;
     const assertCurrent = () => { if (!isCurrent()) throw new Error('Media import scope changed'); };
     try {
       const hash = createHash('sha256').update(buffer).digest('hex');

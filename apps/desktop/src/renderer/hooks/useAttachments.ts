@@ -34,6 +34,7 @@ import {
   trackPendingDraftAttachment,
   type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
+import { resolveClipboardImageBytes } from '@/lib/clipboardImage';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   getDataOwnerGeneration,
@@ -752,22 +753,22 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     async (operationScope: TrackedAttachmentScope, blob: Blob) => {
       setRejections([]);
 
-      const mimeType = blob.type || 'image/png';
       const extMap: Record<string, string> = {
         'image/png': '.png',
         'image/jpeg': '.jpg',
         'image/gif': '.gif',
         'image/webp': '.webp',
       };
-      const ext = extMap[mimeType] ?? '.png';
-      const timestamp = Date.now();
-      const name = `clipboard-${timestamp}${ext}`;
-
       const currentSessionId = operationScope.sessionId;
-
       try {
-        const buffer = new Uint8Array(await blob.arrayBuffer());
+        const image = await resolveClipboardImageBytes(blob);
         if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
+        if (!image) throw new Error(t('logic.fileTypes.fileEmpty'));
+        const { buffer } = image;
+        const mimeType = image.blob.type || 'image/png';
+        const ext = extMap[mimeType] ?? '.png';
+        const timestamp = Date.now();
+        const name = `clipboard-${timestamp}${ext}`;
 
         let cached: { url: string } | null = null;
         if (currentSessionId) {
@@ -784,40 +785,27 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           }
         }
 
-        if (cached) {
-          settleUserAddedAttachments(operationScope, [
-            {
-              id: crypto.randomUUID(),
-              name,
-              path: `clipboard://paste-${timestamp}`,
-              ext,
-              size: blob.size,
-              category: 'image',
-              mimeType,
-              url: cached.url,
-              originalName: name,
-            },
-          ], buffer);
-        } else {
+        let base64: string | undefined;
+        if (!cached?.url) {
           if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
-          const base64 = await blobToBase64(blob);
+          base64 = await blobToBase64(image.blob);
+          if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
+          if (!base64) throw new Error(t('logic.fileTypes.fileEmpty'));
           if (currentSessionId && isAttachmentOperationScopeCurrent(operationScope)) {
             toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
           }
-          settleUserAddedAttachments(operationScope, [
-            {
-              id: crypto.randomUUID(),
-              name,
-              path: `clipboard://paste-${timestamp}`,
-              ext,
-              size: blob.size,
-              category: 'image',
-              mimeType,
-              base64,
-              originalName: name,
-            },
-          ], buffer);
         }
+        settleUserAddedAttachments(operationScope, [{
+          id: crypto.randomUUID(),
+          name,
+          path: `clipboard://paste-${timestamp}`,
+          ext,
+          size: buffer.byteLength,
+          category: 'image',
+          mimeType,
+          ...(cached?.url ? { url: cached.url } : { base64 }),
+          originalName: name,
+        }], buffer);
       } catch (err) {
         pushScopedRejections(operationScope, [
           t('logic.toasts.attachmentPasteFailed', {

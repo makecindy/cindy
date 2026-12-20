@@ -37,6 +37,8 @@ export const EMPTY_WORKER_PROJECT_DRAFT: WorkerProjectDraft = {
   sourceBranch: '',
 };
 
+export type TeamRoleEdit = 'model' | 'effort' | 'fast' | 'permission';
+
 export interface WorkerDraftValues {
   selectedRole: string | null;
   customRole: string;
@@ -64,6 +66,7 @@ export interface WorkerDraftValues {
   pluginEngine: PluginEngineSelection | null;
   pluginEngineOrigin: WorkerModelOrigin;
   modelSettingsEdited?: true;
+  teamRoleSources?: readonly TeamRoleEdit[];
   pendingModelMemoryEdits?: readonly WorkerModelMemoryEdit[];
   modelSelectionChosen: boolean;
   restoredModelSelection: boolean;
@@ -330,13 +333,17 @@ export function restoreWorkerDraft(
   };
 }
 
+export function resolveCompanionWorkerRole(companion?: { name: string } | null): string {
+  return companion?.name.trim().slice(0, 32) || 'teammate';
+}
+
 export function resolveWorkerDraftRole(
   { selectedRole, customRole }: WorkerDraftValues,
   companion: { name: string } | null,
   builtinRoleName: (role: string) => string,
 ): string {
   return companion
-    ? (companion.name.trim().slice(0, 32) || 'teammate')
+    ? resolveCompanionWorkerRole(companion)
     : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
 }
 

@@ -1502,8 +1502,14 @@ describe('错误横幅日志只记用户真正看到的红条', () => {
     message: 'SDK error surfaced to user',
     fields: expect.objectContaining({ sessionId: SID, ...fields }),
   });
-  const emitError = (source: string, data: Record<string, unknown>) =>
-    makerEventCb!({ sessionId: SID, event: { type: 'error', source, data } });
+  const emitError = (
+    source: string,
+    data: Record<string, unknown>,
+    hostTurn?: { runtime: string; seq: number },
+  ) => makerEventCb!({
+    sessionId: SID,
+    event: { type: 'error', source, data, ...(hostTurn ? { hostTurn } : {}) },
+  });
 
   beforeEach(() => {
     (globalThis as { window?: unknown }).window = { electronAPI: makeElectronApiStub() };
@@ -1548,6 +1554,63 @@ describe('错误横幅日志只记用户真正看到的红条', () => {
     ]);
   });
 
+  it('新的宿主回合限流重试会替换旧的终态 404 并保留恢复时间', () => {
+    const resetAt = Date.now() + 60 * 60 * 1000;
+    emitError(
+      'pi',
+      { message: 'HTTP 404 connection failure', errorStatus: 404, isTerminal: true },
+      { runtime: 'fixture', seq: 1 },
+    );
+    emitError(
+      'pi',
+      {
+        message: 'Too many requests',
+        sdkError: 'rate_limit',
+        errorStatus: 429,
+        usageResetAt: resetAt,
+        isTerminal: false,
+        willRetry: true,
+        retryAttempt: 1,
+        maxRetries: 3,
+      },
+      { runtime: 'fixture', seq: 1 },
+    );
+
+    expect(makerChatStore.getSnapshot(SID)).toMatchObject({
+      error: null,
+      recoverableError: 'Too many requests (HTTP 429) (rate-limit-retry 1/3)',
+      usageLimitRecovery: { resetAtMs: resetAt },
+    });
+    expect(makerChatStore.getSnapshot(SID).agentStatus.isRunning).toBe(true);
+  });
+
+  it('旧宿主回合的迟到限流重试不会复活已成功结束的任务', () => {
+    makerEventCb!({
+      sessionId: SID,
+      event: { type: 'done', source: 'pi', hostTurn: { runtime: 'fixture', seq: 2 }, data: {} },
+    });
+    emitError(
+      'pi',
+      {
+        message: 'Too many requests',
+        sdkError: 'rate_limit',
+        errorStatus: 429,
+        isTerminal: false,
+        willRetry: true,
+        retryAttempt: 1,
+        maxRetries: 3,
+      },
+      { runtime: 'fixture', seq: 1 },
+    );
+
+    expect(makerChatStore.getSnapshot(SID)).toMatchObject({
+      error: null,
+      recoverableError: null,
+      isStreaming: false,
+    });
+    expect(makerChatStore.getSnapshot(SID).agentStatus.isRunning).toBe(false);
+  });
+
   it('真实终态错误照常记 error，之后迟到的非终态事件不把旧红条再算一次', () => {
     const crash = 'Claude Code process exited (exit code: 1, last event: message_delta). Cause unknown.';
     emitError('claude-code', { reason: 'sdk_stream_crashed', sdkError: 'unknown', message: crash, isTerminal: true });
@@ -1581,5 +1644,124 @@ describe('错误横幅日志只记用户真正看到的红条', () => {
 
     expect(makerChatStore.getSnapshot(SID).error).not.toBeNull();
     expect(bannerLogs('error')).toEqual([surfacedLog({ message: closed.message })]);
+  });
+});
+
+describe('成功切机后的真实目标端故障', () => {
+  const OTHER_SID = 'auto-resume-card-independent-session';
+  const SOURCE_ERROR = '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
+  const sourcePending = {
+    error: SOURCE_ERROR,
+    attempt: 1,
+    maxAttempts: 3,
+    sessionTotal: 1,
+    recoveryAction: 'switch-source',
+  };
+
+  beforeEach(() => {
+    (globalThis as { window?: unknown }).window = { electronAPI: makeElectronApiStub() };
+    makerChatStore.initGlobalListeners();
+  });
+
+  afterEach(() => {
+    makerChatStore.purgeSession(SID);
+    makerChatStore.purgeSession(OTHER_SID);
+    makerChatStore.__teardownGlobalListeners();
+    delete (globalThis as { window?: unknown }).window;
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ['same source error text', SOURCE_ERROR],
+    ['a new remote error', '403 Forbidden: This model is not available for this remote task.'],
+  ])('shows %s after recovery and leaves another task intact', (_label, targetError) => {
+    inputProjectionCb!(projection({ autoResumePending: sourcePending }));
+    inputProjectionCb!(projection({ sessionId: OTHER_SID, error: 'Independent task failure' }));
+    inputProjectionCb!(projection({ autoResumePending: undefined, continuationTurnClientId: 'switch-resume' }));
+
+    expect(makerChatStore.getSnapshot(SID).error).toBeNull();
+    expect(makerChatStore.getSnapshot(SID).messages.some((message) => message.clientId === PENDING_CARD_ID)).toBe(false);
+
+    makerEventCb!({
+      sessionId: SID,
+      event: {
+        type: 'error',
+        source: 'codex',
+        data: { message: targetError, isTerminal: true, errorInstanceId: 'target-device-error' },
+      },
+    });
+
+    expect(makerChatStore.getSnapshot(SID).error).toBe(targetError);
+    expect(makerChatStore.getSnapshot(SID).messages.some((message) => message.clientId === PENDING_CARD_ID)).toBe(false);
+    expect(makerChatStore.getSnapshot(OTHER_SID).error).toBe('Independent task failure');
+  });
+
+  it('ignores a late source error from an older host projection but keeps the next real failure', () => {
+    Object.assign((globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI, {
+      hostClientMode: true,
+    });
+    const version = (sequence: number) => ({ host: 'fixture', sequence });
+    inputProjectionCb!(projection({
+      autoResumePending: undefined,
+      continuationTurnClientId: 'switch-resume',
+      hostProjectionVersion: version(2),
+    }));
+    inputProjectionCb!(projection({ sessionId: OTHER_SID, error: 'Independent task failure' }));
+
+    makerEventCb!({
+      sessionId: SID,
+      event: {
+        type: 'error',
+        source: 'codex',
+        data: {
+          message: SOURCE_ERROR,
+          isTerminal: true,
+          errorInstanceId: 'source-device-error',
+          hostProjectionVersion: version(1),
+        },
+      },
+    });
+
+    expect(makerChatStore.getSnapshot(SID).error).toBeNull();
+    expect(makerChatStore.getSnapshot(SID).errorInstanceId).toBeUndefined();
+    expect(makerChatStore.getSnapshot(OTHER_SID).error).toBe('Independent task failure');
+
+    makerEventCb!({
+      sessionId: SID,
+      event: {
+        type: 'error',
+        source: 'codex',
+        data: {
+          message: SOURCE_ERROR,
+          isTerminal: true,
+          errorInstanceId: 'target-device-error',
+          hostProjectionVersion: version(3),
+        },
+      },
+    });
+
+    expect(makerChatStore.getSnapshot(SID).error).toBe(SOURCE_ERROR);
+    expect(makerChatStore.getSnapshot(SID).errorInstanceId).toBe('target-device-error');
+    expect(makerChatStore.getSnapshot(OTHER_SID).error).toBe('Independent task failure');
+  });
+
+  it('keeps the actionable retry prompt when recovery did not succeed', () => {
+    inputProjectionCb!(projection({ autoResumePending: sourcePending }));
+    inputProjectionCb!(projection({ sessionId: OTHER_SID, error: 'Independent task failure' }));
+
+    inputProjectionCb!(projection({
+      autoResumePending: undefined,
+      error: SOURCE_ERROR,
+      errorRetryText: 'original input',
+      errorCanContinue: true,
+    }));
+
+    expect(makerChatStore.getSnapshot(SID)).toMatchObject({
+      error: SOURCE_ERROR,
+      errorRetryText: 'original input',
+      errorCanContinue: true,
+    });
+    expect(makerChatStore.getSnapshot(SID).messages.some((message) => message.clientId === PENDING_CARD_ID)).toBe(false);
+    expect(makerChatStore.getSnapshot(OTHER_SID).error).toBe('Independent task failure');
   });
 });

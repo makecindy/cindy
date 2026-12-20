@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "orca:suggest-worker-labels",
+  "row": "| `orca:suggest-worker-labels` | invoke | B（桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话） | 两次快照都未注册（按需注册或未走到） | 0 | `maker-ipc/orcaWorkerLabelIpc.desktop.ts` |",
+  "retiredDebt": false
+}
