@@ -19,6 +19,11 @@ export function queueBrowserTabNavigation(
     reloadIfSame: opts.reloadIfSame === true,
     ready: !opts.deferred,
   };
+  const pending = pendingNavigations.get(tabId);
+  if (entry.ready && pending?.ready === false && pending.url === url) {
+    pending.reloadIfSame ||= entry.reloadIfSame;
+    return pending;
+  }
   pendingNavigations.set(tabId, entry);
   if (entry.ready) notifyNavigation(tabId);
   return entry;
@@ -36,9 +41,10 @@ function notifyNavigation(tabId: string): void {
   }
 }
 
-export function releaseBrowserTabNavigation(tabId: string, entry: PendingBrowserTabNavigation): void {
+export function settleBrowserTabNavigation(tabId: string, entry: PendingBrowserTabNavigation, saved: boolean): void {
   if (pendingNavigations.get(tabId) !== entry) return;
-  entry.ready = true;
+  if (saved) entry.ready = true;
+  else pendingNavigations.delete(tabId);
   notifyNavigation(tabId);
 }
 
@@ -53,8 +59,8 @@ export function consumeBrowserTabNavigation(tabId: string): PendingBrowserTabNav
   return entry;
 }
 
-export function clearBrowserTabNavigation(tabId: string, entry?: PendingBrowserTabNavigation): void {
-  if (!entry || pendingNavigations.get(tabId) === entry) pendingNavigations.delete(tabId);
+export function clearBrowserTabNavigation(tabId: string): void {
+  pendingNavigations.delete(tabId);
 }
 
 export function clearAllBrowserTabNavigations(): void {

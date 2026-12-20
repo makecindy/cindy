@@ -5,7 +5,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '../store';
 import type { SidebarTabPluginPreviewNavigation } from '../../../../shared/sidebarTabWindow';
-import { clearBrowserTabNavigation, queueBrowserTabNavigation, releaseBrowserTabNavigation } from './browserTabNavigation';
+import { queueBrowserTabNavigation, settleBrowserTabNavigation } from './browserTabNavigation';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { sidebarTabLimitMessageKey } from './sidebarTabLimit';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -110,29 +110,23 @@ export async function updatePluginPreviewBrowserTab(
   const needsIdentityUpdate = Boolean(pluginPreview.slot && currentSlot !== pluginPreview.slot);
   const needsWrite = urlChanged || needsIdentityUpdate;
   const navigation = urlChanged || pluginPreview.reload
-    ? queueBrowserTabNavigation(tabId, url, { reloadIfSame: pluginPreview.reload, deferred: needsWrite })
+    ? queueBrowserTabNavigation(tabId, urlChanged ? url : previousUrl, { reloadIfSame: pluginPreview.reload, deferred: needsWrite })
     : undefined;
+  if (!needsWrite) return;
+  let saved = false;
   try {
-    if (needsWrite) {
-      await patchTabState(sessionId, tabId, (current) => ({
-        ...(current as PluginPreviewTabState),
-        ...(urlChanged ? { url, title: '', favicon: null, isAudible: false } : {}),
-        pluginPreview: {
-          instanceId: pluginPreview.instanceId,
-          dataOwnerId: pluginPreview.ownerStamp.dataOwnerId,
-          slot: pluginPreview.slot,
-        },
-      }));
-    }
-  } catch (error) {
-    if (navigation) clearBrowserTabNavigation(tabId, navigation);
-    throw error;
-  }
-  if (!navigation || !needsWrite) return;
-  if (isCurrent() && isDataOwnerPushStampCurrent(pluginPreview.ownerStamp) && isTabHostedHere(tabId)) {
-    releaseBrowserTabNavigation(tabId, navigation);
-  } else {
-    clearBrowserTabNavigation(tabId, navigation);
+    await patchTabState(sessionId, tabId, (current) => ({
+      ...(current as PluginPreviewTabState),
+      ...(urlChanged ? { url, title: '', favicon: null, isAudible: false } : {}),
+      pluginPreview: {
+        instanceId: pluginPreview.instanceId,
+        dataOwnerId: pluginPreview.ownerStamp.dataOwnerId,
+        slot: pluginPreview.slot,
+      },
+    }));
+    saved = isCurrent() && isDataOwnerPushStampCurrent(pluginPreview.ownerStamp) && isTabHostedHere(tabId);
+  } finally {
+    if (navigation) settleBrowserTabNavigation(tabId, navigation, saved);
   }
 }
 

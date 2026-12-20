@@ -212,10 +212,14 @@ export class SidebarTabWindowsController {
     return slot ?? null;
   }
 
-  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): void {
+  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): boolean {
     const slot = this.slotForTab(tabId);
-    if (!slot || slot.win.isDestroyed()) return;
-    if (!slot.visible && slot.pendingOpen) {
+    if (!slot || slot.win.isDestroyed()) return false;
+    const navigation = options.statePatch?.pluginPreviewNavigation;
+    if (navigation && (slot.tearingDown || !slot.assignment?.tabs.some(
+      (tab) => tab.tabId === tabId && tab.sessionId === navigation.sessionId,
+    ))) return false;
+    if (navigation || (!slot.visible && slot.pendingOpen)) {
       if (slot.rendererReady) {
         this.deliverAssignment(slot, tabId, options.statePatch);
       } else {
@@ -224,12 +228,12 @@ export class SidebarTabWindowsController {
           ...(options.statePatch ? { statePatch: options.statePatch } : {}),
         };
       }
-      return;
+      return true;
     }
-    if (!slot.visible && options.userInitiated === false) return;
+    if (!slot.visible && options.userInitiated === false) return false;
     slot.pendingReveal = null;
     this.deliverAssignment(slot, tabId, options.statePatch);
-    if (options.userInitiated === false) return;
+    if (options.userInitiated === false) return true;
     if (slot.win.isMinimized()) slot.win.restore();
     slot.win.show();
     broadcastWindowHiddenState(slot.win);
@@ -242,6 +246,7 @@ export class SidebarTabWindowsController {
       });
       this.broadcast();
     }
+    return true;
   }
 
   closeForTab(tabId: string): void {

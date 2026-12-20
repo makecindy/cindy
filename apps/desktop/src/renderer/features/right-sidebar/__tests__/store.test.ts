@@ -7,7 +7,7 @@ import {
   isPopupSpawnedTab,
   markPopupSpawnedTab,
 } from '../lib/popupTabs';
-import { consumeBrowserTabNavigation, queueBrowserTabNavigation, releaseBrowserTabNavigation } from '../lib/browserTabNavigation';
+import { consumeBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation } from '../lib/browserTabNavigation';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
 import type { TabKindPlugin } from '../types';
 
@@ -288,7 +288,7 @@ describe('RSB store', () => {
       });
       await store.ensureHydrated(sessionId);
 
-      releaseBrowserTabNavigation('other-tab', deferred);
+      settleBrowserTabNavigation('other-tab', deferred, true);
       expect(consumeBrowserTabNavigation(tab.id)).toBeUndefined();
       expect(consumeBrowserTabNavigation('other-tab')).toBeUndefined();
       expect(store.getBucket(sessionId).tabs[0].state).toEqual({ url: 'http://localhost/new' });

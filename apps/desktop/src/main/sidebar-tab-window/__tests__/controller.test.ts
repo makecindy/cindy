@@ -245,6 +245,37 @@ describe('SidebarTabWindowsController', () => {
     expect(win.show).not.toHaveBeenCalled();
   });
 
+  it('updates a hidden preview host without showing it and rejects stale tab ownership', () => {
+    const h = makeHarness();
+    h.controller.open(request('tab-a'));
+    const win = h.created[0];
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markPresentationReady(h.wc(win));
+    win.emitWindowEvent('hide');
+    win.show.mockClear();
+    win.focus.mockClear();
+
+    const preview = {
+      sessionId: 's1', url: 'http://localhost:8792/wall',
+      pluginPreview: {
+        instanceId: '_root__taptap-play', slot: 'studio', reload: true as const,
+        ownerStamp: { dataOwnerId: 'user-a', ownerGeneration: 1 },
+      },
+    };
+    const update = (sessionId: string) => h.controller.focus('tab-a', {
+      userInitiated: false, statePatch: { pluginPreviewNavigation: { ...preview, sessionId } },
+    });
+    expect(update('s2')).toBe(false);
+    expect(update('s1')).toBe(true);
+    expect(h.sends.at(-1)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: { revealTabId: 'tab-a', revealStatePatch: { pluginPreviewNavigation: preview } },
+    });
+    expect(h.controller.getState()['tab-a']?.open).toBe(false);
+    expect(win.show).not.toHaveBeenCalled();
+    expect(win.focus).not.toHaveBeenCalled();
+  });
+
   it('tracks topicKey across open/adoptTab, delivers focus statePatch, and revives a hidden popped-out window', () => {
     const h = makeHarness();
     h.controller.open({

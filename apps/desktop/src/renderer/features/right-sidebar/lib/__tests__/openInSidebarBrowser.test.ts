@@ -227,6 +227,11 @@ describe('openUrlInSidebarBrowser', () => {
     const rejected = expect(opening).rejects.toThrow('write failed');
     await vi.waitFor(() => expect(getBucket('s1').tabs[0].state).toMatchObject({ url: next }));
     expect(peekBrowserTabNavigation(tab.id)).toMatchObject({ url: next, ready: false });
+    const pending = peekBrowserTabNavigation(tab.id);
+    await openUrlInSidebarBrowser('s1', next, {
+      pluginPreview: { ...preview.pluginPreview, reload: true },
+    });
+    expect(peekBrowserTabNavigation(tab.id)).toBe(pending);
     expect(consumeBrowserTabNavigation(tab.id)).toBeUndefined();
     failWrite(new Error('write failed'));
     await rejected;

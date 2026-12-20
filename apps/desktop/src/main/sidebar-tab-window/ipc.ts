@@ -243,16 +243,14 @@ export function registerSidebarTabWindowIpc(opts: {
     if (navigation) {
       const { ownerStamp } = navigation.pluginPreview;
       const current = getActiveDataOwnerPushStamp();
-      const tab = controller.getState()[id];
       if (isAppSessionBoundaryPending() || ownerStamp.dataOwnerId !== current.dataOwnerId ||
-          ownerStamp.ownerGeneration !== current.ownerGeneration || !tab?.open ||
-          tab.sessionId !== navigation.sessionId) return false;
+          ownerStamp.ownerGeneration !== current.ownerGeneration) return false;
     }
-    controller.focus(id, {
+    const delivered = controller.focus(id, {
       userInitiated: !navigation && opts.userInitiated !== false,
       ...(statePatch ? { statePatch } : {}),
     });
-    if (navigation) return true;
+    if (navigation) return delivered;
   });
 
   ipcMain.handle(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_RETURN_TAB, (event, tabId: unknown) => {

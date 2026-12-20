@@ -157,11 +157,9 @@ describe('sidebar-tab-window IPC', () => {
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
     expect(controller.focus).toHaveBeenCalledTimes(3);
   });
-  it('forwards preview navigation only to an open tab in the requested session and owner generation', async () => {
+  it('authenticates preview navigation and returns the controller delivery result', async () => {
     const controller = makeController();
-    controller.getState.mockReturnValue({
-      'tab-a': { windowId: 'popup', sessionId: 's1', open: true },
-    });
+    controller.focus.mockReturnValue(true);
     register(controller);
     const focus = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_FOCUS)!;
     const ownerStamp = getActiveDataOwnerPushStamp();
@@ -172,7 +170,6 @@ describe('sidebar-tab-window IPC', () => {
     const send = (navigation: typeof valid) => call(focus, { sender: mainSender }, 'tab-a', {
       userInitiated: true, statePatch: { pluginPreviewNavigation: navigation },
     });
-    await expect(send({ ...valid, sessionId: 's2' })).resolves.toBe(false);
     await expect(send({ ...valid, pluginPreview: {
       ...valid.pluginPreview, ownerStamp: { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1 },
     } })).resolves.toBe(false);
@@ -181,6 +178,8 @@ describe('sidebar-tab-window IPC', () => {
     expect(controller.focus).toHaveBeenCalledExactlyOnceWith('tab-a', {
       userInitiated: false, statePatch: { pluginPreviewNavigation: valid },
     });
+    controller.focus.mockReturnValue(false);
+    await expect(send(valid)).resolves.toBe(false);
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();

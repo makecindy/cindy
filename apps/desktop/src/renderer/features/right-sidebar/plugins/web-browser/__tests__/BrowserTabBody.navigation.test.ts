@@ -15,6 +15,7 @@ import {
 import {
   clearAllBrowserTabNavigations,
   queueBrowserTabNavigation,
+  settleBrowserTabNavigation,
 } from '../../../lib/browserTabNavigation';
 import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import * as sidebarTabs from '../../../store';
@@ -1257,6 +1258,23 @@ describe('BrowserTabBody queued plugin preview navigation', () => {
       queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
     });
     expect(browserState.reload).toHaveBeenCalledOnce();
+  });
+
+  it('loads the rolled-back address on first reveal when a deferred preview write fails', () => {
+    const previous = 'http://localhost:8792/single';
+    const next = 'http://localhost:8792/wall';
+    const pending = queueBrowserTabNavigation('tab-browser', next, { deferred: true });
+    browserState = makeBrowserState({ wrapper: null, url: '' });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(next, patchState, false));
+    browserState.wrapper = document.createElement('div');
+    view.rerender(renderBrowserTab(next, patchState, true));
+    expect(browserNavigate).not.toHaveBeenCalled();
+
+    view.rerender(renderBrowserTab(previous, patchState, true));
+    act(() => settleBrowserTabNavigation('tab-browser', pending, false));
+
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(previous);
   });
 
   it('defers queued navigation while hidden without letting stale browser.url clobber state.url', () => {
