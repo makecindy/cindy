@@ -421,6 +421,129 @@ describe('history disk cache', () => {
       vi.useRealTimers();
     }
   });
+  it('resolves reads and membership checks of another key while a write of a different key is still on the queue', async () => {
+    const h = fixture(HISTORY_DISK_DOCUMENT_BUDGET_BYTES);
+    await h.cache.write('a', 'old-a', current);
+    await h.cache.write('b', 'val-b', current);
+    let releaseWrite!: () => void;
+    const originalWrite = h.io.write;
+    h.io.write = vi.fn(async (name, text) => {
+      if (text === 'new-a') await new Promise<void>(resolve => { releaseWrite = resolve; });
+      await originalWrite(name, text);
+    });
+    const writing = h.cache.write('a', 'new-a', current);
+    await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'));
+    let readB: string | null | undefined;
+    let hasB: boolean | undefined;
+    const reading = h.cache.read('b', current).then(value => { readB = value; });
+    const checking = h.cache.has('b', current).then(value => { hasB = value; });
+    await new Promise(resolve => setImmediate(resolve));
+    try {
+      expect(readB).toBe('val-b');
+      expect(hasB).toBe(true);
+    } finally {
+      releaseWrite();
+      await Promise.all([writing, reading, checking]);
+    }
+    expect(await writing).toBe(true);
+    expect(await h.cache.read('a', current)).toBe('new-a');
+  });
+  it('still awaits a pending write of the same key before reading it', async () => {
+    const h = fixture(HISTORY_DISK_DOCUMENT_BUDGET_BYTES);
+    await h.cache.write('a', 'old-body', current);
+    let releaseWrite!: () => void;
+    const originalWrite = h.io.write;
+    h.io.write = vi.fn(async (name, text) => {
+      if (text === 'fresh-body') await new Promise<void>(resolve => { releaseWrite = resolve; });
+      await originalWrite(name, text);
+    });
+    const writing = h.cache.write('a', 'fresh-body', current);
+    await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'));
+    let readA: string | null | undefined;
+    const reading = h.cache.read('a', current).then(value => { readA = value; });
+    await new Promise(resolve => setImmediate(resolve));
+    try {
+      expect(readA).toBeUndefined();
+    } finally {
+      releaseWrite();
+      await Promise.all([writing, reading]);
+    }
+    expect(readA).toBe('fresh-body');
+    expect(await writing).toBe(true);
+  });
+  it('applies queued writes for the same key in submission order', async () => {
+    const h = fixture(HISTORY_DISK_DOCUMENT_BUDGET_BYTES);
+    const bodyWrites: string[] = [];
+    let releaseFirst!: () => void;
+    const originalWrite = h.io.write;
+    h.io.write = vi.fn(async (name, text) => {
+      if (name !== 'index.json') bodyWrites.push(text);
+      if (text === 'first-body') await new Promise<void>(resolve => { releaseFirst = resolve; });
+      await originalWrite(name, text);
+    });
+    const firstWrite = h.cache.write('key', 'first-body', current);
+    await vi.waitFor(() => expect(releaseFirst).toBeTypeOf('function'));
+    const secondWrite = h.cache.write('key', 'second-body', current);
+    await new Promise(resolve => setImmediate(resolve));
+    try {
+      expect(bodyWrites).toEqual(['first-body']);
+    } finally {
+      releaseFirst();
+      await Promise.all([firstWrite, secondWrite]);
+    }
+    expect(bodyWrites).toEqual(['first-body', 'second-body']);
+    expect(await h.cache.read('key', current)).toBe('second-body');
+    const index = JSON.parse(h.files.get('index.json')!);
+    expect(index.key.bytes).toBe('second-body'.length);
+  });
+  it('keeps LRU eviction accounting exact when one write commits while another waits', async () => {
+    const h = fixture(12);
+    await h.cache.write('x', 'xxxx', current);
+    await h.cache.write('y', 'yyyy', current);
+    let releaseZ!: () => void;
+    const originalWrite = h.io.write;
+    h.io.write = vi.fn(async (name, text) => {
+      if (text === 'zzzz') await new Promise<void>(resolve => { releaseZ = resolve; });
+      await originalWrite(name, text);
+    });
+    const writeZ = h.cache.write('z', 'zzzz', current);
+    await vi.waitFor(() => expect(releaseZ).toBeTypeOf('function'));
+    let readY: string | null | undefined;
+    const readYFuture = h.cache.read('y', current).then(value => { readY = value; });
+    const writeW = h.cache.write('w', 'wwww', current);
+    releaseZ();
+    const [zSaved, wSaved] = await Promise.all([writeZ, writeW, readYFuture]);
+    expect(zSaved).toBe(true);
+    expect(wSaved).toBe(true);
+    expect(readY).toBe('yyyy');
+    expect(await h.cache.read('x', current)).toBeNull();
+    expect(await h.cache.read('w', current)).toBe('wwww');
+    const index = JSON.parse(h.files.get('index.json')!) as Record<string, { bytes: number }>;
+    expect(Object.keys(index).sort()).toEqual(['w', 'y', 'z']);
+    expect(Object.values(index).reduce((sum, entry) => sum + entry.bytes, 0)).toBe(12);
+  });
+  it('returns null for an in-flight read after a scoped clear revokes its key', async () => {
+    const h = fixture(HISTORY_DISK_DOCUMENT_BUDGET_BYTES);
+    await h.cache.write('a', 'kept-body', current);
+    let releaseRead!: () => void;
+    const originalRead = h.io.read;
+    h.io.read = vi.fn(async name => {
+      if (name !== 'index.json') await new Promise<void>(resolve => { releaseRead = resolve; });
+      return originalRead(name);
+    });
+    const reading = h.cache.read('a', current);
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    const clearing = h.cache.clear(key => key === 'a');
+    expect(h.cache.peek('a')).toBe(false);
+    releaseRead();
+    try {
+      expect(await reading).toBeNull();
+    } finally {
+      await clearing;
+    }
+    expect(await h.cache.read('a', current)).toBeNull();
+    expect(h.cache.peek('a')).toBe(false);
+  });
   it('rejects an over-budget UTF-8 body before hashing and preserves the previous file', async () => {
     const h = fixture();
     const digest = vi.fn(sha256);
@@ -467,5 +590,204 @@ describe('history disk cache', () => {
     } finally {
       encodeSpy.mockRestore();
     }
+  });
+  it('keeps a replacement entry when an in-flight read finds the old file gone', async () => {
+    const h = fixture();
+    await h.cache.write('k', 'old-body', current);
+    const oldFile = JSON.parse(h.files.get('index.json')!).k.file;
+    const originalRead = h.io.read;
+    let releaseRead!: () => void;
+    h.io.read = vi.fn(async name => {
+      if (name !== oldFile) return originalRead(name);
+      await new Promise<void>(resolve => { releaseRead = resolve; });
+      return null;
+    });
+    const reading = h.cache.read('k', current);
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    expect(await h.cache.write('k', 'new-body', current)).toBe(true);
+    releaseRead();
+    expect(await reading).toBeNull();
+    expect(await h.cache.read('k', current)).toBe('new-body');
+  });
+  it('runs missing-file cleanup on the mutation queue instead of beside a stalled write', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'old-a', current);
+    await h.cache.write('b', 'val-b', current);
+    h.files.delete(JSON.parse(h.files.get('index.json')!).a.file);
+    const originalWrite = h.io.write;
+    let releaseWrite!: () => void;
+    h.io.write = vi.fn(async (name, text) => {
+      if (text === 'new-b') await new Promise<void>(resolve => { releaseWrite = resolve; });
+      await originalWrite(name, text);
+    });
+    const writing = h.cache.write('b', 'new-b', current);
+    await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'));
+    vi.mocked(h.io.write).mockClear();
+    let readA: string | null | undefined;
+    const reading = h.cache.read('a', current).then(value => { readA = value; });
+    await new Promise(resolve => setImmediate(resolve));
+    const indexWritesBesideTheStalledWrite = vi.mocked(h.io.write).mock.calls.filter(([name]) => name === 'index.json').length;
+    releaseWrite();
+    expect(await writing).toBe(true);
+    await reading;
+    expect(indexWritesBesideTheStalledWrite).toBe(0);
+    expect(readA).toBeNull();
+    expect(Object.keys(JSON.parse(h.files.get('index.json')!))).toEqual(['b']);
+  });
+  it('hides history from read and has while a matching scoped clear is still queued', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'old-a', current);
+    await h.cache.write('b', 'val-b', current);
+    await h.cache.write('c', 'val-c', current);
+    const originalWrite = h.io.write;
+    let releaseWrite!: () => void;
+    h.io.write = vi.fn(async (name, text) => {
+      if (text === 'new-b') await new Promise<void>(resolve => { releaseWrite = resolve; });
+      await originalWrite(name, text);
+    });
+    const writing = h.cache.write('b', 'new-b', current);
+    await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'));
+    const clearing = h.cache.clear(key => key === 'a');
+    await new Promise(resolve => setImmediate(resolve));
+    try {
+      expect(await h.cache.read('a', current)).toBeNull();
+      expect(await h.cache.has('a', current)).toBe(false);
+      expect(await h.cache.read('c', current)).toBe('val-c');
+    } finally {
+      releaseWrite();
+      await Promise.all([writing, clearing]);
+    }
+    expect(await h.cache.read('a', current)).toBeNull();
+    expect(await h.cache.read('b', current)).toBe('new-b');
+  });
+  it('does not let a stale read poison write deduplication after a failed write resets the store', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'old-a', current);
+    await h.cache.write('b', 'val-b', current);
+    const oldFile = JSON.parse(h.files.get('index.json')!).a.file;
+    const originalRead = h.io.read;
+    let releaseRead!: () => void;
+    h.io.read = vi.fn(async (name: string) => {
+      if (name !== oldFile) return originalRead(name);
+      await new Promise<void>(resolve => { releaseRead = resolve; });
+      return 'old-a';
+    });
+    const staleRead = h.cache.read('a', current);
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    expect(await h.cache.write('a', 'new-a', current)).toBe(true);
+    const originalWrite = h.io.write;
+    h.io.write = vi.fn(async (name: string, text: string) => {
+      if (text === 'val-c') throw new Error('disk full');
+      await originalWrite(name, text);
+    });
+    expect(await h.cache.write('c', 'val-c', current)).toBe(false);
+    h.io.write = originalWrite;
+    releaseRead();
+    expect(await staleRead).toBe('old-a');
+    expect(await h.cache.write('a', 'old-a', current)).toBe(true);
+    expect(await new HistoryDiskStore(h.io, sha256).read('a', current)).toBe('old-a');
+  });
+  it.each(['scoped', 'global'] as const)('does not queue later reads behind a read waiting on a write revoked by a %s clear', async (scope) => {
+    const h = fixture();
+    let releaseDigest!: () => void;
+    let holdDigest = false;
+    const cache = new HistoryDiskStore(h.io, async (text: string) => {
+      if (holdDigest) await new Promise<void>(resolve => { releaseDigest = resolve; });
+      return sha256(text);
+    }, HISTORY_DISK_DOCUMENT_BUDGET_BYTES);
+    holdDigest = true;
+    const revokedWrite = cache.write('a', 'revoked-body', current);
+    await vi.waitFor(() => expect(releaseDigest).toBeTypeOf('function'));
+    const revokedRead = cache.read('a', current);
+    await new Promise(resolve => setImmediate(resolve));
+    await (scope === 'scoped' ? cache.clear(key => key === 'a') : cache.clear());
+    holdDigest = false;
+    expect(await cache.write('a', 'new-body', current)).toBe(true);
+    let laterText: string | null | undefined;
+    let laterPresent: boolean | undefined;
+    const laterRead = cache.read('a', current).then(value => { laterText = value; });
+    const laterCheck = cache.has('a', current).then(value => { laterPresent = value; });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(laterText).toBe('new-body');
+      expect(laterPresent).toBe(true);
+    } finally {
+      releaseDigest();
+      await Promise.all([revokedWrite, revokedRead, laterRead, laterCheck]);
+    }
+    expect(await revokedRead).toBeNull();
+  });
+  it('rewrites same-content history that overtakes a read finding the file missing', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'body-a', current);
+    const file = JSON.parse(h.files.get('index.json')!).a.file;
+    h.files.delete(file);
+    const originalRead = h.io.read;
+    let releaseRead!: () => void;
+    h.io.read = vi.fn(async (name: string) => {
+      if (name !== file) return originalRead(name);
+      await new Promise<void>(resolve => { releaseRead = resolve; });
+      return null;
+    });
+    const missingRead = h.cache.read('a', current);
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    expect(await h.cache.write('a', 'body-a', current)).toBe(true);
+    releaseRead();
+    expect(await missingRead).toBeNull();
+    expect(JSON.parse(h.files.get('index.json')!)).toHaveProperty('a');
+    expect(await new HistoryDiskStore(h.io, sha256).read('a', current)).toBe('body-a');
+  });
+  it('rewrites identical history after a body read rejects once the file is gone', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'body-a', current);
+    const file = JSON.parse(h.files.get('index.json')!).a.file;
+    const originalRead = h.io.read;
+    h.files.delete(file);
+    h.io.read = vi.fn(async (name: string) => {
+      if (name === file) throw new Error('file vanished');
+      return originalRead(name);
+    });
+    expect(await h.cache.read('a', current)).toBeNull();
+    expect(await h.cache.write('a', 'body-a', current)).toBe(true);
+    expect(await new HistoryDiskStore(h.io, sha256).read('a', current)).toBe('body-a');
+  });
+  it('keeps the entry when a body read rejects but the file is still there', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'body-a', current);
+    const file = JSON.parse(h.files.get('index.json')!).a.file;
+    const originalRead = h.io.read;
+    let failOnce = true;
+    h.io.read = vi.fn(async (name: string) => {
+      if (name === file && failOnce) {
+        failOnce = false;
+        throw new Error('busy');
+      }
+      return originalRead(name);
+    });
+    expect(await h.cache.read('a', current)).toBeNull();
+    expect(JSON.parse(h.files.get('index.json')!).a.file).toBe(file);
+    expect(await h.cache.read('a', current)).toBe('body-a');
+  });
+  it('keeps an entry whose body reappears while a missing-file cleanup waits on the queue', async () => {
+    const h = fixture();
+    await h.cache.write('a', 'body-a', current);
+    const file = JSON.parse(h.files.get('index.json')!).a.file;
+    const originalWrite = h.io.write;
+    let releaseWrite!: () => void;
+    h.io.write = vi.fn(async (name: string, text: string) => {
+      if (text === 'val-b') await new Promise<void>(resolve => { releaseWrite = resolve; });
+      await originalWrite(name, text);
+    });
+    const blockedWrite = h.cache.write('b', 'val-b', current);
+    await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'));
+    h.files.delete(file);
+    const missingRead = h.cache.read('a', current);
+    await vi.waitFor(() => expect(h.io.read).toHaveBeenCalledWith(file));
+    h.files.set(file, 'body-a');
+    releaseWrite();
+    expect(await blockedWrite).toBe(true);
+    expect(await missingRead).toBeNull();
+    expect(JSON.parse(h.files.get('index.json')!)).toHaveProperty('a');
+    expect(await new HistoryDiskStore(h.io, sha256).read('a', current)).toBe('body-a');
   });
 });

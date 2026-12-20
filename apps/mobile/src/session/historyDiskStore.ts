@@ -147,6 +147,8 @@ export class HistoryDiskStore {
   private entries: Record<string, Entry> | null = null;
   private writtenDigests = new Map<string, Promise<string | null>>();
   private pendingWrites = new Map<string, Promise<string | null>>();
+  private pendingReads = new Map<string, Promise<unknown>>();
+  private reading = new WeakSet<Entry>();
   private pendingClearPredicates: Array<(key: string) => boolean> = [];
   private tail: Promise<unknown> = Promise.resolve();
   private epoch = 0;
@@ -191,9 +193,16 @@ export class HistoryDiskStore {
     });
     return result;
   }
-  private runAfterPendingWrite<T>(key: string, operation: () => Promise<T>): Promise<T> {
-    const pending = this.pendingWrites.get(key);
-    return pending ? pending.then(() => this.run(operation)) : this.run(operation);
+  private runRead<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const prior = Promise.all([this.pendingWrites.get(key), this.pendingReads.get(key)]);
+    const start = () => (this.entries ? operation() : this.run(() => this.init()).then(operation));
+    const result = prior.then(start);
+    const settled: Promise<unknown> = result.catch(() => undefined);
+    this.pendingReads.set(key, settled);
+    void settled.finally(() => {
+      if (this.pendingReads.get(key) === settled) this.pendingReads.delete(key);
+    });
+    return result;
   }
   private async init(mode: 'load' | 'clear-matching' | 'clear-all' = 'load'): Promise<void> {
     if (this.entries) return;
@@ -225,8 +234,11 @@ export class HistoryDiskStore {
   warm(): Promise<void> {
     return this.run(() => this.init()).catch(() => undefined);
   }
+  private pendingClearMatches(key: string): boolean {
+    return this.pendingClearPredicates.some(matches => matches(key));
+  }
   peek(key: string): boolean | null {
-    if (this.pendingClearPredicates.some(matches => matches(key))) return false;
+    if (this.pendingClearMatches(key)) return false;
     if (!this.entries) return null;
     const entry = this.entries[key];
     return Boolean(entry && entry.bytes <= HISTORY_DISK_ITEM_BYTES);
@@ -236,9 +248,9 @@ export class HistoryDiskStore {
   }
   has(key: string, current: () => boolean): Promise<boolean> {
     const guard = this.enterKey(key);
-    return this.runAfterPendingWrite(key, async () => {
+    return this.runRead(key, async () => {
       await this.init();
-      if (!guard.isCurrent() || !current()) return false;
+      if (!guard.isCurrent() || !current() || this.pendingClearMatches(key)) return false;
       const entry = this.entries![key];
       return Boolean(entry && entry.bytes <= HISTORY_DISK_ITEM_BYTES);
     }).catch(() => false).finally(guard.leave);
@@ -258,25 +270,36 @@ export class HistoryDiskStore {
   }
   read(key: string, current: () => boolean): Promise<string | null> {
     const guard = this.enterKey(key);
-    return this.runAfterPendingWrite(key, async () => {
+    return this.runRead(key, async () => {
       await this.init();
-      if (!guard.isCurrent() || !current()) return null;
+      if (!guard.isCurrent() || !current() || this.pendingClearMatches(key)) return null;
       const entry = this.entries![key];
       if (!entry || entry.bytes > HISTORY_DISK_ITEM_BYTES) return null;
-      const text = await this.io.read(entry.file);
-      if (!guard.isCurrent() || !current()) return null;
-      if (text === null) {
-        delete this.entries![key];
-        this.writtenDigests.delete(key);
-        await this.persist();
-      } else {
-        if (!this.writtenDigests.has(key)) this.writtenDigests.set(key, this.tryDigest(text));
-        const now = Date.now();
-        const staleAccess = now - entry.accessed >= INDEX_ACCESS_FLUSH_INTERVAL_MS;
-        entry.accessed = now;
-        this.scheduleReadMaintenance(key, entry.file, text, Number.isFinite(this.budget) && staleAccess);
+      this.reading.add(entry);
+      try {
+        let text: string | null | undefined;
+        try { text = await this.io.read(entry.file); }
+        catch { text = undefined; }
+        if (!guard.isCurrent() || !current() || this.pendingClearMatches(key)) return null;
+        if (text === null || text === undefined) {
+          await this.run(async () => {
+            if (this.entries?.[key] !== entry) return;
+            this.writtenDigests.delete(key);
+            if ((await this.io.files()).includes(entry.file)) return;
+            delete this.entries[key];
+            await this.persist();
+          });
+        } else if (this.entries?.[key] === entry) {
+          if (!this.writtenDigests.has(key)) this.writtenDigests.set(key, this.tryDigest(text));
+          const now = Date.now();
+          const staleAccess = now - entry.accessed >= INDEX_ACCESS_FLUSH_INTERVAL_MS;
+          entry.accessed = now;
+          this.scheduleReadMaintenance(key, entry.file, text, Number.isFinite(this.budget) && staleAccess);
+        }
+        return text ?? null;
+      } finally {
+        this.reading.delete(entry);
       }
-      return text;
     }).catch(() => null).finally(guard.leave);
   }
   write(key: string, text: string, current: () => boolean): Promise<boolean> {
@@ -315,7 +338,7 @@ export class HistoryDiskStore {
       if (!authorized()) return null;
       const existing = this.entries![key];
       if (existing?.bytes === bytes && digest !== null && digest === previousDigest
-        && this.writtenDigests.get(key) === cachedDigest) {
+        && this.writtenDigests.get(key) === cachedDigest && !this.reading.has(existing)) {
         existing.accessed = Date.now();
         this.scheduleReadMaintenance(key, existing.file, text, false);
         return existing.file;
@@ -351,11 +374,13 @@ export class HistoryDiskStore {
       this.epoch++;
       this.keyEpochs.clear();
       this.pendingWrites.clear();
+      this.pendingReads.clear();
     } else {
       for (const key of this.activeKeys.keys()) {
         if (matches(key)) {
           this.keyEpochs.set(key, (this.keyEpochs.get(key) ?? 0) + 1);
           this.pendingWrites.delete(key);
+          this.pendingReads.delete(key);
         }
       }
     }
