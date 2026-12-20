@@ -4,7 +4,7 @@ import * as wsClient from './wsClient.js';
 import * as storage from './storage.js';
 import * as ownerGuard from './ownerGuard.js';
 import * as outbound from './outbound.js';
-import { getFeishuSdk, loadFeishuSdk } from './sdk.js';
+import { loadFeishuSdk } from './sdk.js';
 import {
   pollAppRegistration,
   requestAppRegistration,
@@ -21,6 +21,7 @@ function createIpcState() {
     registered: false,
     registrationRunId: 0,
     credentialAttempt: 0,
+    cancelEpoch: 0,
     registrationScope: null as CapturedAccountScope | null,
   };
 }
@@ -202,32 +203,25 @@ export async function saveAndConnect(
   service: LarkBrand = 'feishu',
   options: SaveAndConnectOptions = {},
 ): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
-  const attempt = ++S().credentialAttempt;
+  const ticket = openCredentialTicket(options.assertWritable);
   const saved = storage.readCredentials();
   const credentialsUnchanged =
     saved?.appId === appId && saved.appSecret === appSecret && saved.service === service;
   const ownerChanged = credentialsUnchanged && options.replacementOwnerOpenId &&
     storage.readOwnerOpenId() !== options.replacementOwnerOpenId;
   const persistOwner = () => {
-    if (!ownerChanged || !options.replacementOwnerOpenId) return;
-    options.assertWritable?.();
-    persistReplacementOwner(options.replacementOwnerOpenId);
+    if (ownerChanged && options.replacementOwnerOpenId) persistReplacementOwner(options.replacementOwnerOpenId);
   };
   if (credentialsUnchanged) {
     const status = wsClient.getCurrentStatus();
-    if (status === 'connected') {
-      persistOwner();
-      if (ownerChanged) wsClient.emitRendererStatus();
-      getLog().info('[feishu/ipc] saveAndConnect skipped: same credentials already connected');
-      return { verdict: 'connected' };
-    }
-    if (status === 'testing' || status === 'reconnecting') {
+    if (status === 'connected' || status === 'testing' || status === 'reconnecting') {
+      if (!confirmTicket(ticket)) return { verdict: 'error' };
       persistOwner();
       if (ownerChanged) wsClient.emitRendererStatus();
       getLog().info(`[feishu/ipc] saveAndConnect skipped: same credentials already ${status}`);
-      return { verdict: 'pending' };
+      return { verdict: status === 'connected' ? 'connected' : 'pending' };
     }
-    return reconnectForAttempt(attempt, options.assertWritable, persistOwner);
+    return reconnectWithTicket(ticket, persistOwner);
   }
 
   const creds = { appId, appSecret, service };
@@ -237,46 +231,67 @@ export async function saveAndConnect(
     nextAccount: { appId, service },
   };
   const startReplacement = () => {
-    options.assertWritable?.();
     if (options.replacementOwnerOpenId) persistReplacementOwner(options.replacementOwnerOpenId);
     return wsClient.start(creds, {
       reason: 'credentials-replaced',
-      ...(options.assertWritable ? { assertWritable: options.assertWritable } : {}),
+      ...(ticket.assertWritable ? { assertWritable: () => assertTicket(ticket) } : {}),
     });
   };
-  if (options.assertWritable) {
-    if (!(await sdkReadyForAttempt(attempt, options.assertWritable))) return { verdict: 'error' };
+  if (ticket.assertWritable) {
+    if (!(await sdkReadyFor(ticket))) return { verdict: 'error' };
     const writeFailed = new Error('Feishu credential write failed');
     let start: ReturnType<typeof startReplacement> | undefined;
     try {
       await wsClient.stop({
         ...stopOptions,
         beforeTeardown() {
-          options.assertWritable?.();
+          assertTicket(ticket);
           if (!storage.writeCredentials(creds)) throw writeFailed;
         },
         afterTeardown() { start = startReplacement(); },
       });
     } catch (error) {
-      if (error === writeFailed) return { verdict: 'error' };
+      if (error === writeFailed || error === TICKET_STALE) return { verdict: 'error' };
       throw error;
     }
     return { verdict: await start! };
   }
   if (!storage.writeCredentials(creds)) return { verdict: 'error' };
   await wsClient.stop(stopOptions);
+  if (!confirmTicket(ticket)) return { verdict: 'error' };
   return { verdict: await startReplacement() };
 }
 
-async function sdkReadyForAttempt(attempt: number, assertWritable: () => void): Promise<boolean> {
-  assertWritable();
-  if (!getFeishuSdk()) {
-    const generation = wsClient.getLifecycleGeneration();
-    await loadFeishuSdk();
-    if (S().credentialAttempt !== attempt || wsClient.getLifecycleGeneration() !== generation) return false;
-  }
-  assertWritable();
+interface CredentialTicket {
+  readonly attempt: number;
+  readonly cancelEpoch: number;
+  readonly assertWritable?: () => void;
+}
+
+const TICKET_STALE = new Error('[IM_NOT_READY] Feishu credential operation was superseded');
+
+function openCredentialTicket(assertWritable?: () => void): CredentialTicket {
+  return { attempt: ++S().credentialAttempt, cancelEpoch: S().cancelEpoch, assertWritable };
+}
+
+function confirmTicket(ticket: CredentialTicket): boolean {
+  if (S().credentialAttempt !== ticket.attempt || S().cancelEpoch !== ticket.cancelEpoch) return false;
+  ticket.assertWritable?.();
   return true;
+}
+
+function assertTicket(ticket: CredentialTicket): void {
+  if (!confirmTicket(ticket)) throw TICKET_STALE;
+}
+
+export function cancelPendingCredentialWork(): void {
+  S().cancelEpoch += 1;
+}
+
+async function sdkReadyFor(ticket: CredentialTicket): Promise<boolean> {
+  if (!confirmTicket(ticket)) return false;
+  await loadFeishuSdk();
+  return confirmTicket(ticket);
 }
 
 function persistReplacementOwner(ownerOpenId: string): void {
@@ -290,12 +305,11 @@ function persistReplacementOwner(ownerOpenId: string): void {
 export function reconnectSavedCredentials(assertWritable?: () => void): Promise<{
   verdict: 'connected' | 'conflict' | 'error';
 }> {
-  return reconnectForAttempt(++S().credentialAttempt, assertWritable);
+  return reconnectWithTicket(openCredentialTicket(assertWritable));
 }
 
-async function reconnectForAttempt(
-  attempt: number,
-  assertWritable?: () => void,
+async function reconnectWithTicket(
+  ticket: CredentialTicket,
   beforeReconnect: () => void = () => {},
 ): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
   const creds = storage.readCredentials();
@@ -310,17 +324,29 @@ async function reconnectForAttempt(
   const startSaved = () => wsClient.start(creds, {
     announceLifecycle: false,
     reason: 'manual-reconnect',
-    ...(assertWritable ? { assertWritable } : {}),
+    ...(ticket.assertWritable ? { assertWritable: () => assertTicket(ticket) } : {}),
   });
-  if (assertWritable) {
-    if (!(await sdkReadyForAttempt(attempt, assertWritable))) return { verdict: 'error' };
-    beforeReconnect();
+  if (ticket.assertWritable) {
+    if (!(await sdkReadyFor(ticket))) return { verdict: 'error' };
     let start: ReturnType<typeof startSaved> | undefined;
-    await wsClient.stop({ ...stopOptions, beforeTeardown: assertWritable, afterTeardown() { start = startSaved(); } });
+    try {
+      await wsClient.stop({
+        ...stopOptions,
+        beforeTeardown() {
+          assertTicket(ticket);
+          beforeReconnect();
+        },
+        afterTeardown() { start = startSaved(); },
+      });
+    } catch (error) {
+      if (error === TICKET_STALE) return { verdict: 'error' };
+      throw error;
+    }
     return { verdict: await start! };
   }
   beforeReconnect();
   await wsClient.stop(stopOptions);
+  if (!confirmTicket(ticket)) return { verdict: 'error' };
   return { verdict: await startSaved() };
 }
 

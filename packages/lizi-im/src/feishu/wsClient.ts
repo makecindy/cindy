@@ -207,10 +207,6 @@ export function getCurrentError(): string | undefined {
   return S().currentError;
 }
 
-export function getLifecycleGeneration(): number {
-  return S().lifecycleGeneration;
-}
-
 export function getCurrentBotAppId(): string | null {
   return S().currentBotAppId;
 }

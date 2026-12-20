@@ -27,7 +27,7 @@ vi.mock('../../../../../../../packages/lizi-im/src/feishu/sdk.js', () => ({
   loadFeishuSdk: lizi.loadSdk,
 }));
 vi.mock('../../../../../../../packages/lizi-im/src/feishu/wsClient.js', () => ({
-  getCurrentStatus: () => 'idle', getCurrentError: () => undefined, getLifecycleGeneration: () => 0, start: lizi.start,
+  getCurrentStatus: () => 'idle', getCurrentError: () => undefined, start: lizi.start,
   stop: async (options?: { reason?: string; beforeTeardown?: () => void; afterTeardown?: () => void }) => {
     if (options?.reason === 'registration-cancelled') {
       lizi.cancelStops.push(options);

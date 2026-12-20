@@ -33,7 +33,6 @@ vi.mock('../wsClient.js', () => ({
   QUIT_OFFLINE_ANNOUNCE_TIMEOUT_MS: 4500,
   getCurrentStatus: mocks.getCurrentStatus,
   getCurrentError: mocks.getCurrentError,
-  getLifecycleGeneration: vi.fn(() => 0),
   setLifecycleAnnouncement: mocks.setLifecycleAnnouncement,
   clearOrphanRetriesForCredentialClear: vi.fn(),
   stop: mocks.stop,

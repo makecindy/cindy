@@ -126,93 +126,192 @@ function createMemoryHost(
   return { host, handlers };
 }
 
-it('discards credential saves, reconnects, and owner replacements that lose pause, write authority, or registration during the first SDK import, without persisting the owner or reconnecting', async () => {
-  const { createFeishuIM } = await import('../feishu/index.js');
-  const saved = (appId: string, owner?: string) => new Map<string, string>([
+type Entry = 'new credentials' | 'owner only' | 'reconnect' | 'registration';
+type Interruption = 'pause' | 'clear' | 'revoke' | 'newer save' | 'older init';
+type FeishuIMInstance = Awaited<ReturnType<typeof loadFeishu>>['createFeishuIM'] extends (...args: never[]) => infer R ? R : never;
+
+const entries: Entry[] = ['new credentials', 'owner only', 'reconnect', 'registration'];
+const interruptions: Interruption[] = ['pause', 'clear', 'revoke', 'newer save', 'older init'];
+
+async function loadFeishu() {
+  return import('../feishu/index.js');
+}
+
+function saved(appId: string, owner?: string): Map<string, string> {
+  return new Map<string, string>([
     ['feishu_bot_app_id', appId],
     ['feishu_bot_app_secret', `sec_${appId}`],
     ['feishu_bot_service', 'feishu'],
     ...(owner ? [['feishu_bot_owner_open_id', owner] as [string, string]] : []),
   ]);
+}
 
-  const pausedSaveSecrets = new Map<string, string>();
-  const pausedSaveIm = createFeishuIM(createMemoryHost(pausedSaveSecrets).host, { ipc: false, registerAsDefault: false });
-  const pausedSave = pausedSaveIm.saveCredentials({ appId: 'cli_paused', appSecret: 'sec_paused', service: 'feishu' }, () => {});
+function initialSecrets(entry: Entry): Map<string, string> {
+  return entry === 'new credentials' || entry === 'registration' ? saved('cli_old', 'ou_old') : saved('cli_target', 'ou_old');
+}
 
-  const pausedReconnectSecrets = saved('cli_paused_reconnect');
-  const pausedReconnectIm = createFeishuIM(createMemoryHost(pausedReconnectSecrets).host, { ipc: false, registerAsDefault: false });
-  const pausedReconnect = pausedReconnectIm.reconnect(() => {});
+class ArmedSecrets extends Map<string, string> {
+  onRead: (() => void) | null = null;
+  override get(key: string): string | undefined {
+    const armed = this.onRead;
+    if (armed && key === 'feishu_bot_app_id') {
+      this.onRead = null;
+      armed();
+    }
+    return super.get(key);
+  }
+}
 
-  const pausedOwnerSecrets = saved('cli_owner_paused', 'ou_paused_old');
-  const pausedOwnerIm = createFeishuIM(createMemoryHost(pausedOwnerSecrets).host, { ipc: false, registerAsDefault: false });
-  const pausedOwnerSave = pausedOwnerIm.saveCredentials(
-    { appId: 'cli_owner_paused', appSecret: 'sec_cli_owner_paused', service: 'feishu', ownerOpenId: 'ou_paused_new' },
-    () => {},
-  );
+function registrationHost(secrets: ArmedSecrets) {
+  return createMemoryHost(secrets, {
+    httpPostForm: async (_url, form) => form.get('action') === 'begin'
+      ? { status: 200, body: { device_code: 'dev_reg', user_code: 'usr_reg', expires_in: 600, interval: 1 } }
+      : {
+        status: 200,
+        body: { client_id: 'cli_reg', client_secret: 'sec_cli_reg', user_info: { open_id: 'ou_reg', tenant_brand: 'feishu' } },
+      },
+  });
+}
 
+interface Row {
+  readonly name: string;
+  readonly entry: Entry;
+  readonly interruption: Interruption;
+  readonly cached: boolean;
+  readonly secrets: ArmedSecrets;
+  readonly im: FeishuIMInstance;
+  outcome: Promise<unknown>;
+  side: Promise<unknown>;
+  interrupt(): void;
+}
+
+async function startRow(
+  createFeishuIM: typeof import('../feishu/index.js').createFeishuIM,
+  entry: Entry,
+  interruption: Interruption,
+  cached: boolean,
+): Promise<Row> {
+  const secrets = new ArmedSecrets(initialSecrets(entry));
+  const registration = entry === 'registration' ? registrationHost(secrets) : null;
+  const im = createFeishuIM((registration ?? createMemoryHost(secrets)).host, {
+    ipc: registration !== null,
+    registerAsDefault: false,
+  });
   let writable = true;
-  const revokedSecrets = saved('cli_owner_revoked', 'ou_revoked_old');
-  const revokedIm = createFeishuIM(createMemoryHost(revokedSecrets).host, { ipc: false, registerAsDefault: false });
-  const revokedSave = revokedIm.saveCredentials(
-    { appId: 'cli_owner_revoked', appSecret: 'sec_cli_owner_revoked', service: 'feishu', ownerOpenId: 'ou_revoked_new' },
-    () => { if (!writable) throw new Error('REVOKED'); },
-  );
-  const revokedOutcome = revokedSave.then(() => 'saved', (error: Error) => error.message);
+  const guard = () => { if (!writable) throw new Error('REVOKED'); };
+  const initializing = interruption === 'older init' ? im.init() : Promise.resolve();
+  if (registration) {
+    im.registerIpc();
+    await registration.handlers.get('feishuBot:registration-begin')!({ service: 'feishu', assertWritable: guard });
+  }
+  const operation = registration
+    ? new Promise<void>((resolve) => {
+      secrets.onRead = () => {
+        row.interrupt();
+        resolve();
+      };
+    }).then(() => vi.advanceTimersByTimeAsync(0))
+    : entry === 'new credentials'
+    ? im.saveCredentials({ appId: 'cli_new', appSecret: 'sec_cli_new', service: 'feishu', ownerOpenId: 'ou_new' }, guard)
+    : entry === 'owner only'
+      ? im.saveCredentials({ appId: 'cli_target', appSecret: 'sec_cli_target', service: 'feishu', ownerOpenId: 'ou_new' }, guard)
+      : im.reconnect(guard);
+  const row: Row = {
+    name: `${cached ? 'cached SDK' : 'first SDK import'} / ${entry} × ${interruption}`,
+    entry,
+    interruption,
+    cached,
+    secrets,
+    im,
+    outcome: operation.then((value) => value, (error: Error) => error.message),
+    side: initializing,
+    interrupt() {
+      if (interruption === 'pause') row.side = Promise.all([row.side, im.pause()]);
+      else if (interruption === 'clear') row.side = Promise.all([row.side, im.clearCredentials(() => {})]).then(() => undefined);
+      else if (interruption === 'revoke') writable = false;
+      else if (interruption === 'newer save') {
+        row.side = im.saveCredentials({ appId: 'cli_newer', appSecret: 'sec_cli_newer', service: 'feishu' }, () => {});
+      }
+    },
+  };
+  if (cached && !registration) row.interrupt();
+  return row;
+}
 
+async function expectRow(row: Row): Promise<void> {
+  const side = await row.side;
+  const registered = row.entry === 'registration';
+  const outcome = registered ? undefined : await row.outcome;
+  const status = () => row.im.getStatus().kind;
+  const verdict = (expected: unknown) => { if (!registered) expect(outcome, row.name).toEqual(expected); };
+  switch (row.interruption) {
+    case 'pause':
+      verdict({ verdict: 'error' });
+      expect(new Map(row.secrets), row.name).toEqual(initialSecrets(row.entry));
+      expect(status(), row.name).toBe('idle');
+      break;
+    case 'clear':
+      verdict({ verdict: 'error' });
+      expect(row.secrets.size, row.name).toBe(0);
+      expect(status(), row.name).toBe('idle');
+      break;
+    case 'revoke':
+      if (!registered) expect(outcome, row.name).toBe('REVOKED');
+      expect(new Map(row.secrets), row.name).toEqual(initialSecrets(row.entry));
+      expect(status(), row.name).toBe('idle');
+      break;
+    case 'newer save':
+      verdict({ verdict: 'error' });
+      expect(side, row.name).toEqual({ verdict: 'connected' });
+      expect(row.secrets.get('feishu_bot_app_id'), row.name).toBe('cli_newer');
+      expect(row.secrets.get('feishu_bot_owner_open_id'), row.name).not.toBe('ou_new');
+      await vi.waitFor(() => expect(status(), row.name).toBe('connected'));
+      break;
+    case 'older init':
+      verdict({ verdict: row.cached && row.entry === 'owner only' ? 'pending' : 'connected' });
+      expect(new Map(row.secrets), row.name).toEqual(
+        row.entry === 'registration' ? saved('cli_reg', 'ou_reg')
+          : row.entry === 'new credentials' ? saved('cli_new', 'ou_new')
+          : row.entry === 'owner only' ? saved('cli_target', 'ou_new')
+            : initialSecrets(row.entry),
+      );
+      await vi.waitFor(() => expect(status(), row.name).toBe('connected'));
+      break;
+  }
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await vi.advanceTimersByTimeAsync(100);
+}
+
+it('every credential entry refuses to write or reconnect after pause, clear, revocation, or a newer save at its SDK wait, and an older init never cancels it, on both the first SDK import and the cached SDK', async () => {
+  const { createFeishuIM } = await loadFeishu();
+  const table = entries.flatMap((entry) => interruptions.map((interruption) => ({ entry, interruption })));
+  const rows: Row[] = [];
   vi.useFakeTimers();
-  let cancelledIm: ReturnType<typeof createFeishuIM> | undefined;
-  const cancelledSecrets = saved('cli_owner_cancelled', 'ou_cancelled_old');
   try {
-    const { host, handlers } = createMemoryHost(cancelledSecrets, {
-      httpPostForm: async (_url, form) => form.get('action') === 'begin'
-        ? { status: 200, body: { device_code: 'dev_cancelled', user_code: 'usr_cancelled', expires_in: 600, interval: 1 } }
-        : {
-          status: 200,
-          body: {
-            client_id: 'cli_owner_cancelled',
-            client_secret: 'sec_cli_owner_cancelled',
-            user_info: { open_id: 'ou_cancelled_new', tenant_brand: 'feishu' },
-          },
-        },
-    });
-    cancelledIm = createFeishuIM(host, { ipc: true, registerAsDefault: false });
-    cancelledIm.registerIpc();
-    let runOpen = true;
-    await expect(Promise.resolve(handlers.get('feishuBot:registration-begin')!({
-      service: 'feishu',
-      assertWritable: () => { if (!runOpen) throw new Error('RUN_CANCELLED'); },
-    }))).resolves.toMatchObject({ ok: true });
+    const coldRows: Row[] = [];
+    for (const { entry, interruption } of table) coldRows.push(await startRow(createFeishuIM, entry, interruption, false));
     await vi.advanceTimersByTimeAsync(1000);
     expect(sdkControl.loadCalls).toBe(1);
-
-    await pausedSaveIm.pause();
-    await pausedReconnectIm.pause();
-    await pausedOwnerIm.pause();
-    writable = false;
-    runOpen = false;
-    await handlers.get('feishuBot:registration-cancel')!({});
-
+    for (const row of coldRows) if (row.entry !== 'registration') row.interrupt();
     sdkControl.release();
-    await vi.runAllTimersAsync();
+    await settle();
+    for (const row of coldRows) await expectRow(row);
+    rows.push(...coldRows);
+
+    const cachedRows: Row[] = [];
+    for (const { entry, interruption } of table) {
+      cachedRows.push(await startRow(createFeishuIM, entry, interruption, true));
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    for (const row of cachedRows) await expectRow(row);
+    rows.push(...cachedRows);
+    expect(sdkControl.loadCalls).toBe(1);
+    expect(rows).toHaveLength(entries.length * interruptions.length * 2);
   } finally {
     vi.useRealTimers();
   }
-
-  await expect(pausedSave).resolves.toEqual({ verdict: 'error' });
-  await expect(pausedReconnect).resolves.toEqual({ verdict: 'error' });
-  await expect(pausedOwnerSave).resolves.toEqual({ verdict: 'error' });
-  await expect(revokedOutcome).resolves.toBe('REVOKED');
-
-  expect(pausedSaveSecrets.size).toBe(0);
-  expect(pausedReconnectSecrets).toEqual(saved('cli_paused_reconnect'));
-  expect(pausedOwnerSecrets).toEqual(saved('cli_owner_paused', 'ou_paused_old'));
-  expect(pausedOwnerIm.getOwnerOpenId()).not.toBe('ou_paused_new');
-  expect(revokedSecrets).toEqual(saved('cli_owner_revoked', 'ou_revoked_old'));
-  expect(revokedIm.getOwnerOpenId()).not.toBe('ou_revoked_new');
-  expect(cancelledSecrets).toEqual(saved('cli_owner_cancelled', 'ou_cancelled_old'));
-  expect(cancelledIm.getOwnerOpenId()).not.toBe('ou_cancelled_new');
-  for (const im of [pausedSaveIm, pausedReconnectIm, pausedOwnerIm, revokedIm, cancelledIm]) expect(im.getStatus().kind).toBe('idle');
-  expect(sdkControl.wsConstructed).toBe(0);
-
-  for (const im of [pausedSaveIm, pausedReconnectIm, pausedOwnerIm, revokedIm, cancelledIm]) await im.dispose(true);
+  for (const row of rows) await row.im.dispose(true);
 });
