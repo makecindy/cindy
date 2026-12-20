@@ -64,14 +64,14 @@ export function captureStoredMediaReferences(client: DbClient) {
   let connection: Database.Database | undefined;
   let revision: string | undefined;
   let initial: Set<string> | undefined;
-  let budget = 16 * 1024 * 1024;
-  let rows = 32768;
   function check() {
     if (!client.withMemberDatabase) unavailable();
     client.withMemberDatabase(db => {
       const before = stamp(db);
       if (connection === db && revision === before) return;
       const found = new Set<string>();
+      let budget = 16 * 1024 * 1024;
+      let rows = 32768;
       for (const row of db.prepare(sql).iterate() as Iterable<Row>) {
         if (typeof row.value !== 'string' || --rows < 0) unavailable();
         budget -= Buffer.byteLength(row.value);
