@@ -9,11 +9,17 @@ import { createRegionalClientKeeper } from '../regionalClientKeeperCore.js';
 import { createDesktopRegionalClientCoordinator } from '../regionalClientProduction.js';
 import { regionalDesktopId } from '../regionalControlProtocolCore.js';
 import { createRegionalOwnership } from '../regionalOwnershipCore.js';
+import { heldRegionalLocks } from './regionalLockProbe.js';
 
 const tempDirs: string[] = [];
 
-afterEach(() => {
-  while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const teardowns: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  for (const stop of teardowns.splice(0).reverse()) await stop();
+  const dirs = tempDirs.splice(0);
+  expect(heldRegionalLocks(dirs), 'regional lock still held at teardown').toEqual([]);
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 function makeProfile(): string {
@@ -162,6 +168,13 @@ function setup() {
     warn() {},
     minDelayMs: 10,
     maxDelayMs: 40,
+  });
+
+  teardowns.push(async () => {
+    keeper.stop();
+    docAbort.abort();
+    await (gate.phase() === 'local' ? gate.retireLocal() : gate.closeLocal());
+    if (!hostOwnership.retireCleanly()) hostOwnership.releaseRetired();
   });
 
   const servedNow = () => state.desktopLive > 0 || state.hostLive > 0;

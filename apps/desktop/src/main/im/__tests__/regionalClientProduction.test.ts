@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { heldRegionalLocks } from './regionalLockProbe.js';
 import type { RegionalLink } from '../../host-ipc-proxy.js';
 import { createRegionalClientGate, type RegionalClientPorts } from '../regionalClientHandoff.js';
 import {
@@ -21,10 +22,9 @@ function makeProfile(): string {
 }
 
 afterEach(() => {
-  while (tempDirs.length) {
-    const dir = tempDirs.pop()!;
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  const dirs = tempDirs.splice(0);
+  expect(heldRegionalLocks(dirs), 'regional lock still held at teardown').toEqual([]);
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 function createWindowStub(id: string) {

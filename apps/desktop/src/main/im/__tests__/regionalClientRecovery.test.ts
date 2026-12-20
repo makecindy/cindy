@@ -9,11 +9,17 @@ import { createRegionalClientKeeper } from '../regionalClientKeeperCore.js';
 import { createDesktopRegionalClientCoordinator } from '../regionalClientProduction.js';
 import { regionalDesktopId } from '../regionalControlProtocolCore.js';
 import { createRegionalOwnership, type RegionalReceipt } from '../regionalOwnershipCore.js';
+import { heldRegionalLocks } from './regionalLockProbe.js';
 
 const tempDirs: string[] = [];
 
-afterEach(() => {
-  while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+const teardowns: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  for (const stop of teardowns.splice(0).reverse()) await stop();
+  const dirs = tempDirs.splice(0);
+  expect(heldRegionalLocks(dirs), 'regional lock still held at teardown').toEqual([]);
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 function deny(message = 'Regional IM not active'): never {
@@ -293,6 +299,15 @@ function setup() {
     for (const run of host.pendingRelease.splice(0)) run();
   }
   const servedBy = () => (state.hostLive > 0 ? 'host' : state.desktopLive > 0 ? 'desktop' : 'none');
+  teardowns.push(async () => {
+    keeper.stop();
+    state.failDesktopClose = false;
+    state.deferHostRelease = false;
+    releaseHost();
+    for (const win of windows.values()) win.close();
+    await (gate.phase() === 'local' ? gate.retireLocal() : gate.closeLocal());
+    if (!hostOwnership.retireCleanly()) hostOwnership.releaseRetired();
+  });
 
   return { state, host, gate, coordinator, keeper, timers, hostOwnership, openWindow, kick, fireNextTimer, releaseHost, servedBy };
 }
