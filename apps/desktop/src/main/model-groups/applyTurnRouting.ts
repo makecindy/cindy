@@ -302,7 +302,9 @@ export async function runModelGroupBeforeSend(
     const bindingAccountId = binding && baselineKey
       && modelGroupCandidateBaseKey(binding.pickedKey) === modelGroupCandidateBaseKey(baselineKey)
       ? modelGroupCandidateAccountId(binding.pickedKey) : undefined;
-    const baselineAccountId = savedScheduledBaseline?.accountId ?? bindingAccountId ?? restoredAccountId;
+    const baselineAccountId = savedScheduledBaseline?.accountId !== undefined
+      ? (savedScheduledBaseline.accountId ?? undefined)
+      : (bindingAccountId ?? restoredAccountId);
     const baselineRouteMatchesRow = !!savedScheduledBaseline
       && asModelGroupAgentKind(row.agentKind) === asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind))
       && (row.providerId ?? '') === (savedScheduledBaseline.providerId ?? '')

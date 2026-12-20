@@ -1305,10 +1305,17 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 } } : {}),
                 commit: async () => {
                   const ref = resolveSubscriptionPoolProvider(providerId);
+                  const warnPinFailure = (operation: 'bind' | 'clear', error: unknown) => {
+                    const raw = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+                    const code = typeof raw === 'string' && /^[A-Z0-9_]{1,64}$/.test(raw) ? raw : 'UNKNOWN';
+                    deps.log.warn('host subscription account pin failed during switch', { sessionId: sid, operation, code });
+                  };
                   if (!moves && accountId && ref) {
-                    await bindSessionSubscriptionAccount(sid, providerId, accountId, { assertCurrent: assertRoute }).catch(() => false);
+                    await bindSessionSubscriptionAccount(sid, providerId, accountId, { assertCurrent: assertRoute })
+                      .catch(error => { warnPinFailure('bind', error); return false; });
                   } else if (moves && !accountId && ref) {
-                    await clearSessionSubscriptionAccount(sid, providerId, assertRoute).catch(() => false);
+                    await clearSessionSubscriptionAccount(sid, providerId, assertRoute)
+                      .catch(error => { warnPinFailure('clear', error); return false; });
                   }
                   commitLocalRoute?.();
                 },

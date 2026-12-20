@@ -1847,9 +1847,11 @@ import {
   setSessionFastMode,
 } from '../maker-host/session-effort-store.js';
 import {
+  expandMergedSources,
   findModelGroupRoute,
   isAutoModelGroupId,
   modelGroupAutoSwitchFor,
+  modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
   sanitizeLocalCustomModelGroupSelection,
   type ModelGroupSelection,
@@ -14694,13 +14696,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
       };
       if (targetMatchesPickedKey(binding.pickedKey, target)) return;
-      const key = modelGroupCandidateKey({
-        agentKind: makerToDbEngineKind(baseline.agentKind),
+      const kind = makerToDbEngineKind(baseline.agentKind);
+      const canonicalKey = modelGroupCandidateKey({
+        agentKind: kind,
         providerId: baseline.providerId,
         model: baseline.model,
         agentDeviceId: target.agentDeviceId ?? undefined,
-        accountId: baseline.accountId ?? undefined,
       });
+      let key = canonicalKey;
+      if (baseline.accountId) {
+        const config = readModelGroupsConfigForSelected();
+        const route = findModelGroupRoute(config, binding.selection);
+        const candidates = route ? expandMergedSources(route, config).candidates : [];
+        const matches = candidates.filter(candidate =>
+          modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)) === modelGroupCandidateBaseKey(canonicalKey));
+        const explicitAccount = matches.some(candidate => candidate.accountId === baseline.accountId);
+        const accountless = matches.some(candidate => !candidate.accountId);
+        if (explicitAccount || (!accountless && matches.length === 0)) {
+          key = modelGroupCandidateKey({
+            agentKind: kind,
+            providerId: baseline.providerId,
+            model: baseline.model,
+            agentDeviceId: target.agentDeviceId ?? undefined,
+            accountId: baseline.accountId,
+          });
+        }
+      }
       if (binding.pickedKey === key) return;
       bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
