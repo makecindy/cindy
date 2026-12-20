@@ -118,7 +118,11 @@ vi.mock('../keywords.js', () => ({
 import { setHostClientMode } from '../../../host-client-mode.js';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
 import { WAKE_WORD_CHANNELS } from '../../../../shared/wakeWordIpc';
-import { parseCaptureErrorPayload, WakeWordService } from '../service.js';
+import {
+  isWakeWordPlatformSupported,
+  parseCaptureErrorPayload,
+  WakeWordService,
+} from '../service.js';
 import { BrowserWindow, powerMonitor } from 'electron';
 
 const botRows = [
@@ -169,6 +173,14 @@ describe('WakeWordService', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     setHostClientMode(false);
+  });
+
+  it('limits wake word support to platforms with lock-screen events', () => {
+    expect(isWakeWordPlatformSupported('darwin', 'arm64')).toBe(true);
+    expect(isWakeWordPlatformSupported('darwin', 'x64')).toBe(true);
+    expect(isWakeWordPlatformSupported('win32', 'x64')).toBe(true);
+    expect(isWakeWordPlatformSupported('linux', 'x64')).toBe(false);
+    expect(isWakeWordPlatformSupported('linux', 'arm64')).toBe(false);
   });
 
   it('waits for the database client instead of latching no_hotwords', async () => {

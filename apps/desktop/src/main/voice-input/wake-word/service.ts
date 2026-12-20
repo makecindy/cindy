@@ -34,13 +34,7 @@ import { buildWakeWordKeywords, loadWakeWordLexicon, type WakeWordLexicon } from
 import { resolveWakeWordModelSpec, wakeWordModelDir } from './model.js';
 
 const log = createLogger('voice-wake-word');
-const SUPPORTED_PLATFORMS = new Set([
-  'darwin-arm64',
-  'darwin-x64',
-  'win32-x64',
-  'linux-x64',
-  'linux-arm64',
-]);
+const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64']);
 const REFRESH_DEBOUNCE_MS = 250;
 const DETECTION_COOLDOWN_MS = 3000;
 const MAX_AUDIO_BYTES = 32_000;
@@ -69,7 +63,7 @@ const INITIAL_STATUS: WakeWordStatus = {
   enabled: false,
   listening: false,
   epoch: 0,
-  supported: SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`),
+  supported: isWakeWordPlatformSupported(),
   phraseCount: 0,
   unresolved: [],
   error: null,
@@ -317,7 +311,7 @@ export class WakeWordService {
   }
 
   private isSupported(): boolean {
-    return SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`) && !isHostClientMode();
+    return isWakeWordPlatformSupported() && !isHostClientMode();
   }
 
   private async readTargets(): Promise<Array<{ target: WakeWordTarget }> | null> {
@@ -512,6 +506,13 @@ let service: WakeWordService | null = null;
 export function getWakeWordService(): WakeWordService {
   service ??= new WakeWordService();
   return service;
+}
+
+export function isWakeWordPlatformSupported(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): boolean {
+  return SUPPORTED_PLATFORMS.has(`${platform}-${arch}`);
 }
 
 export function isWakeWordMainWindowSender(sender: Electron.WebContents): boolean {
