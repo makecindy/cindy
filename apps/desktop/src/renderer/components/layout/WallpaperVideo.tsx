@@ -115,12 +115,12 @@ function PlayingWallpaper({
   }, [active, ready, failed, onExited]);
 
   useLayoutEffect(() => {
-    if (!ready || failed) return;
+    if (!ready || failed || !playing) return;
     document.documentElement.dataset.wallpaperMotion = 'dynamic';
     return () => {
       delete document.documentElement.dataset.wallpaperMotion;
     };
-  }, [ready, failed]);
+  }, [ready, failed, playing]);
 
   useEffect(() => {
     syncPlaybackRef.current();
