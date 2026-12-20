@@ -198,6 +198,9 @@ export async function withSendToSessionLock<T>(
   const held = heldLockKeys.getStore()?.get(sessionId);
   if (held?.active) {
     assertSessionNotRestarting(sessionId);
+    if (onReleased) {
+      void held.entry.then(() => { onReleased(); });
+    }
     return task();
   }
   const { release, entry } = await acquireSendToSessionLockEntry(sessionId, undefined, getStage, signal);
