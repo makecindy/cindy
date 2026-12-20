@@ -1,4 +1,4 @@
-import { promises as fs, readFileSync } from 'node:fs';
+import { promises as fs, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parseCodexConfigToml } from './codex-config-toml.js';
 import {
@@ -143,6 +143,22 @@ function isMissingFileError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
+async function isOptionalMissingConfigFile(codexHome: string): Promise<boolean> {
+  try {
+    return (await fs.stat(codexHome)).isDirectory();
+  } catch (error) {
+    return isMissingFileError(error);
+  }
+}
+
+function isOptionalMissingConfigFileSync(codexHome: string): boolean {
+  try {
+    return statSync(codexHome).isDirectory();
+  } catch (error) {
+    return isMissingFileError(error);
+  }
+}
+
 async function readTomlRecordIfPresent(
   filePath: string,
   codexHome: string,
@@ -155,8 +171,10 @@ async function readTomlRecordIfPresent(
   } catch (error) {
     if (!isMissingFileError(error)) {
       reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_READ_FAILED_CODE, options);
-    } else {
+    } else if (await isOptionalMissingConfigFile(codexHome)) {
       clearCodexConfigDiagnostic(codexHome, stage, options);
+    } else {
+      reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_READ_FAILED_CODE, options);
     }
     return null;
   }
@@ -194,8 +212,10 @@ function readTomlRecordIfPresentSync(
   } catch (error) {
     if (!isMissingFileError(error)) {
       reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_READ_FAILED_CODE, options);
-    } else {
+    } else if (isOptionalMissingConfigFileSync(codexHome)) {
       clearCodexConfigDiagnostic(codexHome, stage, options);
+    } else {
+      reportCodexConfigDiagnosticOnce(codexHome, stage, CODEX_CONFIG_READ_FAILED_CODE, options);
     }
     return null;
   }

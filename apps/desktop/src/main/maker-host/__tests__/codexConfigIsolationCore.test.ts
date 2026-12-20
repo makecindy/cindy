@@ -159,6 +159,18 @@ describe('codexConfigIsolationCore', () => {
 
     const unreadableHome = path.join(root, 'config-home-file');
     await fs.writeFile(unreadableHome, 'not a directory');
+    const asyncWarn = vi.fn();
+    expect(await inspectCodexConfigExternalOverrides(unreadableHome, {
+      diagnosticScope: 'test-async-config-inspection',
+      warn: asyncWarn,
+    })).toMatchObject({ hasExternalOverride: false });
+    expect(asyncWarn).toHaveBeenCalledWith('Codex config inspection failed', {
+      code: CODEX_CONFIG_READ_FAILED_CODE,
+      scope: 'test-async-config-inspection',
+      stage: 'root-config',
+    });
+    expect(JSON.stringify(asyncWarn.mock.calls)).not.toContain(unreadableHome);
+
     const syncWarn = vi.fn();
     expect(inspectCodexConfigExternalOverridesSync(unreadableHome, {
       diagnosticScope: 'test-sync-config-inspection',
