@@ -1198,6 +1198,7 @@ describe('managed config writers', () => {
       const original = '# original\nHost existing\n';
       await fs.writeFile(mainConfig, original, { mode: 0o640 });
       await fs.chmod(mainConfig, 0o640);
+      const modeBefore = (await fs.stat(mainConfig)).mode & 0o777;
       const rename = fs.rename.bind(fs);
       let refused = 0;
       const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
@@ -1217,7 +1218,7 @@ describe('managed config writers', () => {
       expect(parsedIncludeEntries(await fs.readFile(mainConfig, 'utf8'))).toEqual([
         { value: path.normalize(managedConfig), before: '' },
       ]);
-      expect((await fs.stat(mainConfig)).mode & 0o777).toBe(0o640);
+      expect((await fs.stat(mainConfig)).mode & 0o777).toBe(modeBefore);
       expect(await leftovers()).toEqual([]);
     });
 
