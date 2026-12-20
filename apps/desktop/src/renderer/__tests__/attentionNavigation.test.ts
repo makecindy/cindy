@@ -266,6 +266,23 @@ describe('attention task navigation', () => {
     expect(openTask).toHaveBeenCalledExactlyOnceWith(current);
   });
 
+  it('dispatches a companion attention target while its settings page is open', () => {
+    const target = {
+      kind: 'local-bot',
+      key: 'local:alice',
+      to: '/bots/alice/session/alice-main',
+    } as CompanionTarget;
+    const result = nextAttentionTarget({
+      ...attentionInput(),
+      companions: [target],
+      pathname: '/bots/alice',
+      search: '?settings=1',
+      activeSessionId: null,
+    });
+    const openCompanion = vi.fn();
+    dispatchNextAttentionTarget(result!, { openTask: vi.fn(), openCompanion });
+    expect(openCompanion).toHaveBeenCalledExactlyOnceWith(target);
+  });
   it('does not clear plugin-page attention while retaining its exact selected row for holding', () => {
     const target = session('mac', { source: 'plugin-page' });
     const hold = vi.fn();

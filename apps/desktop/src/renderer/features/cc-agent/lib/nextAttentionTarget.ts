@@ -216,6 +216,7 @@ export function nextAttentionTarget(
   input: TaskAttentionInput & {
     companions: readonly CompanionTarget[];
     pathname: string;
+    search?: string;
     activeSessionId: string | null | undefined;
     currentDeviceId?: string | null;
   },
@@ -232,5 +233,11 @@ export function nextAttentionTarget(
   );
   const currentIndex = candidates.findIndex((target) => target.key === currentKey);
   const target = candidates[(currentIndex + 1) % candidates.length]!;
-  return { target, alreadyCurrent: target.key === currentKey };
+  const companionViewIsOpen =
+    target.kind === 'task' ||
+    (input.pathname === target.to &&
+      !['settings', 'add', 'groupSettings'].some(
+        (parameter) => new URLSearchParams(input.search ?? '').get(parameter) === '1',
+      ));
+  return { target, alreadyCurrent: target.key === currentKey && companionViewIsOpen };
 }

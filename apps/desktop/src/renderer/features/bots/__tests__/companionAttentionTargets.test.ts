@@ -388,6 +388,20 @@ describe('companion attention targets', () => {
     ).toEqual([]);
   });
 
+  it('keeps remote pins ahead of newer unpinned companions and ignores stale pin times', () => {
+    const value = input({
+      remoteBots: [
+        remoteBot('old-pin', { activityAt: 1, pinned: true, pinnedAt: 10 }),
+        remoteBot('unread', { activityAt: 100, lastReplyAt: 5, readAt: 1 }),
+        remoteBot('stale', { activityAt: 90, pinned: false, pinnedAt: 20 }),
+      ],
+    });
+    expect(visibleCompanionTargets(value).map((target) => target.key)).toEqual([
+      'remote:mac:old-pin',
+      'remote:mac:unread',
+      'remote:mac:stale',
+    ]);
+  });
   it('orders local and group pins by pin time, then unpinned chats by activity, without mutating inputs', () => {
     const bots = [
       localBot('recent', { lastMessageAt: 90 }),

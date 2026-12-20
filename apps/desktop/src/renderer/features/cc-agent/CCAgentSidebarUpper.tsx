@@ -3403,6 +3403,7 @@ function ExpandedView({
               return phase ? [[sessionRowKey(session), phase] as const] : [];
             })),
             pathname: attentionLocationRef.current.pathname,
+            search: attentionLocationRef.current.search,
             currentDeviceId: new URLSearchParams(attentionLocationRef.current.search).get('device'),
             activeSessionId: viewedSessionIdRef.current ?? activeSessionIdRef.current,
           });

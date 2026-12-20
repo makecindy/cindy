@@ -76,9 +76,9 @@ export function visibleCompanionTargets(input: CompanionTargetsInput): Companion
         key: 'remote:' + remoteBotKey(bot),
         to: '/bots/remote/' + encodeURIComponent(bot.deviceId) + '/' + encodeURIComponent(bot.id),
         activityAt: bot.activityAt,
-        pinned: false,
-        localPinnedAt: 0,
-        pinTieKey: bot.id,
+        pinned: bot.pinned === true,
+        localPinnedAt: bot.pinned === true ? (bot.pinnedAt ?? 0) : 0,
+        pinTieKey: remoteBotKey(bot),
       })),
     ...input.groups
       .filter((group) => !group.archived && !group.dissolvedAt)

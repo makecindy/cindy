@@ -593,6 +593,32 @@ describe('attention source and origin isolation', () => {
   });
 });
 
+describe('companion view navigation', () => {
+  it.each([
+    ['/bots/alice', '?settings=1', '/bots/alice/session/alice-main'],
+    ['/bots/alice', '?add=1', '/bots/alice/session/alice-main'],
+    ['/bots/remote/mac/alice', '?settings=1', '/bots/remote/mac/alice'],
+    ['/bots/groups/team', '?groupSettings=1', '/bots/groups/team'],
+  ] as const)('does not treat an obscured companion page as current (%s%s)', (pathname, search, to) => {
+    const target = (to.startsWith('/bots/remote/')
+      ? remoteTarget('alice')
+      : to.startsWith('/bots/groups/')
+        ? { kind: 'group', key: 'group:team', to, activityAt: 1, localPinnedAt: 0, pinned: false, pinTieKey: 'team', group: {} }
+        : localTarget('alice')) as CompanionTarget;
+    target.to = to;
+    expect(nextAttentionTarget({ ...input(), companions: [target], pathname, search, activeSessionId: null })).toMatchObject({
+      target,
+      alreadyCurrent: false,
+    });
+  });
+
+  it('only marks an exact canonical companion route as current', () => {
+    const target = localTarget('alice');
+    target.to = '/bots/alice/session/alice-main';
+    expect(nextAttentionTarget({ ...input(), companions: [target], pathname: target.to, search: '', activeSessionId: null })).toMatchObject({ alreadyCurrent: true });
+    expect(nextAttentionTarget({ ...input(), companions: [target], pathname: '/bots/alice', search: '', activeSessionId: null })).toMatchObject({ alreadyCurrent: false });
+  });
+});
 describe('ambiguous bare session ids', () => {
   it.each([
     {
