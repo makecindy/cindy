@@ -85,7 +85,7 @@ function createSession(id = 'bot-session', instanceId = 'runtime-1') {
 }
 
 describe('Bot compact runtime refresh coordinator', () => {
-  it('waits for the accepted turn terminal before replacing an idle handle with the saved profile', async () => {
+  it.each([false, true])('waits for the accepted turn terminal before applying the saved profile (close retry: %s)', async retryClose => {
     let row: SessionMeta | null = null;
     const storage: SessionStorage = {
       create: async meta => (row = { ...meta, createdAt: 1, updatedAt: 1 }),
@@ -99,7 +99,8 @@ describe('Bot compact runtime refresh coordinator', () => {
     const turns: string[] = [];
     const queue = createAsyncQueue<AgentEvent>();
     const nextQueue = createAsyncQueue<AgentEvent>();
-    const close = vi.fn();
+    const close = vi.fn(async () => {});
+    if (retryClose) close.mockRejectedValueOnce(new Error('transport close failed'));
     let running = false;
     const startSession = vi.fn(async (opts: StartSessionOptions): Promise<AgentSessionHandle> => {
       const events = opts.resumeSessionId ? nextQueue : queue;
@@ -108,7 +109,7 @@ describe('Bot compact runtime refresh coordinator', () => {
         send: async () => { running = true; turns.push(opts.botProfileContextPrompt!); },
         steer: async () => {}, abort: async () => {}, setInteractionResolver() {},
         getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
-        close: async () => { close(); events.end(); },
+        close: async () => { await close(); events.end(); },
         events: () => events, isTurnRunning: () => running,
       };
     });
@@ -154,11 +155,24 @@ describe('Bot compact runtime refresh coordinator', () => {
       expect(startSession).toHaveBeenCalledOnce();
       queue.push({ type: 'text', data: { text: 'saved result', isFinal: true } });
       queue.push({ type: 'done', data: { status: 'completed', result: 'saved result' } });
-      await expect(refreshed).resolves.toBe('refreshed');
+      if (retryClose) {
+        await expect(refreshed).resolves.toBe('deferred');
+        expect(session.getStatus()).toBe('error');
+        expect(maker.getSession(session.id)).toBe(session);
+        expect(coordinator.hasPending(session.id, session)).toBe(true);
+        expect(startSession).toHaveBeenCalledOnce();
+        await expect(prepareBotCapabilityEpochBeforeSend(session, {
+          readSession: async () => ({ role: 'canonical', source: 'bot', status: 'active', workingDir: opts.workingDir }),
+          preflight,
+          coordinator,
+        })).resolves.toBe('refreshed');
+      } else {
+        await expect(refreshed).resolves.toBe('refreshed');
+      }
       expect(seen.map(event => event.type)).toEqual(['text', 'done']);
       expect(seen[1].data).toMatchObject({ status: 'completed', result: 'saved result' });
       expect(coordinator.hasPending(session.id)).toBe(false);
-      expect(close).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledTimes(retryClose ? 2 : 1);
       expect(startSession).toHaveBeenCalledTimes(2);
       const next = maker.getSession(session.id)!;
       expect(next).not.toBe(session);

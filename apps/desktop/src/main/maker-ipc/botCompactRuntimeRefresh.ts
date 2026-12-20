@@ -67,7 +67,11 @@ export function botRuntimeRefreshNeedsReplacement(snapshot: {
 }
 
 export async function closeBotRuntimeIfIdle(maker: Maker, session: Session): Promise<boolean> {
-  const result = await maker.closeSessionIfCurrent(session, 'runtime-refresh', { onlyIfIdle: true });
+  const retryFailedRefresh = session.hasStartedClosing() && session.getStatus() === 'error'
+    && maker.getSessionCloseReason(session) === 'runtime-refresh';
+  const result = await maker.closeSessionIfCurrent(
+    session, 'runtime-refresh', retryFailedRefresh ? undefined : { onlyIfIdle: true },
+  );
   return result === 'closed';
 }
 
