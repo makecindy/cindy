@@ -25,6 +25,7 @@ const native = vi.hoisted(() => ({
   links: new Set<(event: { url: string }) => void>(),
   open: vi.fn(),
   exchange: vi.fn(),
+  getMe: vi.fn(),
   selectAccount: vi.fn(),
   requestBinding: vi.fn(),
   requestVerification: vi.fn(),
@@ -98,6 +99,7 @@ vi.mock('@cindy/auth-client', async (importOriginal) => {
       signup = native.signup;
       claimQrHandoff = native.claimQrHandoff;
       pollQrHandoff = native.pollQrHandoff;
+      getMe = native.getMe;
       refresh = native.refresh;
       getProviders = native.providers;
       requestCode = native.requestCode;
@@ -167,6 +169,8 @@ vi.mock('@/update/fetchLatestRelease', () => ({}));
 import { AuthApiError, accountVaultKey } from '@cindy/auth-client';
 import { ApiError } from '@/api/client';
 import { MOBILE_ACCOUNT_VAULT_KEY } from '../mobileAccountVault';
+import { isMobileProfilePersisted, isSameMobileUser } from '../profileMerge';
+import { subscribeMobileProfileRefreshed } from '../profileRefreshSignal';
 import { AuthProvider, useAuth } from '../AuthContext';
 import {
   clearQrAddAccountSession,
@@ -260,6 +264,7 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     native.state = 0;
     native.open.mockReset().mockResolvedValue({ type: 'dismiss' });
     native.exchange.mockReset().mockResolvedValue(verifiedOutcome);
+    native.getMe.mockReset().mockRejectedValue(new AuthApiError('NETWORK_ERROR', 0, 'fixture getMe unavailable'));
     native.selectAccount.mockReset().mockResolvedValue(verifiedOutcome);
     native.requestBinding.mockReset().mockResolvedValue(undefined);
     native.requestVerification.mockReset().mockResolvedValue(undefined);
@@ -1952,5 +1957,108 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(native.exchange).toHaveBeenCalledExactlyOnceWith('fixture-code', 'fixture-verifier');
     expect(auth.loginState?.step).toBe('sso-verification');
     expect(auth.authError).toBeNull();
+  });
+
+  describe('identical membership results keep the published user identity stable', () => {
+    const fullUser = {
+      id: membership.id,
+      name: 'Saved',
+      avatar: null,
+      email: null,
+      membershipKind: 'personal' as const,
+      membershipRole: 'owner' as const,
+      orgId: null,
+      orgName: null,
+      orgLogoUrl: null,
+      passportId: membership.passportId,
+    };
+
+    function profileWrites(): string[] {
+      return native.writeSecure.mock.calls
+        .filter(([key]) => key === profileKey)
+        .map(([, value]) => value as string);
+    }
+
+    beforeEach(() => {
+      seedSession(membership.id);
+      native.refresh.mockResolvedValue({ membership, accessToken: 'fixture-access', refreshToken: 'rotated' });
+      native.getMe.mockResolvedValue({ membership, passportId: membership.passportId, identities: [membership] });
+    });
+
+    it('compares two mobile users field by field', () => {
+      expect(isSameMobileUser(null, null)).toBe(true);
+      expect(isSameMobileUser(null, fullUser)).toBe(false);
+      expect(isSameMobileUser(fullUser, null)).toBe(false);
+      expect(isSameMobileUser(fullUser, fullUser)).toBe(true);
+      expect(isSameMobileUser(fullUser, { ...fullUser })).toBe(true);
+      expect(isSameMobileUser(fullUser, { ...fullUser, name: 'Renamed' })).toBe(false);
+      expect(isSameMobileUser(fullUser, { ...fullUser, avatar: 'https://avatar.example.invalid/a.png' })).toBe(false);
+      expect(isSameMobileUser(fullUser, { ...fullUser, passportId: '' })).toBe(false);
+      expect(isSameMobileUser(fullUser, { ...fullUser, orgLogoUrl: 'https://logo.example.invalid' })).toBe(false);
+      expect(isSameMobileUser(fullUser, { ...fullUser, membershipRole: 'member' })).toBe(false);
+      expect(isSameMobileUser(fullUser, { ...fullUser, email: 'moved@example.invalid' })).toBe(false);
+      expect(isSameMobileUser(fullUser, { ...fullUser, tapdbUsageAlias: 'alias-b' })).toBe(false);
+    });
+
+    it('writes the cached profile once when restore, getMe and a re-refresh all return the same membership', async () => {
+      await restartProvider();
+      expect(auth.initialized && auth.isAuthenticated).toBe(true);
+      await act(async () => { await Promise.resolve(); });
+      const userAfterRestore = auth.user;
+      const savedAccountsAfterRestore = auth.savedAccounts;
+      expect(userAfterRestore).toMatchObject({ id: membership.id, name: 'Saved' });
+      await act(async () => { await auth.refreshAccessToken(); });
+      await act(async () => { await Promise.resolve(); });
+      expect(auth.user).toBe(userAfterRestore);
+      expect(auth.savedAccounts).toBe(savedAccountsAfterRestore);
+      const writes = profileWrites();
+      expect(writes).toHaveLength(1);
+      expect(new Set(writes).size).toBe(1);
+      expect(JSON.parse(writes[0]!)).toMatchObject({
+        accountKey: accountVaultKey('cn', membership.id),
+        user: { id: membership.id },
+      });
+    });
+
+    it('notifies profile-refresh subscribers when a refresh republishes the identical user', async () => {
+      const refreshed = vi.fn();
+      const unsubscribe = subscribeMobileProfileRefreshed(refreshed);
+      try {
+        await restartProvider();
+        expect(auth.initialized && auth.isAuthenticated).toBe(true);
+        expect(refreshed).toHaveBeenCalledTimes(1);
+        const restored = auth.user;
+        await act(async () => { await auth.refreshAccessToken(); });
+        expect(auth.user).toBe(restored);
+        expect(refreshed.mock.calls.length).toBeGreaterThan(1);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it('rewrites the cached profile when the earlier write failed and the next refresh returns the same membership', async () => {
+      native.writeSecure.mockImplementation(async (key: string, value: string) => {
+        if (key === profileKey) throw new Error('fixture secure store unavailable');
+        native.storage.set(key, value);
+      });
+      await restartProvider();
+      expect(profileWrites()).toHaveLength(1);
+      native.writeSecure.mockImplementation(async (key: string, value: string) => { native.storage.set(key, value); });
+      await act(async () => { await auth.refreshAccessToken(); });
+      expect(profileWrites()).toHaveLength(2);
+      await act(async () => { await auth.refreshAccessToken(); });
+      expect(profileWrites()).toHaveLength(2);
+    });
+
+    it('treats the cached profile as current only for the same account key and user', () => {
+      const key = accountVaultKey('cn', fullUser.id);
+      const persisted = { accountKey: key, user: fullUser };
+      expect(isMobileProfilePersisted(persisted, fullUser, key)).toBe(true);
+      expect(isMobileProfilePersisted(persisted, fullUser, accountVaultKey('global', fullUser.id))).toBe(false);
+      expect(isMobileProfilePersisted(persisted, { ...fullUser, name: 'Renamed' }, key)).toBe(false);
+      expect(isMobileProfilePersisted(persisted, null, null)).toBe(false);
+      expect(isMobileProfilePersisted(null, fullUser, key)).toBe(false);
+      expect(isMobileProfilePersisted({ accountKey: null, user: null }, null, null)).toBe(true);
+    });
   });
 });

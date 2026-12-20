@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PushNotificationsBridge } from '@/notifications/PushNotificationsBridge';
+import { notifyMobileProfileRefreshed } from '@/auth/profileRefreshSignal';
 
 const state = vi.hoisted(() => ({
   listener: null as null | ((token: { type: 'ios'; data: string }) => void),
@@ -202,6 +203,20 @@ it('recovers a failed initial registration on profile refresh, then stops repeat
   } finally {
     state.auth = auth;
   }
+});
+
+it('recovers a failed initial registration when an identical profile is republished without a new user object', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div'));
+  roots.push(root);
+  state.failNextSync = true;
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+  expect(state.uploads).toEqual([]);
+  await act(async () => { notifyMobileProfileRefreshed(); });
+  expect(state.uploads).toContain('initial-token');
+  const uploads = [...state.uploads];
+  await act(async () => { notifyMobileProfileRefreshed(); });
+  expect(state.uploads).toEqual(uploads);
 });
 
 it.each(['unregister', 'rotation'] as const)('recovers a pending %s on foreground', async (operation) => {
