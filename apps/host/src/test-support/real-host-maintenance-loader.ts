@@ -69,6 +69,7 @@ export function load(
           const canonical = fs.realpathSync(profile);
           const cutover = {
             target: canonical,
+            importSource: process.env.CINDY_TEST_MAINT_IMPORT_SOURCE || undefined,
             assertCurrent() {},
             async verifyRetirement(root) {
               return {

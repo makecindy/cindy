@@ -82,6 +82,8 @@ import { idleMaintenanceSources } from '../test-support/maintenance-activity.js'
 import { assembleHostMaintenanceDrain } from './maintenance-drain.js';
 import { createMigrationProgress } from './migration-progress.js';
 import { wireWorkspaceMaintenance } from './wiring/workspace-maintenance.js';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { esmImportSpecifier } from '../test-support/esm-import-specifier.js';
 import {
   bindWorkspaceMaintenancePickers,
   type WorkspaceMaintenancePickersPort,
@@ -97,7 +99,7 @@ const childScript = fileURLToPath(new URL('../../scripts/maintenance-handover-ch
 const slowFsLoader = fileURLToPath(new URL('../loaders/test-slow-fs.ts', import.meta.url));
 function childExecArgv(): string[] {
   return process.env.CINDY_TEST_SLOW_FS === '1'
-    ? ['--import', 'tsx', '--import', slowFsLoader]
+    ? ['--import', 'tsx', '--import', esmImportSpecifier(slowFsLoader)]
     : ['--import', 'tsx'];
 }
 function waitChildExit(child: ChildProcess): Promise<[number | null, NodeJS.Signals | null]> {
@@ -190,7 +192,7 @@ async function createPlatformHarness(
     fs.rmSync(root, { recursive: true, force: true });
     assertSlowFsPositiveDelay(t, 'platform-harness');
   });
-  const profileDir = path.join(root, 'profile');
+  const profileDir = path.join(root, 'CindyHost', resolveHostRegion());
   const evidenceDir = path.join(root, 'evidence');
   const importSource = path.join(root, 'legacy-import');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });

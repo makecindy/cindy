@@ -19,6 +19,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { treeObserverTargetSupported } from '../agent/wave4/maintenanceTreeObserverExecutableCore.js';
+import { bareAbsoluteImports, esmImportSpecifier } from '../test-support/esm-import-specifier.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import {
   createMaintenanceWindowPickerBridge,
@@ -86,8 +87,8 @@ function realMainArgs(): string[] {
     '--import',
     './src/loaders/register-raw.mjs',
     '--import',
-    maintenanceLoader,
-    ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', slowFsLoader] : []),
+    esmImportSpecifier(maintenanceLoader),
+    ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', esmImportSpecifier(slowFsLoader)] : []),
     'src/main.ts',
     'serve',
   ];
@@ -99,14 +100,21 @@ function controlledChildArgs(): string[] {
     'tsx',
     '--import',
     './src/loaders/register-raw.mjs',
-    ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', slowFsLoader] : []),
+    ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', esmImportSpecifier(slowFsLoader)] : []),
     controlledDrainChild,
   ];
 }
 
+function dedicatedHostProfile(root: string, name: string): string {
+  return path.join(root, name, 'CindyHost', 'global');
+}
+
 function buildIsolatedHostEnv(profileDir: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const homeDir = path.join(profileDir, 'home');
-  const appDataDir = path.join(profileDir, 'app-data');
+  const appDataDir = path.dirname(path.dirname(profileDir));
+  assert.equal(dedicatedHostProfile(path.dirname(appDataDir), path.basename(appDataDir)), profileDir);
+  const importSource = path.join(appDataDir, 'legacy-import');
+  fs.mkdirSync(importSource, { recursive: true, mode: 0o700 });
   const endpointsDir = path.join(profileDir, 'endpoints');
   fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(appDataDir, { recursive: true, mode: 0o700 });
@@ -131,6 +139,7 @@ function buildIsolatedHostEnv(profileDir: string, extra: NodeJS.ProcessEnv = {})
     XDG_DATA_HOME: path.join(homeDir, 'data'),
     CINDY_HOST_DATA_DIR: profileDir,
     CINDY_HOST_APP_DATA_DIR: appDataDir,
+    CINDY_TEST_MAINT_IMPORT_SOURCE: importSource,
     CINDY_HOST_ENDPOINT_DIR: endpointsDir,
     CINDY_HOST_KEYRING_APPLICATION: `cindy-maint-real-${randomUUID()}`,
     CINDY_HOST_PORT: '0',
@@ -704,12 +713,19 @@ async function launchUnsupervisedRealHost(options: {
   return { child, exited, endpoint, getLogs: () => logs };
 }
 
+test('every loader a spawned Host is told to --import is a file URL or a relative or package specifier', () => {
+  assert.deepEqual(bareAbsoluteImports(realMainArgs()), []);
+  assert.deepEqual(bareAbsoluteImports(controlledChildArgs()), []);
+  assert.match(esmImportSpecifier(maintenanceLoader), /^file:/);
+  assert.match(esmImportSpecifier(slowFsLoader), /^file:/);
+});
+
 test('unsupervised real apps/host/src/main.ts serves pickers over WS, refuses schedule/restart fail-closed, blocks a cold-start marker while its registrar lives, and runs it once after the registrar exits', { timeout: 240_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-unsupervised-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  const profileDir = path.join(root, 'profile');
+  const profileDir = dedicatedHostProfile(root, 'profile');
   const targetParent = path.join(root, 'ws-target-parent');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });
@@ -816,7 +832,7 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-ws-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  const profileDir = path.join(root, 'profile');
+  const profileDir = dedicatedHostProfile(root, 'profile');
   const targetParent = path.join(root, 'ws-dest-parent');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });
@@ -946,7 +962,7 @@ test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-re
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-resched-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const profileDir = path.join(root, 'profile');
+  const profileDir = dedicatedHostProfile(root, 'profile');
   const firstParent = path.join(root, 'ws-first-parent');
   const secondParent = path.join(root, 'ws-second-parent');
   for (const dir of [profileDir, firstParent, secondParent]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -1123,7 +1139,7 @@ test('continuous tree observation holds successor while early detached descendan
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-descendant-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  const profileA = path.join(root, 'profile-hold');
+  const profileA = dedicatedHostProfile(root, 'profile-hold');
   const targetParentA = path.join(root, 'ws-dest-hold');
   fs.mkdirSync(profileA, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParentA, { recursive: true, mode: 0o700 });
@@ -1153,7 +1169,7 @@ test('continuous tree observation holds successor while early detached descendan
     ownerId: LOCAL_OWNER,
     args: (generation) =>
       generation === 1
-        ? [...controlledChildArgs().slice(0, -1), '--import', probeA, controlledDrainChild]
+        ? [...controlledChildArgs().slice(0, -1), '--import', esmImportSpecifier(probeA), controlledDrainChild]
         : controlledChildArgs(),
     cwd: hostDir,
     env: buildIsolatedHostEnv(profileA),
@@ -1211,7 +1227,7 @@ test('continuous tree observation holds successor while early detached descendan
   const lateWriteA = lateReplyA?.nonce === nonceA && lateReplyA.pid === origA.pid;
   assert.equal(lateWriteA, false, 'Old descendant must not write after supervised successor starts');
 
-  const profileB = path.join(root, 'profile-timeout');
+  const profileB = dedicatedHostProfile(root, 'profile-timeout');
   const targetParentB = path.join(root, 'ws-dest-timeout');
   fs.mkdirSync(profileB, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParentB, { recursive: true, mode: 0o700 });
@@ -1238,7 +1254,7 @@ test('continuous tree observation holds successor while early detached descendan
     ownerId: LOCAL_OWNER,
     args: (generation) =>
       generation === 1
-        ? [...controlledChildArgs().slice(0, -1), '--import', probeB, controlledDrainChild]
+        ? [...controlledChildArgs().slice(0, -1), '--import', esmImportSpecifier(probeB), controlledDrainChild]
         : controlledChildArgs(),
     cwd: hostDir,
     env: buildIsolatedHostEnv(profileB),
@@ -1276,7 +1292,7 @@ test('continuous tree observation holds successor while early detached descendan
   fs.rmSync(obsB, { force: true });
   assert.equal(await awaitFilePresent(doneB, 5_000), true);
 
-  const profileC = path.join(root, 'profile-gap');
+  const profileC = dedicatedHostProfile(root, 'profile-gap');
   const targetParentC = path.join(root, 'ws-dest-gap');
   fs.mkdirSync(profileC, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParentC, { recursive: true, mode: 0o700 });
@@ -1342,7 +1358,7 @@ test('unreadable workspace journal retains handover receipt, retries same handov
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-ledger-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  const profileDir = path.join(root, 'profile');
+  const profileDir = dedicatedHostProfile(root, 'profile');
   const targetParent = path.join(root, 'ws-dest-parent');
   const activityFile = path.join(root, 'maintenance-activity.json');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
@@ -1463,7 +1479,7 @@ test('supervised cold start runs a registered move that never got a controlled r
       const t = lifoCleanup(sub);
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-cold-')));
       t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-      const profileDir = path.join(root, 'profile');
+      const profileDir = dedicatedHostProfile(root, 'profile');
       const targetParent = path.join(root, 'ws-dest-parent');
       const activityFile = path.join(root, 'maintenance-activity.json');
       fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
@@ -1578,7 +1594,7 @@ test('a supervised cold start beside an orphaned Host that still holds the profi
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-orphan-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const profileDir = path.join(root, 'profile');
+  const profileDir = dedicatedHostProfile(root, 'profile');
   const targetParent = path.join(root, 'ws-dest-parent');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(targetParent, { recursive: true, mode: 0o700 });

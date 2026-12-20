@@ -50,6 +50,7 @@ const occupancy = await admitHostProfile(
   layout.drizzleDir,
   {
     target: profileDir,
+    importSource: process.env.CINDY_TEST_MAINT_IMPORT_SOURCE || undefined,
     assertCurrent() {},
     async verifyRetirement(root) {
       return {
