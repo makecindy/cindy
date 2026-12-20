@@ -1219,6 +1219,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (!run || run.runId !== status.runId) return;
     try { run.grant.assertCurrent(); } catch { return; }
     if (status.status !== 'pending' && status.status !== 'scanned') registrations.delete(kind);
+    if (kind === 'wecom') run.term.sendTeamRegistrationStatus?.(run.grant.registration, status);
     send();
   }
   function deliveryTeam() {
@@ -1335,6 +1336,9 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       const id = (args[0] as { runId?: unknown } | null)?.runId;
       if (!prior || (id !== undefined && id !== prior.runId)) return { ok: true };
       return run();
+    }
+    if (kind === 'wecom' && term.canDeliverTeamRegistration && !term.canDeliverTeamRegistration(grant.registration)) {
+      throwIpcError('PRECONDITION_FAILED', 'Originating-window regional delivery unavailable');
     }
     const generation = holdGeneration();
     const signal = AbortSignal.any([grant.document.signal, term.signal, req.signal]);
