@@ -353,6 +353,8 @@ function notifyFatalShutdown(reason: string): void {
 
 const mainRenderers = new WeakSet<Electron.WebContents>();
 const isolatedRenderers = new WeakMap<Electron.WebContents, string>();
+const mainRendererReloadAttempts = new WeakMap<Electron.WebContents, number>();
+const MAIN_RENDERER_RELOAD_LIMIT = 2;
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
 
 export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
@@ -363,9 +365,29 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   const contents = window.webContents;
   mainRenderers.add(contents);
   currentMainRenderer = new WeakRef(contents);
+  contents.on?.('did-finish-load', () => {
+    mainRendererReloadAttempts.delete(contents);
+  });
   window.on('close', () => {
     if (isQuitting() && currentMainRenderer?.deref() === contents) currentMainRenderer = undefined;
   });
+}
+
+function reloadMainRendererAfterExternalKill(contents: Electron.WebContents): boolean {
+  if (currentMainRenderer?.deref() !== contents) return false;
+  const attempts = mainRendererReloadAttempts.get(contents) ?? 0;
+  if (attempts >= MAIN_RENDERER_RELOAD_LIMIT) return false;
+  try {
+    const nextAttempt = attempts + 1;
+    mainRendererReloadAttempts.set(contents, nextAttempt);
+    contents.reload();
+    log.warn(`main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})`);
+    return true;
+  } catch (err) {
+    mainRendererReloadAttempts.delete(contents);
+    log.error('failed to reload main renderer after external kill', err);
+    return false;
+  }
 }
 
 function isolatedRendererDescription(contents: Electron.WebContents): string | undefined {
@@ -557,6 +579,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
       log.warn(`${isolated}: reason=${details.reason} exitCode=${details.exitCode}`);
       return;
     }
+    if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
     armShutdownHardKillWatchdog();
     log.error(`render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`);
     if (_isDisposing) {
