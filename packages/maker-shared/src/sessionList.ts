@@ -61,6 +61,9 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   } | null;
   permissionMode?: string | null;
   pinnedAt?: string | null;
+  inboxHandledAt?: string | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
+  lastUserMessageOrigin?: string | null;
   source?: string | null;
   imChannel?: string | null;
   status: 'active' | 'archived' | 'deleted' | string;

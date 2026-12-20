@@ -304,6 +304,18 @@ describe('projectTaskInboxView', () => {
     );
     expect(scheduled.tasks.map(task => [task.id, task.section])).toEqual([['scheduled-turn', null]]);
 
+    const orca = await projectTaskInboxView(
+      [makeRow('orca-turn', {
+        source: 'scheduler',
+        projectDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        workingDir: '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace',
+        lastUserMessageOrigin: 'orca',
+      })],
+      { view: 'all' },
+      { now: () => NOW, readActivity: async id => idleActivity(id, { phase: 'completed', attention: true }) },
+    );
+    expect(orca.tasks.map(task => [task.id, task.section])).toEqual([['orca-turn', null]]);
+
     const legacy = await projectTaskInboxView(
       [makeRow('legacy-scheduled-turn', {
         source: 'scheduler',

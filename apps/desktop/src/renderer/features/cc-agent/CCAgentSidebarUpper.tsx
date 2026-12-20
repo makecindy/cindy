@@ -44,7 +44,7 @@ import { useNavigate, useMatch, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
-import { isTeammateOwnInboxTask } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateInboxTask } from '../../../shared/sessionInbox';
 
 import { cn } from '@/lib/utils';
 import { useStableCallback } from '@/hooks/useStableCallback';
@@ -1621,7 +1621,7 @@ function ExpandedView({
     () => filterInboxSessions(statusIndependentSidebarSessions),
     [filterInboxSessions, statusIndependentSidebarSessions],
   );
-  const isInboxTeammateTask = isTeammateOwnInboxTask;
+  const isInboxTeammateTask = isTeammateInboxTask;
   const inboxGroups = useProjectGroups(inboxSourceSessions, projectAliases.aliases, true,
     undefined, localPlatform, undefined, projectAliasMembers);
 

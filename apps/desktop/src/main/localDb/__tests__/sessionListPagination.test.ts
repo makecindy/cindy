@@ -33,6 +33,22 @@ it.each([
   } finally { sqlite.close(); }
 });
 
+it('projects the latest user message origin for inbox classification', async () => {
+  const sqlite = new Database(':memory:');
+  try {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec("INSERT INTO sessions (id,status,source,updated_at,created_at) VALUES ('scheduler','active','scheduler',2,1)");
+    sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,?)")
+      .run('input', 'input', 'scheduler', 'user', 'continue', JSON.stringify({ origin: { kind: 'orca' } }), 2);
+    const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
+    const [row] = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
+    expect(projectSessionReadResult(flattenSessionReadRow(row)).lastUserMessageOrigin).toBe('orca');
+  } finally { sqlite.close(); }
+});
+
 it('pages the actual list query across tied timestamps without skipping or repeating rows', async () => {
   const sqlite = new Database(':memory:');
   try {

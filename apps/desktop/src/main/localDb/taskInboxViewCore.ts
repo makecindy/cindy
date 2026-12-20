@@ -4,7 +4,6 @@ import path from 'node:path';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
 import {
-  isTeammateOwnInboxTask,
   liveTaskPriorityRank,
   parseTurnInboxPolicy,
   taskInboxSection,
@@ -27,7 +26,6 @@ import {
   botProfiles,
   botProfileVersions,
   botSessionLinks,
-  messages,
   orcaTeams,
   orcaWorkers,
   schedules,
@@ -38,6 +36,8 @@ import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { createdSessionIds, readTaskResponsibilities } from '../maker-ipc/botTaskResponsibility.js';
 import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js';
 import { matchesVoiceTaskQuery } from '../voice-conversation/taskQuery.js';
+import { isTeammateInboxTask } from '../../shared/sessionInbox.js';
+import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 
 export type TaskInboxViewMode =
   | 'inbox'
@@ -461,20 +461,6 @@ const companionNameSql = sql<string | null>`(
   LIMIT 1
 )`;
 
-const lastUserMessageOriginSql = sql<string | null>`(
-  SELECT CASE
-    WHEN json_valid(tail.agent_meta)
-      THEN COALESCE(json_extract(tail.agent_meta, '$.origin.kind'), '')
-    ELSE ''
-  END
-  FROM messages tail
-  WHERE tail.session_id = sessions.id
-    AND tail.role = 'user'
-    AND tail.rewind_at IS NULL
-  ORDER BY tail.created_at DESC, tail.rowid DESC
-  LIMIT 1
-)`;
-
 export async function queryVisibleTaskInboxRows(
   db: DbClient['drizzle'],
   options: QueryTaskInboxRowsOptions = {},
@@ -671,17 +657,13 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
       const inputAt = canonical
         ? Math.max(row.userSendAt ?? 0, row.lastTurnEndedAt ?? 0) || null
         : row.userSendAt;
-      const manualSchedulerContinuation = row.source === 'scheduler' &&
-        typeof row.lastUserMessageOrigin === 'string' && row.lastUserMessageOrigin !== 'scheduler';
-      const isTeammateTask =
-        !canonical &&
-        !manualSchedulerContinuation &&
-        isTeammateOwnInboxTask({
-          source: row.source,
-          companion: row.companionRole ? { role: row.companionRole } : null,
-          projectDir: row.projectDir,
-          workingDir: row.workingDir,
-        });
+      const isTeammateTask = !canonical && isTeammateInboxTask({
+        source: row.source,
+        companion: row.companionRole ? { role: row.companionRole } : null,
+        projectDir: row.projectDir,
+        workingDir: row.workingDir,
+        lastUserMessageOrigin: row.lastUserMessageOrigin,
+      });
       const following = !isArchived && (followingIds ? followingIds.has(row.id) : false);
       const quietRun = !isArchived && activity?.inflightSilenced === true;
       const projectMuted = !isArchived && deps.isProjectMuted?.(row) === true;

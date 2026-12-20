@@ -121,6 +121,7 @@ export type SessionRowWithCount = SessionRow & {
   archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
+  lastUserMessageOrigin?: string | null;
   imChannel?: string | null;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
@@ -297,6 +298,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     activeTurnStartedAt: row.activeTurnStartedAt ?? null,
     lastTurnEndedAt: row.lastTurnEndedAt ?? null,
     lastTurnInboxPolicy: parseTurnInboxPolicy(row.lastTurnInboxPolicy),
+    ...(typeof row.lastUserMessageOrigin === 'string' ? { lastUserMessageOrigin: row.lastUserMessageOrigin } : {}),
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
     _count: { messages: row.messageCount },
