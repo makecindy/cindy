@@ -232,7 +232,7 @@ async function fixture(context: TestContext, omit: readonly string[] = []) {
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 16);
+  assert.equal(entries.length, 17);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const offered = entries.filter(item => !omit.includes(item.channel));
   const token = randomUUID();
@@ -727,7 +727,7 @@ test('SSH reads reject non-native dispatch, unknown fields and held requests', a
   f.hold();
   for (const [channel, args] of calls) await denied(await page.call(channel, [...args]));
   assert.equal(f.probe.dispatches, 0);
-  assert.ok(!entries.some(item => item.channel === 'maker:remote-ssh:sync-codex-auth'));
+  assert.equal(entries.find(item => item.channel === 'maker:remote-ssh:sync-codex-auth')?.access, 'write');
   for (const directory of SSH_PROJECT_DIRECTORY_IPC) {
     assert.ok(entries.includes(directory));
     await denied(await page.call(directory.channel, [{ ...alias, path: project }]));
