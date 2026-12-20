@@ -111,6 +111,40 @@ describe('network-recovery continuation', () => {
 
 
 describe('provider group computer switch', () => {
+  const sourceError = '[MODEL_SELECTION_UNAVAILABLE] The source model is unavailable.';
+  const agentSwitch = { from: 'Fixture source', to: 'Fixture destination', cause: 'unavailable' };
+
+  it.each([
+    ['live', { live: true }],
+    ['neutral', {}],
+    ['succeeded', { outcome: 'succeeded' }],
+    ['failed', { outcome: 'failed' }],
+  ] as const)('keeps a confirmed source switch %s without the previous interruption', (state, flags) => {
+    const presentation = getMobileAutoResumePresentation({
+      recoveryAction: 'switch-source', agentSwitch, error: sourceError, ...flags,
+    });
+
+    expect(presentation.state).toBe(state);
+    expect(presentation.info.agentSwitch).toEqual(agentSwitch);
+    expect(presentation.info.error).toBeUndefined();
+    expect(presentation.summary).toBeUndefined();
+    expect(presentation.canExpand).toBe(false);
+  });
+
+  it('keeps the earlier reason if the switch was not confirmed or its action is unknown', () => {
+    const cases = [
+      { recoveryAction: 'switch-source' },
+      { recoveryAction: 'switch-source', agentSwitch: { from: 'Fixture source', cause: 'unavailable' } },
+      { agentSwitch },
+      { recoveryAction: 'retry-source', agentSwitch },
+    ];
+    for (const data of cases) {
+      const presentation = getMobileAutoResumePresentation({ ...data, error: sourceError });
+      expect(presentation.info.error).toBe(sourceError);
+      expect(presentation.canExpand).toBe(true);
+    }
+  });
+
   it('reads the switch carried by a desktop auto-continue record', () => {
     expect(readMobileAutoResumeInfo({
       reason: 'usage-limit-reset',

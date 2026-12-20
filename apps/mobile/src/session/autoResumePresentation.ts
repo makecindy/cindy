@@ -90,6 +90,7 @@ export function readMobileAutoResumeInfo(data?: Record<string, unknown>): Mobile
   const maxAttempts = suppressAttempts ? undefined : number(data?.maxAttempts);
   const sessionTotal = suppressAttempts || recoveryAction ? undefined : number(data?.sessionTotal);
   const agentSwitch = readAgentSwitch(data?.agentSwitch);
+  const switchedAwayFromSource = recoveryAction === 'switch-source' && agentSwitch !== undefined;
   const agentReconnect = readAgentReconnect(data?.agentReconnect);
   const groupSwitch = readGroupSwitch(data?.groupSwitch);
   const groupSwitchPending = readGroupSwitch(data?.groupSwitchPending);
@@ -102,7 +103,7 @@ export function readMobileAutoResumeInfo(data?: Record<string, unknown>): Mobile
     ...(agentReconnect ? { agentReconnect } : {}),
     ...(groupSwitch ? { groupSwitch } : {}),
     ...(groupSwitchPending ? { groupSwitchPending } : {}),
-    ...(!groupSwitchPending && typeof data?.error === 'string' && data.error.trim()
+    ...(!groupSwitchPending && !switchedAwayFromSource && typeof data?.error === 'string' && data.error.trim()
       ? { error: data.error }
       : {}),
     ...(attempt !== undefined ? { attempt } : {}),
