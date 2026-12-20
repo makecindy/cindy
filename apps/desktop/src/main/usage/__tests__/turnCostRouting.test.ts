@@ -154,6 +154,75 @@ describe('turn cost routing regression', () => {
     });
   });
 
+
+
+  it('keeps observed concrete-model pricing when aliasing auto usage', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({
+        model: 'auto/deepseek-v4.1-flash',
+        inputTokensDelta: 1_000_000,
+      })],
+      pricing(quote('group/auto-deepseek-v4-1-flash', 2, 5)),
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      source: 'gateway',
+      money: { amount: 2, kind: 'actual-cost' },
+    });
+  });
+
+  it('keeps observed SDK cost when auto and concrete model deltas overlap', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 3 }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      source: 'sdk',
+      money: { amount: 3, kind: 'actual-cost' },
+    });
+    expect(result.turnMoney).toMatchObject({ amount: 3, currency: 'USD' });
+  });
   it('deduplicates aggregate auto usage across independent main requests', () => {
     const result = resolveClaudeTurnCostSinks(
       [delta({
