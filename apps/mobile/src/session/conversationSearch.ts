@@ -1,4 +1,5 @@
 import { isSharedTaskPeer, type SharedTaskListItem } from '@cindy/device-link';
+import type { HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { indexOwnedSharedHomeSessions, isSharedHomeSession } from './sharedHomeGroup';
 import {
   enforceExplicitConversationSearchResponse,
@@ -85,9 +86,14 @@ export function conversationSearchOriginsFromDeviceModels(
 export function cachedHomeSearchOrigins(
   sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName'>[],
   devices: readonly ConversationSearchDeviceModel[],
-  options: { directoryPending: boolean; selectedDeviceId?: string | null; revokedDeviceIds: ReadonlySet<string> },
+  options: {
+    rosterState: HomeDeviceRosterState;
+    budgetExpired: boolean;
+    selectedDeviceId?: string | null;
+    revokedDeviceIds: ReadonlySet<string>;
+  },
 ): ConversationSearchDeviceOrigin[] {
-  if (!options.directoryPending) return [];
+  if (options.budgetExpired || (options.rosterState !== 'none' && options.rosterState !== 'partial')) return [];
   const knownDevices = new Set(devices.map(device => device.deviceId));
   const origins = new Map<string, ConversationSearchDeviceOrigin>();
   for (const session of sessions) {

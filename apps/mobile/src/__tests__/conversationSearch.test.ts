@@ -169,6 +169,25 @@ it('filters visible cached Home sessions while the device directory is pending',
   expect(result.projects.flatMap(project => project.sessions.map(item => item.session.id))).toEqual(['match']);
 });
 
+it.each([
+  ['partial', false, ['match']],
+  ['complete', false, []],
+  ['cleared', false, []],
+  ['partial', true, []],
+] as const)('filters cached tasks with a %s directory and expired budget %s', (rosterState, budgetExpired, expected) => {
+  const sessions = [
+    session({ id: 'match', title: 'Cached', agentKind: 'codex' }),
+    session({ id: 'other', title: 'Other', agentKind: 'cc' }),
+  ];
+  const cachedOrigins = cachedHomeSearchOrigins(sessions, [], {
+    rosterState, budgetExpired, revokedDeviceIds: new Set(),
+  });
+  const sessionFilter = createHomeSearchSessionFilter([], { agentKind: 'codex', status: 'active' },
+    Date.now(), { projects: 'all', cachedOrigins });
+  const home = buildMobileHomePresentation({ sessions, searchQuery: '', statusFilter: 'all', sessionFilter });
+  expect(home.projects.flatMap(project => project.sessions.map(item => item.session.id))).toEqual(expected);
+});
+
 it('scopes pending cached devices without reviving known hard-cleared devices', () => {
   const sessions = [
     session({ id: 'a', title: 'A', agentKind: 'codex' }),
@@ -184,12 +203,12 @@ it('scopes pending cached devices without reviving known hard-cleared devices', 
     { deviceId: 'revoked', name: 'Revoked', canOpen: false, state: 'access_revoked' as const },
     { deviceId: 'offline', name: 'Offline', canOpen: false, state: 'offline' as const },
   ];
-  const cacheOptions = { directoryPending: true, revokedDeviceIds: new Set(['marked']) };
+  const cacheOptions = { rosterState: 'none' as const, budgetExpired: false, revokedDeviceIds: new Set(['marked']) };
   const cached = cachedHomeSearchOrigins(sessions, devices, cacheOptions);
   expect(cached.map(origin => origin.deviceId).sort()).toEqual(['dev-a', 'dev-b']);
   expect(cachedHomeSearchOrigins(sessions, devices, { ...cacheOptions, selectedDeviceId: 'dev-a' })
     .map(origin => origin.deviceId)).toEqual(['dev-a']);
-  expect(cachedHomeSearchOrigins(sessions, devices, { ...cacheOptions, directoryPending: false })).toEqual([]);
+  expect(cachedHomeSearchOrigins(sessions, devices, { ...cacheOptions, rosterState: 'complete' })).toEqual([]);
 
   const liveOrigins = conversationSearchOriginsFromDeviceModels(devices);
   expect(liveOrigins.map(origin => origin.deviceId)).toEqual(['offline']);

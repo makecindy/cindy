@@ -2684,11 +2684,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   ), [deviceModels, selectedDeviceId, unresponsiveDevices]);
   const cachedSearchOrigins = useMemo(() => cachedHomeSearchOrigins(
     excludeOrcaWorkerSessions(sessions), deviceModels, {
-      directoryPending: !hasSyncedOnce && !directoryBudgetObservedExpired,
+      rosterState: deviceRosterState,
+      budgetExpired: directoryBudgetObservedExpired,
       selectedDeviceId,
       revokedDeviceIds: revokedDevices,
     },
-  ), [sessions, deviceModels, hasSyncedOnce, directoryBudgetObservedExpired, selectedDeviceId, revokedDevices]);
+  ), [sessions, deviceModels, deviceRosterState, directoryBudgetObservedExpired, selectedDeviceId, revokedDevices]);
   const homeSearchOrigins = useMemo(() => [...searchOrigins, ...cachedSearchOrigins], [searchOrigins, cachedSearchOrigins]);
   const searchProjects = useMemo(
     () => listConversationSearchProjects(
