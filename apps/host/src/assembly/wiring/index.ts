@@ -1,5 +1,6 @@
 import { wireAccountRestoredNotice, type AccountRestoredNoticeServices } from './account-restored-notice.js';
 import { wireAccountsCompanions, type AccountsCompanionsServices } from './accounts-companions.js';
+import { wireAnalytics, type AnalyticsServices } from './analytics.js';
 import { wireAutomation, type AutomationServices } from './automation.js';
 import { wireCatalogsCredentials, type CatalogsCredentialsServices } from './catalogs-credentials.js';
 import { wireCore, type CoreServices } from './core.js';
@@ -82,6 +83,7 @@ type HostWiringServices =
   & Wave4GroupRoomsServices
   & Wave4ImPairingServices
   & Wave4ImRegionalServices
+  & AnalyticsServices
   & Wave4ImSettingsServices
   & Wave4MaintenanceServices
   & Wave4MarketServices
@@ -107,6 +109,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireCore(ports),
     ...wireAccountRestoredNotice(ports),
     ...wireAccountsCompanions(ports),
+    ...wireAnalytics(ports),
     ...wireCatalogsCredentials(ports),
     ...wireDatabaseMaintenance(ports),
     ...wireDeviceLinkSettingsObservation(ports),

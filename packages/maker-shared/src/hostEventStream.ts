@@ -1,3 +1,4 @@
+import { bindModelProgress } from './hostModelProgress.js';
 import type { HostIpcOwnerStamp } from './hostIpcRegistry.js';
 
 export type HostRecoveryReason = 'initial' | 'restarted' | 'history-lost' | 'invalid-cursor' | 'legacy';
@@ -160,6 +161,7 @@ export function createHostMarketInstallProgressFrame(input: Omit<HostMarketInsta
 }
 
 export interface HostWallpaperStream {
+  readonly models?: ReturnType<typeof bindModelProgress>['subscribe'];
   readonly windowChallenge?: string;
   readonly streamId: string;
   readonly signal: AbortSignal;
@@ -195,7 +197,9 @@ function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, heade
     for (const target of targets.values()) target.remove();
     for (const target of marketTargets.values()) target.remove();
   }, { once: true });
+  const models = bindModelProgress(streamId, { dataOwnerId, ownerGeneration }, signal, current, validDownload);
   port.onReady({
+    models: models.subscribe,
     streamId, signal, windowChallenge: headers.get('x-cindy-window-challenge') ?? undefined,
     subscribe(documentId, downloadId, documentSignal, receive) {
       const key = documentId + '/' + downloadId;
@@ -226,6 +230,7 @@ function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, heade
     },
   });
   return {
+    model: models.receive,
     wallpaper(frame: HostWallpaperProgressFrame) {
       if (frame.streamId === streamId && frame.ownerStamp.dataOwnerId === dataOwnerId
         && frame.ownerStamp.ownerGeneration === ownerGeneration && current())
@@ -313,6 +318,10 @@ export function startHostEventStream(input: {
       if (!versioned) notify('connected', 'legacy');
       const decode = createHostFrameDecoder(frame => {
         if (abort.signal.aborted) return;
+        if (frame.type === 'host_model_progress') {
+          try { progress?.model(frame); } catch (error) { input.onError?.(error); }
+          return;
+        }
         if (frame.type === 'host_wallpaper_progress') {
           const parsed = progress && parseHostWallpaperProgress(frame);
           if (parsed) {
