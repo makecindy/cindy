@@ -16,7 +16,8 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { modelGroupCandidateKey, modelGroupSourceKey, modelGroupWeight, type ModelGroupAlignmentActivityWindow, type ModelGroupAlignmentDetails, type ModelGroupAlignmentPlanView, type ModelGroupAlignmentTaskView, type ModelGroupRoute, type ModelGroupSourceRoute, type ModelGroupStrategy } from '../../../shared/modelGroups';
+import type { ModelGroupAlignmentActivityWindow, ModelGroupAlignmentDetails, ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView, ModelGroupRoute, ModelGroupSourceRoute, ModelGroupStrategy } from '../../../shared/modelGroups';
+import { modelGroupAlignmentRevision } from '../../../shared/modelGroupAlignmentRevision';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { describeProviderTaskTarget, localProviderTaskIndex, recordedProviderTaskSource, type ProviderTaskRouteIndex } from './providerTaskRows';
 import { ProviderTaskListPanel } from './ProviderTasksInUse';
@@ -141,30 +142,13 @@ function readActivityWindow(storageKey: string): ModelGroupAlignmentActivityWind
 }
 
 function alignmentRevision(revision: object): string | object {
-  const sourceRoute = 'sources' in revision && Array.isArray(revision.sources) ? revision as ModelGroupSourceRoute : null;
-  const modelRoute = 'candidates' in revision && Array.isArray(revision.candidates) ? revision as ModelGroupRoute : null;
-  const route = sourceRoute ?? modelRoute;
-  if (!route) return revision;
-  const exceptions = route.exceptions?.map(({ when, use }) => when.type === 'hours'
-    ? [when.type, when.from, when.to, when.days, use === 'vision' ? use : use.routeId]
-    : [when.type]);
-  return JSON.stringify([
-    route.strategy, route.autoSwitch !== false, route.reservePercent, route.effort, exceptions ?? [],
-    sourceRoute?.sources.map(source => [
-      modelGroupSourceKey(source), !!source.off, modelGroupWeight(source.weight), source.tier ?? 'primary',
-      !!source.sameModelsOnly, !!source.allowCredits,
-    ]),
-    sourceRoute?.accountSettings?.map(account => [
-      modelGroupSourceKey(account), account.off, account.weight, account.tier, account.allowCredits,
-    ]) ?? [],
-    sourceRoute?.sourceOrder ?? [],
-    modelRoute?.candidates.map(candidate => [
-      modelGroupCandidateKey(candidate), !!candidate.off, modelGroupWeight(candidate.weight), candidate.tier ?? 'primary',
-      candidate.effort, !!candidate.allowCredits, candidate.via && [
-        candidate.via.key, candidate.via.strategy, candidate.via.weight, candidate.via.tier, candidate.via.reservePercent,
-      ],
-    ]),
-  ]);
+  if ('sources' in revision && Array.isArray(revision.sources)) {
+    return modelGroupAlignmentRevision(revision as ModelGroupSourceRoute);
+  }
+  if ('candidates' in revision && Array.isArray(revision.candidates)) {
+    return modelGroupAlignmentRevision(revision as ModelGroupRoute);
+  }
+  return revision;
 }
 
 export function ModelGroupAlignment({ routeId, strategy, revision, sourceLabels, sourceDisplay, taskRouteIndex }: {
