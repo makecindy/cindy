@@ -10,6 +10,7 @@ import { chromium } from 'playwright-core';
 import {
   beginAppSessionBoundary,
   commitVolatileAppSession,
+  getActiveDataOwnerPushStamp,
   LOCAL_DATA_OWNER_ID,
 } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
@@ -28,6 +29,8 @@ import { createHostGhostManager } from '../plugins-installed.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
+import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
+import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-window.js';
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
@@ -45,7 +48,9 @@ interface SubstitutePage {
 
 function installSandboxSubstitute(t: TestContext) {
   const pages: SubstitutePage[] = [];
-  const delivered: Array<{ type?: string; callId?: string }> = [];
+  const delivered: Array<{ type?: string; callId?: string; entryLoaded?: boolean }> = [];
+  let entryGate: Promise<void> | null = null;
+  let entryHeld: (() => void) | null = null;
   const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
   let contexts = 0;
   let contextsClosed = 0;
@@ -74,6 +79,7 @@ function installSandboxSubstitute(t: TestContext) {
             let loadUrl = '';
             let binding: ((source: { page: unknown; frame: unknown }, kind: string, payload?: unknown) => Promise<unknown>) | null = null;
             let scriptCalls = 0;
+            let entryLoaded = false;
             const frame = { url: () => loadUrl };
             const page = {
               on() {},
@@ -85,11 +91,16 @@ function installSandboxSubstitute(t: TestContext) {
               async goto(url: string) { loadUrl = url; },
               async addScriptTag() {
                 scriptCalls += 1;
-                if (scriptCalls === 2) notifyLoaded(page);
+                if (scriptCalls === 2) {
+                  if (entryGate) entryHeld?.();
+                  await entryGate;
+                  entryLoaded = true;
+                  notifyLoaded(page);
+                }
               },
               async evaluateHandle() {
                 return { async evaluate(_deliver: unknown, envelope: { type?: string; callId?: string }) {
-                  if (envelope && typeof envelope === 'object') delivered.push(envelope);
+                  if (envelope && typeof envelope === 'object') delivered.push({ ...envelope, entryLoaded });
                   return true;
                 } };
               },
@@ -109,6 +120,12 @@ function installSandboxSubstitute(t: TestContext) {
   return {
     pages,
     delivered,
+    holdEntryScripts() {
+      let release!: () => void;
+      entryGate = new Promise(resolve => { release = resolve; });
+      const held = new Promise<void>(resolve => { entryHeld = resolve; });
+      return { held, release: () => { entryGate = null; entryHeld = null; release(); } };
+    },
     waitForPage(count: number): Promise<SubstitutePage> {
       if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
       return new Promise(resolve => { waiters.push({ count, resolve }); });
@@ -126,6 +143,8 @@ async function createRuntimeFixture(
     maintenance?: { closed: boolean; assertAccepting(): void };
     assertWritable?: () => void;
     sessionContext?: { routeGeneration: string; sample: { usedTokens: number; sampledAt: number; contextWindow: number } };
+    changeChecks?: boolean | 'on-demand';
+    windowOpens?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -183,14 +202,46 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+    ...(opts.changeChecks ? { agent: { checks: true } } : {}),
+    ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
-  const installed = await manager.install(archive, { namespace: 'local', uiCapabilityApproved: true });
+  const installed = await manager.install(archive, {
+    namespace: 'local', uiCapabilityApproved: true, ...(opts.changeChecks ? { checksCapabilityApproved: true } : {}),
+  });
   assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
+  let providerId: string | null = null;
+  if (opts.changeChecks) {
+    db.exec(`CREATE TABLE messages (
+      id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT
+    )`);
+    const provider = await manager.install(await writeTestCindyPackage(path.join(profile, 'check-provider.cindy'), {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'check-provider', name: 'Check Provider', kind: 'chip',
+      version: '1.0.0', entry: 'main.js', launch: opts.changeChecks === 'on-demand' ? 'on-demand' : 'resident', panel: { html: 'panel.html' },
+      agent: { checks: true, checkSources: ['inbox'] },
+    }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' }),
+    { namespace: 'local', uiCapabilityApproved: true, checksCapabilityApproved: true });
+    assert.ok('ghost' in provider && provider.ghost, JSON.stringify(provider));
+    providerId = installedGhostStoragePart(provider.ghost);
+  }
 
   let desktopHeld = false;
   const pushes: Array<{ channel: string; payload: unknown }> = [];
+  const clock = { now: 100_000 };
+  const broker = opts.windowOpens ? createHostConfirmations({ current: () => true, onRegistered() {} }) : null;
+  if (broker) cleanup.after(() => broker.close());
+  const admission = {
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: () => false,
+    assertWritable() { if (desktopHeld) throw new Error(HOLD_MESSAGE); },
+    profileHoldGeneration: () => 0,
+  };
+  const pluginWindowPrompts = broker
+    ? withPluginWindowOpens(createHostPluginWindowPrompts({
+      confirmations: broker, admission, lease: () => null, readOwnerStamp: getActiveDataOwnerPushStamp,
+    }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now })
+    : undefined;
   const runtime = await createHostPluginRuntime({
     profileDir: profile,
     ownerId,
@@ -210,8 +261,25 @@ async function createRuntimeFixture(
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish(channel, payload) { pushes.push({ channel, payload }); },
+    ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
   });
   cleanup.after(() => runtime.close());
+  const windowPushes: Array<{ document: string; channel: string; payload: Record<string, unknown> }> = [];
+  const connection = broker?.connect('local', () => false);
+  function openWindow(document: string, windowRole: 'main' | 'secondary', owner = getActiveDataOwnerPushStamp()) {
+    assert.ok(connection);
+    const sender = Object.assign((event: { channel: string; payload: Record<string, unknown> }) => {
+      windowPushes.push({ document, channel: event.channel, payload: event.payload });
+      return true;
+    }, { bindWindow: () => ({ windowRole, connectionGeneration: 1 }) });
+    const registration = connection.registerDocument(document, owner, sender as never);
+    assert.ok(registration);
+    assert.ok(registration.bindAuthenticatedRequest({
+      caller: 'local', callerDocument: document, nativeHostInstance: 'instance', owner,
+      signal: t.signal, assertCallerAuthorized() {}, registerReplyCheck() {}, onReplyFinished() {},
+    } as never));
+    return registration;
+  }
 
   return {
     profile,
@@ -222,7 +290,11 @@ async function createRuntimeFixture(
     runtime,
     id,
     ghost: installed.ghost,
+    providerId,
     pushes,
+    windowPushes,
+    openWindow,
+    clock,
     setHeld(next: boolean) { desktopHeld = next; },
   };
 }
@@ -1338,4 +1410,263 @@ test('pending origin belongs to one endorsed call and is retired with the dispat
     if (path !== 'finished') await finish();
     if (first) assert.throws(first.check);
   }
+});
+
+async function changeCheckPages(t: TestContext, f: Awaited<ReturnType<typeof createRuntimeFixture>>, browser: ReturnType<typeof installSandboxSubstitute>) {
+  const loaded = browser.waitForPage(2);
+  await f.runtime.reconcile();
+  await loaded;
+  const pageOf = async (id: string | null) => {
+    for (const page of browser.pages) {
+      if ((await page.send('ping') as { id?: string }).id === id) return page;
+    }
+    return assert.fail(`no page for ${id}`);
+  };
+  const caller = await pageOf(f.id);
+  const provider = await pageOf(f.providerId);
+  const checks = createGhostPageBridge({ ping: () => caller.send('ping') as never, send: payload => caller.send('send', payload) }).api.checks;
+  const nextPush = async (seen: number) => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const pushes = browser.delivered.filter(item => item.type === 'change-check') as Array<{ requestId: string; source: string }>;
+      if (pushes.length > seen) return pushes[seen]!;
+      t.signal.throwIfAborted();
+      if (Date.now() > deadline) return assert.fail('the provider was never asked');
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  };
+  return { caller, provider, checks, nextPush };
+}
+
+test('plugin change checks ask the provider once and accept only its own answer', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { caller, provider, checks, nextPush } = await changeCheckPages(t, f, browser);
+  const at = Date.now() - 600_000;
+  f.db.prepare('INSERT INTO messages (id, session_id, role, created_at, rewind_at, agent_meta) VALUES (?, ?, ?, ?, NULL, ?)')
+    .run('m1', 'sess-active', 'user', at, '{}');
+
+  const listed = await checks.list() as { ok: boolean; providers: Array<{ providerId: string; sources: string[] }> };
+  assert.equal(listed.ok, true);
+  assert.deepEqual(listed.providers.find(item => item.providerId === f.providerId)?.sources, ['inbox']);
+  assert.deepEqual(listed.providers.find(item => item.providerId === '@cindy/local-history')?.sources, ['cindy']);
+
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: iso(at - 60_000), to: iso(at + 60_000) };
+  const history = { providerId: '@cindy/local-history', source: 'cindy', from: iso(at - 60_000), to: iso(at + 60_000) };
+  const quiet = { ...history, from: iso(at + 60_000), to: iso(at + 120_000) };
+  const probing = checks.probe([inbox, history, quiet, inbox]);
+  const push = await nextPush(0);
+  assert.equal(push.source, 'inbox');
+  assert.deepEqual(await caller.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'unchanged' }), { ok: true },
+    'another plugin cannot answer for the provider');
+  assert.deepEqual(await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'changed' }), { ok: true });
+  assert.deepEqual(await probing, { ok: true, results: [
+    { ...inbox, state: 'changed' }, { ...history, state: 'changed' }, { ...quiet, state: 'unchanged' }, { ...inbox, state: 'changed' },
+  ] });
+  assert.deepEqual(await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'unchanged' }), { ok: true });
+  assert.equal(browser.delivered.filter(item => item.type === 'change-check').length, 1, 'the same check reaches the provider once');
+  assert.deepEqual(await checks.probe([inbox]), { ok: false, errorCode: 'RATE_LIMITED' });
+});
+
+test('pending plugin change checks end as unknown at once when Desktop takes over the profile', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { provider, checks, nextPush } = await changeCheckPages(t, f, browser);
+  const now = Date.now();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: new Date(now - 120_000).toISOString(), to: new Date(now - 60_000).toISOString() };
+  const probing = checks.probe([inbox]).then(value => value, error => error);
+  const push = await nextPush(0);
+  const started = Date.now();
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  const settled = await probing as { ok?: boolean; results?: Array<{ state: string }> };
+  assert.ok(Date.now() - started < 10_000, 'the caller is released without waiting for the 20 second timeout');
+  assert.ok(settled.ok !== true || settled.results?.[0]?.state === 'unknown', JSON.stringify(settled));
+  await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'changed' }).catch(() => undefined);
+  assert.equal(browser.delivered.filter(item => item.type === 'change-check').length, 1, 'nothing is asked again after the takeover');
+  assertSlowFsObserved(t);
+});
+
+test('pending plugin change checks end as unknown at once when the account switches', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { checks, nextPush } = await changeCheckPages(t, f, browser);
+  const now = Date.now();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: new Date(now - 120_000).toISOString(), to: new Date(now - 60_000).toISOString() };
+  const probing = checks.probe([inbox]).then(value => value, error => error);
+  await nextPush(0);
+  const started = Date.now();
+  const releaseBoundary = beginAppSessionBoundary();
+  try {
+    const settled = await probing as { ok?: boolean; results?: Array<{ state: string }> };
+    assert.ok(Date.now() - started < 10_000, 'the caller is released without waiting for the 20 second timeout');
+    assert.ok(settled.ok !== true || settled.results?.[0]?.state === 'unknown', JSON.stringify(settled));
+  } finally {
+    releaseBoundary();
+  }
+});
+
+test('plugin change checks refuse a caller without the checks approval', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const checks = createGhostPageBridge({ ping: () => page.send('ping') as never, send: payload => page.send('send', payload) }).api.checks;
+  assert.deepEqual(await checks.list(), { ok: false, errorCode: 'PERMISSION_DENIED' });
+  assert.deepEqual(await page.send('send', { type: 'change-check-result', requestId: 'nope', state: 'changed' }), { ok: true });
+  assert.equal(browser.delivered.some(item => item.type === 'change-check'), false);
+});
+
+test('the Cindy history change check never reads another account database', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { checks } = await changeCheckPages(t, f, browser);
+  const other = new Database(':memory:');
+  other.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, orca_role TEXT);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+    INSERT INTO sessions VALUES ('other-session', 'active', 'desktop', NULL);
+  `);
+  const at = Date.now() - 600_000;
+  other.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, ?)').run('o1', 'other-session', 'user', at, '{}');
+  const otherClient = createDbClientForHandle({ db: other, drizzle: drizzle(other, { schema }) });
+  setCurrentDbClient(otherClient, 'someone-else');
+  try {
+    const history = { providerId: '@cindy/local-history', source: 'cindy',
+      from: new Date(at - 60_000).toISOString(), to: new Date(at + 60_000).toISOString() };
+    assert.deepEqual(await checks.probe([history]), { ok: true, results: [{ ...history, state: 'unknown' }] });
+  } finally {
+    clearCurrentDbClient(otherClient);
+    setCurrentDbClient(f.dbClient, f.ownerId);
+    other.close();
+  }
+});
+
+test('plugin schedule, task view and preview requests open once in the original main window with its focused task', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { windowOpens: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const bridge = createGhostPageBridge({ ping: () => page.send('ping') as never, send: payload => page.send('send', payload) });
+  f.openWindow('doc-side', 'secondary');
+  f.openWindow('doc-main', 'main');
+  f.runtime.noteDocumentFocus('doc-side', 'sess-archived');
+  f.runtime.noteDocumentFocus('doc-main', 'sess-active');
+
+  assert.deepEqual(await bridge.api.taskView({ peek: true }), { ok: true, sessionId: 'sess-active' });
+  assert.equal(f.windowPushes.length, 0, 'peeking reads the original window focus without opening anything');
+  assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
+  assert.deepEqual(await bridge.api.taskView({ sessionId: 'sess-worker' }), { ok: true, sessionId: 'sess-worker' });
+  assert.deepEqual(await bridge.api.taskView({ focus: true }), {
+    ok: false, errorCode: 'HOST_NOT_READY', message: '任务导航尚未就绪',
+  }, 'switching tasks needs window navigation the Host does not have yet');
+  assert.deepEqual(await bridge.api.preview({ url: 'https://example.test/a', reuseExisting: true }), { ok: true });
+  assert.equal((await bridge.api.preview({ url: 'https://example.test/b' }) as { errorCode?: string }).errorCode, 'RATE_LIMITED');
+  f.clock.now += 10_000;
+  assert.equal((await bridge.api.preview({ url: 'https://elsewhere.test/' }) as { errorCode?: string }).errorCode, 'URL_NOT_ALLOWED');
+  assert.equal((await bridge.api.preview({ url: 'https://example.test/c', mobilePageId: 'phone-page' }) as { errorCode?: string }).errorCode,
+    'HOST_NOT_READY', 'a phone page has no original desktop window on the Host');
+  assert.deepEqual(await bridge.api.agent.requestSchedule({ name: 'Daily digest', prompt: 'Summarize', intervalMs: 1 }), { ok: true });
+  assert.equal((await bridge.api.agent.requestSchedule({ name: 'Again', prompt: 'Again' }) as { errorCode?: string }).errorCode, 'RATE_LIMITED');
+
+  assert.ok(f.windowPushes.every(push => push.document === 'doc-main'), 'nothing reaches the secondary window');
+  assert.deepEqual(f.windowPushes.map(push => push.channel),
+    ['ghosts:task-view-open', 'ghosts:task-view-open', 'ghosts:preview-open', 'ghosts:schedule-draft']);
+  const [view, explicit, preview, draft] = f.windowPushes.map(push => push.payload);
+  assert.equal(view!.instanceId, f.id);
+  assert.equal(view!.sessionId, 'sess-active');
+  assert.deepEqual((view!.usageActivation as Record<string, unknown>).owner, getActiveDataOwnerPushStamp());
+  assert.equal((view!.usageActivation as Record<string, unknown>).kind, 'task-view');
+  assert.equal(explicit!.sessionId, 'sess-worker');
+  assert.deepEqual(preview, { ghostId: f.id, name: 'Pipe Plugin', sessionId: 'sess-active', url: 'https://example.test/a', reuseExisting: true });
+  assert.equal(draft!.ghostId, 'pipe-plugin');
+  assert.equal(draft!.name, 'Daily digest');
+  assert.ok(String(draft!.prompt).startsWith('Summarize'));
+  assert.ok(typeof draft!.requestId === 'string' && draft!.requestId.length > 0);
+  assert.ok(Number(draft!.intervalMs) >= 60_000, 'the Host keeps the Desktop minimum interval suggestion');
+});
+
+test('plugin window opens fail closed without the original main window, under a hold, across accounts or after retirement', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { windowOpens: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const bridge = createGhostPageBridge({ ping: () => page.send('ping') as never, send: payload => page.send('send', payload) });
+  const unavailable = (result: unknown) => (result as { ok?: boolean; errorCode?: string }).ok === false
+    && (result as { errorCode?: string }).errorCode === 'HOST_NOT_READY';
+
+  f.openWindow('doc-side', 'secondary');
+  f.runtime.noteDocumentFocus('doc-side', 'sess-active');
+  assert.ok(unavailable(await bridge.api.taskView()), 'a secondary window never stands in for the main window');
+  assert.ok(unavailable(await bridge.api.taskView({ sessionId: 'sess-active' })));
+  assert.ok(unavailable(await bridge.api.agent.requestSchedule({ name: 'n', prompt: 'p' })));
+  f.clock.now += 20_000;
+  const stamp = getActiveDataOwnerPushStamp();
+  f.openWindow('doc-other-account', 'main', { dataOwnerId: 'someone-else', ownerGeneration: stamp.ownerGeneration });
+  assert.ok(unavailable(await bridge.api.taskView({ sessionId: 'sess-active' })), 'another account main window is never used');
+  f.clock.now += 20_000;
+
+  const main = f.openWindow('doc-main', 'main');
+  f.runtime.noteDocumentFocus('doc-main', 'sess-active');
+  f.setHeld(true);
+  const held = await bridge.api.agent.requestSchedule({ name: 'n', prompt: 'p' }).then(value => value, error => error);
+  assert.notDeepEqual(held, { ok: true }, 'a held profile never opens an automation draft');
+  f.setHeld(false);
+  f.clock.now += 20_000;
+
+  main.retire();
+  assert.ok(unavailable(await bridge.api.taskView({ sessionId: 'sess-active' })), 'a retired original window is never replaced');
+  f.clock.now += 20_000;
+  const reopened = f.openWindow('doc-main-2', 'main');
+  f.runtime.noteDocumentFocus('doc-main-2', 'sess-active');
+  assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
+
+  const releaseBoundary = beginAppSessionBoundary();
+  try {
+    const switching = await bridge.api.taskView().then(value => value, error => error);
+    assert.notDeepEqual(switching, { ok: true, sessionId: 'sess-active' }, 'an account switch stops the open');
+  } finally {
+    releaseBoundary();
+  }
+  reopened.retire();
+
+  assert.deepEqual(f.windowPushes.map(push => `${push.document}:${push.channel}`), ['doc-main-2:ghosts:task-view-open'],
+    'only the request with a live original main window reached a window, exactly once');
+  assertSlowFsObserved(t);
+});
+
+test('checks sent together to a provider that has not started yet all wait until it is ready', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: 'on-demand' });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const caller = await loaded;
+  assert.equal((await caller.send('ping') as { id?: string }).id, f.id);
+  const checks = createGhostPageBridge({ ping: () => caller.send('ping') as never, send: payload => caller.send('send', payload) }).api.checks;
+
+  const entry = browser.holdEntryScripts();
+  const providerStarted = browser.waitForPage(2);
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const at = Date.now() - 600_000;
+  const first = { providerId: f.providerId!, source: 'inbox', from: iso(at - 60_000), to: iso(at) };
+  const second = { providerId: f.providerId!, source: 'inbox', from: iso(at), to: iso(at + 60_000) };
+  const probing = checks.probe([first, second]);
+  await entry.held;
+  entry.release();
+  const provider = await providerStarted;
+
+  const deadline = Date.now() + 10_000;
+  let pushes: Array<{ requestId: string; entryLoaded?: boolean }> = [];
+  while ((pushes = browser.delivered.filter(item => item.type === 'change-check') as typeof pushes).length < 2) {
+    if (Date.now() > deadline) return assert.fail('both checks must reach the started provider');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(pushes.every(push => push.entryLoaded), 'every check arrives after the provider can handle it');
+  for (const push of pushes) {
+    assert.deepEqual(await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'changed' }), { ok: true });
+  }
+  assert.deepEqual(await probing, { ok: true, results: [{ ...first, state: 'changed' }, { ...second, state: 'changed' }] });
 });
