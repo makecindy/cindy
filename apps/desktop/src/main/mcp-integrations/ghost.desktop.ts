@@ -25,6 +25,7 @@ import { createGhostGateway } from './ghost.js';
 import { executeAgentPluginOperation, observeLoadedPluginVersion, prepareAgentPluginUninstall } from '../cindy-brain/index.js';
 import { createRemotePluginAgent } from './remotePluginAgent.js';
 import { readPluginRosterOptions } from '../plugin-usage/current.js';
+import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
 export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
 export { appendPluginMarketDiscoveryPolicy, PLUGIN_MARKET_DISCOVERY_POLICY } from './ghost.js';
 
@@ -43,8 +44,7 @@ const gateway = createGhostGateway({
   createTaskInstallConsentPrompt: (...args) => createTaskInstallConsentPrompt(...args),
   getBotAuthorizationService: (...args) => getBotAuthorizationService(...args),
   isBotAuthorizationSession: (...args) => isBotAuthorizationSession(...args),
-  statRemoteDelivery: async (host, workdir, relPath) => (await import('../file-browser/remote-deps.js'))
-    .getRemoteFileBrowser().request(host, 'stat', { workdir, relPath }),
+  statRemoteDelivery: (host, workdir, relPath) => getRemoteFileBrowser().request(host, 'stat', { workdir, relPath }),
   publishImage: (...args) => publishImage(...args),
   getSessionFsSnapshot: (...args) => getSessionFsSnapshot(...args),
   getGhostCardService: (...args) => getGhostCardService(...args),

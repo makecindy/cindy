@@ -160,7 +160,6 @@ export async function sharedTaskReferencesFile(
         const delivered = extractTurnFiles('deliver_files', text);
         if (delivered.length && !isDeliveryTool(toolName)) continue;
         const saved = extractTurnFiles('ghost_call', text);
-        // A receipt is only trusted when the paired tool identity (including a bare name plus mcpToolName) emits it.
         const receiptTool = extractTurnFiles(toolName, text).length > 0;
         if (saved.length && !delivered.length && !receiptTool) continue;
         if (!receiptTool && descriptor.kind !== 'mcp' && descriptor.kind !== 'dynamic') continue;
