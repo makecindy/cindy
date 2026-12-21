@@ -153,3 +153,21 @@ it('keeps a silently completed task out of Pending from its persisted last-turn 
   expect(taskInboxSection({ lastTurnInboxPolicy: null }, idle, now)).toBe('inbox');
   expect(taskInboxSection({ lastTurnInboxPolicy: 'bogus' as never }, idle, now)).toBe('inbox');
 });
+
+it('preserves an unhandled non-silent delivery when a later silent round completes', () => {
+  const now = Date.parse('2026-12-17T03:00:00Z');
+  const task = {
+    lastActivityAt: '2026-12-17T02:59:00Z',
+    inboxHandledAt: null,
+    lastTurnInboxPolicy: 'silent' as const,
+  };
+  const signals = {
+    running: false,
+    waiting: false,
+    quietRun: true,
+    projectMuted: true,
+  };
+  expect(taskInboxSection(task, signals, now)).toBe('inbox');
+  expect(taskInboxSection({ ...task, inboxHandledAt: '2026-12-17T03:00:00Z' }, signals, now)).toBeNull();
+  expect(taskInboxSection(task, { ...signals, teammate: true }, now)).toBeNull();
+});

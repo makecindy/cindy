@@ -84,6 +84,8 @@ export function taskInboxSection(
   if (signals.waiting) return 'inbox';
   if (signals.running) return 'working';
   const turnInboxPolicy = signals.turnInboxPolicy ?? parseTurnInboxPolicy(task.lastTurnInboxPolicy);
+  const hasUnhandledInboxDelivery = task.inboxHandledAt !== undefined && !taskInboxHandled(task);
+  if (!signals.teammate && turnInboxPolicy === 'silent' && hasUnhandledInboxDelivery) return 'inbox';
   if (signals.teammate || turnInboxPolicy === 'silent' ||
       (signals.projectMuted && turnInboxPolicy !== 'notify')) return null;
   if (signals.unread) return 'inbox';
