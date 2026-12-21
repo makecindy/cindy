@@ -309,9 +309,18 @@ describe('desktop hybrid voice input', () => {
   });
 
   describe('HybridAsrProvider desktop integration', () => {
-    it.each(['final', 'empty', 'timeout', 'interrupted', 'confirmed', 'corrected'] as const)(
+    it.each([
+      ['final', '明天'],
+      ['empty', '明天'],
+      ['timeout', '明天'],
+      ['interrupted', '明天'],
+      ['confirmed', '明天上午'],
+      ['corrected', '明天下午'],
+      ['split during finish', '明天'],
+      ['confirmed during finish', '明天上午'],
+    ] as const)(
       'keeps a split macOS preview visible but only submits the current speech snapshot (%s)',
-      async (mode) => {
+      async (mode, expected) => {
         vi.useFakeTimers();
         const transport = createFakeTransport();
         __macOnDeviceAsrTesting.reset(transport);
@@ -339,9 +348,13 @@ describe('desktop hybrid voice input', () => {
           const sessionId = transport.appended[0]!.sessionId;
           const callbacks = transport.callbacksBySession.get(sessionId)!;
           callbacks.onTranscript({ sessionId, text: '明天上午', settled: '', pending: '明天上午', isFinal: false });
-          callbacks.onTranscript({
+          const split = () => callbacks.onTranscript({
             sessionId, text: '明天上午', settled: '明天', pending: '上午', submissionText: '明天', isFinal: false,
           });
+          const confirm = () => callbacks.onTranscript({
+            sessionId, text: '明天上午', settled: '明天上午', pending: '', isFinal: false,
+          });
+          if (mode !== 'split during finish') split();
           expect(drafts.at(-1)).toBe('明天上午');
           cloud.emit({ type: 'error', message: 'offline', at: Date.now() });
           expect(drafts.every(text => text === '明天上午')).toBe(true);
@@ -350,23 +363,25 @@ describe('desktop hybrid voice input', () => {
           let finishLate!: (text: string) => void;
           if (mode === 'final') transport.setFinishText('明天');
           if (mode === 'corrected') transport.setFinishText('明天下午');
-          if (mode === 'confirmed') {
-            callbacks.onTranscript({ sessionId, text: '明天上午', settled: '明天上午', pending: '', isFinal: false });
-          }
+          if (mode === 'confirmed') confirm();
           if (mode === 'interrupted') callbacks.onError({ sessionId, reason: 'recognition' });
-          if (mode === 'timeout') {
+          const timesOut = mode === 'timeout' || mode === 'split during finish' || mode === 'confirmed during finish';
+          if (timesOut) {
             vi.mocked(transport.finishSession).mockReturnValueOnce(new Promise(resolve => { finishLate = resolve; }));
           }
           const stopping = controller.stop();
-          if (mode === 'timeout') {
+          if (timesOut) {
             await vi.advanceTimersByTimeAsync(1199);
+            expect(transport.finishSession).toHaveBeenCalledWith(sessionId, 1200);
+            if (mode === 'split during finish') split();
+            if (mode === 'confirmed during finish') confirm();
             expect(submitted).toEqual([]);
             await vi.advanceTimersByTimeAsync(1);
           }
           await stopping;
-          expect(submitted).toEqual([mode === 'confirmed' ? '明天上午' : mode === 'corrected' ? '明天下午' : '明天']);
+          expect(submitted).toEqual([expected]);
 
-          if (mode === 'timeout') {
+          if (timesOut) {
             await controller.start();
             const [nextId, next] = [...transport.callbacksBySession.entries()][0]!;
             next.onTranscript({ sessionId: nextId, text: '第二轮', settled: '', pending: '第二轮', isFinal: false });
@@ -374,7 +389,7 @@ describe('desktop hybrid voice input', () => {
             await vi.advanceTimersByTimeAsync(0);
             expect(drafts.at(-1)).toBe('第二轮');
             await controller.stop();
-            expect(submitted).toEqual(['明天', '第二轮']);
+            expect(submitted).toEqual([expected, '第二轮']);
           }
         } finally {
           await hybrid.dispose();

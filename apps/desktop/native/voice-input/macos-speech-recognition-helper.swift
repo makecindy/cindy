@@ -39,6 +39,28 @@ struct TranscriptSnapshot: Equatable, Sendable {
   }
 }
 
+struct SpeechTranscriptStream {
+  enum Phase { case listening, finishing, closed }
+  private(set) var phase: Phase = .listening
+  private var snapshot = TranscriptSnapshot()
+
+  mutating func update(_ next: TranscriptSnapshot) -> Bool {
+    guard phase != .closed, snapshot != next else { return false }
+    snapshot = next
+    return true
+  }
+
+  mutating func finishInput() {
+    if phase == .listening { phase = .finishing }
+  }
+
+  @discardableResult
+  mutating func close() -> String {
+    phase = .closed
+    return snapshot.submission
+  }
+}
+
 private final class OneShotBuffer: @unchecked Sendable {
   private var buffer: AVAudioPCMBuffer?
   init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
@@ -315,8 +337,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
   private let lock = NSLock()
   private var continuation: AsyncStream<AVAudioPCMBuffer>.Continuation?
   private var work: Task<Void, Never>?
-  private var transcript = TranscriptSnapshot()
-  private var stopped = false
+  private var transcript = SpeechTranscriptStream()
 
   init?(
     sessionId: String,
@@ -359,11 +380,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
       let reader = Task {
         try await ModernSpeechBackend.merge(lanes) { [weak self] next in
           guard let self else { return }
-          let active = self.lock.withLock { () -> Bool in
-            guard self.transcript != next else { return false }
-            self.transcript = next
-            return !self.stopped
-          }
+          let active = self.lock.withLock { self.transcript.update(next) }
           if active {
             emitJSON(next.transcriptEvent(sessionId: self.sessionId))
           }
@@ -393,7 +410,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
         pump.cancel()
         reader.cancel()
         for analyzer in analyzers { await analyzer.cancelAndFinishNow() }
-        let shouldReport = self?.lock.withLock { !(self?.stopped ?? true) } ?? false
+        let shouldReport = self?.lock.withLock { self?.transcript.phase == .listening } ?? false
         if shouldReport {
           emitJSON([
             "type": "error",
@@ -407,7 +424,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
 
   func append(pcm16: Data) {
     guard !pcm16.isEmpty else { return }
-    let target = lock.withLock { stopped ? nil : continuation }
+    let target = lock.withLock { continuation }
     guard let target, let buffer = makeInt16Buffer(data: pcm16, format: inputFormat) else { return }
     if let converter {
       if let converted = converter.convert(buffer) {
@@ -420,7 +437,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
 
   func finish(timeoutMs: Double) async -> String {
     let (cont, task) = lock.withLock { () -> (AsyncStream<AVAudioPCMBuffer>.Continuation?, Task<Void, Never>?) in
-      stopped = true
+      transcript.finishInput()
       let c = continuation
       continuation = nil
       return (c, work)
@@ -429,12 +446,12 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
     if let task {
       await waitForTask(task, upToMs: timeoutMs)
     }
-    return lock.withLock { transcript.submission }
+    return lock.withLock { transcript.close() }
   }
 
   func cancel() {
     let (cont, task) = lock.withLock { () -> (AsyncStream<AVAudioPCMBuffer>.Continuation?, Task<Void, Never>?) in
-      stopped = true
+      transcript.close()
       let c = continuation
       continuation = nil
       let t = work
