@@ -13,7 +13,8 @@ export const PROVIDER_SHARE_LINKED_JOIN_NOTES = {
   eligible: 'eligible() 对应桌面 guestEligible（Agent-Net 开启且在线、不是自建中继、有官方服务、不要求加密专用、安全存储可用）；缺省视为不满足，什么都不做。',
   authority: '登记前捕获统一写权并核对，属主答复后写入前再核对；拿不到写权就不发登记，按暂时失败退避。退出加入在拿不到写权或落盘失败时只改内存并记墓碑，重开存储后仍保持退出。',
   superseded: '属主答复回来时，最新一轮已收列表里该分享已不再有效（不在列表、不是 active、成员或宿主设备变了），就丢弃答复，不写入；同一时间只登记一个分享。属主换了由写入时的核对拒绝。',
-  relink: '同一种子重新登记由 L3 在宿主连续不可用时调用；按分享限频 5 分钟、同时只发一次，宿主须在线。属主收到登记会替换来宾双钥并让旧授权失效，所以发登记前先捕获并核对统一写权，拿不到就返回 failed、不发；属主答复后先复核同一份写权，失效就不改存储、不唤醒，退出或换路由都用这一份写权落盘。',
+  relink: '同一种子重新登记由 L3 在宿主连续不可用时调用；按分享限频 5 分钟、同时只发一次，宿主须在线。属主收到登记会替换来宾双钥并让旧授权失效，所以发登记前先捕获并核对统一写权，拿不到就返回 failed、不发；属主答复后先复核同一份写权，失效就不改存储、不唤醒，退出或换路由都用这一份写权落盘。L3 调用时带上它那条连接的链接，存储里同一分享的种子、成员或路由已变就跳过。',
+  leave: 'L3 的租约被拒后调 leave 退出加入，并带上那条连接的链接；只有存储里同一分享的种子、成员和路由都相同才退出，换过属主或重新登记过的链接不受旧答复影响。',
 } as const;
 
 export type ShareInvoke = (agentDeviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
@@ -75,6 +76,7 @@ export type LinkedRelinkOutcome =
   | { outcome: 'rate-limited'; retryAt: number };
 
 const short = (id: string) => id.slice(0, 8);
+const sameJoined = (a: JoinedLink, b: JoinedLink) => a.seed === b.seed && a.memberId === b.memberId && sameLinkedRoute(a.route, b.route);
 
 export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoinContext<S>) {
   const memory = new WeakMap<S, JoinState>();
@@ -209,11 +211,12 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
     return drive();
   }
 
-  async function relink(shareId: string): Promise<LinkedRelinkOutcome> {
+  async function relink(shareId: string, expected?: JoinedLink): Promise<LinkedRelinkOutcome> {
     const s = ctx.tryOpen();
     if (!s) return { outcome: 'skipped' };
     const js = joinState(s);
     const link = s.vault.joined.find(j => j.shareId === shareId);
+    if (expected && (!link || !sameJoined(link, expected))) return { outcome: 'skipped' };
     const invoke = js.poll?.invoke;
     const at = ctx.now();
     if (!link || !invoke || !eligible() || js.hostOnline.get(shareId) !== true || js.relinking.has(shareId)
@@ -284,6 +287,12 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
     return until !== undefined && until > ctx.now();
   }
 
+  function leave(shareId: string, expected: JoinedLink) {
+    const s = ctx.tryOpen();
+    const link = s?.vault.joined.find(j => j.shareId === shareId);
+    if (s && link && sameJoined(link, expected)) forget(s, joinState(s), shareId, true);
+  }
+
   function isGuest(shareId: string): boolean {
     const s = ctx.tryOpen();
     return !!s && eligible() && s.vault.joined.some(j => j.shareId === shareId);
@@ -294,5 +303,5 @@ export function createLinkedJoiner<S extends LinkedVaultSession>(ctx: LinkedJoin
     return s ? s.vault.joined.map(link => Object.freeze({ ...link, route: Object.freeze({ ...link.route }) })) : [];
   }
 
-  return { linkReceived, drive, relink, noteExecutor: noteExecutorOf, notedExecutor, isGuest, joined };
+  return { linkReceived, drive, relink, leave, noteExecutor: noteExecutorOf, notedExecutor, isGuest, joined };
 }
