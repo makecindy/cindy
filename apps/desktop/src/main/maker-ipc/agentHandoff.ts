@@ -553,6 +553,16 @@ function isWhitespaceCharacter(value: string | undefined): boolean {
   return value !== undefined && value.trim() === '';
 }
 
+type FailedPathMarker = { at: number; extension: '.test.' | '.spec.' };
+
+function nextFailedPathMarker(line: string, start: number): FailedPathMarker | undefined {
+  const testAt = line.indexOf('.test.', start);
+  const specAt = line.indexOf('.spec.', start);
+  if (testAt < 0 && specAt < 0) return undefined;
+  if (specAt < 0 || (testAt >= 0 && testAt < specAt)) return { at: testAt, extension: '.test.' };
+  return { at: specAt, extension: '.spec.' };
+}
+
 function failedPathHintFromLine(line: string): string | undefined {
   let failAt = line.indexOf('FAIL');
   while (failAt >= 0) {
@@ -570,23 +580,20 @@ function failedPathHintFromLine(line: string): string | undefined {
     failAt = line.indexOf('FAIL', failAt + 4);
   }
 
-  for (const extension of ['.test.', '.spec.']) {
-    let markerAt = line.indexOf(extension);
-    while (markerAt >= 0) {
-      const suffixStart = markerAt + extension.length;
-      if (isWordCharacter(line[suffixStart])) {
-        let suffixEnd = suffixStart + 1;
-        while (suffixEnd < line.length && isWordCharacter(line[suffixEnd])) suffixEnd++;
-        let tokenStart = markerAt;
-        while (tokenStart > 0 && !isWhitespaceCharacter(line[tokenStart - 1])) tokenStart--;
-        if (tokenStart < markerAt) return truncate(line.slice(tokenStart, suffixEnd), 80);
-      }
-      markerAt = line.indexOf(extension, markerAt + extension.length);
+  let marker = nextFailedPathMarker(line, 0);
+  while (marker) {
+    const suffixStart = marker.at + marker.extension.length;
+    if (isWordCharacter(line[suffixStart])) {
+      let suffixEnd = suffixStart + 1;
+      while (suffixEnd < line.length && isWordCharacter(line[suffixEnd])) suffixEnd++;
+      let tokenStart = marker.at;
+      while (tokenStart > 0 && !isWhitespaceCharacter(line[tokenStart - 1])) tokenStart--;
+      if (tokenStart < marker.at) return truncate(line.slice(tokenStart, suffixEnd), 80);
     }
+    marker = nextFailedPathMarker(line, marker.at + marker.extension.length);
   }
   return undefined;
 }
-
 function extractFailedPathHints(text: string): string[] {
   const hints: string[] = [];
   for (const line of text.split('\n')) {
