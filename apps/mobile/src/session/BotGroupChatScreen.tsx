@@ -1,5 +1,5 @@
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
-import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
+import { CHAT_LOAD_MAX_BACKFILL_PAGES, type ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { activeBotGroupSlowmodeSeconds, canPostNewBotGroupTopic, canStopBotGroupSpeaker, resolveBotGroupTimelineEntryModes, type BotGroupChatMode, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import { canMentionAllInBotGroup, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupWorkRow } from './BotGroupWorkArea';
@@ -226,6 +226,7 @@ const PLAN_ACTION_FAILED: Record<MobilePlanAction, string> = {
 
 type PlanPending = { planId: string; action: MobilePlanAction | 'edit' };
 const STICK_TO_BOTTOM_PX = 48;
+const THREAD_ENTRY_CONTEXT_PX = 64;
 const REPLY_AVATAR_GAP = 10;
 const COMPACT_BUBBLE_MAX_CHARS = 140;
 
@@ -318,6 +319,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     boundary?: BotGroupUnreadBoundary | null;
     entryMessageId?: string | null;
     entrySettled?: boolean;
+    threadPageCursors?: Set<number>;
     awaitingEntryLayout?: boolean;
   }>({ owner: '' });
   const [savedRead, setSavedRead] = useState<{ visit: typeof mainUnread.current; at: number | null } | null>(null);
@@ -677,6 +679,32 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     }
     visit.entrySettled = visit.boundary !== undefined && (!separate || page.loaded);
   }
+  let earlierThreadPage: number | undefined;
+  if (group && threadRootId && !direct && !messageId && !visit.entrySettled) {
+    const readBefore = initialRead.current.sequence;
+    const index = readBefore === undefined ? -1 : firstUnreadThreadReplyIndex(group.messages, threadRootId, readBefore);
+    const id = index < 0 ? null : group.messages[index]!.id;
+    if (id !== visit.entryMessageId) {
+      visit.entryMessageId = id;
+      visit.awaitingEntryLayout = !!id;
+      stickToBottom.current = !id;
+    }
+    if (readBefore !== undefined && chat.verified !== false) {
+      if (chat.loadOlder && tailFloor != null && BigInt(tailFloor) > BigInt(readBefore) + BigInt(1)
+        && (visit.threadPageCursors?.has(tailFloor) || (visit.threadPageCursors?.size ?? 0) < CHAT_LOAD_MAX_BACKFILL_PAGES)) {
+        earlierThreadPage = tailFloor;
+      } else {
+        visit.entrySettled = true;
+      }
+    }
+  }
+  useEffect(() => {
+    if (earlierThreadPage === undefined || !focused || !chat.online || chat.loadingOlder || !chat.loadOlder || visit.entrySettled) return;
+    const cursors = visit.threadPageCursors ??= new Set<number>();
+    if (cursors.has(earlierThreadPage)) return;
+    cursors.add(earlierThreadPage);
+    void chat.loadOlder().catch(() => { visit.entrySettled = true; });
+  }, [earlierThreadPage, focused, chat.online, chat.loadingOlder, chat.loadOlder, visit]);
   const warmLatestViewport = useRef({
     owner: '',
     measuredGroup: null as typeof latestGroup,
@@ -1502,7 +1530,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [separate, page.loaded, waitingForEntryPosition, latestGroup, warmLatestOwner, warmLatestKey]);
   const showWarmLatest = separate && page.loaded && !waitingForEntryPosition && !!latestGroup && warmLatestOwner === warmLatestKey;
   const latestEntryMessageId = isReading ? null : visit.entryMessageId;
-  const latestOpenAtEnd = isReading || reading.dismissed;
+  const latestOpenAtEnd = isReading || reading.dismissed || (!!threadRootId && !messageId && !visit.entryMessageId);
   const latestScrollHandlersRef = useRef({
     onScroll: (_event: NativeSyntheticEvent<NativeScrollEvent>) => {},
     onScrollEndDrag: (_event: NativeSyntheticEvent<NativeScrollEvent>) => {},
@@ -1609,7 +1637,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const latestTimelineScroll = useMemo<GroupTimelineScrollConfig>(() => ({
     entryMessageId: latestEntryMessageId,
     openAtEnd: latestOpenAtEnd,
-    entryTopInset: floatingHeader ? headerHeight : 0,
+    entryTopInset: (floatingHeader ? headerHeight : 0) + (threadRootId ? THREAD_ENTRY_CONTEXT_PX : 0),
     listRef: scrollRef,
     renderScrollComponent: renderGroupScroll,
     onMessageUnmount: latestMessageUnmount,
@@ -2143,6 +2171,11 @@ async function logNativeMentionAfterFlash(list: LegendListRef, node: NativeMessa
   });
 }
 
+function firstUnreadThreadReplyIndex(messages: readonly BotGroupMessageView[], threadRootId: string, readBefore: string) {
+  return messages.findIndex(message => message.threadRootId === threadRootId && message.isSelf === false
+    && message.kind === 'message' && BigInt(message.serverSequence ?? String(message.sequence)) > BigInt(readBefore));
+}
+
 const FrozenPane = memo(
   function FrozenPane({ children }: { frozen: boolean; children: ReactNode }) { return children; },
   (_prev, next) => next.frozen,
@@ -2497,8 +2530,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   const firstNewId = useMemo(() => {
     if (threadRootId) {
       if (readBefore === undefined) return null;
-      const firstNew = messages.findIndex(message => message.threadRootId === threadRootId && message.isSelf === false
-        && message.kind === 'message' && BigInt(message.serverSequence ?? String(message.sequence)) > BigInt(readBefore));
+      const firstNew = firstUnreadThreadReplyIndex(messages, threadRootId, readBefore);
       const firstReply = messages.findIndex(message => message.threadRootId === threadRootId);
       return firstNew >= 0 && firstNew > firstReply ? messages[firstNew]!.id : null;
     }
