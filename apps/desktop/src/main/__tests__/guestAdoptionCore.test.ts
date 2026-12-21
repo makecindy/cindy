@@ -326,6 +326,18 @@ describe('resolveGuestAdoption', () => {
     expect(transferNativeSubscriptions).toHaveBeenCalledTimes(3);
   });
 
+  it('clears leftover copy records on later starts if the app quit right after finishing', async () => {
+    const { deps } = harness();
+    await resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL });
+    vi.mocked(deps.forgetCopiedOwnerFiles).mockClear();
+    vi.mocked(deps.discardCopiedOwnerFiles).mockClear();
+
+    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({ kind: 'adopted' });
+
+    expect(deps.forgetCopiedOwnerFiles).toHaveBeenCalledWith(OWNER);
+    expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+  });
+
   it('falls back to the existing behaviour when there is nothing to ask', async () => {
     const { deps } = harness({ readGuestDataOwner: () => ({ status: 'claimed', ownerId: 'owner-b' }) });
     await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({ kind: 'not-applicable' });

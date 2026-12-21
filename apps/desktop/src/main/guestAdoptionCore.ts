@@ -337,6 +337,7 @@ export async function resolveGuestAdoption(
     if (record.nativeTransferPending && settleNativeSubscriptions(deps, ownerId, selection)) {
       writeRecord(deps, ownerId, 'adopted', selection);
     }
+    await deps.forgetCopiedOwnerFiles(ownerId).catch(() => undefined);
     return { kind: 'adopted' };
   }
   if (record?.status === 'adopting' && record.selection) {

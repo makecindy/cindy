@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import {
@@ -25,6 +25,7 @@ function write(file: string, contents: string): void {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -84,7 +85,13 @@ describe('guest adoption files', () => {
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(true);
     fs.appendFileSync(
       owner('guest-adoption-copied-files.jsonl'),
-      `${JSON.stringify({ copy: guest('model-groups.json') })}\n${JSON.stringify(guest('model-groups.json'))}\nnot-json\n`,
+      [
+        JSON.stringify({ copy: guest('model-groups.json'), stage: guest('model-groups.json') }),
+        JSON.stringify({ copy: owner('model-groups.json'), stage: owner('model-groups.json') }),
+        JSON.stringify(guest('model-groups.json')),
+        'not-json',
+        '',
+      ].join('\n'),
     );
 
     await discardGuestOwnerFileCopies(userData, 'owner-a');
@@ -94,12 +101,13 @@ describe('guest adoption files', () => {
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
     expect(fs.existsSync(owner('maker-memory', '-work-app', 'project_notes.md'))).toBe(false);
     expect(fs.existsSync(owner('guest-adoption-copied-files.jsonl'))).toBe(false);
+    expect(fs.existsSync(owner('guest-adoption-staging'))).toBe(false);
     expect(fs.readFileSync(guest('model-groups.json'), 'utf8')).toBe('guest-groups');
     expect(countOwnerMemoryFiles(userData, 'owner-a')).toBe(0);
     await expect(discardGuestOwnerFileCopies(userData, 'owner-a')).resolves.toBeUndefined();
   });
 
-  it('records each copy before making it, so nothing is copied without a way back', async () => {
+  it('never publishes a copy it could not record', async () => {
     const userData = root();
     const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
     const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
@@ -108,31 +116,46 @@ describe('guest adoption files', () => {
 
     await expect(
       copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true }),
-    ).rejects.toMatchObject({ code: 'EISDIR' });
-    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+    ).rejects.toThrow();
 
-    fs.rmSync(owner('guest-adoption-copied-files.jsonl'), { recursive: true });
-    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
-    const lines = fs
-      .readFileSync(owner('guest-adoption-copied-files.jsonl'), 'utf8')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line) as unknown);
-    expect(lines).toEqual([{ copy: owner('user-memory', 'user_role.md') }]);
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
   });
 
-  it('never undoes a file that was already there when the copy raced it', async () => {
+  it('only shows a copied file once it is complete, so a retry after a crash finishes it', async () => {
     const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
     const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
-    write(owner('user-memory', 'user_role.md'), 'owner-memory');
-    write(
-      owner('guest-adoption-copied-files.jsonl'),
-      `${JSON.stringify({ copy: owner('user-memory', 'user_role.md') })}\n${JSON.stringify({ keep: owner('user-memory', 'user_role.md') })}\n`,
-    );
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    vi.spyOn(fs.promises, 'link').mockRejectedValueOnce(Object.assign(new Error('fixture'), { code: 'EIO' }));
 
+    await expect(
+      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true }),
+    ).rejects.toMatchObject({ code: 'EIO' });
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+  });
+
+  it('never undoes a file the account wrote itself while the copy was in flight', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    const link = fs.promises.link.bind(fs.promises);
+    vi.spyOn(fs.promises, 'link').mockImplementationOnce(async (existing, created) => {
+      write(String(created), 'owner-memory');
+      return link(existing, created);
+    });
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
     await discardGuestOwnerFileCopies(userData, 'owner-a');
 
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('owner-memory');
+    expect(fs.existsSync(owner('guest-adoption-staging'))).toBe(false);
   });
 
   it('keeps copied files once the adoption finishes', async () => {
@@ -147,5 +170,6 @@ describe('guest adoption files', () => {
 
     expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
     expect(fs.existsSync(owner('guest-adoption-copied-files.jsonl'))).toBe(false);
+    expect(fs.existsSync(owner('guest-adoption-staging'))).toBe(false);
   });
 });
