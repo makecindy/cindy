@@ -34,7 +34,7 @@ sources:
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
 verified: 2026-12-20
-verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
+verifiedRevision: 16e5dd6fbf3ad818b7b02262f7785340bef73df1
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
