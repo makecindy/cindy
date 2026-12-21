@@ -356,6 +356,23 @@ test('a staged Agent switch counts toward the task revision before setModel writ
   assert.equal(data<PluginTaskView>(await f.send({ kind: 'get', taskId: 'ptask-1' })).revision, before.revision);
 });
 
+test('setModel still refuses a device-bound task whose pending selection points at this Host', async t => {
+  let f!: Awaited<ReturnType<typeof fixture>>;
+  const fake = fakeRuntime(() => f);
+  f = await fixture(t, { runtime: fake.runtime });
+  fake.pending.set('ptask-remote', {
+    agentKind: 'claude-code', agentDeviceId: null, model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'high', fastMode: false,
+  });
+  const task = data<PluginTaskView>(await f.send({ kind: 'get', taskId: 'ptask-remote' }));
+  assert.equal(task.resolvedConfig.agentDeviceId, undefined);
+  const opus = { agentKind: 'cc', providerId: 'xd', model: 'claude-opus-4-6', effort: 'high', fastMode: false };
+  const refused = failure(await f.send({ kind: 'setModel', taskId: 'ptask-remote', expectedRevision: task.revision, route: opus }));
+  assert.equal(refused.code, 'UNSUPPORTED_CAPABILITY');
+  assert.equal(fake.writes.length, 0);
+  assert.deepEqual([f.row('ptask-remote').agent_device_id, f.row('ptask-remote').model], ['device-2', 'claude-sonnet-4-6']);
+  assert.equal(fake.pending.get('ptask-remote')?.model, 'claude-sonnet-4-6');
+});
+
 test('setModel stops when write authority moves away before the runtime write', async t => {
   let f!: Awaited<ReturnType<typeof fixture>>;
   const { runtime, writes } = fakeRuntime(() => f, { beforeWrite() { f.state.writable = false; } });

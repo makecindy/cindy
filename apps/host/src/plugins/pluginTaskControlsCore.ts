@@ -1,4 +1,5 @@
 import { connectedProvidersForAgent } from '@cindy/model-providers';
+import { eq } from 'drizzle-orm';
 import {
   isGhostCardModelRouteAvailable,
   isPluginModelPickerRouteAvailable,
@@ -8,6 +9,7 @@ import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-bra
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/localDb/archiveBusyGuard.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { builtinAgentKindOrNull } from '../../../desktop/src/main/maker-host/engineKind.js';
 import type { createSessionControlService } from '../../../desktop/src/main/maker-ipc/sessionControlService.js';
 import { openPluginTask } from '../../../desktop/src/main/maker-ipc/pluginTaskCore.js';
@@ -185,13 +187,12 @@ export function preparePluginTaskModelChange(input: ControlInput & {
   const { pluginId, request, check } = input;
   if (!isLocalRoute(request.route)) unsupported();
   const writer = hostTaskRuntimeWriter(input.control, async id => {
-    const view = await input.readSession(id);
     check();
-    return view ? {
-      agentKind: view.resolvedConfig.agentKind,
-      providerId: view.resolvedConfig.providerId || null,
-      agentDeviceId: view.resolvedConfig.agentDeviceId ?? null,
-    } : null;
+    const [row] = await input.client.drizzle.select({
+      agentKind: sessions.agentKind, providerId: sessions.providerId, agentDeviceId: sessions.agentDeviceId,
+    }).from(sessions).where(eq(sessions.id, id)).limit(1);
+    check();
+    return row ?? null;
   });
   const service = controlService(input, {
     async resolveRoute(_id, route) {
