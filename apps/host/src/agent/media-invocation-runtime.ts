@@ -19,6 +19,9 @@ import {
 } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { ServerApiError, type ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
 import { prepareGatewayMediaBillingWith } from '../../../desktop/src/main/usage/gatewayMediaBillingCore.js';
+import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
+import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
+import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
 import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
@@ -34,7 +37,7 @@ export interface HostMediaInvocationPorts {
   holdGeneration(): number;
 }
 
-function captureWriter(holdGeneration: () => number): () => void {
+export function captureHostMediaWriter(holdGeneration: () => number): () => void {
   const captured = getCurrentDbClientSnapshot();
   if (!captured) throw new MediaDownloadError('CONNECTION_UNAVAILABLE', '当前账号的本地数据尚未就绪');
   const hold = holdGeneration();
@@ -105,11 +108,17 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
         return write();
       },
       rebroadcastTodaySpend: () => {},
-      sessionTurn: null,
+      sessionTurn: {
+        captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
+        refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
+        broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
+        broadcastSchedulerChanged: () => {},
+        broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
+      },
     }, input),
   });
   return createHostImageMediaGate({
     invoke: (request: CindyMediaToolRequest, context) => callCindyMedia(request, context),
-    captureWriter: () => captureWriter(() => ports.holdGeneration()),
+    captureWriter: () => captureHostMediaWriter(() => ports.holdGeneration()),
   });
 }
