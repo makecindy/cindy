@@ -8,7 +8,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate, type Location } 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiffPanelShell } from '@/components/diff-panel/DiffPanelShell';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SettingsView } from '../SettingsView';
 import '../VoiceInputSection';
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
@@ -43,6 +43,7 @@ vi.mock('@/features/cloud-settings/CloudInstanceAccess', () => ({
   useCloudInstanceAccess: () => auth.cloudAccess,
 }));
 vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalDataOwnerGeneration: () => getDataOwnerGeneration().generation,
   useAuth: () => ({ mode: auth.mode, dataOwnerId: auth.dataOwnerId, user: auth.user }),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -116,7 +117,6 @@ vi.mock('../AboutSection', () => ({ AboutSection: Stub }));
 vi.mock('../WorktreeRecycleCard', () => ({ WorktreeRecycleCard: Stub }));
 vi.mock('../StorageManagementCard', () => ({ StorageManagementCard: Stub }));
 vi.mock('../UserPromptSection', () => ({ UserPromptSection: Stub }));
-vi.mock('../MemorySection', () => ({ MemorySection: Stub }));
 vi.mock('../CompactionSection', () => ({ CompactionSection: Stub }));
 vi.mock('../TerminalShellSection', () => ({ TerminalShellSection: Stub }));
 vi.mock('../LinkOpenSection', () => ({ LinkOpenSection: Stub }));
@@ -150,7 +150,8 @@ vi.mock('../PiPackagesSection', () => ({
 const memoryPanel = vi.hoisted(() => ({ inDetail: false, allowLeave: true }));
 vi.mock('../MemoryEntriesPanel', async () => {
   const { useEffect } = await import('react');
-  return { MemoryEntriesPanel: ({ backRef, leaveRef, initialTask }: {
+  return { MemoryEntriesPanel: ({ backRef, leaveRef, initialTask, onBack }: {
+    onBack: () => void;
     backRef: { current: (() => Promise<boolean>) | null };
     leaveRef: { current: (() => Promise<boolean>) | null };
     initialTask?: { workingDir: string } | null;
@@ -164,7 +165,10 @@ vi.mock('../MemoryEntriesPanel', async () => {
       leaveRef.current = async () => memoryPanel.allowLeave;
       return () => { leaveRef.current = null; };
     }, [leaveRef]);
-    return <p>Saved memories: {initialTask?.workingDir}</p>;
+    return <>
+      <button onClick={onBack}>Back to personalization</button>
+      <p>Saved memories: {initialTask?.workingDir}</p>
+    </>;
   } };
 });
 vi.mock('../HelpSection', () => ({
@@ -248,6 +252,10 @@ beforeEach(() => {
     disconnect() {}
   });
   vi.stubGlobal('electronAPI', { platform: 'darwin', osRelease: '23.0.0', appVersion: '1.0.0',
+    maker: {
+      memoryGet: async () => ({ enabled: true }),
+      memoryGetSettingsState: async () => ({ isCustomized: false }),
+    },
     agentIsland: { setEnabled: vi.fn(async () => ({ ok: true })), setSoundSettings: vi.fn(async () => ({ ok: true })) }, voiceInput: {
     getModelSelection: vi.fn(async () => ({ selection: { serviceMode: 'cindy', asrProvider: 'openai' } })),
     onDataChanged: () => () => {},
@@ -279,6 +287,28 @@ describe('SettingsView Escape', () => {
     renderSettings({ pathname: '/settings', state: { returnTo: '/task/team?kept=1', returnState } });
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
     await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    if (action === 'escape') pressEscape();
+    else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
+    expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(returnState));
+  });
+
+  it.each(['escape', 'back'] as const)('returns to the team after opening and closing saved memories (%s)', async action => {
+    const owner = getDataOwnerGeneration();
+    const returnState = { restoreOrcaTeam: { kind: 'enable-team', leadSessionId: 'team', owner }, retained: true };
+    renderSettings({
+      pathname: '/settings', search: '?section=collaboration',
+      state: { returnTo: '/task/team?kept=1', returnState, returnOwner: owner },
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.personalization' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.memory.entries.open' }));
+    await screen.findByText(/Saved memories/);
+    expect(location()).toBe('/settings?tab=personalization&openPanel=memory');
+
+    if (action === 'escape') pressEscape();
+    else fireEvent.click(screen.getByRole('button', { name: 'Back to personalization' }));
+    await waitFor(() => expect(location()).toBe('/settings?tab=personalization'));
+
     if (action === 'escape') pressEscape();
     else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
     await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
