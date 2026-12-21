@@ -27,10 +27,12 @@ For a newly authored Skill, validate with this Skill's `scripts/quick_validate.p
 Call `list_my_published_skills` to see the signed-in identity's allowed visibility choices and locate any existing publication; follow `next_cursor` if needed. Choose `mode: "create"` only for a new publication. Ask for visibility if the user's request does not already specify it:
 
 - `private`: only the personal owner; available to personal identities.
-- `shared`: organization sharing; available to organization identities. Ownership comes from the signed-in identity. Supply audience teams/departments only through `visible_slugs` when the user specifies those targets; do not guess identifiers or send owner selectors such as `team_slug`.
+- `shared`: organization sharing; available to organization identities. Ownership comes from the signed-in identity. It opens a confirmation card on this computer where the user chooses who on the team can see the Skill (all members, or chosen departments, members and emails); nothing is uploaded before the user confirms. Pass `audience_hint` only when the user named who should see it — `departments` (department names), `members` (member names or emails) and `emails` (full emails, including people who have not joined yet), exactly as the user said them, for example `{ "departments": ["研发部"], "members": ["张三"] }`. The host matches them to the directory; names it cannot match are shown on the card for the user to pick. Do not guess identifiers or send owner selectors such as `team_slug`.
 - `public`: public SkillHub publication, subject to review. Never infer public visibility from “upload”.
 
-Call `publish_skill` with `path`, `name`, `mode: "create"`, and `visibility`. Include an appropriate `display_name`, `summary` and `tags` when available. Use the existing user request as authorization; do not ask them to reconfirm a complete request.
+For organization identities, ask with these exact words and options: 「发布到公开市场，还是给团队使用？」 — options 「公开市场」 / 「给团队使用」.
+
+Call `publish_skill` with `path`, `name`, `mode: "create"`, and `visibility` (plus `audience_hint` for `shared` when the user named people or departments). Include an appropriate `display_name`, `summary` and `tags` when available. Use the existing user request as authorization; do not ask them to reconfirm a complete request. `CANCELLED` after a `shared` request means the user closed the card or the account changed: nothing was uploaded, so do not retry unless the user asks again. For `shared`, the result's `audience` tells whether the user chose all members or specific people; report that.
 
 ## Update a published Skill
 

@@ -594,6 +594,97 @@ describe('SkillPublishService', () => {
     });
   });
 
+  it.each([true, false])('sends a team identity audience once even when v3 support is %s', async (supported) => {
+    const { ServerApiError } = await import('../../serverApiClient');
+    serverPolicy.ownerType = 'organization';
+    serverPolicy.allowedVisibilities = ['PUBLIC', 'DEPARTMENT_SCOPED'];
+    const audience = { type: 'matchAny' as const, emails: ['future@example.com'] };
+    writeApiKeyFile();
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
+    fs.writeFileSync(
+      path.join(TEST_ROOT, 'skill', 'SKILL.md'),
+      [
+        '---',
+        'name: lark-task',
+        'description: Frontmatter description',
+        '---',
+        '',
+        '# Lark task',
+        '',
+      ].join('\n'),
+    );
+
+    const { serverApiFetch } = await import('../../serverApiClient.desktop');
+    const { computeFolderHash } = await import('../folderHash');
+    const { writeSnapshot } = await import('../snapshot');
+    const { pack } = await import('../zipPacker');
+    const { registryService } = await import('../registry');
+    const { getCurrentUserId } = await import('../../authManager');
+    const { net } = await import('electron');
+    const { SkillPublishService } = await import('../publishService.desktop');
+
+    vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
+    vi.mocked(writeSnapshot).mockResolvedValue(undefined);
+    vi.mocked(pack).mockResolvedValue({
+      buffer: Buffer.from('zip'),
+      size: 3,
+      sha256: 'zip-sha',
+      manifest: { files: [] },
+    });
+    vi.mocked(getCurrentUserId).mockReturnValue('user-1');
+    vi.mocked(registryService.getInstall).mockResolvedValue(null);
+    vi.mocked(net.fetch).mockResolvedValue({ ok: true, status: 200 } as Response);
+    vi.mocked(serverApiFetch).mockImplementation(
+      async (apiPath: string, opts?: { body?: unknown }) => {
+        if (apiPath === '/api/skills-hub/skills/publish/init') {
+          return {
+            nextVersion: '1.0.0',
+            ossKey: 'skills/lark-task/v1.0.0.zip',
+            uploadUrl: 'https://oss.example.com/skills/lark-task.zip',
+          };
+        }
+        if (apiPath === '/api/skills-hub/v3/skills/publish/commit') {
+          if (!supported) throw new ServerApiError('HTTP_404', 404, 'Not Found');
+          return {
+            slug: 'lark-task',
+            version: (opts?.body as { version: string }).version,
+            status: 'scanning',
+          };
+        }
+        throw new Error(`unexpected api path ${apiPath}`);
+      },
+    );
+
+    const service = createTestPublishService(SkillPublishService);
+    const result = await service.publish(
+      {
+        absolutePath: path.join(TEST_ROOT, 'skill'),
+        name: 'lark-task',
+        isFirstPublish: true,
+        version: '1.0.0',
+        displayName: 'Lark Task',
+        summary: 'Publish summary',
+        visibility: 'DEPARTMENT_SCOPED',
+        audience,
+        tags: ['productivity'],
+      },
+      () => {},
+    );
+
+    expect(result.success).toBe(supported);
+    if (!supported) expect(result).toMatchObject({ errorCode: 'AUDIENCE_UNSUPPORTED' });
+    expect(vi.mocked(serverApiFetch).mock.calls.filter(([url]) => url.endsWith('/publish/commit'))).toHaveLength(1);
+    expect(serverApiFetch).toHaveBeenCalledWith('/api/skills-hub/v3/skills/publish/commit', {
+      method: 'POST',
+      baseUrl: expect.any(Function),
+      logLabel: '/api/skills-hub',
+      body: expect.objectContaining({
+        visibility: 'shared',
+        visibilityAudience: audience,
+      }),
+    });
+  });
+
   it('calls writeSnapshot and syncPublishedRegistry immediately after commit succeeds', async () => {
     writeApiKeyFile();
     const skillPath = path.join(TEST_ROOT, 'skill');

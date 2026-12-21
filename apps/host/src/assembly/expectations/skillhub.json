@@ -1,3 +1,3 @@
 {
-  "replyChannels": ["skillhub:delete-published", "skillhub:set-published-visibility"]
+  "replyChannels": ["skillhub:delete-published", "skillhub:set-published-visibility", "skillhub:set-published-visibility:v2"]
 }

@@ -103,3 +103,39 @@ it.each([
   await waitFor(() => expect(hook.result.current.items).toHaveLength(1));
   expect(hook.result.current.items[0]).toMatchObject({ installedLocally: false, updateAvailable: false });
 });
+
+it('lists only my own skills under the managed filter and keeps paging past colleagues', async () => {
+  const colleague = { ...item, name: 'colleague-skill', authorId: 'colleague', isCreator: false };
+  mocks.listMarket
+    .mockReset()
+    .mockResolvedValueOnce({ success: true, items: [colleague, item], nextCursor: '2' })
+    .mockResolvedValueOnce({ success: true, items: [{ ...colleague, name: 'colleague-two' }], nextCursor: '3' })
+    .mockResolvedValueOnce({ success: true, items: [{ ...item, name: 'my-second-skill' }], nextCursor: null });
+  const hook = renderHook(() => useMarketList('mine', { initialScope: 'market' }));
+  await waitFor(() => expect(hook.result.current.loading).toBe(false));
+  expect(hook.result.current.items.map((skill) => skill.name)).toEqual([item.name, 'my-second-skill']);
+  expect(hook.result.current.hasMore).toBe(false);
+  expect(mocks.listMarket).toHaveBeenCalledTimes(3);
+  expect(mocks.listMarket.mock.calls.every(([params]) => params.mine === true)).toBe(true);
+});
+
+it('still shows colleagues\' skills outside the managed filter', async () => {
+  const colleague = { ...item, name: 'colleague-skill', authorId: 'colleague', isMine: false, isCreator: false };
+  mocks.listMarket.mockReset().mockResolvedValue({ success: true, items: [colleague, item], nextCursor: null });
+  const hook = mount();
+  await waitFor(() => expect(hook.result.current.items).toHaveLength(2));
+});
+
+it('stops filling the creator page if the server repeats a cursor', async () => {
+  const colleague = { ...item, name: 'colleague-skill', isCreator: false };
+  mocks.listMarket
+    .mockReset()
+    .mockResolvedValueOnce({ success: true, items: [colleague], nextCursor: '2' })
+    .mockResolvedValueOnce({ success: true, items: [item], nextCursor: '2' })
+    .mockResolvedValue({ success: true, items: [], nextCursor: null });
+  const hook = renderHook(() => useMarketList('mine', { initialScope: 'market' }));
+  await waitFor(() => expect(hook.result.current.loading).toBe(false));
+  expect(hook.result.current.items.map((skill) => skill.name)).toEqual([item.name]);
+  expect(hook.result.current.hasMore).toBe(false);
+  expect(mocks.listMarket).toHaveBeenCalledTimes(2);
+});

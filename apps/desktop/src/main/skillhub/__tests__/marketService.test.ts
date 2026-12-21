@@ -313,6 +313,22 @@ describe('SkillhubMarketService', () => {
     await expect(service.info('demo')).resolves.toMatchObject({ success: true, info: { name: 'demo' } });
   });
 
+  it('does not offer a department-only rewrite of an unreadable member rule', async () => {
+    const { fetch } = makeFetch([{ visibilityAudience: { type: 'matchAny', roles: ['admin'] }, audienceMode: 'all' }]);
+    await expect(new SkillhubMarketService({ fetch }).getPublishedVisibility('demo'))
+      .rejects.toMatchObject({ code: 'AUDIENCE_UNSUPPORTED' });
+  });
+
+  it('rejects deprecated slugs and stale audience input before the write', async () => {
+    const { fetch, calls } = makeFetch([]);
+    const service = new SkillhubMarketService({ fetch, assertWriteAllowed: vi.fn(), assertVisibilityAllowed: vi.fn() });
+    for (const input of [{ visibleSlugs: ['team-a', 'od-1'] }, { audience: { type: 'all' as const } }]) {
+      await expect(service.setPublishedVisibility({ name: 'demo', visibility: 'shared', ...input }))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    }
+    expect(calls).toEqual([]);
+  });
+
   it('builds management mutation routes and bodies', async () => {
     const { fetch, calls } = makeFetch([
       { updated: true },
@@ -333,7 +349,7 @@ describe('SkillhubMarketService', () => {
       name: 'demo',
       visibility: 'public',
       teamSlug: 'team-a',
-      visibleSlugs: ['team-a', 'od-1'],
+      visibleSlugs: [],
     });
 
     expect(visibilityResult).toEqual({
@@ -358,10 +374,54 @@ describe('SkillhubMarketService', () => {
         path: '/api/skills-hub/skills/demo/set-visibility',
         opts: {
           method: 'POST',
-          body: { visibility: 'public', teamSlug: 'team-a', visibleSlugs: ['team-a', 'od-1'] },
+          body: { visibility: 'public', teamSlug: 'team-a', visibleSlugs: [] },
         },
       },
     ]);
+  });
+
+  it('sends departments on /v2 and members or emails on /v3, with the read version', async () => {
+    const { fetch, calls } = makeFetch([
+      { visibleDepts: ['d-1'], audienceMode: 'departments', updatedAt: '2026-12-01T00:00:00.000Z', sharedTeams: [] },
+      { slug: 'demo', visibility: 'shared' },
+      { slug: 'demo', visibility: 'shared' },
+      new ServerApiError('HTTP_404', 404, 'Not Found'),
+    ]);
+    const service = new SkillhubMarketService({
+      fetch,
+      assertWriteAllowed: vi.fn(),
+      assertVisibilityAllowed: vi.fn(),
+      updateRegistryCatalogScope: vi.fn(async () => undefined),
+    });
+    const current = await service.getPublishedVisibility('demo');
+    expect(current).toMatchObject({ audience: { type: 'matchAny', departmentIds: ['d-1'] }, updatedAt: '2026-12-01T00:00:00.000Z' });
+    await service.setPublishedVisibility({
+      name: 'demo',
+      visibility: 'shared',
+      audience: { type: 'matchAny', departmentIds: ['d-1', 'd-2'] },
+      expectedUpdatedAt: current.updatedAt,
+    });
+    const members = { type: 'matchAny' as const, departmentIds: ['d-1'], membershipIds: ['m-1'], emails: ['a@example.com'] };
+    await service.setPublishedVisibility({ name: 'demo', visibility: 'shared', audience: members, expectedUpdatedAt: 'v' });
+    expect(calls[2]).toEqual({
+      path: '/api/skills-hub/v3/skills/demo/set-visibility',
+      opts: { method: 'POST', body: { visibility: 'shared', visibilityAudience: members, expectedUpdatedAt: 'v' } },
+    });
+    await expect(service.setPublishedVisibility({ name: 'demo', visibility: 'shared', audience: members, expectedUpdatedAt: 'v' }))
+      .rejects.toMatchObject({ code: 'AUDIENCE_UNSUPPORTED' });
+    expect(calls).toHaveLength(4);
+    expect(calls[1]).toEqual({
+      path: '/api/skills-hub/v2/skills/demo/set-visibility',
+      opts: {
+        method: 'POST',
+        body: {
+          visibility: 'shared',
+          audienceMode: 'departments',
+          visibilityDepartmentIds: ['d-1', 'd-2'],
+          expectedUpdatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      },
+    });
   });
 
   it('updates installed scope for immediate moves and public-review transitions', async () => {

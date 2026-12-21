@@ -73,6 +73,7 @@ const SetupMigrationHost = lazy(() =>
   })),
 );
 import { PluginPublisherConfirmHost } from '@/features/plugin/PluginPublisherConfirmHost';
+import { SkillPublishConfirmHost } from '@/features/skillhub/SkillPublishConfirmHost';
 import { GithubSetupRequestHost } from '@/features/cc-agent/GithubSetupRequestHost';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { scheduleBotRoutePreload } from '@/features/bots/botRoutePreload';
@@ -539,6 +540,7 @@ export function App() {
                                 </Suspense>
                               )}
                               <PluginPublisherConfirmHost />
+                              <SkillPublishConfirmHost />
                               <GithubSetupRequestHost />
                               <OwnerScopedRouter />
                             </EnvCheckGuard>

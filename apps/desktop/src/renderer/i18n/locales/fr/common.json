@@ -24311,7 +24311,7 @@
       "catalogFilter": {
         "public": "Public",
         "organization": "Organisation",
-        "mine": "Gérés"
+        "mine": "Publiés par moi"
       },
       "catalogMore": "Plus",
       "loadMore": "Charger plus",
@@ -24522,7 +24522,7 @@
       "sortLatest": "Dernière mise à jour",
       "sortCreated": "Dernière publication",
       "chipAll": "Tous",
-      "chipMine": "Gérés",
+      "chipMine": "Publiés par moi",
       "ownerGroupPersonal": "Personnel",
       "noManagePermission": "Vous êtes membre en lecture seule de cette équipe et ne pouvez donc pas modifier ce skill. Contactez un administrateur de l'équipe pour apporter des modifications.",
       "categoryAll": "Toutes",
@@ -24593,7 +24593,8 @@
       "invalidVisibility": "Cette organisation ne prend pas en charge cette visibilité. Choisissez Public",
       "unsupportedCapability": "Cette action n'est pas disponible lorsque vous êtes connecté à cet ordinateur.",
       "resultUnknown": "Le résultat n’est pas confirmé. Actualisez pour vérifier avant de réessayer.",
-      "default": "Échec de l'opération. Veuillez réessayer plus tard"
+      "default": "Échec de l'opération. Veuillez réessayer plus tard",
+      "audienceUnsupported": "Les membres et e-mails ne peuvent pas encore être choisis. Choisissez uniquement des services."
     },
     "installPicker": {
       "title": "Choisir l'emplacement d'installation",
@@ -24823,6 +24824,10 @@
       "REQUEST_REJECTED": {
         "title": "Demande de publication refusée",
         "message": "Vérifiez les détails de publication et publiez de nouveau. Si l'échec persiste, contactez l'assistance."
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "Membres et e-mails pas encore disponibles",
+        "message": "Le service Skills ne peut pas encore limiter la visibilité à des membres ou e-mails. Choisissez uniquement des services ou publiez plus tard."
       }
     },
     "scanResult": {
@@ -24958,6 +24963,13 @@
       "cleanupIncomplete": "Le nettoyage de la désinstallation de « {{name}} » n'est pas terminé. Réessayez maintenant ou rouvrez Skills plus tard pour le poursuivre. La réinstallation est suspendue jusqu'à la fin du nettoyage.",
       "retryCleanup": "Relancer le nettoyage",
       "cleanupComplete": "Nettoyage terminé"
+    },
+    "publishConfirm": {
+      "title": "Publier {{name}}",
+      "description": "Choisissez qui peut voir cette Skill. L’envoi commence après votre confirmation.",
+      "org": "Organisation",
+      "confirm": "Publier",
+      "cancel": "Annuler"
     }
   },
   "makerExperimental": {

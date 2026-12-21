@@ -12,6 +12,10 @@ import { useSkillhubIdentityPolicy } from '../hooks/useSkillhubIdentityPolicy';
 import { VisibilityCard } from '../PublishDialog';
 import { isMarketActionResultUnknown, marketActionErrorMessage, marketActionFailure } from '../lib/marketErrors';
 
+import { draftOfSkillAudience, skillAudienceOfDraft } from '../lib/skillAudienceDraft';
+import { ALL_MEMBERS_DRAFT, type AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
+import { SkillAudienceField } from './SkillAudienceField';
+
 export type VisibilityTier = 'public' | 'team' | 'private';
 
 type VisibilityEditorDialogProps = {
@@ -47,16 +51,55 @@ export function VisibilityEditorDialog({
   const savingRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [tier, setTier] = useState<VisibilityTier>(currentTier);
+  const organization = identityPolicy.ownerType === 'organization';
+  const [audienceBase, setAudienceBase] = useState<{ draft: AudienceDraft; updatedAt: string; replaceIdentityAudience: boolean } | null>(null);
+  const [audienceDraft, setAudienceDraft] = useState<AudienceDraft>(() => ({ ...ALL_MEMBERS_DRAFT }));
 
   useEffect(() => {
     if (!open) {
       setLoading(true);
       return;
     }
+    setLoading(organization);
     setTier(currentTier);
     setLoadError(null);
-    setLoading(false);
-  }, [open, currentTier]);
+    setAudienceBase(null);
+    setAudienceDraft({ ...ALL_MEMBERS_DRAFT });
+    if (!organization) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const res = await window.electronAPI.skillhub.getPublishedVisibility(skillName);
+      if (cancelled) return;
+      if (!res.success) {
+        setLoadError(marketActionErrorMessage(res.error, res.errorCode));
+      } else if (res.audience && res.updatedAt) {
+        const current = currentTier === 'team' ? res.audience : { type: 'all' as const };
+        const ids = current.type === 'matchAny' ? current.membershipIds ?? [] : [];
+        const known = ids.length
+          ? await window.electronAPI.pluginAuthor.lookupColleagues(ids).catch(() => [])
+          : [];
+        if (cancelled) return;
+        const draft = draftOfSkillAudience(current, known);
+        setAudienceBase({ draft, updatedAt: res.updatedAt,
+          replaceIdentityAudience: current.type === 'matchAny' && !!(current.membershipIds?.length || current.emails?.length),
+        });
+        setAudienceDraft(draft);
+      }
+      setLoading(false);
+    })().catch((error: unknown) => {
+      if (cancelled) return;
+      setLoadError(marketActionErrorMessage(error instanceof Error ? error.message : undefined, undefined));
+      setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [open, currentTier, organization, skillName]);
+
+  const showsAudience = tier === 'team' && audienceBase !== null;
+  const audience = showsAudience ? skillAudienceOfDraft(audienceDraft) : null;
+  const audienceChanged = tier === 'team' && audienceBase !== null && audienceDraft !== audienceBase.draft;
 
   const tierChanged = tier !== currentTier;
   const leavingMarket = currentTier === 'public' && tier !== 'public';
@@ -76,10 +119,10 @@ export function VisibilityEditorDialog({
     }
     if (tier === 'team') {
       if (leavingMarket) return t('skillhub.visibilityEditor.impactTeamLeavingMarket');
-      return tierChanged ? t('skillhub.visibilityEditor.impactTeam') : null;
+      return tierChanged || audienceChanged ? t('skillhub.visibilityEditor.impactTeam') : null;
     }
     return tierChanged ? t('skillhub.visibilityEditor.impactPublic') : null;
-  }, [tier, tierChanged, leavingMarket, teamOwnedToPrivate, t]);
+  }, [tier, tierChanged, audienceChanged, leavingMarket, teamOwnedToPrivate, t]);
 
   const chooseTier = (next: VisibilityTier) => {
     setTier(next);
@@ -88,7 +131,7 @@ export function VisibilityEditorDialog({
   const handleSave = async () => {
     const publishVisibility = tier === 'team' ? 'DEPARTMENT_SCOPED' : tier.toUpperCase();
     if (!identityPolicy.allowedVisibilities.includes(publishVisibility as 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE')) return;
-    if (savingRef.current) return;
+    if (loading || loadError || readOnly || savingRef.current || (showsAudience && !audience)) return;
     savingRef.current = true;
     setSaving(true);
     try {
@@ -102,6 +145,8 @@ export function VisibilityEditorDialog({
         name: skillName,
         visibility,
         previousCatalogScope,
+        ...(showsAudience && audience && audienceBase ? { audience, expectedUpdatedAt: audienceBase.updatedAt,
+          ...(audienceBase.replaceIdentityAudience ? { replaceIdentityAudience: true } : {}) } : {}),
       }).catch((err: unknown) => ({ success: false as const, ...marketActionFailure(err) }));
       if (!visRes.success) {
         toast.error(marketActionErrorMessage(visRes.error, visRes.errorCode));
@@ -212,6 +257,10 @@ export function VisibilityEditorDialog({
                   </div>
                 </div>
 
+                {showsAudience ? (
+                  <SkillAudienceField draft={audienceDraft} onChange={setAudienceDraft} disabled={readOnly} />
+                ) : null}
+
                 {impactText ? (
                   <div
                     className={cn(
@@ -245,6 +294,7 @@ export function VisibilityEditorDialog({
               loading={saving}
               type="button"
               disabled={loading || saving || Boolean(loadError) || !tierAllowed || readOnly
+                || (showsAudience && audience === null)
                 || (tier === 'public' && currentTier !== 'public' && publicReview?.status === 'pending')}
               onClick={() => void handleSave()}
             >

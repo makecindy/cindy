@@ -1,3 +1,5 @@
+import type { SkillAudience } from '../../../../shared/skillhubAudience';
+
 export type PublishVisibility = 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE';
 
 export type PublisherMode = 'personal' | 'team';
@@ -101,6 +103,7 @@ export function buildSkillhubPublishParams({
   isFirstPublish,
   ownerType,
   categories = [],
+  audience,
 }: {
   form: PublishFormValues;
   publishAbsolutePath: string;
@@ -108,6 +111,7 @@ export function buildSkillhubPublishParams({
   isFirstPublish: boolean;
   ownerType?: 'personal' | 'organization' | null;
   categories?: PublishCategoryOption[];
+  audience?: SkillAudience;
 }): SkillhubPublishParams {
   const availableSlugs = new Set(categories.map((category) => category.slug));
   const categorySlugs = [...new Set(form.categorySlugs.map((slug) => slug.trim()).filter(Boolean))]
@@ -131,6 +135,9 @@ export function buildSkillhubPublishParams({
       visibleSlugs: ownerType === undefined && form.visibility === 'DEPARTMENT_SCOPED'
         ? [...form.visibleDeptIds, ...form.sharedTeamSlugs]
         : [],
+      ...(ownerType === 'organization' && form.visibility === 'DEPARTMENT_SCOPED' && audience
+        ? { audience }
+        : {}),
       ...(teamPublisher
         ? isDeptSlug(teamPublisher)
           ? { deptTeamSlug: teamPublisher }

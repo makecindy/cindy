@@ -23904,7 +23904,7 @@
       "catalogFilter": {
         "public": "公開",
         "organization": "組織",
-        "mine": "管理対象"
+        "mine": "自分が公開"
       },
       "catalogMore": "もっと見る",
       "loadMore": "さらに読み込む",
@@ -24111,7 +24111,7 @@
       "sortLatest": "最近の更新",
       "sortCreated": "最新公開",
       "chipAll": "すべて",
-      "chipMine": "管理対象",
+      "chipMine": "自分が公開",
       "ownerGroupPersonal": "個人",
       "noManagePermission": "このチームでは閲覧専用メンバーのため、この Skill を変更できません。変更が必要な場合はチーム管理者にご連絡ください。",
       "categoryAll": "すべて",
@@ -24176,7 +24176,8 @@
       "invalidVisibility": "この組織ではその公開範囲を利用できません。公開を選択してください",
       "unsupportedCapability": "このコンピューターに接続している間は、この操作を利用できません。",
       "resultUnknown": "結果はまだ確認できていません。再試行する前に更新して確認してください。",
-      "default": "操作に失敗しました。しばらくしてから再試行してください"
+      "default": "操作に失敗しました。しばらくしてから再試行してください",
+      "audienceUnsupported": "メンバーとメールアドレスはまだ選択できません。部門のみを選択してください。"
     },
     "installPicker": {
       "title": "インストール先を選択",
@@ -24406,6 +24407,10 @@
       "REQUEST_REJECTED": {
         "title": "公開リクエストが拒否されました",
         "message": "公開情報を確認して再公開してください。繰り返し失敗する場合はサポートにお問い合わせください。"
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "メンバーとメールアドレスはまだ使えません",
+        "message": "Skill サービスはまだメンバーやメールアドレスで公開範囲を設定できません。部門のみを選択するか、後で公開してください。"
       }
     },
     "scanResult": {
@@ -24539,6 +24544,13 @@
       "cleanupIncomplete": "「{{name}}」のアンインストール後のクリーンアップが未完了です。再試行するか、後でスキルを開き直して続行してください。完了するまで再インストールはできません。",
       "retryCleanup": "クリーンアップを再試行",
       "cleanupComplete": "クリーンアップが完了しました"
+    },
+    "publishConfirm": {
+      "title": "{{name}} を公開",
+      "description": "この Skill を見られる人を選んでください。確認後にアップロードを始めます。",
+      "org": "組織",
+      "confirm": "公開",
+      "cancel": "キャンセル"
     }
   },
   "makerExperimental": {

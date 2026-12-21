@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "skillhub:resolve-publish-confirm",
+  "row": "| `skillhub:resolve-publish-confirm` | invoke | R（桌面技能发布确认卡将用户选定的范围回传给发起窗口请求的主进程，不执行发布） | — | 0 | `skillhub/registerIpc.ts` |",
+  "retiredDebt": false
+}

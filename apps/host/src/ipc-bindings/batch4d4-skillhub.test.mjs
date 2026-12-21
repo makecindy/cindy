@@ -300,6 +300,10 @@ test('publish keeps the remote success through hold and reconciles the verified 
   assert.equal((await invoke('set-published-visibility', [{ name, visibility: 'shared' }], null)).success, true);
   assert.equal((await invoke('registry:get-by-name', [{ name }])).manifest.installs[absolutePath].catalogScope, 'team');
   assert.equal(requests.filter(([, request]) => request.endsWith('/set-visibility')).length, 2);
+  const scoped = await invoke('set-published-visibility:v2', [{ name, visibility: 'shared', expectedUpdatedAt: 'current',
+    audience: { type: 'matchAny', emails: ['future@example.com'] } }], null);
+  assert.equal(scoped.success, true);
+  assert.ok(requests.some(([, request]) => request.includes('/v3/skills/') && request.endsWith('/set-visibility')));
   rejectVisibility = true;
   const rejectedVisibility = await invoke('set-published-visibility', [{ name, visibility: 'private' }], null);
   assert.equal(rejectedVisibility.success, false);

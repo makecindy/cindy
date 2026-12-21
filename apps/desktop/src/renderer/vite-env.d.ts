@@ -4329,6 +4329,9 @@ interface ElectronAPI {
       previousCatalogScope?: 'market' | 'team';
       teamSlug?: string;
       visibleSlugs?: string[];
+      audience?: import('../shared/skillhubAudience').SkillAudience;
+      expectedUpdatedAt?: string;
+      replaceIdentityAudience?: boolean;
     }) => Promise<{
       success: boolean;
       result?: {
@@ -4344,6 +4347,8 @@ interface ElectronAPI {
       success: boolean;
       sharedTeams?: Array<{ id: number; slug: string; name: string }>;
       visibleDepts?: string[];
+      audience?: import('../shared/skillhubAudience').SkillAudience;
+      updatedAt?: string;
       error?: string;
       errorCode?: string;
     }>;
@@ -4442,6 +4447,11 @@ interface ElectronAPI {
     startScanPoll: (params: { slug: string; version: string }) => Promise<{ success: boolean }>;
     stopScanPoll: () => Promise<{ success: boolean }>;
     onPublishProgress: (callback: (event: SkillhubPublishProgressEvent) => void) => () => void;
+    onPublishConfirm: (callback: (request: unknown) => void) => () => void;
+    resolvePublishConfirm: (
+      requestId: string,
+      answer: { confirmed: boolean; audience?: import('../shared/skillhubAudience').SkillAudience },
+    ) => Promise<{ handled: boolean }>;
 
     // ── Market install / uninstall / cancel ──
     // 冲突手写技能 → errorCode='CONFLICT_USER_OWNED'，UI 弹确认后重发 with force:true
@@ -8974,6 +8984,7 @@ interface SkillhubPublishParams {
   tags?: string[];
   visibility?: 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE';
   visibleSlugs?: string[];
+  audience?: import('../shared/skillhubAudience').SkillAudience;
   /** 发布者为部门时的部门归属(od- 开头的飞书部门 ID,Hub 端自动转部门团队) */
   deptTeamSlug?: string;
   /** 发布者为普通团队时的团队归属 slug */

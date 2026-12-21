@@ -12,7 +12,7 @@ import { i18n } from '@/i18n';
 import { CATEGORY_ALL, type MarketCategory } from '../../../../shared/skillhubCategory';
 import { skillhubCatalogKey, type SkillhubCatalogScope } from '../../../../shared/skillhubCatalog';
 import type { HubPublishedVisibility } from '../lib/marketVisibility';
-import { filterAvailableMarketItems } from '../lib/marketDetailViewModel';
+import { filterAvailableMarketItems, filterCreatedMarketItems } from '../lib/marketDetailViewModel';
 
 import { useSkillhub } from './useSkillhub';
 import { useSkillhubBrowseApi, useSkillhubTarget } from '../SkillhubTargetContext';
@@ -397,8 +397,10 @@ export function useMarketList(
     const collected: MarketSkill[] = [];
     let cursor = params.cursor;
     let nextCursor: string | null = null;
+    const visited = new Set<string>();
 
     do {
+      if (cursor) visited.add(cursor);
       const res = await requestMarketPage({
         cursor,
         sort: params.sort,
@@ -411,11 +413,13 @@ export function useMarketList(
 
       const pageItems = params.available
         ? filterAvailableMarketItems(res.items ?? [])
-        : (res.items ?? []);
+        : params.mine
+          ? filterCreatedMarketItems(res.items ?? [])
+          : (res.items ?? []);
       collected.push(...pageItems);
-      nextCursor = res.nextCursor ?? null;
+      nextCursor = res.nextCursor && !visited.has(res.nextCursor) ? res.nextCursor : null;
       cursor = nextCursor ?? undefined;
-    } while (params.available && collected.length < MARKET_PAGE_SIZE && nextCursor);
+    } while ((params.available || params.mine) && collected.length < MARKET_PAGE_SIZE && nextCursor);
 
     return {
       success: true as const,

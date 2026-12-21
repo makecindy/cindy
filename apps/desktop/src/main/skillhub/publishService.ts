@@ -1,3 +1,4 @@
+import { parseSkillAudience, skillAudienceRequest, type SkillAudience } from '../../shared/skillhubAudience.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
@@ -29,6 +30,7 @@ export interface PublishParams {
   description?: string;
   visibility?: 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE';
   visibleSlugs?: string[];
+  audience?: SkillAudience;
   deptTeamSlug?: string;
   teamSlug?: string;
   tags?: string[];
@@ -267,6 +269,13 @@ export class SkillPublishServiceCore {
       );
       return { success: false, errorCode: 'INVALID_VISIBILITY' };
     }
+    const audience = params.audience === undefined ? undefined : parseSkillAudience(params.audience);
+    if (audience === null || (audience && (!params.isFirstPublish || params.visibility !== 'DEPARTMENT_SCOPED'))
+      || params.visibleSlugs?.length) {
+      emitProgress({ phase: 'failed', name: params.name, errorCode: 'INVALID_VISIBILITY', message: '' });
+      return { success: false, errorCode: 'INVALID_VISIBILITY' };
+    }
+    const audienceWrite = audience ? skillAudienceRequest(audience) : null;
     if (!publishOwnerId) {
       emitProgress(
         {
@@ -544,7 +553,8 @@ export class SkillPublishServiceCore {
                   : 'shared';
             if (params.deptTeamSlug) commitBody.deptTeamSlug = params.deptTeamSlug;
             if (params.teamSlug) commitBody.teamSlug = params.teamSlug;
-            if (params.visibleSlugs !== undefined) commitBody.visibleSlugs = params.visibleSlugs;
+            if (audienceWrite) Object.assign(commitBody, audienceWrite.body);
+            else if (params.visibleSlugs !== undefined) commitBody.visibleSlugs = params.visibleSlugs;
           }
 
           log.debug(
@@ -560,7 +570,8 @@ export class SkillPublishServiceCore {
           };
           execution.beforeCommit?.(receipt);
           try {
-            await fetch('/api/skills-hub/skills/publish/commit', { method: 'POST', body: commitBody });
+            const route = audienceWrite ? '/' + audienceWrite.version : '';
+            await fetch('/api/skills-hub' + route + '/skills/publish/commit', { method: 'POST', body: commitBody });
           } catch (err) {
             const rejected = err instanceof ServerApiError && err.statusCode >= 400 && err.statusCode < 500 && err.statusCode !== 408;
             const refused = err instanceof Error && 'code' in err
@@ -601,7 +612,8 @@ export class SkillPublishServiceCore {
               continue;
             }
           }
-          const code = serverErrorToCode(err);
+          const code = audienceWrite && err instanceof ServerApiError && err.statusCode === 404
+            ? 'AUDIENCE_UNSUPPORTED' as const : serverErrorToCode(err);
           const message = publicServerErrorMessage(err, code);
           emitProgress(
             {

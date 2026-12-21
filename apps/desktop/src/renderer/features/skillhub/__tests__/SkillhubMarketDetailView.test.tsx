@@ -18,7 +18,7 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => n
 vi.mock('@/features/cc-agent/NewMakerDraftRoute', () => ({ NEW_MAKER_DRAFT_KEY: 'draft' }));
 vi.mock('@/lib/composerDraftStore', () => ({ plainTextToTiptapDoc: vi.fn(), saveDraft: vi.fn() }));
 vi.mock('@/state/newMakerDraft', () => ({ resetDraftWorkspaceTargets: vi.fn() }));
-vi.mock('../components/MarketCard', () => ({ ManageMenu: () => null }));
+vi.mock('../components/MarketCard', () => ({ ManageMenu: () => <span>Manage skill</span> }));
 vi.mock('../components/MarketLocalSkills', () => ({ MarketLocalSkills: () => null }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 
@@ -54,6 +54,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('offers the same clone destination picker alongside management for team publishers', () => {
+  const onClone = vi.fn();
+  const published = { ...skill, catalogScope: 'team' as const, pendingVersion: undefined, publisherName: 'Author' };
+  render(<SkillhubMarketDetailView skill={published} open onClose={vi.fn()} primaryAction="manage"
+    onManageAction={vi.fn()} onClone={onClone} />);
+  expect(screen.getByText('Manage skill')).toBeTruthy();
+  expect(screen.getByText(/Author · Publisher/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'skillhub.marketCard.clone' }));
+  expect(onClone).toHaveBeenCalledWith(published);
+});
 describe('published Skill rejection feedback', () => {
   it.each(['first publication', 'updated version'])('opens the reason for a rejected %s', async (scenario) => {
     getScanStatus.mockResolvedValue(feedback);

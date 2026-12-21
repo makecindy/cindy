@@ -28,6 +28,9 @@ import {
 } from './lib/publishForm';
 import type { MarketCategory } from '../../../shared/skillhubCategory';
 import { PlatformTagSelector } from './components/PlatformTagSelector';
+import { SkillAudienceField } from './components/SkillAudienceField';
+import { skillAudienceOfDraft } from './lib/skillAudienceDraft';
+import { ALL_MEMBERS_DRAFT, type AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
 
 type PublishPhase =
   | 'empty'
@@ -503,6 +506,7 @@ export function PublishDialog({
         changelog: '',
         categorySlugs: [],
       });
+      setAudienceDraft({ ...ALL_MEMBERS_DRAFT });
     }
   }, [open, latestVersion, latestVersionStatus, pendingVersion, identityPolicy.ownerType]);
 
@@ -566,6 +570,15 @@ export function PublishDialog({
     ? { ok: true as const }
     : validateVisibilityScope(form);
   const visibilityAllowed = identityPolicy.allowedVisibilities.includes(form.visibility);
+  const [audienceDraft, setAudienceDraft] = useState<AudienceDraft>(() => ({ ...ALL_MEMBERS_DRAFT }));
+
+  const choosesAudience = effectiveFirstPublish
+    && identityPolicy.ownerType === 'organization'
+    && form.visibility === 'DEPARTMENT_SCOPED';
+  const audience = useMemo(
+    () => (choosesAudience ? skillAudienceOfDraft(audienceDraft) : null),
+    [choosesAudience, audienceDraft],
+  );
   const categoryValidation = effectiveFirstPublish
     ? validatePlatformTagSelection({
       loading: categoryState.loading,
@@ -584,6 +597,7 @@ export function PublishDialog({
     !changelogRequired &&
     !changelogError &&
     visibilityAllowed &&
+    (!choosesAudience || audience !== null) &&
     (effectiveFirstPublish ? visibilityScopeValidation.ok : true);
 
   const buildCurrentPublishParams = useCallback(
@@ -594,8 +608,9 @@ export function PublishDialog({
       isFirstPublish: effectiveFirstPublish,
       ownerType: identityPolicy.ownerType,
       categories: platformCategories,
+      ...(audience ? { audience } : {}),
     }),
-    [form, effectiveFirstPublish, identityPolicy.ownerType, platformCategories],
+    [form, effectiveFirstPublish, identityPolicy.ownerType, platformCategories, audience],
   );
 
   const runPublish = useCallback((params: SkillhubPublishParams) => {
@@ -1005,6 +1020,11 @@ export function PublishDialog({
                       </div>
                     )}
                   </div>
+                  {choosesAudience ? (
+                    <div className="pt-2">
+                      <SkillAudienceField draft={audienceDraft} onChange={setAudienceDraft} />
+                    </div>
+                  ) : null}
                 </div>
               )}
 
