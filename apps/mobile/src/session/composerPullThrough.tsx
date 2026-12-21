@@ -1,8 +1,10 @@
 import type { ViewInstance, ScrollViewInstance } from 'react-native';
-import { useCallback, useMemo, useRef, useState, type Ref } from 'react';
-import { Animated, Platform, type ScrollView, type ScrollViewProps } from 'react-native';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
+import { Animated, Platform, type ScrollViewProps } from 'react-native';
 import { measure, runOnJS, useAnimatedReaction, useAnimatedRef, useSharedValue, type AnimatedRef, type SharedValue } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
+import { getMobileVoiceHistoryRun, registerMobileVoiceHistoryViewport, subscribeMobileVoiceOverlay, type MobileVoiceHistoryScope } from './mobileVoiceOverlayStore';
+import { useMessageHistoryActive } from './messageHistoryActivity';
 
 export interface ComposerPullEvent {
   id: number;
@@ -40,16 +42,23 @@ export function resolvePullThroughAttach(input: { android: boolean; armed: boole
   return !input.android || input.armed || input.busy;
 }
 
+const dictationScrollContent = { pointerEvents: 'box-only' } as const;
+
 const PHASE_IDLE = 0;
 const PHASE_TRACKING = 1;
 const PHASE_HANDED_OFF = 2;
 
 type PullThroughScrollViewProps = ScrollViewProps & {
   bridge: ComposerPullThroughBridge;
+  dictationHistoryScope?: MobileVoiceHistoryScope;
+  historyTopInset?: number;
+  historyBottomInset?: number;
+  historyWindowWidth?: number;
+  historyWindowHeight?: number;
   ref?: Ref<ScrollViewInstance>;
 };
 
-export function ComposerPullThroughScrollView({ bridge, ref, ...props }: PullThroughScrollViewProps) {
+export function ComposerPullThroughScrollView({ bridge, dictationHistoryScope, historyTopInset = 0, historyBottomInset = 0, historyWindowWidth = 0, historyWindowHeight = 0, ref, ...props }: PullThroughScrollViewProps) {
   const scrollRef = useRef<ScrollViewInstance | null>(null);
   const scrollEnabledRef = useRef(props.scrollEnabled !== false);
   scrollEnabledRef.current = props.scrollEnabled !== false;
@@ -77,6 +86,45 @@ export function ComposerPullThroughScrollView({ bridge, ref, ...props }: PullThr
     },
     [bridge, android],
   );
+  const historyActive = useMessageHistoryActive();
+  const readDictationRun = useCallback(() => android && historyActive && props.scrollEnabled !== false
+    ? getMobileVoiceHistoryRun(dictationHistoryScope) : null, [android, historyActive, dictationHistoryScope, props.scrollEnabled]);
+  const dictationRun = useSyncExternalStore(subscribeMobileVoiceOverlay, readDictationRun, readDictationRun);
+  const scrollOnly = dictationRun !== null;
+  const measureDictationRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    if (!dictationRun || !dictationHistoryScope) return;
+    const lease = registerMobileVoiceHistoryViewport(dictationHistoryScope, dictationRun);
+    if (!lease) return;
+    let scheduled: number | null = null;
+    const measure = () => {
+      const version = lease.beginMeasure();
+      if (scheduled !== null) cancelAnimationFrame(scheduled);
+      scheduled = version === null ? null : requestAnimationFrame(() => {
+        scheduled = null;
+        const node = scrollRef.current?.getNativeScrollRef?.();
+        node?.measureInWindow((x, y, width, height) => lease.publish(version, {
+          frame: { x, y, width, height },
+          topInset: historyTopInset,
+          bottomInset: historyBottomInset,
+          windowWidth: historyWindowWidth,
+          windowHeight: historyWindowHeight,
+        }));
+      });
+    };
+    measureDictationRef.current = measure;
+    measure();
+    return () => {
+      measureDictationRef.current = null;
+      if (scheduled !== null) cancelAnimationFrame(scheduled);
+      lease.release();
+    };
+  }, [dictationRun, dictationHistoryScope, historyTopInset, historyBottomInset, historyWindowWidth, historyWindowHeight]);
+  const onLayout = useCallback<NonNullable<ScrollViewProps['onLayout']>>((event) => {
+    props.onLayout?.(event);
+    measureDictationRef.current?.();
+  }, [props.onLayout]);
+  const tracksComposer = attach && !scrollOnly;
   const gesture = useMemo(() => {
     const { armed, event, grabberRef } = bridge;
     const end = (y: number, successful: boolean) => {
@@ -89,7 +137,7 @@ export function ComposerPullThroughScrollView({ bridge, ref, ...props }: PullThr
       phase.value = PHASE_IDLE;
     };
     const tracker = Gesture.Manual()
-      .enabled(attach)
+      .enabled(tracksComposer)
       .onTouchesDown((touches, manager) => {
         'worklet';
         phase.value = PHASE_IDLE;
@@ -140,12 +188,13 @@ export function ComposerPullThroughScrollView({ bridge, ref, ...props }: PullThr
         'worklet';
         end(NaN, false);
       });
-    return Gesture.Simultaneous(Gesture.Native().enabled(attach), tracker);
-  }, [attach, android, bridge, composerTop, phase, previousY, setFrozen]);
+    return Gesture.Simultaneous(Gesture.Native().enabled(tracksComposer), tracker);
+  }, [tracksComposer, bridge, composerTop, phase, previousY, setFrozen]);
 
   return (
     <GestureDetector gesture={gesture}>
-      <Animated.ScrollView {...props} ref={setRef} />
+      <Animated.ScrollView {...props} ref={setRef} onLayout={scrollOnly ? onLayout : props.onLayout}
+        contentContainerStyle={scrollOnly ? [props.contentContainerStyle, dictationScrollContent] : props.contentContainerStyle} />
     </GestureDetector>
   );
 }
