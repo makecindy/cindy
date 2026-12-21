@@ -1549,7 +1549,6 @@
       "focusSingleDisplay": "聚焦單一顯示器",
       "resizeSplitView": "調整並排畫面比例",
       "confirmDisconnectAllHint": "將同時關閉所有已分離的螢幕視窗並結束遠端桌面連線，電腦上的應用程式仍會繼續執行。",
-      "returnToMainWindow": "合併回主視窗",
       "dropToMergeSlot": "放開以合併至此視窗",
       "dragToMergeHint": "放開以將 {{display}} 合併到目標視窗"
     },

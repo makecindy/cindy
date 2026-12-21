@@ -1549,7 +1549,6 @@
       "focusSingleDisplay": "专示此屏",
       "resizeSplitView": "调并列之幅",
       "confirmDisconnectAllHint": "并闭诸分屏之窗而止远控，彼机诸器仍自运行。",
-      "returnToMainWindow": "合归主窗",
       "dropToMergeSlot": "释手合入此窗",
       "dragToMergeHint": "释手合 {{display}} 入目标窗"
     },

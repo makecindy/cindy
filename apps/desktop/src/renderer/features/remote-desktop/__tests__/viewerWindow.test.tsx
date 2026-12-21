@@ -1631,9 +1631,7 @@ it('shows one-click multi-display window action only when host supports multiDis
   expect(window1Tabs[0]!.getAttribute('title')).toBe(
     i18n.t('remoteDesktop.displayNamed', { number: 1, name: 'DELL U2719D' }),
   );
-  expect(
-    screen.queryByRole('button', { name: i18n.t('remoteDesktop.viewer.returnToMainWindow') }),
-  ).toBeNull();
+  expect(document.querySelector('.remote-viewer-merge-pill')).toBeNull();
   expect(screen.getByText(i18n.t('remoteDesktop.viewer.dropToMergeSlot'))).toBeTruthy();
 
   act(() =>
@@ -1661,11 +1659,8 @@ it('shows one-click multi-display window action only when host supports multiDis
   expect(window2Tabs[0]!.getAttribute('title')).toBe(
     i18n.t('remoteDesktop.displayNamed', { number: 2, name: 'DELL U2719D' }),
   );
-  const returnToMainBtn = screen.getByRole('button', {
-    name: i18n.t('remoteDesktop.viewer.returnToMainWindow'),
-  });
-  fireEvent.click(returnToMainBtn);
-  expect(lifecycle.mergeDisplay).toHaveBeenCalledWith('d2', true);
+  expect(document.querySelector('.remote-viewer-merge-pill')).toBeNull();
+  expect(window2Tabs[0]!.closest('.remote-viewer-tab')?.getAttribute('data-draggable')).toBe('true');
 
   fireEvent.click(
     screen.getByRole('button', { name: i18n.t('remoteDesktop.viewer.displayPanel') }),

@@ -1561,7 +1561,6 @@
       "focusSingleDisplay": "Auf einzelnen Bildschirm fokussieren",
       "resizeSplitView": "Geteilte Ansicht anpassen",
       "confirmDisconnectAllHint": "Alle getrennten Bildschirmfenster werden geschlossen und die Remotedesktop-Verbindung wird beendet. Apps auf dem Computer laufen weiter.",
-      "returnToMainWindow": "Ins Hauptfenster",
       "dropToMergeSlot": "Zum Zusammenführen loslassen",
       "dragToMergeHint": "Loslassen, um {{display}} ins Zielfenster zu holen"
     },

@@ -1549,7 +1549,6 @@
       "focusSingleDisplay": "聚焦单屏显示",
       "resizeSplitView": "调整并排画面比例",
       "confirmDisconnectAllHint": "将同时关闭所有已分离的屏幕窗口并结束远程桌面连接，电脑上的应用仍会继续运行。",
-      "returnToMainWindow": "合并回主窗口",
       "dropToMergeSlot": "松手合并到此窗口",
       "dragToMergeHint": "松手将 {{display}} 合并到目标窗口"
     },

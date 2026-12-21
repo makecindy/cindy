@@ -1549,7 +1549,6 @@
       "focusSingleDisplay": "단일 디스플레이에 집중",
       "resizeSplitView": "분할 화면 비율 조정",
       "confirmDisconnectAllHint": "분리된 모든 디스플레이 창을 닫고 원격 데스크톱 연결을 종료합니다. 컴퓨터의 앱은 계속 실행됩니다.",
-      "returnToMainWindow": "메인 창으로 합치기",
       "dropToMergeSlot": "놓아서 이 창에 합치기",
       "dragToMergeHint": "놓으면 {{display}}을(를) 대상 창에 합칩니다"
     },

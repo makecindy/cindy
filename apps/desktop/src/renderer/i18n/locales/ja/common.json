@@ -1549,7 +1549,6 @@
       "focusSingleDisplay": "単一ディスプレイに集中",
       "resizeSplitView": "分割幅を調整",
       "confirmDisconnectAllHint": "分離されたすべてのディスプレイウィンドウを閉じてリモートデスクトップ接続を終了します。コンピュータ上のアプリは引き続き動作します。",
-      "returnToMainWindow": "メインに戻す",
       "dropToMergeSlot": "ドロップして統合",
       "dragToMergeHint": "離すと {{display}} をこのウィンドウに統合します"
     },

@@ -1579,7 +1579,6 @@
       "focusSingleDisplay": "Focar tela única",
       "resizeSplitView": "Redimensionar divisão",
       "confirmDisconnectAllHint": "Todas as janelas de tela separadas serão fechadas e a conexão da área de trabalho remota será encerrada. Os apps no computador continuarão em execução.",
-      "returnToMainWindow": "Voltar à principal",
       "dropToMergeSlot": "Solte para juntar aqui",
       "dragToMergeHint": "Solte para juntar {{display}} na janela de destino"
     },

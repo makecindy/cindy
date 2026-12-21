@@ -768,25 +768,6 @@ export function RemoteDesktopViewerWindow() {
                 </div>
               )}
             </div>
-            {isChildWindow && canMultiDisplay && Boolean(api.mergeDisplay) && (
-              <Tip text={t('remoteDesktop.viewer.returnToMainWindow')} side="bottom">
-                <button
-                  type="button"
-                  className="remote-viewer-merge-pill"
-                  aria-label={t('remoteDesktop.viewer.returnToMainWindow')}
-                  disabled={!state?.ready || state.closing || state.controlPending}
-                  onClick={() => {
-                    const targetId = state?.displayId || visibleTabDisplays[0]?.id;
-                    if (targetId) mergeDisplayWindow(targetId, true);
-                  }}
-                >
-                  <ArrowDownLeft size={13} aria-hidden="true" />
-                  <span className="remote-viewer-merge-pill-label">
-                    {t('remoteDesktop.viewer.returnToMainWindow')}
-                  </span>
-                </button>
-              </Tip>
-            )}
             <div className="remote-viewer-toolbar-spacer" aria-hidden="true" />
           </>
         )}
