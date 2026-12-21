@@ -146,7 +146,7 @@ export type VoiceCallStatusUpdate =
   | { level: number }
   | { ready: boolean };
 export type VoiceCallCommand =
-  | { type: 'start'; bot: VoiceCallBot; sessionId: string }
+  | { type: 'start'; bot: VoiceCallBot; sessionId: string; wakeEpoch?: number }
   | {
       type: 'end' | 'mute' | 'interrupt' | 'send' | 'cancel-exit' | 'resume';
       sessionId: string;

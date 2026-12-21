@@ -194,11 +194,8 @@ export class WakeWordService {
     if (epoch === this.captureEpoch) this.wakeResumeEpoch = epoch;
   }
 
-  consumeWakeResume(epoch: number | undefined): boolean {
-    if (epoch === undefined || epoch !== this.captureEpoch || epoch !== this.wakeResumeEpoch)
-      return false;
-    this.wakeResumeEpoch = null;
-    return true;
+  isWakeResumeAuthorized(epoch: number | undefined): boolean {
+    return epoch !== undefined && epoch === this.captureEpoch && epoch === this.wakeResumeEpoch;
   }
 
   shutdown(): void {

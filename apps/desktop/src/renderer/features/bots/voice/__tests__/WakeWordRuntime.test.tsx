@@ -264,6 +264,7 @@ describe('WakeWordRuntime', () => {
       type: 'start',
       sessionId: 'session-1',
       bot: { id: 'bot-1', name: '小明', kind: 'companion' },
+      wakeEpoch: 1,
     });
     expect(wake.reportTiming).not.toHaveBeenCalled();
   });
@@ -884,6 +885,7 @@ describe('WakeWordRuntime', () => {
       type: 'start',
       sessionId: 'session-1',
       bot: { id: 'bot-1', name: '小明', kind: 'companion' },
+      wakeEpoch: 1,
     });
   });
 });

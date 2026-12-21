@@ -89,7 +89,7 @@ vi.mock('../../appSessionState.js', () => ({
   onAppSessionInvalidated: vi.fn(() => () => {}),
 }));
 vi.mock('../../voice-input/wake-word/service.js', () => ({
-  getWakeWordService: () => ({ consumeWakeResume: (epoch: number) => epoch === 7 }),
+  getWakeWordService: () => ({ isWakeResumeAuthorized: (epoch: number) => epoch === 7 }),
 }));
 vi.mock('../../localDb/ipc/bots.js', () => ({
   getBotRemoteResourceSource: async () => ({ hiddenAt: null, canonicalSessionId: 'canonical' }),
@@ -1181,4 +1181,16 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
   expect(receivedCommands.at(-1)).toEqual({ type: 'resume', sessionId: 'sess-remote', wakeEpoch: 7 });
   expect(await call('call-command', { type: 'resume', sessionId: 'sess-remote' })).toEqual({ ok: true });
   expect(receivedCommands.at(-1)).toEqual({ type: 'resume', sessionId: 'sess-remote' });
+
+  const hotwordStart = {
+    type: 'start',
+    sessionId: 'sess-hot',
+    bot: { id: 'buddy', name: 'Buddy' },
+  };
+  const callsBefore = receivedCommands.length;
+  expect(await call('call-command', { ...hotwordStart, wakeEpoch: 6 })).toEqual({ ok: false });
+  expect(receivedCommands).toHaveLength(callsBefore);
+  voiceCallCoordinator.publish(99, { status: null });
+  expect(await call('call-command', { ...hotwordStart, wakeEpoch: 7 })).toEqual({ ok: true });
+  expect(receivedCommands.at(-1)).toEqual({ ...hotwordStart, wakeEpoch: 7 });
 });

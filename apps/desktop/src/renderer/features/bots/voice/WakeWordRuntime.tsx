@@ -290,6 +290,7 @@ export function WakeWordRuntime() {
             type: 'start',
             sessionId: detection.sessionId,
             bot: detection.bot,
+            wakeEpoch: detection.epoch,
           }).catch(() => false);
           if (accepted || !switching) break;
           await new Promise((resolve) => setTimeout(resolve, 100));

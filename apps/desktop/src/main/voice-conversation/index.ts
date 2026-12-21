@@ -166,6 +166,8 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
       return typeof text === 'string' && text.length <= limit ? { [key]: text } : {};
     };
     const isSession = bot.kind === 'session';
+    const wakeEpoch =
+      typeof value.wakeEpoch === 'number' && Number.isSafeInteger(value.wakeEpoch) ? value.wakeEpoch : undefined;
     const id = isSession
       ? typeof bot.id === 'string' && bot.id.length <= 256
         ? bot.id.trim()
@@ -180,6 +182,7 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
     return {
       type: 'start',
       sessionId,
+      ...(wakeEpoch !== undefined ? { wakeEpoch } : {}),
       bot: {
         id,
         name: boundedString(bot.name, 'botName', 256),
@@ -883,9 +886,9 @@ export function registerVoiceConversationIpc(deps: {
     observe(event);
     const command = readVoiceCallCommand(raw);
     if (
-      command.type === 'resume' &&
+      (command.type === 'resume' || command.type === 'start') &&
       command.wakeEpoch !== undefined &&
-      !getWakeWordService().consumeWakeResume(command.wakeEpoch)
+      !getWakeWordService().isWakeResumeAuthorized(command.wakeEpoch)
     )
       return { ok: false };
     return { ok: voiceCallCoordinator.command(command) };

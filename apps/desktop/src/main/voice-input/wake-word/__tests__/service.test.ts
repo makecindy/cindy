@@ -733,16 +733,16 @@ describe('WakeWordService', () => {
     m.detected?.('wake_bot-1');
     await vi.advanceTimersByTimeAsync(0);
     service.setPaused('voice-call', true);
-    expect(service.consumeWakeResume(epoch)).toBe(false);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
 
     service.setPaused('voice-call', false);
     await vi.advanceTimersByTimeAsync(250);
     const reactivated = service.getStatus().epoch;
     expect(reactivated).toBeGreaterThan(epoch);
     service.authorizeWakeResume(reactivated);
-    expect(service.consumeWakeResume(epoch)).toBe(false);
-    expect(service.consumeWakeResume(reactivated)).toBe(true);
-    expect(service.consumeWakeResume(reactivated)).toBe(false);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
+    expect(service.isWakeResumeAuthorized(reactivated)).toBe(true);
+    expect(service.isWakeResumeAuthorized(reactivated)).toBe(true);
   });
 
   it('excludes cloud-shadowed companions from wake targets', async () => {
