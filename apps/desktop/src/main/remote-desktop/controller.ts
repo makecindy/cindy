@@ -718,12 +718,17 @@ export class RemoteDesktopController {
       } catch {
       }
     }
+    const wasControlling = active.controlling;
     this.lastEnded = { peer: active.peer, lease: active.lease };
     active.controlling = false;
     active.controlGeneration++;
     active.windowSequence = undefined;
     active.windowTarget = undefined;
     this.leases.delete(active.lease);
+    const recoveryCancelled =
+      this.inputRecovery?.leases.delete(active) === true && this.inputRecovery.leases.size === 0;
+    if (recoveryCancelled) this.settleInputRecovery('cancelled');
+    let restoring: Promise<void> = Promise.resolve();
     try {
       this.deps.stopVideo(active.lease);
     } finally {
@@ -734,10 +739,19 @@ export class RemoteDesktopController {
         this.clipboardTransfer.reset();
         this.deps.files?.reset();
         this.deps.stopInput();
+        if (wasControlling || recoveryCancelled) {
+          this.controlRevocation++;
+          this.controlGeneration++;
+          restoring = this.clearSafety(this.privacyActive).catch((error) => {
+            if (!hasWindowsMuteDiagnostic(error))
+              log.warn('Safety restoration failed after control loss', error);
+          });
+          this.trackSafetyRestoration(restoring);
+        }
       }
     }
     this.deps.changed();
-    return Promise.resolve();
+    return restoring;
   }
   stop(
     peer?: string,

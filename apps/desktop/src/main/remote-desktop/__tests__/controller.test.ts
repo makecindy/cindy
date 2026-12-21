@@ -3714,4 +3714,95 @@ describe('multi-display concurrent leases', () => {
     expect(h.controller.hasLease(l2.lease)).toBe(false);
     expect(h.controller.hasLease(l3.lease)).toBe(false);
   });
+
+  it('restores host mute and non-protected privacy screen when the last controlling lease stops while a view-only lease survives', async () => {
+    const h = multiHarness(twoDisplays);
+    const stopHostMute = vi.fn(async () => {});
+    const stopPrivacyScreen = vi.fn();
+    const stopWindowActions = vi.fn(async () => {});
+    h.deps.hostMute = vi.fn(async () => {});
+    h.deps.stopHostMute = stopHostMute;
+    h.deps.privacyScreen = vi.fn(async () => {});
+    h.deps.stopPrivacyScreen = stopPrivacyScreen;
+    h.deps.stopWindowActions = stopWindowActions;
+
+    const controllingLease = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+    })) as RemoteDesktopLease;
+    const viewOnlyLease = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+      control: false,
+    })) as RemoteDesktopLease;
+
+    await h.controller.request('viewer', {
+      op: 'hostMute',
+      lease: controllingLease.lease,
+      enabled: true,
+    });
+    await h.controller.request('viewer', {
+      op: 'privacyScreen',
+      lease: controllingLease.lease,
+      enabled: true,
+    });
+
+    await h.controller.request('viewer', { op: 'stop', lease: controllingLease.lease });
+
+    expect(h.controller.hasLease(controllingLease.lease)).toBe(false);
+    expect(h.controller.hasLease(viewOnlyLease.lease)).toBe(true);
+    expect(stopHostMute).toHaveBeenCalledTimes(1);
+    expect(stopPrivacyScreen).toHaveBeenCalledTimes(1);
+    expect(stopWindowActions).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves protected-start privacy when another protected lease survives without control', async () => {
+    const h = multiHarness(twoDisplays);
+    let privacyEnabled = false;
+    const stopHostMute = vi.fn(async () => {});
+    const stopPrivacyScreen = vi.fn(() => {
+      privacyEnabled = false;
+    });
+    h.deps.hostMute = vi.fn(async () => {});
+    h.deps.stopHostMute = stopHostMute;
+    h.deps.privacyScreen = vi.fn(async (enabled: boolean) => {
+      privacyEnabled = enabled;
+    });
+    h.deps.stopPrivacyScreen = stopPrivacyScreen;
+    const baseCaps = h.deps.capabilities;
+    h.deps.capabilities = vi.fn(async () => ({
+      ...(await baseCaps()),
+      privacyScreen: true,
+      privacyScreenOnStart: true,
+    }));
+
+    const first = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+      privacyScreenOnStart: true,
+    })) as RemoteDesktopLease;
+    const second = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+      control: true,
+      privacyScreenOnStart: true,
+    })) as RemoteDesktopLease;
+
+    await h.controller.request('viewer', { op: 'control', lease: second.lease, enabled: false });
+    await h.controller.request('viewer', { op: 'hostMute', lease: first.lease, enabled: true });
+    expect(privacyEnabled).toBe(true);
+
+    await h.controller.request('viewer', { op: 'stop', lease: first.lease });
+
+    expect(h.controller.hasLease(second.lease)).toBe(true);
+    expect(stopHostMute).toHaveBeenCalledTimes(1);
+    expect(stopPrivacyScreen).not.toHaveBeenCalled();
+    expect(privacyEnabled).toBe(true);
+  });
 });
