@@ -3620,9 +3620,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
           accountId,
         );
       },
-      sendToGhost: (ghostId, payload) => {
-        sendToGhostLogic(ghostId, payload);
-      },
+      sendToGhost: (ghostId, payload) => sendToGhostLogic(ghostId, payload),
       getStartAttemptContext: () =>
         nodeRuntimeStartAttemptContextReader?.() ?? {
           observedMainWindowState: 'unknown',

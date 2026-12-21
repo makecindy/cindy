@@ -177,7 +177,7 @@ export interface GhostNodeRuntimeBrokerDeps {
   ) => NodeWorkerProcess;
   prepareLocalHarnessProxy?: () => Promise<string | undefined> | undefined;
   resolveLocalHarnessExtraEnv?: ResolvePluginChildExtraEnv;
-  sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
+  sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => boolean | Promise<boolean> | void;
   onActivity?(ghostId: string): void;
   onAutonomousActivity?(ghostId: string): void;
   now?: () => number;
@@ -524,7 +524,12 @@ export class GhostNodeRuntimeBroker {
   private readonly secretInputCalls = new Set<string>();
   private readonly workers = new Map<string, WorkerEntry>();
   private readonly pendingSharedGuestRpcs = new Map<string, Set<{ ownerScopeSnapshot: unknown }>>();
-  private readonly unacknowledgedGuestEvents = new Map<string, { ownerScopeSnapshot: unknown }>();
+  private readonly logicRuntimeStates = new Map<string, GhostRuntimeState>();
+  private readonly logicRuntimeGenerations = new Map<string, number>();
+  private readonly unacknowledgedGuestEvents = new Map<
+    string,
+    Map<symbol, { ownerScopeSnapshot: unknown; runtimeGen: number }>
+  >();
   private readonly appRunId: string;
 
   constructor(private readonly deps: GhostNodeRuntimeBrokerDeps) {
@@ -631,14 +636,69 @@ export class GhostNodeRuntimeBroker {
     return isGhostOwnerScopeUsable(this.deps.ownerScope, captured);
   }
 
-  private recordUnacknowledgedGuestEvent(ghostId: string, ownerScopeSnapshot: unknown): void {
-    if (!this.isOwnerScopeUsableReadOnly(ownerScopeSnapshot)) return;
-    this.unacknowledgedGuestEvents.set(ghostId, { ownerScopeSnapshot });
+  private dispatchGhostEvent(
+    ghostId: string,
+    payload: GhostPipeEventPush,
+    guestInfo: { isGuest: boolean; ownerScopeSnapshot: unknown } | null,
+  ): void {
+    const send = this.deps.sendToGhost;
+    if (!send) return;
+    const state = this.logicRuntimeStates.get(ghostId);
+    const runtimeStopped = state === 'off' || state === 'crashed' || state === 'fused';
+    const runtimeGen = this.logicRuntimeGenerations.get(ghostId) ?? 0;
+    let token: symbol | null = null;
+    if (
+      guestInfo?.isGuest &&
+      !runtimeStopped &&
+      this.isOwnerScopeUsableReadOnly(guestInfo.ownerScopeSnapshot)
+    ) {
+      token = Symbol('guest-event');
+      const events = this.unacknowledgedGuestEvents.get(ghostId) ?? new Map<
+        symbol,
+        { ownerScopeSnapshot: unknown; runtimeGen: number }
+      >();
+      events.set(token, { ownerScopeSnapshot: guestInfo.ownerScopeSnapshot, runtimeGen });
+      this.unacknowledgedGuestEvents.set(ghostId, events);
+    }
+    const dropToken = () => {
+      if (!token) return;
+      const events = this.unacknowledgedGuestEvents.get(ghostId);
+      if (events?.delete(token) && events.size === 0) {
+        this.unacknowledgedGuestEvents.delete(ghostId);
+      }
+    };
+    let delivery: boolean | Promise<boolean> | void;
+    try {
+      delivery = send(ghostId, payload);
+    } catch (error) {
+      dropToken();
+      throw error;
+    }
+    if (delivery === false) {
+      dropToken();
+    } else if (delivery && typeof (delivery as Promise<boolean>).then === 'function') {
+      void (delivery as Promise<boolean>).then(
+        (accepted) => {
+          if (accepted === false) dropToken();
+        },
+        () => {
+          dropToken();
+        },
+      );
+    }
   }
 
   onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+    const prev = this.logicRuntimeStates.get(ghostId);
+    this.logicRuntimeStates.set(ghostId, state);
     if (state === 'off' || state === 'crashed' || state === 'fused') {
       this.unacknowledgedGuestEvents.delete(ghostId);
+      if (prev !== state) {
+        this.logicRuntimeGenerations.set(ghostId, (this.logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
+      }
+    } else if (state === 'starting' && (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused')) {
+      this.unacknowledgedGuestEvents.delete(ghostId);
+      this.logicRuntimeGenerations.set(ghostId, (this.logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
     }
   }
 
@@ -663,10 +723,16 @@ export class GhostNodeRuntimeBroker {
         if (this.isOwnerScopeUsableReadOnly(token.ownerScopeSnapshot)) return true;
       }
     }
-    const unackedEvent = this.unacknowledgedGuestEvents.get(ghostId);
-    if (unackedEvent) {
-      if (this.isOwnerScopeUsableReadOnly(unackedEvent.ownerScopeSnapshot)) return true;
-      this.unacknowledgedGuestEvents.delete(ghostId);
+    const unackedEvents = this.unacknowledgedGuestEvents.get(ghostId);
+    if (unackedEvents) {
+      const currentGen = this.logicRuntimeGenerations.get(ghostId) ?? 0;
+      for (const [token, info] of [...unackedEvents]) {
+        if (info.runtimeGen === currentGen && this.isOwnerScopeUsableReadOnly(info.ownerScopeSnapshot)) {
+          return true;
+        }
+        unackedEvents.delete(token);
+      }
+      if (unackedEvents.size === 0) this.unacknowledgedGuestEvents.delete(ghostId);
     }
     for (const entry of this.workers.values()) {
       if (GhostNodeRuntimeBroker.instanceId(entry.ghost) !== ghostId) continue;
@@ -2267,6 +2333,8 @@ export class GhostNodeRuntimeBroker {
     }
     for (const [key, entry] of [...this.workers]) this.stopWorker(key, entry);
     this.unacknowledgedGuestEvents.clear();
+    this.logicRuntimeStates.clear();
+    this.logicRuntimeGenerations.clear();
   }
 
   private readonly startControllers = new Map<string, { id: string; scope: unknown; controller: AbortController }>();
@@ -2940,21 +3008,19 @@ export class GhostNodeRuntimeBroker {
     }
     if (typeof msg.method === 'string') {
       const ghostId = GhostNodeRuntimeBroker.instanceId(entry.ghost);
-      if (this.isSharedGuestWorkerWork(entry, ghostId)) {
-        entry.sharedGuestTainted = true;
-        if (this.deps.sendToGhost) {
-          this.recordUnacknowledgedGuestEvent(ghostId, entry.ownerScopeSnapshot);
-        }
-      }
-      if (this.deps.sendToGhost) {
-        this.deps.sendToGhost(ghostId, {
+      const isGuest = this.isSharedGuestWorkerWork(entry, ghostId);
+      if (isGuest) entry.sharedGuestTainted = true;
+      this.dispatchGhostEvent(
+        ghostId,
+        {
           type: 'event',
           name: 'node-notification',
           method: msg.method,
           ...('params' in msg ? { params: msg.params } : {}),
           ts: this.now(),
-        });
-      }
+        },
+        isGuest ? { isGuest: true, ownerScopeSnapshot: entry.ownerScopeSnapshot } : null,
+      );
       return;
     }
     this.failProtocol(entry, '无法识别 Node JSON-RPC 消息');
@@ -3203,6 +3269,7 @@ export class GhostNodeRuntimeBroker {
     ownerScopeSnapshot?: unknown,
   ): void {
     const ghostId = GhostNodeRuntimeBroker.instanceId(ghost);
+    let guestInfo: { isGuest: boolean; ownerScopeSnapshot: unknown } | null = null;
     if (this.deps.sendToGhost) {
       const isGuest =
         sharedGuest === true
@@ -3218,18 +3285,22 @@ export class GhostNodeRuntimeBroker {
             scopeReady = false;
           }
         }
-        if (scopeReady) this.recordUnacknowledgedGuestEvent(ghostId, scope);
+        if (scopeReady) guestInfo = { isGuest: true, ownerScopeSnapshot: scope };
       }
     }
     const isExtraEntry = entryRel !== undefined && entryRel !== ghost.manifest.node?.entry;
-    this.deps.sendToGhost?.(ghostId, {
-      type: 'event',
-      name: 'node-status',
-      state,
-      ...(message ? { message } : {}),
-      ...(isExtraEntry ? { entry: entryRel } : {}),
-      ts: this.now(),
-    });
+    this.dispatchGhostEvent(
+      ghostId,
+      {
+        type: 'event',
+        name: 'node-status',
+        state,
+        ...(message ? { message } : {}),
+        ...(isExtraEntry ? { entry: entryRel } : {}),
+        ts: this.now(),
+      },
+      guestInfo,
+    );
   }
 
   private now(): number {

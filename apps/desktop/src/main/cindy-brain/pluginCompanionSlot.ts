@@ -144,7 +144,9 @@ export function createCompanionWatchHub(deps: {
 }) {
   const now = deps.now ?? Date.now;
   const watchers = new Map<string, { subscriptionId: string; seq: number; sharedGuest?: boolean; ownerScopeKey?: string }>();
-  const unacknowledgedGuestEvents = new Map<string, { ownerScopeKey?: string }>();
+  const logicRuntimeStates = new Map<string, GhostRuntimeState>();
+  const logicRuntimeGenerations = new Map<string, number>();
+  const unacknowledgedGuestEvents = new Map<string, { ownerScopeKey?: string; runtimeGen: number }>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let pendingReason: 'change' | 'heartbeat' | null = null;
@@ -168,13 +170,17 @@ export function createCompanionWatchHub(deps: {
     pendingReason = null;
     lastFlush = now();
     for (const [ghostId, watcher] of watchers) {
+      const state = logicRuntimeStates.get(ghostId);
+      const runtimeStopped = state === 'off' || state === 'crashed' || state === 'fused';
+      const runtimeGen = logicRuntimeGenerations.get(ghostId) ?? 0;
       const delivered = deps.approved(ghostId) && deps.send(ghostId, {
         type: 'companions-changed', subscriptionId: watcher.subscriptionId, seq: ++watcher.seq,
         ...(reason === 'heartbeat' ? { reason } : {}),
       });
-      if (delivered && watcher.sharedGuest === true && deps.isOwnerBoundaryPending?.() !== true) {
+      if (delivered && !runtimeStopped && watcher.sharedGuest === true && deps.isOwnerBoundaryPending?.() !== true) {
         unacknowledgedGuestEvents.set(ghostId, {
           ...(watcher.ownerScopeKey !== undefined ? { ownerScopeKey: watcher.ownerScopeKey } : {}),
+          runtimeGen,
         });
       }
       if (!delivered) watchers.delete(ghostId);
@@ -208,7 +214,11 @@ export function createCompanionWatchHub(deps: {
       const currentOwnerScopeKey = deps.ownerScopeKey?.();
       const unacked = unacknowledgedGuestEvents.get(ghostId);
       if (unacked) {
-        if (currentOwnerScopeKey === undefined || unacked.ownerScopeKey === undefined || unacked.ownerScopeKey === currentOwnerScopeKey) {
+        const currentGen = logicRuntimeGenerations.get(ghostId) ?? 0;
+        if (
+          unacked.runtimeGen === currentGen &&
+          (currentOwnerScopeKey === undefined || unacked.ownerScopeKey === undefined || unacked.ownerScopeKey === currentOwnerScopeKey)
+        ) {
           return true;
         }
         unacknowledgedGuestEvents.delete(ghostId);
@@ -219,8 +229,16 @@ export function createCompanionWatchHub(deps: {
       return true;
     },
     onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+      const prev = logicRuntimeStates.get(ghostId);
+      logicRuntimeStates.set(ghostId, state);
       if (state === 'off' || state === 'crashed' || state === 'fused') {
         unacknowledgedGuestEvents.delete(ghostId);
+        if (prev !== state) {
+          logicRuntimeGenerations.set(ghostId, (logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
+        }
+      } else if (state === 'starting' && (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused')) {
+        unacknowledgedGuestEvents.delete(ghostId);
+        logicRuntimeGenerations.set(ghostId, (logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
       }
     },
     unwatch(ghostId: string, subscriptionId: string): boolean {
@@ -239,6 +257,8 @@ export function createCompanionWatchHub(deps: {
     dispose(): void {
       watchers.clear();
       unacknowledgedGuestEvents.clear();
+      logicRuntimeStates.clear();
+      logicRuntimeGenerations.clear();
       refresh();
     },
   };

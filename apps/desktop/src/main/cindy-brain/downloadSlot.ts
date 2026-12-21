@@ -82,7 +82,7 @@ export interface PluginDownloadDeps {
   isSharedGuestCall?(id: string, callId?: string): boolean;
   root(id: string): string;
   scope(): string;
-  send(id: string, event: unknown): void;
+  send(id: string, event: unknown): boolean | Promise<boolean> | void;
   download(options: DownloadOptions): Promise<DownloadResult>;
   confirmationUnavailableMessage?(): string;
   confirm?(request: PluginDownloadConfirmation, signal: AbortSignal):
@@ -99,19 +99,33 @@ export class PluginDownloadSlot {
     string,
     { controller: AbortController; promise: Promise<unknown>; fingerprint: string; kind: 'confirm' | 'start'; confirmationKey: string; current: () => boolean; sharedGuest?: boolean }
   >();
-  private unacknowledgedGuestEvents = new Map<string, string>();
+  private logicRuntimeStates = new Map<string, GhostRuntimeState>();
+  private logicRuntimeGenerations = new Map<string, number>();
+  private unacknowledgedGuestEvents = new Map<string, Map<symbol, { scope: string; runtimeGen: number }>>();
   constructor(private deps: PluginDownloadDeps) {}
   onRuntimeState(id: string, state: GhostRuntimeState): void {
+    const prev = this.logicRuntimeStates.get(id);
+    this.logicRuntimeStates.set(id, state);
     if (state === 'off' || state === 'crashed' || state === 'fused') {
       this.unacknowledgedGuestEvents.delete(id);
+      if (prev !== state) {
+        this.logicRuntimeGenerations.set(id, (this.logicRuntimeGenerations.get(id) ?? 0) + 1);
+      }
+    } else if (state === 'starting' && (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused')) {
+      this.unacknowledgedGuestEvents.delete(id);
+      this.logicRuntimeGenerations.set(id, (this.logicRuntimeGenerations.get(id) ?? 0) + 1);
     }
   }
   hasPendingSharedGuestWorkFor(id: string): boolean {
     const scope = this.deps.scope();
-    const unackedScope = this.unacknowledgedGuestEvents.get(id);
-    if (unackedScope !== undefined) {
-      if (unackedScope === scope) return true;
-      this.unacknowledgedGuestEvents.delete(id);
+    const unacked = this.unacknowledgedGuestEvents.get(id);
+    if (unacked) {
+      const currentGen = this.logicRuntimeGenerations.get(id) ?? 0;
+      for (const [token, info] of [...unacked]) {
+        if (info.runtimeGen === currentGen && info.scope === scope) return true;
+        unacked.delete(token);
+      }
+      if (unacked.size === 0) this.unacknowledgedGuestEvents.delete(id);
     }
     for (const [key, item] of this.active) {
       if (item.sharedGuest !== true) continue;
@@ -355,12 +369,46 @@ export class PluginDownloadSlot {
       const emit = (data: Record<string, unknown>) => {
         if (current()) {
           const isGuest = sharedGuest || this.active.get(key)?.sharedGuest === true;
-          if (isGuest) this.unacknowledgedGuestEvents.set(id, scope);
-          this.deps.send(id, {
-            type: 'event',
-            name: 'download-progress',
-            data: { id: p.id, ...data },
-          });
+          const state = this.logicRuntimeStates.get(id);
+          const runtimeStopped = state === 'off' || state === 'crashed' || state === 'fused';
+          const runtimeGen = this.logicRuntimeGenerations.get(id) ?? 0;
+          let token: symbol | null = null;
+          if (isGuest && !runtimeStopped) {
+            token = Symbol('download-guest-event');
+            const events = this.unacknowledgedGuestEvents.get(id) ?? new Map<symbol, { scope: string; runtimeGen: number }>();
+            events.set(token, { scope, runtimeGen });
+            this.unacknowledgedGuestEvents.set(id, events);
+          }
+          const dropToken = () => {
+            if (!token) return;
+            const events = this.unacknowledgedGuestEvents.get(id);
+            if (events?.delete(token) && events.size === 0) {
+              this.unacknowledgedGuestEvents.delete(id);
+            }
+          };
+          let delivery: boolean | Promise<boolean> | void;
+          try {
+            delivery = this.deps.send(id, {
+              type: 'event',
+              name: 'download-progress',
+              data: { id: p.id, ...data },
+            });
+          } catch (error) {
+            dropToken();
+            throw error;
+          }
+          if (delivery === false) {
+            dropToken();
+          } else if (delivery && typeof (delivery as Promise<boolean>).then === 'function') {
+            void (delivery as Promise<boolean>).then(
+              (accepted) => {
+                if (accepted === false) dropToken();
+              },
+              () => {
+                dropToken();
+              },
+            );
+          }
         }
       };
       const promise = (async () => {

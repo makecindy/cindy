@@ -609,8 +609,21 @@ it('retains shared-guest group write restrictions when an unbound page call is a
   expect(posted).toHaveLength(0);
   dispatcher.handleToolResult('dashboard', { callId: sentCallIds[0]!, ok: true, result: 'done' });
   await pageCall;
-  expect(payload(await invokeUnbound('after settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(code(await invokeUnbound('continuation after successful shared-page result'))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(0);
+  const ownerDuringTainted = dispatcher.callGhostTool({
+    ghostId: 'dashboard', tool: 'page_action', args: {}, sessionId: 'owner-explicit-call',
+  });
+  await Promise.resolve();
+  expect(payload(await handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'send_group_message', args: { group_id: ROOM_ID, text: 'owner explicit callId while tainted' }, callId: sentCallIds[1]!,
+  }, () => true, ports))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  dispatcher.handleToolResult('dashboard', { callId: sentCallIds[1]!, ok: true, result: 'done' });
+  await ownerDuringTainted;
   expect(posted).toHaveLength(1);
+  dispatcher.onRuntimeState('dashboard', 'off');
+  expect(payload(await invokeUnbound('after runtime exit'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(2);
 
   const releaseGuestTurn = markSharedGuestSteer({ id: 'guest-agent-session', instanceId: 'inst-guest-agent' });
   const sessionAbort = new AbortController();
@@ -628,11 +641,14 @@ it('retains shared-guest group write restrictions when an unbound page call is a
   expect(code(await invokeUnbound('guest session after turn cleared'))).toBe('PERMISSION_DENIED');
   sessionAbort.abort();
   expect(code(await invokeUnbound('guest session after abort while unbound pending'))).toBe('PERMISSION_DENIED');
-  expect(posted).toHaveLength(1);
-  dispatcher.handleToolResult('dashboard', { callId: sentCallIds[1]!, ok: true, result: 'done' });
-  await sessionCall!;
-  expect(payload(await invokeUnbound('guest session after settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
   expect(posted).toHaveLength(2);
+  dispatcher.handleToolResult('dashboard', { callId: sentCallIds[2]!, ok: true, result: 'done' });
+  await sessionCall!;
+  expect(code(await invokeUnbound('guest session continuation after settle'))).toBe('PERMISSION_DENIED');
+  expect(posted).toHaveLength(2);
+  dispatcher.onRuntimeState('dashboard', 'off');
+  expect(payload(await invokeUnbound('guest session after runtime exit'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+  expect(posted).toHaveLength(3);
 });
 
 it('retains shared-guest group restrictions on unbound Node RPCs after the parent plugin call returns', async () => {
@@ -826,6 +842,8 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     releaseGuestTurn();
 
     await vi.waitFor(() => expect(rpcInbox).toHaveLength(1));
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
     expect(code(await invokeWorkerHostTool('req-1', 'delayed after parent return'))).toBe('PERMISSION_DENIED');
@@ -884,6 +902,8 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     );
     dispatcher.handleToolResult('dashboard', { callId: downloadCallId, ok: true, result: { jobId: 'job-dl' } });
     await pageDownloadParent;
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
     expect(code(await invokeWorkerHostTool('req-dl-wait', 'during download wait'))).toBe('PERMISSION_DENIED');
@@ -909,6 +929,8 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     }, () => true, ports);
     dispatcher.handleToolResult('dashboard', { callId: pacedCallId, ok: true, result: 'done' });
     await pacedParent;
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     finishPace();
     paceGate = null;
@@ -933,6 +955,8 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     scheduledTimers.delete(rpcTimerEntry![0]);
     rpcTimerEntry![1].fn();
     await expect(timedOutRpcPromise).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
     expect(code(await invokeWorkerHostTool('req-after-timeout', 'after rpc timeout while worker alive'))).toBe('PERMISSION_DENIED');
@@ -968,6 +992,7 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     expect(posted).toHaveLength(3);
     dispatcher.handleToolResult('dashboard', { callId: boundPageCallId, ok: true, result: 'late-page-result' });
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     exitWorker();
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     const cleanBeforeHookRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'clean_before_hook', params: {} });
@@ -992,7 +1017,9 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     expect(posted).toHaveLength(4);
     hookGateway.handleVerdict('dashboard', { type: 'event-verdict', hookId: deliveredHooks[0]!.hookId, action: 'allow' });
     await hookPromise;
+    expect(hookGateway.hasPendingSharedGuestHookFor('dashboard', isSharedGuestTurnActive)).toBe(true);
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    hookGateway.onRuntimeState('dashboard', 'off');
     exitWorker();
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     const freshAfterHook = broker.handleRequest('dashboard', { type: 'node-request', method: 'fresh_after_hook', params: {} });
@@ -1016,7 +1043,9 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
     expect(code(await invokeWorkerHostTool('req-after-hook-timeout', 'after guest hook timeout'))).toBe('PERMISSION_DENIED');
     expect(posted).toHaveLength(5);
     hookGateway.handleVerdict('dashboard', { type: 'event-verdict', hookId: deliveredHooks[1]!.hookId, action: 'allow' });
+    expect(hookGateway.hasPendingSharedGuestHookFor('dashboard', isSharedGuestTurnActive)).toBe(true);
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    hookGateway.onRuntimeState('dashboard', 'off');
     exitWorker();
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     const freshAfterTimeoutHook = broker.handleRequest('dashboard', { type: 'node-request', method: 'fresh_after_timeout_hook', params: {} });
@@ -1266,6 +1295,9 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
     expect(posted).toHaveLength(0);
     worker.emit('exit', 0, null);
     worker.stderr.end();
+    expect(code(await sendGroup('continuation after guest will-user-message verdict'))).toBe('PERMISSION_DENIED');
+    gateway.onRuntimeState('dashboard', 'off');
+    broker.onRuntimeState('dashboard', 'off');
 
     const ownerScreenPromise = inputHooks.screenUserMessage(
       'idle-owner-task',
@@ -1575,6 +1607,8 @@ it('publishes guest isolation before waking a cold plugin for both tool calls an
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
     worker.emit('exit', 0, null);
     worker.stderr.end();
+    expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(payload(await sendGroup('after cold call and startup rpc settle'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(1);
@@ -1908,6 +1942,8 @@ it('preserves shared-guest isolation while a guest-spawned Node child or worker 
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { jobId: 'starting' } });
     await expect(guestCall).resolves.toMatchObject({ ok: true });
 
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
     expect(code(await callWorkerHostTool('req-while-starting', 'send_group_message', { group_id: ROOM_ID, text: 'while child starting' }))).toBe('PERMISSION_DENIED');
@@ -1969,6 +2005,8 @@ it('preserves shared-guest isolation while a guest-spawned Node child or worker 
     await expect(reuseChildRpc).resolves.toMatchObject({ ok: true });
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { queued: true } });
     await expect(reuseChildCall).resolves.toMatchObject({ ok: true });
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
     expect(code(await callWorkerHostTool('req-from-reused-child', 'send_group_message', { group_id: ROOM_ID, text: 'from guest-reused child stdout' }))).toBe('PERMISSION_DENIED');
@@ -1994,6 +2032,7 @@ it('preserves shared-guest isolation while a guest-spawned Node child or worker 
     await expect(netGuestRpc).resolves.toMatchObject({ ok: true });
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[2]!, ok: true, result: { queued: true } });
     await expect(netGuestCall).resolves.toMatchObject({ ok: true });
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
     expect(code(await callWorkerHostTool('req-during-guest-net', 'send_group_message', { group_id: ROOM_ID, text: 'during surviving guest fetch' }))).toBe('PERMISSION_DENIED');
     expect(posted).toHaveLength(1);
@@ -2253,6 +2292,8 @@ it('retains shared-guest isolation for live network streams and async errands af
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { jobId: connectionId } });
     await expect(guestCall).resolves.toMatchObject({ ok: true });
 
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
     exitWorker();
@@ -2319,6 +2360,8 @@ it('retains shared-guest isolation for live network streams and async errands af
     });
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { reading: true } });
     await expect(reuseGuestCall).resolves.toMatchObject({ ok: true });
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(networkSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
     expect(code(await callWorkerHostTool('reused-stream-pending-read', 'send_group_message', { group_id: ROOM_ID, text: 'during guest long-poll on reused stream' }))).toBe('PERMISSION_DENIED');
@@ -2347,6 +2390,7 @@ it('retains shared-guest isolation for live network streams and async errands af
     expect(errandSubmitted).toMatchObject({ ok: true, status: 'running' });
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[2]!, ok: true, result: errandSubmitted });
     await expect(errandGuestCall).resolves.toMatchObject({ ok: true });
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
     expect(code(await callWorkerHostTool('errand-write-denied', 'send_group_message', { group_id: ROOM_ID, text: 'during surviving guest errand' }))).toBe('PERMISSION_DENIED');
     expect(posted).toHaveLength(2);
@@ -2515,6 +2559,8 @@ it('retains shared-guest isolation for host-managed terminal jobs from start thr
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { jobId: started.job!.id } });
     await expect(guestCall).resolves.toMatchObject({ ok: true });
 
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(terminalService.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
@@ -2544,6 +2590,7 @@ it('retains shared-guest isolation for host-managed terminal jobs from start thr
     await callHost('terminal_write', { id: ownerJobId, data: 'echo guest\n' }, sentToolCallIds[1]);
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { ok: true } });
     await expect(reuseTermGuest).resolves.toMatchObject({ ok: true });
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(terminalService.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
     expect(code(await callHost('send_group_message', { group_id: ROOM_ID, text: 'while guest-reused terminal running' }))).toBe('PERMISSION_DENIED');
     expect(posted).toHaveLength(2);
@@ -2694,6 +2741,8 @@ it('retains shared-guest isolation for picked-directory watchers until unwatch o
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { watchId: guestWatchId } });
     await expect(guestCall).resolves.toMatchObject({ ok: true });
 
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(fsSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
     expect(lookup.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
@@ -2754,6 +2803,7 @@ it('retains shared-guest isolation for picked-directory watchers until unwatch o
     });
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { ok: true } });
     await expect(reuseWatchGuest).resolves.toMatchObject({ ok: true });
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(fsSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
     expect(code(await sendGroup('while guest-reused picked watcher live'))).toBe('PERMISSION_DENIED');
     expect(posted).toHaveLength(2);
@@ -2897,6 +2947,8 @@ it('retains shared-guest isolation while an in-flight non-submit Cindy model req
   dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { started: true } });
   await expect(guestCall).resolves.toMatchObject({ ok: true });
 
+  expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+  dispatcher.onRuntimeState('dashboard', 'off');
   expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
   expect(cindySlot.hasInflightWorkFor('dashboard')).toBe(true);
   expect(cindySlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
@@ -3061,6 +3113,8 @@ it('retains shared-guest isolation while a direct host-tool call or companion wa
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { started: true } });
     await expect(guestCall).resolves.toMatchObject({ ok: true });
 
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(sharedGuestInflight.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
     expect(code(await sendGroup('while direct guest host tool inflight'))).toBe('PERMISSION_DENIED');
@@ -3105,6 +3159,7 @@ it('retains shared-guest isolation while a direct host-tool call or companion wa
     expect(watchRes.ok).toBe(true);
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { ok: true } });
     await expect(watchGuestCall).resolves.toMatchObject({ ok: true });
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
     expect(code(await sendGroup('while guest companion watch live'))).toBe('PERMISSION_DENIED');
     expect(posted).toHaveLength(2);
@@ -3298,6 +3353,7 @@ it('retains shared-guest isolation after non-terminal errand timeout/queued fail
   expect(submittedTimeout.ok).toBe(true);
   dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { jobId: submittedTimeout.jobId } });
   await expect(timeoutGuestCall).resolves.toMatchObject({ ok: true });
+  dispatcher.onRuntimeState('dashboard', 'off');
 
   await vi.waitFor(async () => {
     const polled = await errandSlot.handleRequest('dashboard', {
@@ -3336,6 +3392,7 @@ it('retains shared-guest isolation after non-terminal errand timeout/queued fail
   expect(submittedQueued.ok).toBe(true);
   dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { jobId: submittedQueued.jobId } });
   await expect(queuedGuestCall).resolves.toMatchObject({ ok: true });
+  dispatcher.onRuntimeState('dashboard', 'off');
 
   await vi.waitFor(async () => {
     const polled = await errandSlot.handleRequest('dashboard', {
@@ -3375,6 +3432,7 @@ it('retains shared-guest isolation after non-terminal errand timeout/queued fail
   expect(preBusyRes.errorCode).toBe('BUSY');
   dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[2]!, ok: true, result: { busy: true } });
   await expect(preBusyGuestCall).resolves.toMatchObject({ ok: true });
+  dispatcher.onRuntimeState('dashboard', 'off');
   expect(errandSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
   expect(payload(await sendGroup('owner after pre-dispatch busy refusal'))).toMatchObject({ ok: true, group_id: ROOM_ID });
   expect(posted).toHaveLength(3);
@@ -3400,6 +3458,7 @@ it('retains shared-guest isolation after non-terminal errand timeout/queued fail
   expect(agentRes.ok).toBe(true);
   dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[3]!, ok: true, result: { started: true } });
   await expect(bgAgentGuestCall).resolves.toMatchObject({ ok: true });
+  dispatcher.onRuntimeState('dashboard', 'off');
   expect(agentSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
   expect(code(await sendGroup('while guest agent background session active'))).toBe('PERMISSION_DENIED');
   expect(posted).toHaveLength(3);
@@ -3614,6 +3673,8 @@ it('retains guest provenance for forwarded Node notifications, Node status event
     );
     expect((await notifRpc).ok).toBe(true);
     expect(forwardedEvents.some(event => event.name === 'node-notification' && event.method === 'guest/async-event')).toBe(true);
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(true);
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
     expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
     expect(code(await sendGroup('from queued node-notification after rpc returned'))).toBe('PERMISSION_DENIED');
@@ -3629,6 +3690,8 @@ it('retains guest provenance for forwarded Node notifications, Node status event
     expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
     expect(payload(await sendGroup('owner after worker and sandbox exit cleared node-notification'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(1);
+    broker.onRuntimeState('dashboard', 'starting');
+    broker.onRuntimeState('dashboard', 'running');
 
     const crashParent = dispatcher.callGhostTool({
       ghostId: 'dashboard',
@@ -3646,6 +3709,7 @@ it('retains guest provenance for forwarded Node notifications, Node status event
     await vi.waitFor(() => expect(rpcInbox).toHaveLength(3));
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { accepted: true } });
     await expect(crashParent).resolves.toMatchObject({ ok: true });
+    dispatcher.onRuntimeState('dashboard', 'off');
     spawnedWorkers[1]!.emit('exit', 1, null);
     spawnedWorkers[1]!.stderr.end();
     expect((await crashRpc).ok).toBe(false);
@@ -3678,6 +3742,7 @@ it('retains guest provenance for forwarded Node notifications, Node status event
     expect(dlResult.ok).toBe(true);
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[2]!, ok: true, result: { ok: true } });
     await expect(dlParent).resolves.toMatchObject({ ok: true });
+    dispatcher.onRuntimeState('dashboard', 'off');
     expect(downloadSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
     expect(code(await sendGroup('from queued download-progress completed event'))).toBe('PERMISSION_DENIED');
     downloadSlot.onRuntimeState('dashboard', 'crashed');
@@ -3694,6 +3759,7 @@ it('retains guest provenance for forwarded Node notifications, Node status event
     const subId = companionHub.watch('dashboard', true);
     dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[3]!, ok: true, result: { subId } });
     await expect(compParent).resolves.toMatchObject({ ok: true });
+    dispatcher.onRuntimeState('dashboard', 'off');
     companionHub.invalidate();
     await vi.waitFor(() => expect(forwardedEvents.some(event => event.type === 'companions-changed')).toBe(true));
     expect(companionHub.unwatch('dashboard', subId)).toBe(true);
@@ -3703,6 +3769,119 @@ it('retains guest provenance for forwarded Node notifications, Node status event
     expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
     expect(payload(await sendGroup('owner after all unacked guest events cleared'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(2);
+
+    broker.onRuntimeState('dashboard', 'starting');
+    broker.onRuntimeState('dashboard', 'running');
+    const disableInbox: Array<{ id: string | number }> = [];
+    const disableWorkers: Array<EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; pid: number; killed: boolean; kill: () => boolean }> = [];
+    let disableSandboxAccepting = true;
+    const disableBroker = new GhostNodeRuntimeBroker({
+      getGhost: id => (id === 'dashboard' ? f.ghost : null),
+      isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+      sendToGhost: () => disableSandboxAccepting,
+      spawnProcess: () => {
+        const w = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          pid: 4800 + disableWorkers.length,
+          killed: false,
+          kill: () => {
+            w.killed = true;
+            return true;
+          },
+        });
+        let buf = '';
+        w.stdin.on('data', chunk => {
+          buf += String(chunk);
+          for (;;) {
+            const nl = buf.indexOf('\n');
+            if (nl < 0) break;
+            const line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            if (line.trim()) disableInbox.push(JSON.parse(line) as { id: string | number });
+          }
+        });
+        disableWorkers.push(w);
+        queueMicrotask(() => w.emit('spawn'));
+        return w as unknown as NodeWorkerProcess;
+      },
+    });
+    try {
+      disableBroker.onRuntimeState('dashboard', 'running');
+      const guestDisableRpc = disableBroker.handleRequest('dashboard', { type: 'node-request', method: 'taint_before_disable', params: {} }, { sharedGuest: true });
+      await vi.waitFor(() => expect(disableInbox).toHaveLength(1));
+      disableWorkers[0]!.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: disableInbox[0]!.id, result: { ok: true } })}\n`);
+      expect((await guestDisableRpc).ok).toBe(true);
+      expect(disableBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+
+      disableSandboxAccepting = false;
+      disableBroker.onRuntimeState('dashboard', 'stopping');
+      disableBroker.onRuntimeState('dashboard', 'off');
+      disableBroker.stop('dashboard');
+      disableWorkers[0]!.emit('exit', 0, null);
+      disableWorkers[0]!.stderr.end();
+      expect(disableBroker.stateOf('dashboard')).toBe('off');
+      expect(disableBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+
+      disableSandboxAccepting = true;
+      disableBroker.onRuntimeState('dashboard', 'starting');
+      disableBroker.onRuntimeState('dashboard', 'running');
+      const reenabledOwnerRpc = disableBroker.handleRequest('dashboard', { type: 'node-request', method: 'owner_after_reenable', params: {} });
+      await vi.waitFor(() => expect(disableInbox).toHaveLength(2));
+      disableWorkers[1]!.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: disableInbox[1]!.id, result: { ok: true } })}\n`);
+      expect((await reenabledOwnerRpc).ok).toBe(true);
+      expect(disableBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+
+      let resolveAsyncDelivery!: (accepted: boolean) => void;
+      const asyncDeliveryBroker = new GhostNodeRuntimeBroker({
+        getGhost: id => (id === 'dashboard' ? f.ghost : null),
+        isSharedGuestCall: () => false,
+        sendToGhost: () => new Promise<boolean>(resolve => { resolveAsyncDelivery = resolve; }),
+        spawnProcess: () => {
+          const w = Object.assign(new EventEmitter(), {
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+            stderr: new PassThrough(),
+            pid: 4850,
+            killed: false,
+            kill: () => { w.killed = true; return true; },
+          });
+          let buf = '';
+          w.stdin.on('data', chunk => {
+            buf += String(chunk);
+            for (;;) {
+              const nl = buf.indexOf('\n');
+              if (nl < 0) break;
+              const line = buf.slice(0, nl);
+              buf = buf.slice(nl + 1);
+              if (line.trim()) {
+                const msg = JSON.parse(line) as { id: string | number };
+                queueMicrotask(() => w.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } })}\n`));
+              }
+            }
+          });
+          queueMicrotask(() => w.emit('spawn'));
+          return w as unknown as NodeWorkerProcess;
+        },
+      });
+      try {
+        asyncDeliveryBroker.onRuntimeState('dashboard', 'running');
+        expect((await asyncDeliveryBroker.handleRequest('dashboard', { type: 'node-request', method: 'taint_async', params: {} }, { sharedGuest: true })).ok).toBe(true);
+        asyncDeliveryBroker.stop('dashboard');
+        expect(asyncDeliveryBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+        asyncDeliveryBroker.onRuntimeState('dashboard', 'off');
+        asyncDeliveryBroker.onRuntimeState('dashboard', 'starting');
+        asyncDeliveryBroker.onRuntimeState('dashboard', 'running');
+        resolveAsyncDelivery(true);
+        await Promise.resolve();
+        expect(asyncDeliveryBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+      } finally {
+        asyncDeliveryBroker.destroyAll();
+      }
+    } finally {
+      disableBroker.destroyAll();
+    }
 
     let scopedOwnerCurrent = true;
     let scopedKillCalls = 0;

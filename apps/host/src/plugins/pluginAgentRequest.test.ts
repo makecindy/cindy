@@ -701,6 +701,8 @@ test('Node Host preserves shared-guest provenance across async errands and backg
   });
   await guestErrandCall;
   const errandSession = await f.started(1);
+  assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
+  f.runtime.dispatcher.onRuntimeState(f.id, 'off');
   assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), false);
   assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
   assert.equal(
@@ -740,6 +742,8 @@ test('Node Host preserves shared-guest provenance across async errands and backg
   });
   await guestAgentCall;
   await f.started(2);
+  assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
+  f.runtime.dispatcher.onRuntimeState(f.id, 'off');
   assert.equal(f.runtime.dispatcher.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), false);
   assert.equal(f.runtime.pendingCallLookup.hasPendingSharedGuestCallFor(f.id, isSharedGuestTurnActive), true);
   finish(f.live(source)!, 'Guest background reply');

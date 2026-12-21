@@ -1227,7 +1227,7 @@ describe('asynchronous sandbox delivery', () => {
     expect(h.dispatcher.handleToolProgress('art', { callId: boundGuestCallId, progress: 1 }).accepted).toBe(false);
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
     expect(h.dispatcher.handleToolResult('art', { callId: boundGuestCallId, ok: true, result: 'late-after-cancel' }).accepted).toBe(false);
-    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art', sid => sid === 'sess-2')).toBe(true);
 
     for (const callId of sent.slice(0, 4)) {
@@ -1237,6 +1237,8 @@ describe('asynchronous sandbox delivery', () => {
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
     expect(h.dispatcher.pendingCallInfoFor('art', sent[0]!)).toBeNull();
     expect(h.dispatcher.pendingCallInfoFor('art', sent[3]!)).toBeNull();
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    h.dispatcher.onRuntimeState('art', 'off');
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art', sid => sid === 'sess-2')).toBe(false);
     expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
@@ -1270,10 +1272,12 @@ describe('asynchronous sandbox delivery', () => {
 
     h.dispatcher.handleToolResult('art', { callId, ok: true, result: 'done' });
     await expect(pending).resolves.toMatchObject({ ok: true, result: 'done' });
+    expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+    h.dispatcher.onRuntimeState('art', 'off');
     expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
   });
 
-  it('retains shared-guest isolation after a timed-out call until late acknowledgement or runtime stop', async () => {
+  it('retains shared-guest isolation across successful and timed-out calls until runtime stop', async () => {
     vi.useFakeTimers();
     try {
       const h = makeHarness({ timeoutMs: 100 });
@@ -1291,6 +1295,9 @@ describe('asynchronous sandbox delivery', () => {
       expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
 
       expect(h.dispatcher.handleToolResult('art', { callId: callId1, ok: true, result: 'late' }).accepted).toBe(false);
+      expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(true);
+
+      h.dispatcher.onRuntimeState('art', 'off');
       expect(h.dispatcher.hasPendingSharedGuestCallFor('art')).toBe(false);
 
       const timedOut2 = h.dispatcher.callGhostTool({ ...CALL, sessionId: 'guest-timeout-2', sharedGuest: true });

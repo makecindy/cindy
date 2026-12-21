@@ -61,6 +61,7 @@ interface PendingCall {
   ghostId: string;
   tool: string;
   ownerScopeSnapshot: unknown;
+  runtimeGen: number;
   claimedBindings: Map<string, PendingBindingClaim>;
   resolve: (result: GhostToolCallResult) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -111,7 +112,9 @@ export function toolNotFoundMessage(
 export class GhostPipeDispatcher {
   private readonly pending = new Map<string, PendingCall>();
   private readonly wakingSharedGuestCalls = new Map<string, Map<symbol, unknown>>();
-  private readonly unacknowledgedSharedGuestCalls = new Map<string, Map<string, unknown>>();
+  private readonly runtimeGenerations = new Map<string, number>();
+  private readonly lastRuntimeStates = new Map<string, GhostRuntimeState>();
+  private readonly taintedSharedGuestRuntimes = new Map<string, { ownerScopeSnapshot: unknown; runtimeGen: number }>();
   private readonly sessionCalls = new Map<string, Set<AbortController>>();
 
   constructor(private readonly deps: PipeDispatcherDeps) {}
@@ -163,24 +166,27 @@ export class GhostPipeDispatcher {
     const waking = this.wakingSharedGuestCalls.get(ghostId);
     if (waking) {
       for (const ownerScopeSnapshot of waking.values()) {
-        if (this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) return true;
+        if (isGhostOwnerScopeUsable(this.deps.ownerScope, ownerScopeSnapshot)) return true;
       }
     }
     for (const entry of this.pending.values()) {
       if (
         entry.ghostId !== ghostId ||
         entry.lifetime.signal.aborted ||
-        !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+        !isGhostOwnerScopeUsable(this.deps.ownerScope, entry.ownerScopeSnapshot)
       ) {
         continue;
       }
       if (entry.sharedGuest === true) return true;
       if (entry.sessionId && isGuestSession?.(entry.sessionId)) return true;
     }
-    const unacknowledged = this.unacknowledgedSharedGuestCalls.get(ghostId);
-    if (unacknowledged) {
-      for (const ownerScopeSnapshot of unacknowledged.values()) {
-        if (this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) return true;
+    const tainted = this.taintedSharedGuestRuntimes.get(ghostId);
+    if (tainted) {
+      const currentGen = this.runtimeGenerations.get(ghostId) ?? 0;
+      if (tainted.runtimeGen !== currentGen) {
+        this.taintedSharedGuestRuntimes.delete(ghostId);
+      } else if (isGhostOwnerScopeUsable(this.deps.ownerScope, tainted.ownerScopeSnapshot)) {
+        return true;
       }
     }
     return false;
@@ -288,14 +294,11 @@ export class GhostPipeDispatcher {
       tokens.set(wakeToken, ownerScopeSnapshot);
       this.wakingSharedGuestCalls.set(storagePart, tokens);
     }
-    const preserveWakeIfRuntimeAlive = () => {
+    const preserveWakeIfRuntimeAlive = (expectedGen?: number) => {
       if (!wakeToken) return;
-      const state = this.deps.runtimeStateOf(storagePart);
-      if (state === 'off' || state === 'crashed' || state === 'fused') return;
-      if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) return;
-      const calls = this.unacknowledgedSharedGuestCalls.get(storagePart) ?? new Map<string, unknown>();
-      calls.set(callId, ownerScopeSnapshot);
-      this.unacknowledgedSharedGuestCalls.set(storagePart, calls);
+      const currentGen = this.runtimeGenerations.get(storagePart) ?? 0;
+      if (expectedGen !== undefined && currentGen !== expectedGen) return;
+      this.recordTaintedRuntime(storagePart, ownerScopeSnapshot, currentGen);
     };
     let handedOffToPending = false;
     try {
@@ -334,6 +337,7 @@ export class GhostPipeDispatcher {
         const baseTimeoutMs = this.baseTimeoutMs(request.timeoutMs);
         const sharedGuest = initialSharedGuest
           || (request.sessionId ? isSharedGuestTurnActive(request.sessionId) : false);
+        const dispatchGen = this.runtimeGenerations.get(storagePart) ?? 0;
         const entry: PendingCall = {
           agentCall: request.agentCall === true,
           sessionId: request.sessionId,
@@ -341,6 +345,7 @@ export class GhostPipeDispatcher {
           ghostId: storagePart,
           tool,
           ownerScopeSnapshot,
+          runtimeGen: dispatchGen,
           claimedBindings: new Map(),
           resolve,
           timer: undefined,
@@ -364,13 +369,14 @@ export class GhostPipeDispatcher {
 
         const delivered = (accepted: boolean, deliveryErrorCode?: SafeTransportErrorCode) => {
           if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
-            this.settle(callId, this.ownerBoundaryResult());
+            this.settle(callId, this.ownerBoundaryResult(), 'failed', undefined, false);
             return;
           }
           if (!accepted) {
-            preserveWakeIfRuntimeAlive();
-            this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' }, 'failed', deliveryErrorCode);
+            if (sharedGuest) this.recordTaintedRuntime(storagePart, ownerScopeSnapshot, dispatchGen);
+            this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' }, 'failed', deliveryErrorCode, false);
           } else {
+            if (sharedGuest) this.recordTaintedRuntime(storagePart, ownerScopeSnapshot, dispatchGen);
             entry.usageAccepted = true;
             this.observeUsage(() => entry.usage?.accepted(Date.now()));
             if (entry.usageOutcome) this.observeUsage(() => entry.usage?.settled(entry.usageOutcome!));
@@ -394,18 +400,20 @@ export class GhostPipeDispatcher {
     for (const controller of this.sessionCalls.get(sessionId) ?? []) controller.abort();
   }
 
-  private recordUnacknowledgedGuestCall(callId: string, entry: PendingCall): void {
-    const isGuest = entry.sharedGuest === true
+  private recordTaintedRuntime(ghostId: string, ownerScopeSnapshot: unknown, runtimeGen: number): void {
+    const state = this.deps.runtimeStateOf(ghostId);
+    if (state === 'off' || state === 'crashed' || state === 'fused') return;
+    if ((this.runtimeGenerations.get(ghostId) ?? 0) !== runtimeGen) return;
+    if (!isGhostOwnerScopeUsable(this.deps.ownerScope, ownerScopeSnapshot)) return;
+    this.taintedSharedGuestRuntimes.set(ghostId, { ownerScopeSnapshot, runtimeGen });
+  }
+
+  private isGuestCall(entry: PendingCall): boolean {
+    return entry.sharedGuest === true
       || (entry.sessionId ? isSharedGuestTurnActive(entry.sessionId) : false);
-    if (!isGuest) return;
-    const calls = this.unacknowledgedSharedGuestCalls.get(entry.ghostId) ?? new Map<string, unknown>();
-    calls.set(callId, entry.ownerScopeSnapshot);
-    this.unacknowledgedSharedGuestCalls.set(entry.ghostId, calls);
   }
 
   private cancelBoundCall(callId: string): void {
-    const entry = this.pending.get(callId);
-    if (entry) this.recordUnacknowledgedGuestCall(callId, entry);
     this.settle(callId, { ok: false, errorCode: 'CANCELLED', message: 'Plugin tool call cancelled' }, 'cancelled');
   }
 
@@ -505,7 +513,9 @@ export class GhostPipeDispatcher {
     const setT = this.deps.setTimeoutFn ?? setTimeout;
     entry.timer = setT(() => {
       if (this.pending.delete(callId)) {
-        this.recordUnacknowledgedGuestCall(callId, entry);
+        if (this.isGuestCall(entry)) {
+          this.recordTaintedRuntime(entry.ghostId, entry.ownerScopeSnapshot, entry.runtimeGen);
+        }
         this.deps.onActivity?.(entry.ghostId);
         this.noteUsageOutcome(entry, 'timed-out');
         entry.detachAbort?.();
@@ -615,10 +625,6 @@ export class GhostPipeDispatcher {
     }
     const entry = this.pending.get(p.callId);
     if (!entry) {
-      const unacknowledged = this.unacknowledgedSharedGuestCalls.get(senderGhostId);
-      if (unacknowledged?.delete(p.callId) && unacknowledged.size === 0) {
-        this.unacknowledgedSharedGuestCalls.delete(senderGhostId);
-      }
       return { accepted: false, reason: '卷子不存在或已过期' };
     }
     if (entry.ghostId !== senderGhostId) {
@@ -649,8 +655,23 @@ export class GhostPipeDispatcher {
   }
 
   onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
-    if (state === 'running' || state === 'starting') return;
-    if (state !== 'stopping') this.unacknowledgedSharedGuestCalls.delete(ghostId);
+    const prev = this.lastRuntimeStates.get(ghostId);
+    this.lastRuntimeStates.set(ghostId, state);
+    if (state === 'running') return;
+    if (state === 'starting') {
+      if (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused') {
+        this.taintedSharedGuestRuntimes.delete(ghostId);
+        this.runtimeGenerations.set(ghostId, (this.runtimeGenerations.get(ghostId) ?? 0) + 1);
+      }
+      return;
+    }
+    const terminal = state !== 'stopping';
+    if (terminal) {
+      this.taintedSharedGuestRuntimes.delete(ghostId);
+      if (prev !== state) {
+        this.runtimeGenerations.set(ghostId, (this.runtimeGenerations.get(ghostId) ?? 0) + 1);
+      }
+    }
     const isCrash = state === 'crashed' || state === 'fused';
     for (const [callId, entry] of [...this.pending]) {
       if (entry.ghostId !== ghostId) continue;
@@ -660,17 +681,25 @@ export class GhostPipeDispatcher {
           ? { ok: false, errorCode: 'GHOST_CRASHED', message: '插件执行中崩溃' }
           : { ok: false, errorCode: 'GHOST_ASLEEP', message: '插件执行中被停用' },
         isCrash ? 'failed' : 'cancelled',
+        undefined,
+        !terminal,
       );
     }
+    if (terminal) this.taintedSharedGuestRuntimes.delete(ghostId);
   }
 
   private settle(
     callId: string, result: GhostToolCallResult,
-    outcome: PluginUsageOutcome = result.ok ? 'succeeded' : 'failed', deliveryErrorCode?: SafeTransportErrorCode,
+    outcome: PluginUsageOutcome = result.ok ? 'succeeded' : 'failed',
+    deliveryErrorCode?: SafeTransportErrorCode,
+    preserveRuntimeTaint = true,
   ): void {
     const entry = this.pending.get(callId);
     if (!entry) return;
     this.pending.delete(callId);
+    if (preserveRuntimeTaint && this.isGuestCall(entry)) {
+      this.recordTaintedRuntime(entry.ghostId, entry.ownerScopeSnapshot, entry.runtimeGen);
+    }
     this.deps.onActivity?.(entry.ghostId);
     this.noteUsageOutcome(entry, outcome);
     (this.deps.clearTimeoutFn ?? clearTimeout)(entry.timer);

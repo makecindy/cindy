@@ -122,7 +122,7 @@ export interface GhostSubscriptionGatewayDeps {
   isRunning(ghostId: string): boolean;
   isRunningInstall?(ghost: InstalledGhost): boolean;
   wake(ghost: InstalledGhost): Promise<void>;
-  sendToGhost(ghostId: string, payload: GhostPipeEventPush, synchronousInstall?: InstalledGhost): void;
+  sendToGhost(ghostId: string, payload: GhostPipeEventPush, synchronousInstall?: InstalledGhost): boolean | void;
   hookDeliveryPauseSignal?(): AbortSignal;
   now(): number;
   onHookFused?(ghost: InstalledGhost, ownerStamp?: unknown): void;
@@ -174,7 +174,7 @@ interface PendingHook {
 export class GhostSubscriptionGateway {
   private readonly entries = new Map<string, SubEntry>();
   private readonly pendingHooks = new Map<string, PendingHook>();
-  private readonly unacknowledgedGuestHooks = new Map<string, Map<string, unknown>>();
+  private readonly lastRuntimeStates = new Map<string, GhostRuntimeState>();
   private readonly deliveredGuestEventRuntimes = new Map<string, unknown>();
   private readonly sharedGuestEvents = new WeakSet<GhostPipeEventPush>();
   private discovery: { owner: unknown; promise: Promise<InstalledGhost[]>; pause?: AbortSignal } | null = null;
@@ -371,8 +371,10 @@ export class GhostSubscriptionGateway {
     }
     const payload = e.pendingDropped > 0 ? { ...evt, dropped: e.pendingDropped } : evt;
     try {
-      if (live) this.deps.sendToGhost(ghostId, payload, live);
-      else this.deps.sendToGhost(ghostId, payload);
+      const delivered = live
+        ? this.deps.sendToGhost(ghostId, payload, live)
+        : this.deps.sendToGhost(ghostId, payload);
+      if (delivered === false) return false;
       if (this.sharedGuestEvents.has(evt) || ('data' in evt && this.isGuestEventData(evt.data))) {
         this.deliveredGuestEventRuntimes.set(ghostId, ownerScope);
       }
@@ -450,7 +452,6 @@ export class GhostSubscriptionGateway {
     e.buffer.length = 0;
     e.pendingDropped = 0;
     e.ownerScope = undefined;
-    this.unacknowledgedGuestHooks.delete(ghostId);
     this.deliveredGuestEventRuntimes.delete(ghostId);
     for (const [hookId, pending] of this.pendingHooks) {
       if (pending.ghostId !== ghostId) continue;
@@ -461,8 +462,15 @@ export class GhostSubscriptionGateway {
   }
 
   onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+    const prev = this.lastRuntimeStates.get(ghostId);
+    this.lastRuntimeStates.set(ghostId, state);
+    if (state === 'starting') {
+      if (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused') {
+        this.deliveredGuestEventRuntimes.delete(ghostId);
+      }
+      return;
+    }
     if (state !== 'off' && state !== 'crashed' && state !== 'fused') return;
-    this.unacknowledgedGuestHooks.delete(ghostId);
     this.deliveredGuestEventRuntimes.delete(ghostId);
     for (const [hookId, pending] of this.pendingHooks) {
       if (pending.ghostId !== ghostId || (pending.delivered !== true && pending.woke !== true)) continue;
@@ -477,12 +485,6 @@ export class GhostSubscriptionGateway {
       if (pending.ghostId !== ghostId || !this.ownerScopeUsable(pending.ownerScope)) continue;
       if (pending.sharedGuest === true) return true;
       if (pending.sessionId && checkGuest(pending.sessionId)) return true;
-    }
-    const unacknowledged = this.unacknowledgedGuestHooks.get(ghostId);
-    if (unacknowledged) {
-      for (const ownerScope of unacknowledged.values()) {
-        if (this.ownerScopeUsable(ownerScope)) return true;
-      }
     }
     if (this.deliveredGuestEventRuntimes.has(ghostId)) {
       const ownerScope = this.deliveredGuestEventRuntimes.get(ghostId);
@@ -503,6 +505,11 @@ export class GhostSubscriptionGateway {
     return false;
   }
 
+  private isGuestHook(pending: PendingHook): boolean {
+    return pending.sharedGuest === true
+      || (pending.sessionId ? isSharedGuestTurnActive(pending.sessionId) : false);
+  }
+
   private removePendingHook(hookId: string, preserveIfDelivered: boolean): boolean {
     const pending = this.pendingHooks.get(hookId);
     if (!pending) return false;
@@ -510,20 +517,12 @@ export class GhostSubscriptionGateway {
     if (
       preserveIfDelivered &&
       (pending.delivered === true || pending.woke === true) &&
-      (pending.sharedGuest === true || (pending.sessionId ? isSharedGuestTurnActive(pending.sessionId) : false))
+      this.isGuestHook(pending) &&
+      this.ownerScopeUsable(pending.ownerScope)
     ) {
-      const hooks = this.unacknowledgedGuestHooks.get(pending.ghostId) ?? new Map<string, unknown>();
-      hooks.set(hookId, pending.ownerScope);
-      this.unacknowledgedGuestHooks.set(pending.ghostId, hooks);
+      this.deliveredGuestEventRuntimes.set(pending.ghostId, pending.ownerScope);
     }
     return true;
-  }
-
-  private clearUnacknowledgedGuestHook(ghostId: string, hookId: string): void {
-    const hooks = this.unacknowledgedGuestHooks.get(ghostId);
-    if (hooks?.delete(hookId) && hooks.size === 0) {
-      this.unacknowledgedGuestHooks.delete(ghostId);
-    }
   }
 
   private flush(ghostId: string, e: SubEntry, ownerScope: unknown): void {
@@ -869,9 +868,12 @@ export class GhostSubscriptionGateway {
       }
       const livePending = this.pendingHooks.get(hookId);
       if (livePending) livePending.delivered = true;
-      this.deps.sendToGhost(ghostId, { type: 'event', name: point, hookId, ts: this.deps.now(), deadline, data: delivery?.data ?? data });
+      const delivered = this.deps.sendToGhost(ghostId, { type: 'event', name: point, hookId, ts: this.deps.now(), deadline, data: delivery?.data ?? data });
+      if (delivered === false) throw new Error('ghost pipe send failed');
+      if (livePending && this.isGuestHook(livePending) && this.ownerScopeUsable(livePending.ownerScope)) {
+        this.deliveredGuestEventRuntimes.set(ghostId, livePending.ownerScope);
+      }
     })().catch((err) => {
-      this.clearUnacknowledgedGuestHook(ghostId, hookId);
       if (this.pendingHooks.delete(hookId)) {
         deliverFailure = `deliver: ${err instanceof Error ? err.message : String(err)}`;
         resolveVerdict(null);
@@ -972,16 +974,19 @@ export class GhostSubscriptionGateway {
       };
       const livePending = this.pendingHooks.get(hookId);
       if (livePending) livePending.delivered = true;
-      this.deps.sendToGhost(ghostId, {
+      const delivered = this.deps.sendToGhost(ghostId, {
         type: 'event',
         name: hookName,
         hookId,
         ts: this.deps.now(),
         data,
       });
+      if (delivered === false) throw new Error('ghost pipe send failed');
+      if (livePending && this.isGuestHook(livePending) && this.ownerScopeUsable(livePending.ownerScope)) {
+        this.deliveredGuestEventRuntimes.set(ghostId, livePending.ownerScope);
+      }
       if (hookName === 'will-assistant-message' && this.pendingHooks.has(hookId)) armTimeout();
     })().catch((err) => {
-      this.clearUnacknowledgedGuestHook(ghostId, hookId);
       if (this.pendingHooks.delete(hookId)) {
         deliverFailure = `deliver: ${err instanceof Error ? err.message : String(err)}`;
         resolveVerdict(null);
@@ -1038,10 +1043,7 @@ export class GhostSubscriptionGateway {
     const p = payload as Record<string, unknown>;
     if (p.type !== 'event-verdict' || typeof p.hookId !== 'string') return;
     const pending = this.pendingHooks.get(p.hookId);
-    if (!pending) {
-      this.clearUnacknowledgedGuestHook(ghostId, p.hookId);
-      return;
-    }
+    if (!pending) return;
     if (pending.ghostId !== ghostId) return;
     if (p.action !== 'allow' && p.action !== 'block' && p.action !== 'rewrite' && p.action !== 'render' && p.action !== 'skip' && p.action !== 'route' && p.action !== 'transform' && p.action !== 'context' && p.action !== 'memories' && p.action !== 'tool') return;
     const route = p.action === 'route' ? parseGhostModelRoute(p.route) : undefined;
@@ -1053,6 +1055,9 @@ export class GhostSubscriptionGateway {
       } catch { }
     }
     this.pendingHooks.delete(p.hookId);
+    if (this.isGuestHook(pending) && this.ownerScopeUsable(pending.ownerScope)) {
+      this.deliveredGuestEventRuntimes.set(ghostId, pending.ownerScope);
+    }
     pending.resolve({
       action: p.action,
       ...(typeof p.reason === 'string' ? { reason: p.reason } : {}),
@@ -1073,7 +1078,6 @@ export class GhostSubscriptionGateway {
     if (entry) {
       entry.buffer.length = 0;
     }
-    this.unacknowledgedGuestHooks.delete(ghostId);
     this.deliveredGuestEventRuntimes.delete(ghostId);
     for (const [hookId, pending] of this.pendingHooks) {
       if (pending.ghostId !== ghostId) continue;
