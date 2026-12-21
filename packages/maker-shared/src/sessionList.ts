@@ -126,7 +126,7 @@ export function resolvePluginPageListActivity<T extends Pick<RemoteSessionLiveAc
     sessionId: session.id,
     phase,
     compactDetail: session.preview ?? '',
-    attention: live?.phase === phase && live.attention === true,
+    attention: live?.attention === true && (phase === 'completed' || live.phase === phase),
     source: 'plugin-page',
   };
 }
