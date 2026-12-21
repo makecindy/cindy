@@ -142,6 +142,7 @@
     "./url-text-boundary": "./src/urlTextBoundary.ts",
     "./recap-connections": "./src/recapConnections.ts",
     "./recap-invitation": "./src/recapInvitation.ts",
+    "./recap-usage": "./src/recapUsage.ts",
     "./usage-format": "./src/usageFormat.ts",
     "./remote-turn-cost": "./src/remoteTurnCost.ts",
     "./usage-cost-details": "./src/usageCostDetails.ts",

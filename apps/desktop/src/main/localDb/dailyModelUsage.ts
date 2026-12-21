@@ -1,5 +1,6 @@
 import { decodePluginUsageModel, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
 import type { UsageAttribution } from './worker/opHandlers/modelUsageTx.js';
+import type { RecapUsageRow } from '@cindy/maker-shared/recap-usage';
 import type { EngineKind } from '@cindy/maker-core';
 import { sql } from 'drizzle-orm';
 
@@ -78,6 +79,29 @@ export async function incrementDailyModelUsage(
     inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens,
     recordedAt: ts, attribution: delta.attribution, providerId: delta.providerId, engineName: delta.engineName,
   });
+}
+
+export async function getRecapModelUsage(start: string, through: string) {
+  const client = getDbClient();
+  const rows = await client.drizzle.select({
+    day: dailyModelUsage.day,
+    agentKind: dailyModelUsage.agentKind,
+    model: dailyModelUsage.model,
+    inputTokens: dailyModelUsage.inputTokens,
+    outputTokens: dailyModelUsage.outputTokens,
+    cacheReadTokens: dailyModelUsage.cacheReadTokens,
+    cacheCreateTokens: dailyModelUsage.cacheCreateTokens,
+  }).from(dailyModelUsage).where(sql`${dailyModelUsage.day} BETWEEN ${start} AND ${through}`).all();
+  const auxiliary = await client.query<RecapUsageRow & { providerId: string }>(
+    `SELECT day, 'auxiliary' AS agentKind, model, provider_id AS providerId,
+     SUM(COALESCE(input_tokens, 0)) AS inputTokens, SUM(COALESCE(output_tokens, 0)) AS outputTokens,
+     SUM(COALESCE(cache_read_tokens, 0)) AS cacheReadTokens, SUM(COALESCE(cache_create_tokens, 0)) AS cacheCreateTokens
+     FROM auxiliary_usage_receipts WHERE day BETWEEN ? AND ? GROUP BY day, model, provider_id`,
+    [start, through],
+  );
+  return [...rows.map((row) => ({ ...row,
+    model: row.agentKind === 'acp' ? decodePluginUsageModel(row.model).model : row.model,
+  })), ...auxiliary];
 }
 
 export async function getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]> {

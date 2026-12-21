@@ -29,8 +29,25 @@ export async function gzipTextToBase64(text: string): Promise<string> {
   return bytesToBase64(gz);
 }
 
-export async function gunzipBase64ToText(b64: string): Promise<string> {
+export async function gunzipBase64ToText(b64: string, maxBytes?: number): Promise<string> {
   const gz = base64ToBytes(b64);
-  const bytes = await pipeThrough(gz, new DecompressionStream('gzip'));
-  return new TextDecoder().decode(bytes);
+  const transform = new DecompressionStream('gzip');
+  if (maxBytes === undefined) return new TextDecoder().decode(await pipeThrough(gz, transform));
+  const reader = new Blob([gz as BlobPart]).stream().pipeThrough(transform).getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) throw new Error('Decompressed data exceeds its size limit');
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    return chunks.join('') + decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }

@@ -200,6 +200,10 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
       return day;
     },
 
+    recapProviderYears(start: string, through: string) {
+      return providerYears([...load().values()].filter((row) => row.day >= start && row.day <= through), through);
+    },
+
     providerYears() {
       const day = localDay(now());
       if (recap?.day !== day) recap = { day, years: providerYears(load().values(), day) };

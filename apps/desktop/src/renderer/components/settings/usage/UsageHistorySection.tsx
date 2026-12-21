@@ -166,15 +166,11 @@ export function UsageHistorySection(): React.JSX.Element {
             description={t('usageHistory.description')}
           />
         </div>
-        {history && !initialDeviceSync && (
-          <YearRecapButton
-            key={JSON.stringify([accountKey, dataOwnerGeneration, device])}
-            history={history}
-            device={device}
-            devices={devices}
-            refreshing={refreshing}
-          />
-        )}
+        <YearRecapButton
+          key={JSON.stringify([accountKey, dataOwnerGeneration, device])}
+          owner={accountKey}
+          device={device}
+        />
       </div>
 
       <div className="mb-4 flex flex-wrap items-center gap-3">

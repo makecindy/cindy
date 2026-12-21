@@ -153,6 +153,7 @@ export const MAKER_INVOKE = {
   USAGE_REFERENCE_MODEL_PRICING: 'maker:usage:reference-model-pricing',
   USAGE_HISTORY: 'maker:usage:history',
   USAGE_DEVICE_ROWS: 'maker:usage:device-rows',
+  USAGE_RECAP_ROWS: 'maker:usage:recap-rows',
   USAGE_SUBSCRIPTION_CAPACITY: 'maker:usage:subscription-capacity',
   MEMORY_GET: 'maker:memory:get',
   MEMORY_SET: 'maker:memory:set',

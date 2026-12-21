@@ -29,7 +29,7 @@ sources:
   - "apps/desktop/src/renderer/assets/recapStoryArt.ts"
   - "apps/desktop/src/renderer/assets/recapCharts.ts"
   - "apps/desktop/src/main/usage/recapProviderYears.ts"
-  - "packages/maker-shared/src/recapConnections.ts"
+  - "packages/maker-shared/src/recapUsage.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
 verified: 2026-12-20
@@ -45,20 +45,13 @@ verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
 
-## 为什么没看到年度回顾卡片？
+## 怎么打开 2026 年度回顾？
 
-每年 12 月 15 日至次年 1 月 7 日，桌面端新任务页和手机首页会向当年累计使用满 7 天的用户显示邀请。只统计回顾年度内产生过 Token 用量的日期，无需连续，同一天使用多台电脑只算一天。
+12 月 15 日至次年 1 月 7 日，你可以从桌面端新任务页或手机首页的邀请卡打开回顾。你也可以从桌面端的 **设置 → 用量历史** 或手机端的 **用量概览** 打开。
 
-只用过一天也能在 **设置 → 用量历史** 手动查看年度回顾。看过回顾或关掉卡片后，仍可从这里打开。
+在桌面端选择 **这台电脑**，可以用本机的用量生成回顾。生成跨设备回顾时，核对选中的来源电脑，再点 **同意并生成**。你可以在生成回顾的设备上打开 **数据与授权 → 撤回同意**。
 
-## 年度回顾里的订阅账号为什么比预期少？
-
-打开 **设置 → 用量历史**，选择要查看的电脑或 **所有设备**，点相应年份的 **年度回顾**，查看 **我的工作台**。
-
-- **年内使用的供应商** 根据所选年份保留下来的用量记录统计。记录里无法确认来源时，Cindy 不会根据模型名猜测供应商。
-- **当前已连接** 统计打开回顾时能读取的连接。同一订阅账号登录多台电脑只计一次，同一供应商下可区分的多个账号分别计数。这里也包括 xAI 和通过 Antigravity 连接的 Google Gemini 账号。仅通过 API Key 连接的供应商不增加订阅账号数。
-
-如果看到 **数据不完整**，先让相关电脑上线，确认 Cindy 可以访问它们，再重新打开回顾。旧版电脑或早期记录可能缺少供应商信息。回顾图片和视频只展示统计数字，不显示账号身份。
+**年内使用的供应商** 根据所选电脑在页面所示期间的用量记录统计。如果提示数据不完整，让所选电脑上线并更新 Cindy，再重新打开回顾。
 
 ## 怎么看各模型的用量增长？
 

@@ -6,7 +6,7 @@ const RecapInvitation = lazy(() => import('@/components/settings/usage/RecapInvi
 
 export function YearRecapGift({ owner }: { owner: string }) {
   const year = recapSeason(new Date(useVisibleNow(60_000)));
-  return year === null ? null : <Season key={JSON.stringify([year, owner])} owner={owner} year={year} />;
+  return year !== 2026 ? null : <Season key={JSON.stringify([year, owner])} owner={owner} year={year} />;
 }
 
 const dismissed = new Set<string>();
@@ -32,7 +32,6 @@ function Season({ owner, year }: { owner: string; year: number }) {
     <Suspense fallback={null}>
       <RecapInvitation
         owner={owner}
-        year={year}
         remember={() => {
           dismissed.add(storageKey);
           try {

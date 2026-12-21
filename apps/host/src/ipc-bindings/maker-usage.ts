@@ -443,6 +443,10 @@ export const MAKER_USAGE_RESULT_FIELDS: HostIpcResultFields = {
     'result|0.tasksDelta': DEVICE_ROWS_TASK_DELTA_FIELDS,
     'result|1': DEVICE_ROWS_OVERSIZE_FIELDS,
   },
+  'maker:usage:recap-rows': {
+    'result|0': { format: 'required', throughDay: 'required', rowsGz: 'required' },
+    'result|1': DEVICE_ROWS_OVERSIZE_FIELDS,
+  },
   'maker:usage:history': {
     result: USAGE_HISTORY_PAYLOAD_FIELDS,
     'result.days[]': USAGE_HISTORY_DAY_FIELDS,
@@ -504,6 +508,7 @@ export function makerUsageIpcBindings(deps: MakerUsageDeps): Record<string, Host
       deps.assertWritable();
       return requireUsageService(deps).setCodexResetAutoUse(patch, accountKey, providerId);
     },
+    'maker:usage:recap-rows': async ([throughDay]) => requireUsageService(deps).readRecapRows(throughDay),
     'maker:usage:device-rows': async ([request]) =>
       requireUsageService(deps).readDeviceRows(request),
     'maker:usage:history': async ([opts]) =>

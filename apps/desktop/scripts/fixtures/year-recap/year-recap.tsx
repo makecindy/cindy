@@ -1,12 +1,14 @@
-import {
-  beginProvidersRefresh,
-  commitProvidersSnapshot,
-  type ProvidersSnapshot,
-} from '../../../src/renderer/lib/providersSnapshotStore';
+import { useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { mountPage } from '../../ui-page/harness';
 import { YearRecapButton } from '../../../src/renderer/components/settings/usage/YearRecapButton';
+import RecapStudio from '../../../src/renderer/components/settings/usage/RecapStudio';
+import { buildYearRecaps } from '../../../src/renderer/components/settings/usage/yearRecap';
+import { prepareYearRecap } from '../../../src/renderer/components/settings/usage/recapStory';
 import { USAGE_DEVICE_ALL } from '../../../src/renderer/components/settings/usage/UsageDeviceSelect';
 import type { UsageHistoryPayload } from '../../../src/renderer/hooks/useUsageHistory';
+import { gzipTextToBase64 } from '../../../src/renderer/lib/gzipBase64';
+import { useTranslation } from 'react-i18next';
 import { zeroUsageMoney } from '../../../src/shared/regionalMoney';
 
 function sample(preset: string): UsageHistoryPayload {
@@ -60,60 +62,56 @@ function sample(preset: string): UsageHistoryPayload {
     anomaly: { isAnomalous: false, trailing7DayAvg: null },
   };
 }
+function PlayerFixture({ preset }: { preset: string }) {
+  const [open, setOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const { t } = useTranslation();
+  const history = sample(preset);
+  const data = prepareYearRecap(buildYearRecaps(history)[0], history);
+  return <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Trigger data-settings-search-action="Play the recap">{t('usageHistory.recap.watch', { year: data.year })}</Dialog.Trigger>
+    <Dialog.Portal>
+      <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal grid place-items-center p-3">
+        <Dialog.Content className="modal-panel max-h-full w-full max-w-[920px] overflow-auto p-4"
+          onEscapeKeyDown={(event) => { if (focused) { event.preventDefault(); setFocused(false); } }}>
+          <Dialog.Title>{t('usageHistory.recap.watch', { year: data.year })}</Dialog.Title>
+          <Dialog.Description>{t('usageHistory.device.all')}</Dialog.Description>
+          <Dialog.Close>{t('titleBar.close')}</Dialog.Close>
+          <RecapStudio data={data} source={t('usageHistory.device.all')} exporting={() => undefined}
+            focused={focused} setFocused={setFocused} />
+        </Dialog.Content>
+      </Dialog.Overlay>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
+const fixtureComputers = [
+  { deviceId: 'desktop', name: 'This Mac', isSelf: true, platform: 'darwin' },
+  { deviceId: 'notebook', name: 'Notebook', isSelf: false, platform: 'win32' },
+].map((computer) => ({ ...computer, online: true, controlEnabled: true, remoteControlEnabled: true }));
+
+async function fixtureRows(throughDay: string) {
+  const modelRows = sample('default').modelDaily.map((row) => ({
+    day: row.day, model: row.model, agentKind: row.agentKind,
+    inputTokens: row.tokens, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+  }));
+  return { format: 'recap-usage-rows-v1', throughDay, rowsGz: await gzipTextToBase64(JSON.stringify({ modelRows })) };
+}
+
 void mountPage({
-  host: ({ case: preset }) => {
-    const snapshot = {
-      dataOwnerId: null,
-      ownerGeneration: 0,
-      providerOrder: [],
-      providers:
-        preset === 'workbench'
-          ? [
-              { id: 'openai', connected: true, subscriptionAccountKeys: ['one', 'two'] },
-              {
-                id: 'xai',
-                connected: true,
-                subscriptionAccount: { identity: 'sample@example.test' },
-              },
-              { id: 'local-api', connected: true },
-            ]
-          : [],
-    } as ProvidersSnapshot;
-    if (preset === 'workbench') commitProvidersSnapshot(beginProvidersRefresh(), snapshot);
-    return {
-      maker: {
-        listProviders: async () => snapshot,
-        listPluginEngines: async () =>
-          preset === 'workbench'
-            ? [
-                {
-                  providerId: 'acp-plugin:cindy-antigravity-acp:agy',
-                  accounts: { methods: [] },
-                  availability: { state: 'available' },
-                },
-              ]
-            : [],
-      },
-      subscriptionAccounts: {
-        command: async ({ providerId }: { providerId: string }) => ({
-          providerId,
-          accounts: ['three', 'four'].map((accountKey) => ({ accountKey, status: 'ready' })),
-        }),
-      },
-    };
-  },
-  render: (ctx) =>
-    ctx.case === 'entry' ? (
-      <div data-recap-entries className="flex flex-col items-center gap-6 p-3">
-        <YearRecapButton
-          history={sample('default')}
-          device={USAGE_DEVICE_ALL}
-          refreshing={false}
-          gift={{ year: 2026, remember: () => {}, hide: () => {} }}
-        />
-        <YearRecapButton history={sample('first-day')} device={USAGE_DEVICE_ALL} refreshing={false} />
-      </div>
-    ) : (
-      <YearRecapButton history={sample(ctx.case)} device={USAGE_DEVICE_ALL} refreshing={false} />
-    ),
+  host: () => ({
+    deviceLink: {
+      listDevices: async () => ({ devices: fixtureComputers }),
+      invoke: async (_id: string, _channel: string, [throughDay]: [string]) => fixtureRows(throughDay),
+    },
+    maker: { usage: { getRecapRows: fixtureRows } },
+  }),
+  render: (ctx) => ctx.case === 'entry' ? (
+    <div data-recap-entries className="flex flex-col items-center gap-6 p-3">
+      <YearRecapButton owner="fixture" device={USAGE_DEVICE_ALL} gift={{ remember: () => {}, hide: () => {} }} />
+      <YearRecapButton owner="fixture" device={USAGE_DEVICE_ALL} />
+    </div>
+  ) : ctx.case === 'consent' ? (
+    <YearRecapButton owner="fixture" device={USAGE_DEVICE_ALL} />
+  ) : <PlayerFixture preset={ctx.case} />,
 });

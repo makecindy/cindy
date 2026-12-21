@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:usage:recap-rows",
+  "row": "| `maker:usage:recap-rows` | invoke | contract | — | 0 | `maker-ipc/usageHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

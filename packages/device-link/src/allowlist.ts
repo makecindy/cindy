@@ -360,6 +360,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:claude-session-route:get',
   'maker:usage:model-pricing',
   'maker:usage:device-rows',
+  'maker:usage:recap-rows',
   'maker:api-key:present',
   'local-db:bots:list',
   'local-db:bots:get',

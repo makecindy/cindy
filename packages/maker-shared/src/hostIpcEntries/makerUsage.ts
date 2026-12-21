@@ -592,6 +592,28 @@ export const MAKER_USAGE_IPC: readonly HostIpcEntry[] = [
     result: USAGE_HISTORY_PAYLOAD,
   },
   {
+    channel: 'maker:usage:recap-rows',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'string', maxLength: 10 }],
+    result: {
+      type: 'oneOf',
+      variants: [
+        { type: 'object', properties: {
+          format: { type: 'string', enum: ['recap-usage-rows-v1'] },
+          throughDay: { type: 'string' },
+          rowsGz: { type: 'string', maxLength: 1_500_000 },
+        } },
+        { type: 'object', properties: {
+          format: { type: 'string', enum: ['recap-usage-rows-v1'] },
+          oversize: { type: 'boolean', literal: true },
+        } },
+      ],
+    },
+  },
+  {
     channel: 'maker:usage:subscription-capacity',
     contractVersion: 1,
     audience: ['local'],

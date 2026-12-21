@@ -2154,7 +2154,7 @@ export class DeviceLinkClient {
         const reuse = this.messageReuse.prepare(dst, wirePayload);
         const delta = isScopedPeer(dst) ? null : this.historyViewDelta.prepare(dst, reuse.payload, fullHistory);
         const tagged = requestSessionTagCatalog(delta?.payload ?? reuse.payload);
-        const transfer = isScopedPeer(dst) ? null : this.invokeResultCache.prepare(dst, tagged, packageBlock || options?.noResultCache);
+        const transfer = isScopedPeer(dst) ? null : this.invokeResultCache.prepare(dst, tagged, packageBlock || tagged.channel === 'maker:usage:recap-rows' || options?.noResultCache);
         const retired = isScopedPeer(dst) ? undefined : this.retiredReadInvokes.peek(dst);
         let outboundPayload = transfer?.payload ?? tagged;
         if (retired && retired.length > 0) {
