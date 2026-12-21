@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { GhostPipeCompanionsChanged } from '../../shared/ghost.js';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import type {
   PluginCompanion, PluginCompanionAnswer, PluginCompanionAvatar, PluginCompanionHistory, PluginCompanionInteractionDetail, PluginCompanionReply,
 } from '../../shared/pluginCompanions.js';
@@ -143,6 +144,7 @@ export function createCompanionWatchHub(deps: {
 }) {
   const now = deps.now ?? Date.now;
   const watchers = new Map<string, { subscriptionId: string; seq: number; sharedGuest?: boolean; ownerScopeKey?: string }>();
+  const unacknowledgedGuestEvents = new Map<string, { ownerScopeKey?: string }>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let pendingReason: 'change' | 'heartbeat' | null = null;
@@ -170,6 +172,11 @@ export function createCompanionWatchHub(deps: {
         type: 'companions-changed', subscriptionId: watcher.subscriptionId, seq: ++watcher.seq,
         ...(reason === 'heartbeat' ? { reason } : {}),
       });
+      if (delivered && watcher.sharedGuest === true && deps.isOwnerBoundaryPending?.() !== true) {
+        unacknowledgedGuestEvents.set(ghostId, {
+          ...(watcher.ownerScopeKey !== undefined ? { ownerScopeKey: watcher.ownerScopeKey } : {}),
+        });
+      }
       if (!delivered) watchers.delete(ghostId);
     }
     refresh();
@@ -198,10 +205,23 @@ export function createCompanionWatchHub(deps: {
     },
     hasPendingSharedGuestWorkFor(ghostId: string): boolean {
       if (deps.isOwnerBoundaryPending?.() === true) return false;
+      const currentOwnerScopeKey = deps.ownerScopeKey?.();
+      const unacked = unacknowledgedGuestEvents.get(ghostId);
+      if (unacked) {
+        if (currentOwnerScopeKey === undefined || unacked.ownerScopeKey === undefined || unacked.ownerScopeKey === currentOwnerScopeKey) {
+          return true;
+        }
+        unacknowledgedGuestEvents.delete(ghostId);
+      }
       const watcher = watchers.get(ghostId);
       if (!watcher?.sharedGuest) return false;
-      if (deps.ownerScopeKey && watcher.ownerScopeKey !== deps.ownerScopeKey()) return false;
+      if (currentOwnerScopeKey !== undefined && watcher.ownerScopeKey !== currentOwnerScopeKey) return false;
       return true;
+    },
+    onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+      if (state === 'off' || state === 'crashed' || state === 'fused') {
+        unacknowledgedGuestEvents.delete(ghostId);
+      }
     },
     unwatch(ghostId: string, subscriptionId: string): boolean {
       if (watchers.get(ghostId)?.subscriptionId !== subscriptionId) return false;
@@ -218,6 +238,7 @@ export function createCompanionWatchHub(deps: {
     },
     dispose(): void {
       watchers.clear();
+      unacknowledgedGuestEvents.clear();
       refresh();
     },
   };

@@ -23,6 +23,7 @@ import type {
   GhostPipeNodeResult,
   InstalledGhost,
 } from '../../shared/ghost.js';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.js';
 import {
@@ -393,6 +394,7 @@ interface WorkerEntry {
     exitedAt: number;
     exitObservedAt: number;
     gen: number;
+    hadGuestWork: boolean;
   } | null;
 }
 
@@ -526,6 +528,7 @@ export class GhostNodeRuntimeBroker {
   private readonly secretInputCalls = new Set<string>();
   private readonly workers = new Map<string, WorkerEntry>();
   private readonly pendingSharedGuestRpcs = new Map<string, Set<{ ownerScopeSnapshot: unknown }>>();
+  private readonly unacknowledgedGuestEvents = new Map<string, { ownerScopeSnapshot: unknown }>();
   private readonly appRunId: string;
 
   constructor(private readonly deps: GhostNodeRuntimeBrokerDeps) {
@@ -642,6 +645,28 @@ export class GhostNodeRuntimeBroker {
     return false;
   }
 
+  private entryHasPendingGuestWork(entry: WorkerEntry, ghostId: string): boolean {
+    if (this.entryHasGuestActivity(entry) || entry.unacknowledgedGuestRpcs.size > 0) return true;
+    for (const pending of entry.pending.values()) {
+      if (pending.sharedGuest === true) return true;
+      if (pending.callId !== undefined && this.deps.isSharedGuestCall?.(ghostId, pending.callId) === true) {
+        return true;
+      }
+    }
+    return this.isSharedGuestWorkerWork(entry, ghostId);
+  }
+
+  private recordUnacknowledgedGuestEvent(ghostId: string, ownerScopeSnapshot: unknown): void {
+    if (!this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) return;
+    this.unacknowledgedGuestEvents.set(ghostId, { ownerScopeSnapshot });
+  }
+
+  onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+    if (state === 'off' || state === 'crashed' || state === 'fused') {
+      this.unacknowledgedGuestEvents.delete(ghostId);
+    }
+  }
+
   private isSharedGuestWorkerWork(entry: WorkerEntry, ghostId: string, rpcId?: string): boolean {
     if (rpcId !== undefined) {
       if (entry.unacknowledgedGuestRpcs.has(rpcId)) return true;
@@ -662,6 +687,11 @@ export class GhostNodeRuntimeBroker {
       for (const token of active) {
         if (this.ownerScopeUsable(ghostId, token.ownerScopeSnapshot)) return true;
       }
+    }
+    const unackedEvent = this.unacknowledgedGuestEvents.get(ghostId);
+    if (unackedEvent) {
+      if (this.ownerScopeUsable(ghostId, unackedEvent.ownerScopeSnapshot)) return true;
+      this.unacknowledgedGuestEvents.delete(ghostId);
     }
     for (const entry of this.workers.values()) {
       if (GhostNodeRuntimeBroker.instanceId(entry.ghost) !== ghostId) continue;
@@ -2202,6 +2232,8 @@ export class GhostNodeRuntimeBroker {
   }
 
   private stopWorker(key: string, entry: WorkerEntry): void {
+    const ghostId = GhostNodeRuntimeBroker.instanceId(entry.ghost);
+    const hadGuestWork = this.entryHasPendingGuestWork(entry, ghostId);
     entry.stopping = true;
     this.workers.delete(key);
     this.exitGen.set(key, (this.exitGen.get(key) ?? 0) + 1);
@@ -2247,7 +2279,7 @@ export class GhostNodeRuntimeBroker {
       entry.hardKillTimer.unref?.();
     } catch {
     }
-    this.sendStatus(entry.ghost, 'stopped', undefined, entry.entryRel);
+    this.sendStatus(entry.ghost, 'stopped', undefined, entry.entryRel, hadGuestWork, entry.ownerScopeSnapshot);
     if (entry.stoppingStartedAt === undefined) entry.stoppingStartedAt = Date.now();
     debugDiagnostic(this.deps.log, 'ghost node process lifecycle', {
       ghostId: entry.ghost.manifest.id,
@@ -2272,6 +2304,7 @@ export class GhostNodeRuntimeBroker {
       for (const harness of [...processes]) this.stopHarnessProcess(harness);
     }
     for (const [key, entry] of [...this.workers]) this.stopWorker(key, entry);
+    this.unacknowledgedGuestEvents.clear();
   }
 
   private readonly startControllers = new Map<string, { id: string; scope: unknown; controller: AbortController }>();
@@ -2672,7 +2705,7 @@ export class GhostNodeRuntimeBroker {
     }
     entry.startupPhase = false;
     this.assertOwnerScopeUsable(GhostNodeRuntimeBroker.instanceId(ghost), ownerScopeSnapshot);
-    this.sendStatus(ghost, 'running', undefined, entryRel);
+    this.sendStatus(ghost, 'running', undefined, entryRel, undefined, ownerScopeSnapshot);
     this.scheduleIdleStop(entry);
     return entry;
   }
@@ -2947,13 +2980,19 @@ export class GhostNodeRuntimeBroker {
       return;
     }
     if (typeof msg.method === 'string') {
-      this.deps.sendToGhost?.(GhostNodeRuntimeBroker.instanceId(entry.ghost), {
-        type: 'event',
-        name: 'node-notification',
-        method: msg.method,
-        ...('params' in msg ? { params: msg.params } : {}),
-        ts: this.now(),
-      });
+      const ghostId = GhostNodeRuntimeBroker.instanceId(entry.ghost);
+      if (this.deps.sendToGhost) {
+        if (this.entryHasPendingGuestWork(entry, ghostId)) {
+          this.recordUnacknowledgedGuestEvent(ghostId, entry.ownerScopeSnapshot);
+        }
+        this.deps.sendToGhost(ghostId, {
+          type: 'event',
+          name: 'node-notification',
+          method: msg.method,
+          ...('params' in msg ? { params: msg.params } : {}),
+          ts: this.now(),
+        });
+      }
       return;
     }
     this.failProtocol(entry, '无法识别 Node JSON-RPC 消息');
@@ -3047,6 +3086,7 @@ export class GhostNodeRuntimeBroker {
       this.clearTimer(entry.hardKillTimer);
       entry.hardKillTimer = null;
     }
+    const hadGuestWork = this.entryHasPendingGuestWork(entry, ghostId);
     this.workers.delete(key);
     this.clearIdleTimer(entry);
     for (const child of [...entry.children.values()]) this.stopChild(entry, child, true);
@@ -3064,6 +3104,7 @@ export class GhostNodeRuntimeBroker {
       exitedAt: this.now(),
       exitObservedAt: Date.now(),
       gen,
+      hadGuestWork,
     };
     entry.child.stderr.once?.('end', settle);
   }
@@ -3075,7 +3116,7 @@ export class GhostNodeRuntimeBroker {
     error: Error | null,
   ): void {
     if (!entry.exitDrain) return;
-    const { exitedAt, exitObservedAt, gen } = entry.exitDrain;
+    const { exitedAt, exitObservedAt, gen, hadGuestWork: exitHadGuestWork } = entry.exitDrain;
     this.clearTimer(entry.exitDrain.timer);
     entry.exitDrain = null;
     const tail = this.redactStderrChunk(entry, entry.stderrDecoder.end());
@@ -3084,6 +3125,7 @@ export class GhostNodeRuntimeBroker {
       entry.stderrTotalChars += tail.length;
     }
     const ghostId = GhostNodeRuntimeBroker.instanceId(entry.ghost);
+    const hadGuestWork = exitHadGuestWork || this.entryHasPendingGuestWork(entry, ghostId);
     const exitHint = this.exitStderrHint(entry, exitedAt);
     const detail = `${error ? this.redactSecrets(entry, error.message) : `code=${code}, signal=${signal ?? 'none'}`}${
       exitHint ? `:${exitHint}` : ''
@@ -3101,7 +3143,7 @@ export class GhostNodeRuntimeBroker {
       const key = GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel);
       const isLatest = this.exitGen.get(key) === gen;
       if (!this.workers.has(key) && !this.stoppedGhosts.has(ghostId) && isLatest) {
-        this.sendStatus(entry.ghost, 'crashed', detail, entry.entryRel);
+        this.sendStatus(entry.ghost, 'crashed', detail, entry.entryRel, hadGuestWork, entry.ownerScopeSnapshot);
       }
     }
     if (!error) this.debugProcessExit(entry, code, signal, exitObservedAt);
@@ -3195,9 +3237,30 @@ export class GhostNodeRuntimeBroker {
     state: 'starting' | 'running' | 'stopped' | 'crashed',
     message?: string,
     entryRel?: string,
+    sharedGuest?: boolean,
+    ownerScopeSnapshot?: unknown,
   ): void {
+    const ghostId = GhostNodeRuntimeBroker.instanceId(ghost);
+    if (this.deps.sendToGhost) {
+      const isGuest =
+        sharedGuest === true
+        || this.hasPendingSharedGuestRpcFor(ghostId)
+        || this.deps.isSharedGuestCall?.(ghostId, undefined) === true;
+      if (isGuest) {
+        let scope = ownerScopeSnapshot;
+        let scopeReady = true;
+        if (scope === undefined && this.deps.ownerScope) {
+          try {
+            scope = this.captureOwnerScope();
+          } catch {
+            scopeReady = false;
+          }
+        }
+        if (scopeReady) this.recordUnacknowledgedGuestEvent(ghostId, scope);
+      }
+    }
     const isExtraEntry = entryRel !== undefined && entryRel !== ghost.manifest.node?.entry;
-    this.deps.sendToGhost?.(GhostNodeRuntimeBroker.instanceId(ghost), {
+    this.deps.sendToGhost?.(ghostId, {
       type: 'event',
       name: 'node-status',
       state,

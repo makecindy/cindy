@@ -857,6 +857,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
     sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
+    ownerScopeKey: () => owner,
+    isOwnerBoundaryPending: () => !current(),
     hostRequests: {
       media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
       machineStatus: () => readLocalMachineStatusCore({ readRunningTasks: () => null }),
@@ -1112,6 +1116,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       routineEvents.stateChanged(id, state);
       dispatcher?.onRuntimeState(id, state);
       taskPlugins?.onRuntimeState(id, state);
+      node.onRuntimeState(id, state);
+      download.onRuntimeState(id, state);
+      pipeQueries.onRuntimeState(id, state);
       publish('ghosts:runtime-changed', { states: runtime.listStates() });
     } });
   const runtimeProbe = (id: string) => {
@@ -1182,7 +1189,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     dispatcher,
     node,
     taskPlugins,
-    [network, fsSlot, download, cindyRequests, agentRequests, sharedGuestPipeInflight, ...(options.backgroundGuestWork ?? [])],
+    [network, fsSlot, download, cindyRequests, agentRequests, pipeQueries, sharedGuestPipeInflight, ...(options.backgroundGuestWork ?? [])],
   )!;
   configurePluginHarnessRegistry({
     listGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),

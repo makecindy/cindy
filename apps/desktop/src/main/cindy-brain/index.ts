@@ -3016,6 +3016,9 @@ export function getGhostRuntime(): GhostRuntime {
         }
         getGhostPipeDispatcher().onRuntimeState(storagePart, state);
         runtimePluginHost.onRuntimeState(storagePart, state);
+        nodeRuntimeBrokerSingleton?.onRuntimeState(storagePart, state);
+        pluginDownloads.onRuntimeState(storagePart, state);
+        pluginCompanionHub?.onRuntimeState(storagePart, state);
         if (state !== 'running') {
           if (state !== 'starting') {
             disposePluginRuntimeHostServices(storagePart, { preserveLiveScreenListBackoff: true });

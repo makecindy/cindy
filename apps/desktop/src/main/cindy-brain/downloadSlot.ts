@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { GHOST_CONFIRM_BODY_MAX_CHARS, GHOST_CONFIRM_BUTTON_MAX_CHARS, ghostNetworkHostMatches, type GhostDownloadConfirmText, type InstalledGhost } from '../../shared/ghost.js';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import type { DownloadOptions, DownloadRequest, DownloadResult } from '../downloader/index.js';
 import { DownloadError } from '../downloader/types.js';
 import type { createOutboundTransport } from '../maker-host/outbound-fetch.js';
@@ -98,9 +99,20 @@ export class PluginDownloadSlot {
     string,
     { controller: AbortController; promise: Promise<unknown>; fingerprint: string; kind: 'confirm' | 'start'; confirmationKey: string; current: () => boolean; sharedGuest?: boolean }
   >();
+  private unacknowledgedGuestEvents = new Map<string, string>();
   constructor(private deps: PluginDownloadDeps) {}
+  onRuntimeState(id: string, state: GhostRuntimeState): void {
+    if (state === 'off' || state === 'crashed' || state === 'fused') {
+      this.unacknowledgedGuestEvents.delete(id);
+    }
+  }
   hasPendingSharedGuestWorkFor(id: string): boolean {
     const scope = this.deps.scope();
+    const unackedScope = this.unacknowledgedGuestEvents.get(id);
+    if (unackedScope !== undefined) {
+      if (unackedScope === scope) return true;
+      this.unacknowledgedGuestEvents.delete(id);
+    }
     for (const [key, item] of this.active) {
       if (item.sharedGuest !== true) continue;
       const parts = JSON.parse(key) as [string, string, string];
@@ -117,6 +129,7 @@ export class PluginDownloadSlot {
     this.stopped = true;
     this.abortAll();
     await Promise.allSettled([...this.active.values()].map((item) => item.promise));
+    this.unacknowledgedGuestEvents.clear();
   }
   revokeConfirmations(id: string, scope = this.deps.scope()) {
     for (const [grant, { key }] of this.confirmations) {
@@ -132,6 +145,7 @@ export class PluginDownloadSlot {
     });
     for (const [, item] of work) item.controller.abort();
     await Promise.allSettled(work.map(([, item]) => item.promise));
+    this.unacknowledgedGuestEvents.delete(id);
     try {
       const parent = await fs.realpath(path.dirname(root));
       assertCurrent?.();
@@ -339,12 +353,15 @@ export class PluginDownloadSlot {
       let displayedLoaded = 0;
       let size = declaredBytes;
       const emit = (data: Record<string, unknown>) => {
-        if (current())
+        if (current()) {
+          const isGuest = sharedGuest || this.active.get(key)?.sharedGuest === true;
+          if (isGuest) this.unacknowledgedGuestEvents.set(id, scope);
           this.deps.send(id, {
             type: 'event',
             name: 'download-progress',
             data: { id: p.id, ...data },
           });
+        }
       };
       const promise = (async () => {
         if (requiresDialog) {

@@ -35,8 +35,10 @@ import { GhostPipeDispatcher } from '../../desktop/src/main/cindy-brain/pipeDisp
 import { GhostNodeRuntimeBroker } from '../../desktop/src/main/cindy-brain/nodeRuntimeBroker.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { GhostFsSlot } from '../../desktop/src/main/cindy-brain/fsSlot.ts';
+import { PluginDownloadSlot } from '../../desktop/src/main/cindy-brain/downloadSlot.ts';
 import { GhostSubscriptionGateway } from '../../desktop/src/main/cindy-brain/subscriptionGateway.ts';
 import { HostTerminalService } from '../../desktop/src/main/terminal/hostTerminalService.ts';
+import { createHostPluginPipeQueryCore } from './plugins/pluginPipeQueryCore.ts';
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
 
@@ -1812,5 +1814,280 @@ test('Node Host host_devices enforces session isolation, restricted surface, and
     confirmations.close();
     clearCurrentDbClient(database);
     sqlite.close();
+  }
+});
+
+test('Node Host retains guest provenance for forwarded Node notifications, download progress, and companion pushes until runtime exit', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000001';
+  const database = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => ({ all: () => [] }), all: () => [] }) }),
+    },
+  };
+  setCurrentDbClient(database, 'owner');
+  const ghost = {
+    enabled: true,
+    dir: '/fixture/tavern',
+    approval: { state: 'approved', revision: 'r1' },
+    approvedGroupHostTools: ['groups-read', 'groups-write'],
+    companionsCapabilityApproved: true,
+    manifest: {
+      schemaVersion: 3,
+      id: 'tavern',
+      name: 'Tavern',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      agent: { hostTools: ['groups-read', 'groups-write'], companions: true },
+      tools: [{ name: 'page_action', description: 'page', inputSchema: { type: 'object' } }],
+      network: { hosts: ['files.example.test'] },
+      node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' },
+    },
+  };
+  const writes = [];
+  const forwarded = [];
+  const sentCallIds = [];
+  const rpcInbox = [];
+  const worker = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    pid: 7401,
+    killed: false,
+    kill() { worker.killed = true; return true; },
+  });
+  let workerBuf = '';
+  worker.stdin.on('data', chunk => {
+    workerBuf += String(chunk);
+    for (;;) {
+      const nl = workerBuf.indexOf('\n');
+      if (nl < 0) break;
+      const line = workerBuf.slice(0, nl);
+      workerBuf = workerBuf.slice(nl + 1);
+      if (line.trim()) rpcInbox.push(JSON.parse(line));
+    }
+  });
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'tavern' ? ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => { sentCallIds.push(p.callId); return true; },
+  });
+  let nodeBroker;
+  let downloadSlot;
+  let pipeQueries;
+  const composedLookup = composePendingGhostCallLookup(
+    dispatcher,
+    { hasPendingSharedGuestRpcFor: id => nodeBroker.hasPendingSharedGuestRpcFor(id) },
+    null,
+    [
+      { hasPendingSharedGuestWorkFor: id => downloadSlot.hasPendingSharedGuestWorkFor(id) },
+      { hasPendingSharedGuestWorkFor: id => pipeQueries.hasPendingSharedGuestWorkFor(id) },
+    ],
+  );
+  nodeBroker = new GhostNodeRuntimeBroker({
+    getGhost: id => (id === 'tavern' ? ghost : null),
+    getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
+    getCallSessionId: (id, callId) => dispatcher.getPendingCallSessionId(id, callId),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
+    sendToGhost: (_id, event) => { forwarded.push(event); },
+    spawnProcess: () => {
+      queueMicrotask(() => worker.emit('spawn'));
+      return worker;
+    },
+  });
+  const downloadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-dl-guest-'));
+  downloadSlot = new PluginDownloadSlot({
+    guardedFetch: async () => { throw new Error('unused'); },
+    getGhost: id => (id === 'tavern' ? ghost : null),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
+    root: id => path.join(downloadDir, id),
+    scope: () => 'owner',
+    send: (_id, event) => { forwarded.push(event); },
+    download: async opts => {
+      await fs.writeFile(opts.targetPath, 'ok');
+      opts.onProgress?.({ loaded: 2, total: 2, speedBps: 0 });
+      return { size: 2, sha256: 'a'.repeat(64), fromCache: false };
+    },
+  });
+  pipeQueries = createHostPluginPipeQueryCore({
+    getGhost: id => (id === 'tavern' ? ghost : null),
+    availableGhosts: () => [ghost],
+    readOrgImLane: () => null,
+    sendToPlugin: (_id, event) => { forwarded.push(event); return true; },
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, composedLookup, isSharedGuestTurnActive),
+    ownerScopeKey: () => 'owner',
+    isOwnerBoundaryPending: () => false,
+    hostRequests: {
+      handle: () => ({ ok: false }),
+    },
+    observe: {
+      projectTasks: async () => [],
+      sessionStatus: async () => [],
+    },
+    companions: {
+      list: async () => [],
+      avatar: async () => ({ mimeType: 'image/png', dataBase64: '' }),
+      reply: async () => null,
+      history: async () => null,
+    },
+    targets: {
+      listCandidates: async () => [],
+      listTargets: async () => [],
+      resolveTarget: async () => null,
+      createTarget: async () => { throw new Error('unused'); },
+      updateTarget: async () => { throw new Error('unused'); },
+      deleteTarget: async () => false,
+    },
+    tasks: {
+      listRuns: async () => [],
+      readRun: async () => null,
+      readMessages: async () => ({ items: [], nextCursor: null }),
+      setHidden: async () => { throw new Error('unused'); },
+    },
+  });
+  const SELF_ID = '10000000-0000-4000-8000-000000000001';
+  const groupService = {
+    defaultGroupForSession: () => undefined,
+    resolveSessionGroupBinding: () => undefined,
+    resolveScheduledAssistantBinding: async () => undefined,
+    resolveGroupActorTarget: async () => ({ ok: false, reason: 'GROUP_UNAVAILABLE' }),
+    postScheduledGroupMessage: async () => ({ messageId: 'm1' }),
+    listGroups: async () => ({ ok: true, self_actor_id: SELF_ID, total: 1, groups: [{ group_id: ROOM_ID, name: 'Tavern' }] }),
+    getGroup: async ({ groupId }) => (groupId ? { ok: true, group_id: groupId, name: 'Tavern' } : { ok: false, errorCode: 'GROUP_REQUIRED', message: 'group_id required' }),
+    searchMessages: async () => ({ ok: true, hits: [], next_cursor: null, server_search: true }),
+    readMessages: async () => ({ ok: true, group_id: ROOM_ID, messages: [] }),
+    listThreads: async () => ({ ok: true, group_id: ROOM_ID, threads: [] }),
+    sendMessage: async input => {
+      await input.beforeWrite?.();
+      writes.push(input.text);
+      return { ok: true, group_id: ROOM_ID, message_id: '30000000-0000-4000-8000-000000000010', author_actor_id: SELF_ID };
+    },
+    replyThread: async () => ({ ok: true, group_id: ROOM_ID, thread_root_id: '30000000-0000-4000-8000-000000000010', message_id: '30000000-0000-4000-8000-000000000011', author_actor_id: SELF_ID }),
+    setReaction: async () => ({ ok: true, group_id: ROOM_ID, message_id: '30000000-0000-4000-8000-000000000010', emoji: '👍', present: true, actor_id: SELF_ID }),
+  };
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: downloadDir,
+    ownerId: 'owner',
+    current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    getGhost: id => (id === 'tavern' ? ghost : null),
+    getSession: () => undefined,
+    confirmations,
+    groupChat: groupService,
+    getPluginPendingCallLookup: () => composedLookup,
+    t: key => key,
+  });
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  const sendGroup = text => service.request('tavern', {
+    type: 'host-tool-request',
+    server: 'cindy_helper',
+    tool: 'send_group_message',
+    args: { group_id: ROOM_ID, text },
+  }, () => true);
+
+  try {
+    const warmRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'warm', params: {} });
+    while (rpcInbox.length < 1) await new Promise(resolve => setImmediate(resolve));
+    worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[0].id, result: { ready: true } })}\n`);
+    assert.equal((await warmRpc).ok, true);
+    assert.equal(nodeBroker.hasPendingSharedGuestRpcFor('tavern'), false);
+
+    const notifParent = dispatcher.callGhostTool({
+      ghostId: 'tavern',
+      tool: 'page_action',
+      args: {},
+      sessionId: 'host-guest-node-notif',
+      sharedGuest: true,
+    });
+    await Promise.resolve();
+    const notifRpc = nodeBroker.trackNodeRequest(
+      'tavern',
+      { type: 'node-request', method: 'emit_notif', params: {} },
+      sharedGuest => nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'emit_notif', params: {} }, { sharedGuest }),
+    );
+    while (rpcInbox.length < 2) await new Promise(resolve => setImmediate(resolve));
+    dispatcher.handleToolResult('tavern', { callId: sentCallIds[0], ok: true, result: { accepted: true } });
+    await notifParent;
+    worker.stdout.write(
+      `${JSON.stringify({ jsonrpc: '2.0', method: 'guest/host-notif', params: { ok: true } })}\n`
+      + `${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[1].id, result: { ok: true } })}\n`,
+    );
+    assert.equal((await notifRpc).ok, true);
+    assert.equal(forwarded.some(event => event.name === 'node-notification' && event.method === 'guest/host-notif'), true);
+    assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+    assert.equal(nodeBroker.hasPendingSharedGuestRpcFor('tavern'), true);
+    assert.equal(body(await sendGroup('from queued host node-notification')).errorCode, 'PERMISSION_DENIED');
+    assert.equal(writes.length, 0);
+    nodeBroker.onRuntimeState('tavern', 'crashed');
+    assert.equal(nodeBroker.hasPendingSharedGuestRpcFor('tavern'), false);
+    assert.equal(body(await sendGroup('owner after host node-notification cleared')).ok, true);
+    assert.equal(writes.length, 1);
+
+    const dlParent = dispatcher.callGhostTool({
+      ghostId: 'tavern',
+      tool: 'page_action',
+      args: {},
+      sessionId: 'host-guest-dl',
+      sharedGuest: true,
+    });
+    await Promise.resolve();
+    const dlRes = await downloadSlot.handle(
+      'tavern',
+      {
+        type: 'download-request',
+        kind: 'start',
+        id: 'host-asset-1',
+        url: 'https://files.example.test/asset.bin',
+        sha256: 'a'.repeat(64),
+        bytes: 2,
+      },
+      () => true,
+    );
+    assert.equal(dlRes.ok, true);
+    dispatcher.handleToolResult('tavern', { callId: sentCallIds[1], ok: true, result: { ok: true } });
+    await dlParent;
+    assert.equal(downloadSlot.hasPendingSharedGuestWorkFor('tavern'), true);
+    assert.equal(body(await sendGroup('from queued host download-progress')).errorCode, 'PERMISSION_DENIED');
+    downloadSlot.onRuntimeState('tavern', 'crashed');
+    assert.equal(downloadSlot.hasPendingSharedGuestWorkFor('tavern'), false);
+
+    const compParent = dispatcher.callGhostTool({
+      ghostId: 'tavern',
+      tool: 'page_action',
+      args: {},
+      sessionId: 'host-guest-comp',
+      sharedGuest: true,
+    });
+    await Promise.resolve();
+    const queryCtx = { isLive: () => true, canWrite: () => true, isDbOwnerCurrent: () => true, isBoundaryPending: () => false };
+    const watchRes = await pipeQueries.handleCompanionsRequest('tavern', { kind: 'watch' }, queryCtx);
+    assert.equal(watchRes.ok, true);
+    const subId = watchRes.data.subscriptionId;
+    dispatcher.handleToolResult('tavern', { callId: sentCallIds[2], ok: true, result: { subId } });
+    await compParent;
+    assert.equal(pipeQueries.hasPendingSharedGuestWorkFor('tavern'), true);
+    pipeQueries.invalidateCompanions();
+    while (!forwarded.some(event => event.type === 'companions-changed')) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const unwatchRes = await pipeQueries.handleCompanionsRequest('tavern', { kind: 'unwatch', subscriptionId: subId }, queryCtx);
+    assert.equal(unwatchRes.ok, true);
+    assert.equal(pipeQueries.hasPendingSharedGuestWorkFor('tavern'), true);
+    assert.equal(body(await sendGroup('from queued host companions-changed')).errorCode, 'PERMISSION_DENIED');
+    pipeQueries.onRuntimeState('tavern', 'crashed');
+    assert.equal(pipeQueries.hasPendingSharedGuestWorkFor('tavern'), false);
+    assert.equal(body(await sendGroup('owner after host guest events cleared')).ok, true);
+    assert.equal(writes.length, 2);
+  } finally {
+    dispatcher.onRuntimeState('tavern', 'crashed');
+    pipeQueries.close();
+    await downloadSlot.stopAndWait();
+    nodeBroker.destroyAll();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(database);
+    await fs.rm(downloadDir, { recursive: true, force: true });
   }
 });

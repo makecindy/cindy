@@ -7,6 +7,7 @@ import {
   type GhostResourceUsageResult,
   type InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
+import type { GhostRuntimeState } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
 import type {
   PluginCompanion,
   PluginCompanionAvatar,
@@ -143,6 +144,9 @@ export interface HostPluginPipeQueryPorts {
   availableGhosts(): readonly InstalledGhost[];
   readOrgImLane: typeof readRegisteredOrgImLane;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
+  isSharedGuestCall?(id: string, callId?: string): boolean;
+  ownerScopeKey?(): string;
+  isOwnerBoundaryPending?(): boolean;
   hostRequests: HostPluginHostRequests;
   observe: HostPluginPipeObservePorts;
   companions: HostPluginPipeCompanionsPorts;
@@ -157,6 +161,8 @@ export interface HostPluginPipeQueries {
   handleCompanionsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTargetsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTasksRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<PluginTaskResult>;
+  hasPendingSharedGuestWorkFor(id: string): boolean;
+  onRuntimeState(id: string, state: GhostRuntimeState): void;
   revalidate(): void;
   invalidateCompanions(): void;
   pause(): void;
@@ -244,6 +250,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       if (!sent) watchChecks.delete(ghostId);
       return sent;
     },
+    ...(ports.ownerScopeKey ? { ownerScopeKey: ports.ownerScopeKey } : {}),
+    ...(ports.isOwnerBoundaryPending ? { isOwnerBoundaryPending: ports.isOwnerBoundaryPending } : {}),
   });
 
   function handleHostRequest(
@@ -378,8 +386,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     };
     const subscriptions = {
       ...watchHub,
-      watch(ghostId: string) {
-        const subscriptionId = watchHub.watch(ghostId);
+      watch(ghostId: string, sharedGuest = false) {
+        const subscriptionId = watchHub.watch(ghostId, sharedGuest);
         watchChecks.set(ghostId, assertAuthorized);
         return subscriptionId;
       },
@@ -391,6 +399,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     };
     return await handlePluginCompanionRequest(adapter, subscriptions, payload, {
       ghostId: id,
+      sharedGuest: ports.isSharedGuestCall?.(id) === true,
       assertAuthorized,
     });
   }
@@ -665,6 +674,12 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     handleCompanionsRequest,
     handleTargetsRequest,
     handleTasksRequest,
+    hasPendingSharedGuestWorkFor(id: string) {
+      return !disposed && watchHub.hasPendingSharedGuestWorkFor(id);
+    },
+    onRuntimeState(id: string, state: GhostRuntimeState) {
+      watchHub.onRuntimeState(id, state);
+    },
     revalidate() {
       watchHub.revalidate();
     },

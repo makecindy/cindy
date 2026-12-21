@@ -54,6 +54,7 @@ import { createGhostErrandRunner } from '../../maker-ipc/ghostErrandRunner.js';
 import { GhostCindySlot } from '../cindySlot.js';
 import { GhostFsSlot } from '../fsSlot.js';
 import { GhostNetworkSlot } from '../networkSlot.js';
+import { PluginDownloadSlot } from '../downloadSlot.js';
 import { HostTerminalService } from '../../terminal/hostTerminalService.js';
 import { createTerminalToolExecutor } from '../../terminal/terminalToolAccess.js';
 import { isValidPluginInstallRelId, pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
@@ -3288,6 +3289,302 @@ it('retains shared-guest isolation after non-terminal errand timeout/queued fail
   expect(agentSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
   expect(payload(await sendGroup('owner after guest agent background session settled'))).toMatchObject({ ok: true, group_id: ROOM_ID });
   expect(posted).toHaveLength(4);
+});
+
+it('retains guest provenance for forwarded Node notifications, Node status events, download progress, and companion pushes until runtime exit', async () => {
+  const ROOM_ID = '20000000-0000-4000-8000-000000000001';
+  const SELF_ID = '10000000-0000-4000-8000-000000000001';
+  const f = fixture();
+  f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
+  f.ghost.manifest.agent = { hostTools: ['groups-read', 'groups-write'], companions: true };
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', parameters: { type: 'object' } }];
+  f.ghost.manifest.network = { hosts: ['files.example.test'] };
+  f.ghost.manifest.node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' };
+
+  const posted: string[] = [];
+  const sentToolCallIds: string[] = [];
+  const forwardedEvents: Array<Record<string, unknown>> = [];
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (_id, p) => {
+      sentToolCallIds.push((p as { callId: string }).callId);
+      return true;
+    },
+  });
+
+  const rpcInbox: Array<{ id: string | number; method?: string }> = [];
+  const spawnedWorkers: Array<EventEmitter & {
+    stdin: PassThrough;
+    stdout: PassThrough;
+    stderr: PassThrough;
+    pid: number;
+    killed: boolean;
+    kill: () => boolean;
+  }> = [];
+  let broker!: GhostNodeRuntimeBroker;
+  let downloadSlot!: PluginDownloadSlot;
+  let ownerScope = 'owner-scope-1';
+  const companionHub = createCompanionWatchHub({
+    approved: id => id === 'dashboard',
+    ownerScopeKey: () => ownerScope,
+    isOwnerBoundaryPending: () => false,
+    send: (_id, event) => {
+      forwardedEvents.push(event as unknown as Record<string, unknown>);
+      return true;
+    },
+  });
+  const lookup = composePendingGhostCallLookup(
+    dispatcher,
+    { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
+    null,
+    [
+      { hasPendingSharedGuestWorkFor: id => downloadSlot.hasPendingSharedGuestWorkFor(id) },
+      { hasPendingSharedGuestWorkFor: id => companionHub.hasPendingSharedGuestWorkFor(id) },
+    ],
+  )!;
+
+  broker = new GhostNodeRuntimeBroker({
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
+    getCallSessionId: (id, callId) => dispatcher.getPendingCallSessionId(id, callId),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    sendToGhost: (_id, event) => {
+      forwardedEvents.push(event as unknown as Record<string, unknown>);
+    },
+    spawnProcess: () => {
+      const worker = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        pid: 4700 + spawnedWorkers.length,
+        killed: false,
+        kill: () => {
+          worker.killed = true;
+          return true;
+        },
+      });
+      let buf = '';
+      worker.stdin.on('data', chunk => {
+        buf += String(chunk);
+        for (;;) {
+          const nl = buf.indexOf('\n');
+          if (nl < 0) break;
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (line.trim()) rpcInbox.push(JSON.parse(line) as { id: string | number; method?: string });
+        }
+      });
+      spawnedWorkers.push(worker);
+      queueMicrotask(() => worker.emit('spawn'));
+      return worker as unknown as NodeWorkerProcess;
+    },
+  });
+
+  const downloadRoot = tempDir('cindy-download-guest-event-');
+  downloadSlot = new PluginDownloadSlot({
+    guardedFetch: async () => { throw new Error('unused'); },
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    isSharedGuestCall: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    root: id => join(downloadRoot, id),
+    scope: () => ownerScope,
+    send: (_id, event) => {
+      forwardedEvents.push(event as Record<string, unknown>);
+    },
+    download: async opts => {
+      await writeFile(opts.targetPath, 'ok');
+      opts.onProgress?.({ loaded: 2, total: 2, speedBps: 0 });
+      return { size: 2, sha256: 'a'.repeat(64), fromCache: false };
+    },
+  });
+
+  const room = {
+    id: ROOM_ID,
+    name: 'Tavern',
+    topic: 'Sync',
+    description: 'Group room',
+    kind: 'group' as const,
+    state: 'joined' as const,
+    archived: false,
+    assistant: true,
+    allow_member_mention_all: false,
+  };
+  const member = { id: SELF_ID, kind: 'human', name: 'Owner', displayName: 'Owner', role: 'owner', state: 'joined' };
+  const groupTools = createChatServerAgentTools({
+    ensureReady: async () => undefined,
+    selfId: () => SELF_ID,
+    supportsMessageSearch: () => true,
+    caps: () => ({ independentReplies: true, supportsMemberMentionAll: true, supportsMentionAudiences: true, supportsPersonalMentionHistory: true }),
+    api: async (route) => (route.startsWith('/conversations?') ? [room] : []) as never,
+    postMessage: async (_roomId, body, _actorId, guard) => {
+      await guard?.prepare?.();
+      guard?.check?.();
+      posted.push(String(body.content));
+      return { id: `30000000-0000-4000-8000-0000000009${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
+    },
+    postReaction: async () => ({ ok: true } as never),
+    changed: () => undefined,
+    recentSnapshot: async () => ({ room, members: [member], cursor: '10', messages: [] } as never),
+    quoteSnapshot: async () => ({} as never),
+    projection: { memberName: m => m.displayName || m.name, shownMessages: msgs => msgs, isAssistant: m => m.kind === 'assistant' },
+    ensureAssistantSessionsReady: async () => undefined,
+  });
+  const groupChat = createGroupChatToolCallbacks({
+    getService: () => groupTools,
+    withAccountDataAccess: async (_sessionId, op) => {
+      const plugin = getPluginHostToolCaller();
+      const assertCurrent = async () => { plugin?.assertCurrent(); };
+      await assertCurrent();
+      const outcome = await op(assertCurrent);
+      await assertCurrent();
+      return outcome;
+    },
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      if (plugin.sharedGuest) return true;
+      return isPluginHostToolSharedGuestCaller(plugin.caller.pluginId, plugin.callId, lookup, isSharedGuestTurnActive);
+    },
+  });
+  const ports: PluginHostToolPorts = {
+    ...f.ports,
+    isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, lookup, isSharedGuestTurnActive),
+    createRuntime: (_server, caller) => {
+      const helper = createXdtHelperMcpServer({
+        groupChat,
+        authorizeCall: authorizePluginHostToolCall,
+      }, { agentKind: 'codex', workingDir: '', hostCaller: caller });
+      return { ...helper.hostTools, close: () => helper.close() };
+    },
+  };
+  const sendGroup = (text: string) =>
+    handlePluginHostToolRequest('dashboard', {
+      type: 'host-tool-request',
+      server: 'cindy_helper',
+      tool: 'send_group_message',
+      args: { group_id: ROOM_ID, text },
+    }, () => true, ports);
+
+  try {
+    const warmRpc = broker.handleRequest('dashboard', { type: 'node-request', method: 'warm', params: {} });
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(1));
+    spawnedWorkers[0]!.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[0]!.id, result: { ready: true } })}\n`);
+    expect((await warmRpc).ok).toBe(true);
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+
+    const notifParent = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-node-notif',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(1));
+    const notifRpc = broker.trackNodeRequest(
+      'dashboard',
+      { type: 'node-request', method: 'emit_notif', params: {} },
+      sharedGuest => broker.handleRequest('dashboard', { type: 'node-request', method: 'emit_notif', params: {} }, { sharedGuest }),
+    );
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(2));
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[0]!, ok: true, result: { accepted: true } });
+    await expect(notifParent).resolves.toMatchObject({ ok: true });
+    spawnedWorkers[0]!.stdout.write(
+      `${JSON.stringify({ jsonrpc: '2.0', method: 'guest/async-event', params: { ok: true } })}\n`
+      + `${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[1]!.id, result: { ok: true } })}\n`,
+    );
+    expect((await notifRpc).ok).toBe(true);
+    expect(forwardedEvents.some(event => event.name === 'node-notification' && event.method === 'guest/async-event')).toBe(true);
+    expect(dispatcher.hasPendingSharedGuestCallFor('dashboard', isSharedGuestTurnActive)).toBe(false);
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+    expect(code(await sendGroup('from queued node-notification after rpc returned'))).toBe('PERMISSION_DENIED');
+    expect(posted).toHaveLength(0);
+
+    broker.onRuntimeState('dashboard', 'stopping');
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+    broker.onRuntimeState('dashboard', 'crashed');
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner after sandbox exit cleared node-notification'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(1);
+
+    const crashParent = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-node-crash',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(2));
+    const crashRpc = broker.trackNodeRequest(
+      'dashboard',
+      { type: 'node-request', method: 'crash_worker', params: {} },
+      sharedGuest => broker.handleRequest('dashboard', { type: 'node-request', method: 'crash_worker', params: {} }, { sharedGuest }),
+    );
+    await vi.waitFor(() => expect(rpcInbox).toHaveLength(3));
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[1]!, ok: true, result: { accepted: true } });
+    await expect(crashParent).resolves.toMatchObject({ ok: true });
+    spawnedWorkers[0]!.emit('exit', 1, null);
+    spawnedWorkers[0]!.stderr.end();
+    expect((await crashRpc).ok).toBe(false);
+    expect(forwardedEvents.some(event => event.name === 'node-status' && event.state === 'crashed')).toBe(true);
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+    expect(code(await sendGroup('from queued node-status crash event'))).toBe('PERMISSION_DENIED');
+    broker.onRuntimeState('dashboard', 'off');
+    expect(broker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+
+    const dlParent = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-download-progress',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(3));
+    const dlResult = await downloadSlot.handle(
+      'dashboard',
+      {
+        type: 'download-request',
+        kind: 'start',
+        id: 'asset-1',
+        url: 'https://files.example.test/asset.bin',
+        sha256: 'a'.repeat(64),
+        bytes: 2,
+      },
+      () => true,
+    ) as { ok: boolean };
+    expect(dlResult.ok).toBe(true);
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[2]!, ok: true, result: { ok: true } });
+    await expect(dlParent).resolves.toMatchObject({ ok: true });
+    expect(downloadSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await sendGroup('from queued download-progress completed event'))).toBe('PERMISSION_DENIED');
+    downloadSlot.onRuntimeState('dashboard', 'crashed');
+    expect(downloadSlot.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+
+    const compParent = dispatcher.callGhostTool({
+      ghostId: 'dashboard',
+      tool: 'run_page_action',
+      args: {},
+      sessionId: 'shared-page-companion-push',
+      sharedGuest: true,
+    });
+    await vi.waitFor(() => expect(sentToolCallIds).toHaveLength(4));
+    const subId = companionHub.watch('dashboard', true);
+    dispatcher.handleToolResult('dashboard', { callId: sentToolCallIds[3]!, ok: true, result: { subId } });
+    await expect(compParent).resolves.toMatchObject({ ok: true });
+    companionHub.invalidate();
+    await vi.waitFor(() => expect(forwardedEvents.some(event => event.type === 'companions-changed')).toBe(true));
+    expect(companionHub.unwatch('dashboard', subId)).toBe(true);
+    expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await sendGroup('from queued companions-changed after unwatch'))).toBe('PERMISSION_DENIED');
+    companionHub.onRuntimeState('dashboard', 'crashed');
+    expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner after all unacked guest events cleared'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(2);
+  } finally {
+    companionHub.dispose();
+    await downloadSlot.stopAndWait();
+    broker.destroyAll();
+  }
 });
 
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {
