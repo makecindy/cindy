@@ -62,7 +62,8 @@ function references(content: unknown, role: string, includeText: boolean): strin
     if (payload?._xdt_render_image === false) return [];
     const produced = Array.isArray(payload?.xdt_media_produced) ? payload.xdt_media_produced : [];
     const models = Array.isArray(payload?._xdt_model_files) ? payload._xdt_model_files.map((file) => record(file)?.url) : [];
-    const delivered = extractTurnFiles('deliver_files', typeof content === 'string' ? content : JSON.stringify(content));
+    const text = typeof content === 'string' ? content : JSON.stringify(content);
+    const delivered = [...extractTurnFiles('deliver_files', text), ...extractTurnFiles('ghost_call', text)];
     return [...delivered.map(file => file.url), ...produced, ...models].filter((url): url is string => typeof url === 'string');
   }
   const result: string[] = [];
@@ -155,7 +156,10 @@ export async function sharedTaskReferencesFile(
         const tool = parseMessageToolUse({ role: 'tool_use', content: decode(uses[0].content) });
         const descriptor = describeToolUse(tool.toolName, tool.input);
         const delivered = extractTurnFiles('deliver_files', typeof content === 'string' ? content : JSON.stringify(content));
-        if (delivered.length && !isDeliveryTool(tool.mcpToolName ?? tool.toolName)) continue;
+        const toolName = tool.mcpToolName ?? tool.toolName;
+        if (delivered.length && !isDeliveryTool(toolName)) continue;
+        const saved = extractTurnFiles('ghost_call', typeof content === 'string' ? content : JSON.stringify(content));
+        if (saved.length && !delivered.length && !extractTurnFiles(toolName, typeof content === 'string' ? content : JSON.stringify(content)).length) continue;
         if (!delivered.length && descriptor.kind !== 'mcp' && descriptor.kind !== 'dynamic') continue;
         if (toolResultFailed(content)) continue;
       }

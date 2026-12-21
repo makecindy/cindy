@@ -233,6 +233,16 @@ describe('shared task media access', () => {
     if (toolName === 'mcp:cindy:deliver_files') await expect(access).resolves.toEqual({ file });
     else await expect(access).rejects.toThrow('PERMISSION_DENIED');
   });
+  it.each(['mcp:cindy:ghost_call', 'mcp:other:ghost_call', 'Bash'])('authorizes plugin saved-file receipts only via the paired Cindy ghost_call (%s)', async toolName => {
+    const file = path.resolve('downloads/attachment.pdf');
+    const url = 'xdt-file://local/?path=' + encodeURIComponent(file);
+    const content = JSON.stringify({ ok: true, xdt_saved_files: [{ url }] });
+    deps.query.mockResolvedValueOnce([{ rowid: 2, role: 'tool_result', toolUseId: 'u', content }])
+      .mockResolvedValueOnce([{ content: JSON.stringify({ toolName, input: {} }) }]);
+    const access = assertSharedTaskMedia(url, capture);
+    if (toolName === 'mcp:cindy:ghost_call') await expect(access).resolves.toEqual({ file });
+    else await expect(access).rejects.toThrow('PERMISSION_DENIED');
+  });
   it.each(['tool_use', 'tool_result'])('checks wrapped tool failures through the %s authorization route', async (role) => {
     const file = path.resolve('deliveries/report.pdf');
     const url = 'xdt-file://local?path=' + encodeURIComponent(file);
