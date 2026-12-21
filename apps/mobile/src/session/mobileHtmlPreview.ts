@@ -19,6 +19,7 @@ import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 export interface MobileHtmlPreview {
   url: string;
+  serverToken?: string;
   documents: string[];
   onDemand?: boolean;
   updated?: Promise<MobileHtmlPreview | null>;
@@ -256,7 +257,7 @@ async function prepareLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
     assertHtmlSnapshotActive(signal);
     await cache?.storeManifest(entry, files, new File(dir, 'manifest.json'));
     assertHtmlSnapshotActive(signal);
-    return { url, documents: snapshotDocumentPaths(files), close };
+    return { url, serverToken: token, documents: snapshotDocumentPaths(files), close };
   } catch (error) { await close(); throw error; }
 }
 
@@ -326,7 +327,7 @@ async function restoreLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
         await fresh.close();
         return null;
       }).catch(() => null);
-    return { url, documents: snapshotDocumentPaths(restored), updated, close };
+    return { url, serverToken: token, documents: snapshotDocumentPaths(restored), updated, close };
   } catch (error) { await close(); throw error; }
 }
 
@@ -348,7 +349,8 @@ async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
       if (cached) {
         const { size, mime } = cached;
         const updatedName = `${filename}-refresh`;
-        const update = materializeResource(deps, root, relative, dir, updatedName, signal, undefined, cache)
+        const refreshDeps = relative === entry || deps.skipCache ? deps : { ...deps, skipCache: false };
+        const update = materializeResource(refreshDeps, root, relative, dir, updatedName, signal, undefined, cache)
           .then((fresh) => {
             if (relative !== entry || signal.aborted || fresh.html === undefined || fresh.html === cached.html) return null;
             return prepareOnDemand(absPath, deps, signal, undefined, cache, false,

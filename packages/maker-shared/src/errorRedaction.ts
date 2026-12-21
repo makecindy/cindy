@@ -56,7 +56,7 @@ export function isSafetyRefusalStopReason(value: unknown): boolean {
 }
 
 const UPSTREAM_ERROR_WRAPPER_SINGLE_PREFIX_RE =
-  /^(?:(?:Azure\s+)?OpenAI\s+API\s+error|Anthropic\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|\[?(?:GoogleGenerativeAI|VertexAI)\s+Error\]?|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*(?::\s*)?\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})(?:\s*(?:\(\s*\d{3}\s*\)|\d{3}))?(?:\s*[:·—-])?/i;
+  /^(?:(?:Azure\s+)?OpenAI\s+API\s+error|(?:Anthropic|cindy)\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|\[?(?:GoogleGenerativeAI|VertexAI)\s+Error\]?|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*(?::\s*)?\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})(?:\s*(?:\(\s*\d{3}\s*\)|\d{3}))?(?:\s*[:·—-])?/i;
 
 const UPSTREAM_STATUS_SUFFIX_BODY_RE =
   /^\((?:HTTP\s+\d{3}(?:,\s*retry\s+\d+\/\d+)?|connection\s+error(?:,\s*retry\s+\d+\/\d+)?)\)$/i;
@@ -466,7 +466,8 @@ export function redactSensitiveTextDeep(input: unknown): unknown {
 }
 
 export interface NonSecretErrorSignals {
-  errorStatus?: 400 | 401 | 402 | 403 | 404 | 429 | 529;
+  errorStatus?: number;
+  reason?: 'item_not_found' | 'route_not_found' | 'model_unavailable' | 'upstream-http-error';
   usageLimit: boolean;
 }
 
@@ -550,9 +551,26 @@ export function isAccountUsageLimitReachedText(input: string): boolean {
   return ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS.some((pattern) => pattern.test(input));
 }
 
+function cindyApiErrorReason(status: number, body: string): NonSecretErrorSignals['reason'] {
+  if (status === 400 || status === 404) {
+    try {
+      const payload = body.startsWith(`${status} `) ? body.slice(4) : body;
+      const error = JSON.parse(payload);
+      const code = error?.error?.code ?? error?.code ?? (error?.error ?? error)?.type;
+      if (code === 'model_not_found') return 'model_unavailable';
+      if (status === 404 && (code === 'item_not_found' || code === 'route_not_found')) return code;
+    } catch {
+      return 'upstream-http-error';
+    }
+  }
+  return 'upstream-http-error';
+}
+
 export function extractNonSecretErrorSignals(input: string): NonSecretErrorSignals {
+  const cindyApiStatus = /^cindy API error \(([45]\d{2})\):\s*/.exec(input);
   const statusMatch =
-    /^\s*API Error:\s*(400)(?=$|[\s:{])/i.exec(input)
+    cindyApiStatus
+    ?? /^\s*API Error:\s*(400)(?=$|[\s:{])/i.exec(input)
     ?? /^OpenAI API error \((401)\):/.exec(input)
     ?? /(?:^|[\s,{;(])["']?(?:status(?:[-_ ]?code)?|http(?:[-_ ]?status)?|code)["']?\s*(?:[:=]\s*)?["']?(401|402|403|404|429|529)["']?(?=$|[\s,;:}\])])/i.exec(
       input,
@@ -564,11 +582,13 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
     );
 
   const errorStatus = statusMatch
-    && !(statusMatch[1] === '403' && /permission denied/i.test(input))
-    ? Number(statusMatch[1]) as NonSecretErrorSignals['errorStatus']
+    && (cindyApiStatus || !(statusMatch[1] === '403' && /permission denied/i.test(input)))
+    ? Number(statusMatch[1])
     : undefined;
   return {
     ...(errorStatus !== undefined ? { errorStatus } : {}),
+    ...(cindyApiStatus && errorStatus !== undefined
+      ? { reason: cindyApiErrorReason(errorStatus, input.slice(cindyApiStatus[0].length)) } : {}),
     usageLimit,
   };
 }
@@ -840,13 +860,37 @@ export function pluginPoolUnavailableMessage(reason: PluginPoolRejection, resetA
     + '\nCause: Error: No subscription account is available';
 }
 
+export function providerGroupCoolingModel(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 512 || /[\p{C}\p{Zl}\p{Zp}{}]/u.test(value)) return undefined;
+  const model = value.trim();
+  return model && redactSensitiveText(model) === model ? model : undefined;
+}
+
 export function localizeSubscriptionAccountError(
   message: string,
-  translate: (key: string, options?: { resetAt: string }) => string,
+  translate: (key: string, options?: { resetAt: string; model?: string }) => string,
   locale?: string,
 ): string | null {
   const parsed = parseAgentErrorCode(message);
   switch (parsed?.code) {
+    case 'REMOTE_AGENT_GROUP_COOLING': {
+      const model = providerGroupCoolingModel(/(?:^|\n)model=([^\r\n]{1,512})(?:\n|$)/.exec(parsed.fallback)?.[1]);
+      const resetAt = subscriptionRetryTime(parsed.fallback, locale);
+      if (model && resetAt) {
+        return translate('chat.subscriptionAccountError.providerGroupModelCoolingUntil', { resetAt, model })
+          .replaceAll('{{model}}', () => model);
+      }
+      if (model) {
+        return translate(
+          'chat.subscriptionAccountError.providerGroupModelCooling',
+          { resetAt: '', model },
+        ).replaceAll('{{model}}', () => model);
+      }
+      if (resetAt) {
+        return translate('chat.subscriptionAccountError.providerGroupCoolingUntil', { resetAt });
+      }
+      return translate('chat.subscriptionAccountError.providerGroupCooling');
+    }
     case 'PLUGIN_ENGINE_POOL_UNAVAILABLE': {
       const reason = parsed.fallback.split('\n', 1)[0];
       if (reason === 'login') return translate('chat.subscriptionAccountError.loginRequired');

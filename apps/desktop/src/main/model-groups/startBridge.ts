@@ -6,6 +6,8 @@ export interface ModelGroupStartBridge {
   commit?(decisionId: string): void;
   refresh?(): Promise<void>;
   prepare: ModelGroupSessionStart['prepare'];
+  retrySharedAcp: ModelGroupSessionStart['retrySharedAcp'];
+  discard: ModelGroupSessionStart['discard'];
   attach: ModelGroupSessionStart['attach'];
   dispatched: ModelGroupSessionStart['dispatched'];
 }

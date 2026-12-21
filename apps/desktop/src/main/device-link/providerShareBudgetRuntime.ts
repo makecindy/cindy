@@ -1,4 +1,3 @@
-import type { ProviderView } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderShareHostSnapshot } from './providerShareHost.js';
 import { getProviderShareUsageStore, providerUsageLocalDay, providerShareUsageWindowStart } from './providerShareUsageStore.js';
@@ -7,7 +6,7 @@ import { remoteModelAccess } from './remoteModelAccess.js';
 import { createMemberBudgetService } from './providerShareBudgetService.js';
 import { memberTokenLimitStatus } from './providerShareBudgetCalculation.js';
 
-export function supportsMemberBudget(_provider: ProviderView): boolean { return true; }
+export { supportsMemberBudget } from './providerShareModelAccessCore.js';
 
 function readMemberUsageWindow(providerId: string, memberId: string, days: 7 | 30) {
   const shares = getProviderShareHostSnapshot().filter(share => share.providerId === providerId

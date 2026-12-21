@@ -15,9 +15,16 @@ export interface DingTalkInboundEnvelope {
   raw: Record<string, unknown>;
 }
 
+export interface DingTalkInboundFile {
+  downloadCode: string;
+  fileName: string;
+  video: boolean;
+}
+
 export interface DingTalkInboundContent {
   text: string;
   downloadCodes: string[];
+  files: DingTalkInboundFile[];
   unsupported: IMUnsupportedEntry[];
 }
 
@@ -77,6 +84,7 @@ export function parseInboundContent(
           readNestedString(raw, "content", "downloadCode") ||
             readString(raw, "downloadCode"),
         ].filter(Boolean),
+        files: [],
         unsupported: [],
       };
     case "audio": {
@@ -87,10 +95,22 @@ export function parseInboundContent(
         ? result(recognition)
         : unsupported("audio", "语音（没有可用的文字识别结果）");
     }
-    case "video":
-      return unsupported("video", "视频");
-    case "file":
-      return unsupported("file", "文件");
+    case "video": {
+      const downloadCode = readNestedString(raw, "content", "downloadCode");
+      if (!downloadCode || envelope.conversationType !== "1") return unsupported("video", "视频");
+      const videoType = readNestedString(raw, "content", "videoType").toLowerCase();
+      const extension = /^[a-z0-9]{1,8}$/.test(videoType) ? videoType : "mp4";
+      return fileResult({ downloadCode, fileName: `dingtalk-video.${extension}`, video: true });
+    }
+    case "file": {
+      const downloadCode = readNestedString(raw, "content", "downloadCode");
+      if (!downloadCode || envelope.conversationType !== "1") return unsupported("file", "文件");
+      return fileResult({
+        downloadCode,
+        fileName: readNestedString(raw, "content", "fileName") || "dingtalk-file",
+        video: false,
+      });
+    }
     default:
       return unsupported(
         envelope.messageType,
@@ -114,11 +134,15 @@ export function imageAttachment(
 }
 
 function result(text: string): DingTalkInboundContent {
-  return { text: text.trim(), downloadCodes: [], unsupported: [] };
+  return { text: text.trim(), downloadCodes: [], files: [], unsupported: [] };
+}
+
+function fileResult(file: DingTalkInboundFile): DingTalkInboundContent {
+  return { text: "", downloadCodes: [], files: [file], unsupported: [] };
 }
 
 function unsupported(type: string, label: string): DingTalkInboundContent {
-  return { text: "", downloadCodes: [], unsupported: [{ type, label }] };
+  return { text: "", downloadCodes: [], files: [], unsupported: [{ type, label }] };
 }
 
 function parseRichText(raw: Record<string, unknown>): DingTalkInboundContent {
@@ -133,6 +157,7 @@ function parseRichText(raw: Record<string, unknown>): DingTalkInboundContent {
       .replace(/\n{3,}/g, "\n\n")
       .trim(),
     downloadCodes: Array.from(new Set(downloadCodes)),
+    files: [],
     unsupported: [],
   };
 }

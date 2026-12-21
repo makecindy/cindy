@@ -392,6 +392,51 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it('closes a replacement thread on the executor before publishing a successful strict resume', async () => {
+    const close = vi.fn(async () => {});
+    const host = createHost(undefined, undefined, input => ({ ...fakeHostedAgent(input), id: 'replacement', close }));
+    try {
+      await expect(startRemoteAgentSession('codex', {
+        sessionId: 'history-mismatch', workingDir: project, model: 'm', resumeSessionId: 'original',
+        vendorOptions: { _cindyRequireNativeResume: true },
+      }, makeDeps(host))).rejects.toThrow('REMOTE_AGENT_HISTORY_UNAVAILABLE');
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it.each(['codex', 'pi', 'claude-code'] as const)('restores the original %s history on a linked computer before a history action', async kind => {
+    const compact = vi.fn(async () => ({ tokensBefore: 100 }));
+    const rewind = vi.fn(async () => undefined);
+    const invalidResume = vi.fn(async () => true);
+    const host = createHost(undefined, undefined, async input => {
+      expect(await input.onInvalidResumeSession!('sdk-session-1')).toBe(false);
+      return { ...fakeHostedAgent(input), compactSession: compact, commitRewindFiles: rewind };
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'history-action', workingDir: project, model: 'm', resumeSessionId: 'sdk-session-1',
+        vendorOptions: { _cindyRequireNativeResume: true }, onInvalidResumeSession: invalidResume,
+      }, makeDeps(host));
+      expect(hostedStartOptions(hostInputs[0])).toMatchObject({
+        resumeSessionId: 'sdk-session-1', vendorOptions: { _cindyRequireNativeResume: true },
+      });
+      expect(invalidResume).not.toHaveBeenCalled();
+      if (kind === 'claude-code') {
+        await handle.commitRewindFiles!('', 'previous-assistant');
+        expect(rewind).toHaveBeenCalledOnce();
+      } else {
+        await expect(handle.compactSession!('keep decisions')).resolves.toEqual({ tokensBefore: 100 });
+        expect(compact).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it.runIf(process.platform === 'win32').each(['cmd', 'bash'])('reports the Windows executor shell to the hosted agent: %s', async shell => {
     const host = createHost();
     try {
@@ -5885,6 +5930,42 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close({ reason: 'account-boundary' }); }
   });
 
+  it.each([
+    ['codex', 'handle'], ['codex', 'snapshot'], ['codex', 'early state'], ['codex', 'none'],
+    ['pi', 'handle'], ['pi', 'none'], ['claude-code', 'unconfirmed'], ['claude-code', 'none'],
+  ] as const)('checks strict shared %s resume before rewind (mismatch in %s)', async (kind, mismatch) => {
+    const f = fixture();
+    f.state.agentKind = kind;
+    f.state.duration = 60_000;
+    const opening = f.start({ agentKind: kind, deviceId: f.owner, options: {
+      sessionId: 'historical', workingDir: project, model: 'm', resumeSessionId: 'native-original',
+      vendorOptions: { _cindyRequireNativeResume: true },
+    } });
+    await vi.waitFor(() => expect(f.runs.size).toBe(1), { interval: 1 });
+    const run = [...f.runs.values()][0]!;
+    expect(f.openOptions[0]?.resumeSessionId).toBe('native-original');
+    if (mismatch === 'early state') f.emit(run, { t: 'state', state: { id: 'fresh-thread' } });
+    f.emit(run, { t: 'started', handle: {
+      id: mismatch === 'handle' ? 'fresh-thread' : 'native-original', model: 'm',
+      ...(kind === 'claude-code' && mismatch !== 'unconfirmed' ? { nativeResumeConfirmed: true } : {}),
+      methods: ['commitRewindFiles'], state: { id: mismatch === 'snapshot' ? 'fresh-thread' : 'native-original' },
+    } });
+    if (mismatch !== 'none') {
+      await expect(opening).rejects.toThrow('REMOTE_AGENT_HISTORY_UNAVAILABLE');
+      expect(f.calls.filter(call => call.op === 'close').map(call => call.runId)).toEqual([run.runId]);
+      expect(f.mcpSessionCount()).toBe(0);
+      expect(f.wireCalls).toEqual([]);
+      return;
+    }
+    const handle = await opening;
+    try {
+      const boundary = kind === 'claude-code' ? undefined : { tailTurnsToDrop: 1, lastTurnId: 'prior-turn' };
+      const prior = kind === 'claude-code' ? 'previous-assistant' : '';
+      await handle.commitRewindFiles!('', prior, boundary);
+      expect(f.wireCalls).toEqual([{ method: 'commitRewindFiles', args: ['', prior, boundary ?? null] }]);
+    } finally { await handle.close(); }
+  });
+
   it('reopens native history on its original M during an O outage without renewing the original grant', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
     const first = await f.open('historical');
@@ -5925,6 +6006,38 @@ describe('shared startup lease budget', () => {
       } finally { await replacement?.close({ reason: 'account-boundary' }); }
     },
   );
+
+  it.each(['expired', 'permission', 'completed', 'aborted'] as const)('settles a shared turn once when access ends: %s', async mode => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.open('historical');
+    const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
+      handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    const terminals: AgentEvent[] = [];
+    session.onEvent(event => {
+      if (event.type === 'done' || event.type === 'error') terminals.push(event);
+    });
+    try {
+      expect(await session.send('first')).toMatchObject({ accepted: true });
+      const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'state', state: { turnRunning: true } });
+      if (mode === 'aborted') await session.abort();
+      if (mode === 'completed') f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      if (mode === 'expired') await vi.advanceTimersByTimeAsync(2001);
+      else {
+        guestPermission.epoch++;
+        for (const listener of guestPermission.listeners) listener();
+      }
+      await flush();
+      if (mode === 'completed') expect(terminals.map(event => event.type)).toEqual(['done']);
+      else if (mode === 'aborted') expect(terminals.filter(event => event.type === 'error')).toEqual([]);
+      else expect(terminals).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+        isTerminal: true, reason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+        remoteCloseReason: mode === 'expired' ? 'shared-grant-expired' : 'shared-permission-changed',
+        message: expect.stringContaining('[REMOTE_AGENT_SHARE_UNAVAILABLE]'),
+      }) })]);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(1);
+    } finally { await session.close(); }
+  });
 
   it('does not renew a reused historical grant after its original renewal window', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
@@ -6309,6 +6422,98 @@ describe('shared startup lease budget', () => {
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
     await resumed.close();
+  });
+
+  async function resumeBeforeRenewal(online: boolean | undefined) {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+    if (online !== undefined) guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true };
+    const first = await f.open('history-renew');
+    await first.close({ reason: 'navigation' });
+    await vi.advanceTimersByTimeAsync(19 * 60_000);
+    if (online === false) guestPermission.availabilityOwner!.hostOnline = false;
+    const resumed = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
+    expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+    return { f, resumed };
+  }
+
+  it.each(['active', 'idle', 'offline', 'unknown', 'aborted', 'completed'] as const)(
+    'renews a reused history grant only for an active turn with an online owner: %s', async mode => {
+      const { f, resumed } = await resumeBeforeRenewal(mode === 'unknown' ? undefined : mode !== 'offline');
+      try {
+        if (mode !== 'idle') {
+          await resumed.send({ type: 'user', content: 'continue' });
+          const run = [...f.runs.values()].at(-1)!;
+          f.emit(run, { t: 'state', state: { turnRunning: true } });
+          if (mode === 'aborted') await resumed.abort();
+          if (mode === 'completed') f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+        }
+        await vi.advanceTimersByTimeAsync(60_001);
+        const allocations = f.calls.filter(call => call.op === 'allocate');
+        expect(allocations).toHaveLength(mode === 'active' ? 2 : 1);
+        if (mode === 'active') expect(allocations[1]).toMatchObject({
+          device: f.owner, sessionId: 'history-renew', preferredExecutorDeviceId: 'executor-m', model: 'm',
+        });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(mode === 'active' ? f.target : null);
+        expect(f.calls.filter(call => call.method === 'send')).toHaveLength(mode === 'idle' ? 0 : 1);
+      } finally { await resumed.close({ reason: 'account-boundary' }); }
+    },
+  );
+
+  it('requests an overdue renewal as soon as a restored online turn starts', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    try {
+      await vi.advanceTimersByTimeAsync(9 * 60_000 + 1);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+      await resumed.send({ type: 'user', content: 'continue' });
+      await flush();
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+    } finally { await resumed.close({ reason: 'account-boundary' }); }
+  });
+
+  it('does not back off after a history renewal is skipped before allocating', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    try {
+      await vi.advanceTimersByTimeAsync(8 * 60_000 + 1);
+      let online = true;
+      let reads = 0;
+      Object.defineProperty(guestPermission.availabilityOwner!, 'hostOnline', { enumerable: true, get: () => {
+        if (reads++ === 0) queueMicrotask(() => { online = false; });
+        return online;
+      } });
+      await resumed.send({ type: 'user', content: 'continue' });
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: true } });
+      await flush();
+      expect(reads).toBeGreaterThan(0);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+      online = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+    } finally { await resumed.close({ reason: 'account-boundary' }); }
+  });
+
+  it.each(['revoked', 'expired'] as const)('discards a late history renewal after access was %s', async mode => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    f.state.blockAllocation = true;
+    try {
+      await resumed.send({ type: 'user', content: 'continue' });
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: true } });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      if (mode === 'revoked') {
+        guestPermission.epoch++;
+        for (const listener of guestPermission.listeners) listener();
+      } else await vi.advanceTimersByTimeAsync(10 * 60_000);
+      f.allocation.resolve();
+      await flush();
+      expect(f.calls).toContainEqual(expect.objectContaining({
+        op: 'direct-release', sessionId: 'history-renew', generation: '22222222-2222-4222-8222-222222222222',
+      }));
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBeNull();
+      expect(liveDirectGuestSession('history-renew')).toBeNull();
+    } finally { f.allocation.resolve(); await resumed.close({ reason: 'account-boundary' }); }
   });
 
   it('does not extend a reused history grant through a send at its old boundary', async () => {

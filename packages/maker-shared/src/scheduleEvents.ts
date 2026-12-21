@@ -145,6 +145,14 @@ export function isPatchableSkippedScheduleEvent(
   );
 }
 
+export function isScheduleTimingOlderThanRun(
+  timing: Pick<Extract<SchedulerEvent, { type: 'skipped' }>, 'lastFinishedAt' | 'lastFiredAt'>,
+  runAt: number | undefined,
+): boolean {
+  const timingAt = timing.lastFinishedAt ?? timing.lastFiredAt;
+  return timingAt !== undefined && runAt !== undefined && timingAt < runAt;
+}
+
 export function projectScheduleEvent(value: unknown): ScheduleEventProjection {
   return projectNormalizedScheduleEvent(normalizeSchedulerEvent(value));
 }

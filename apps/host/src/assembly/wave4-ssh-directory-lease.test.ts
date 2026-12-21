@@ -622,7 +622,15 @@ async function createDraftAssemblyFixture(context: TestContext) {
   const assembly = createHostAssemblyContext(sources);
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === 'wave4-ssh');
   const bindings = assembleHostFamilies(manifest, assembly)['wave4-ssh'];
-  assert.equal(entries.length, 11);
+  assert.equal(entries.length, 18);
+  for (const channel of ['ssh-device-hosts:request', 'maker:remote-ssh:generate-key', 'maker:remote-ssh:add-key-to-agent',
+    'maker:remote-ssh:add', 'maker:remote-ssh:update', 'maker:remote-ssh:remove', 'maker:remote-ssh:sync-codex-auth'] as const) {
+    const entry = entries.find(item => item.channel === channel);
+    assert.equal(entry?.documentScope, 'connection');
+    assert.equal(entry?.access, 'write');
+    assert.equal(entry?.nativeOnly, true);
+    assert.equal(typeof bindings[channel], 'function');
+  }
   assert.ok(entries.some(item => item.channel === 'ssh-access:request'));
   assert.ok(entries.some(item => item.channel === SSH_DRAFT_GIT_CHANNEL));
   for (const channel of SSH_DIRECTORY_LEASE_CHANNELS) {

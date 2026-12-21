@@ -34,6 +34,7 @@ export function mediaLoadFailureKey(
 }
 
 export interface MobileRemoteMediaFetchResult {
+  playbackPreview?: 'mobile' | 'compact';
   version?: string;
   cacheDownload?: (downloadUrl: string) => Promise<MobileRemoteMediaFetchResult | null>;
   ossKey: string;
@@ -50,8 +51,10 @@ export interface MobileRemoteMediaPresignResult {
 }
 
 export interface MobileResolvedRemoteMedia {
+  playbackPreview?: 'mobile' | 'compact';
   isAvailable?(): boolean;
   closeUnusedStream?(): void;
+  takeStream?(): MobileResolvedRemoteMedia;
   protectLocalFile?(): () => void;
   url: string;
   ossKey: string;
@@ -66,6 +69,7 @@ export interface MobileResolvedRemoteMedia {
 export interface MobileRemoteMediaFetchOptions {
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
+  adaptivePlayback?: boolean;
   originalImage?: boolean;
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
@@ -95,6 +99,7 @@ export interface MobileRemoteMediaResolverDeps {
 }
 
 export interface MobileRemoteMediaResolveOptions {
+  adaptivePlayback?: boolean;
   revalidate?: boolean;
   beforeFetch?: () => Promise<unknown>;
   onFileExportStart?: () => void;
@@ -115,6 +120,7 @@ export const REMOTE_MEDIA_NEVER_EXPIRES = "9999-12-31T00:00:00.000Z";
 export type ResolveRemoteMediaFn = (
   media: Pick<NormalizedToolMedia, "url" | "previewable"> & {
     kind: NormalizedToolMedia["kind"] | "file";
+    adaptivePlayback?: boolean;
     thumbnail?: boolean;
     videoCompat?: FilePeerVideoCompat;
   },
@@ -237,7 +243,7 @@ export async function resolveMobileRemoteMedia(
   }
   const fetchOpts = {
     ...(media.kind === 'image' && retainCopy && !opts?.thumbnail && !opts?.preview ? { originalImage: true } : {}),
-    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true } : {}),
+    ...(media.kind === 'video' && opts?.stream !== false ? { playback: true, ...(opts?.adaptivePlayback ? { adaptivePlayback: true } : {}) } : {}),
     ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
     ...(opts?.onFileExportStart ? { onFileExportStart: opts.onFileExportStart } : {}),
     ...(opts?.beforeFetch ? { beforeFetch: opts.beforeFetch } : {}),
@@ -267,23 +273,50 @@ export async function resolveMobileRemoteMedia(
   const playback = peerMediaPlayback(fetched);
   if (playback) {
     let consumers = 0;
-    return {
-    url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
-    previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-    isAvailable: () => playback.isOpen(),
-    closeUnusedStream: () => { if (consumers === 0) void playback.close(); },
-    protectLocalFile: () => {
-      const releaseIdleProtection = playback.retain?.();
-      consumers++;
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        releaseIdleProtection?.();
-        if (--consumers === 0) void playback.close();
-      };
-    },
-  };
+    let closed = false;
+    const closeIfIdle = () => {
+      if (consumers || closed) return;
+      closed = true;
+      void playback.close();
+    };
+    const source: MobileResolvedRemoteMedia = {
+      ...(fetched.playbackPreview ? { playbackPreview: fetched.playbackPreview } : {}),
+      url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
+      previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      isAvailable: () => !closed && playback.isOpen(),
+      closeUnusedStream: closeIfIdle,
+      protectLocalFile: () => {
+        const releaseIdleProtection = playback.retain?.();
+        consumers++;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          releaseIdleProtection?.();
+          consumers--;
+          closeIfIdle();
+        };
+      },
+      takeStream: () => {
+        consumers++;
+        let pending = true;
+        const finish = () => {
+          if (!pending) return;
+          pending = false;
+          consumers--;
+          closeIfIdle();
+        };
+        return {
+          ...source,
+          closeUnusedStream: finish,
+          protectLocalFile: () => {
+            try { return source.protectLocalFile!(); }
+            finally { finish(); }
+          },
+        };
+      },
+    };
+    return source;
   }
   const local = peerMediaUri(fetched);
   if (local)

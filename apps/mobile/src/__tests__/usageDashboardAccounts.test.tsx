@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { fireEvent, render as renderUI } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import type { MobileUsageWidgetSnapshot as Snapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
 import { UsageQuotaColumns } from '@/widgets/UsageQuotaColumns';
@@ -39,7 +40,9 @@ vi.mock('react-native', () => ({
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   View: ({ children, style, accessibilityLabel }: { children?: ReactNode; style?: { backgroundColor?: string }; accessibilityLabel?: string }) =>
     <div data-fill={style?.backgroundColor} aria-label={accessibilityLabel}>{children}</div>,
-  Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
+  Pressable: ({ children, onPress, accessibilityState }: {
+    children?: ReactNode; onPress?: () => void; accessibilityState?: { expanded?: boolean };
+  }) => <button onClick={onPress} aria-expanded={accessibilityState?.expanded}>{children}</button>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 vi.mock('@/theme', () => ({
@@ -179,6 +182,43 @@ describe('model shares', () => {
     return { text: body.textContent ?? '', fills: [...body.querySelectorAll('[data-fill]')].map(node => node.getAttribute('data-fill')) };
   }
   const sumOf = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  it('expands Other without counting hidden models twice and keeps the unreported remainder on older hosts', () => {
+    const usage: Snapshot['usage'] = {
+      scope: 'all', days: ['2026-11-18', '2026-11-19'],
+      models: ['A', 'B', 'C', 'D', 'E'].map(name => ({ name, harness: 'pi' })),
+      daily: [[30, 20, 15, 10, 5, 4], [20, 20, 15, 10, 5, 6]].map(modelTokens => ({
+        money: [0, 0, 0], paid: 0, tokens: [0, 0, sumOf(modelTokens)], models: modelTokens.map(() => 0), modelTokens,
+      })),
+    };
+    const dashboard = (otherModelTokens?: Snapshot['usage']['otherModelTokens']) =>
+      <UsageDashboard snapshot={snapshotOf([], { usage: { ...usage, otherModelTokens } })} />;
+    const ui = renderUI(dashboard([{ name: 'F', tokens: 7 }, { name: 'G', tokens: 3 }]));
+    const toggle = () => ui.getByRole('button', { name: /devices.usageOther/ });
+    expect(toggle().textContent).toContain('25% · 40');
+    expect(ui.queryByText('D')).toBeNull();
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(ui.container.textContent).toContain('D20E10F7G3');
+    expect(ui.queryByText('message.usageCost.unavailable')).toBeNull();
+    ui.rerender(dashboard([{ name: 'F', tokens: 11 }]));
+    expect(ui.queryByText('F')).toBeNull();
+    expect(ui.container.textContent).toContain('D20E10message.usageCost.unavailable10');
+    ui.rerender(dashboard());
+    expect(ui.queryByText('F')).toBeNull();
+    expect(ui.container.textContent).toContain('D20E10message.usageCost.unavailable10');
+    fireEvent.click(toggle());
+    expect(ui.queryByText('D')).toBeNull();
+    ui.unmount();
+  });
+  it('keeps one Other row when legacy engine totals already include a large unknown bucket', () => {
+    const usage: Snapshot['usage'] = { scope: 'local', days: ['2026-11-19'],
+      daily: [{ money: [0, 0, 0], paid: 0, tokens: [20, 15, 10, 50, 5] }] };
+    const ui = renderUI(<UsageDashboard snapshot={snapshotOf([], { usage })} />);
+    expect(ui.getByText('devices.usageOther')).toBeTruthy();
+    fireEvent.click(ui.getByRole('button', { name: /devices.usageOther/ }));
+    expect(ui.container.textContent).toContain('models.pluginEngines.genericName5message.usageCost.unavailable50');
+    ui.unmount();
+  });
   it('merges everything past the three largest models into one grey Other, in the bars too', () => {
     const { text, fills } = page(['A', 'B', 'C', 'D', 'E'], [50, 40, 30, 20, 10, 0]);
     expect(new Set(fills)).toEqual(new Set(['taskTagTeal', 'taskTagPink', 'taskTagPurple', 'taskTagGray']));

@@ -1,4 +1,5 @@
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 import Constants from 'expo-constants';
 import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from './deviceLinkActions';
 import {
@@ -153,6 +154,7 @@ import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
 import { resetMobileAgentNetMediaRoutes } from './agentNetMediaRouteStore';
 import { MobileAgentNetEngine } from './agentNetNative';
+import { diagnosticNetworkType } from './diagnosticNetworkType';
 import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice, restartMobileConnectionAfterRejoin } from './deviceRejoin';
 import { currentSelfHostedRelayFrameAuth } from './selfHostedRelayFrameAuth';
 import {
@@ -399,6 +401,7 @@ export interface DeviceLinkConnectionState {
 
 export interface DeviceLinkInvokeOptions {
   cancelWhileQueued?: AbortSignal;
+  playbackDemand?: () => boolean;
   preSend?: () => void;
   noResultCache?: boolean;
   background?: boolean;
@@ -1857,6 +1860,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       ? installPeerStreamTransport(
           (deviceId) => !isScopedPeer(deviceId) && outboundOnSession(routed, sessionLinks, deviceId),
           (deviceId) => mobileAgentNetPeerRoute(deviceId, 'passive').path,
+          (deviceId) => mobileAgentNetPeerRoute(deviceId, 'passive').rttMs,
         ) : () => {};
     meterDeviceLinkInvokes(client);
     const offOwnerChange = subscribeMobileAuthOwner(() => {
@@ -2671,8 +2675,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }
         previousNetwork = network;
         const effectiveAppState = getEffectiveAppState();
+        const reportedType = diagnosticNetworkType(network);
         mobileDebugLog('debug', 'device-link', 'network path notification', {
-          type: network.type,
+          type: reportedType,
+          ...(reportedType !== network.type ? { reportedBy: 'native-interface' } : {}),
           connected: network.isConnected,
           reachable: network.isInternetReachable,
           appState: AppState.currentState,
@@ -3004,7 +3010,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             await recoverLinkBeforeSend(client, deviceId, check);
           }
           return sendInvokeWithAccessHandling<T>(client, deviceId, requestChannel, requestArgs, {
-            cancelWhileQueued: opts?.cancelWhileQueued, onQueued: tail?.queued,
+            cancelWhileQueued: opts?.cancelWhileQueued, playbackDemand: opts?.playbackDemand, onQueued: tail?.queued,
             beforeDispatch: tail?.dispatch, preSend: check, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten, viaTransport,
           }).catch((err) => {
             noteSharedTaskPeerOffline(client, deviceId, err);
@@ -3582,6 +3588,12 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   }
   remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload,
     push.channel === 'maker:input:projection' ? handlers.connectionEpochFor?.(env.src) : undefined);
+  if (push.channel === 'local-db:messages:created' && typeof historySessionId === 'string') {
+    const { message } = push.payload as { message?: { clientId?: unknown } };
+    if (typeof message?.clientId === 'string' && message.clientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)) {
+      for (const listener of remoteBotChangedListeners) listener(env.src, push.channel, push.payload);
+    }
+  }
   const patch = (push.payload as { patch?: { clearedAt?: unknown; status?: unknown } } | null)?.patch;
   if (historyView && push.channel === 'local-db:sessions:patched'
     && (patch?.status === 'deleted' || patch?.status === 'archived')) {
@@ -3824,6 +3836,7 @@ async function sendOpenLink(
 
 interface SendInvokeOptions {
   cancelWhileQueued?: AbortSignal;
+  playbackDemand?: () => boolean;
   onQueued?: () => void;
   beforeDispatch?: () => void;
   requestTimeoutMs?: number;
@@ -3877,7 +3890,7 @@ async function sendInvoke<T>(
       deviceId,
       { channel, args },
       requestTimeoutMs,
-      { diagnosticSource: 'mobile', beforeDispatch: opts?.beforeDispatch, cancelWhileQueued: opts?.cancelWhileQueued,
+      { diagnosticSource: 'mobile', beforeDispatch: opts?.beforeDispatch, cancelWhileQueued: opts?.cancelWhileQueued, playbackDemand: opts?.playbackDemand,
         cancelBeforeWrite: opts?.cancelBeforeWrite, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
         try {
           opts?.preSend?.();
@@ -4029,7 +4042,7 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
     invalidateScheduleIndexForDevice(deviceId);
     markDeviceProvidersStale(deviceId);
     evictProviderShareCatalogs(deviceId);
-    evictDeviceModelMeta(deviceId);
+    evictDeviceModelMeta(deviceId, { retainPricing: true });
     markAgentCapabilitiesStaleForDevice(deviceId);
     evictComposerPaletteCacheForDevice(deviceId);
     resetComposerPluginConnection(deviceId);

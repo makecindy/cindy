@@ -199,5 +199,6 @@ export function createCardDelivery(host: Host) {
     mount,
     hasReceiver: () => Boolean(receiver),
     busy: (id: string) => tracker.hasActivityForRuntime(id),
+    activeCount: () => tracker.activeCount(),
   };
 }

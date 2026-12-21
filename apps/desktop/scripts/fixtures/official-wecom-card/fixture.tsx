@@ -69,6 +69,7 @@ function view(kind: string): SlackHookView {
     feishu: disabledLane,
     discord: disabledLane,
     wecom: wecom(kind),
+    dingtalk: disabledLane,
   };
 }
 

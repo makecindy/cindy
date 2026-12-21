@@ -1,4 +1,5 @@
 import type { OrcaRole, Session } from '@/lib/ccAgent.types';
+import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker';
 import { getSessionFor, orcaWorkflowsFor } from '@/lib/makerTransport';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { botRouteForOwnedSession, readLoadedBotProfiles } from '@/features/bots/botSessionOwners';
@@ -15,8 +16,10 @@ export function isArchivedOrcaWorkerSession(session: { orcaRole?: OrcaRole | nul
   return isOrcaWorkerSession(session) && session.status === 'archived';
 }
 
-export function isTaskListSession(session: { orcaRole?: OrcaRole | null }): boolean {
-  return !isOrcaWorkerSession(session);
+export function isTaskListSession(
+  session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null },
+): boolean {
+  return !isOrcaWorkerSession(session) && !session.orcaRemoteLead;
 }
 
 export function isSearchableSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {

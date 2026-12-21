@@ -5,6 +5,7 @@ import { stopRuntimeForUpdate, trackUpdateRelease } from '../pluginUpdateRecover
 import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
 import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.js';
 import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
+import { PluginTaskWriter } from '../../maker-ipc/pluginTaskWriterCore.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
@@ -233,7 +234,7 @@ export function createGhostProductionCallbacks<Result>(options: {
       cardReplies: interactionCore.createCardReplyOwnership(), cardTarget: new AsyncLocalStorage(),
       invocationRuntimeGenerations: new Map(), onAppSessionInvalidated: () => {},
       captureGhostMutationOwner: () => ({ dataOwnerId: 'fixture', generation: 1 }),
-      activeOwnerScopeKey: () => 'fixture', ...deps };
+      activeOwnerScopeKey: () => 'fixture', desktopTaskWriter: new PluginTaskWriter(), ...deps };
     const headlessSender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
     const result = new Function(
       'deps', 'const {' + Object.keys(merged).filter(name => !names.includes(name)).join(',') + '} = deps;' + compiled +

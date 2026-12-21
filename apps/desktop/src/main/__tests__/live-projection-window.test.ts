@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { BrowserWindow, HandlerDetails } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { registerLiveProjection } from '../live-projection-window.js';
+import { registerLiveProjection, restoreHiddenProjectionSource } from '../live-projection-window.js';
 
 const screen = vi.hoisted(() => ({
   getDisplayMatching: vi.fn(() => ({ scaleFactor: 1.5 })),
@@ -22,20 +22,24 @@ const request: HandlerDetails = {
 };
 
 function setup() {
-  const owner = { getBounds: () => ({}), webContents: new EventEmitter() };
+  const owner = { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, moveTop: vi.fn(), getBounds: () => ({}), webContents: new EventEmitter() };
   const trusted = vi.fn(() => true);
-  const open = registerLiveProjection(owner as unknown as BrowserWindow, trusted);
+  const active = vi.fn();
+  const open = registerLiveProjection(owner as unknown as BrowserWindow, trusted, active);
   const child = Object.assign(new EventEmitter(), {
-    webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
+    webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn(), setBackgroundThrottling: vi.fn() }),
     isDestroyed: () => false,
     destroy: vi.fn(),
+    restore: vi.fn(),
+    isMinimized: vi.fn(() => true),
+    blur: vi.fn(),
     showInactive: vi.fn(),
     getBounds: () => ({}),
     getContentSize: () => [1280, 722],
     setContentSize: vi.fn(),
     setMenu: vi.fn(),
   });
-  return { owner, child, open, trusted };
+  return { owner, child, open, trusted, active };
 }
 
 afterEach(() => {
@@ -44,6 +48,55 @@ afterEach(() => {
 });
 
 describe('live projection', () => {
+  it.each([
+    [false, false, 'visible', true, 1],
+    [true, true, 'visible', true, 1],
+    [true, false, 'visible', true, 0],
+    [false, false, 'hidden', true, 0],
+    [false, false, 'visible', false, 0],
+  ] as const)('refreshes stale visibility only after throttling resumes (%s, %s, %s, %s)',
+    (visible, minimized, visibilityState, allowed, captures) => {
+      const capturePage = vi.fn().mockResolvedValue(undefined);
+      const owner = {
+        isVisible: () => visible,
+        isMinimized: () => minimized,
+        webContents: { mainFrame: { visibilityState }, getBackgroundThrottling: () => allowed, capturePage },
+      };
+      restoreHiddenProjectionSource(owner as unknown as BrowserWindow);
+      expect(capturePage).toHaveBeenCalledTimes(captures);
+      if (captures) expect(capturePage).toHaveBeenCalledWith({ x: 0, y: 0, width: 1, height: 1 });
+    },
+  );
+
+  it('keeps the source rendering until the last projection closes', () => {
+    vi.useFakeTimers();
+    const { owner, child, active } = setup();
+    const second = setup().child;
+    owner.webContents.emit('did-create-window', child, request);
+    owner.webContents.emit('did-create-window', second, request);
+    child.emit('closed');
+    expect(child.webContents.setBackgroundThrottling).toHaveBeenCalledWith(false);
+    expect(active.mock.calls).toEqual([[true]]);
+    second.emit('closed');
+    expect(active.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it.runIf(process.platform === 'win32')('restores minimized capture behind the owner', () => {
+    vi.useFakeTimers();
+    const { owner, child } = setup();
+    owner.webContents.emit('did-create-window', child, request);
+    child.emit('minimize');
+    vi.advanceTimersByTime(1);
+    expect(child.restore).toHaveBeenCalledOnce();
+    expect(child.blur).toHaveBeenCalledOnce();
+    expect(owner.moveTop).toHaveBeenCalledOnce();
+    child.emit('minimize');
+    child.isMinimized.mockReturnValue(false);
+    vi.advanceTimersByTime(1);
+    expect(child.restore).toHaveBeenCalledOnce();
+    child.emit('closed');
+  });
+
   it('only handles the reserved name and requires a trusted opener and the exact blank URL', () => {
     const { open, trusted } = setup();
     expect(open({ ...request, frameName: '_blank' })).toBeUndefined();

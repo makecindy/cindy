@@ -22,6 +22,7 @@ interface Attempt {
   mode: Mode;
   pending: boolean;
   sequence: number;
+  origin?: Observation & { document: WeakRef<object> };
   observations: WeakMap<object, Observation>;
 }
 
@@ -51,6 +52,7 @@ export class PluginWriteAccessGate {
     const digest = stamp(scope);
     const matches = (entry: Observation | undefined) => entry?.stamp === digest &&
       entry.bindings.length === bindings.length && entry.bindings.every((ref, i) => ref.deref() === bindings[i]);
+    if (state.origin && (state.origin.document.deref() !== document || !matches(state.origin))) stale();
     if (!retry && !matches(state.observations.get(document))) {
       state.observations.set(document, { bindings: bindings.map(item => new WeakRef(item)), stamp: digest });
     }
@@ -66,13 +68,23 @@ export class PluginWriteAccessGate {
 
   async request<T extends { granted: boolean }>(
     key: string, identity: string, mode: Mode, explicit: boolean, attempt: () => Promise<T>,
+    origin?: RecoveryObservation,
   ): Promise<T | { granted: false }> {
     const previous = this.attempts.get(key);
+    if ((origin || previous?.origin) && [...this.attempts.values()].some(item => item.pending)) {
+      throwIpcError('PERMISSION_DENIED', 'Task permission request in progress');
+    }
     if (previous?.pending || (!explicit && previous?.identity === identity)) return { granted: false };
     if (explicit && (!previous || previous.identity !== identity || previous.mode !== mode)) stale();
     const state: Attempt = explicit && previous ? previous : {
       identity, mode, sequence: 0, observations: new WeakMap(), pending: false,
     };
+    if (origin) {
+      if (explicit) stale();
+      state.origin = {
+        document: new WeakRef(origin.document), bindings: origin.bindings.map(item => new WeakRef(item)), stamp: stamp(origin),
+      };
+    }
     state.pending = true;
     state.sequence++;
     this.attempts.set(key, state);
@@ -80,6 +92,9 @@ export class PluginWriteAccessGate {
       const result = await attempt();
       if (result.granted && this.attempts.get(key) === state) this.attempts.delete(key);
       return result;
+    } catch (error) {
+      if (origin && this.attempts.get(key) === state) this.attempts.delete(key);
+      throw error;
     } finally {
       state.pending = false;
     }

@@ -155,6 +155,8 @@ function oversizedImagePrompt(): TurnDispatchRejectedError {
 }
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
 const NO_ACTIVE_TURN_TO_STEER = 'No active turn to steer';
+const ACP_AUTO_DENIAL_LOCAL_REASON_SUMMARY = 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.';
+const ACP_AUTO_DENIAL_NO_REASON_SUMMARY = 'Cindy Auto-review blocked a tool call. No user rejection was received; the agent did not receive a reason.';
 export const ACP_BACKGROUND_QUIET_MS = 30_000;
 export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
@@ -163,6 +165,7 @@ export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
 const COMPACTING_STATUS = 'Compacting context…';
 const MAX_WAITING_TOOL_LABEL_CHARS = 48;
+const MAX_WAITING_TOOL_LABEL_LIST_CHARS = 160;
 
 function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
   const raw = acpToolDisplayName(tool).replace(/\s+/g, ' ').trim();
@@ -173,7 +176,11 @@ function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
 
 function formatAcpAwaitingOpenToolsStatus(openTools: readonly AcpToolCallFields[]): string | null {
   if (openTools.length === 0) return null;
-  const label = formatAcpWaitingToolLabel(openTools[openTools.length - 1]!);
+  const labels = [...new Set(openTools.map(formatAcpWaitingToolLabel))];
+  const rawLabel = labels.join(', ');
+  const label = rawLabel.length <= MAX_WAITING_TOOL_LABEL_LIST_CHARS
+    ? rawLabel
+    : rawLabel.slice(0, MAX_WAITING_TOOL_LABEL_LIST_CHARS - 1).trimEnd() + '…';
   if (openTools.length === 1) return `Waiting for background tool: ${label}`;
   return `Waiting for ${openTools.length} background tools: ${label}`;
 }
@@ -3298,8 +3305,11 @@ export class AcpSession {
         noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
       });
       if (!child && this.turn && this.turn === permission) {
-        this.turn.pendingAutoDenial = policyCause ? formatPermissionDenial('auto', policyCause)
-          : 'Cindy Auto-review blocked a tool call. The failed tool result contains the reason.';
+        this.turn.pendingAutoDenial = policyCause
+          ? formatPermissionDenial('auto', policyCause)
+          : reason?.trim()
+            ? ACP_AUTO_DENIAL_LOCAL_REASON_SUMMARY
+            : ACP_AUTO_DENIAL_NO_REASON_SUMMARY;
       }
       return rejectDecision(formatPermissionDenial('auto', reason));
     };

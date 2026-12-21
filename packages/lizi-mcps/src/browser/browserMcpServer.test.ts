@@ -1519,6 +1519,60 @@ describe('createBrowserMcpServer', () => {
     await h.cleanup();
   });
 
+  it('appends a one-time ghost_market_search fallback hint on loginWall only when market search is available on a local session', async () => {
+    const h = await makeHarness(
+      { pluginMarketSearchAvailable: () => true },
+      (request) => request.action === 'act'
+        ? { result: { password: true, code: false } }
+        : { targetId: 't10', snapshot: '- textbox "Password" [ref=e3]' },
+    );
+    const first = JSON.parse(((await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'browser', args: { action: 'snapshot' } },
+    })).content as Array<{ text: string }>)[0].text) as { loginWall?: { hint: string } };
+    expect(first.loginWall?.hint).toContain('ghost_market_search');
+    const second = JSON.parse(((await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'browser', args: { action: 'snapshot' } },
+    })).content as Array<{ text: string }>)[0].text) as { loginWall?: { hint: string } };
+    expect(second.loginWall?.hint).not.toContain('ghost_market_search');
+    await h.cleanup();
+
+    const remote = await makeHarness(
+      {
+        pluginMarketSearchAvailable: () => true,
+        getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', sessionId: 's-ssh', remoteHostId: 'ssh-1' }),
+      },
+      (request) => request.action === 'act'
+        ? { result: { password: true, code: false } }
+        : { targetId: 't11', snapshot: '- textbox "Password" [ref=e3]' },
+    );
+    const remoteSnap = JSON.parse(((await remote.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'browser', args: { action: 'snapshot' } },
+    })).content as Array<{ text: string }>)[0].text) as { loginWall?: { hint: string } };
+    expect(remoteSnap.loginWall?.hint).not.toContain('ghost_market_search');
+    await remote.cleanup();
+
+    const seenCtx: unknown[] = [];
+    const restricted = await makeHarness(
+      {
+        pluginMarketSearchAvailable: (ctx) => { seenCtx.push(ctx); return false; },
+        getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', sessionId: 's-frozen' }),
+      },
+      (request) => request.action === 'act'
+        ? { result: { password: true, code: false } }
+        : { targetId: 't12', snapshot: '- textbox "Password" [ref=e3]' },
+    );
+    const restrictedSnap = JSON.parse(((await restricted.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'browser', args: { action: 'snapshot' } },
+    })).content as Array<{ text: string }>)[0].text) as { loginWall?: { hint: string } };
+    expect(restrictedSnap.loginWall?.hint).not.toContain('ghost_market_search');
+    expect(seenCtx).toEqual([expect.objectContaining({ sessionId: 's-frozen' })]);
+    await restricted.cleanup();
+  });
+
   it('pauses page-state reads on a page where the owner just typed a secret', async () => {
     let restricted = true;
     const asked: unknown[] = [];

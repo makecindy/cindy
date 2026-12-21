@@ -187,7 +187,7 @@ export interface AutoResumeGroupSwitch {
   cause: AutoResumeAgentSwitchCause;
 }
 
-export type AutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type AutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
 export interface AutoResumeAgentSwitch {
   from: string;

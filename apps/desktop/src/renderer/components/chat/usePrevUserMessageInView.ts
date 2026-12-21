@@ -150,17 +150,20 @@ function findPrevUserMessageId(
   let low = 0;
   let high = userMessageIds.length - 1;
   let targetIndex = -1;
+  let targetMounted = false;
   while (low <= high) {
     const mid = (low + high) >>> 1;
     const rect = getUserMessageRect(root, userMessageIds[mid]);
     if (!rect || rect.bottom < threshold) {
       targetIndex = mid;
+      targetMounted = !!rect;
       low = mid + 1;
     } else {
       high = mid - 1;
     }
   }
-  for (let index = targetIndex; index >= 0; index -= 1) {
+  if (targetMounted) return userMessageIds[targetIndex];
+  for (let index = targetIndex - 1; index >= 0; index -= 1) {
     const rect = getUserMessageRect(root, userMessageIds[index]);
     if (rect && rect.bottom < threshold) return userMessageIds[index];
   }

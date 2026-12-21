@@ -12,6 +12,8 @@ beforeEach(() => {
 afterEach(() => {
   stop?.();
   stop = undefined;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   document.body.replaceChildren();
 });
@@ -118,5 +120,78 @@ describe('projectLiveView', () => {
     expect(view.body.innerHTML).toBe(previous);
     expect(projected.querySelector('input')?.value).toBe('');
     expect(projected.scrollLeft).toBe(0);
+  });
+});
+
+function webviewFixture() {
+  const { host, view } = createDocuments(
+    '<div data-browser-tab-slot="b"></div><div data-browser-tab-slot="a"></div>' +
+      '<div data-pool-tab-id="a" data-pool-presentation="visible">' +
+      '<webview src="https://example.invalid/live"></webview></div>',
+  );
+  const source = host.querySelector('webview')!;
+  const capturePage = vi.fn(async () => ({ ok: true, data: new Uint8Array([137, 80, 78, 71]) }));
+  Object.assign(host.defaultView!, {
+    electronAPI: { rsbBrowserBridge: { captureScreenshotData: capturePage } },
+  });
+  const bitmap = { width: 640, height: 360, close: vi.fn() };
+  const decode = vi.fn(async () => bitmap);
+  vi.stubGlobal('createImageBitmap', decode);
+  Object.assign(view.defaultView!, { createImageBitmap: decode });
+  const drawImage = vi.fn();
+  const canvasPrototype = Object.getPrototypeOf(view.createElement('canvas'));
+  vi.spyOn(canvasPrototype, 'getContext').mockReturnValue({ drawImage, clearRect: vi.fn() });
+  return { host, view, source, capturePage, decode, bitmap, drawImage };
+}
+
+describe('webview projection', () => {
+  it('paints captured PNG frames without loading another page, including after navigation', async () => {
+    const { host, view, source, capturePage, decode, bitmap, drawImage } = webviewFixture();
+    stop = projectLiveView(host, view);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(capturePage).toHaveBeenCalled();
+    expect(capturePage).toHaveBeenCalledWith({ tabId: 'a' });
+    expect(decode).toHaveBeenCalled();
+    expect(drawImage.mock.calls[0]?.[0]).toBe(bitmap);
+    expect(bitmap.close).toHaveBeenCalled();
+    expect(view.querySelectorAll('canvas')).toHaveLength(1);
+    expect(view.querySelector('[data-browser-tab-slot="a"] canvas')).not.toBeNull();
+    expect(view.querySelector('webview, iframe, [src]')).toBeNull();
+    source.setAttribute('src', 'https://example.invalid/next');
+    await flushProjection();
+    expect(view.querySelector('webview, iframe, [src]')).toBeNull();
+  });
+
+  it('skips hidden webviews and starts capturing when visible', async () => {
+    const { host, view, source, capturePage, drawImage } = webviewFixture();
+    source.parentElement!.dataset.poolPresentation = 'parked';
+    stop = projectLiveView(host, view);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(capturePage).not.toHaveBeenCalled();
+    source.parentElement!.dataset.poolPresentation = 'visible';
+    await vi.advanceTimersByTimeAsync(500);
+    expect(drawImage).toHaveBeenCalled();
+  });
+
+  it.each(['removal', 'cleanup'])('drops a frame still decoding during %s', async (action) => {
+    const { host, view, source, decode, bitmap, drawImage } = webviewFixture();
+    let finish!: (value: typeof bitmap) => void;
+    decode.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    stop = projectLiveView(host, view);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(decode).toHaveBeenCalled();
+    if (action === 'removal') source.remove();
+    else {
+      stop();
+      stop = undefined;
+    }
+    finish(bitmap);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(bitmap.close).toHaveBeenCalled();
   });
 });

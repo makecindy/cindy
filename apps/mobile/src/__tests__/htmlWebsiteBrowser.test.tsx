@@ -11,9 +11,12 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (value: unknown) => value, absoluteFill: {} },
 }));
 vi.mock('react-native-webview', async () => {
-  const { forwardRef, useImperativeHandle } = await import('react');
+  const { forwardRef, useImperativeHandle, useLayoutEffect } = await import('react');
   return { WebView: forwardRef((props: any, ref) => {
-    state.web = props;
+    useLayoutEffect(() => {
+      state.web = props;
+      return () => { state.web = null; };
+    }, [props]);
     useImperativeHandle(ref, () => ({ injectJavaScript: state.inject, goBack: state.back, reload: state.reload }));
     return null;
   }) };
@@ -102,4 +105,22 @@ it('hides each renderer over the themed backing until its first document loads',
   expect(hidden()).toBe(true);
   act(() => state.web.onLoadEnd());
   expect(hidden()).toBe(false);
+});
+
+it.each([true, false])('drops the lost website before manual reload (didCrash=%s)', async didCrash => {
+  mount(Promise.resolve()); await act(async () => {});
+  const old = state.web;
+  act(() => old.onRenderProcessGone({ nativeEvent: { didCrash } }));
+  expect(state.web).toBeNull();
+  expect(state.chrome.loading).toBe(false);
+  act(() => state.chrome.onReload());
+  expect(state.web.source.uri).toBe('https://example.com/');
+  expect(state.reload).not.toHaveBeenCalled();
+  act(() => {
+    old.onRenderProcessGone();
+    old.onNavigationStateChange({ url: 'https://example.org/' });
+    old.onLoadEnd();
+  });
+  expect(state.chrome.address).toBe('https://example.com/');
+  expect(hidden()).toBe(true);
 });

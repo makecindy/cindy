@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   records: [] as unknown[],
+  peerOnline: true,
+  presenceVersion: 0,
   historyActive: false,
   outboxListeners: new Set<() => void>(),
   deliveryRun: vi.fn(async () => {}),
@@ -38,8 +40,10 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({
     status: 'online',
     connectionEpoch: 1,
+    presenceVersion: h.presenceVersion,
     getConnectionEpoch: () => 1,
-    getPresenceAvailability: () => true,
+    getConnectionState: () => ({ status: 'online' }),
+    getPresenceAvailability: () => h.peerOnline,
     invoke: vi.fn(),
     openLink: vi.fn(async () => {}),
     reopenLink: vi.fn(async () => {}),
@@ -48,26 +52,13 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     holdBackgroundConnection: vi.fn(() => () => {}),
   }),
 }));
-vi.mock('@/device-link/localNetworkStatus', () => ({
-  localNetworkStore: {
-    getSnapshot: () => ({ status: 'online' }),
-    subscribe: () => () => {},
-  },
-}));
-vi.mock('@/device-link/unresponsiveDevicesStore', () => ({
-  unresponsiveDevicesStore: {
-    getSnapshot: () => new Set<string>(),
-    has: () => false,
-    subscribe: () => () => {},
-  },
-}));
 vi.mock('@/session/durableOutboxDelivery', () => ({
   bindOutboxProjection: () => () => {},
-  createDurableOutboxDelivery: () => ({
+  createDurableOutboxDelivery: vi.fn(() => ({
     run: h.deliveryRun,
     wake: h.deliveryWake,
     stop: h.deliveryStop,
-  }),
+  })),
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   mobileDurableOutbox: {
@@ -130,7 +121,11 @@ vi.mock('@/i18n', () => ({
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { notifyPeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
+import { createDurableOutboxDelivery } from '@/session/durableOutboxDelivery';
+import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 
@@ -142,6 +137,9 @@ beforeEach(() => {
   setMobileAuthOwner('u-outbox');
   remoteSessionStore.clear();
   h.records = [];
+  h.peerOnline = true;
+  h.presenceVersion = 0;
+  vi.mocked(createDurableOutboxDelivery).mockClear();
   h.historyActive = false;
   h.outboxListeners.clear();
   h.deliveryRun.mockClear();
@@ -153,11 +151,39 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  localNetworkStore.update();
+  unresponsiveDevicesStore.clearAll();
   remoteSessionStore.clear();
   vi.useRealTimers();
 });
 
 describe('MobileOutboxBridge idle streaming guard', () => {
+  it('wakes on a LAN reconnect and rechecks the target while internet stays unreachable', async () => {
+    const record = { deviceId: 'pc', state: 'queued', item: { sessionId: 's', clientId: 'c' } } as DurableOutboxRecord;
+    h.records = [record];
+    h.peerOnline = false;
+    localNetworkStore.update({ type: 'NONE', isConnected: false });
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    const { canRun } = vi.mocked(createDurableOutboxDelivery).mock.calls[0]![0];
+    expect(canRun(record)).toBe(false);
+    h.deliveryWake.mockClear();
+    await act(async () => localNetworkStore.update({ type: 'WIFI', isConnected: true, isInternetReachable: false }));
+    expect(h.deliveryWake).toHaveBeenCalledExactlyOnceWith();
+    expect(canRun(record)).toBe(false);
+    h.deliveryWake.mockClear();
+    h.peerOnline = true;
+    h.presenceVersion++;
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    expect(h.deliveryWake).toHaveBeenCalledExactlyOnceWith('pc');
+    expect(canRun(record)).toBe(true);
+    h.deliveryWake.mockClear();
+    await act(async () => unresponsiveDevicesStore.markUnresponsive('pc'));
+    expect(canRun(record)).toBe(false);
+    await act(async () => unresponsiveDevicesStore.clearUnresponsive('pc'));
+    expect(h.deliveryWake).toHaveBeenCalledExactlyOnceWith('pc');
+    expect(canRun(record)).toBe(true);
+  });
+
   it('wakes pending input on peer recovery even when connection epoch and presence did not change', async () => {
     await act(async () => root.render(createElement(MobileOutboxBridge)));
     h.records = [{ deviceId: 'pc', state: 'queued', item: { sessionId: 's', clientId: 'c' } }];
