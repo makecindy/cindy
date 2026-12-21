@@ -8,6 +8,7 @@ import { isDbClientNotReadyError, tryGetDbClient } from '../../localDb/client/cu
 import { botProfiles } from '../../localDb/schema.js';
 import { isHostClientMode } from '../../host-client-mode.js';
 import { focusMainWindow, getDeepLinkMainWindow, sendMainWindowMessage } from '../../deepLink.js';
+import { companionHomes } from '../../companion-cloud/homes.js';
 import { ensureBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionEnsure.js';
 import { isTrustedAppRendererWindow } from '../../security/trustedAppRenderer.js';
 import { redact } from '../../log-upload/redact.js';
@@ -350,7 +351,10 @@ export class WakeWordService {
     }
     const overrides = this.settings.wakeWordPhrases ?? {};
     return rows
-      .filter((row: BotRow) => row.status === 'active' && row.hiddenAt === null)
+      .filter(
+        (row: BotRow) =>
+          row.status === 'active' && row.hiddenAt === null && !companionHomes.isShadowed(row.id),
+      )
       .map((row: BotRow): { target: WakeWordTarget } => ({
         target: {
           bot: {
@@ -395,10 +399,16 @@ export class WakeWordService {
       detectedAt: now,
     };
     focusMainWindow();
-    if (!sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection)) {
+    if (
+      !sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection) &&
+      !this.sendDetectionNow(detection)
+    ) {
       await delay(250);
       if (!this.isDetectionCurrent(label, target, epoch)) return;
-      if (!sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection)) {
+      if (
+        !sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection) &&
+        !this.sendDetectionNow(detection)
+      ) {
         log.warn('wake word detected but the main window is not ready', { botId: target.bot.id });
         return;
       }
@@ -458,6 +468,13 @@ export class WakeWordService {
     const win = getDeepLinkMainWindow();
     if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return false;
     win.webContents.send(WAKE_WORD_CHANNELS.capture, payload);
+    return true;
+  }
+
+  private sendDetectionNow(detection: WakeWordDetection): boolean {
+    const win = getDeepLinkMainWindow();
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return false;
+    win.webContents.send(WAKE_WORD_CHANNELS.detected, detection);
     return true;
   }
 

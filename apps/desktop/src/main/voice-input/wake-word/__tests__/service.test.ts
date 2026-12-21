@@ -31,6 +31,7 @@ const m = vi.hoisted(() => ({
   logInfo: vi.fn(),
   logWarn: vi.fn(),
   engineStartError: null as Error | null,
+  shadowed: new Set<string>(),
   modelSpec: null as null | {
     encoder: string;
     decoder: string;
@@ -81,6 +82,11 @@ vi.mock('../../../maker-ipc/botCanonicalSessionEnsure.js', () => ({
 }));
 vi.mock('../../../voice-conversation/lease.js', () => ({
   hasVoiceConversationLease: () => false,
+}));
+vi.mock('../../../companion-cloud/homes.js', () => ({
+  companionHomes: {
+    isShadowed: (botId: string) => m.shadowed.has(botId),
+  },
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (win: { trusted?: boolean } | null | undefined) =>
@@ -184,6 +190,7 @@ describe('WakeWordService', () => {
     m.logInfo.mockClear();
     m.logWarn.mockClear();
     m.engineStartError = null;
+    m.shadowed.clear();
     m.modelSpec = {
       encoder: '/model/encoder.onnx',
       decoder: '/model/decoder.onnx',
@@ -659,6 +666,51 @@ describe('WakeWordService', () => {
       enabled: false,
       epoch: service.getStatus().epoch,
     });
+  });
+
+  it('delivers wake detections immediately while the main window is loading', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const send = vi.fn();
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        isLoading: () => true,
+        send,
+        once: vi.fn(),
+        removeListener: vi.fn(),
+      },
+    };
+    m.mainWindow = win;
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.sent.length = 0;
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(send).toHaveBeenCalledWith(WAKE_WORD_CHANNELS.detected, {
+      bot: expect.objectContaining({ id: 'bot-1', name: '小明' }),
+      sessionId: 'session-1',
+      phrase: expect.any(String),
+      detectedAt: expect.any(Number),
+    });
+  });
+
+  it('excludes cloud-shadowed companions from wake targets', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => [
+      { ...botRows[0], id: 'bot-shadow', displayName: '小明' },
+      botRows[0],
+    ]);
+    m.shadowed.add('bot-shadow');
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(m.keywordSources).toHaveLength(1);
+    expect(m.keywordSources[0]).toEqual([{ botId: 'bot-1', phrase: expect.any(String) }]);
+    expect(service.getStatus()).toMatchObject({ enabled: true, phraseCount: 1, error: null });
   });
 
   it('drops rendered PCM whose capture epoch is stale', async () => {
