@@ -27,7 +27,7 @@ import { agentNetSharingAlias, agentNetSharingInvitation, agentNetSharingInvitat
   forgetAgentNetProviderShareMember, invalidateAgentNetProviderListAuthority, captureAgentNetProviderShareMemberCommit,
   type AgentNetSharingRoute } from './agentNetSharing.js';
 import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor, hasAgentNetProviderShareInLists } from './agentNetSharing.js';
-import { createProviderShareAliasApi, PRIVATE_PROVIDER_SHARE_IDENTITY_CARD, type ProviderShareAliasApi } from './providerShareAliasApiCore.js';
+import { addProviderShareAlias, createProviderShareAliasApi, PRIVATE_PROVIDER_SHARE_IDENTITY_CARD, type ProviderShareAliasApi } from './providerShareAliasApiCore.js';
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
   waitLinkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
 
@@ -105,10 +105,11 @@ function scopedApi(route: AgentNetSharingRoute): ProviderShareApi {
     catch (error) { rethrowProviderShareError(error); }
   } });
 }
-function addAlias(route: AgentNetSharingRoute, category: 'members' | 'requests' | 'invitations', id: string): void {
-  const latest = agentNetSharingRoute('provider-share', route.resourceId) ?? route;
-  rememberAgentNetSharingAliases(latest, { [category]: [...new Set([...(latest.aliases?.[category] ?? []), id])] });
-}
+const desktopAliasStore = {
+  route: (resourceId: string) => agentNetSharingRoute('provider-share', resourceId),
+  rememberAliases: (route: AgentNetSharingRoute, aliases: NonNullable<AgentNetSharingRoute['aliases']>) =>
+    rememberAgentNetSharingAliases(route, aliases),
+};
 const listingApi = createProviderShareApi({ captureScope, request: async (path, options) => {
   const received = path.endsWith('/received');
   const legacy = () => serverApiFetch<unknown>(path, { method: options.method, body: options.body,
@@ -200,7 +201,7 @@ export function resolveAgentNetProviderShareLink(input: string): { invitation: s
       });
       if (result.shareId !== parsed.route.resourceId) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
       const route = rememberAgentNetSharingGuest(parsed.route);
-      addAlias(route, 'invitations', sha256Hex(invitation)); return result;
+      addProviderShareAlias(desktopAliasStore, route, 'invitations', sha256Hex(invitation)); return result;
     },
     async sendRequest(invitation, card) {
       await this.preview(invitation);
