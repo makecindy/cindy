@@ -3,6 +3,7 @@ import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { normalizeResolvedPathSegments, resolveToolFilePath } from '@/lib/localPathResolver';
 import type { ChatMessage } from '@/lib/makerChatStore';
+import { stripWindowsLongPathPrefix } from '../../../../shared/workingDir';
 
 const EDIT_TOOL_NAMES = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit', 'write']);
 
@@ -19,17 +20,28 @@ function defaultPlatform(): string {
   return typeof window === 'undefined' ? '' : (window.electronAPI?.platform ?? '');
 }
 
+function normalizeAbsoluteChangePath(value: string): string {
+  const path = stripWindowsLongPathPrefix(value).replace(/\\/g, '/');
+  const shareRoot = /^\/\/([^/]+)\/+([^/]+)(?=\/|$)/.exec(path);
+  if (!shareRoot) return slashPath(normalizeResolvedPathSegments(path));
+
+  const [prefix, server, share] = shareRoot;
+  const relativeToShare = slashPath(normalizeResolvedPathSegments(path.slice(prefix.length)));
+  return `//${server}/${share}${relativeToShare}`;
+}
+
 export function absoluteToWorkdirRelative(
   filePath: string,
   workdir: string,
   platform = defaultPlatform(),
 ): string | null {
   if (!filePath || !workdir) return null;
-  const normalizedFile = slashPath(normalizeResolvedPathSegments(filePath));
-  const normalizedRoot = slashPath(normalizeResolvedPathSegments(workdir)).replace(/\/$/, '');
+  const normalizedFile = normalizeAbsoluteChangePath(filePath);
+  const normalizedRoot = normalizeAbsoluteChangePath(workdir).replace(/\/$/, '');
+  if (normalizedFile.startsWith('//') !== normalizedRoot.startsWith('//')) return null;
   if (normalizedFile.split('/').includes('..')) return null;
-  const file = normalizeForCompare(normalizedFile, platform);
-  const root = normalizeForCompare(normalizedRoot, platform);
+  const file = platform === 'win32' ? normalizedFile.toLowerCase() : normalizedFile;
+  const root = platform === 'win32' ? normalizedRoot.toLowerCase() : normalizedRoot;
   if (file === root) return '';
   if (!file.startsWith(`${root}/`)) return null;
   return normalizedFile.slice(normalizedRoot.length + 1);

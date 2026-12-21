@@ -198,6 +198,33 @@ describe('useLastTurnFilter path collection', () => {
     expect([...paths]).toEqual(['inside.ts']);
   });
 
+  it.each([
+    String.raw`\\server\share\repo`,
+    '//server/share/repo',
+    String.raw`\\?\UNC\server\share\repo`,
+  ])('keeps review paths relative to the UNC workspace %s', (root) => {
+    const changes = [
+      { path: './src/inside.ts' },
+      { path: String.raw`\\SERVER\SHARE\repo\src\..\another.ts` },
+      { path: '../sibling/outside.ts' },
+      { path: '//server/other/repo/outside.ts' },
+      { path: '/server/share/repo/outside.ts' },
+    ];
+    const paths = collectLastTurnPaths([
+      msg({ role: 'tool_use', toolName: 'file_change', toolInput: { changes } }),
+    ], root, 'win32');
+
+    expect([...paths]).toEqual(['src/inside.ts', 'another.ts']);
+  });
+
+  it('keeps parent segments from crossing the UNC share root', () => {
+    expect(absoluteToRepoRelative(
+      String.raw`\\server\share\..\..\inside.ts`,
+      '//server/share',
+      'win32',
+    )).toBe('inside.ts');
+  });
+
   it('keeps ACP writes and edits in review and HTML reload after compaction', () => {
     const input = { file_path: '/repo/stale.html', content: 'x'.repeat(8192) };
     const acp = { kind: 'edit', path: '/repo/index.html' };
