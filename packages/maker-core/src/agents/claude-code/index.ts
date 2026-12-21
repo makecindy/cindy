@@ -4328,16 +4328,15 @@ export class ClaudeCodeAgent extends BaseAgent {
       trackContinuationTerminal = false,
     ): boolean {
       const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
+      const doneEvent: AgentEvent = { type: 'done', data: { ...settledDoneData, reason }, source: 'claude-code' };
+      if (!settledDoneData && (reason === 'stream_end' || reason === 'remote_daemon_closed')) {
+        return eventQueue.push(doneEvent);
+      }
       eventQueue.push({
         type: 'status',
         data: { status: 'Done', ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId), isRunning: false },
         source: 'claude-code',
       });
-      const doneEvent: AgentEvent = {
-        type: 'done',
-        data: { ...(settledDoneData ?? {}), reason },
-        source: 'claude-code',
-      };
       if (trackContinuationTerminal) {
         continuationTerminalBoundaryEvents.add(doneEvent);
         pendingContinuationTerminalBoundaries += 1;
@@ -5489,11 +5488,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           flushDeferredResumeFailure();
           log.debug('event loop done (stream_end)');
           if (closed) {
-            eventQueue.push({
-              type: 'done',
-              data: { ...(attachUnsettledUsageToSyntheticDone() ?? {}), reason: 'stream_end' },
-              source: 'claude-code',
-            });
+            emitTurnBoundary('stream_end');
           } else if (pendingRewindTo || rewindTransitionQueries.has(currentQ) || canceledBridgeQueries.has(currentQ)) {
             if (isCurrentQuery(currentQ) && queuedBridgeTurns > 0 && canceledBridgeQueries.has(currentQ)) {
               log.warn('event loop stream_end during canceled bridge — clearing bridge counter', {
@@ -5534,11 +5529,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               },
               source: 'claude-code',
             });
-            eventQueue.push({
-              type: 'done',
-              data: { ...(attachUnsettledUsageToSyntheticDone() ?? {}), reason: 'remote_daemon_closed' },
-              source: 'claude-code',
-            });
+            emitTurnBoundary('remote_daemon_closed');
             teardownDeadHandle('U2 fallback');
           }
         } catch (e) {
