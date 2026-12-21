@@ -149,6 +149,7 @@ import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees
 import { broadcastBotProfileChanged } from './localDb/ipc/bots.js';
 import { scheduleReplyOrigins } from './scheduler-host/replyOriginFilesCore.js';
 import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
+import { agentHandoffPending } from './maker-ipc/agentHandoffPendingSingleton.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
@@ -12708,6 +12709,7 @@ function startReadyWorktreeMaintenance(): void {
     if (!client || !isReady()) return null;
     const ownerScope = captureDataOwnerBroadcastScope();
     return {
+      pendingHandoff: agentHandoffPending,
       ensureQueueRestored: id => ensureSchedulerQueueRestored(id),
       hasPendingInput: id => hasPendingSchedulerTargetInput(id),
       getScheduleReplyOrigins: () => scheduleReplyOrigins,

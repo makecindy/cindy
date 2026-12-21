@@ -14,7 +14,7 @@ import {
   onProviderShareAuthorityObservation,
   publishProviderShareAuthorityObservation,
 } from '../../../desktop/src/main/device-link/providerShareListContinuity.js';
-import { PROVIDER_SHARE_ACTIONABLE_CODES, isTransientProviderListFailure, remainingAuthorityGraceMs }
+import { PROVIDER_SHARE_ACTIONABLE_CODES, captureProviderShareMemberCommitFrom, isTransientProviderListFailure, remainingAuthorityGraceMs }
   from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import { directoryRetryDeadline, directoryThrottleMembershipOf, recordDirectoryRetryDeadline }
   from '../../../desktop/src/main/device-link/directoryThrottle.js';
@@ -298,6 +298,14 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
     policyConfirmed: () => authority !== null && authority.key === deps.authorityOwnerKey() && samePolicy(authority.freshPolicy, policy()),
     listReceived: () => readListing(true, () => listingApi.listReceived()),
     listOwned: () => readListing(false, () => listingApi.listOwned()),
+    captureMemberCommit(memberId: string) {
+      const current = authority;
+      return captureProviderShareMemberCommitFrom(current && current.key === deps.authorityOwnerKey() ? {
+        key: OWNED_PATH + ':legacy:' + deps.endpoint(),
+        state: { lists: current.lists, providerListHealth: current.health },
+        current: () => authority === current && current.key === deps.authorityOwnerKey(),
+      } : undefined, memberId);
+    },
   };
 }
 

@@ -191,11 +191,14 @@ it('keeps the hold active until its result reaches the composer and releases on 
   expect(events).toEqual(['hold', 'dictated', 'release', 'hold', 'release', 'hold', 'release', 'hold', 'release']);
 });
 
-it('shows a short notice when nothing was heard and clears it on the next hold', async () => {
+it('silently releases an empty recording and still reports actual failures', async () => {
   vi.useFakeTimers();
   const { state, onAction } = await mountHook();
+  act(() => bridge.props!.onHoldStart({ nativeEvent: {} }));
   emitOutcome({ kind: 'empty' });
-  expect(state.current?.noticeText).toBe('composer.holdToTalk.notice.notHeard');
+  expect(state.current?.noticeText).toBeNull();
+  emitOutcome({ kind: 'failed', reason: 'recognition' });
+  expect(state.current?.notice).toBe('failed');
   act(() => bridge.props!.onHoldStart({ nativeEvent: {} }));
   expect(state.current?.notice).toBeNull();
   emitOutcome({ kind: 'failed', reason: 'micDenied' });
@@ -272,7 +275,7 @@ it('maps native failures and malformed payloads to safe outcomes', () => {
   expect(parseHoldToTalkOutcome({ kind: 'failed', reason: 'somethingNew' })).toEqual({ kind: 'failed', reason: 'recognition' });
   expect(parseHoldToTalkOutcome({ kind: 'sideways' })).toBeNull();
   expect(parseHoldToTalkOutcome(null)).toBeNull();
-  expect(resolveHoldToTalkAction({ kind: 'send', text: '   ' })).toEqual({ type: 'notice', notice: 'notHeard' });
+  expect(resolveHoldToTalkAction({ kind: 'send', text: '   ' })).toEqual({ type: 'none' });
   expect(resolveHoldToTalkAction({ kind: 'interrupted', text: '' })).toEqual({ type: 'none' });
   expect(resolveHoldToTalkAction({ kind: 'failed', reason: 'unsupported' })).toEqual({ type: 'notice', notice: 'unsupported' });
   expect(resolveHoldToTalkAction({ kind: 'failed', reason: 'micUnavailable' })).toEqual({ type: 'notice', notice: 'failed' });
