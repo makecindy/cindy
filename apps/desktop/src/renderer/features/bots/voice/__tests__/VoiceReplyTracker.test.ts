@@ -142,6 +142,16 @@ it('protects only real Markdown code spans when identical text occurs in an HTML
   expect(speechText('> First `left\n> Box<Key>`')).toBe('First left Box<Key>');
 });
 
+it('uses the original block boundaries when a Markdown image or empty link disappears', () => {
+  const marker = '`<!-- example -->`';
+  for (const line of ['![chart](local)', '[](details)', '[ ](details)']) {
+    const section = ['<section>', line, marker, '</section>'].join('\n');
+    expect(speechText(section)).toBe('');
+    expect(speechText(section + '\n\nVisible ' + marker)).toBe('Visible <!-- example -->');
+  }
+  expect(speechText('[see `Map<Key>`](details) ![chart](local)')).toBe('see Map<Key>');
+});
+
 it('reads prose and link labels without executing markup or speaking code/image URLs', () => {
   expect(
     speechText(

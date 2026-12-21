@@ -115,6 +115,14 @@ it('never starts playback for a hidden comment inside a raw HTML block', async (
   expect(f.api.speak).not.toHaveBeenCalled();
 });
 
+it('does not play hidden text when discarding an image would split a raw block', async () => {
+  const f = fixture();
+  const lines = ['<article>', '![preview](local)', '`<!-- private note -->`', '</article>'];
+  await f.controller.start('reply', lines.join('\n'), async () => selection);
+  expect(f.api.startPlayback).not.toHaveBeenCalled();
+  expect(f.api.speak).not.toHaveBeenCalled();
+});
+
 it('keeps HTML comments out of speech between unmatched delimiters in separate blocks', async () => {
   const f = fixture();
   const replyText = 'Before `alpha\r\n\r\n<!-- internal note -->\r\n\r\nomega` after';

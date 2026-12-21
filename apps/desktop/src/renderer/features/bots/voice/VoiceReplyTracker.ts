@@ -134,11 +134,10 @@ function stripHtmlOutsideCode(text: string): string {
 }
 
 export function speechText(markdown: string): string {
-  const prose = markdown
+  return stripHtmlOutsideCode(markdown)
     .replace(/```[^]*?```|~~~[^]*?~~~/g, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-  return stripHtmlOutsideCode(prose)
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
     .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/https?:\/\/\S+/g, '')
