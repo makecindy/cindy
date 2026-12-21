@@ -308,6 +308,7 @@ type Hosted = {
   bot: VoiceCallBot;
   sessionId: string;
   wakeEpoch?: number;
+  callId?: string | null;
   phase: 'mounting' | 'open' | 'closing';
 };
 
@@ -342,15 +343,13 @@ export function GlobalVoiceCallHost() {
         return false;
       const controls = controlsRef.current;
       if (command.type === 'end' && command.wakeEpoch !== undefined) {
-        void sendVoiceCallCommand({
-          type: 'end',
-          sessionId: command.sessionId,
-          wakeEpoch: command.wakeEpoch,
-          confirmOnly: true,
-        })
+        const callId = hostedRef.current?.callId;
+        if (!callId) return false;
+        void window.electronAPI.voiceConversation
+          .end(callId, command.wakeEpoch)
           .catch(() => false)
-          .then((authorized) => {
-            if (authorized && hostedRef.current?.phase !== 'closing') close();
+          .then((result) => {
+            if (result !== false && hostedRef.current?.phase !== 'closing') close();
           });
       }
       else if (command.type === 'end') close();
@@ -390,6 +389,8 @@ export function GlobalVoiceCallHost() {
   const onStatus = useCallback(
     (instanceId: number, status: VoiceCallStatus) => {
       if (hostedRef.current?.instanceId !== instanceId) return;
+      if (hostedRef.current.callId !== status.callId)
+        hostedRef.current = { ...hostedRef.current, callId: status.callId };
       publishVoiceCallStatus(status);
       publishRemote.publishStatus(instanceId, status);
     },

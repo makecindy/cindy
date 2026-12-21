@@ -1998,7 +1998,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setInputMuted: (callId, muted) => ipcRenderer.invoke('voice-conversation:set-input-muted', callId, muted),
     setCallSleeping: (callId, sleeping, wakeEpoch) =>
       ipcRenderer.invoke('voice-conversation:set-call-sleeping', callId, sleeping, wakeEpoch),
-    end: (callId) => ipcRenderer.invoke('voice-conversation:end', callId),
+    end: (callId, wakeEpoch) => ipcRenderer.invoke('voice-conversation:end', callId, wakeEpoch),
     speak: (input) => ipcRenderer.invoke('voice-conversation:speak', input),
     readSpeech: (callId, requestId) => ipcRenderer.invoke('voice-conversation:read-speech', callId, requestId),
     interrupt: (callId, position, throughResponse) => ipcRenderer.invoke('voice-conversation:interrupt', callId, position, throughResponse),

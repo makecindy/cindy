@@ -987,3 +987,26 @@ it('tears down a hotword start whose authorization is revoked while the provider
   expect(hasVoiceConversationLease()).toBe(false);
   await vi.waitFor(() => expect(provider.stop).toHaveBeenCalled());
 });
+
+it('keeps the call asleep when dictation cancels a revoked wake setup', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  await service.setCallSleeping(1, selection.callId, true);
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(provider);
+      }),
+  );
+  let authorized = true;
+  const waking = service.setCallSleeping(1, selection.callId, false, () => authorized);
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(2));
+  authorized = false;
+  await service.suspendForDictation();
+  releaseProvider();
+
+  await expect(waking).rejects.toThrow('VOICE_WAKE_REVOKED');
+  expect(isVoiceConversationSleeping()).toBe(true);
+  await service.end(1);
+});

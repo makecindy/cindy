@@ -1693,7 +1693,17 @@ export class VoiceConversationService {
       }
     } else {
       ++call.inputGeneration;
-      if (!call.suspendedForDictation) await this.ensureSpeechInput(call);
+      if (!call.suspendedForDictation) {
+        try {
+          await this.ensureSpeechInput(call);
+        } catch (error) {
+          if (this.call === call && isWakeAuthorized && !isWakeAuthorized()) {
+            await this.resumeSleepAfterRevokedWake(call);
+            throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+          }
+          throw error;
+        }
+      }
     }
     if (this.call !== call) throw new Error('call_ended');
     if (!sleeping && isWakeAuthorized && !isWakeAuthorized()) {

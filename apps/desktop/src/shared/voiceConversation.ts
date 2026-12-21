@@ -151,7 +151,6 @@ export type VoiceCallCommand =
       type: 'end' | 'mute' | 'interrupt' | 'send' | 'cancel-exit' | 'resume';
       sessionId: string;
       wakeEpoch?: number;
-      confirmOnly?: boolean;
     };
 
 export type VoiceExitDecision = boolean | 'submit_then_exit';
@@ -309,7 +308,7 @@ export interface VoiceConversationApi {
     wakeEpoch?: number,
   ): Promise<{ inputGeneration: number }>;
   finishUtterance(callId: string): Promise<void>;
-  end(callId: string): Promise<void>;
+  end(callId: string, wakeEpoch?: number): Promise<void>;
   speak(input: {
     callId: string;
     requestId: string;
