@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { encodeCatalogModelPin } from '../../../shared/catalogModelPin.js';
+import { encodeRemoteAuxiliaryModelRef } from '../../../shared/remoteAuxiliaryModelRef.js';
 import {
   auxiliaryChainSessionCandidates,
   pluginTaskRouteAttempts,
@@ -34,6 +35,18 @@ describe('auxiliaryChainSessionCandidates', () => {
       { candidate: a, effort: 'low' }, { candidate: a, effort: 'medium' },
       { candidate: b, effort: 'low' }, { candidate: b, effort: 'medium' },
       { candidate: aPi, effort: undefined }, { candidate: a, effort: undefined }, { candidate: b, effort: undefined },
+    ]);
+  });
+
+  it('preserves remote device identity and never treats unknown remote refs as local', () => {
+    const base = { providerId: 'provider', agentKind: 'codex' as const, model: 'model' };
+    const a = encodeRemoteAuxiliaryModelRef({ ...base, deviceId: 'device-a' });
+    const b = encodeRemoteAuxiliaryModelRef({ ...base, deviceId: 'device-b' });
+    const unknown = encodeCatalogModelPin({ ...base, providerId: 'cindy-remote-aux://v2/device-a/provider' });
+    expect(auxiliaryChainSessionCandidates([a, b, a, unknown, encodeCatalogModelPin(base)])).toEqual([
+      { ...base, agentDeviceId: 'device-a' },
+      { ...base, agentDeviceId: 'device-b' },
+      base,
     ]);
   });
 

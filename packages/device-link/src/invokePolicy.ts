@@ -13,6 +13,7 @@ import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePe
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
 import { REMOTE_RESOURCE_LIST_CHANNEL } from './remoteResources.js';
+import { REMOTE_UTILITY_TEXT_CHANNEL } from './remoteUtilityText.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
 import {
@@ -26,6 +27,12 @@ import {
   REMOTE_TERMINAL_OPEN_TIMEOUT_MS,
   REMOTE_TERMINAL_OP_TIMEOUT_MS,
 } from './remoteTerminal.js';
+
+export function isRemoteUtilityCancelInvoke(payload: { channel: string; args?: readonly unknown[] } | undefined): boolean {
+  const request = payload?.args?.[0];
+  return payload?.channel === REMOTE_UTILITY_TEXT_CHANNEL && !!request && typeof request === 'object'
+    && 'op' in request && request.op === 'cancel';
+}
 
 const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:provider:list',
@@ -155,10 +162,11 @@ export function isBestEffortTeardownInvoke(channel: string, args?: readonly unkn
   if (channel === FILE_PEER_CHANNEL) return (request as { action?: unknown }).action === 'close';
   if (channel === DL_REMOTE_TERMINAL_CHANNEL) return (request as { op?: unknown }).op === 'close';
   if (channel === DL_VOICE_CALL_CHANNEL) return (request as { op?: unknown }).op === 'end';
-  return false;
+  return isRemoteUtilityCancelInvoke({ channel, args });
 }
 
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
+  if (isRemoteUtilityCancelInvoke(payload)) return true;
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
   const request = payload.args?.[0];

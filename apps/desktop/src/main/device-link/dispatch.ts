@@ -6,10 +6,18 @@ import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPack
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
-  orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
-  parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
-  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
+  isRemoteUtilityCancelInvoke,
+  orcaWorkerModelSessionIds,
+  parseSessionDeletionStatusRequest,
+  readOrcaWorkerModelIdentity,
+  REMOTE_UTILITY_TEXT_CHANNEL,
+  SESSION_DELETE_STATUS_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY,
+  TASK_ACTIVITY_SNAPSHOT,
+  type ForegroundHostTaskActivity,
+  type RemoteUtilityResponse,
 } from '@cindy/device-link';
+import type { RemoteUtilityHost } from '../utility-model/remote/host.js';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import type { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import type { prepareShareAvailability } from './providerShareAvailability.js';
@@ -886,10 +894,15 @@ function logProviderShareDenial(src: string, where: string, reason?: string): vo
   log.warn(`provider-share guest refused at ${where} from ${who}: ${why}`);
 }
 let remoteAgentHandler: RemoteAgentHandler | null = null;
+let remoteUtilityTextHandler: RemoteUtilityHost | null = null;
+function setRemoteUtilityTextHandler(handler: RemoteUtilityHost | null): void {
+  remoteUtilityTextHandler = handler;
+}
 
 async function revalidateRemoteModelAccess(): Promise<void> {
   invalidateSharedProviderCatalogCache();
   await remoteAgentHandler?.revalidateModelAccess?.();
+  await remoteUtilityTextHandler?.revalidateModelAccess();
 }
 
 function setRemoteAgentHandler(handler: RemoteAgentHandler | null): void {
@@ -3504,6 +3517,7 @@ function dropAllControllers(
     : [];
   stopFilePeers?.();
   remoteAgentHandler?.abortAll(reason === 'shutdown' ? 'app-quit' : 'navigation');
+  remoteUtilityTextHandler?.abortAll();
   remoteDesktop?.stop(
     undefined,
     undefined,
@@ -4706,7 +4720,8 @@ async function handleInvoke(
     return;
   }
 
-  const interactive = !!payload?.channel && isInteractiveInvoke(payload.channel, payload.args);
+  const interactive = (!!payload?.channel && isInteractiveInvoke(payload.channel, payload.args))
+    || isRemoteUtilityCancelInvoke(payload);
   const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
   const controllerAtLimit = (
     controllerAdmission.executions >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
@@ -5610,6 +5625,10 @@ function trySendInvokeResult(
   if (isProviderSharePeer(src) && !providerShareGuestAccess(src)) result = providerShareInvokeAccessFailure(src);
   if (isProviderSharePeer(src) && channel === PROVIDER_SHARE_INSIGHTS_CHANNEL && result.ok
     && !providerShareAccess?.insightsCurrent?.(src, result.result)) result = PROVIDER_SHARE_ACCESS_FAILURE;
+  if (channel === REMOTE_UTILITY_TEXT_CHANNEL && result.ok
+    && !remoteUtilityTextHandler?.resultIsCurrent(src, result.result as RemoteUtilityResponse)) {
+    result = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Remote utility request is no longer valid' } };
+  }
   let terminalSendGuard: OutboundSendGuard | undefined;
   if (
     channel === DL_REMOTE_TERMINAL_CHANNEL &&
@@ -7568,6 +7587,15 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     try { return { ok: true, result: await requestPluginOauth(src, payload.args[0]) }; }
     catch { return { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] Remote authorization unavailable' } }; }
   }
+  if (payload.channel === REMOTE_UTILITY_TEXT_CHANNEL) {
+    if (!isSameAccountController(src)) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Utility text is available only to the same account' } };
+    if (!remoteUtilityTextHandler) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Utility text is not available on this Host' } };
+    try {
+      return { ok: true, result: await remoteUtilityTextHandler.handle(src, payload.args?.[0]) };
+    } catch {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[INTERNAL] Remote utility text failed' } };
+    }
+  }
   if (payload.channel === REMOTE_AGENT_CHANNEL) {
     if (isSharedTaskPeer(src)) {
       return { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_UNSUPPORTED] not available to shared tasks' } };
@@ -8264,6 +8292,8 @@ const __testing = {
     presenceOfflineCheck = null;
     remoteReviewInputGuard = null;
     remoteAgentHandler = null;
+    remoteUtilityTextHandler?.abortAll();
+    remoteUtilityTextHandler = null;
     remoteTurnChangeAction = null;
     remoteXaiSubscriptionUsageReader = null;
     remoteClaudeSubscriptionUsageReader = null;
@@ -8376,6 +8406,7 @@ return {
   invalidateRemoteTerminalAuthorization,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
+  setRemoteUtilityTextHandler,
   setProviderGroupRemoteHandler,
   getProviderGroupRemoteHandler,
   setCloudPrivateInvokeHandler,

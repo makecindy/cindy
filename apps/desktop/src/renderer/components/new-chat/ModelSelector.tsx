@@ -178,6 +178,7 @@ import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSour
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { buildUnifiedRail, remoteAgentProviders } from './unifiedModelSelection';
+import { filterModelSelectorRoutes, type ModelSelectorRouteFilter } from './modelSelectorRouteFilter';
 import {
   collectRemoteProviderGroups,
   providerGroupMemberOfRoute,
@@ -744,6 +745,9 @@ export interface ModelSelectorBaseProps {
   pluginEnginePending?: PluginEnginePendingSelection;
   providersOverride?: ProviderView[];
   providersOverrideState?: { status: 'loading' | 'error' | 'ready'; refresh: () => void };
+  routeFilter?: ModelSelectorRouteFilter;
+  showRemoteSourceLabel?: boolean;
+  onOpenChange?: (open: boolean) => void;
   taskSourceProvider?: ProviderView;
   sshCodex?: SshCodexCatalog;
   currentSelection?: SessionRuntimeProfileProjection;
@@ -837,6 +841,7 @@ export interface ModelSelectorContentBaseProps {
   readModelGroupDevices?(): void | (() => void);
   providersOverride?: ProviderView[];
   providersOverrideState?: ModelSelectorProps['providersOverrideState'];
+  routeFilter?: ModelSelectorRouteFilter;
   taskSourceProvider?: ModelSelectorProps['taskSourceProvider'];
   sshCodex?: SshCodexCatalog;
   modelId: string;
@@ -1019,6 +1024,7 @@ function ModelSelectorContentView({
   pluginEngines,
   providersOverride,
   providersOverrideState,
+  routeFilter,
   taskSourceProvider,
   sshCodex,
   modelId,
@@ -1230,8 +1236,10 @@ function ModelSelectorContentView({
   const codex = useAgentCapabilities('codex', catalogDeviceId);
   const pi = useAgentCapabilities('pi', catalogDeviceId);
   const { hasSavedKey, canReadKey } = useApiKey();
-  const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const localSnapshot = useProviders();
+  const remoteSnapshot = useDeviceProviders(catalogDeviceId);
+  const localProviders = { ...localSnapshot, providers: filterModelSelectorRoutes(localSnapshot.providers, null, routeFilter) };
+  const remoteProviders = { ...remoteSnapshot, providers: filterModelSelectorRoutes(remoteSnapshot.providers, deviceId ?? null, routeFilter) };
   const homeDeviceProviders = useDeviceProviders(homeDeviceId);
   const remoteDisable = useRemoteProviderDisable();
   const remoteAgentBrowsing = remoteAgent !== undefined && remoteBrowse !== null;
@@ -1259,7 +1267,7 @@ function ModelSelectorContentView({
   );
   const listedProviders = deviceId
     ? remoteCatalogProviders
-    : providersOverride ?? sshCatalogProviders ?? localTaskProviders;
+    : filterModelSelectorRoutes(providersOverride ?? sshCatalogProviders ?? localTaskProviders, null, routeFilter);
   const rawHomeSourceRouteConfig = routingMode.homeSourceRouteConfig;
   const [autoPrioritySnapshot, setAutoPrioritySnapshot] = useState(() => ({
     open: pickerOpen, priorities: rawHomeSourceRouteConfig?.autoModelPriorities,
@@ -1479,11 +1487,13 @@ function ModelSelectorContentView({
         deviceId
           ? isDeviceModelVisible(remoteProviders.modelVisibilityOverrides, memberAgent, memberProviderId, memberModel)
           : isModelEnabled(memberAgent, memberProviderId, memberModel);
-      const mergedVisible = checkSourceRouteVisibility(providerId, model, agent, checkHost, 'active');
-      if (mergedVisible !== null) return mergedVisible;
+      if (!routeFilter) {
+        const mergedVisible = checkSourceRouteVisibility(providerId, model, agent, checkHost, 'active');
+        if (mergedVisible !== null) return mergedVisible;
+      }
       return checkHost(providerId, model, agent);
     },
-    [providersOverride, sshCodexActive, deviceId, remoteProviders.modelVisibilityOverrides, visibilityVersion, checkSourceRouteVisibility],
+    [providersOverride, sshCodexActive, deviceId, remoteProviders.modelVisibilityOverrides, visibilityVersion, checkSourceRouteVisibility, routeFilter],
   );
   const unifiedExcludeProvider = useMemo(
     () =>
@@ -1517,8 +1527,10 @@ function ModelSelectorContentView({
     [remoteAgentDeviceIds, remoteAgent?.catalogHostDeviceId],
   );
   const scopedCatalogs = useDevicesProviders(remoteCatalogKeys, { retainDisplaySnapshot: true });
-  const remoteDeviceCatalogs = useMemo(() => new Map(remoteAgentDeviceIds.map((id, index) =>
-    [id, scopedCatalogs.get(remoteCatalogKeys[index])!] as const)), [remoteAgentDeviceIds, remoteCatalogKeys, scopedCatalogs]);
+  const remoteDeviceCatalogs = useMemo(() => new Map(remoteAgentDeviceIds.map((id, index) => {
+    const catalog = scopedCatalogs.get(remoteCatalogKeys[index]);
+    return [id, catalog ? { ...catalog, providers: filterModelSelectorRoutes(catalog.providers, id, routeFilter) } : catalog] as const;
+  })), [remoteAgentDeviceIds, remoteCatalogKeys, scopedCatalogs, routeFilter]);
   const localProviderGroups = useLocalProviderGroups();
   const remoteProviderGroups = useMemo(
     () => collectRemoteProviderGroups(
@@ -1529,9 +1541,9 @@ function ModelSelectorContentView({
         }),
         ...(homeDeviceId ? [{ deviceId: homeDeviceId, providers: homeDeviceProviders.providers }] : []),
       ],
-      homeDeviceId ? {} : localProviderGroups,
+      homeDeviceId || routeFilter ? {} : localProviderGroups,
     ),
-    [remoteAgentDevices, remoteDeviceCatalogs, homeDeviceId, homeDeviceProviders.providers, localProviderGroups],
+    [remoteAgentDevices, remoteDeviceCatalogs, homeDeviceId, homeDeviceProviders.providers, localProviderGroups, routeFilter],
   );
   const groupEntryAt = useCallback(
     (entry: RemoteProviderGroupEntry | undefined | null): RemoteProviderGroupEntry | null =>
@@ -1591,6 +1603,7 @@ function ModelSelectorContentView({
   const runLocationFold = useMemo(() => {
     const hiddenRemote = new Set<string>();
     const hiddenLocal = new Set<string>();
+    if (routeFilter) return { hiddenRemote, hiddenLocal, unavailableReasons: new Map<string, string>() };
     const taskDeviceId = homeDeviceId ?? (!remoteAgent ? deviceId : undefined);
     const taskProviders = taskDeviceId ? (homeDeviceId ? homeDeviceProviders : remoteProviders).providers : localProviders.providers;
     const others = (remoteAgentDevices ?? []).flatMap((device) => {
@@ -1631,7 +1644,7 @@ function ModelSelectorContentView({
     return { hiddenRemote, hiddenLocal, unavailableReasons };
   }, [remoteAgent, deviceId, remoteProviders.providers, remoteAgentDevices, homeDeviceId, homeDeviceProviders.providers,
     localProviders.providers, localProviderGroups, remoteDeviceCatalogs,
-    remoteAgentDeviceId, currentProviderIdProp, remoteDisable, remoteProviderGroups.hidden, remoteProviderGroups.groups, t]);
+    remoteAgentDeviceId, currentProviderIdProp, remoteDisable, remoteProviderGroups.hidden, remoteProviderGroups.groups, routeFilter, t]);
   const remoteAgentGroups = useMemo(() => {
     if (!remoteAgentDevices) return [];
     const shareProviderIdOf = (deviceId: string) =>
@@ -1750,7 +1763,13 @@ function ModelSelectorContentView({
     [remoteAgentDevices, remoteDeviceCatalogs],
   );
   const hasRemoteAgent = remoteAgent !== undefined;
-  const homeProviders = homeSourceRoutes.providers;
+  const homeProviders = useMemo(() => {
+    if (routeFilter) {
+      if (homeDeviceId) return filterModelSelectorRoutes(homeDeviceProviders.providers, homeDeviceId, routeFilter);
+      if (providersOverride) return filterModelSelectorRoutes(providersOverride, null, routeFilter);
+    }
+    return homeSourceRoutes.providers;
+  }, [homeDeviceId, homeDeviceProviders.providers, providersOverride, routeFilter, homeSourceRoutes.providers]);
   const homeModelVisibilityOverrides = homeDeviceProviders.modelVisibilityOverrides;
   const remoteAgentLocalRailItems = useMemo(() => {
     if (!hasRemoteAgent) return undefined;
@@ -3558,7 +3577,9 @@ function ModelSelectorContentView({
                   : effort
             }
             {...(modelMemory ? { modelMemory } : {})}
-            {...(preferenceStore ? { preferenceStore } : {})}
+            {...(preferenceStore ? { preferenceStore: preferenceStore.enginesForLocation
+              ? { ...preferenceStore, engines: preferenceStore.enginesForLocation(remoteBrowse?.deviceId ?? null) }
+              : preferenceStore } : {})}
             {...(remoteAgent && remoteAgentLocalRailItems
               ? {
                   remoteSources: {
@@ -4210,6 +4231,9 @@ export function ModelSelector({
   pluginEnginePending,
   providersOverride,
   providersOverrideState,
+  routeFilter,
+  showRemoteSourceLabel = false,
+  onOpenChange,
   taskSourceProvider,
   sshCodex,
   modelId: selectedModelId,
@@ -4345,8 +4369,9 @@ export function ModelSelector({
         resetDiscoveryPresentation();
       }
       setOpen(next);
+      onOpenChange?.(next);
     },
-    [resetDiscovery, resetDiscoveryPresentation],
+    [resetDiscovery, resetDiscoveryPresentation, onOpenChange],
   );
   useLayoutEffect(() => {
     if (!switchWaitingForCompaction) return;
@@ -4392,9 +4417,10 @@ export function ModelSelector({
         resetDiscoveryPresentation();
       }
       setOpen(nextOpen);
+      if (nextOpen !== wasOpen) onOpenChange?.(nextOpen);
     },
     [deviceId, disabled, discovery, resetDiscoveryPresentation, providersOverride, providersOverrideState, sshCodexRefresh,
-      pluginEngineSessionActive, localByokPluginSession],
+      pluginEngineSessionActive, localByokPluginSession, onOpenChange],
   );
 
   const consumedOpenRequest = useRef(0);
@@ -4576,6 +4602,7 @@ export function ModelSelector({
     (sshCodexCurrent && sshCodex?.status === 'error') ||
     (!!deviceId && remoteModelListStatus === 'error' && !confirmedRemoteModel);
   const managedAutoSwitchTrigger =
+    !routeFilter &&
     !!actualRoute &&
     (modelGroups?.managedMeta?.autoSwitch === true || modelGroups?.managedMeta?.pendingSwitch === true) &&
     !selectionPreparation &&
@@ -4595,7 +4622,7 @@ export function ModelSelector({
         })
         .find((match) => match !== undefined)
     : undefined;
-  const localFallbackName = (!actualRoute && deviceId && remoteModelListStatus === 'ready' && agentKind
+  const localFallbackName = (!routeFilter && !actualRoute && deviceId && remoteModelListStatus === 'ready' && agentKind
     ? localProviders.providers
         .map((provider) => findCatalogModel(provider, modelId, agentKind, { exact: true })?.name)
         .find((name) => name !== undefined)
@@ -4740,7 +4767,7 @@ export function ModelSelector({
   const managedAutoSwitchFallbackLabel = managedAutoSwitchTrigger && remoteModelLoadFailed
     ? ((modelId ? displayNameOfStoredModelId(modelId) : null) || modelGroups?.managedMeta?.routeName || null)
     : null;
-  const displayLabel = followLabelShown && fallbackOption
+  const modelDisplayLabel = followLabelShown && fallbackOption
     ? fallbackOption.label
     : (localizedName ??
       (triggerRemoteModelLoading ? t('newChat.modelSelector.remoteLoading') : null) ??
@@ -4755,6 +4782,9 @@ export function ModelSelector({
             ? 'newChat.modelSelector.trigger.loading'
             : 'newChat.modelSelector.trigger.unresolved')
         : placeholder ?? t('newChat.modelSelector.trigger.placeholder')));
+  const displayLabel = showRemoteSourceLabel && agentDevice && !fallbackOption?.active
+    ? [modelDisplayLabel, agentDevice.name ?? agentDevice.deviceId, displayProvider?.name ?? currentProviderId].filter(Boolean).join(' · ')
+    : modelDisplayLabel;
   const showingPlaceholder = !modelId && !fallbackOption?.active && !preserveDraftModel;
   const agentName =
     agentIdentity && !followLabelShown
@@ -6319,6 +6349,7 @@ export function ModelSelector({
       fastModeConfigurable={fastModeConfigurable}
       providersOverride={providersOverride}
       providersOverrideState={providersOverrideState}
+      routeFilter={routeFilter}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
       sshCodex={sshCodex}
       unifiedPanel={unifiedPanel}

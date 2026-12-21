@@ -17,6 +17,7 @@ import {
   REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_INVOKE_ALLOWLIST,
+  REMOTE_UTILITY_TEXT_CHANNEL,
   SSH_TUNNEL_CHANNEL,
   isControllerCoalescibleListingChannel,
   isPeerResetRetryableReadChannel,
@@ -548,6 +549,7 @@ describe('properties from fix history', () => {
     expect(isBestEffortTeardownInvoke(SSH_TUNNEL_CHANNEL, [{ action: 'close', tunnelId: 'tunnel_0123456789abcdef' }])).toBe(true);
     expect(isBestEffortTeardownInvoke(DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'close', sessionId: 't1' }])).toBe(true);
     expect(isBestEffortTeardownInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'v1' }])).toBe(true);
+    expect(isBestEffortTeardownInvoke(REMOTE_UTILITY_TEXT_CHANNEL, [{ op: 'cancel' }])).toBe(true);
     for (const [channel, args] of [
       [FILE_PEER_CHANNEL, [{ action: 'open' }]],
       [SSH_TUNNEL_CHANNEL, [{ action: 'open', tunnelId: 'tunnel_0123456789abcdef' }]],
@@ -556,6 +558,8 @@ describe('properties from fix history', () => {
       [DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'open' }]],
       [DL_VOICE_CALL_CHANNEL, [{ op: 'start' }]],
       [REMOTE_AGENT_CHANNEL, [{ op: 'close', runId: 'r1' }]],
+      [REMOTE_UTILITY_TEXT_CHANNEL, [{ op: 'caps' }]],
+      [REMOTE_UTILITY_TEXT_CHANNEL, [{ op: 'run' }]],
       [FILE_PEER_CHANNEL, undefined],
       [FILE_PEER_CHANNEL, []],
       [FILE_PEER_CHANNEL, [null]],
