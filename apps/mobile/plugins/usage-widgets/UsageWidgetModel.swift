@@ -288,7 +288,7 @@ struct AccountKey {
   }
 
   private func identifies(_ source: WidgetSource) -> Bool {
-    source.id == id && (id.hasPrefix("share:") || resembles(source))
+    source.id == id && (id.hasPrefix("share:") || !(source.children ?? []).isEmpty || resembles(source))
   }
 
   private func resembles(_ source: WidgetSource) -> Bool {

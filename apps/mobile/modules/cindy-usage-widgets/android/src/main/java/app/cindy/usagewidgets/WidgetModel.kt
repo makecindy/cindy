@@ -171,7 +171,14 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
       keys.mapNotNull { matches(decode(it), sources, accounts).firstOrNull()?.first }.distinctBy { it.id }
 
     fun covers(encoded: String, source: WidgetSource, sources: List<WidgetSource>, accounts: List<WidgetSource>): Boolean =
-      matches(decode(encoded), sources, accounts).firstOrNull()?.first?.id == source.id
+      matches(decode(encoded), sources, accounts).any { it.first.id == source.id }
+
+    fun unhide(keys: MutableList<String>, source: WidgetSource, sources: List<WidgetSource>, accounts: List<WidgetSource>) {
+      val before = hidden(keys, sources, accounts)
+      keys.removeAll { covers(it, source, sources, accounts) }
+      val after = hidden(keys, sources, accounts)
+      sources.filter { it.id != source.id && it.id in before && it.id !in after }.forEach { keys.add(AccountKey(it).encoded) }
+    }
 
     fun hidden(keys: List<String>, sources: List<WidgetSource>, accounts: List<WidgetSource>): Set<String> {
       val ids = keys.flatMap { key -> matches(decode(key), sources, accounts).map { it.second.id } }.toSet()

@@ -215,7 +215,7 @@ class ComputerConfigActivity : Activity() {
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(withAlpha(pal.plenty, 0.35f), pal.ink4),
           )
           setOnCheckedChangeListener { _, checked ->
-            hidden.removeAll { AccountKey.covers(it, source, sources, accounts) }
+            AccountKey.unhide(hidden, source, sources, accounts)
             if (checked) hidden.add(AccountKey(source).encoded)
           }
         }

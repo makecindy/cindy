@@ -91,6 +91,14 @@ class WidgetDayTest {
     val repeated = state(flat, listOf(source("r:daily", "Daily", "route", ""","children":[${branch("spark")},${branch("astra")}]"""), member("g", "Grok", "grok")))
     assertEquals(listOf("m:g"), repeated.shown(hidden = listOf(key("a", "codex", "alice"))))
 
+    fun route(id: String) = source("r:$id", id, "route", ""","children":[${source("r:$id/a", "alice", "codex", ""","sourceId":"a"""")}]""")
+    val twoRoutes = state(flat, listOf(route("one"), route("two"), member("g", "Grok", "grok")))
+    val routes = twoRoutes.snapshotOrNull!!.pickerSources()
+    val keys = mutableListOf(key("a", "codex", "alice"))
+    assertEquals(listOf("m:g"), twoRoutes.shown(hidden = keys))
+    AccountKey.unhide(keys, routes[1], routes, twoRoutes.snapshotOrNull!!.sources)
+    assertEquals(listOf("r:two", "m:g"), twoRoutes.shown(hidden = keys))
+
     val sameName = state(
       listOf(source("c", "ChatGPT", "codex"), source("b", "bob", "codex"), source("g", "Grok", "grok")),
       listOf(source("p:codex", "ChatGPT", "codex", ""","children":[${member("c", "ChatGPT", "codex")},${member("b", "bob", "codex")}]"""),
