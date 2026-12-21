@@ -169,6 +169,20 @@ function latestToolResultContent(request: Record<string, unknown>): string {
 
 function scriptedAnthropicTurn(requestBody: string): string {
   const toolResultCount = countToolResults(requestBody);
+  if (requestBody.includes('retry buddy reply after args2')) {
+    const entry = { server: 'cindy_helper', tool: 'call_tool' };
+    if (toolResultCount === 0) return anthropicToolTurn(1, 'cindy_mcp_list_tools', entry);
+    const reply = { target_session_id: 'buddy-reference-fixture-0', message: 'ok' };
+    if (toolResultCount === 1) return anthropicToolTurn(2, 'cindy_mcp_call_tool', {
+      ...entry, args: { name: 'send_to_session', args2: reply },
+    });
+    if (toolResultCount === 2 && latestToolResultContent(JSON.parse(requestBody)).includes('args.args')) {
+      return anthropicToolTurn(3, 'cindy_mcp_call_tool', {
+        ...entry, args: { name: 'send_to_session', args: reply },
+      });
+    }
+    return anthropicTextTurn(toolResultCount + 1, 'Finished.');
+  }
   if (requestBody.includes('buddy-reference-fixture')) {
     const request = JSON.parse(requestBody);
     const userText = (request.messages as Array<{ role: string; content: unknown }>).
@@ -439,6 +453,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   let agentHome = '';
   const orcaCalls: Array<Record<string, unknown>> = [];
   const controlCalls: Array<Record<string, unknown>> = [];
+  const buddyWireCalls: unknown[] = [];
   const buddyReferenceDeliveries: Array<{ targetSessionId: string; message: string }> = [];
   const handoffCalls: Array<Record<string, unknown>> = [];
   const pluginWireCalls: Array<{ name: string; arguments: unknown }> = [];
@@ -715,7 +730,11 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
         res.on('close', () => { void transport.close(); void server.close(); });
         await server.connect(transport);
         const body = await readBody(req);
-        await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
+        const rpc = body ? JSON.parse(body) : undefined;
+        if (rpc?.method === 'tools/call' && rpc.params?.arguments?.name === 'send_to_session') {
+          buddyWireCalls.push(rpc.params.arguments);
+        }
+        await transport.handleRequest(req, res, rpc);
         return;
       }
       const isPlugins = req.url?.includes('/plugins') ?? false;
@@ -1249,6 +1268,22 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     })));
     expect(approvals).toEqual(Array.from({ length: recipients }, () => 'mcp__cindy_helper__call_tool'));
     if (recipients) expect(latestToolResultContent(requests.at(-1)!)).toContain('queued');
+  });
+
+  it.each(['ask', 'bypassPermissions'] as const)('delivers only the corrected buddy reply after args2 (%s)', { timeout: 90_000 }, async mode => {
+    buddyReferenceDeliveries.length = 0;
+    buddyWireCalls.length = 0;
+    const approvals: unknown[] = [];
+    const { requests } = await runOneTurn(mode, async request => {
+      if (request.kind === 'permission') approvals.push(request.input);
+      return { kind: 'permission', behavior: 'allow' };
+    }, 'controls', 'retry buddy reply after args2', false, 'buddy-retry-' + mode);
+    const corrected = { name: 'send_to_session', args: { target_session_id: 'buddy-reference-fixture-0', message: 'ok' } };
+    expect(latestToolResultContent(requests[2])).toMatch(/send_to_session.*args2.*args[.]args/);
+    expect(buddyWireCalls).toEqual([corrected]);
+    expect(approvals).toEqual(mode === 'ask' ? [corrected] : []);
+    expect(buddyReferenceDeliveries).toEqual([{ targetSessionId: 'buddy-reference-fixture-0', message: 'ok' }]);
+    expect(latestToolResultContent(requests.at(-1)!)).toContain('queued');
   });
 
   it('discovers and calls Cindy controls through the real Pi gateway', { timeout: 90_000 }, async () => {

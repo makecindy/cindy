@@ -40,7 +40,7 @@ import {
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
 import { setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
-import { isSetupHostSettings, isSetupHostSkill } from './setupWindowHandoffCore.js';
+import { isSetupHostSettings, isSetupHostSkill, SETUP_PROFILE_WRITERS } from './setupWindowHandoffCore.js';
 
 function stringList(value: unknown, max: number): string[] {
   if (!Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
@@ -67,7 +67,7 @@ const MAX_PLANS = 4;
 const SNAPSHOT_CACHE_TTL_MS = 60_000;
 const MAX_CACHED_SNAPSHOTS = 3;
 const MAX_FIRST_SIGN_IN_SOURCES = 3;
-const HOST_OWNED_SETTINGS_GROUPS: ReadonlySet<string> = new Set(['memory', 'auxiliaryModels']);
+const HOST_OWNED_SETTINGS_GROUPS: ReadonlySet<string> = new Set(['memory', 'auxiliaryModels', ...SETUP_PROFILE_WRITERS]);
 
 export interface SetupDeviceFact {
   deviceId: string;

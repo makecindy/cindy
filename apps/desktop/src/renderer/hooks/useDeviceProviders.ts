@@ -26,6 +26,15 @@ import type { ProviderView } from '@cindy/model-providers';
 import { defaultEffortForCapabilities } from '@cindy/model-providers';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
+import {
+  captureRoutedCatalogReadTicket,
+  clearRoutedCatalogNegativeCacheForAgentDevice,
+  clearRoutedCatalogNegativeCacheForTaskDevice,
+  noteRoutedCatalogRefusal,
+  noteRoutedCatalogSuccess,
+  resetRoutedCatalogAvailability,
+  retainRoutedCatalogConsumer,
+} from '@/lib/routedCatalogAvailability';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 
 import { createLogger } from '@/lib/logger';
@@ -216,12 +225,17 @@ export function subscribeDeviceProviders(
   const bucket = subscriptions.get(deviceId) ?? new Set<(event: DeviceProvidersEvent) => void>();
   bucket.add(listener);
   subscriptions.set(deviceId, bucket);
+  const releaseConsumer = options?.observeOnly ? null : retainRoutedCatalogConsumer(deviceId);
+  let active = true;
   return () => {
+    if (!active) return;
+    active = false;
     bucket.delete(listener);
     if (bucket.size === 0) {
       cancelCatalogRecovery(bucket);
       subscriptions.delete(deviceId);
     }
+    releaseConsumer?.();
   };
 }
 
@@ -282,6 +296,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
       }
     }
   };
+  const availabilityTicket = captureRoutedCatalogReadTicket(deviceId);
   const requestedAt = { wall: Date.now(), mono: performance.now() };
   const p = request()
     .then((res) => {
@@ -310,6 +325,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
+        noteRoutedCatalogSuccess(availabilityTicket);
         lastCheckedAt.set(payload, Date.now());
         cache.set(deviceId, payload);
         displayCache.set(deviceId, payload);
@@ -322,6 +338,7 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
       return payload;
     })
     .catch((e) => {
+      noteRoutedCatalogRefusal(availabilityTicket, e);
       if (isCurrent()) {
         inflight.delete(deviceId);
         const message = e instanceof Error ? e.message : String(e);
@@ -568,6 +585,10 @@ function notifyRoutedProviderInvalidation(
   for (const listener of [...routedProviderInvalidationListeners]) listener(deviceId, options);
 }
 
+export function hasDeviceProvidersCachedOrInflight(deviceId: string): boolean {
+  return inflight.has(deviceId) || cache.has(deviceId) || displayCache.has(deviceId);
+}
+
 export function evictDeviceProviders(
   deviceId: string,
   options?: {
@@ -575,16 +596,23 @@ export function evictDeviceProviders(
     directOnly?: boolean;
     deferNotify?: boolean;
     keepIdle?: boolean;
+    skipRoutedKeys?: ReadonlySet<string>;
+    error?: string;
   },
 ): number {
   const routedInvalidated = !options?.directOnly && !parseModelCatalogKey(deviceId);
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
       routedProviderGenerations.set(deviceId, getRoutedProviderGeneration(deviceId) + 1);
+      if (!options?.skipRoutedKeys?.size && !deviceId.startsWith('share:')) {
+        clearRoutedCatalogNegativeCacheForTaskDevice(deviceId);
+        clearRoutedCatalogNegativeCacheForAgentDevice(deviceId);
+      }
     }
     for (const key of new Set([...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...listeners.keys()])) {
       const route = parseModelCatalogKey(key);
       if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
+        if (options?.skipRoutedKeys?.has(key)) continue;
         evictDeviceProviders(key, options);
       }
     }
@@ -610,7 +638,7 @@ export function evictDeviceProviders(
       ? { status: 'stale' }
       : {
           status: 'error',
-          error: MODEL_CATALOG_TARGET_OFFLINE,
+          error: options.error ?? MODEL_CATALOG_TARGET_OFFLINE,
           unsupported: false,
           ...(!options.retainDisplaySnapshot ? { clearDisplay: true as const } : {}),
         }
@@ -629,6 +657,7 @@ export function evictDeviceProviders(
 
 export function evictAllDeviceProviders(options?: { keepIdle?: boolean }): void {
   allEvictGen += 1;
+  resetRoutedCatalogAvailability();
   resetRemoteDeviceProviderModelsAutoRefresh();
   const devices = new Set([
     ...cache.keys(),
