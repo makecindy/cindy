@@ -4637,13 +4637,31 @@ function CCAgentSessionContent({
       const clearHandledBySender = hit.name === 'clear' && !remoteDeviceId && !isRemoteSession
         && !window.electronAPI?.hostClientMode;
       if (clearHandledBySender) {
-        if (!confirmedSessionId || readOnly || !isDataOwnerGenerationCurrent({ dataOwnerId, generation: dataOwnerGeneration })) {
-          return { handled: true, accepted: false, message };
+        const rejected = { handled: true, accepted: false, message };
+        const owner = { dataOwnerId, generation: dataOwnerGeneration };
+        if (!confirmedSessionId || readOnly || !isDataOwnerGenerationCurrent(owner)) return rejected;
+        let latest = sessionsStore.findById(confirmedSessionId);
+        if (!latest) {
+          let invalidated = false;
+          const unsubscribe = sessionsStore.subscribePatches((id, patch) => {
+            if (id !== confirmedSessionId) return;
+            if (patch.status === 'deleted' || patch.status === 'archived' || patch.taskMove || patch.remoteHostId) {
+              invalidated = true;
+            }
+          });
+          try {
+            latest = await sessionService.get(confirmedSessionId, { dataOwnerId, ownerGeneration: dataOwnerGeneration });
+          } catch {
+            return rejected;
+          } finally {
+            unsubscribe();
+          }
+          if (invalidated || latest?.id !== confirmedSessionId || !isDataOwnerGenerationCurrent(owner)
+            || sessionsStore.hasPendingStatusTransition(confirmedSessionId)) return rejected;
+          const refreshed = sessionsStore.findById(confirmedSessionId);
+          if (refreshed?.remoteHostId || isSessionReadOnly(refreshed)) return rejected;
         }
-        const latest = sessionsStore.findById(confirmedSessionId);
-        if (getStickySessionDeviceId(confirmedSessionId) || latest?.remoteHostId || isSessionReadOnly(latest)) {
-          return { handled: true, accepted: false, message };
-        }
+        if (getStickySessionDeviceId(confirmedSessionId) || latest.remoteHostId || isSessionReadOnly(latest)) return rejected;
         clearSession();
       }
       void dispatchCommand(hit, {

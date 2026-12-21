@@ -145,6 +145,60 @@ it.each(['local', 'owner', 'device', 'moving', 'skill', 'edit', 'remote'])(
   },
 );
 
+it.each([
+  'active', 'missing', 'wrong task', 'deleted', 'ssh', 'owner changed', 'device changed',
+  'archiving', 'archived during read', 'moving', 'reloaded as deleted',
+])(
+  'rechecks an uncached local task before accepting /clear (%s)', async scenario => {
+    const { environment: env } = harness();
+    const desktop = { kind: 'desktop', name: 'clear', description: 'Clear' } as const;
+    const reading = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<{ id: string; status: string; remoteHostId?: string }>();
+    const get = vi.fn(() => { reading.resolve(); return read.promise; });
+    const clearSession = vi.fn();
+    const dispatchCommand = vi.fn();
+    let current = true;
+    let device: string | undefined;
+    let cached: { id: string; status: string } | null = null;
+    let onPatch!: (id: string, patch: object) => void;
+    const unsubscribe = vi.fn();
+    Object.assign(env, {
+      confirmedSessionId: env.sessionId, dataOwnerId: 'owner', dataOwnerGeneration: 1,
+      isDataOwnerGenerationCurrent: () => current, getStickySessionDeviceId: () => device,
+      sessionsStore: {
+        findById: () => cached,
+        subscribePatches: (listener: typeof onPatch) => { onPatch = listener; return unsubscribe; },
+        hasPendingStatusTransition: () => scenario === 'archiving',
+      },
+      sessionService: { get },
+      isSessionReadOnly: (row: { status: string } | null) => row?.status === 'deleted',
+      allCommandsRef: { current: [desktop] }, loadAllCommands: async () => [desktop], clearSession, dispatchCommand,
+    });
+    const pending = env.maybeDispatchDesktopSlashCommand('/clear');
+    await reading.promise;
+    expect(get).toHaveBeenCalledExactlyOnceWith('cold', { dataOwnerId: 'owner', ownerGeneration: 1 });
+    expect(clearSession).not.toHaveBeenCalled();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    if (scenario === 'owner changed') current = false;
+    if (scenario === 'device changed') device = 'other-home';
+    onPatch('other', { status: 'archived' });
+    if (scenario === 'archived during read') onPatch('cold', { status: 'archived' });
+    if (scenario === 'reloaded as deleted') cached = { id: 'cold', status: 'deleted' };
+    if (scenario === 'moving') onPatch('cold', { taskMove: true });
+    if (scenario === 'missing') read.reject(new Error('NOT_FOUND'));
+    else read.resolve({
+      ...env.session,
+      ...(scenario === 'wrong task' ? { id: 'other' } : {}),
+      ...(scenario === 'deleted' ? { status: 'deleted' } : {}),
+      ...(scenario === 'ssh' ? { remoteHostId: 'ssh' } : {}),
+    });
+    expect(await pending).toMatchObject({ handled: true, accepted: scenario === 'active' });
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(clearSession).toHaveBeenCalledTimes(scenario === 'active' ? 1 : 0);
+    expect(dispatchCommand).toHaveBeenCalledTimes(scenario === 'active' ? 1 : 0);
+  },
+);
+
 it('prepares on the controlled device for callers without a custom preparation callback', async () => {
   const h = harness('pi', 'controlled-device');
   const dispatch = h.environment.maybeDispatchDesktopSlashCommand('/demo', [], {

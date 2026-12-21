@@ -306,9 +306,11 @@ it.each(['win32', 'darwin'])('focuses a loaded search hit with a pending session
   }
 });
 
-it('clears only the submitting task when Pi command resolution finishes after switching tasks', async () => {
+it.each(['active task', 'archived worker'])('respects the original %s when Pi resolves /clear after switching tasks', async target => {
   const original: Session = { ...session('Original'), id: 'clear-original', source: 'desktop', agentKind: 'pi' };
   const other = { ...original, id: 'clear-other', title: 'Other' };
+  const worker = target === 'archived worker';
+  if (worker) original.orcaRole = 'worker';
   h.localProviders.push({
     id: 'fixture-pi', name: 'Fixture', source: 'user', connected: true, auth: { method: 'none' },
     agents: ['pi'], routing: { pi: {} }, models: { pi: h.capabilities.availableModels },
@@ -355,9 +357,11 @@ it('clears only the submitting task when Pi command resolution finishes after sw
       return { success: true };
     },
   });
+  const dispatch = vi.spyOn(maker, 'executeDesktopCommand');
   const view = (id: string) => <ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
     <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter>
-      <CCAgentSessionView key={id} sessionIdProp={id} navigationMode="route-owner" />
+      <CCAgentSessionView key={id} sessionIdProp={id} compact={worker} orcaMode={worker}
+        navigationMode={worker ? 'sidebar-embedded' : 'route-owner'} />
     </MemoryRouter></FeatureSidebarSlotProvider>
   </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>;
   sessionsStore.reset();
@@ -374,7 +378,21 @@ it('clears only the submitting task when Pi command resolution finishes after sw
     rerender(view(other.id));
     await waitFor(() => expect(clients(other.id)).toContain(message(other.id).clientId));
     expect(clear).not.toHaveBeenCalled();
+    if (worker) {
+      expect(sessionsStore.findById(original.id)?.orcaRole).toBe('worker');
+      saved = { ...saved, status: 'archived' };
+      act(() => sessionsStore.patchLocal(original.id, { status: 'archived' }));
+      expect(sessionsStore.findById(original.id)).toBeNull();
+    }
     await act(async () => reload.resolve());
+    if (worker) {
+      expect(clear).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(saved.clearedAt).toBeNull();
+      expect(clients(original.id)).toContain(message(original.id).clientId);
+      expect(clients(other.id)).toContain(message(other.id).clientId);
+      return;
+    }
     await waitFor(() => expect(clear).toHaveBeenCalledExactlyOnceWith(original.id, expect.any(String)));
     expect(update).toHaveBeenCalledWith(original.id, expect.objectContaining({ clearedAt: expect.any(String) }));
     expect(clients(original.id)).toEqual([]);
@@ -386,6 +404,7 @@ it('clears only the submitting task when Pi command resolution finishes after sw
     expect(clear).toHaveBeenCalledTimes(1);
   } finally {
     reload.resolve();
+    dispatch.mockRestore();
     cleanup();
     h.localProviders.length = 0;
     if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
