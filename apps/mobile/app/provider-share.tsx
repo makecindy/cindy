@@ -14,7 +14,7 @@ import {
   subscribeProviderShareLinkIntent,
   takeProviderShareLinkIntent,
 } from '@/device-link/providerShareLinkIntent';
-import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
+import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute, waitForSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import {
   SimpleStackHeader,
   simpleScrollInsetProps,
@@ -40,9 +40,16 @@ export default function ProviderShareLinkScreen() {
 
   useEffect(() => {
     if (!focused || !owner.accountKey || owner.switching) return;
-    const next = takeProviderShareLinkIntent();
-    if (next) setIntent(next.link ? { link: next.link, sequence, generation: owner.generation, relay } : undefined);
-  }, [focused, sequence, owner, relay]);
+    let cancelled = false;
+    void waitForSelfHostedRelayRoute().then(() => {
+      if (cancelled || getMobileAuthOwner() !== owner || getProviderShareLinkIntentSequence() !== sequence) return;
+      const next = takeProviderShareLinkIntent();
+      if (next) setIntent(next.link ? {
+        link: next.link, sequence, generation: owner.generation, relay: getSelfHostedRelayRouteGeneration(),
+      } : undefined);
+    });
+    return () => { cancelled = true; };
+  }, [focused, sequence, owner]);
 
   const current = intent && intent.sequence === sequence && intent.generation === owner.generation && intent.relay === relay;
   return (

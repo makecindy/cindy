@@ -7,6 +7,7 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
 import ProviderShareLinkScreen from '../../app/provider-share';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { receiveProviderShareLinkIntent } from '@/device-link/providerShareLinkIntent';
+import { setActiveSelfHostedRelay, setSelfHostedRelayLoading } from '@/device-link/selfHostedRelayRouting';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearAllDeviceProviders, markDeviceProvidersStale } from '@/device-link/deviceProvidersCache';
 import ProviderShareDetailScreen from '@/provider-share/ProviderShareDetailScreen';
@@ -195,6 +196,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setActiveSelfHostedRelay(null);
+  setSelfHostedRelayLoading(false);
   vi.useRealTimers();
   setMobileAuthOwner(null);
   clearAllDeviceProviders();
@@ -212,6 +215,26 @@ function openInvitation(devices = [online]) {
   receiveProviderShareLinkIntent(incomingShare);
   render(<ProviderShareLinkScreen />);
 }
+
+it('keeps a cold-start invitation until the saved relay is restored', async () => {
+  setSelfHostedRelayLoading(true);
+  mocks.invoke.mockResolvedValueOnce(preview);
+  openInvitation();
+  await act(async () => {});
+  expect(mocks.readDeviceList).not.toHaveBeenCalled();
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(screen.queryByText('providerShare.link.invalid')).toBeNull();
+  act(() => {
+    setActiveSelfHostedRelay({
+      relayId: 'saved-relay', name: 'Saved relay', baseUrl: 'https://relay.example.test',
+      credential: null, signing: null,
+    });
+    setSelfHostedRelayLoading(false);
+  });
+  await screen.findByTestId('providerShare.accept');
+  expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('studio', PROVIDER_GROUP_REMOTE_CHANNEL,
+    [{ action: 'receive-share', operation: 'preview', link: incomingShare }], expect.objectContaining({ noResultCache: true }));
+});
 
 it('previews on the only reachable computer, accepts once on confirmation and refreshes its model catalog', async () => {
   const reply = Promise.withResolvers<unknown>();
