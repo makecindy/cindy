@@ -58,6 +58,27 @@ afterEach(async () => {
 });
 
 describe('provider share guest prefs', () => {
+  it('lets a caller guard stop trust and removal writes before anything reaches disk', async () => {
+    await setProviderShareCredentialConsent('kept', 'global', true);
+    let checks = 0;
+    await setProviderShareCredentialConsent('probe', 'cn', true, () => { checks++; });
+    await forgetProviderShareGuestPrefs('probe');
+    expect(checks).toBeGreaterThan(2);
+    const before = fs.readFileSync(file(), 'utf8');
+    for (let failAt = 1; failAt < checks; failAt++) {
+      let seen = 0;
+      const guard = () => { if (++seen === failAt) throw createIpcError('PRECONDITION_FAILED', 'held'); };
+      await expect(setProviderShareCredentialConsent('blocked', 'cn', true, guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+      expect(isProviderShareCredentialConsentSkipped('blocked')).toBe(false);
+      seen = 0;
+      await expect(forgetProviderShareGuestPrefs('kept', guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+    }
+    await forgetProviderShareGuestPrefs('kept', () => {});
+    expect(stored().shares).toEqual({});
+  });
+
   it.each(['mkdir', 'writeFile', 'rename'] as const)('does not publish or retry a failed trust update when %s fails', async (operation) => {
     await setProviderShareCredentialConsent('kept', 'global', true);
     vi.spyOn(fsp, operation).mockRejectedValueOnce(new Error('disk unavailable'));

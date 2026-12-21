@@ -122,10 +122,10 @@ import {
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
-  providerShareDirectoryRegion,
   refreshReceivedShares,
   resolveRemoteAgentTargetWhenReady,
   sendProviderShareRequest,
+  setReceivedShareCredentialConsent,
   getProviderShareRequest,
   startProviderShareGuest,
   stopProviderShareGuest,
@@ -140,7 +140,7 @@ import {
   invalidateProviderShareGuestPrefsCache,
   isProviderShareCredentialConsentSkipped,
 } from './providerShareGuestPrefs.js';
-import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
+import { parseProviderShareGuestRequestCommand } from './providerShareGuestRequestCore.js';
 import {
   applyLocalLinkRevocation,
   applyLocalMemberChange,
@@ -756,15 +756,11 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
     }
     case 'preview':
     case 'send-request':
-      return { action: value.action, link: text(value.link, 'link', 4096) };
     case 'get-request':
     case 'withdraw':
-      return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
     case 'leave':
-      return { action: 'leave', memberId: text(value.memberId, 'memberId', 128) };
     case 'set-credential-consent':
-      if (typeof value.skip !== 'boolean') throwIpcError('INVALID_PARAMS', 'skip is required');
-      return { action: 'set-credential-consent', shareId: text(value.shareId, 'shareId', 128), skip: value.skip };
+      return parseProviderShareGuestRequestCommand(value);
     default:
       throwIpcError('INVALID_PARAMS', 'Unknown command');
   }
@@ -1112,12 +1108,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'leave':
       await leaveProviderShare(command.memberId);
       return { ok: true };
-    case 'set-credential-consent': {
-      const share = findReceivedShare(command.shareId);
-      if (!share) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
-      await setProviderShareCredentialConsentFromIpc(command.shareId, providerShareDirectoryRegion(share), command.skip);
-      return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
-    }
+    case 'set-credential-consent':
+      return setReceivedShareCredentialConsent(command.shareId, command.skip);
   }
 }
 

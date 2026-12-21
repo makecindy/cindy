@@ -264,6 +264,15 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
     return pending;
   }
 
+  const requests: typeof guest.requests = {
+    notifies: () => guest.requests.notifies(),
+    session() { writable(); if (!running) refused(); return guest.requests.session(); },
+    refresh(reason) { writable(); return running ? guest.requests.refresh(reason) : Promise.resolve(); },
+    refreshAfterCurrent(reason) { writable(); return running ? guest.requests.refreshAfterCurrent(reason) : Promise.resolve(); },
+    find(shareId) { deliver(); return running ? guest.requests.find(shareId) : null; },
+    directoryRegion: share => guest.requests.directoryRegion(share),
+  };
+
   return {
     receivedShares: {
       state() { deliver(); return guest.state(); },
@@ -272,6 +281,7 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
         deliver();
         return running ? guest.list(options) : [];
       },
+      requests,
     },
     start, close, active: () => guest.snapshot().active,
     refresh() { writable(); if (!running) refused(); return guest.refresh('manual'); },
