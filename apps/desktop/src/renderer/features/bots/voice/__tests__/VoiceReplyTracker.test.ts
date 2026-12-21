@@ -160,6 +160,31 @@ it.each(['~~~', '```', '~~~~', '````'])('keeps prose between separate %s example
   expect(speechText([opening, 'Use `Set<Key>` here.', closing, '<!-- private -->'].join('\n'))).toBe('Use Set<Key> here.');
 });
 
+it('isolates link metadata while reading formatted labels and surrounding prose', () => {
+  expect(speechText('[前言](intro "x<!--") 保留这一句。[结语](final "y-->")')).toBe('前言 保留这一句。结语');
+  const left = "[**Index**](guide(one) 'note <!--')";
+  const right = '[`Row<Id>` and <i>name</i>](index "end -->")';
+  expect(speechText(left + ' through <!-- hidden --> to ' + right)).toBe('Index through to Row<Id> and name');
+  expect(speechText(left + ' through to ' + right)).toBe('Index through to Row<Id> and name');
+  expect(speechText('[![pin](icon) Find](help "x<!--") <b>here</b> [now](doc "y-->")')).toBe('Find here now');
+});
+
+it('does not pair fragments from image titles or link destinations across visible words', () => {
+  expect(speechText('![first](one "x<!--") 继续阅读 ![last](two "y-->")')).toBe('继续阅读');
+  expect(speechText('[north](map<!--) via [south](map-->)')).toBe('north via south');
+  expect(speechText('[](page "x<!--") `Key<T>` [end](page "x-->")')).toBe('Key<T> end');
+});
+
+it('keeps reference labels without reading their definitions or image descriptions', () => {
+  const source = [
+    '[Read][doc] ![diagram][fig] <b>next</b>',
+    '[doc]: notes "a<!--"',
+    'Visible',
+    '[fig]: chart "b-->"',
+  ];
+  expect(speechText(source.join('\n\n'))).toBe('Read next Visible');
+});
+
 it('reads prose and link labels without executing markup or speaking code/image URLs', () => {
   expect(speechText('Start ```omitted``` <b>end</b>')).toBe('Start end');
   expect(

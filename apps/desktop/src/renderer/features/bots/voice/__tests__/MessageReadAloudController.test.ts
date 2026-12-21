@@ -134,6 +134,15 @@ it('plays the explanation between two fenced markup samples', async () => {
   expect(f.api.speak.mock.calls.map(([input]) => input.text)).toEqual(['Keep this paragraph.']);
 });
 
+it('speaks the complete reply between an image title and a link title', async () => {
+  const f = fixture();
+  const replyText = '![badge](icon "marker <!--") 从这里开始，查看[说明](help "marker -->")。';
+  f.api.startPlayback.mockImplementationOnce(async ({ callId }) => ({ callId, replyText }));
+  await f.controller.start('reply', replyText, async () => selection);
+  await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
+  expect(f.api.speak.mock.calls.map(([input]) => input.text)).toEqual(['从这里开始，查看说明。']);
+});
+
 it('keeps HTML comments out of speech between unmatched delimiters in separate blocks', async () => {
   const f = fixture();
   const replyText = 'Before `alpha\r\n\r\n<!-- internal note -->\r\n\r\nomega` after';
