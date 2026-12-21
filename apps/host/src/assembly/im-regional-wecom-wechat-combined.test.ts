@@ -1215,8 +1215,8 @@ async function createCombinedRegistrationFixture(context: TestContext) {
   };
 }
 
-test('combined 49-channel mount yields Desktop writers, hands over WeCom 9 + WeChat 3 + Feishu 2 with single listener and controlled main-process QR', async t => {
-  assert.equal(COMBINED_ENTRIES.length, 49);
+test('combined 50-channel mount yields Desktop writers, hands over WeCom 9 + WeChat 3 + Feishu 2 with single listener and controlled main-process QR', async t => {
+  assert.equal(COMBINED_ENTRIES.length, 50);
   const f = await createCombinedRegistrationFixture(t);
   const ctrl = await f.openControlWindow();
   const desktop = await f.openDesktopClient();
