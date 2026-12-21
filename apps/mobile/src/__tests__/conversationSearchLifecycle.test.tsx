@@ -2,11 +2,20 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildMobileHomePresentation } from '@/session/mobileHome';
+import { remoteSessionStore as store } from '@/session/remoteSessionStore';
 import { HomeViewSession } from '@/session/homeViewSession';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import {
+  cachedHomeSearchOrigins,
+  conversationSearchOriginsFromDeviceModels,
+  createHomeSearchSessionFilter,
+  homeSearchDeviceIdentity,
+  listConversationSearchProjects,
+  nextConversationSearchProjectSelection,
   searchConversationsAcrossDevices,
   shouldReplaceListWithSearchResults,
+  type ConversationSearchDeviceModel,
   type ConversationSearchDeviceOrigin,
 } from '@/session/conversationSearch';
 import type { ConversationSearchRequest, ConversationSearchResponse } from '@cindy/maker-shared/conversation-search';
@@ -17,9 +26,6 @@ vi.mock('react-i18next', async (original) => ({
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({ invoke }),
-}));
-vi.mock('@/session/remoteSessionStore', () => ({
-  remoteSessionStore: { getSessions: () => [] },
 }));
 vi.mock('@/session/conversationSearch', async (original) => ({
   ...(await original<typeof import('@/session/conversationSearch')>()),
@@ -119,6 +125,149 @@ it('retains a project selection until the Home directory is ready', async () => 
   expect(search.projectSelection).toEqual(['mac:/repo']);
   await act(async () => root.render(<Probe retainedState={retainedState} projects={[]} projectsReady />));
   expect(search.projectSelection).toBe('all');
+});
+describe('Home project selection across device directories', () => {
+  let retainedState: HomeViewSession;
+  const device = (deviceId: string, name = 'Studio', state: ConversationSearchDeviceModel['state'] = 'offline') =>
+    ({ deviceId, name, canOpen: state === 'ready', state });
+  const legacy = device('legacy');
+  const current = device('current');
+  const other = device('other', 'Desk');
+  const full = [legacy, current, other];
+  const partial = [current, other];
+  const row = (id: string, workingDir: string) => ({
+    createdAt: '2026-09-01', updatedAt: '2026-09-01', id, title: 'needle ' + id, workingDir, userId: 'u', model: 'x',
+    permissionMode: 'default', fastMode: false, effort: 'medium', workspaceKind: 'project' as const,
+    status: 'active' as const, agentKind: 'cc' as const, userSendAt: null,
+  });
+
+  beforeEach(() => {
+    retainedState = new HomeViewSession();
+    vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
+    store.setDeviceSessions('legacy', 'Studio', [row('x', '/repo')]);
+    store.setDeviceSessions('other', 'Desk', [row('y', '/other')]);
+  });
+  afterEach(() => { store.clear(); });
+
+  async function refresh(devices: typeof full, complete: boolean, revokedDeviceIds = new Set<string>()) {
+    if (complete) store.setDeviceIdentity(devices);
+    store.setDeviceDirectory(devices, complete);
+    const sessions = store.getHomeSessions();
+    const deviceScope = { identity: homeSearchDeviceIdentity(devices, sessions), revokedDeviceIds };
+    const origins = conversationSearchOriginsFromDeviceModels(devices);
+    const cached = cachedHomeSearchOrigins(sessions, devices, {
+      ...deviceScope, rosterState: complete ? 'complete' : 'partial', budgetExpired: false,
+    });
+    const projects = listConversationSearchProjects(sessions,
+      new Set([...origins, ...cached].map(origin => origin.deviceId)), undefined, deviceScope);
+    await act(async () => root.render(<Probe retainedState={retainedState} projects={projects} origins={origins} projectsReady />));
+    const visible = () => {
+      const sessionFilter = createHomeSearchSessionFilter([...origins, ...cached], {}, Date.now(), {
+        projects: search.physicalProjectSelection, projectOptions: projects, deviceScope,
+      });
+      return buildMobileHomePresentation({ devices, sessions, sessionFilter, searchQuery: '' })
+        .projects.flatMap(group => group.sessions.map(item => item.session.id)).sort();
+    };
+    const toggle = (key = projects.find(p => p.workingDir === '/repo')!.key) => {
+      expect(projects.some(project => project.key === key)).toBe(true);
+      act(() => search.setProjectSelection(nextConversationSearchProjectSelection(search.projectSelection, key)));
+    };
+    return { visible, toggle };
+  }
+  async function check(view: Awaited<ReturnType<typeof refresh>>, key: string, expectedHits: string[]) {
+    expect(search.projectSelection).toEqual([key]);
+    expect(view.visible()).toEqual(['x']);
+    act(() => search.setQuery('needle'));
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(search.results.map(result => result.session.id)).toEqual(expectedHits);
+    act(() => search.setQuery(''));
+    expect(view.visible()).toEqual(['x']);
+  }
+
+  it.each(['complete', 'partial'])('keeps a project selected in the %s roster across refreshes', async timing => {
+    const initial = await refresh(full, true);
+    if (timing === 'complete') initial.toggle();
+    const interim = await refresh(partial, false);
+    if (timing === 'partial') interim.toggle();
+    expect(search.scopedOrigins).toEqual([]);
+    await check(interim, 'current:/repo', []);
+    await check(await refresh(full, true), 'legacy:/repo', ['x']);
+    const repeated = await refresh(full, true);
+    await check(repeated, 'legacy:/repo', ['x']);
+    repeated.toggle();
+    expect(search.projectSelection).toBe('all');
+    expect(repeated.visible()).toEqual(['x', 'y']);
+    await refresh(partial, false);
+    expect(search.projectSelection).toBe('all');
+  });
+
+  it('does not add namesakes to a retained project or send its query to another device', async () => {
+    (await refresh(full, true)).toggle();
+    const connected = device('current', 'Studio', 'ready');
+    const twin = device('twin', 'Studio', 'ready');
+    await check(await refresh([connected, other, twin], false), 'legacy:/repo', []);
+    store.setDeviceSessions('current', 'Studio', [row('z', '/repo')]);
+    const merged = await refresh([connected, other], false);
+    await check(merged, 'current:/repo', []);
+    merged.toggle('other:/other');
+    expect(merged.visible()).toEqual(['x', 'y']);
+    merged.toggle('other:/other');
+    await check(await refresh(full, true), 'legacy:/repo', ['x']);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('limits an active query while its physical device is absent and resumes only on that device', async () => {
+    (await refresh(full, true)).toggle();
+    act(() => search.setQuery('needle'));
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(search.results.map(result => result.session.id)).toEqual(['x']);
+    await refresh([device('current', 'Studio', 'ready'), other], false);
+    expect(search.results).toEqual([]);
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(search.results).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+    const restored = await refresh(full, true);
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(search.results.map(result => result.session.id)).toEqual(['x']);
+    act(() => search.setQuery(''));
+    expect(restored.visible()).toEqual(['x']);
+  });
+
+  it('keeps a live selection separate from cached rows sharing its storage key and path', async () => {
+    store.setDeviceSessions('current', 'Studio', [row('z', '/repo')]);
+    (await refresh(full, true)).toggle('current:/repo');
+    const merged = await refresh(partial, true);
+    expect(store.getSessions().filter(s => s.canonicalDeviceId === 'current')).toHaveLength(2);
+    expect(merged.visible()).toEqual(['z']);
+    act(() => search.setQuery('needle'));
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(search.results.map(result => result.session.id)).toEqual(['z']);
+    await refresh(full, true);
+    expect(search.projectSelection).toEqual(['current:/repo']);
+  });
+
+  it('removes only the revoked member from a multi-selection when its display key is reused', async () => {
+    const initial = await refresh(full, true);
+    initial.toggle();
+    initial.toggle('other:/other');
+    store.setDeviceSessions('current', 'Studio', [row('z', '/repo')]);
+    const view = await refresh(partial, false, new Set(['legacy']));
+    expect(search.projectSelection).toEqual(['other:/other']);
+    expect(view.visible()).toEqual(['y']);
+    expect(search.scopedOrigins.map(origin => origin.deviceId)).toEqual(['other']);
+  });
+
+  it.each(['revoked', 'removed', 'disabled'])('drops a %s project without inheriting its display key', async reason => {
+    await refresh(full, true);
+    (await refresh(partial, false)).toggle();
+    store.setDeviceSessions('current', 'Studio', [row('z', '/repo')]);
+    if (reason === 'removed') store.removeDevice('legacy');
+    const devices = reason === 'disabled' ? [device('current', 'Studio', 'remote_disabled'), other] : partial;
+    await refresh(devices, false, new Set(reason === 'revoked' ? ['legacy'] : []));
+    expect(search.projectSelection).toBe('all');
+    await refresh(full, true);
+    expect(search.projectSelection).toBe('all');
+  });
 });
 it('propagates a changed source before the executing device ranks and limits matches', async () => {
   vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);

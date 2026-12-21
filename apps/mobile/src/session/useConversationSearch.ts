@@ -72,6 +72,7 @@ export function useConversationSearch({
   lastActivityFilter: ConversationSearchLastActivityFilter;
   setLastActivityFilter: (value: ConversationSearchLastActivityFilter) => void;
   projectSelection: ConversationSearchProjectSelection;
+  physicalProjectSelection: ConversationSearchProjectSelection;
   setProjectSelection: (value: ConversationSearchProjectSelection) => void;
   lockedWorkingDirs: string[] | null;
   activeFilterCount: number;
@@ -90,14 +91,29 @@ export function useConversationSearch({
   const [agentFilter, setAgentFilter] = useRetainedHomeState<ConversationSearchAgentFilter>(retainedState, 'search.agentFilter', 'all');
   const [lastActivityFilter, setLastActivityFilter] =
     useRetainedHomeState<ConversationSearchLastActivityFilter>(retainedState, 'search.lastActivityFilter', 'all');
-  const [projectSelection, setProjectSelection] = useRetainedHomeState<ConversationSearchProjectSelection>(retainedState, 'search.projectSelection', 'all');
+  const [physicalProjectSelection, setPhysicalProjectSelection] =
+    useRetainedHomeState<ConversationSearchProjectSelection>(retainedState, 'search.projectSelection', 'all');
   const requestSeq = useRef(0);
   const unnamedLabel = t('session.menu.unnamedTitle');
-  const visibleProjectKeys = useMemo(
-    () => (projects ?? []).map((project) => project.key),
-    [projects],
-  );
-  const visibleKey = visibleProjectKeys.join('|');
+  const projectKeys = useMemo(() => new Map(
+    (projects ?? []).map(project => [project.key, project.physicalProjects?.map(member => member.key) ?? [project.key]]),
+  ), [projects]);
+  const projectSelection = useMemo(() => {
+    if (physicalProjectSelection === 'all' || !projectKeys.size) return physicalProjectSelection;
+    const selected = new Set(physicalProjectSelection);
+    return [...projectKeys].filter(([, keys]) => keys.some(key => selected.has(key))).map(([key]) => key);
+  }, [physicalProjectSelection, projectKeys]);
+  const setProjectSelection = useCallback((next: ConversationSearchProjectSelection) => {
+    if (next === 'all') return setPhysicalProjectSelection('all');
+    setPhysicalProjectSelection(previous => {
+      const selected = new Set(previous === 'all' ? [] : previous);
+      return next.flatMap(key => {
+        const keys = projectKeys.get(key) ?? [];
+        const retained = keys.filter(id => selected.has(id));
+        return retained.length ? retained : keys;
+      });
+    });
+  }, [projectKeys, setPhysicalProjectSelection]);
   const lockedDirs = useMemo(
     () => (lockedWorkingDirs?.length ? [...lockedWorkingDirs] : null),
     [lockedWorkingDirs?.join('|') ?? ''],
@@ -107,22 +123,23 @@ export function useConversationSearch({
       () =>
         (lockedDirs
           ? [...origins]
-          : scopedConversationSearchOrigins(origins, projectSelection, projects ?? [])
+          : scopedConversationSearchOrigins(origins, physicalProjectSelection, projects ?? [])
         )
           .map((origin) => ({
             ...origin,
             workingDirs: origin.workingDirs ? [...origin.workingDirs].sort() : null,
           }))
           .sort((a, b) => a.deviceId.localeCompare(b.deviceId)),
-      [lockedDirs, origins, projectSelection, projects],
+      [lockedDirs, origins, physicalProjectSelection, projects],
     ),
     (a, b) => JSON.stringify(a) === JSON.stringify(b),
   );
 
   useEffect(() => {
     if (!projects || !projectsReady) return;
-    setProjectSelection((current) => reconcileConversationSearchProjectSelection(current, visibleProjectKeys));
-  }, [projects, projectsReady, visibleKey, visibleProjectKeys]);
+    const visible = [...projectKeys.values()].flat();
+    setPhysicalProjectSelection(current => reconcileConversationSearchProjectSelection(current, visible));
+  }, [projects, projectsReady, projectKeys, setPhysicalProjectSelection]);
 
   const workingDirs = useMemo(
     () => conversationSearchWorkingDirs({ lockedWorkingDirs: lockedDirs }),
@@ -240,6 +257,7 @@ export function useConversationSearch({
     lastActivityFilter,
     setLastActivityFilter,
     projectSelection,
+    physicalProjectSelection,
     setProjectSelection,
     lockedWorkingDirs: lockedDirs,
     activeFilterCount,

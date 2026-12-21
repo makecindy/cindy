@@ -283,7 +283,6 @@ import {
   conversationSearchOriginsFromDeviceModels,
   createHomeSearchSessionFilter,
   listConversationSearchProjects,
-  scopedConversationSearchOrigins,
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
 import { useConversationSearch, useConversationSearchStatusFilter } from '@/session/useConversationSearch';
@@ -2727,26 +2726,23 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     groupId: currentGroupId || undefined,
   }), [sidebarSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection]);
   const normalizedSearchQuery = searchQuery.trim();
-  const scopedCachedOrigins = useMemo(() => scopedConversationSearchOrigins(
-    cachedSearchOrigins, indexedSearch.projectSelection, searchProjects,
-  ), [cachedSearchOrigins, indexedSearch.projectSelection, searchProjects]);
   const filterWithoutQuery = !normalizedSearchQuery && indexedSearch.activeFilterCount > 0;
   const searchFilterTick = useHomeFilterClock(
     filterWithoutQuery && indexedSearch.lastActivityFilter !== 'all' && screenFocused && active,
   );
   const sharedSearchOwners = ownedSharedTasks.length ? ownedSharedTasks : undefined;
   const homeSearchSessionFilter = useMemo(() => filterWithoutQuery
-    ? createHomeSearchSessionFilter(indexedSearch.scopedOrigins, {
+    ? createHomeSearchSessionFilter(homeSearchOrigins, {
       agentKind: indexedSearch.agentFilter,
       lastActivity: indexedSearch.lastActivityFilter,
       status: searchStatusFilter,
     }, searchFilterTick || Date.now(), {
-      owned: sharedSearchOwners, projects: indexedSearch.projectSelection, cachedOrigins: scopedCachedOrigins,
+      owned: sharedSearchOwners, projects: indexedSearch.physicalProjectSelection, projectOptions: searchProjects,
       deviceScope: searchDeviceScope,
     })
     : undefined,
-  [filterWithoutQuery, indexedSearch.scopedOrigins, indexedSearch.agentFilter,
-    indexedSearch.lastActivityFilter, indexedSearch.projectSelection, sharedSearchOwners, scopedCachedOrigins, searchDeviceScope, searchStatusFilter, searchFilterTick]);
+  [filterWithoutQuery, homeSearchOrigins, indexedSearch.agentFilter,
+    indexedSearch.lastActivityFilter, indexedSearch.physicalProjectSelection, sharedSearchOwners, searchProjects, searchDeviceScope, searchStatusFilter, searchFilterTick]);
   const messageSearchVersion = useRemoteMessageVersion(normalizedSearchQuery.length > 0);
   const searchFilterA11y = t('devices.list.search.filterAria', {
     agent: t(`devices.list.search.filter.agent.${indexedSearch.agentFilter}`),

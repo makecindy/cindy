@@ -54,6 +54,7 @@ export interface ConversationSearchDeviceOrigin {
   deviceId: string;
   deviceName: string | null;
   reachable: boolean;
+  physicalOnly?: boolean;
   workingDirs?: string[] | null;
 }
 
@@ -322,6 +323,7 @@ export function searchCachedDeviceSessions(
   sessions.forEach((session, index) => {
     if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) return;
     if (!sessionBelongsToDevice(session, origin.deviceId)) return;
+    if (origin.physicalOnly && session.deviceLinkDeviceId !== origin.deviceId) return;
     if (!matchesPluginSessionSource(session, request.filters?.pluginSource)) return;
     const alias = !parsed.explicit && projectAliases && (session.companion?.taskProjectDir || session.workspaceKind === 'project')
       ? resolveProjectAliasForSessions([session], projectAliases, origin.deviceId) : undefined;
@@ -487,6 +489,7 @@ export interface ConversationSearchProjectOption {
   deviceId: string;
   deviceName: string | null;
   key: string;
+  physicalProjects?: { deviceId: string; key: string }[];
   title: string;
   workingDir: string;
 }
@@ -552,24 +555,36 @@ export function conversationSearchWorkingDirs(input: {
   return null;
 }
 
+function selectedProjectDirectories(
+  selection: string[],
+  projects: readonly ConversationSearchProjectOption[],
+  target: 'indexed' | 'home',
+) {
+  const selected = new Set(selection);
+  const dirsByDevice = new Map<string, string[]>();
+  for (const project of projects) {
+    for (const { deviceId, key } of project.physicalProjects ?? [project]) {
+      if (!selected.has(key) || (target === 'indexed' && deviceId !== project.deviceId)) continue;
+      const dirs = dirsByDevice.get(deviceId) ?? [];
+      if (!dirs.includes(project.workingDir)) dirs.push(project.workingDir);
+      dirsByDevice.set(deviceId, dirs);
+    }
+  }
+  return dirsByDevice;
+}
+
 export function scopedConversationSearchOrigins(
   origins: readonly ConversationSearchDeviceOrigin[],
   selection: ConversationSearchProjectSelection,
   projects: readonly ConversationSearchProjectOption[],
 ): ConversationSearchDeviceOrigin[] {
   if (selection === 'all') return [...origins];
-  const selected = new Set(selection);
-  const dirsByDevice = new Map<string, string[]>();
-  for (const project of projects) {
-    if (!selected.has(project.key)) continue;
-    const dirs = dirsByDevice.get(project.deviceId) ?? [];
-    if (!dirs.includes(project.workingDir)) dirs.push(project.workingDir);
-    dirsByDevice.set(project.deviceId, dirs);
-  }
+  const dirsByDevice = selectedProjectDirectories(selection, projects, 'indexed');
+  const physicalOnly = projects.some(project => project.physicalProjects);
   return origins.flatMap((origin) => {
     const dirs = dirsByDevice.get(origin.deviceId);
     if (!dirs?.length) return [];
-    return [{ ...origin, workingDirs: dirs }];
+    return [{ ...origin, workingDirs: dirs, ...(physicalOnly && { physicalOnly }) }];
   });
 }
 
@@ -580,6 +595,7 @@ export function createHomeSearchSessionFilter(
   sharing: {
     owned?: readonly SharedTaskListItem[];
     projects: ConversationSearchProjectSelection;
+    projectOptions?: readonly ConversationSearchProjectOption[];
     cachedOrigins?: readonly ConversationSearchDeviceOrigin[];
     deviceScope?: HomeSearchDeviceScope;
   },
@@ -588,6 +604,11 @@ export function createHomeSearchSessionFilter(
   const filtersByDevice = new Map([...origins, ...(sharing.cachedOrigins ?? [])].map(({ deviceId, workingDirs }) => [
     deviceId, createConversationSearchSessionFilter({ ...filters, workingDirs }, now),
   ]));
+  const projectFilters = sharing.projects !== 'all' && sharing.projectOptions
+    ? new Map([...selectedProjectDirectories(sharing.projects, sharing.projectOptions, 'home')].map(([id, workingDirs]) => [
+      id, createConversationSearchSessionFilter({ workingDirs }, now),
+    ]))
+    : null;
   const sharedFilter = sharing.projects === 'all'
     ? createConversationSearchSessionFilter(filters, now)
     : null;
@@ -595,7 +616,11 @@ export function createHomeSearchSessionFilter(
     const deviceId = homeSearchDeviceKey(session, sharing.deviceScope);
     if (!deviceId) return false;
     const deviceFilter = filtersByDevice.get(deviceId);
-    if (deviceFilter) return deviceFilter(session);
+    if (deviceFilter) {
+      const physicalId = session.deviceLinkDeviceId;
+      if (projectFilters && (!physicalId || !projectFilters.get(physicalId)?.(session))) return false;
+      return deviceFilter(session);
+    }
     if (sharedFilter && isSharedHomeSession(session, ownedKeys)) return sharedFilter(session);
     return false;
   };
@@ -610,7 +635,7 @@ export function listConversationSearchProjects(
   const byKey = new Map<string, ConversationSearchProjectOption>();
   const groupedSessions = new Map<string, typeof sessions[number][]>();
   for (const session of sessions) {
-    if (session.orcaRole === 'worker') continue;
+    if (session.orcaRole === 'worker' || (deviceScope && !session.deviceLinkDeviceId)) continue;
     const deviceId = homeSearchDeviceKey(session, deviceScope, 'display');
     if (!deviceId || (deviceIds && !deviceIds.has(deviceId))) continue;
     if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) continue;
@@ -635,10 +660,13 @@ export function listConversationSearchProjects(
       workingDir: dirKey,
     });
   }
-  if (projectAliases) {
-    for (const [key, project] of byKey) {
-      project.title = resolveProjectAliasForSessions(groupedSessions.get(key) ?? [], projectAliases) ?? project.title;
+  for (const [key, project] of byKey) {
+    const members = groupedSessions.get(key) ?? [];
+    if (deviceScope) {
+      const physicalIds = new Set(members.flatMap(row => row.deviceLinkDeviceId ? [row.deviceLinkDeviceId] : []));
+      project.physicalProjects = [...physicalIds].map(deviceId => ({ deviceId, key: `${deviceId}:${project.workingDir}` }));
     }
+    if (projectAliases) project.title = resolveProjectAliasForSessions(members, projectAliases) ?? project.title;
   }
   return [...byKey.values()].sort((a, b) => (
     a.title.localeCompare(b.title) || a.deviceId.localeCompare(b.deviceId) || a.key.localeCompare(b.key)
