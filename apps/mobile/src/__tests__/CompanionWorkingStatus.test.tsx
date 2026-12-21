@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import ts from 'typescript';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
@@ -6,8 +9,11 @@ import { expect, it, vi } from 'vitest';
 import type { RemoteSessionReconnectAttempt } from '../session/remoteSessionStore';
 import type { RemoteMessage } from '../session/types';
 const h = vi.hoisted(() => ({ activity: { phase: 'running', workingPhase: 'reading-memory' } as Record<string, string>, invoke: vi.fn(), listener: () => {},
-  epoch: 1, cachedBotId: '' }));
-vi.mock('react-native', () => ({ ActivityIndicator: () => null, View: 'div', StyleSheet: { create: (v: unknown) => v } }));
+  epoch: 1, cachedBotId: '', os: 'ios', announce: vi.fn(), announceQueued: vi.fn(), routeFocused: true,
+  rowProps: [] as Array<{ index: number; focused?: unknown }> }));
+vi.mock('react-native', () => ({ ActivityIndicator: () => null, View: 'div', StyleSheet: { create: (v: unknown) => v },
+  AccessibilityInfo: { announceForAccessibility: h.announce, announceForAccessibilityWithOptions: h.announceQueued },
+  Platform: { get OS() { return h.os; } } }));
 vi.mock('@/components/AppText', () => ({ Text: 'span' }));
 vi.mock('@/theme', () => ({ spacing: {}, typeScale: {}, lineHeight: {}, useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('../session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: { text: string }) => text }));
@@ -31,7 +37,30 @@ vi.mock('../session/remoteSessionStore', () => ({ remoteSessionStore: {
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: () => null }));
 vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
-import { useCompanionDisplayResource, useCompanionWorkingLabel } from '../session/CompanionWorkingStatus';
+import { CompanionWorkingStatus, useCompanionDisplayResource, useCompanionWorkingLabel } from '../session/CompanionWorkingStatus';
+const screen = ts.createSourceFile('screen.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'),
+  ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const screenContent = screen.statements.find((node): node is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(node) && node.name?.text === 'SessionScreenContent');
+const screenRows: ts.JsxSelfClosingElement[] = [];
+(function collect(node: ts.Node) {
+  if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(screen) === 'CompanionWorkingStatus') screenRows.push(node);
+  ts.forEachChild(node, collect);
+})(screen);
+const screenRowFocus = screenRows.map(row => {
+  const focus = row.attributes.properties.find((node): node is ts.JsxAttribute =>
+    ts.isJsxAttribute(node) && node.name.getText(screen) === 'focused');
+  const expression = focus?.initializer && ts.isJsxExpression(focus.initializer) ? focus.initializer.expression : undefined;
+  const declaration = screenContent?.body?.statements.find(node => ts.isVariableStatement(node)
+    && node.declarationList.declarations.some(decl => ts.isIdentifier(decl.name) && decl.name.text === expression?.getText(screen)));
+  return { declaration: declaration && expression ? declaration.getText(screen) : '', attribute: focus ? focus.getText(screen) : '' };
+});
+const screenRowSource = ts.transpileModule(`function ScreenRow() {
+  ${[...new Set(screenRowFocus.map(row => row.declaration))].filter(Boolean).join('\n  ')}
+  return [${screenRowFocus.map((row, index) => `<Capture index={${index}} ${row.attribute} />`).join(', ')}];
+}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
+const ScreenRow = new Function('React', 'useIsFocused', 'Capture', `${screenRowSource}; return ScreenRow;`)(
+  { createElement }, () => h.routeFocused, (props: { index: number; focused?: unknown }) => { h.rowProps[props.index] = props; return null; });
 const messages: RemoteMessage[] = [];
 function Probe({ retry = null, recoveryLabel }: { retry?: RemoteSessionReconnectAttempt | null; recoveryLabel?: string }) {
   return useCompanionWorkingLabel({ sessionId: 'chat', deviceId: 'host', botId: 'bot', active: true, messages, reconnectAttempt: retry, recoveryLabel });
@@ -166,4 +195,92 @@ it('retries a lost caption once per reconnect and keeps a delivered caption', as
     expect(h.invoke).toHaveBeenCalledTimes(2);
     expect(node.textContent).toBe('Opening your notes');
   } finally { h.epoch = 1; await act(async () => root.unmount()); }
+});
+
+function announced(): string[] {
+  return [...h.announce.mock.calls, ...h.announceQueued.mock.calls].map(call => String(call[0]));
+}
+
+it('announces a changed working label to VoiceOver once and stays silent for the first and the repeated label', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  h.os = 'ios'; h.announce.mockReset(); h.announceQueued.mockReset();
+  const node = document.createElement('div'); const root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Reading memory' })));
+    expect(node.textContent).toBe('Reading memory');
+    expect(announced()).toEqual([]);
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Replying' })));
+    expect(node.textContent).toBe('Replying');
+    expect(announced()).toEqual(['Replying']);
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Replying' })));
+    expect(announced()).toEqual(['Replying']);
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Reading memory' })));
+    expect(announced()).toEqual(['Replying', 'Reading memory']);
+  } finally { await act(async () => root.unmount()); h.os = 'ios'; }
+});
+
+it('queues each announcement behind the speech VoiceOver is already producing', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  h.os = 'ios'; h.announce.mockReset(); h.announceQueued.mockReset();
+  const node = document.createElement('div'); const root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Reading memory' })));
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Replying' })));
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Searching files' })));
+    expect(h.announceQueued).toHaveBeenCalledWith('Replying', { queue: true });
+    expect(h.announceQueued).toHaveBeenCalledTimes(2);
+    expect(h.announceQueued).toHaveBeenLastCalledWith('Searching files', { queue: true });
+    expect(h.announce).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); h.os = 'ios'; }
+});
+
+it('stays silent while the chat route is covered, remembers the missed labels and does not replay them on return', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  h.os = 'ios'; h.announce.mockReset(); h.announceQueued.mockReset();
+  const node = document.createElement('div'); const root = createRoot(node);
+  const show = (label: string, focused: boolean) => act(async () => root.render(createElement(CompanionWorkingStatus, { label, focused })));
+  try {
+    await show('Reading memory', true);
+    await show('Reading memory', false);
+    expect(node.textContent).toBe('Reading memory');
+    await show('Replying', false);
+    expect(node.textContent).toBe('Replying');
+    expect(announced()).toEqual([]);
+    await show('Searching files', false);
+    expect(announced()).toEqual([]);
+    await show('Searching files', true);
+    expect(announced()).toEqual([]);
+    await show('Writing the answer', true);
+    expect(announced()).toEqual(['Writing the answer']);
+    await show('Reading memory', false);
+    expect(announced()).toEqual(['Writing the answer']);
+  } finally { await act(async () => root.unmount()); h.os = 'ios'; }
+});
+
+it('feeds every session screen row the route focus that screen reads for its own back handling', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  h.rowProps = [];
+  const node = document.createElement('div'); const root = createRoot(node);
+  try {
+    h.routeFocused = false;
+    await act(async () => root.render(createElement(ScreenRow)));
+    expect(h.rowProps.length).toBeGreaterThan(0);
+    expect(h.rowProps.map(props => props.focused)).toEqual(h.rowProps.map(() => false));
+    h.routeFocused = true;
+    await act(async () => root.render(createElement(ScreenRow)));
+    expect(h.rowProps.map(props => props.focused)).toEqual(h.rowProps.map(() => true));
+  } finally { await act(async () => root.unmount()); h.routeFocused = true; }
+});
+
+it('keeps the polite live region on Android and leaves the announcement to it', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  h.os = 'android'; h.announce.mockReset(); h.announceQueued.mockReset();
+  const node = document.createElement('div'); const root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Reading memory' })));
+    await act(async () => root.render(createElement(CompanionWorkingStatus, { label: 'Replying' })));
+    expect(node.textContent).toBe('Replying');
+    expect(node.firstElementChild?.getAttribute('accessibilityliveregion')).toBe('polite');
+    expect(announced()).toEqual([]);
+  } finally { await act(async () => root.unmount()); h.os = 'ios'; }
 });

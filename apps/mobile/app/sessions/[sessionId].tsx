@@ -7203,6 +7203,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionWorkingLabel = useCompanionWorkingLabel({ sessionId, deviceId, botId: companionDisplay?.ref.id ?? '',
     active: companionChat && (showComposerActivity || !!pendingRecoveryStatus), messages,
     reconnectAttempt: remoteSessionRunStatus.reconnectAttempt, recoveryLabel: pendingRecoveryStatus?.label });
+  const companionStatusFocused = useIsFocused();
   const companionAvatarData = companionDisplay?.display.avatar;
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
   const companionOnline = !showCachedHistoryNotice && !remoteUnavailableReason;
@@ -15107,6 +15108,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   <CompanionWorkingStatus
                     key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
                     label={preparationLabel ?? companionWorkingLabel}
+                    focused={companionStatusFocused}
                     avatar={companionPortrait(COMPANION_STATUS_AVATAR_SIZE)}
                   />
                 </View>

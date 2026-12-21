@@ -1,6 +1,6 @@
 import { useCompanionGenerationCopy } from './useCompanionGenerationCopy';
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AccessibilityInfo, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isCompactingWorkingStatus, readWorkingPhase } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
@@ -71,8 +71,16 @@ export function useCompanionWorkingLabel({ sessionId, deviceId, botId, active, m
 
 export const COMPANION_STATUS_AVATAR_SIZE = 20;
 
-export function CompanionWorkingStatus({ label, avatar }: { label: string | null; avatar?: ReactNode }) {
+export function CompanionWorkingStatus({ label, avatar, focused = true }: {
+  label: string | null; avatar?: ReactNode; focused?: boolean;
+}) {
   const styles = useThemedStyles(makeStyles);
+  const lastLabel = useRef(label);
+  useEffect(() => {
+    if (label === lastLabel.current) return;
+    lastLabel.current = label;
+    if (label && focused && Platform.OS === 'ios') AccessibilityInfo.announceForAccessibilityWithOptions(label, { queue: true });
+  }, [focused, label]);
   if (!label) return null;
   return <View style={styles.row} accessibilityLiveRegion="polite" testID="companion.workingStatus">
     {avatar ? <View style={styles.avatar}>{avatar}<CompanionPresenceRing active width={1.5} /></View> : null}
