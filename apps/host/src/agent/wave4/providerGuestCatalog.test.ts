@@ -275,6 +275,8 @@ test('two native documents share one confirmed guest until the last retirement',
   assert.equal(f.service.receivedShares.requests.notifies(), false);
   f.hold();
   assert.throws(() => f.service.receivedShares.requests.session());
+  await f.service.receivedShares.requests.refresh('approved');
+  await f.service.receivedShares.requests.refreshAfterCurrent('left');
   f.resume();
   assert.equal(f.upstream.hits, 1);
   await f.a.retire();

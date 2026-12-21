@@ -267,8 +267,10 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
   const requests: typeof guest.requests = {
     notifies: () => guest.requests.notifies(),
     session() { writable(); if (!running) refused(); return guest.requests.session(); },
-    refresh(reason) { writable(); return running ? guest.requests.refresh(reason) : Promise.resolve(); },
-    refreshAfterCurrent(reason) { writable(); return running ? guest.requests.refreshAfterCurrent(reason) : Promise.resolve(); },
+    // Refreshes follow writes the server already accepted: while held or retired they are skipped (resume
+    // refreshes) instead of throwing, so an accepted leave or approval is not reported as failed.
+    refresh(reason) { return running && valid(writable) ? guest.requests.refresh(reason) : Promise.resolve(); },
+    refreshAfterCurrent(reason) { return running && valid(writable) ? guest.requests.refreshAfterCurrent(reason) : Promise.resolve(); },
     find(shareId) { deliver(); return running ? guest.requests.find(shareId) : null; },
     directoryRegion: share => guest.requests.directoryRegion(share),
   };

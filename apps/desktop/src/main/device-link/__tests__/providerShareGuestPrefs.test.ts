@@ -64,8 +64,9 @@ describe('provider share guest prefs', () => {
     await setProviderShareCredentialConsent('probe', 'cn', true, () => { checks++; });
     await forgetProviderShareGuestPrefs('probe');
     expect(checks).toBeGreaterThan(2);
+    const checksBeforeRename = checks;
     const before = fs.readFileSync(file(), 'utf8');
-    for (let failAt = 1; failAt < checks; failAt++) {
+    for (let failAt = 1; failAt <= checksBeforeRename; failAt++) {
       let seen = 0;
       const guard = () => { if (++seen === failAt) throw createIpcError('PRECONDITION_FAILED', 'held'); };
       await expect(setProviderShareCredentialConsent('blocked', 'cn', true, guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
@@ -76,6 +77,20 @@ describe('provider share guest prefs', () => {
       expect(fs.readFileSync(file(), 'utf8')).toBe(before);
     }
     await forgetProviderShareGuestPrefs('kept', () => {});
+    expect(stored().shares).toEqual({});
+  });
+
+  it('does not report a committed write as failed when the guard trips after the file was replaced', async () => {
+    let held = false;
+    const rename = fsp.rename.bind(fsp);
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async (...args) => { await rename(...args); held = true; });
+    const guard = () => { if (held) throw createIpcError('PRECONDITION_FAILED', 'held'); };
+    await setProviderShareCredentialConsent('late', 'cn', true, guard);
+    expect(stored().shares).toEqual({ late: { region: 'cn', skipCredentialConsent: true } });
+    expect(isProviderShareCredentialConsentSkipped('late')).toBe(true);
+    held = false;
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async (...args) => { await rename(...args); held = true; });
+    await forgetProviderShareGuestPrefs('late', guard);
     expect(stored().shares).toEqual({});
   });
 
