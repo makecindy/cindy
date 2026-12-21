@@ -432,10 +432,11 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
   });
 
   it.each([
-    { reason: 'sdk_stream_crashed', compact: false, expected: 120 },
-    { reason: 'remote_daemon_closed', compact: false, expected: 120 },
-    { reason: 'sdk_stream_crashed', compact: true, expected: 80 },
-  ])('settles the deferred main context on $reason (compact: $compact)', async ({ reason, compact, expected }) => {
+    { reason: 'sdk_stream_crashed', before: 'none', expected: 120 },
+    { reason: 'remote_daemon_closed', before: 'none', expected: 120 },
+    { reason: 'sdk_stream_crashed', before: 'compact_boundary', expected: 80 },
+    { reason: 'sdk_stream_crashed', before: 'api_retry', expected: 120 },
+  ])('settles the deferred main context on $reason (prior event: $before)', async ({ reason, before, expected }) => {
     const { handle, stream, events, collected } = await startCrashableSession();
     await handle.send({ type: 'user', content: 'hello' });
     const send = (event: object, parentToolUseId: string | null = null) =>
@@ -445,13 +446,16 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
     send({ type: 'message_start', message: { id: 'main', usage: { input_tokens: 120 } } });
     send({ type: 'message_delta', usage: { output_tokens: 2 } });
     send({ type: 'message_start', message: { id: 'child', usage: { input_tokens: 40 } } }, 'tool-1');
-    if (compact) stream.emit({ type: 'system', subtype: 'compact_boundary', compact_metadata: { post_tokens: 80 } });
+    if (before === 'compact_boundary') stream.emit({ type: 'system', subtype: before, compact_metadata: { post_tokens: 80 } });
+    if (before === 'api_retry') stream.emit({ type: 'system', subtype: before });
     if (reason === 'sdk_stream_crashed') stream.fail(new Error('SDK stream crashed'));
     else stream.end();
     await withTimeout(collected, 'synthetic turn should finish');
 
     const statuses = events.filter(event => event.type === 'status').map(event => event.data);
-    expect(statuses.findLast(data => (data as { isRunning?: boolean }).isRunning)).toMatchObject({ contextTokens: 700 });
+    expect(statuses.findLast(data => (data as { isRunning?: boolean }).isRunning)).toMatchObject({
+      contextTokens: before === 'api_retry' ? 120 : 700,
+    });
     if (reason === 'sdk_stream_crashed') {
       expect(statuses.at(-1)).toMatchObject({ status: 'Done', contextTokens: expected });
     }

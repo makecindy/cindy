@@ -116,7 +116,7 @@ export interface RuntimeState {
   activeUsageSegmentByParent: Map<string, string>;
   usageSegmentIdByRequest: Map<string, { segmentId: string; generation: number }>;
   mainOpenRequest: { requestId?: string; sawAssistant: boolean } | null;
-  settleMainRequestContext(tracker: UsageTracker): boolean;
+  settleMainRequestContext(tracker: UsageTracker): UsageSnapshot | undefined;
   activeUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   pendingUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   toolResultBatchSeq: number;
@@ -145,14 +145,15 @@ export function newRuntimeState(): RuntimeState {
     usageSegmentIdByRequest: new Map(),
     mainOpenRequest: null,
     settleMainRequestContext(tracker) {
-      if (!this.mainOpenRequest) return false;
+      if (!this.mainOpenRequest) return;
       const segmentId = this.activeUsageSegmentByParent.get(CLAUDE_MAIN_USAGE_PARENT);
       this.activeUsageSegmentByParent.delete(CLAUDE_MAIN_USAGE_PARENT);
       this.mainOpenRequest = null;
-      if (!segmentId) return false;
+      if (!segmentId) return;
       const previousContext = tracker.snapshot().contextTokens;
       tracker.settleStreamContext(segmentId);
-      return tracker.snapshot().contextTokens !== previousContext;
+      const settled = tracker.snapshot();
+      return settled.contextTokens !== previousContext ? settled : undefined;
     },
     activeUsagePriceVariantByParent: new Map(),
     pendingUsagePriceVariantByParent: new Map(),
@@ -211,7 +212,21 @@ function settleMainRequest(ctx: TranslateContext): boolean {
   if (ctx.rt.mainOpenRequest?.sawAssistant && !mainActiveSegmentHasOutput(ctx)) {
     noteClaudeParentStreamedOutputIncomplete(ctx.rt.generation);
   }
-  return ctx.rt.settleMainRequestContext(ctx.tracker);
+  return ctx.rt.settleMainRequestContext(ctx.tracker) !== undefined;
+}
+
+function finishStreamRequest(
+  queue: EventQueue,
+  ctx: TranslateContext,
+  parentToolUseId: string | undefined,
+  reason: 'message_stop' | 'api_retry',
+): void {
+  if (!parentToolUseId && settleMainRequest(ctx)) publishLiveStatus(queue, ctx, true);
+  if (reason === 'api_retry') {
+    const parentKey = parentToolUseId ?? CLAUDE_MAIN_USAGE_PARENT;
+    clearUsageSegmentRequestsForParent(ctx, parentKey);
+    ctx.rt.activeUsageSegmentByParent.delete(parentKey);
+  }
 }
 
 function clearUsageSegmentRequestsForParent(ctx: TranslateContext, parentStreamKey: string): void {
@@ -1146,12 +1161,10 @@ function handleSystem(
   }
   if (msg.subtype === 'api_retry') {
     ctx.rt.generation.tokenSpeed.pause();
-    const retryParentId = msg.parent_tool_use_id;
-    const retryParentKey = typeof retryParentId === 'string' && retryParentId
-      ? retryParentId
-      : CLAUDE_MAIN_USAGE_PARENT;
-    clearUsageSegmentRequestsForParent(ctx, retryParentKey);
-    ctx.rt.activeUsageSegmentByParent.delete(retryParentKey);
+    const retryParentId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
+      ? msg.parent_tool_use_id
+      : undefined;
+    finishStreamRequest(queue, ctx, retryParentId, 'api_retry');
     const previous = ctx.turn.pendingApiError;
     if (retryParentId && (ctx.turn.pendingRefusalFallback || previous?.refusalFallbackError)) return;
     const hasAssistantEnvelope = previous?.agentMeta !== undefined;
@@ -2008,7 +2021,7 @@ function handleStreamEvent(
   }
 
   if (event.type === 'message_stop') {
-    if (!parentToolUseId && settleMainRequest(ctx)) publishLiveStatus(queue, ctx, true);
+    finishStreamRequest(queue, ctx, parentToolUseId, 'message_stop');
     return;
   }
 

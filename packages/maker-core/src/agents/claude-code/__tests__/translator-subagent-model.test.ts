@@ -94,6 +94,7 @@ describe('Claude Code request context at settlement', () => {
 
   it.each([
     { name: 'message_stop', boundary: { type: 'stream_event', event: { type: 'message_stop' } } },
+    { name: 'api_retry', boundary: { type: 'system', subtype: 'api_retry' } },
     { name: 'next start', boundary: { type: 'stream_event', event: { type: 'message_start', message: { id: 'next' } } } },
     { name: 'next assistant', boundary: { type: 'assistant', message: { id: 'next', content: [{ type: 'text', text: 'ok' }] } } },
     { name: 'result', boundary: { type: 'result', result: 'ok' } },
@@ -107,9 +108,10 @@ describe('Claude Code request context at settlement', () => {
     send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', usage: { input_tokens: 120 } } } });
     send({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 2 } } });
     send({ type: 'stream_event', parent_tool_use_id: 'child', event: { type: 'message_stop' } });
+    if (name === 'api_retry') send({ ...boundary, parent_tool_use_id: 'child' });
     expect(ctx.tracker.snapshot().contextTokens).toBe(700);
     send(boundary);
-    if (name === 'message_stop') send(boundary);
+    if (name === 'message_stop' || name === 'api_retry') send(boundary);
 
     expect(ctx.tracker.snapshot().contextTokens).toBe(120);
     const events = await collect(queue);
@@ -121,7 +123,7 @@ describe('Claude Code request context at settlement', () => {
     expect(ctx.onUsageUpdate.mock.calls).toEqual([[700, 1_024], [120, 1_024]]);
   });
 
-  it('uses the last main prompt at stream end when only output deltas arrive', async () => {
+  it.each(['message_stop', 'api_retry'])('uses the last main prompt at result after output-only deltas and %s', async (boundary) => {
     const ctx = createCtx();
     const queue = createAsyncQueue<AgentEvent>();
     const stream = (event: object) => translateSdkMessage({ type: 'stream_event', event }, queue, ctx);
@@ -130,13 +132,17 @@ describe('Claude Code request context at settlement', () => {
     stream({ type: 'message_stop' });
     stream({ type: 'message_start', message: { id: 'next', usage: { input_tokens: 120 } } });
     stream({ type: 'message_delta', usage: { output_tokens: 2 } });
-    stream({ type: 'message_stop' });
+    if (boundary === 'api_retry') translateSdkMessage({ type: 'system', subtype: 'api_retry' }, queue, ctx);
+    else stream({ type: 'message_stop' });
     translateSdkMessage({ type: 'result', result: 'ok', num_turns: 2, usage: {
       input_tokens: 620, cache_read_input_tokens: 200, output_tokens: 3,
     } }, queue, ctx);
 
     const events = await collect(queue);
     expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: 120 });
+    expect(events.find(event => event.type === 'done')?.data).toMatchObject({
+      usageSegments: [{ inputTokens: 500, outputTokens: 1 }, { inputTokens: 120, outputTokens: 2 }],
+    });
   });
 
   it.each([

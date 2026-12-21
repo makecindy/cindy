@@ -2074,6 +2074,37 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     await handle.close();
   });
 
+  it.each([
+    { input: 120_000, first: 'follow-up' },
+    { input: 600_000, first: '/compact' },
+  ])('uses the settled context after stopping a steered turn with $input input tokens', async ({ input, first }) => {
+    const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
+    try {
+      await handle.send({ type: 'user', content: 'start' });
+      const stream = (event: object) => firstQuery.stream.emit({ type: 'stream_event', event });
+      stream({ type: 'message_start', message: { id: 'first', usage: { input_tokens: 700_000 } } });
+      stream({ type: 'message_stop' });
+      stream({ type: 'message_start', message: { id: 'next', usage: { input_tokens: input } } });
+      stream({ type: 'message_delta', usage: { output_tokens: 2 } });
+      await vi.waitFor(() => expect(handle.getUsageSnapshot()).toMatchObject({
+        tokenUsage: 700_000 + input + 2, contextTokens: 700_000,
+      }));
+      await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer' });
+      await handle.abort();
+      expect(handle.getUsageSnapshot().contextTokens).toBe(input);
+
+      sdkMock.query.mockReturnValue(createFakeQuery());
+      await handle.send({ type: 'user', content: 'follow-up' });
+      const { prompt } = sdkMock.query.mock.calls[1]![0] as {
+        prompt: AsyncIterable<{ message: { content: unknown } }>;
+      };
+      const messages = prompt[Symbol.asyncIterator]();
+      expect((await messages.next()).value.message.content).toBe(first);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('rebuild replays auto-compact when a large→small window switch crossed the threshold during rewind', async () => {
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     const eventIterator = handle.events()[Symbol.asyncIterator]();
@@ -2995,6 +3026,13 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     expect((await promptIter.next()).value?.message?.content).toBe('eager-drained but should be cancelled');
     expect(rebuildArgs.prompt.pending).toBe(0);
 
+    secondQuery.stream.emit({
+      type: 'stream_event',
+      event: { type: 'message_start', message: { id: 'bridge', usage: { input_tokens: 120_000 } } },
+    });
+    await vi.waitFor(() => expect(handle.getUsageSnapshot()).toMatchObject({
+      tokenUsage: 120_000, contextTokens: 400_000,
+    }));
     await handle.abort();
 
     expect(secondQuery.interrupt).not.toHaveBeenCalled();

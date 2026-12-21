@@ -3054,7 +3054,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const snapshot = bridgeCompactUsageSnapshot;
       bridgeCompactUsageSnapshot = null;
       if (!snapshot || !autoCompactController) return;
-      autoCompactController.onUsageUpdate(snapshot.contextTokens, snapshot.contextWindow);
+      settleSyntheticRequest(snapshot);
       log.debug('bridge rollback restored auto-compact usage snapshot', {
         reason,
         ratio: Number(snapshot.ratio.toFixed(3)),
@@ -4289,13 +4289,19 @@ export class ClaudeCodeAgent extends BaseAgent {
       bridgeSuppressedDoneData = { ...(data as Record<string, unknown>) };
     }
 
+    function settleSyntheticRequest(rollback?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>): void {
+      const settled = runtimeState.settleMainRequestContext(usageTracker);
+      const snapshot = rollback ?? settled;
+      if (snapshot) autoCompactController?.onUsageUpdate(snapshot.contextTokens, snapshot.contextWindow);
+    }
+
     function attachUnsettledUsageToSyntheticDone(
       doneData?: Record<string, unknown>,
     ): Record<string, unknown> | undefined {
       if (doneData && (doneData.modelUsage !== undefined || doneData.usageSegments !== undefined)) {
         return doneData;
       }
-      runtimeState.settleMainRequestContext(usageTracker);
+      settleSyntheticRequest();
       const turnUsageSegments = usageTracker.getTurnUsageSegments();
       if (turnUsageSegments.length === 0) return doneData;
       const turnTotals = usageTracker.getTurnUsage();
