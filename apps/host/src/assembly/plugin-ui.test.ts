@@ -28,6 +28,9 @@ import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js'
 import { createGhostPageBridge } from '../../../desktop/src/shared/ghostPageBridge.js';
 import { MCP_APPS_INVOKE } from '../../../desktop/src/shared/mcpApps.js';
 import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../../../desktop/src/shared/officialModelPaging.js';
+import { marketInstallReply } from '../agent/wave4/marketInstallRuntimeCore.js';
+import { WAVE4_MARKET_INSTALL_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/marketInstalls.js';
+import { checkHostIpcValue } from '../../../../packages/maker-shared/src/hostIpcRegistry.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWindowKeyBinding, receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
@@ -146,7 +149,7 @@ async function createFixture(context: TestContext) {
       },
     },
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>', 'ui/view.html': '<p>view</p>' });
-  const installed = await manager.install(await archive('1.0.0'), { namespace: 'local', uiCapabilityApproved: true });
+  const installed = await manager.install(await archive('1.0.0'), { namespace: 'local', uiCapabilityApproved: true, approvedSessionBadges: ['cache'] });
   assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
 
@@ -416,12 +419,21 @@ async function createFixture(context: TestContext) {
   }
 
   return {
-    id, manager, runtime, state, delivered, archive, attachPage,
+    id, manager, runtime, state, delivered, archive, attachPage, installedGhost: installed.ghost,
     get bridge() { return bridge!; },
     openWindow, openDesktop, restartHost, settle, until, hostCalls,
     raw: (payload: unknown) => page.send('send', payload),
   };
 }
+
+test('market install replies keep badge grants on the Host for both existing channels', async t => {
+  const { installedGhost } = await createFixture(t);
+  const reply = marketInstallReply({ ghost: installedGhost });
+  for (const entry of WAVE4_MARKET_INSTALL_IPC) {
+    assert.equal(checkHostIpcValue(entry.result, reply), null);
+  }
+  assert.deepEqual(installedGhost.approvedSessionBadges, ['cache']);
+});
 
 test('the Host relays badge deadlines and tones only to the requested session', async t => {
   const f = await createFixture(t);

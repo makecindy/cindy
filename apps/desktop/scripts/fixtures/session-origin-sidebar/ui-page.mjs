@@ -11,7 +11,7 @@ export default {
       partial: "import { makerChatStore as real } from './src/renderer/lib/makerChatStore'; export const makerChatStore = { ...real, ensureInitialMessages() {} };",
     },
     'src/renderer/cindy-brain/useInstalledGhosts': {
-      partial: `const plugins = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'fixture' },
+      partial: `const plugins = [{ enabled: true, approvedSessionBadges: ['cache'], dir: '/fixture', approval: { state: 'approved', revision: 'fixture' },
         manifest: { schemaVersion: 3, id: 'cache', name: '缓存助手', kind: 'chip', entry: 'main.js', version: '1', tools: [],
           mcpApps: { ui: { resources: [{ uri: 'ui://cache', file: 'cache.html' }], tools: {} },
             host: { contributions: [{ id: 'cache', title: '缓存', position: 'session.badge', kind: 'status' }] } } } }];
