@@ -63,7 +63,7 @@ describe('native message image lookup', () => {
   it('passes the exact resource owner to the existing downloader', async () => {
     expect(await read()).toEqual([{ url: 'cindy-media://image' }]);
     expect(downloadMock).toHaveBeenCalledWith('om_image', [
-      expect.objectContaining({ kind: 'image', imageKey: 'img_key' }),
+      { kind: 'image', imageKey: 'img_key', messageId: 'om_image' },
     ]);
   });
 
@@ -233,6 +233,36 @@ describe('native message image lookup', () => {
         imageKey: `img_${i + 1}`,
         messageId: 'om_bundle',
       })),
+    );
+  });
+
+  it('stops both nested and outer reads when a fetched post fills the image limit', async () => {
+    const imageKeys = ['img_1', 'img_2', 'img_3', 'img_4', 'img_extra'];
+    const nested = (message_id: string, upper_message_id: string) => ({
+      message_id, upper_message_id, msg_type: 'merge_forward', chat_id: 'oc_other',
+    });
+    larkMocks.request
+      .mockResolvedValueOnce({ code: 0, data: { items: [
+        { message_id: 'om_bundle', chat_id: 'oc_chat', thread_id: 'omt_topic', msg_type: 'merge_forward' },
+        nested('om_first', 'om_bundle'),
+        nested('om_outer_tail', 'om_bundle'),
+      ] } })
+      .mockResolvedValueOnce({ code: 0, data: { items: [
+        {
+          message_id: 'om_post', upper_message_id: 'om_first', msg_type: 'post',
+          body: { content: JSON.stringify({ content: [imageKeys.map(image_key => ({ tag: 'img', image_key }))] }) },
+        },
+        nested('om_inner_tail', 'om_first'),
+      ] } });
+
+    await read('om_bundle');
+    expect(larkMocks.request.mock.calls.map(([request]) => request.url)).toEqual([
+      'open-apis/im/v1/messages/om_bundle',
+      'open-apis/im/v1/messages/om_first',
+    ]);
+    expect(downloadMock).toHaveBeenCalledWith(
+      'om_bundle',
+      imageKeys.slice(0, 4).map(imageKey => ({ kind: 'image', imageKey, messageId: 'om_bundle' })),
     );
   });
 
