@@ -295,6 +295,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     touchCursorVisible = false;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const cursorImage = find("cursor-image");
+  const MAX_PENDING_INPUTS = 64;
   let pending = [],
     pendingSince = 0,
     sending = false,
@@ -367,25 +368,28 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     queue({ kind: "key", code, down: false });
     flush();
   }
-  function commitKeyboard(pastedText) {
-    if (!keyboardEnabled || !control || composing) return;
-    const text = pastedText ?? keyboardInput.value.replace(keyboardSentinel, "");
-    if (text) {
-      let chunk = "";
-      let encodedLength = 0;
-      for (const character of text) {
-        const size = /[\u0000-\u001f\ud800-\udfff]/u.test(character)
-          ? 6
-          : character === '"' || character === "\\" ? 2 : character.length;
-        if (chunk.length + character.length > 4096 || encodedLength + size > 8192) {
-          queue({ kind: "text", text: chunk });
-          chunk = "";
-          encodedLength = 0;
-        }
-        chunk += character;
-        encodedLength += size;
+  function* keyboardChunks(text) {
+    let chunk = "";
+    let encodedLength = 0;
+    for (const character of text) {
+      const size = /[\u0000-\u001f\ud800-\udfff]/u.test(character)
+        ? 6
+        : character === '"' || character === "\\" ? 2 : character.length;
+      if (chunk.length + character.length > 4096 || encodedLength + size > 8192) {
+        yield chunk;
+        chunk = "";
+        encodedLength = 0;
       }
-      if (chunk) queue({ kind: "text", text: chunk });
+      chunk += character;
+      encodedLength += size;
+    }
+    if (chunk) yield chunk;
+  }
+  function commitKeyboard() {
+    if (!keyboardEnabled || !control || composing) return;
+    const text = keyboardInput.value.replace(keyboardSentinel, "");
+    if (text) {
+      for (const chunk of keyboardChunks(text)) queue({ kind: "text", text: chunk });
       flush();
     }
     resetKeyboard();
@@ -1300,7 +1304,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       tail.dx = Math.max(-2000, Math.min(2000, tail.dx + event.dx));
       tail.dy = Math.max(-2000, Math.min(2000, tail.dy + event.dy));
     } else pending.push(event);
-    if (pending.length > 64) {
+    if (pending.length > MAX_PENDING_INPUTS) {
       pending = [{ kind: "release" }];
       control = false;
       post({ type: "inputOverflow" });
@@ -1330,7 +1334,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     return bytes;
   }
   function takeInputBatch(pasteAt) {
-    const limit = Math.min(64, pasteAt < 0 ? pending.length : pasteAt);
+    const limit = Math.min(MAX_PENDING_INPUTS, pasteAt < 0 ? pending.length : pasteAt);
     if (limit > 1 && pending.some((event) => event.kind === "text")) {
       let units = 1;
       let bytes = 1;
@@ -2282,10 +2286,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     const held = hardwareKeys.has("ControlLeft");
+    const modifierEvents = held ? 3 : 0;
+    const capacity = MAX_PENDING_INPUTS - pending.length - modifierEvents;
+    const chunks = [];
+    for (const chunk of keyboardChunks(text)) {
+      if (chunks.length >= capacity) {
+        post({ type: "pasteTooLong" });
+        return;
+      }
+      chunks.push(chunk);
+    }
     if (held) queue({ kind: "key", code: "ControlLeft", down: false });
-    commitKeyboard(text);
+    for (const chunk of chunks) queue({ kind: "text", text: chunk });
     if (held) queue({ kind: "key", code: "ControlLeft", down: true });
     flush();
+    resetKeyboard();
   });
   listen(document, "keydown", (e) => {
     if (config.desktop) {

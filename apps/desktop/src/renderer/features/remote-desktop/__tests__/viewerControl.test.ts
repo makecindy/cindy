@@ -707,6 +707,9 @@ it.each([true, false])('uses input when a Mac offers no clipboard service with d
     expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
       ctrlPasteAsInput: true, ctrlPasteOnHost: false, desktopFiles,
     });
+    runtime.post?.({ type: 'pasteTooLong', epoch: 'lease' });
+    expect(snapshot.pasteFailure?.code).toBe('CLIPBOARD_TOO_LONG');
+    expect(snapshot.controlling).toBe(true);
     if (desktopFiles) {
       runtime.post?.({ type: 'fileIntent', action: 'paste', pasteId: 3, epoch: 'lease' });
       await vi.advanceTimersByTimeAsync(0);

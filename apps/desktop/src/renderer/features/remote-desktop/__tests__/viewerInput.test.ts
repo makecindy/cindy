@@ -416,6 +416,41 @@ it.each(['control', 'meta'])('orders file copy and paste and replays ordinary %s
   expect(messages.some(m => m.type === 'clipboardIntent' && m.action === 'copy')).toBe(true);
 });
 
+it.each(['a', '\n'])('rejects an oversized fallback paste before queuing any input (%j)', character => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(50);
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  const key = (code: string, down: boolean) => input.dispatchEvent(new KeyboardEvent(
+    down ? 'keydown' : 'keyup', { code, ctrlKey: code === 'ControlLeft' && down, bubbles: true },
+  ));
+  const paste = (text: string) => input.dispatchEvent(Object.assign(
+    new Event('paste', { bubbles: true, cancelable: true }),
+    { clipboardData: { files: [], getData: () => text } },
+  ));
+  key('ControlLeft', true);
+  vi.advanceTimersByTime(50);
+  paste(character.repeat(character === 'a' ? 256 * 1024 : 96 * 1024));
+  key('ControlLeft', false);
+  vi.advanceTimersByTime(100);
+  expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
+  expect(messages.filter(m => m.type === 'pasteTooLong')).toHaveLength(1);
+  expect(events().filter(e => e.kind === 'text')).toEqual([]);
+  expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
+    ['ControlLeft', true], ['ControlLeft', false],
+  ]);
+  paste('after');
+  key('ArrowLeft', true);
+  key('ArrowLeft', false);
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'text')).toEqual([{ kind: 'text', text: 'after' }]);
+  expect(events().filter(e => e.code === 'ArrowLeft').map(e => e.down)).toEqual([true, false]);
+});
+
 it.each([true, false])('uses the local paste event once on an input-only Mac with desktopFiles=%s', desktopFiles => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles,
     fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });

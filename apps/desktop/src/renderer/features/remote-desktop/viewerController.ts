@@ -1662,6 +1662,10 @@ export class DesktopViewerController {
       case 'windowDisplay':
         this.windowDisplay(message);
         break;
+      case 'pasteTooLong':
+        if (this.state.controlling && this.ctrlPasteAsInput)
+          this.publish({ pasteFailure: { code: 'CLIPBOARD_TOO_LONG', attempt: ++this.pasteAttempt } });
+        break;
       case 'inputOverflow':
         this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'), 'input-overflow');
         break;
