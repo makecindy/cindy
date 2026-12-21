@@ -609,9 +609,6 @@ export function requestNativeDictationEndCue(wav: Uint8Array, onDeclined: () => 
   if (isE2eMockRealtimeAudioEnabled()) return false;
   const native = getNativeBinding()?.module;
   if (!native?.playDictationEndCue) return false;
-  // Fall back to the separate player only when the recorder holds no audio session at all.
-  // While it still owns the session, a second player could deactivate it and break the next
-  // recording, so a skipped cue stays silent.
   void native.playDictationEndCue(wav).then(
     (result) => { if (result === 'unowned') onDeclined(); },
     () => undefined,

@@ -114,7 +114,6 @@ describe('mobileRealtimeAudio', () => {
     playDictationEndCue.mockResolvedValueOnce('unowned');
     expect(requestNativeDictationEndCue(wav, onDeclined)).toBe(true);
     await vi.waitFor(() => expect(onDeclined).toHaveBeenCalledTimes(1));
-    // A recorder that still owns the session must not be disturbed by the fallback player.
     playDictationEndCue.mockResolvedValueOnce('skipped');
     expect(requestNativeDictationEndCue(wav, onDeclined)).toBe(true);
     playDictationEndCue.mockRejectedValueOnce(new Error('recording session expired'));
