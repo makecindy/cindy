@@ -150,6 +150,20 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
          playbackSampleRate:(double)playbackSampleRate
       allowCarRouteFallback:(BOOL)allowCarRouteFallback
                       error:(NSError **)error {
+  return [self startWithSampleRate:sampleRate
+                        fullDuplex:voiceProcessing
+                   voiceProcessing:voiceProcessing
+                playbackSampleRate:playbackSampleRate
+             allowCarRouteFallback:allowCarRouteFallback
+                             error:error];
+}
+
+- (BOOL)startWithSampleRate:(double)sampleRate
+                 fullDuplex:(BOOL)fullDuplex
+            voiceProcessing:(BOOL)voiceProcessing
+         playbackSampleRate:(double)playbackSampleRate
+      allowCarRouteFallback:(BOOL)allowCarRouteFallback
+                      error:(NSError **)error {
   if (!voiceProcessing) {
     if (self.dictationStartCueEnabled) {
       NSError *cueGraphError = nil;
@@ -158,7 +172,7 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
       self.dictationStartCueEnabled = NO;
     }
     return [self startEngineWithSampleRate:sampleRate
-                                fullDuplex:NO
+                                fullDuplex:fullDuplex
                      enableVoiceProcessing:NO
                         playbackSampleRate:playbackSampleRate
                                      error:error];

@@ -24,6 +24,12 @@ NS_ASSUME_NONNULL_BEGIN
          playbackSampleRate:(double)playbackSampleRate
       allowCarRouteFallback:(BOOL)allowCarRouteFallback
                       error:(NSError **)error;
+- (BOOL)startWithSampleRate:(double)sampleRate
+                 fullDuplex:(BOOL)fullDuplex
+            voiceProcessing:(BOOL)voiceProcessing
+         playbackSampleRate:(double)playbackSampleRate
+      allowCarRouteFallback:(BOOL)allowCarRouteFallback
+                      error:(NSError **)error;
 - (NSArray<NSDictionary *> *)drain;
 - (BOOL)enqueuePlaybackItemId:(NSString *)itemId
                         pcm16:(NSData *)pcm16
