@@ -1,4 +1,5 @@
 import fc from 'fast-check';
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAsyncQueue } from '../shared/async-queue.js';
@@ -15,7 +16,7 @@ import {
   resumeClaudeGeneration,
 } from './generation-timing.js';
 import { expandRecordedStream, type RecordedStream } from './recorded-stream-fixture.js';
-import { newRuntimeState, translateSdkMessage, type TurnState } from './translator.js';
+import { newRuntimeState, noteAcceptedSdkUsageInput, translateSdkMessage, type TurnState } from './translator.js';
 import fableSummarized from './fixtures/recorded-stream-fable-summarized.json';
 import sonnetRedacted from './fixtures/recorded-stream-sonnet-redacted.json';
 
@@ -455,6 +456,138 @@ describe('claude generation pause boundaries', () => {
     ctx.tracker.endTurn();
     expect(ctx.tracker.getRequestMetering().models[0]).toMatchObject({ inputTokens: 0, cacheCreateTokens: create });
     queue.end();
+  });
+
+  describe('final result reconciliation for one identified cached request', () => {
+    const perRequest = { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 9_900, cache_creation_input_tokens: 0 };
+    const expected = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 9_900, cacheCreateTokens: 0 };
+    const model = 'fixture-gateway';
+    function sendRequest(
+      ctx: Parameters<typeof translateSdkMessage>[2],
+      queue: ReturnType<typeof createAsyncQueue<AgentEvent>>,
+      id: string,
+      complete: boolean,
+      parent: string | null = null,
+    ) {
+      const uuid = ctx.turn.sdkUsageInput?.uuid ?? randomUUID();
+      if (!ctx.turn.sdkUsageInput && ctx.sdkUsageQuery) noteAcceptedSdkUsageInput(ctx.rt, ctx.turn, ctx.sdkUsageQuery, uuid, true);
+      const send = (event: { type: string } & Record<string, unknown>) => translateSdkMessage({
+        type: 'stream_event', event, parent_tool_use_id: parent, session_id: ctx.getSdkSessionId(),
+        ...(event.type === 'message_start' ? { user_message_uuid: uuid, user_message_uuids: [uuid] } : {}),
+      }, queue, ctx);
+      send({ type: 'message_start', message: { id, model, usage: { input_tokens: 10_000, cache_read_input_tokens: 0 } } });
+      send({ type: 'message_delta', usage: complete ? perRequest : { output_tokens: 20, cache_read_input_tokens: 9_900, cache_creation_input_tokens: 0 } });
+      send({ type: 'message_stop' });
+    }
+    function result(
+      ctx: Parameters<typeof translateSdkMessage>[2],
+      queue: ReturnType<typeof createAsyncQueue<AgentEvent>>,
+      multiplier: number,
+      turns?: number,
+      reportedModel = model,
+      perTurnMultiplier = multiplier,
+    ) {
+      const usage = {
+        input_tokens: 100 * perTurnMultiplier, output_tokens: 20 * perTurnMultiplier,
+        cache_read_input_tokens: 9_900 * perTurnMultiplier, cache_creation_input_tokens: 0,
+      };
+      const uuid = ctx.turn.sdkUsageInput?.uuid;
+      translateSdkMessage({
+        type: 'result', is_error: false, session_id: ctx.getSdkSessionId(),
+        ...(uuid ? { user_message_uuid: uuid, user_message_uuids: [uuid] } : {}),
+        result: 'Synthetic answer', usage, ...(turns === undefined ? {} : { num_turns: turns }),
+        modelUsage: { [reportedModel]: {
+          inputTokens: 100 * multiplier, outputTokens: 20 * multiplier,
+          cacheReadInputTokens: 9_900 * multiplier, cacheCreationInputTokens: 0,
+        } },
+      }, queue, ctx);
+    }
+    async function doneEvents(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>) {
+      queue.end();
+      const events: AgentEvent[] = [];
+      for await (const event of queue) if (event.type === 'done') events.push(event);
+      return events;
+    }
+
+    it('uses the explicit final split on the first and next cumulative result', async () => {
+      const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-sdk-session', modelUsageCumulativeStartsAtZero: () => true };
+      const queue = createAsyncQueue<AgentEvent>();
+      sendRequest(ctx, queue, 'single-first', false);
+      result(ctx, queue, 1, 1);
+      sendRequest(ctx, queue, 'single-second', false);
+      result(ctx, queue, 2, 1, model, 1);
+      const events = await doneEvents(queue);
+      expect(events).toHaveLength(2);
+      expect(events[0]?.data).toMatchObject({
+        usageSegmentsComplete: true, usageSegments: [{ ...expected, complete: true }],
+        requestUsage: { models: [expected] },
+      });
+      expect(events[1]?.data).toMatchObject({
+        usageSegmentsComplete: true, usageSegments: [{ ...expected, complete: true }],
+        requestUsage: { models: [{ inputTokens: 200, outputTokens: 40, cacheReadTokens: 19_800, cacheCreateTokens: 0 }] },
+      });
+    });
+
+    it('does not use zero as the baseline for a resumed query', async () => {
+      const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-resumed', modelUsageCumulativeStartsAtZero: () => false };
+      const queue = createAsyncQueue<AgentEvent>();
+      sendRequest(ctx, queue, 'resumed-unknown', false);
+      result(ctx, queue, 1, 1);
+      const [event] = await doneEvents(queue);
+      expect(event?.data).toMatchObject({
+        usageSegmentsComplete: false,
+        usageSegments: [{ inputTokens: 10_000, complete: false }],
+      });
+    });
+
+    it('does not borrow a prior model receipt after the reported SDK session changes', async () => {
+      let sessionId = 'fixture-before';
+      const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => sessionId, modelUsageCumulativeStartsAtZero: () => true };
+      const queue = createAsyncQueue<AgentEvent>();
+      sendRequest(ctx, queue, 'switch-first', false);
+      result(ctx, queue, 1, 1);
+      sessionId = 'fixture-after';
+      sendRequest(ctx, queue, 'switch-second', false);
+      result(ctx, queue, 2, 1, model, 1);
+      const events = await doneEvents(queue);
+      expect(events[1]?.data).toMatchObject({
+        usageSegmentsComplete: false,
+        usageSegments: [{ inputTokens: 10_000, complete: false }],
+      });
+    });
+
+    it.each([1, 2])('does not assign a whole-turn total to either observed request (reported turns %d)', async (reportedTurns) => {
+      const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-sdk-session', modelUsageCumulativeStartsAtZero: () => true };
+      const queue = createAsyncQueue<AgentEvent>();
+      sendRequest(ctx, queue, 'earlier-partial', false);
+      sendRequest(ctx, queue, 'later-complete', true);
+      result(ctx, queue, 2, reportedTurns);
+      const [event] = await doneEvents(queue);
+      expect(event?.data).toMatchObject({
+        usage: { input_tokens: 200, output_tokens: 40, cache_read_input_tokens: 19_800 },
+        usageSegmentsComplete: false,
+        usageSegments: [{ outputTokens: 20, complete: false }, { ...expected, complete: true }],
+      });
+    });
+
+    it.each(['missing count', 'reported multi', 'different reported model', 'subagent', 'tool use'] as const)(
+      'does not infer per-request ownership from %s',
+      async (scenario) => {
+        const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-sdk-session', modelUsageCumulativeStartsAtZero: () => true };
+        const queue = createAsyncQueue<AgentEvent>();
+        sendRequest(ctx, queue, 'uncertain', false, scenario === 'subagent' ? 'fixture-parent' : null);
+        if (scenario === 'tool use') translateSdkMessage({
+          type: 'assistant',
+          message: { id: 'uncertain', model, content: [{ type: 'tool_use', id: 'fixture-tool', name: 'Fixture', input: {} }] },
+        }, queue, ctx);
+        result(ctx, queue, 1, scenario === 'missing count' ? undefined : scenario === 'reported multi' ? 2 : 1, scenario === 'different reported model' ? 'other-fixture-model' : model);
+        const [event] = await doneEvents(queue);
+        expect(event?.data).toMatchObject({
+          usage: perRequest, usageSegmentsComplete: false,
+          usageSegments: [{ inputTokens: 10_000, outputTokens: 20, cacheReadTokens: 9_900, complete: false }],
+        });
+      },
+    );
   });
 
   it.each(['empty start first', 'assistant first'])('corrects a provisional assistant envelope with the same ID (%s)', (order) => {
@@ -2760,3 +2893,173 @@ describe('claude usage segments properties from fix history', () => {
   });
 });
 
+
+describe('independent receipt authority controls', () => {
+  const model = 'fixture-cache-route';
+  const normalSplit = { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 9_900, cache_creation_input_tokens: 0 };
+
+  function start(
+    ctx: Parameters<typeof translateSdkMessage>[2],
+    q: ReturnType<typeof createAsyncQueue<AgentEvent>>,
+    id: string,
+    sid = ctx.getSdkSessionId(),
+    observedModel: string | null = model,
+    uuid = randomUUID(),
+    streamReceipt?: { user_message_uuid?: string; user_message_uuids?: string[]; resume_reason?: string },
+  ) {
+    if (ctx.sdkUsageQuery) noteAcceptedSdkUsageInput(ctx.rt, ctx.turn, ctx.sdkUsageQuery, uuid, true);
+    for (const event of [
+      { type: 'message_start', message: { id, ...(observedModel ? { model: observedModel } : {}), usage: { input_tokens: 10_000, cache_read_input_tokens: 0 } } },
+      { type: 'message_delta', usage: { output_tokens: 20, cache_read_input_tokens: 9_900, cache_creation_input_tokens: 0 } },
+      { type: 'message_stop' },
+    ]) translateSdkMessage({
+      type: 'stream_event', event, parent_tool_use_id: null, session_id: sid,
+      ...(event.type === 'message_start'
+        ? (streamReceipt ?? { user_message_uuid: uuid, user_message_uuids: [uuid] }) : {}),
+    }, q, ctx);
+    return uuid;
+  }
+
+  function sendFinal(
+    ctx: Parameters<typeof translateSdkMessage>[2],
+    q: ReturnType<typeof createAsyncQueue<AgentEvent>>,
+    cid: string,
+    index: number,
+    scale: number,
+    additionalModel = false,
+    resultReceipt?: { user_message_uuid?: string; user_message_uuids?: string[]; resume_reason?: string },
+  ) {
+    const counters = { inputTokens: 100 * scale, outputTokens: 20 * scale, cacheReadInputTokens: 9_900 * scale, cacheCreationInputTokens: 0 };
+    const uuid = ctx.turn.sdkUsageInput?.uuid;
+    translateSdkMessage({
+      type: 'result', subtype: 'success', is_error: false, result: 'Synthetic result', num_turns: 1, usage: normalSplit,
+      session_id: cid, result_index: index, uuid: `fixture-${cid}-${index}`,
+      ...(resultReceipt ?? (uuid ? { user_message_uuid: uuid, user_message_uuids: [uuid] } : {})),
+      modelUsage: { [model]: counters, ...(additionalModel ? { unrelated: { inputTokens: 2, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } } : {}) },
+    }, q, ctx);
+  }
+
+  async function done(q: ReturnType<typeof createAsyncQueue<AgentEvent>>) {
+    q.end();
+    const results = [];
+    for await (const event of q) if (event.type === 'done') results.push(event.data);
+    return results;
+  }
+
+  it('does not make a current request complete using a different SDK session result', async () => {
+    const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-current-session', modelUsageCumulativeStartsAtZero: () => true };
+    const q = createAsyncQueue<AgentEvent>();
+    start(ctx, q, 'fixture-new-request');
+    sendFinal(ctx, q, 'fixture-previous-session', 0, 1);
+    const [first] = await done(q);
+    expect(first).toMatchObject({
+      usageSegmentsComplete: false,
+      usageSegments: [{ inputTokens: 10_000, outputTokens: 20, cacheReadTokens: 9_900, complete: false }],
+    });
+  });
+
+  it('does not reuse a receipt from a previous query on the same resume session ID', async () => {
+    let zero = true;
+    let provider = 'fixture-old-route';
+    const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getProviderId: () => provider, getSdkSessionId: () => 'fixture-persistent-session', modelUsageCumulativeStartsAtZero: () => zero };
+    const q = createAsyncQueue<AgentEvent>();
+    start(ctx, q, 'fixture-old-query-request');
+    sendFinal(ctx, q, 'fixture-persistent-session', 0, 1);
+    ctx.rt.lastResultUsageAggregate = null;
+    ctx.rt.settledProxyUsage = undefined;
+    ctx.sdkUsageQuery = {};
+    zero = false;
+    provider = 'fixture-new-route';
+    start(ctx, q, 'fixture-resumed-query-request');
+    sendFinal(ctx, q, 'fixture-persistent-session', 0, 2);
+    const [first, resumed] = await done(q);
+    expect(first).toMatchObject({ usageSegmentsComplete: true, usageSegments: [{ inputTokens: 100, complete: true }] });
+    expect(resumed).toMatchObject({
+      usageSegmentsComplete: false,
+      usageSegments: [{ inputTokens: 10_000, outputTokens: 20, cacheReadTokens: 9_900, complete: false }],
+    });
+  });
+
+  it.each(['multi-model', 'interrupted'] as const)('keeps incomplete data unresolved in the %s control', async (scenario) => {
+    const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-valid-session', modelUsageCumulativeStartsAtZero: () => true };
+    const q = createAsyncQueue<AgentEvent>();
+    start(ctx, q, 'fixture-guard-request');
+    if (scenario === 'interrupted') {
+      ctx.turn.interruptRequested = true;
+      ctx.turn.interruptGeneration = ctx.turn.generation;
+    }
+    sendFinal(ctx, q, 'fixture-valid-session', 0, 1, scenario === 'multi-model');
+    const [first] = await done(q);
+    expect(first).toMatchObject({ usageSegmentsComplete: false, usageSegments: [{ complete: false }] });
+  });
+
+  it.each(['stream session differs', 'query changed before result', 'provider changed before result', 'query no longer active', 'opening stream omitted its model'] as const)
+    ('cannot settle a request when its %s', async (reason) => {
+      let providerId = 'fixture-original-provider';
+      const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getProviderId: () => providerId, getModel: () => model, getSdkSessionId: () => 'fixture-current', modelUsageCumulativeStartsAtZero: () => true };
+      const q = createAsyncQueue<AgentEvent>();
+      start(ctx, q, 'fixture-request', reason === 'stream session differs' ? 'fixture-previous' : 'fixture-current', reason === 'opening stream omitted its model' ? null : model);
+      if (reason === 'query changed before result') ctx.sdkUsageQuery = {};
+      if (reason === 'provider changed before result') providerId = 'fixture-current-provider';
+      sendFinal(reason === 'query no longer active' ? { ...ctx, sdkUsageQuery: undefined } : ctx, q, 'fixture-current', 0, 1);
+      const [event] = await done(q);
+      expect(event).toMatchObject({ usageSegmentsComplete: false, usageSegments: [{ inputTokens: 10_000, complete: false }] });
+    });
+
+  it.each([0, 1, 2])('only reconciles the next numbered result on the same query (%i)', async (index) => {
+    const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-current', modelUsageCumulativeStartsAtZero: () => true };
+    const q = createAsyncQueue<AgentEvent>();
+    start(ctx, q, 'fixture-before-next');
+    sendFinal(ctx, q, 'fixture-current', 0, 1);
+    start(ctx, q, 'fixture-next');
+    sendFinal(ctx, q, 'fixture-current', index, 2);
+    const [first, second] = await done(q);
+    expect(first).toMatchObject({ usageSegmentsComplete: true, usageSegments: [{ inputTokens: 100, complete: true }] });
+    const complete = index === 1;
+    expect(second).toMatchObject({
+      usageSegmentsComplete: complete,
+      usageSegments: [{ inputTokens: complete ? 100 : 10_000, complete }],
+    });
+  });
+
+
+  it.each(['previous user', 'omitted identity', 'singular without batch', 'duplicate batch member', 'two consumed users', 'resume marker', 'opening list absent', 'opening user differs', 'accepted steer', 'interrupted matched input'] as const)
+    ('does not authorize correction from %s', async (scenario) => {
+      const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-current', modelUsageCumulativeStartsAtZero: () => true };
+      const q = createAsyncQueue<AgentEvent>();
+      const submitted = randomUUID();
+      const earlier = randomUUID();
+      const opening = scenario === 'opening list absent' ? { user_message_uuid: submitted }
+        : scenario === 'opening user differs' ? { user_message_uuid: earlier, user_message_uuids: [earlier] }
+        : undefined;
+      start(ctx, q, 'fixture-echo-turn', 'fixture-current', model, submitted, opening);
+      if (scenario === 'accepted steer') noteAcceptedSdkUsageInput(ctx.rt, ctx.turn, ctx.sdkUsageQuery, earlier, false);
+      if (scenario === 'interrupted matched input') {
+        ctx.turn.interruptRequested = true;
+        ctx.turn.interruptGeneration = ctx.turn.generation;
+      }
+      let receipt: Parameters<typeof sendFinal>[6] = { user_message_uuid: submitted, user_message_uuids: [submitted] };
+      if (scenario === 'previous user') receipt = { user_message_uuid: earlier, user_message_uuids: [earlier] };
+      if (scenario === 'omitted identity') receipt = {};
+      if (scenario === 'singular without batch') receipt = { user_message_uuid: submitted };
+      if (scenario === 'duplicate batch member') receipt = { user_message_uuid: submitted, user_message_uuids: [submitted, submitted] };
+      if (scenario === 'two consumed users') receipt = { user_message_uuid: submitted, user_message_uuids: [earlier, submitted] };
+      if (scenario === 'resume marker') receipt = { ...receipt, resume_reason: 'interrupted_turn' };
+      sendFinal(ctx, q, 'fixture-current', 0, 1, false, receipt);
+      const [event] = await done(q);
+      expect(event).toMatchObject({ usageSegmentsComplete: false, usageSegments: [{ inputTokens: 10_000, complete: false }] });
+    });
+
+  it('never treats a reused outgoing SDK user UUID as a distinct settled turn', async () => {
+    const ctx = { ...createTranslatorCtx(), sdkUsageQuery: {}, getSdkSessionId: () => 'fixture-current', modelUsageCumulativeStartsAtZero: () => true };
+    const q = createAsyncQueue<AgentEvent>();
+    const submitted = start(ctx, q, 'fixture-current-first');
+    sendFinal(ctx, q, 'fixture-current', 0, 1);
+    start(ctx, q, 'fixture-current-repeat', 'fixture-current', model, submitted);
+    sendFinal(ctx, q, 'fixture-current', 1, 2, false, { user_message_uuid: submitted, user_message_uuids: [submitted] });
+    const [first, repeated] = await done(q);
+    expect(first).toMatchObject({ usageSegmentsComplete: true, usageSegments: [{ inputTokens: 100, complete: true }] });
+    expect(repeated).toMatchObject({ usageSegmentsComplete: false, usageSegments: [{ inputTokens: 10_000, complete: false }] });
+  });
+
+});
