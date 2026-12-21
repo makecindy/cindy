@@ -15747,6 +15747,7 @@
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
       "remoteDefaultModelRequired": "Defina um modelo predefinido disponível para os amigos em {{device}} e tente novamente.",
+      "remoteModelSyncRequired": "As definições de modelo de {{device}} ainda não foram sincronizadas. Ligue a aplicação para computador e tente novamente após a sincronização.",
       "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo predefinido para amigos.",
       "modelForThisBot": "Esta seleção aplica-se apenas a este amigo.",
