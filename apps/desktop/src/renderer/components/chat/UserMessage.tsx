@@ -35,7 +35,12 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { cn } from '@/lib/utils';
-import { resolveLocalPath, resolveLocalPathSmart, toLocalFileUrl } from '@/lib/localPathResolver';
+import {
+  resolveLocalPath,
+  resolveLocalPathSmart,
+  resolveLocalPathSmartCached,
+  toLocalFileUrl,
+} from '@/lib/localPathResolver';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { toast } from '@/lib/toast';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
@@ -209,6 +214,21 @@ function UserFileChip({
   onClick: (e: React.MouseEvent<HTMLElement>) => void | Promise<void>;
 }) {
   const chipRemote = isRemoteFileOrigin(useChatSessionFile().origin);
+  const [resolvedPath, setResolvedPath] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setResolvedPath(null);
+    if (chipRemote) return () => {
+      cancelled = true;
+    };
+    void resolveLocalPathSmartCached(refText, workingDir).then((result) => {
+      if (cancelled || result.status !== 'unique' || result.kind === 'directory') return;
+      setResolvedPath(result.absPath);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [chipRemote, refText, workingDir]);
   const ctxMenu = useFileChipContextMenu({
     fileName: refText,
     getAbsPath: async () => {
@@ -218,6 +238,7 @@ function UserFileChip({
       if (r.status === 'multiple') return r.candidates[0] ?? refText;
       return r.fallbackAbsPath;
     },
+    location: resolvedPath ? { absPath: resolvedPath } : undefined,
     canOpenInBrowser: isBrowserOpenablePath(refText),
   });
   return (

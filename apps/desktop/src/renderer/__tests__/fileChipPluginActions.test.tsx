@@ -7,7 +7,16 @@ import { AgentActionRow } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
 import { GeneratedFilesCard, _clearLocalGeneratedFileStatCache } from '@/components/chat/GeneratedFilesCard';
+import { UserMessage } from '@/components/chat/UserMessage';
 import { UserMessageImageLink } from '@/components/chat/UserMessageImageLink';
+import { Tooltip } from '@/components/ui/tooltip';
+import { MemoryRouter } from 'react-router-dom';
+
+vi.mock('@/components/chat/useForkAtMessage', () => ({
+  useForkAtMessage: () => async () => {},
+  textToTiptapDoc: () => null,
+}));
+vi.mock('@/components/chat/useDeleteMessage', () => ({ useDeleteMessage: () => async () => {} }));
 
 const listFileOpeners = vi.fn(async () => [{ name: 'TestViewer', instanceId: 'viewer' }]);
 const openWithPlugin = vi.fn(async () => true);
@@ -19,6 +28,12 @@ beforeEach(() => {
     value: {
       listFileOpeners,
       openWithPlugin,
+      resolvePath: vi.fn(async () => ({ status: 'unique', candidates: ['/repo/user.md'], kind: 'file' })),
+      resolvePathBatch: vi.fn(async ({ hrefs }: { hrefs: string[] }) =>
+        Object.fromEntries(hrefs.map((href) => [
+          href,
+          { status: 'unique', candidates: ['/repo/user.md'], kind: 'file' },
+        ]))),
       fsBrowse: { statPath: vi.fn(async () => ({ kind: 'file', birthtimeMs: 1001, mtimeMs: 1001 })) },
     },
   });
@@ -64,4 +79,29 @@ it.each([
   await waitFor(() => expect(listFileOpeners).toHaveBeenCalledExactlyOnceWith(path));
   fireEvent.click(await screen.findByRole('menuitem', { name: /TestViewer/ }));
   expect(openWithPlugin).toHaveBeenCalledExactlyOnceWith(path, 'viewer');
+});
+
+it('resolves user message path mentions before loading plugin choices', async () => {
+  render(
+    <ChatSessionFileProvider value={{
+      sessionId: 'local', workingDir: '/repo', origin: { kind: 'local' }, localConfirmed: true,
+    }}>
+      <Tooltip.Provider>
+        <MemoryRouter>
+          <UserMessage
+            pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+            content="@user.md"
+            workingDir="/repo"
+            sessionId="local"
+            messageClientId="user-message"
+          />
+        </MemoryRouter>
+      </Tooltip.Provider>
+    </ChatSessionFileProvider>,
+  );
+  const trigger = await screen.findByRole('button', { name: 'user.md' });
+  fireEvent.contextMenu(trigger);
+  await waitFor(() => expect(listFileOpeners).toHaveBeenCalledExactlyOnceWith('/repo/user.md'));
+  fireEvent.click(await screen.findByRole('menuitem', { name: /TestViewer/ }));
+  expect(openWithPlugin).toHaveBeenCalledExactlyOnceWith('/repo/user.md', 'viewer');
 });
