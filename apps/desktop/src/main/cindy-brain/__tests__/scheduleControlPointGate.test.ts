@@ -31,6 +31,22 @@ describe('screenScheduleRun', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('records a plugin skip without attesting recovery when a script hook still has to run', async () => {
+    const notify = vi.fn(async () => {});
+    const onPreRunHookCompleted = vi.fn<NonNullable<FireContext['onPreRunHookCompleted']>>();
+    const withHook = { ...schedule, preRunHook: { command: 'check' } };
+
+    const result = await screenScheduleRun(stop('skip'), withHook, { ...ctx, onPreRunHookCompleted }, notify);
+
+    expect(result).toEqual({ sessionId: '', skipped: true, resultText: 'Stopped by plugin "Gate": off hours' });
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'skipped',
+      decision: 'skip',
+    }));
+    expect(onPreRunHookCompleted.mock.calls[0]?.[0]).not.toHaveProperty('checkSucceeded');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it('records structured pre-run hook outcomes for plugin block, clean skip, fallback skip, and allow', async () => {
     const notify = vi.fn(async () => {});
     const onPreRunHookCompleted = vi.fn(async () => {});

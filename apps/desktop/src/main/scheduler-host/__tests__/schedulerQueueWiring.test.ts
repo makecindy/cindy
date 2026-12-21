@@ -134,18 +134,20 @@ describe('scheduler queue wiring', () => {
     expect(noHook).toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
     expect(await runner.fire(schedule as never, { ...ctx, trigger: { kind: 'watch', source: 'pr-status', detail: schedule.prTrigger.url } })).toEqual({ sessionId: 'task' });
   });
-  it('samples GitLab status on a timer and dispatches the runner only on the follow-up event', async () => {
+  it.each(['any', 'review'] as const)('samples GitLab status without attesting hook recovery (%s)', async (change) => {
     const refreshSchedulePr = vi.fn(async () => null);
     const readPrMergedAt = vi.fn(async () => null);
     await startScheduler({
       maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
       feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr, readPrMergedAt,
     });
-    const schedule = { id: 'mr', recurring: true, prTrigger: { url: 'https://git.example.test/group/project/-/merge_requests/3', change: 'any' },
+    const schedule = { id: 'mr', recurring: true, prTrigger: { url: 'https://git.example.test/group/project/-/merge_requests/3', change },
       preRunHook: { command: 'check' } };
-    const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal };
+    const onPreRunHookCompleted = vi.fn(async () => {});
+    const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal, onPreRunHookCompleted };
     const runner = mocks.schedulerOptions!.runner;
-    expect(await runner.fire(schedule as never, { ...ctx, timed: true })).toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
+    expect(await runner.fire(schedule as never, { ...ctx, timed: true })).toEqual({ sessionId: '', skipped: true });
+    expect(onPreRunHookCompleted).not.toHaveBeenCalled();
     expect(refreshSchedulePr).toHaveBeenCalledExactlyOnceWith(schedule.prTrigger.url, schedule);
     expect(readPrMergedAt).not.toHaveBeenCalled();
     expect(mocks.runnerFire).not.toHaveBeenCalled();
@@ -187,6 +189,10 @@ describe('scheduler queue wiring', () => {
     const statusOnly = await runner.fire({ ...schedule, preRunHook: { command: 'check' } } as never, ctx);
     expect(statusOnly).toMatchObject({ skipped: true, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\]/) });
     expect(statusOnly).not.toHaveProperty('preRunCheckSucceeded');
+    expect(onPreRunHookCompleted).not.toHaveBeenCalled();
+
+    const withPlugin = { ...schedule, preRunPlugin: { pluginId: 'gate', onFailure: 'block' } };
+    expect(await runner.fire(withPlugin as never, ctx)).toEqual({ sessionId: '', skipped: true });
     expect(onPreRunHookCompleted).not.toHaveBeenCalled();
   });
   it.each([

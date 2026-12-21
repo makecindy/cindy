@@ -224,9 +224,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             ctx.assertFireContext?.();
           }
           if (reconciliation) {
-            const statusOnlyWithUnrunHook =
-              isGithubPrTriggerUrl(trigger.url) && trigger.change !== 'any' && Boolean(schedule.preRunHook?.command.trim());
-            if (!statusOnlyWithUnrunHook) {
+            const hasPreRunHook = Boolean(schedule.preRunHook?.command.trim());
+            const checkSucceeded = !hasPreRunHook && !schedule.preRunPlugin;
+            if (checkSucceeded) {
               await ctx.onPreRunHookCompleted?.({
                 status: 'skipped',
                 decision: 'skip',
@@ -243,9 +243,10 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             }
             return {
               sessionId: '', skipped: true,
-              ...(statusOnlyWithUnrunHook
+              ...(checkSucceeded ? { preRunCheckSucceeded: true } : {}),
+              ...(hasPreRunHook && isGithubPrTriggerUrl(trigger.url) && trigger.change !== 'any'
                 ? { resultText: '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.' }
-                : { preRunCheckSucceeded: true }),
+                : {}),
             };
           }
           const stopped = deps.screenControlPoint

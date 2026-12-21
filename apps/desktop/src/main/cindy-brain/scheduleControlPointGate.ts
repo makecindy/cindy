@@ -43,12 +43,13 @@ export async function screenScheduleRun(
     : gate.reason ? `Stopped by plugin "${gate.ghostName}": ${gate.reason}` : `Stopped by plugin "${gate.ghostName}"`;
   if (gate.action === 'skip') {
     if (!gate.failure) {
+      const checkSucceeded = !schedule.preRunHook?.command.trim();
       await ctx.onPreRunHookCompleted?.({
         status: 'skipped',
         decision: 'skip',
         exitCode: null,
         durationMs,
-        checkSucceeded: true,
+        ...(checkSucceeded ? { checkSucceeded: true } : {}),
         stdout: who,
         stderr: '',
         stdoutTruncated: false,
@@ -56,7 +57,12 @@ export async function screenScheduleRun(
         timedOut: false,
         aborted: false,
       });
-      return { sessionId: '', skipped: true, resultText: who, preRunCheckSucceeded: true };
+      return {
+        sessionId: '',
+        skipped: true,
+        resultText: who,
+        ...(checkSucceeded ? { preRunCheckSucceeded: true } : {}),
+      };
     }
     return { sessionId: '', skipped: true, resultText: who };
   }
