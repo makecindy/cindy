@@ -29691,6 +29691,7 @@
   }
 ,
   "rendererOomRecovery": {
+    "close": "Fermer",
     "message": "The window recovered automatically after running out of memory. Running tasks were kept.",
     "return": "Return to original session"
   }

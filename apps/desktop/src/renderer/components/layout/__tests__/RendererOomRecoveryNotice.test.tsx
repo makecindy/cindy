@@ -18,9 +18,9 @@ describe('RendererOomRecoveryNotice', () => {
 
   beforeEach(() => {
     emit = undefined;
-    window.history.replaceState(null, '', '/');
+    window.history.replaceState({ idx: 7, key: 'router-key', usr: { source: 'test' } }, '', '/');
     window.electronAPI = {
-      onMainRendererOomRecovery: (callback) => {
+      onMainRendererOomRecovery: (callback: (payload: { reason: 'oom'; route?: string }) => void) => {
         emit = callback;
         return () => {};
       },
@@ -38,10 +38,11 @@ describe('RendererOomRecoveryNotice', () => {
     expect(screen.getByRole('status').textContent).toContain('rendererOomRecovery.message');
     fireEvent.click(screen.getByRole('button', { name: 'rendererOomRecovery.return' }));
     expect(screen.getByTestId('location').textContent).toContain('/cc-agent/original');
+    expect(window.history.state).toEqual({ idx: 7, key: 'router-key', usr: { source: 'test' } });
     expect(screen.queryByRole('status')).toBeNull();
 
     act(() => emit?.({ reason: 'oom' }));
-    fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'rendererOomRecovery.close' }));
     expect(screen.queryByRole('status')).toBeNull();
   });
 });

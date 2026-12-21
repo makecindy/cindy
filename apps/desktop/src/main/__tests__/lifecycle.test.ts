@@ -988,6 +988,8 @@ describe('installQuitHandler render-process-gone', () => {
         reason: 'oom',
         route: '/cc-agent/large-session',
       });
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      expect(app.exit).not.toHaveBeenCalled();
       handler(undefined, contents, { reason: 'oom', exitCode: 9 });
       expect(contents.loadURL).toHaveBeenCalledTimes(2);
       handler(undefined, contents, { reason: 'oom', exitCode: 9 });

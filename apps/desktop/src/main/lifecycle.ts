@@ -364,6 +364,7 @@ interface MainRendererOomRecoveryState {
   timeout?: NodeJS.Timeout;
   route?: string;
   notified?: boolean;
+  pending: boolean;
 }
 const mainRendererOomRecoveryStates = new WeakMap<Electron.WebContents, MainRendererOomRecoveryState>();
 const MAIN_RENDERER_RELOAD_LIMIT = 2;
@@ -385,9 +386,10 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
     if (recovery?.timeout) clearTimeout(recovery.timeout);
     mainRendererRecoveryStates.delete(contents);
     const oomRecovery = mainRendererOomRecoveryStates.get(contents);
-    if (oomRecovery && !oomRecovery.notified) {
+    if (oomRecovery?.pending && !oomRecovery.notified) {
       if (oomRecovery.timeout) clearTimeout(oomRecovery.timeout);
       oomRecovery.timeout = undefined;
+      oomRecovery.pending = false;
       oomRecovery.notified = true;
       try {
         contents.send('main-renderer:oom-recovered', {
@@ -401,7 +403,7 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   });
   contents.on?.('did-fail-load', (_event, errorCode, _description, _validatedURL, isMainFrame) => {
     if (isMainFrame !== true || errorCode === -3) return;
-    if (mainRendererOomRecoveryStates.has(contents)) {
+    if (mainRendererOomRecoveryStates.get(contents)?.pending === true) {
       shutDownAfterMainRendererOomRecoveryFailure();
       return;
     }
@@ -447,7 +449,7 @@ function recoverMainRendererAfterOom(
     return false;
   }
   const route = safeMainRendererRoute(contents);
-  const state: MainRendererOomRecoveryState = { timestamps: [...timestamps, now], route };
+  const state: MainRendererOomRecoveryState = { timestamps: [...timestamps, now], route, pending: true };
   mainRendererOomRecoveryStates.set(contents, state);
   try {
     const currentUrl = new URL(contents.getURL());

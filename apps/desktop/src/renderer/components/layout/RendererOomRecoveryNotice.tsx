@@ -24,7 +24,7 @@ export function RendererOomRecoveryNotice() {
   const returnToSession = () => {
     if (payload.route?.startsWith('/')) navigate(payload.route);
     const cleanUrl = `${window.location.pathname}${window.location.hash}`;
-    window.history.replaceState(null, '', cleanUrl);
+    window.history.replaceState(window.history.state, '', cleanUrl);
     setPayload(null);
   };
 
@@ -39,7 +39,7 @@ export function RendererOomRecoveryNotice() {
       <button
         type="button"
         className="renderer-oom-recovery-notice__close"
-        aria-label={t('common.close')}
+        aria-label={t('rendererOomRecovery.close')}
         onClick={() => setPayload(null)}
       >
         ×
