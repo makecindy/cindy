@@ -73,7 +73,7 @@ export class Companions {
   rows() {
     const homes = new Map(this.actors.map(a => [a.externalId, a]));
     const rows = new Map();
-    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, ...row } of this.groups.rows.values()) {
+    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, topicReplies, ...row } of this.groups.rows.values()) {
       if (!this.groups.personal.hidden(row.id)) rows.set(row.key, row);
     }
     const listedGroups = new Set(this.groups.known);
@@ -301,6 +301,7 @@ export class Companions {
     this.app.show({ creationHosts, companions: rows, ...(selected?.group ? { cloudCompanion: selected } : {}),
       cloudProfile: this.groupProfile(this.open), companionError: !!(this.error || this.groups.error) ||
       [...this.app.home.peers.values()].some(peer => peer.bots?.error || peer.groups?.error) });
+    if (room && this.open === room && room.group && !room.host && !room.thread && room.topicReplies !== this.groups.rows.get(room.id)?.topicReplies) this.present(room);
     if (room?.waitingForHost && selected && !selected.actor && !selected.group && !room.moving && this.app.available(selected.host)) {
       room.waitingForHost = false;
       this.app.openCompanion(selected.key, room).catch(error => { if (this.open === room) this.app.report(error); });
@@ -349,7 +350,12 @@ export class Companions {
     return true;
   }
   present(room) {
-    const rows = [...room.messages.values()];
+    const replies = room.group && !room.host && !room.thread ? this.groups.rows.get(room.id)?.topicReplies : undefined;
+    room.topicReplies = replies;
+    const rows = Array.from(room.messages.values(), row => {
+      const topicReplies = replies?.get(row.id);
+      return topicReplies && row.replyCount >= topicReplies.length ? { ...row, topicReplies } : row;
+    });
     if (!room.host || !room.group) rows.sort((a,b) => compareRoomRows(a,b,!room.group));
     this.app.show({ cloudMessages: conversationRows(rows, this.app.locale, room.group && !room.thread, !room.group), cloudOlder: !!room.before });
   }

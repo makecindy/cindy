@@ -464,12 +464,18 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             ...(message.threadShare?.status === 'available' && replacement.threadShare?.status === 'loading'
               ? { threadShare: message.threadShare } : {}),
             ...(message.threadPreview && !replacement.threadPreview && (replacement.replyCount ?? 0) > 0
+              && (latestGroup.chatMode !== 'topic' || replacement.replyCount === message.replyCount)
               ? { threadPreview: message.threadPreview } : {}),
           };
           if (JSON.stringify(candidate) !== JSON.stringify(current)) {
             current = candidate;
             changed = true;
           }
+        }
+        if (latestGroup.chatMode === 'topic' && deletedIds.size && current.threadPreview?.replies.some(reply => deletedIds.has(reply.id))) {
+          const replies = current.threadPreview.replies.filter(reply => !deletedIds.has(reply.id));
+          current = { ...current, threadPreview: replies.length ? { ...current.threadPreview, replies } : undefined };
+          changed = true;
         }
         if (current.quote && deletedIds.has(current.quote.messageId) && !current.quote.originalDeleted) {
           current = { ...current, quote: { ...current.quote, originalDeleted: true } };
@@ -3160,6 +3166,12 @@ function BotGroupTimelineItem({
     const isSelfTopic = message.authorKind === 'user' && message.isSelf !== false;
     const topicUnreadCount = message.threadUnread?.count ?? 0;
     const topicUnreadMentioned = message.threadUnread?.mentioned === true;
+    const latestReplies = replyCount > 0 ? (message.threadPreview?.replies.slice(-Math.min(2, replyCount)) ?? []).flatMap(reply => {
+      const attachment = reply.attachments[0];
+      const summary = reply.text.replace(/\s+/g, ' ').trim()
+        || (attachment ? t(attachment.category === 'image' ? 'groupChat.thread.rootKind.image' : 'groupChat.thread.rootKind.file') : '');
+      return summary ? [{ id: reply.id, author: reply.authorName.trim(), summary }] : [];
+    }) : [];
     return <GroupMessageOriginal highlighted={highlighted} highlightNonce={highlightNonce} style={styles.topicCardRow} testID="botGroup.topicCard" messageId={message.id}>
       {authorAvatar}
       <View style={styles.topicCardColumn}>
@@ -3213,33 +3225,42 @@ function BotGroupTimelineItem({
           {onOpenTopicCard ? <Pressable
             accessibilityRole="button"
             accessibilityLabel={replyCount > 0 ? t('groupChat.thread.open', { count: replyCount }) : t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}
+            accessibilityHint={latestReplies.length ? latestReplies.map(reply => reply.author ? `${reply.author}: ${reply.summary}` : reply.summary).join(' · ') : undefined}
             onPress={onOpenTopicCard}
-            style={({ pressed }) => [styles.topicCardFooter, pressed && styles.topicCardFooterPressed]}
+            style={({ pressed }) => [styles.topicCardReplyBar, pressed && styles.topicCardFooterPressed]}
             testID="botGroup.topicCard.replyBar"
           >
-            <View style={styles.topicCardFooterLeft}>
-              {message.locked
-                ? <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-                : <MessageSquare size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />}
-              <Text style={replyCount > 0 ? styles.topicCardFooterCount : styles.topicCardFooterLabel}>
-                {replyCount > 0 ? t('groupChat.thread.replies', { count: replyCount }) : t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}
-              </Text>
-              {replyCount > 0 && topicUnreadMentioned ? (
-                <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadMention">
-                  <View style={styles.topicCardUnreadDot} />
-                  <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.mentioned')}</Text>
-                </View>
-              ) : null}
-              {replyCount > 0 && topicUnreadCount > 0 ? (
-                <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadCount">
-                  <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.newReplies', { count: topicUnreadCount })}</Text>
-                </View>
-              ) : null}
-            </View>
-            {replyCount > 0 ? <View style={styles.topicCardFooterRight}>
-              <Text style={styles.topicCardFooterAction}>{t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}</Text>
-              <ChevronRight size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+            {latestReplies.length ? <View style={styles.topicCardLatestReplies}>
+              {latestReplies.map(reply => <View key={reply.id} style={styles.topicCardLatestReply} testID="botGroup.topicCard.latestReply">
+                {reply.author ? <Text numberOfLines={1} style={styles.topicCardLatestReplyAuthor}>{`${reply.author} · `}</Text> : null}
+                <Text numberOfLines={1} style={styles.topicCardLatestReplyText}>{reply.summary}</Text>
+              </View>)}
             </View> : null}
+            <View style={styles.topicCardReplyRow}>
+              <View style={styles.topicCardFooterLeft}>
+                {message.locked
+                  ? <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+                  : <MessageSquare size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />}
+                <Text style={replyCount > 0 ? styles.topicCardFooterCount : styles.topicCardFooterLabel}>
+                  {replyCount > 0 ? t('groupChat.thread.replies', { count: replyCount }) : t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}
+                </Text>
+                {replyCount > 0 && topicUnreadMentioned ? (
+                  <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadMention">
+                    <View style={styles.topicCardUnreadDot} />
+                    <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.mentioned')}</Text>
+                  </View>
+                ) : null}
+                {replyCount > 0 && topicUnreadCount > 0 ? (
+                  <View style={styles.topicCardUnreadPill} testID="botGroup.topicCard.unreadCount">
+                    <Text style={styles.topicCardUnreadText}>{t('groupChat.thread.newReplies', { count: topicUnreadCount })}</Text>
+                  </View>
+                ) : null}
+              </View>
+              {replyCount > 0 ? <View style={styles.topicCardFooterRight}>
+                <Text style={styles.topicCardFooterAction}>{t(message.locked ? 'groupChat.topicCard.viewTopic' : 'groupChat.topicCard.replyTopic')}</Text>
+                <ChevronRight size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+              </View> : null}
+            </View>
           </Pressable> : null}
         </View>
       </View>
@@ -3445,6 +3466,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardReactions: { paddingHorizontal: spacing.md },
   topicCardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   topicCardFooterPressed: { backgroundColor: colors.surfaceChip },
+  topicCardReplyBar: { paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  topicCardReplyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
+  topicCardLatestReplies: { gap: 2, paddingTop: spacing.sm },
+  topicCardLatestReply: { flexDirection: 'row', alignItems: 'baseline' },
+  topicCardLatestReplyText: { flex: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  topicCardLatestReplyAuthor: { maxWidth: '40%', fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textPrimary, fontWeight: fontWeight.medium },
   topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, flexShrink: 1 },
   topicCardFooterRight: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
   topicCardFooterCount: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, fontVariant: ['tabular-nums'] },

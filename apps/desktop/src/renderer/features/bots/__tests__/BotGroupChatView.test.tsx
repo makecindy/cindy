@@ -6495,6 +6495,109 @@ describe('thread previews and posting to the main chat', () => {
     expect(document.activeElement).toBe(card);
   });
 
+  describe('topic card reply preview', () => {
+    const topicGroup = (messages: BotGroupMessageView[]) => detail({ serverBacked: true, supportsTopicMode: true, chatMode: 'topic', messages });
+    const topic = (overrides: Partial<BotGroupMessageView>) => msg({ id: 'u1', title: '周末去哪', content: '去哪玩', ...overrides });
+    const replyBar = () => screen.getByTestId('bot-group-topic-reply-bar');
+    const lineTexts = () => [...document.querySelectorAll<HTMLElement>('[data-topic-reply-preview]')].map(line => line.textContent);
+    const push = () => act(async () => { mocks.pushes.forEach(listener => listener({ groupId: 'g1', change: 'messages' })); });
+
+    it('shows the newest two replies oldest first inside the topic card and opens the topic from them', async () => {
+      const longName = '一位名字非常非常非常非常非常非常长的群成员'.repeat(3);
+      const longText = `${'这条回复写得很长很长，'.repeat(40)}\n第二行不该另起一行`;
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup([
+        topic({ replyCount: 5, threadUnread: { count: 2, mentioned: false }, threadPreview: { replies: [
+          preview('r1', '小满', '最早的回复'),
+          preview('r2', '咪咪', '', { authorBotId: 'mimi', attachments: [{ name: 'map.png', category: 'image' }] }),
+          preview('r3', longName, longText, { authorKind: 'user', authorBotId: null }),
+        ] } }),
+      ]) });
+      const user = userEvent.setup();
+      renderView();
+      await screen.findByText('周末去哪');
+      const card = screen.getByTestId('bot-group-topic-card');
+      const bar = replyBar();
+      const lines = [...bar.querySelectorAll<HTMLElement>('[data-topic-reply-preview]')];
+      expect(lines.map(line => line.dataset.topicReplyPreview)).toEqual(['r2', 'r3']);
+      expect(lines.every(line => card.contains(line))).toBe(true);
+      expect(screen.queryByText('最早的回复')).toBeNull();
+      expect(lines[0]!.textContent).toBe(`咪咪: ${t('image')} · map.png. `);
+      expect(lines[1]!.textContent).toBe(`${longName}: ${longText}. `);
+
+      const [author, , summary] = [...lines[1]!.children] as HTMLElement[];
+      expect(author!.className).toContain('truncate');
+      expect(author!.className).toContain('max-w-[40%]');
+      expect(summary!.className).toContain('truncate');
+      expect(summary!.className).toContain('min-w-0');
+      expect(lines[1]!.className).toContain('min-w-0');
+
+      expect(bar.getAttribute('aria-label')).toBe(t('open'));
+      const description = document.getElementById(bar.getAttribute('aria-describedby')!)!;
+      expect(description).toBe(bar.querySelector('[data-testid="bot-group-topic-reply-preview"]'));
+      expect(description.textContent).toBe(`咪咪: ${t('image')} · map.png. ${longName}: ${longText}. `);
+      expect([...bar.querySelectorAll('.sr-only')].map(node => node.textContent)).toEqual([': ', '. ', ': ', '. ']);
+      expect(document.body.textContent!.split('第二行不该另起一行')).toHaveLength(2);
+
+      expect(within(bar).getByTestId('bot-group-topic-unread-count')).toBeTruthy();
+      expect(within(bar).getByText('bots.groupChat.server.replyCount')).toBeTruthy();
+      expect([...bar.querySelectorAll('[aria-hidden] [data-avatar]')].map(avatar => avatar.getAttribute('data-avatar'))).toEqual(['小满', '咪咪', longName]);
+
+      const exported = prepareShareMessageClone(card.closest('article')!)!;
+      expect(exported.textContent).toContain('去哪玩');
+      expect(exported.textContent).not.toContain('map.png');
+      expect(exported.querySelector('[data-topic-reply-preview]')).toBeNull();
+
+      await user.click(lines[1]!);
+      expect(await screen.findByRole('complementary')).toBeTruthy();
+      expect(mocks.thread).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'u1' }));
+      await waitFor(() => expect(replyBar().getAttribute('aria-expanded')).toBe('true'));
+    });
+
+    it('follows refreshed replies and never keeps showing a deleted one', async () => {
+      const r1 = preview('r1', '小满', '旧一');
+      const r2 = preview('r2', '咪咪', '旧二', { authorBotId: 'mimi' });
+      const r3 = preview('r3', '小满', '旧三');
+      const r4 = preview('r4', '咪咪', '新回复', { authorBotId: 'mimi' });
+      const serve = (replyCount: number, replies: ReturnType<typeof preview>[]) =>
+        mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup([topic({ replyCount, threadPreview: { replies } })]) });
+      serve(3, [r1, r2, r3]);
+      renderView();
+      await waitFor(() => expect(lineTexts()).toEqual(['咪咪: 旧二. ', '小满: 旧三. ']));
+
+      serve(4, [r2, r3, r4]);
+      await push();
+      await waitFor(() => expect(lineTexts()).toEqual(['小满: 旧三. ', '咪咪: 新回复. ']));
+
+      serve(3, [r1, r2, r3]);
+      await push();
+      await waitFor(() => expect(lineTexts()).toEqual(['咪咪: 旧二. ', '小满: 旧三. ']));
+      expect(screen.queryByText('新回复')).toBeNull();
+
+      serve(1, [r2, r3]);
+      await push();
+      await waitFor(() => expect(lineTexts()).toEqual(['小满: 旧三. ']));
+      expect(screen.queryByText('旧二')).toBeNull();
+
+      serve(0, [r3]);
+      await push();
+      await waitFor(() => expect(lineTexts()).toEqual([]));
+      expect(screen.queryByText('旧三')).toBeNull();
+      expect(replyBar().getAttribute('aria-describedby')).toBeNull();
+      expect(replyBar().getAttribute('aria-label')).toBe('bots.groupChat.topicCard.replyTopic');
+      expect(document.body.textContent).not.toContain('旧三');
+    });
+
+    it('keeps the reply bar free of preview lines when the replies have not loaded yet', async () => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup([topic({ replyCount: 2, threadPreview: { replies: [] } })]) });
+      renderView();
+      await screen.findByText('周末去哪');
+      expect(lineTexts()).toEqual([]);
+      expect(screen.queryByTestId('bot-group-topic-reply-preview')).toBeNull();
+      expect(replyBar().getAttribute('aria-describedby')).toBeNull();
+      expect(replyBar().getAttribute('aria-label')).toBe(t('open'));
+    });
+  });
+
   it('keeps the original author and the sharer apart, and jumps from a share to its reply', async () => {
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([
       msg({ id: 'u1', content: '去哪玩' }),

@@ -2749,6 +2749,55 @@ test('cold group appears while actors and local order are pending, and late resu
   assert.deepEqual(writes, []);
 });
 
+test('topic group main list shows the latest two snapshot replies per topic without extra reads or deleted text', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(30), bot = roomUuid(31);
+  const topic = { id: roomUuid(32), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
+  const plain = { ...topic, id: roomUuid(33), name: 'Plain', head: '3' };
+  const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
+  const rootA = { ...roomMessage(1, bot, 0), replyCount: 4 }, rootC = { ...roomMessage(5, bot, 5), replyCount: 2 };
+  const reply = (n, author, text, extra) => ({ ...roomMessage(n, author, n, [{ type: 'text', text }]), threadRootId: rootA.id, ...extra });
+  let topicMessages = [rootA, reply(4, self, 'r4\nnext line'), reply(2, bot, 'r2'), reply(3, bot, 'r3'), reply(6, bot, 'secret', { deleted: true }), reply(7, bot, 'joined', { origin: 'system' }), rootC];
+  let mode = 'topic';
+  const reads = new Map();
+  const app = await roomFixture('topic-replies', async url => {
+    const path = url.split('/v1')[1];
+    reads.set(path, (reads.get(path) || 0) + 1);
+    if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+    if (path === '/actors') return [];
+    if (path === '/conversations?limit=100') return [topic, plain];
+    if (path === '/conversations/' + topic.id + '/snapshot') return { room: { ...topic, chat_mode: mode }, members, messages: topicMessages };
+    if (path === '/conversations/' + plain.id + '/snapshot') return { room: plain, members, messages: [{ ...roomMessage(2, bot, 1), replyCount: 1 }, reply(3, bot, 'plain reply')] };
+    if (path === '/conversations/' + topic.id + '/messages?limit=100') return [rootC, rootA];
+    if (path === '/conversations/' + plain.id + '/messages?limit=100') return [{ ...roomMessage(2, bot, 1), replyCount: 1 }];
+    if (path.endsWith('/executions')) return [];
+    assert.fail('Unexpected path ' + path);
+  });
+  await app.refreshCompanions();
+  const c = app.companions, key = id => JSON.stringify(['group', '', id]);
+  const me = c.groups.rows.get(topic.id).memberNames.get(self);
+  assert.ok(app.state.companions.every(row => !('topicReplies' in row)));
+  await app.openCompanion(key(plain.id));
+  assert.ok(app.state.cloudMessages.every(row => !row.topicReplies));
+  await app.openCompanion(key(topic.id));
+  const shown = () => app.state.cloudMessages.map(row => [row.id, row.replyCount, row.topicReplies?.map(r => r.author + ':' + r.text)]);
+  assert.deepEqual(shown(), [[rootA.id, 4, ['Editor:r3', me + ':r4 next line']], [rootC.id, 2, undefined]]);
+  assert.ok(!JSON.stringify(app.state).includes('secret'));
+  const messageReads = reads.get('/conversations/' + topic.id + '/messages?limit=100');
+  topic.head = '8';
+  topicMessages = [...topicMessages, reply(8, bot, 'r8')];
+  await app.refreshCompanions();
+  assert.deepEqual(shown()[0][2], [me + ':r4 next line', 'Editor:r8']);
+  assert.equal(reads.get('/conversations/' + topic.id + '/messages?limit=100'), messageReads);
+  const snapshots = reads.get('/conversations/' + topic.id + '/snapshot'), before = app.state.cloudMessages;
+  await app.refreshCompanions();
+  assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
+  assert.equal(app.state.cloudMessages, before);
+  topic.head = '9'; mode = 'standard';
+  await app.refreshCompanions();
+  assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined]]);
+});
+
 test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
   t.after(() => { delete globalThis.harmonyPorts; });
   const self = roomUuid(21), id = roomUuid(22), actor = roomUuid(23);

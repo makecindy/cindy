@@ -156,6 +156,7 @@ export function BotGroupTopicCardFooter({ message, members, onOpen, active = fal
   const lastReplyIso = lastReplyAt !== undefined ? new Date(lastReplyAt).toISOString() : undefined;
   const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
     replies.findIndex(other => (other.authorBotId ?? other.authorName) === (reply.authorBotId ?? reply.authorName)) === index).slice(-3);
+  const latestReplies = count > 0 ? replies.slice(-Math.min(2, count)) : [];
 
   return (
     <button
@@ -166,93 +167,102 @@ export function BotGroupTopicCardFooter({ message, members, onOpen, active = fal
       {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       aria-label={count > 0 ? t(key('open'), { count }) : t('bots.groupChat.topicCard.replyTopic')}
       aria-expanded={active ? true : undefined}
-      aria-describedby={replies.length ? linesId : undefined}
+      aria-describedby={latestReplies.length ? linesId : undefined}
       onClick={onOpen}
       className={cn(
-        'group/topic-footer flex w-full min-w-0 select-none items-center justify-between gap-3 border-t px-4 py-2.5 text-left text-12 leading-[1.667] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] sm:px-5',
+        'group/topic-footer flex w-full min-w-0 select-none flex-col gap-1.5 border-t px-4 py-2.5 text-left text-12 leading-[1.667] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] sm:px-5',
         active
           ? 'border-[color-mix(in_srgb,var(--focus-ring)_24%,var(--border-default))] bg-[color-mix(in_srgb,var(--focus-ring)_8%,transparent)] hover:bg-[color-mix(in_srgb,var(--focus-ring)_12%,transparent)]'
           : 'border-[var(--border-default)] hover:bg-[var(--surface-hover-soft)]',
       )}
     >
-      <span className="flex min-w-0 flex-1 items-center gap-2">
+      {latestReplies.length ? (
+        <span id={linesId} data-testid="bot-group-topic-reply-preview" className="flex w-full min-w-0 flex-col gap-0.5">
+          {latestReplies.map(reply => (
+            <span key={reply.id} data-topic-reply-preview={reply.id} className="flex w-full min-w-0 items-baseline gap-1.5 text-13 leading-5">
+              <span className="min-w-0 max-w-[40%] shrink-0 truncate font-medium text-[var(--text-primary)]">{reply.authorName}</span>
+              <span className="sr-only">: </span>
+              <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]"><ReplySummary reply={reply} /></span>
+              <span className="sr-only">. </span>
+            </span>
+          ))}
+        </span>
+      ) : null}
+      <span className="flex w-full min-w-0 items-center justify-between gap-3">
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          {count > 0 ? (
+            <>
+              {repliers.length ? (
+                <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
+                  {repliers.map(reply => {
+                    const member = memberFor(members, reply.authorBotId);
+                    return (
+                      <BotAvatar
+                        key={reply.id}
+                        size="xs"
+                        className={cn(
+                          'h-[18px] w-[18px] text-11 ring-2',
+                          active
+                            ? 'ring-[color-mix(in_srgb,var(--surface-elevated)_86%,var(--focus-ring))]'
+                            : 'ring-[var(--surface-elevated)]',
+                        )}
+                        bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
+                      />
+                    );
+                  })}
+                </span>
+              ) : (
+                <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+              )}
+              <span className="shrink-0 font-medium tabular-nums text-[var(--text-primary)]">
+                {t('bots.groupChat.server.replyCount', { count })}
+              </span>
+              {unreadMentioned ? (
+                <span
+                  data-testid="bot-group-topic-unread-mention"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)]"
+                >
+                  <span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />
+                  {t('bots.groupChat.server.thread.mentionedYou')}
+                </span>
+              ) : null}
+              {unreadCount > 0 ? (
+                <span
+                  data-testid="bot-group-topic-unread-count"
+                  className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium tabular-nums text-[var(--text-primary)]"
+                >
+                  {t('bots.groupChat.server.thread.newReplies', { count: unreadCount })}
+                </span>
+              ) : null}
+              {lastReplyAt !== undefined ? (
+                <time className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" dateTime={lastReplyIso} title={formatAbsolute(lastReplyIso)}>
+                  {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
+                </time>
+              ) : null}
+            </>
+          ) : message.locked ? (
+            <>
+              <Lock size={13} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+              <span className="text-12 text-[var(--text-tertiary)]">
+                {t('bots.groupChat.topicCard.lockedBadge')}
+              </span>
+            </>
+          ) : (
+            <>
+              <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]" />
+              <span className="text-12 text-[var(--text-secondary)] transition-colors group-hover/topic-footer:text-[var(--text-primary)]">
+                {t('bots.groupChat.topicCard.replyTopic')}
+              </span>
+            </>
+          )}
+        </span>
         {count > 0 ? (
-          <>
-            {repliers.length ? (
-              <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
-                {repliers.map(reply => {
-                  const member = memberFor(members, reply.authorBotId);
-                  return (
-                    <BotAvatar
-                      key={reply.id}
-                      size="xs"
-                      className={cn(
-                        'h-[18px] w-[18px] text-11 ring-2',
-                        active
-                          ? 'ring-[color-mix(in_srgb,var(--surface-elevated)_86%,var(--focus-ring))]'
-                          : 'ring-[var(--surface-elevated)]',
-                      )}
-                      bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
-                    />
-                  );
-                })}
-              </span>
-            ) : (
-              <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
-            )}
-            <span className="shrink-0 font-medium tabular-nums text-[var(--text-primary)]">
-              {t('bots.groupChat.server.replyCount', { count })}
-            </span>
-            {unreadMentioned ? (
-              <span
-                data-testid="bot-group-topic-unread-mention"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)]"
-              >
-                <span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />
-                {t('bots.groupChat.server.thread.mentionedYou')}
-              </span>
-            ) : null}
-            {unreadCount > 0 ? (
-              <span
-                data-testid="bot-group-topic-unread-count"
-                className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium tabular-nums text-[var(--text-primary)]"
-              >
-                {t('bots.groupChat.server.thread.newReplies', { count: unreadCount })}
-              </span>
-            ) : null}
-            {lastReplyAt !== undefined ? (
-              <time className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" dateTime={lastReplyIso} title={formatAbsolute(lastReplyIso)}>
-                {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
-              </time>
-            ) : null}
-          </>
-        ) : message.locked ? (
-          <>
-            <Lock size={13} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
-            <span className="text-12 text-[var(--text-tertiary)]">
-              {t('bots.groupChat.topicCard.lockedBadge')}
-            </span>
-          </>
-        ) : (
-          <>
-            <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]" />
-            <span className="text-12 text-[var(--text-secondary)] transition-colors group-hover/topic-footer:text-[var(--text-primary)]">
-              {t('bots.groupChat.topicCard.replyTopic')}
-            </span>
-          </>
-        )}
+          <span className="inline-flex shrink-0 items-center gap-0.5 text-12 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]">
+            <span>{t(message.locked ? 'bots.groupChat.topicCard.viewTopic' : 'bots.groupChat.topicCard.replyTopic')}</span>
+            <ChevronRight size={13} aria-hidden />
+          </span>
+        ) : null}
       </span>
-      {count > 0 ? (
-        <span className="inline-flex shrink-0 items-center gap-0.5 text-12 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]">
-          <span>{t(message.locked ? 'bots.groupChat.topicCard.viewTopic' : 'bots.groupChat.topicCard.replyTopic')}</span>
-          <ChevronRight size={13} aria-hidden />
-        </span>
-      ) : null}
-      {replies.length ? (
-        <span id={linesId} className="sr-only">
-          {replies.slice(-2).map(reply => <span key={reply.id}>{reply.authorName}: <ReplySummary reply={reply} />. </span>)}
-        </span>
-      ) : null}
     </button>
   );
 }

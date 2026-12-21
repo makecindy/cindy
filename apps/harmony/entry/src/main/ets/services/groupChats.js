@@ -73,6 +73,21 @@ function lastGroupPost(messages) {
     && message.content.every(block => block && typeof block === 'object')));
 }
 
+function topicReplies(messages, names) {
+  const latest = new Map();
+  for (const message of messages) {
+    if (!message?.threadRootId || message.deleted || message.origin === 'system' || !chatCursor(message.seq)) continue;
+    const text = singleLinePreview(cloudMessageBody(message));
+    if (!text) continue;
+    const list = latest.get(message.threadRootId) || [];
+    list.push({ seq: BigInt(message.seq), id: message.id, author: names.get(message.authorId) || message.author?.name || '', text });
+    list.sort((a, b) => a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0);
+    if (list.length > 2) list.shift();
+    latest.set(message.threadRootId, list);
+  }
+  return new Map([...latest].map(([root, list]) => [root, list.map(({ id, author, text }) => ({ id, author, text }))]));
+}
+
 export function unreadSequences(snapshot, self) {
   if (!Array.isArray(snapshot.reads)) return;
   const reads = new Map(snapshot.reads.map(read => [read.thread_key, read]));
@@ -205,6 +220,7 @@ export class ServerGroups {
               allowBots: me.capabilities?.groupMentionAudiences === 1 && snapshot.room.allow_mention_all_bots === true,
               description: snapshot.room.description, writable: !snapshot.room.archived && !snapshot.room.dissolved_at, attachments: true, members: roster };
             row.memberNames = new Map(roster.map(member => [member.id, member.title]));
+            row.topicReplies = snapshot.room.chat_mode === 'topic' ? topicReplies(snapshot.messages, row.memberNames) : undefined;
             row.searchText = roster.map(member => member.title).join('\n');
             row.faces = roster.slice(0, 5);
             row.head = previewReady ? room.head : undefined;
@@ -215,6 +231,7 @@ export class ServerGroups {
               continue;
             }
             delete row.profile;
+            delete row.topicReplies;
             partial = true;
           }
         }

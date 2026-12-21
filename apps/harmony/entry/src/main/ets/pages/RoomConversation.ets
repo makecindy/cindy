@@ -11,7 +11,7 @@ import { MessageAttachments } from './MessageAttachments';
 import { AttachmentSizes } from '../services/messageAttachments';
 import { MessageBody } from './TaskContent';
 import { shareMessageImage } from './ShareMessage';
-import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachment, MediaInfo, RoomPending, RoomReaction, TrackedMention } from '../services/workspace';
+import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachment, MediaInfo, RoomPending, RoomReaction, TrackedMention, TopicReply } from '../services/workspace';
 
 @Component
 export struct RoomConversation {
@@ -327,6 +327,18 @@ export struct RoomConversation {
               }
             }
             if (row.replyCount && !this.root && !this.buddy.host) {
+              if (row.topicReplies?.length) {
+                Column({ space: 4 }) {
+                  ForEach(row.topicReplies, (reply: TopicReply) => {
+                    Text() {
+                      Span(reply.author ? reply.author + ' ' : '').fontColor($r('app.color.muted'))
+                      Span(reply.text).fontColor($r('app.color.ink'))
+                    }.fontSize(14 * this.messageScale).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                  }, (reply: TopicReply) => reply.id + ':' + reply.author + ':' + reply.text)
+                }.id('room-topic-replies-' + row.id).width('100%').alignItems(HorizontalAlign.Start).padding({ left: 8 })
+                  .borderWidth({ left: 2 }).borderColor($r('app.color.line'))
+                  .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
+              }
               Button($r('app.string.room_replies', row.replyCount)).fontSize(16 * this.uiScale).height(44).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
                 .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
             }
