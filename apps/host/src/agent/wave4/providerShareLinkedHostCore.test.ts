@@ -505,6 +505,70 @@ test('a cleanup or revocation that could not be saved is saved once the write au
   assert.deepEqual(restarted.calls, []);
 });
 
+test('a revocation still unsaved when the owner generation changes is saved by the next reconcile once the write authority is back', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  f.state.capture = false;
+  await f.host.revokeGuests(() => true);
+  f.state.scope = 'owner-1:gen-2';
+  const owned = new Map([['share-1', new Set<string>()]]);
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: f.state.now + LINKED_SHARES_LIMITS.unlinkRetryMs });
+  assert.equal(f.saved().hosted[0]!.guests.length, 1);
+  assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), false);
+  f.state.capture = true;
+  const writes = f.file.writes;
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: null });
+  assert.equal(f.file.writes, writes + 1);
+  assert.equal(f.saved().hosted[0]!.guests.length, 0);
+  const restarted = fixture({ start: f.file.cipher });
+  assert.equal(restarted.host.admission(request('share-1', 'member-a', 'device-a', guestA)), false);
+  assert.deepEqual(await restarted.host.reconcile(owned), { nextAt: null });
+});
+
+test('an earlier change that keeps failing to save does not hold back denying, invalidating and retrying shares the owner lost', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await f.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  f.state.lease = false;
+  await f.host.revokeGuests(controller => controller === peer('share-1', 'member-a', 'device-a'));
+  f.invalidated.length = 0;
+  f.calls.length = 0;
+  const owned = new Map([['share-1', new Set<string>()]]);
+  for (let round = 0; round < 3; round++) {
+    f.state.now += 1;
+    const { nextAt } = await f.host.reconcile(owned);
+    assert.ok(nextAt !== null && nextAt > f.state.now && nextAt <= f.state.now + LINKED_SHARES_LIMITS.unlinkRetryMs, String(nextAt));
+    assert.equal(f.host.admission(request('share-2', 'member-b', 'device-b', guestB)), false);
+    assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), false);
+  }
+  assert.deepEqual(f.invalidated, ['share-2/*/*']);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false, h.guests.length]), [['share-1', false, 1], ['share-2', false, 1]]);
+  f.state.lease = true;
+  f.state.scope = 'owner-1:gen-2';
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: null });
+  assert.deepEqual(f.calls.map(call => call.resource), ['/api/device-link/provider-shares/linked/share-2/remove']);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.guests.length]), [['share-1', 0]]);
+  const restarted = fixture({ start: f.file.cipher });
+  assert.equal(restarted.host.admission(request('share-1', 'member-a', 'device-a', guestA)), false);
+  assert.equal(restarted.host.admission(request('share-2', 'member-b', 'device-b', guestB)), null);
+});
+
+test('a save of unsaved changes that finds the desktop changed the vault reopens it and saves the revocation on top', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  f.state.capture = false;
+  await f.host.revokeGuests(() => true);
+  f.state.capture = true;
+  const desktop = f.saved();
+  desktop.hosted.push({ ...desktop.hosted[0]!, shareId: 'share-9' });
+  f.file.cipher = codec.encrypt(JSON.stringify(desktop));
+  const owned = new Map([['share-1', new Set<string>()], ['share-9', new Set<string>()]]);
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: null });
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.guests.length]), [['share-1', 0], ['share-9', 1]]);
+  assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), false);
+});
+
 test('a guest that links on a new route invalidates the share’s guests it leaves behind', async () => {
   const f = fixture();
   await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));

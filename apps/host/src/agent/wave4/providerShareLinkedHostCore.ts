@@ -24,7 +24,7 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   superseded: '登记请求发出前记下撤回序号；服务器答复时这个来宾已被撤回、或这个分享已进入待解绑，就丢弃这次答复、不写回来宾，返回 link-failed，来宾需要重新发起登记。',
   grantless: '调用方拿不到写权时传 null，apply 只改内存、不落盘，也不在这里重新捕获写权；只有落盘本身失败才算没保存。',
   retry: 'reconcile 只要还有待解绑没推进（落盘失败、没有写权、没有成员客户端或服务器失败），就返回下一次可推进的时间（至多 unlinkRetryMs 后），不返回 null；属主换了才返回 null。',
-  unsaved: '内存里有没落盘的改动（无写权的撤权、服务器 remove 成功后清理待解绑时写权丢了、换网络直接丢弃的待解绑）时记 unsaved；reconcile 拿到写权就先把当前内存整份补存（文件被桌面改过则照常退场重读，墓碑保证撤权与解绑不回来），补存成功前一直返回重试时间。补存的是当前内存，期间新登记的来宾和分享会一并保存，不会被误删。',
+  unsaved: '内存里有没落盘的改动（无写权的撤权、服务器 remove 成功后清理待解绑时写权丢了、换网络直接丢弃的待解绑）时记 unsaved；reconcile 拿到写权就先把当前内存整份补存（文件被桌面改过则照常退场重读，墓碑保证撤权与解绑不回来），补存成功前一直返回重试时间。补存的是当前内存，期间新登记的来宾和分享会一并保存，不会被误删。重开存储时只要还有墓碑（上次撤权、解绑或退出加入没存上）就记 unsaved，写权回来无需别的写入即可补存。补存失败不挡本轮：属主不再拥有的分享照常在内存拒绝、记墓碑并让执行委托失效，再返回重试时间；补存时存储被改过而退场，就按新读出的存储重来一次（重新捕获写权、核对代次）。',
   route: '来宾换到新路由登记时，同一分享在旧路由下的其他来宾随之移除，也调用 invalidate 让它们之前捕获的授权失效。',
   admission: '准入记活跃时落盘若发现存储已被改过而退场旧状态，这次准入改用重新读出的存储再判一次（不再记活跃），不凭旧状态放行。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
@@ -144,7 +144,9 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     }
     if (sources.scope() !== key || closed) throw ownerChanged();
     vault = restrict(store.id, vault);
-    state = { key, store, codec, cipher, vault, business: new Map(), persistedAt: new Map(), lastTouchSaveAt: 0, unlinkRetryAt: new Map(), unsaved: false };
+    const marks = tombstones.get(store.id);
+    const unsaved = !!marks && marks.revoked.size + marks.unlinked.size > 0;
+    state = { key, store, codec, cipher, vault, business: new Map(), persistedAt: new Map(), lastTouchSaveAt: 0, unlinkRetryAt: new Map(), unsaved };
     return state;
   }
 
@@ -369,13 +371,21 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     apply(s, { ...s.vault, hosted: s.vault.hosted.filter(h => h !== current) }, 'linked share cleanup', grant);
   }
 
-  async function reconcile(owned: ReadonlyMap<string, ReadonlySet<string>>): Promise<{ nextAt: number | null }> {
+  function reconcile(owned: ReadonlyMap<string, ReadonlySet<string>>): Promise<{ nextAt: number | null }> {
+    return reconcileOnce(owned, true);
+  }
+
+  async function reconcileOnce(owned: ReadonlyMap<string, ReadonlySet<string>>, reopen: boolean): Promise<{ nextAt: number | null }> {
     const s = tryOpen();
     if (!s) return { nextAt: null };
     let grant: Grant | null = null;
     try { grant = sources.authority.capture(); } catch { grant = null; }
-    const later = () => state === s && (s.unsaved || s.vault.hosted.some(h => h.pendingUnlink)) ? now() + LINKED_SHARES_LIMITS.unlinkRetryMs : null;
-    if (s.unsaved && grant && !apply(s, s.vault, 'linked share changes', grant)) return { nextAt: later() };
+    const ours = () => state === s || (state === null && !closed && sources.scope() === s.key);
+    const later = () => ours() && (s.unsaved || s.vault.hosted.some(h => h.pendingUnlink)) ? now() + LINKED_SHARES_LIMITS.unlinkRetryMs : null;
+    if (s.unsaved && grant) {
+      apply(s, s.vault, 'linked share changes', grant);
+      if (state !== s) return reopen && ours() ? reconcileOnce(owned, false) : { nextAt: later() };
+    }
     const pending = withPendingUnlink(s.vault, owned);
     if (pending) {
       for (const shareId of pending.marked) {
@@ -409,7 +419,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
       })().catch(() => undefined));
     }
     await Promise.all(work);
-    const settled = s.vault.hosted.some(h => h.pendingUnlink) ? nextAt : null, flush = state === s && s.unsaved ? now() + LINKED_SHARES_LIMITS.unlinkRetryMs : null;
+    const settled = s.vault.hosted.some(h => h.pendingUnlink) ? nextAt : null, flush = ours() && s.unsaved ? now() + LINKED_SHARES_LIMITS.unlinkRetryMs : null;
     return { nextAt: settled === null ? flush : flush === null ? settled : Math.min(settled, flush) };
   }
 
