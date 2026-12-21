@@ -27,6 +27,7 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   unsaved: '内存里有没落盘的改动（无写权的撤权、服务器 remove 成功后清理待解绑时写权丢了、换网络直接丢弃的待解绑）时记 unsaved；reconcile 拿到写权就先把当前内存整份补存（文件被桌面改过则照常退场重读，墓碑保证撤权与解绑不回来），补存成功前一直返回重试时间。补存的是当前内存，期间新登记的来宾和分享会一并保存，不会被误删。重开存储时只要还有墓碑（上次撤权、解绑或退出加入没存上）就记 unsaved，写权回来无需别的写入即可补存。补存失败不挡本轮：属主不再拥有的分享照常在内存拒绝、记墓碑并让执行委托失效，再返回重试时间；但只要内存还有没存上的改动就不向服务器发解绑（写入时才发现文件被改等情况下内存可能已过时），等存储落盘后再解绑；补存时存储被改过而退场，就按新读出的存储重来一次（重新捕获写权、核对代次）。',
   route: '来宾换到新路由登记时，同一分享在旧路由下的其他来宾随之移除，也调用 invalidate 让它们之前捕获的授权失效。',
   admission: '准入记活跃时落盘若发现存储已被改过而退场旧状态，这次准入改用重新读出的存储再判一次（不再记活跃），不凭旧状态放行。',
+  stale: '向服务器发解绑前重读存储密文：桌面在上次失败后改过存储（例如重新登记了这个分享并存回来宾双钥）就退场旧状态，按新读出的存储重来一次，只解绑新存储里仍是待解绑的分享，不凭内存里过时的待解绑删掉桌面刚恢复的服务器链接；没有待解绑时不重读，读不出就等下次重试。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
 } as const;
 
@@ -396,7 +397,13 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
       if (!apply(s, { ...s.vault, hosted: pending.hosted }, 'linked share cleanup', grant)) return { nextAt: later() };
     }
     const api = hostMember();
-    if (!api || !grant || s.unsaved) return { nextAt: later() };
+    if (!api || !grant || s.unsaved || !s.vault.hosted.some(h => h.pendingUnlink)) return { nextAt: later() };
+    let reread: string | null;
+    try { reread = s.store.read(); } catch { return { nextAt: later() }; }
+    if (reread !== s.cipher) {
+      retire();
+      return reopen && ours() ? reconcileOnce(owned, false) : { nextAt: later() };
+    }
     const at = now();
     const work: Promise<void>[] = [];
     let nextAt: number | null = null;

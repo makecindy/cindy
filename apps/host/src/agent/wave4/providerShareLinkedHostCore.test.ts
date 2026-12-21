@@ -578,6 +578,27 @@ test('a share is only removed on the server once the vault that marks it for unl
   assert.deepEqual(f.saved().hosted.map(h => h.shareId), ['share-1']);
 });
 
+test('a pending unlink the desktop re-registered after a failed removal is reread from the vault and never sent to the server', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await f.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  const active = f.saved();
+  f.calls.length = 0;
+  f.responses.push(() => { throw new AgentNetSharingError(500, 'BOOM'); });
+  const first = await f.host.reconcile(new Map([['share-2', new Set<string>()]]));
+  assert.deepEqual(f.calls.map(call => call.resource), ['/api/device-link/provider-shares/linked/share-1/remove']);
+  assert.equal(f.saved().hosted.find(h => h.shareId === 'share-1')?.pendingUnlink, true);
+  f.file.cipher = codec.encrypt(JSON.stringify(active));
+  f.calls.length = 0;
+  f.state.now = first.nextAt!;
+  const owned = new Map([['share-1', new Set<string>()], ['share-2', new Set<string>()]]);
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: null });
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false, h.guests.length]), [['share-1', false, 1], ['share-2', false, 1]]);
+  assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), true);
+  assert.equal(f.host.hosted('share-1'), true);
+});
+
 test('a save of unsaved changes that finds the desktop changed the vault reopens it and saves the revocation on top', async () => {
   const f = fixture();
   await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
