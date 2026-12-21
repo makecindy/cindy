@@ -80,9 +80,16 @@ function blueRim(piece, intensity) {
 let model;
 const modelUrl = new URL('./assets/kitten.glb', import.meta.url).href;
 
+export function loadCatModel() {
+  model ??= new GLTFLoader().loadAsync(modelUrl).catch((error) => {
+    model = undefined;
+    throw error;
+  });
+  return model;
+}
+
 export async function makeCat(parent, pose) {
-  model ??= new GLTFLoader().loadAsync(modelUrl);
-  const scene = (await model).scene.clone();
+  const scene = (await loadCatModel()).scene.clone();
   const face = scene.getObjectByName('Head');
   const body = scene.getObjectByName('Body');
   const threads = scene.getObjectByName('Whiskers');
