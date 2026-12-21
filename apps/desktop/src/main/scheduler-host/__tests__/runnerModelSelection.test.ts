@@ -393,6 +393,56 @@ describe('MakerScheduleRunner model selection', () => {
       expect(opts.modelGroupStart).toBe('tok-kept');
     });
 
+    it('retries the next smart-route candidate when createSession fails with an unreachable source error', async () => {
+      const h = createSessionHarness();
+      const retryNext = vi.fn(async () => ({
+        route: {
+          agentKind: 'codex' as const,
+          model: 'gpt-6.2-sol',
+          providerId: 'openai',
+          agentDeviceId: 'company-studio',
+        },
+        token: 'tok-retry',
+      }));
+      const modelGroupStart = {
+        prepare: vi.fn(async () => ({
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai',
+            accountId: 'local-1',
+            agentDeviceId: null,
+          },
+          token: 'tok-retry',
+        })),
+        retryNext,
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+      };
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-6.2-sol', workDir: '/work' }, {
+        modelGroupStart,
+        resolveModelSelection: async (choice) => choice,
+      });
+      harness.createSession.mockRejectedValueOnce(new Error('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] account/rateLimits/read timed out'));
+      await fireToCompletion(
+        harness,
+        h,
+        baseSchedule({ agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-6.2-sol', modelGroup: 'sol-group' }),
+      );
+      expect(harness.createSession).toHaveBeenCalledTimes(2);
+      expect(retryNext).toHaveBeenCalledWith(
+        'tok-retry',
+        expect.any(Set),
+        expect.objectContaining({ accountUnavailable: true, connectionUnreachable: true }),
+      );
+      expect(harness.createSession.mock.calls[1]?.[0]).toMatchObject({
+        providerId: 'openai',
+        agentDeviceId: 'company-studio',
+        model: 'gpt-6.2-sol',
+        modelGroupStart: 'tok-retry',
+      });
+    });
+
     async function fireBound(exists: boolean) {
       const h = createSessionHarness();
       const modelGroupStart = { ...picked(), exists: vi.fn(async () => exists) };

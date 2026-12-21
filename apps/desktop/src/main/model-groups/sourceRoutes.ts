@@ -22,6 +22,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSource,
   type ModelGroupSourceRoute,
+  modelGroupCandidateKey,
   modelGroupSourceKey,
 } from '../../shared/modelGroups.js';
 import {
@@ -705,5 +706,109 @@ export function effectiveModelGroupsConfig(stored: ModelGroupsConfig, catalog: S
     ...stored,
     routes: [...stored.routes, ...expanded, ...kept, ...recovered.slice(0, MODEL_GROUP_EXPANDED_LIMIT)],
     ...(sourceRoutes.length > 0 ? { sourceRoutes } : {}),
+  };
+}
+
+const BUILTIN_AGENT_BY_GROUP_KIND: Partial<Record<ModelGroupAgentKind, AgentKind>> = {
+  cc: 'claude-code',
+  codex: 'codex',
+  pi: 'pi',
+};
+
+export interface SameAccountFailoverExpansion {
+  route: ModelGroupRoute;
+  failoverCovers: ReadonlyMap<string, readonly string[]>;
+}
+
+export function augmentRouteWithSameAccountRemoteFailovers(
+  route: ModelGroupRoute,
+  catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts'> | null,
+  config?: Pick<ModelGroupsConfig, 'autoSources'>,
+): SameAccountFailoverExpansion {
+  const emptyCovers = new Map<string, readonly string[]>();
+  if (!catalog?.remote || catalog.remote.size === 0) {
+    return { route, failoverCovers: emptyCovers };
+  }
+  const existingKeys = new Set(route.candidates.map((candidate) => modelGroupCandidateKey(candidate)));
+  const disabledRemotes = new Set<string>();
+  const autoSourceIds = new Set<string>();
+  if (route.parent?.id) autoSourceIds.add(route.parent.id);
+  for (const candidate of route.candidates) {
+    if (candidate.via?.key) autoSourceIds.add(candidate.via.key);
+  }
+  for (const id of autoSourceIds) {
+    for (const source of config?.autoSources?.[id] ?? []) {
+      if (source.off && source.agentDeviceId) {
+        disabledRemotes.add(modelGroupSourceKey({ providerId: source.providerId, agentDeviceId: source.agentDeviceId }));
+      }
+    }
+  }
+  const localViewsById = new Map(catalog.views.map((view) => [view.id, view]));
+  const remoteEntries: { deviceId: string; view: ProviderView; keys: readonly string[]; runnable: RunnableProviderModel[] }[] = [];
+  for (const [deviceId, views] of catalog.remote) {
+    if (isProviderShareAgentDeviceId(deviceId)) continue;
+    for (const view of views) {
+      if (!usable(view) || view.subscriptionPoolAlias) continue;
+      if (disabledRemotes.has(modelGroupSourceKey({ providerId: view.id, agentDeviceId: deviceId }))) continue;
+      const keys = effectiveSubscriptionAccountKeys(view) ?? [];
+      if (keys.length === 0) continue;
+      const runnable = runnableProviderModels(catalog, view, { agentDeviceId: deviceId, tier: 'fallback' });
+      if (runnable.length === 0) continue;
+      remoteEntries.push({ deviceId, view, keys, runnable });
+    }
+  }
+  if (remoteEntries.length === 0) {
+    return { route, failoverCovers: emptyCovers };
+  }
+  const added: ModelGroupCandidate[] = [];
+  const addedIndexByKey = new Map<string, number>();
+  const coversByKey = new Map<string, Set<string>>();
+  for (const candidate of route.candidates) {
+    if (candidate.agentDeviceId || candidate.agentKind === 'acp') continue;
+    const localAgent = BUILTIN_AGENT_BY_GROUP_KIND[candidate.agentKind];
+    if (!localAgent) continue;
+    const localView = localViewsById.get(candidate.providerId);
+    if (!localView) continue;
+    const localAccount = candidate.accountId
+      ? catalog.localAccounts?.get(candidate.providerId)?.find((account) => account.id === candidate.accountId)
+      : undefined;
+    const localKeys = accountKeysFor(localView, candidate.accountId, localAccount);
+    if (localKeys.length === 0) continue;
+    const targetModelKey = sourceModelKey(localView, localAgent, candidate.model);
+    const localCandidateKey = modelGroupCandidateKey(candidate);
+    for (const remoteEntry of remoteEntries) {
+      if (!remoteEntry.keys.some((key) => localKeys.includes(key))) continue;
+      const matched = remoteEntry.runnable.find((item) => item.key === targetModelKey);
+      if (!matched) continue;
+      const failover: ModelGroupCandidate = {
+        ...matched.candidate,
+        tier: 'fallback',
+        ...(candidate.via ? { via: candidate.via } : {}),
+        ...(candidate.allowCredits === true ? { allowCredits: true } : {}),
+      };
+      const failoverKey = modelGroupCandidateKey(failover);
+      if (existingKeys.has(failoverKey)) continue;
+      let covered = coversByKey.get(failoverKey);
+      if (!covered) {
+        covered = new Set<string>();
+        coversByKey.set(failoverKey, covered);
+        addedIndexByKey.set(failoverKey, added.length);
+        added.push(failover);
+      } else if (candidate.allowCredits === true) {
+        const idx = addedIndexByKey.get(failoverKey)!;
+        if (!added[idx].allowCredits) added[idx] = { ...added[idx], allowCredits: true };
+      }
+      covered.add(localCandidateKey);
+    }
+  }
+  if (added.length === 0) {
+    return { route, failoverCovers: emptyCovers };
+  }
+  const failoverCovers = new Map<string, readonly string[]>(
+    [...coversByKey].map(([key, covered]) => [key, [...covered]]),
+  );
+  return {
+    route: { ...route, candidates: [...route.candidates, ...added] },
+    failoverCovers,
   };
 }

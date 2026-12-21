@@ -67,6 +67,7 @@ import {
   type ModelGroupQuotaWindow,
 } from './resolver.js';
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
+import { clearRouteScopeFailures } from './sourceCooldown.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 
 const QUOTA_LEASE_MS = 5 * 60_000;
@@ -628,22 +629,27 @@ function ensurePluginEnginesSubscription(): void {
   });
   onProviderGroupChanged((providerId) => {
     clearInnerGroupCache(providerId);
+    clearRouteScopeFailures(activeOwnerScopeKey(), { providerId });
   });
   onSubscriptionAccountsChanged(() => {
     clearInnerGroupCache();
+    clearRouteScopeFailures(activeOwnerScopeKey(), { agentDeviceId: null });
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
   onPluginEngineAccountsChanged(() => {
+    clearRouteScopeFailures(activeOwnerScopeKey(), { agentDeviceId: null });
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
   onProviderShareReceivedChanged((changed) => {
     if (!changed) return;
     clearInnerGroupCache();
+    clearRouteScopeFailures(activeOwnerScopeKey());
     desktopModelGroupRuntime.invalidateRemoteCatalogs();
     void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
   onReceivedShareCatalogChanged(() => {
     clearInnerGroupCache();
+    clearRouteScopeFailures(activeOwnerScopeKey());
     desktopModelGroupRuntime.invalidateRemoteCatalogs();
     void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
