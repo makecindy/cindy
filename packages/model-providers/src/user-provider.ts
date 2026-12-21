@@ -1,6 +1,7 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
 import { miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
+import { withClaudeProviderRuntime } from './piProviderPresets.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -414,9 +415,12 @@ export function buildUserProvider(
       (preset) => preset.id === rt.catalogPresetId,
     );
     const presetRuntimeSource = preset?.runtimes[agent];
-    const publishedPlanRuntime = rt.catalogPresetId === 'minimax-cn'
-      ? options.publishedPresets?.find(item => item.id === rt.catalogPresetId)?.runtimes[agent]
+    const publishedPlanPreset = rt.catalogPresetId === 'minimax-cn'
+      ? options.publishedPresets?.find(item => item.id === rt.catalogPresetId)
       : undefined;
+    const publishedPlanRuntime = publishedPlanPreset && agent === 'claude-code'
+      ? withClaudeProviderRuntime(publishedPlanPreset).runtimes[agent]
+      : publishedPlanPreset?.runtimes[agent];
     const presetBindings = presetRuntimeSource
       ? providerEndpointBindings(presetRuntimeSource.baseUrl, rt.baseUrl) : null;
     const presetRuntime = presetRuntimeSource && presetBindings

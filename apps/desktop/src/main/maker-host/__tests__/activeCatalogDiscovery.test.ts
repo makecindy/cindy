@@ -122,6 +122,16 @@ describe('active-catalog discovered augment', () => {
         contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
       });
       expect(projected().pi![0]).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: true });
+      for (const agent of ['codex', 'pi'] as const) {
+        const messagesOnly = { ...published, presets: [{ ...preset, runtimes: { [agent]: {
+          ...runtimes[agent]!,
+          models: [{ id, name: id, maxOutputTokens: 131_072, supportsImageInput: false }],
+        } } }] };
+        setActiveCatalog(mergeWithBundled(messagesOnly), { authorityCatalog: messagesOnly });
+        expect(projected()['claude-code']![0]).toMatchObject({
+          contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
+        });
+      }
       setActiveCatalog(BUNDLED_CATALOG);
       assertOffline();
     } finally {
