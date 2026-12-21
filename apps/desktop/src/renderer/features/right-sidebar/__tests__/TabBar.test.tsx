@@ -30,6 +30,8 @@ vi.mock('../lib/openSideChatTab', () => ({ canOpenSideChat: () => false, openSid
 import { TabStrip } from '../TabBar';
 import { useTabCreationMenu } from '../lib/useTabCreationMenu';
 import '../plugins/side-chat';
+import { ParentSideChatRunningIndicator } from '../plugins/side-chat/SideChatRunningIndicator';
+import { importTabSnapshot, invalidateSessionCaches } from '../store';
 import type { TabState } from '../types';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -231,6 +233,58 @@ it('follows the local side chat turn while its tab is inactive', () => {
   expect(screen.queryByRole('img', { name: runningLabel })).toBeTruthy();
   act(() => update(false));
   expect(screen.queryByRole('img', { name: runningLabel })).toBeNull();
+});
+
+it('hides the local side chat running hints while issue submission awaits confirmation', () => {
+  const parentId = 'issue-confirm-parent';
+  const sessionId = 'issue-confirm-side-chat';
+  const requestId = 'issue-confirm-request';
+  const tab = { id: 'issue-confirm-tab', kind: 'side-chat' as const, state: { sessionId, deviceId: null } };
+  const labels = ['ccAgent.sidebar.status.running', 'chat.sideChat.title · ccAgent.sidebar.status.running'];
+  const subscribe = () => () => {};
+  const onInteractionRequest = vi.fn((_callback: (payload: unknown) => void) => subscribe());
+  const onInteractionDismissed = vi.fn((_callback: (payload: unknown) => void) => subscribe());
+  vi.stubGlobal('electronAPI', {
+    maker: { onEvent: subscribe, onStatusChanged: subscribe, onInputProjection: subscribe, onInteractionRequest, onInteractionDismissed },
+    deviceLink: { onRemotePush: subscribe, onStatusChanged: subscribe, onPresenceChanged: subscribe },
+    localDb: { messages: { onCreated: subscribe, onDeleted: subscribe, onErrorPersisted: subscribe } },
+  });
+  const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {
+    sessionId, isRunning, status: isRunning ? 'Working' : 'Done', tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+  });
+  try {
+    makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false });
+    const [[receiveRequest]] = onInteractionRequest.mock.calls;
+    const [[dismissRequest]] = onInteractionDismissed.mock.calls;
+    importTabSnapshot({ sessionId: parentId, tabs: [tab], activeTabId: null, persistable: false });
+    render(<>
+      <ParentSideChatRunningIndicator sessionId={parentId} />
+      <TabStrip tabs={[tab]} activeTabId={null} onActivate={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()}
+        creationMenu={{ items: [], select: vi.fn() }} />
+    </>);
+
+    act(() => update(true));
+    for (const label of labels) expect(screen.getByRole('img', { name: label })).toBeTruthy();
+
+    act(() => receiveRequest({ sessionId, request: {
+      kind: 'issue_confirm', requestId,
+      draft: { title: 'Example issue', body: 'Example description', type: 'bug' },
+      env: { appVersion: '1', platform: 'win32', arch: 'x64', osVersion: '1' },
+      submissionIdentity: { kind: 'platform', login: 'cindy-issue' },
+    } }));
+    expect(makerChatStore.hasPendingIssueConfirm(sessionId)).toBe(true);
+    for (const label of labels) expect(screen.queryByRole('img', { name: label })).toBeNull();
+
+    act(() => dismissRequest({ sessionId, requestId, reason: 'resolved' }));
+    for (const label of labels) expect(screen.getByRole('img', { name: label })).toBeTruthy();
+    act(() => update(false));
+    for (const label of labels) expect(screen.queryByRole('img', { name: label })).toBeNull();
+  } finally {
+    cleanup();
+    invalidateSessionCaches();
+    makerChatStore.__teardownGlobalListeners();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('TabStrip 中键关闭 tab', () => {

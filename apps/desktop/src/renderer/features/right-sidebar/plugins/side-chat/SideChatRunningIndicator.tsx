@@ -15,6 +15,7 @@ function useSideChatsRunning(chats: readonly SideChatState[]): boolean {
     return status?.isRunning === true && !(
       status.hasPendingPermission || status.hasPendingAskUser || status.hasPendingPlanReview
       || status.hasPendingPluginSetup || status.hasActionableInputHandoff
+      || makerChatStore.hasPendingIssueConfirm(sessionId)
     );
   }), [chats]);
   const subscribeRunning = useCallback((onChange: () => void) => {
