@@ -2136,6 +2136,41 @@ describe('buildHandoffText 工作状态区(社区 handoff packet 口径)', () =>
     expect(text).not.toContain('== Work ledger');
   });
 
+  it('bounds handoff time for repeated failed commands with unbroken output and no paths', () => {
+    const output = 'x'.repeat(8_000);
+    const history = Array.from({ length: 128 }, (_, index) => {
+      const toolUseId = String(index);
+      return [
+        msg('tool_use', { toolUseId, toolName: 'Bash', input: { command: `check ${index}` } }),
+        msg('tool_result', { toolUseId, exitCode: 1, output }),
+      ];
+    }).flat();
+    const start = performance.now();
+    const { handoff } = buildHandoff(history, { ...opts, reason: 'agent-switch' });
+    expect(performance.now() - start).toBeLessThan(1_000);
+    const failures = handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0];
+    expect(failures).toBe(Array.from({ length: 10 }, (_, i) => `- check ${118 + i} → exit 1`).join('\n'));
+  });
+
+  it.each(['full', 'delta'] as const)('keeps failed path priority, order and limits in %s switches', mode => {
+    const output = [
+      'earlier.test.js FAIL explicit/path',
+      `${'x'.repeat(8_000)}\tsrc/unit.spec.ts:12 other.test.js`,
+      `${'a'.repeat(90)}.test.ts`,
+      'ignored.spec.js',
+    ].join('\n');
+    const { handoff, effectiveMode } = buildHandoff([
+      msg('tool_use', { toolUseId: 'a', toolName: 'Bash', input: { command: 'run' } }),
+      msg('tool_result', { toolUseId: 'a', exitCode: 1, output }),
+      msg('tool_use', { toolUseId: 'b', toolName: 'Bash', input: { command: 'retry' } }),
+      msg('tool_result', { toolUseId: 'b', exitCode: 0, output: 'FAIL stale.test.js' }),
+    ], { ...opts, mode, reason: 'agent-switch', targetContextWindow: 128_000, parkedContextTokens: 100 });
+    expect(effectiveMode).toBe(mode);
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe(
+      `- explicit/path\n- src/unit.spec.ts\n- ${'a'.repeat(80)}…(truncated)`,
+    );
+  });
+
   it('把命令与 tool_result 成败收进 ledger，同时重放完整结果与末尾退出码', () => {
     const text = buildHandoffText(
       [
