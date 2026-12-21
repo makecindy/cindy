@@ -244,6 +244,7 @@ export const voiceInputSettings = defineSettings({
       'settings.voiceInput.wakeWord.sensitivity.hint',
       'settings.voiceInput.wakeWord.continuous.label',
       'settings.voiceInput.wakeWord.continuous.hint',
+      'settings.voiceInput.wakeWord.continuous.ariaLabel',
       'settings.voiceInput.wakeWord.status.label',
       'settings.voiceInput.wakeWord.status.hint',
       'settings.voiceInput.wakeWord.phrases.label',
