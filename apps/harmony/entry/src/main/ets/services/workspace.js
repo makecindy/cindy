@@ -10,7 +10,7 @@ import { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceList
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult, RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
 import { TaskAnswerCards } from './richCards';
-import { queueProjection, resolveTaskErrorDetails, taskErrorEvent } from './taskInputActions';
+import { nextLiveTaskError, queueProjection, resolveTaskErrorDetails } from './taskInputActions';
 import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { pendingQuestionLinks, questionHistoryLinks, questionFollowUpInput } from './taskQuestions';
@@ -175,7 +175,8 @@ export class Workspace {
     if (patch.running === false) this.textStream.finish();
     const newTurn = patch.running === true && !wasRunning;
     if (newTurn || ('taskError' in patch && !patch.taskError)) this.liveTaskError = undefined;
-    if (patch.taskError || patch.messages || patch.terminalError || newTurn || patch.linked === false) {
+    const terminalEvent = patch.running === false && 'terminalError' in patch;
+    if (patch.taskError || patch.messages || terminalEvent || newTurn || patch.linked === false) {
       const error = 'taskError' in patch ? patch.taskError : this.state.taskError;
       patch.taskError = resolveTaskErrorDetails(error, this.liveTaskError, patch.messages ?? this.state.messages);
     }
@@ -1649,7 +1650,7 @@ export class Workspace {
     } else if (['done','error'].includes(event.type) && !isTurnContinuationBoundaryEvent(event)) {
       this.runtimeTick++;
       const plan = this.planStream.finish(event, this.state.messages);
-      this.liveTaskError = event.type === 'error' ? taskErrorEvent(payload) : undefined;
+      this.liveTaskError = nextLiveTaskError(this.liveTaskError, payload);
       this.show({ running: false, ...(plan ? { messages: this.state.messages } : {}),
         terminalError: event.type === 'error', activity: '', error: event.type === 'error' ? (data.message || '执行失败') : '' });
       this.scheduleHistory();

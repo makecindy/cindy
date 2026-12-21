@@ -5288,6 +5288,53 @@ test('task list folds repeated automation runs before project collapse while inb
   assert.ok(inbox.every(section => section.rows.every(r => !r.automationGroup)));
 });
 
+test('Pi error details survive failed completion in either order until the failure is replaced or cleared', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pi-failed-done');
+  const message = '400: image rejected';
+  const sdkError = '400 {"error":{"message":"image rejected","code":"image_limit","param":"images"},"request_id":"req_failed"}';
+  for (const completion of ['pi/agent_settled', 'pi/auto_retry_end']) {
+    let view;
+    const ws = new Workspace(next => { view = next; });
+    ws.state.task = 'pi-task';
+    ws.scheduleHistory = () => {};
+    const emit = (type, data) => ws.push('maker:event', { sessionId: 'pi-task', event: { type, source: 'pi', data } });
+    const project = error => ws.push('maker:input:projection', { error, errorInstanceId: 'current' });
+    const fail = () => emit('error', { isTerminal: true, message, sdkError, errorInstanceId: 'current' });
+    const done = status => emit('done', { type: completion, status });
+    const stopped = () => emit('status', { status: 'Done', isRunning: false });
+    fail();
+    if (completion === 'pi/auto_retry_end') stopped();
+    done('failed');
+    if (completion === 'pi/agent_settled') stopped();
+    project(message);
+    assert.equal(view.taskError.rawError, sdkError, completion);
+    done('failed');
+    project(message);
+    assert.equal(view.taskError.rawError, sdkError);
+    emit('error', { isTerminal: true, message, errorInstanceId: 'next' });
+    done('failed');
+    assert.equal(view.taskError.rawError, message);
+    fail();
+    project(null);
+    done('failed');
+    project(message);
+    assert.equal(view.taskError.rawError, message);
+    fail();
+    emit('status', { isRunning: true });
+    done('failed');
+    project(message);
+    assert.equal(view.taskError.rawError, message);
+    for (const status of ['completed', 'cancelled']) {
+      fail();
+      assert.equal(view.taskError.rawError, sdkError);
+      done(status);
+      assert.equal(view.taskError.rawError, message);
+    }
+  }
+});
+
 test('Pi error cards retain only the matching redacted request across live and restored tasks', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

@@ -22,8 +22,9 @@ export function buildTaskError(projection) {
     ? { error: rawError, errorPersistId, errorInstanceId } : undefined;
   return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText, ...(binding ? { binding } : {}) };
 }
-export function taskErrorEvent(payload) {
-  const data = payload.event.data;
+export function nextLiveTaskError(previous, payload) {
+  const { type, data } = payload.event;
+  if (type === 'done') return data?.status === 'failed' ? previous : undefined;
   const errorDetails = readProviderErrorDetails(data?.sdkError);
   if (!errorDetails || typeof data.message !== 'string' || !(payload.persistId || data.errorInstanceId)) return undefined;
   return { message: data.message.trim(), errorInstanceId: data.errorInstanceId, clientId: payload.persistId, errorDetails };
