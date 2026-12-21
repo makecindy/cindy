@@ -60,7 +60,11 @@ type Flight = {
   attachmentAdded?: (html: string) => boolean;
 };
 
-function createAttachmentMatcher(html: string, event: Extract<GhostPipeEventPush, { name: 'card-action' }>) {
+const MAX_UNCONFIRMED_ATTACHMENTS = 512;
+
+function createAttachmentMatcher(
+  html: string, event: Extract<GhostPipeEventPush, { name: 'card-action' }>, expectedCounts: Map<string, number>,
+) {
   const mail = readMailCard(html);
   const field = mail?.fields.find(f => f.kind === 'mail-attachments');
   if (!mail || !field || !event.mailAttachment || !event.formValues) return;
@@ -71,14 +75,19 @@ function createAttachmentMatcher(html: string, event: Extract<GhostPipeEventPush
   const matchesFile = (item: MailAttachmentItem) => item.filename === filename &&
     (item.bytes === undefined || item.bytes === bytes) && item.contentId?.replace(/^<|>$/g, '') === contentId;
   const existing = new Set([...before, ...sent].map(item => item.key));
-  const count = Math.max(before.filter(matchesFile).length, sent.filter(matchesFile).length);
+  const key = JSON.stringify([event.callId, mail.key, filename, contentId]);
+  const count = Math.max(before.filter(matchesFile).length, sent.filter(matchesFile).length, expectedCounts.get(key) ?? 0);
+  if (expectedCounts.size >= MAX_UNCONFIRMED_ATTACHMENTS) return () => false;
+  expectedCounts.set(key, count + 1);
   return (nextHtml: string) => {
     const next = readMailCard(nextHtml);
     if (!next || next.key !== mail.key || next.draftId !== mail.draftId || next.accountId !== mail.accountId ||
         next.supersededBy || !['draft', 'syncing'].includes(next.state)) return false;
     const updated = next.fields.find(f => f.kind === 'mail-attachments' && f.name === field.name);
     const added = updated && parseMailAttachmentItems(updated.value)?.filter(matchesFile);
-    return !!added && added.length > count && added.some(item => !existing.has(item.key));
+    if (!added || added.length <= count || !added.some(item => !existing.has(item.key))) return false;
+    if (expectedCounts.size < MAX_UNCONFIRMED_ATTACHMENTS) expectedCounts.delete(key);
+    return true;
   };
 }
 
@@ -107,6 +116,7 @@ export function createPluginCards(ports: PluginCardPorts) {
   };
   current();
   const flights = new Map<string, Flight>();
+  const attachmentCounts = new WeakMap<object, Map<string, number>>();
   const notices = new Map<string, Pick<Flight, 'id' | 'generation' | 'click' | 'spawn' | 'verify'>>();
   function finish(call: string, flight: Flight) {
     flights.delete(call);
@@ -205,7 +215,7 @@ export function createPluginCards(ports: PluginCardPorts) {
       if (!row || row.ghostId !== id || row.sessionId !== flight.session || flights.get(call) !== flight ||
           !matches(flight, id, generation) || !valid(flight.write) || !attachmentAdded(row.html)) return;
       flight.resolve(true);
-      tracker.cardUpdated(call, row.html);
+      tracker.cancel(call, flight.click);
     };
   }
 
@@ -316,10 +326,14 @@ export function createPluginCards(ports: PluginCardPorts) {
         const { spawnCallId, sessionId } = event;
         const view = tracker.view(call);
         requireCard(typeof spawnCallId === 'string' && (!click || (view?.clickId === click && isGhostCardPendingLocking(view))));
-        const attachmentAdded = event.name === 'card-action' && event.mailAttachment && persistedHtml
-          ? createAttachmentMatcher(persistedHtml, event) : undefined;
         requireCard(ports.send(id, generation, event));
         sent = true;
+        let attachmentAdded: Flight['attachmentAdded'];
+        if (click && event.name === 'card-action' && event.mailAttachment && persistedHtml) {
+          const counts = attachmentCounts.get(generation) ?? new Map<string, number>();
+          attachmentCounts.set(generation, counts);
+          attachmentAdded = createAttachmentMatcher(persistedHtml, event, counts);
+        }
         if (click) flights.set(call, { id, generation, click, spawn: spawnCallId, session: sessionId ?? null,
           verify: identity, write, accepted: false, resolve: result.resolve, attachmentAdded });
       },

@@ -234,7 +234,7 @@ async function fixture(t: TestContext) {
     notice = Promise.withResolvers<void>();
     return sent.at(-1)!;
   }
-  return { api, cards, state, sent, wait, window, tick, timers, save, ack, events, staged, occupancy, client,
+  return { api, cards, state, sent, wait, window, tick, timers, save, ack, events, file, staged, occupancy, client,
     noSend: <T>(action: Promise<T>) => Promise.race([action, notice.promise.then(() => assert.fail('unexpected send'))]),
     hold() { state.held = true; state.generation++; },
     rows: () => db.prepare('SELECT * FROM receipts').all(),
@@ -435,5 +435,32 @@ test('a delayed draft write cannot undo rejection or confirm a later pick', asyn
   assert.equal(f.state.activities, 1);
   assert.ok(f.ack(next.clickId, 'rejected'));
   assert.deepEqual((await second).result, { ok: false });
+  assert.equal(f.state.used, 0);
+});
+
+for (const outcome of ['rejected', 'both saved']) test('a late first addition cannot confirm a same-name retry: ' + outcome, async t => {
+  const f = await fixture(t), a = await f.window();
+  const mail = attachmentDraft();
+  await f.save(renderMailCard(mail));
+  const pick = () => a.call('mail:attach:' + mail.key, null, Object.fromEntries(mail.fields.map(v => [v.name, v.value])));
+  const first = pick();
+  await f.wait(first);
+  f.tick(8000);
+  assert.deepEqual((await first).result, { ok: false });
+  fs.writeFileSync(f.file, 'next');
+  const second = pick(), { clickId } = await f.wait(second);
+  const publish = async (...keys: string[]) => {
+    const confirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+    assert.ok(confirm);
+    const saved = attachmentDraft(keys.map(key => ({ key, filename: 'note.txt', bytes: 4 })));
+    await f.save(renderMailCard({ ...saved, key: mail.key }));
+    await confirm();
+  };
+  await publish('first');
+  assert.equal(f.state.activities, 1);
+  if (outcome === 'rejected') assert.ok(f.ack(clickId, 'rejected'));
+  else await publish('first', 'second');
+  assert.deepEqual((await second).result, { ok: outcome === 'both saved' });
+  assert.equal(f.state.activities, 0);
   assert.equal(f.state.used, 0);
 });
