@@ -1450,9 +1450,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
-                shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
-              verifiedPiContextTokens = usage.totalTokens;
+            const contextTokensFromUsage = usage && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0
+              ? usage.totalTokens
+              : usage?.textEstimate?.items.reduce((total, item) => total +
+                (Number.isFinite(item.tokens) && item.tokens > 0 ? item.tokens : 0), 0) ?? 0;
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && contextTokensFromUsage > 0 &&
+                shouldSkipColdPiWindowRehydration({ contextTokens: contextTokensFromUsage, targetContextWindow: verifiedTargetWindow })) {
+              verifiedPiContextTokens = contextTokensFromUsage;
             }
           }
           if (verifiedPiContextTokens === undefined) {

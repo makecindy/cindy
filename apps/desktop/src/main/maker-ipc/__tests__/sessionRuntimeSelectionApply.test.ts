@@ -451,6 +451,34 @@ describe('Pi account-pool model window selection', () => {
     expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
   });
 
+  it('uses the Pi text estimate when the provider omits context usage', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => ({
+      totalTokens: 0,
+      textEstimate: { method: 'text-heuristic' as const, items: [{ source: 'messages', tokens: 1_200 }] },
+    }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the Pi window guard when the text estimate is too close to the target', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, {
+      getContextUsage: async () => ({
+        totalTokens: 0,
+        textEstimate: { method: 'text-heuristic' as const, items: [{ source: 'messages', tokens: 220_000 }] },
+      }),
+    });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+  });
+
   it.each(['hot', 'rebuild'] as const)('protects Pi history if a %s preview requires a rebuild at apply', async firstAction => {
     limits.target = 240_000;
     const f = await selectPoolModel('rebuild', 'local', { finalWindow: 100_000 });
