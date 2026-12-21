@@ -806,7 +806,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     scopeKey: attachmentScope,
     enabled: canDropAttachments,
     attachmentsCount: attachmentState.attachments.length,
-    addFiles: attachmentState.addFiles,
+    addFiles: attachmentState.addFilesWithCount,
     onBeforeAttach: pauseMentionReading,
   });
   const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);

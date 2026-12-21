@@ -409,6 +409,7 @@ describe('useGroupAttachmentDrop', () => {
       for (const resolve of resolvers) resolve();
       await Promise.resolve();
     });
+    rerender({ attachmentsCount: 20 });
 
     addFiles.mockReset();
     addFiles.mockResolvedValue(undefined);
@@ -439,6 +440,102 @@ describe('useGroupAttachmentDrop', () => {
 
     expect(addFiles).toHaveBeenCalledOnce();
     expect(addFiles.mock.calls[0]?.[0]).toHaveLength(5);
+  });
+
+  it('keeps settled reservations until attachmentsCount reflects them and frees rejected slots immediately', async () => {
+    const addResolvers: Array<(count?: number) => void> = [];
+    const addFiles = vi.fn((_files: readonly File[]) => new Promise<number | void>((resolve) => {
+      addResolvers.push(resolve);
+    }));
+    const { result, rerender } = renderHook(
+      ({ attachmentsCount }: { attachmentsCount: number }) =>
+        useGroupAttachmentDrop({
+          scopeKey: 'bot-group:g1:thread:r1',
+          enabled: true,
+          attachmentsCount,
+          addFiles,
+        }),
+      { initialProps: { attachmentsCount: 0 } },
+    );
+
+    const classifyResolvers: Array<(value: { kind: 'share' | 'directory' | 'other' }) => void> = [];
+    classifyPath.mockImplementation(
+      () => new Promise((resolve) => {
+        classifyResolvers.push(resolve);
+      }),
+    );
+
+    const first15 = Array.from({ length: 15 }, (_, idx) => makeFile(`settled-${idx}.pdf`, 128));
+    const second10 = Array.from({ length: 10 }, (_, idx) => makeFile(`gap-${idx}.pdf`, 128));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: first15 as unknown as FileList,
+          items: first15.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: second10 as unknown as FileList,
+          items: [] as unknown as DataTransferItemList,
+        }),
+      );
+    });
+
+    await act(async () => {
+      addResolvers[0]?.(15);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      for (const resolve of classifyResolvers) resolve({ kind: 'other' });
+      await Promise.resolve();
+    });
+
+    expect(addFiles).toHaveBeenCalledTimes(2);
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(15);
+    expect(addFiles.mock.calls[1]?.[0]).toHaveLength(5);
+    expect(result.current.dropRejections.map((r) => r.message)).toContain(
+      'bots.groupChat.composer.tooManyAttachments',
+    );
+
+    rerender({ attachmentsCount: 15 });
+    await act(async () => {
+      addResolvers[1]?.(5);
+      await Promise.resolve();
+    });
+    rerender({ attachmentsCount: 20 });
+    rerender({ attachmentsCount: 0 });
+
+    const rejected20 = Array.from({ length: 20 }, (_, idx) => makeFile(`empty-${idx}.pdf`, 128));
+    addFiles.mockReset();
+    addFiles.mockResolvedValue(0);
+    await act(async () => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: rejected20 as unknown as FileList,
+          items: rejected20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    addFiles.mockReset();
+    addFiles.mockResolvedValue(20);
+    const retry20 = Array.from({ length: 20 }, (_, idx) => makeFile(`retry-${idx}.pdf`, 128));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: retry20 as unknown as FileList,
+          items: retry20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledOnce();
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(20);
   });
 
   it('resets dragOver on capture-phase drop even when a sibling target stops propagation', () => {
@@ -510,6 +607,8 @@ describe('useGroupAttachmentDrop', () => {
       resolvePending();
       await Promise.resolve();
     });
+    rerender({ enabled: true, attachmentsCount: 20 });
+    rerender({ enabled: true, attachmentsCount: 0 });
 
     addFiles.mockReset();
     addFiles.mockResolvedValue(undefined);
