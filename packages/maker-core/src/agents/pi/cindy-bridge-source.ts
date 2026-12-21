@@ -3715,13 +3715,19 @@ class CindyMcpGateway {
     const server = typeof record.server === 'string' ? this.resolveServerName(record.server) : null;
     const tool = server && typeof record.tool === 'string'
       ? this.tools.get(mcpGatewayKey(server, record.tool)) : undefined;
-    // Only the host plugin gateway is in scope. Other MCP tools retain their
-    // server-owned validation and the generic call_tool envelope diagnostics.
-    if (!tool || tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
+    if (!tool) return null;
+    const args = recordInput(record.args);
+    if (tool.serverName === 'cindy_helper' && tool.name === 'call_tool'
+      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args') && Object.hasOwn(args, 'args2')
+      && !Object.hasOwn(recordInput(tool.inputSchema.properties), 'args2')) {
+      return 'Invalid send_to_session call: no message was sent. Received args.args2 instead of args.args. '
+        + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
+        + 'Keep the outer args unchanged.';
+    }
+    if (tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
     const schema = tool.inputSchema;
     const required = Array.isArray(schema.required)
       ? schema.required.filter((key): key is string => typeof key === 'string') : [];
-    const args = recordInput(record.args);
     const missing = required.filter(key => !Object.prototype.hasOwnProperty.call(args, key));
     if (missing.length === 0) return null;
     return 'Invalid ' + tool.serverName + '/' + tool.name + ' parameters: missing '
