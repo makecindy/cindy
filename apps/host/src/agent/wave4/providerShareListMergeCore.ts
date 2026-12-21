@@ -364,8 +364,14 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     return owners;
   }
   const sourceOf = (received: boolean, shareId: string) => sources(received).get(shareId);
+  function sourceRoute(received: boolean, shareId: string): 'legacy' | 'agent-net' | 'unknown' {
+    const key = sourceOf(received, shareId);
+    if (key === undefined) return 'unknown';
+    if (key === listKey(received)) return 'legacy';
+    return key.startsWith((received ? PROVIDER_SHARE_RECEIVED_PATH : PROVIDER_SHARE_OWNED_PATH) + '[') ? 'agent-net' : 'unknown';
+  }
 
-  return { aggregate, invalidate, forgetMember, captureMemberCommit, sources, sourceOf, epoch: (): object | null => live() };
+  return { aggregate, invalidate, forgetMember, captureMemberCommit, sources, sourceOf, sourceRoute, epoch: (): object | null => live() };
 }
 
 type HostAgentNetShareRoutes = ReturnType<typeof createHostAgentNetShareRoutes>;

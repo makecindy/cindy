@@ -376,6 +376,8 @@ test('freshness is reported per source: only the sources that answered this roun
   assert.deepEqual(rounds, [[relayKey, legacyKey].sort()]);
   assert.deepEqual([merge.sourceOf(true, 'a'), merge.sourceOf(true, 'legacy'), merge.sourceOf(false, 'a'), merge.sourceOf(true, 'none')],
     [relayKey, legacyKey, undefined, undefined]);
+  assert.deepEqual([merge.sourceRoute(true, 'a'), merge.sourceRoute(true, 'legacy'), merge.sourceRoute(false, 'legacy'),
+    merge.sourceRoute(true, 'none')], ['agent-net', 'legacy', 'unknown', 'unknown']);
   fake.replies.set('https://relay-a.test', async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); });
   const partial = await list(true, sources => { rounds.push([...sources]); });
   assert.deepEqual([partial.shares.map(share => share.shareId).sort(), rounds[1]], [['a', 'legacy'], [legacyKey]]);
