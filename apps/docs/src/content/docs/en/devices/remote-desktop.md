@@ -42,7 +42,7 @@ sources:
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
 verified: 2026-12-21
-verifiedRevision: 819919763940f8618996afa6ad91758ecb920ecf
+verifiedRevision: 66cdcb2d8a233e0b9421d8b249751072be12f7b0
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -79,9 +79,11 @@ If the status is unclear, select **Check again**. When finished, select **Remove
 
 ## Paste text from Windows into a Mac
 
-Take control of the Mac desktop and copy text on Windows. Connecting and copying locally leave the Mac clipboard unchanged. Click a text field in the remote view and press Ctrl+V once. On supported connections, Cindy writes the text to the Mac clipboard and pastes it once. You can then right-click a field on the Mac and choose **Paste** to use the same text again.
+After taking control of the Mac desktop, copy plain text on Windows. On supported connections, Cindy automatically replaces the Mac clipboard contents with the new text and hides the manual clipboard control in the toolbar. Wait for sync, then right-click a text field on the Mac and choose **Paste**. You do not need to press Ctrl+V first. The Mac standby service currently syncs plain text only. HTML and RTF formatting and images are not supported.
 
-If the connection lacks clipboard support, Ctrl+V can enter plain text directly. This leaves the Mac clipboard unchanged. If Cindy says the text is too large, copy and paste it in smaller sections. Update Cindy on both computers and reconnect to use the Mac’s Paste command.
+You can also click the remote text field and press Ctrl+V once. Cindy verifies the write before pasting once. If the write fails or the clipboard changes, Cindy displays “Could not paste. Make sure remote control is available and try again.” It does not paste stale content. Check that you still have control, then copy the text again and retry.
+
+On older connections without text clipboard support, Ctrl+V enters plain text directly and leaves the Mac clipboard unchanged. The Paste menu may be unavailable or paste old content. If you see “Clipboard content is too large. Reduce its size and try again.”, Cindy rejects the entire paste. Copy and paste smaller sections.
 
 ## Transfer files between computers
 
