@@ -115,6 +115,8 @@ import {
 } from '../../shared/agentIsland.js';
 import { getSessionRowSnapshot, patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
+import { resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { readMutedProjects, sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { isKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import { shouldNotifyAgentIslandForSession } from './notificationPolicy.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
@@ -258,6 +260,8 @@ const MAX_ISLAND_ENTRY_ID_LENGTH = 32;
 
 interface AgentIslandSessionMeta {
   sessionId: string;
+  remoteHostId?: string | null;
+  projectKey?: string | null;
   agentKind?: string;
   workingDir?: string | null;
   projectDir?: string | null;
@@ -265,6 +269,8 @@ interface AgentIslandSessionMeta {
 }
 
 interface AgentIslandCachedMetadata {
+  remoteHostId?: string | null;
+  taskProjectDir?: string | null;
   title: string | null;
   workingDir: string | null;
   projectDir?: string | null;
@@ -403,6 +409,7 @@ export class AgentIslandService {
   >();
   private sessionActivitySubscriptionCursor = new Map<string, AgentIslandSessionActivity>();
   private readonly state = createAgentIslandState();
+  private projectMutes?: { platform: string; mutedProjects: readonly string[] };
   private companionChats = new Map<string, {
     input: AgentIslandCompanionChatInput;
     companion: AgentIslandCompanionSnapshot;
@@ -1107,6 +1114,7 @@ export class AgentIslandService {
     this.islandEntryAlert = null;
     this.emitSessionActivityTransitions([], Date.now());
     this.metadataCache.clear();
+    this.projectMutes = undefined;
     this.metadataLoading.clear();
     this.inboxFacts.clear();
     this.inboxFactsLoading.clear();
@@ -1597,6 +1605,17 @@ export class AgentIslandService {
     }
   }
 
+  handleProjectMuteChanged(): void {
+    if (!this.projectMutes) return;
+    this.projectMutes = undefined;
+    for (const [id, session] of this.state.sessions) {
+      if (session.sourceDeviceId === null && session.projectMuted && session.phase === 'running') {
+        this.baselineSoundSessionIds.add(id);
+      }
+    }
+    this.publish();
+  }
+
   handleNotificationMuteChanged(): void {
     if (this.enabledSynced && this.enabled) {
       for (const sessionId of this.state.sessions.keys()) {
@@ -1965,6 +1984,8 @@ export class AgentIslandService {
     const { companion } = meta;
     const patched = patchAgentIslandMetadata(this.state, {
       sessionId,
+      projectKey: sessionHostProjectKey({ ...meta, companion: { taskProjectDir: meta.taskProjectDir } })
+        ?? (meta.workspaceKind === 'dialogue' ? null : undefined),
       title: meta.title,
       workingDir: meta.workingDir,
       projectDir: meta.projectDir,
@@ -1983,12 +2004,17 @@ export class AgentIslandService {
     meta: AgentIslandSessionMeta,
   ): AgentIslandSessionMeta & { title?: string | null; companion?: AgentIslandCompanionSnapshot | null } {
     const cached = this.metadataCache.get(meta.sessionId);
-    return {
-      ...meta,
-      title: cached?.title ?? null,
+    const membership = {
       workingDir: cached?.workingDir ?? meta.workingDir,
       projectDir: cached?.projectDir !== undefined ? cached.projectDir : meta.projectDir,
       workspaceKind: cached?.workspaceKind ?? meta.workspaceKind,
+      remoteHostId: cached?.remoteHostId ?? meta.remoteHostId,
+    };
+    return {
+      ...meta,
+      ...membership,
+      projectKey: sessionHostProjectKey({ ...membership, companion: { taskProjectDir: cached?.taskProjectDir } }) ?? undefined,
+      title: cached?.title ?? null,
       ...(cached?.companion !== undefined ? { companion: cached.companion?.companion ?? null } : {}),
     };
   }
@@ -2045,7 +2071,8 @@ export class AgentIslandService {
     this.metadataLoading.add(sessionId);
     void getSessionRowSnapshot(sessionId)
       .then(async (row) => {
-        const companion = row?.source === 'bot'
+        if (!row) return;
+        const companion = row.source === 'bot'
           ? await this.readCompanionIdentityFresh(sessionId).catch((err) => {
             log.warn('companion identity load failed', {
               sessionId,
@@ -2056,11 +2083,13 @@ export class AgentIslandService {
           : null;
         if (companion === undefined) return;
         this.commitMetadata(sessionId, {
-          title: row?.title ?? null,
-          workingDir: row?.workingDir ?? null,
-          projectDir: row?.projectDir ?? null,
-          workspaceKind: row?.workspaceKind ?? null,
-          source: row?.source ?? null,
+          title: row.title ?? null,
+          workingDir: row.workingDir ?? null,
+          projectDir: row.projectDir ?? null,
+          remoteHostId: row.remoteHostId ?? null,
+          taskProjectDir: row.companion?.taskProjectDir,
+          workspaceKind: row.workspaceKind ?? null,
+          source: row.source ?? null,
           companion,
         });
       })
@@ -2473,6 +2502,12 @@ export class AgentIslandService {
 
   private syncDisplaySuppression(): void {
     for (const [sessionId, session] of this.state.sessions) {
+      if (session.sourceDeviceId === null && session.projectKey) {
+        this.projectMutes ??= { platform: process.platform, mutedProjects: readMutedProjects() };
+        session.projectMuted = resolveProjectNotificationsMuted(this.projectMutes, session.projectKey);
+      } else if (session.sourceDeviceId === null) {
+        session.projectMuted = false;
+      }
       setAgentIslandSessionDisplaySuppressed(
         this.state,
         sessionId,

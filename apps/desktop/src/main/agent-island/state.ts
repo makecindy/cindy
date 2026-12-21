@@ -120,6 +120,7 @@ interface AgentIslandDisplayDecision {
 
 interface AgentIslandSessionMeta {
   sessionId: string;
+  projectKey?: string | null;
   agentKind?: string;
   workingDir?: string | null;
   projectDir?: string | null;
@@ -158,6 +159,8 @@ interface AgentIslandSessionState {
   };
   completionNotification?: 'silent';
   pendingDeviceCompletionNotification?: boolean;
+  projectKey?: string | null;
+  projectMuted?: boolean;
   sessionId: string;
   title: string | null;
   companion: AgentIslandCompanionSnapshot | null;
@@ -551,11 +554,13 @@ export function patchAgentIslandMetadata(
   const previousTitle = session.title;
   const previousCompanion = session.companion;
   const previousProjectName = session.projectName;
+  const previousProjectKey = session.projectKey;
   const previousAgentKind = session.agentKind;
   applyMeta(session, meta);
   return previousTitle !== session.title
     || previousCompanion !== session.companion
     || previousProjectName !== session.projectName
+    || previousProjectKey !== session.projectKey
     || previousAgentKind !== session.agentKind;
 }
 
@@ -1366,7 +1371,7 @@ export function syncAgentIslandDeviceSessions(
     const existing = state.sessions.get(input.sessionId);
     if (existing && existing.sourceDeviceId === null) continue;
     const previous = existing ? existing.phase : null;
-    const wasSidebarHidden = existing?.sidebarHidden === true;
+    const wasHidden = existing?.sidebarHidden === true || existing?.projectMuted === true;
     const wasSuppressed = existing ? isSessionDisplaySuppressed(state, existing) : false;
     const session = existing ?? getOrCreateSession(state, { sessionId: input.sessionId }, now);
     if (!existing) {
@@ -1379,8 +1384,7 @@ export function syncAgentIslandDeviceSessions(
     const transition = applyDeviceSessionPhase(state, session, input, previous, now);
     if (
       existing
-      && wasSidebarHidden
-      && session.sidebarHidden !== true
+      && wasHidden
       && wasSuppressed
       && !isSessionDisplaySuppressed(state, session)
       && previous === input.phase
@@ -1425,6 +1429,7 @@ function applyDeviceSessionMeta(
     || session.companion !== companion
     || session.projectName !== projectName
     || session.agentKind !== agentKind
+    || session.projectMuted !== input.projectMuted
     || (session.sidebarHidden === true) !== sidebarHidden;
   session.title = input.title;
   session.sourceCompletionToken = input.completionToken;
@@ -1432,6 +1437,7 @@ function applyDeviceSessionMeta(
   session.projectName = projectName;
   session.agentKind = agentKind;
   session.sidebarHidden = sidebarHidden || undefined;
+  session.projectMuted = input.projectMuted;
   return changed;
 }
 
@@ -2923,6 +2929,7 @@ function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSe
     title: meta.title?.trim() || null,
     companion: null,
     projectName: projectNameForSession(meta),
+    projectKey: meta.projectKey,
     detail: '',
     detailSource: null,
     reconnectStatus: null,
@@ -3024,6 +3031,7 @@ function restorePendingInteractionKind(session: AgentIslandSessionState): void {
 
 function applyMeta(session: AgentIslandSessionState, meta: AgentIslandSessionMeta): void {
   if (meta.agentKind) session.agentKind = meta.agentKind;
+  if (meta.projectKey !== undefined) session.projectKey = meta.projectKey;
   const title = meta.title?.trim();
   if (title) session.title = title;
   if (meta.companion !== undefined) session.companion = meta.companion;
@@ -3110,6 +3118,7 @@ function isSessionDisplaySuppressed(
   options: { applySidebarVisibility?: boolean } = {},
 ): boolean {
   if (state.displaySuppressedSessionIds.has(session.sessionId)) return true;
+  if (session.projectMuted && session.phase === 'running') return true;
   if (options.applySidebarVisibility === false) return false;
   return isSessionSidebarHidden(state, session) && !isSidebarHiddenAllowedOnIsland(session);
 }

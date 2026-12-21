@@ -931,6 +931,7 @@ export interface AgentIslandRemoteSessionInput {
   interactionKind?: AgentIslandInteractionKind;
   companion?: AgentIslandRemoteCompanionInput;
   sidebarHidden?: boolean;
+  projectMuted?: boolean;
 }
 
 export interface AgentIslandRemoteCompanionInput {
@@ -996,6 +997,7 @@ export function parseAgentIslandRemoteSessions(raw: unknown): AgentIslandRemoteS
       ...(interactionKind ? { interactionKind } : {}),
       ...(companion ? { companion } : {}),
       ...(record.sidebarHidden === true ? { sidebarHidden: true } : {}),
+      ...(record.projectMuted === true ? { projectMuted: true } : {}),
     });
   }
   return out;

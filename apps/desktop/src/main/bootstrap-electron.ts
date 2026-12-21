@@ -785,6 +785,7 @@ import {
 import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
 import { initWecomGroupNotificationIpc } from './wecomGroupNotification';
 import { getAgentIslandService, initAgentIslandService } from './agent-island/service.js';
+import { onProjectCatalogChanged } from './projectCatalogEvents.js';
 import { startAgentIslandQuota } from './agent-island/quota.js';
 import { setCompanionAvatarResolver } from './agent-island/companionIdentity.js';
 import { companionAvatarCache } from './companion-cloud/avatarCacheHost.js';
@@ -3420,6 +3421,7 @@ function installHostClientMode(): boolean {
     onRightSidebarTabsChanged: event => sendToAllWindows('maker:right-sidebar-tabs:changed', event),
     onSubagentRunsChanged: event => sendToAllWindows('local-db:subagent-runs:changed', event),
     onProjectAliasesChanged: event => {
+      getAgentIslandService()?.handleProjectMuteChanged();
       sendToAllWindows('local-db:project-aliases:changed', {});
       if (event.catalogChanged) sendToAllWindows('local-db:recent-workdirs:changed', {});
     },
@@ -6938,6 +6940,7 @@ const registerIpcHandlers = () => {
       showDeviceSessionDesktopEvent(() => getWindow() ?? null, event);
     },
   })?.setAppFocused(hasFocusedAppWindow());
+  onQuit('agent-island-project-mutes', onProjectCatalogChanged(() => getAgentIslandService()?.handleProjectMuteChanged()));
   let lastActivityRevision: number | undefined;
   const readHostActivity = () => getAgentIslandService()?.getForegroundTaskActivity() ?? null;
   let summaryTimer: ReturnType<typeof setTimeout> | undefined;

@@ -390,6 +390,13 @@ describe('mobile Home live activity', () => {
     const mutedAliases: ProjectAliasesByDevice = new Map([
       ['mac-a', { platform: 'darwin', aliases: [], mutedProjects: ['local:/repo/app'] }],
     ]);
+    const quiet = session('quiet', { deviceLinkDeviceId: 'mac-a', workingDir: '/repo/app', lastTurnInboxPolicy: 'notify' });
+    const options = { projectAliases: mutedAliases, nowMs, isRunning: () => true };
+    expect(projectAgentActivity([quiet], read, labels, url, 'Outdated', options)).toBeNull();
+    expect(projectTaskBadgeCounts([quiet], read, options).runningCount).toBe(0);
+    expect(projectAgentActivity([quiet], read, labels, url, 'Outdated', {
+      ...options, ongoingOnly: true, pendingInteractionCount: () => 1,
+    })?.state.status).toBe('attention');
     expect(projectAgentActivity([normalDone], read, labels, url, 'Outdated', { projectAliases: mutedAliases, nowMs }))
       .toBeNull();
     expect(projectAgentActivity([normalDone, normalErr], read, labels, url, 'Outdated', { projectAliases: mutedAliases, nowMs })?.state)
