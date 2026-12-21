@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ByokQuotaGroup } from '../../../shared/modelAccess.js';
 import { buildOrganizationConsoleUsageUrl } from '../../consoleHandoff.js';
 import { ServerApiError } from '../../serverApiClient.js';
 import { createByokGroupQuotaReader, parseByokGroupQuota, type ByokGroupQuotaOwner } from '../byokGroupQuota.js';
 
 const model = 'byok-openai/gpt-6.3-astra';
-const quota = (currency = 'CNY') => ({ organizationId: 'org-1', currency, groups: [
+const quota = (currency = 'CNY'): { organizationId: string; currency: string; groups: ByokQuotaGroup[] } => ({ organizationId: 'org-1', currency, groups: [
   { accessGroupId: 'astra', name: 'Astra', modelIds: [model], models: ['Astra'], limit: 1500, spend: 1499.9, resetAt: null },
 ] });
+const resetAt = new Date(41_000).toISOString();
+const exhaustedGroup = { ...quota().groups[0]!, limit: 100, spend: 100, resetAt };
+const activeGroup = { ...exhaustedGroup, accessGroupId: 'nova', modelIds: ['byok-example/nova'], models: ['Nova'],
+  limit: 50, spend: 25, resetAt: new Date(71_000).toISOString() };
 
 function setup() {
   let now = 1000;
@@ -51,6 +56,104 @@ describe('BYOK group quota', () => {
     expect(consoleUsageUrl).toHaveBeenCalledTimes(1);
     advance(1);
     await reader.read();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses quota until the earliest reset and then reads the new cycle', async () => {
+    const { reader, fetch, advance } = setup();
+    const newCycle = { ...exhaustedGroup, spend: 0, resetAt: new Date(141_000).toISOString() };
+    fetch.mockResolvedValueOnce({ ...quota(), groups: [activeGroup, exhaustedGroup] })
+      .mockResolvedValueOnce({ ...quota(), groups: [activeGroup, newCycle] });
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup, exhaustedGroup] });
+    advance(39_000);
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup, exhaustedGroup] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    advance(2_000);
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup, newCycle] });
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup, newCycle] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([apiError(502), apiError(429, 91_000), new Error('offline')])('filters expired groups from fallback after $message', async error => {
+    const { reader, fetch, advance } = setup();
+    const newCycle = { ...exhaustedGroup, spend: 0, resetAt: new Date(141_000).toISOString() };
+    fetch.mockResolvedValueOnce({ ...quota(), groups: [activeGroup, exhaustedGroup] })
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ ...quota(), groups: [newCycle] });
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup, exhaustedGroup] });
+    advance(61_000);
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup] });
+    advance(9_000);
+    expect(await reader.read()).toMatchObject({ groups: [] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    advance(21_000);
+    expect(await reader.read()).toMatchObject({ groups: [newCycle] });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('filters a response that crosses the reset during the request and refreshes on the next read', async () => {
+    const { reader, fetch, advance } = setup();
+    const response = Promise.withResolvers<unknown>();
+    fetch.mockReturnValueOnce(response.promise);
+    const pending = reader.read();
+    advance(40_000);
+    expect(reader.read()).toBe(pending);
+    response.resolve({ ...quota(), groups: [exhaustedGroup] });
+    expect(await pending).toMatchObject({ groups: [] });
+    expect(await reader.read()).toMatchObject({ groups: quota().groups });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off repeated successful responses with groups that expired before the request', async () => {
+    const { reader, fetch, advance } = setup();
+    const expiredResponse = { ...quota(), groups: [activeGroup, exhaustedGroup] };
+    const newCycle = { ...exhaustedGroup, spend: 0, resetAt: new Date(141_000).toISOString() };
+    fetch.mockResolvedValueOnce(expiredResponse).mockResolvedValueOnce(expiredResponse)
+      .mockResolvedValueOnce({ ...quota(), groups: [activeGroup, newCycle] });
+    advance(40_000);
+    for (const requests of [1, 2]) {
+      expect(await reader.read()).toMatchObject({ groups: [activeGroup] });
+      expect(await reader.read()).toMatchObject({ groups: [activeGroup] });
+      advance(4_999);
+      expect(await reader.read()).toMatchObject({ groups: [activeGroup] });
+      expect(fetch).toHaveBeenCalledTimes(requests);
+      advance(1);
+    }
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup, newCycle] });
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup, newCycle] });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks the deadline again after looking up the usage link', async () => {
+    const { reader, fetch, advance, consoleUsageUrl } = setup();
+    const link = Promise.withResolvers<string>();
+    const lookupStarted = Promise.withResolvers<void>();
+    consoleUsageUrl.mockImplementationOnce(() => {
+      lookupStarted.resolve();
+      return link.promise;
+    });
+    fetch.mockResolvedValueOnce({ ...quota(), groups: [exhaustedGroup] });
+    const pending = reader.read();
+    await lookupStarted.promise;
+    advance(40_000);
+    link.resolve('https://console.example.test/usage');
+    expect(await pending).toMatchObject({ groups: [] });
+    expect(await reader.read()).toMatchObject({ groups: quota().groups });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, 'no date'])('keeps the invalid-response fallback for resetAt %s', async invalidResetAt => {
+    const { reader, fetch, advance, onInvalidResponse } = setup();
+    const { resetAt: _resetAt, ...groupWithoutReset } = exhaustedGroup;
+    const group = invalidResetAt === undefined ? groupWithoutReset : { ...groupWithoutReset, resetAt: invalidResetAt };
+    fetch.mockResolvedValueOnce({ ...quota(), groups: [group] });
+    expect(await reader.read()).toBeNull();
+    expect(onInvalidResponse).toHaveBeenCalledTimes(1);
+    advance(59_999);
+    expect(await reader.read()).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    advance(1);
+    expect(await reader.read()).toMatchObject({ groups: quota().groups });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 

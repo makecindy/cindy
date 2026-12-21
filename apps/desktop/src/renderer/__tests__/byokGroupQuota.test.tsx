@@ -147,6 +147,53 @@ afterEach(() => {
 });
 
 describe('on-demand quota fetching', () => {
+  it('hides exhausted quota at reset while keeping other groups and refreshing the visible panel', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const exhausted = { ...quota.group, spend: 100, resetAt: new Date(start + 40_000).toISOString() };
+      const active = { ...quota.group, accessGroupId: 'nova', models: ['Nova'], modelIds: ['byok-acme/nova'],
+        resetAt: new Date(start + 60_000).toISOString() };
+      const newCycle = { ...exhausted, spend: 0, resetAt: new Date(start + 120_000).toISOString() };
+      const refresh = Promise.withResolvers<ByokGroupQuotaSnapshot>();
+      read.mockResolvedValueOnce({ ...snapshot, groups: [exhausted, active] }).mockReturnValueOnce(refresh.promise);
+      const hook = mount(true, true);
+      await act(async () => { visible(true); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(39_999); });
+      expect(hook.result.current?.models.get(exhausted.modelIds[0]!)).toEqual(exhausted);
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect([...hook.result.current!.models.values()]).toEqual([active]);
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(hook.result.current?.models.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => { refresh.resolve({ ...snapshot, groups: [newCycle, active] }); });
+      expect([...hook.result.current!.models.values()]).toEqual([newCycle]);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits until the panel is visible to refresh expired quota', async () => {
+    vi.useFakeTimers();
+    try {
+      const group = { ...quota.group, resetAt: new Date(Date.now() + 1_000).toISOString() };
+      read.mockResolvedValueOnce({ ...snapshot, groups: [group] });
+      const hook = mount(true, true);
+      await act(async () => { visible(true); });
+      visible(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(hook.result.current?.models.size).toBe(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => { visible(true); });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('starts once when open and visible, and ignores repeats', async () => {
     const hook = mount(false, true);
     visible(true);

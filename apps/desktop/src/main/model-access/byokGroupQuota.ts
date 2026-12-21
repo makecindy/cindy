@@ -1,9 +1,11 @@
+import { earliestQuotaReset, unexpiredQuotaGroups } from '../../shared/byokGroupQuotaExpiry.js';
 import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../shared/modelAccess.js';
 import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.js';
 
 const PATH = '/api/model-access/personal/usage/group-limits';
 const FRESH_MS = 60_000;
 const MAX_AGE_MS = 5 * 60_000;
+const EXPIRED_RESPONSE_RETRY_MS = 5_000;
 const RETRY_DELAYS = [30_000, 60_000, MAX_AGE_MS] as const;
 
 export interface ByokGroupQuotaOwner {
@@ -63,6 +65,7 @@ interface CacheEntry {
   key: string;
   snapshot: ByokGroupQuotaSnapshot | null;
   fetchedAt: number;
+  freshUntil: number;
   retryAt: number;
   failures: number;
   pending?: Promise<ByokGroupQuotaSnapshot | null>;
@@ -89,10 +92,15 @@ export function createByokGroupQuotaReader(ports: {
     if (entry && entry.key !== keyOf(ports.owner())) reset();
   };
   const stillCurrent = (current: CacheEntry) => entry === current && current.key === keyOf(ports.owner());
-  const stale = (current: CacheEntry) => now() - current.fetchedAt < MAX_AGE_MS ? current.snapshot : null;
+  const stale = (current: CacheEntry, time: number) => {
+    const { snapshot, fetchedAt } = current;
+    if (!snapshot || time - fetchedAt >= MAX_AGE_MS) return null;
+    return { ...snapshot, groups: unexpiredQuotaGroups(snapshot.groups, time) };
+  };
 
   async function refresh(current: CacheEntry, owner: ByokGroupQuotaOwner, controller: AbortController) {
     try {
+      const requestStartedAt = now();
       const raw = await ports.fetch(PATH, {
         baseUrl: owner.baseUrl, method: 'GET', cache: 'no-store', timeoutMs: 8_000, signal: controller.signal,
         skipAutoRefresh: true, skipSessionInvalidation: true, transientGatewayRetries: 0, redactErrorDetails: true,
@@ -113,24 +121,27 @@ export function createByokGroupQuotaReader(ports: {
       if (!stillCurrent(current)) return null;
       current.snapshot = { ...parsed, consoleUsageUrl };
       current.fetchedAt = now();
-      current.retryAt = 0;
+      const earliestResetAt = earliestQuotaReset(parsed.groups);
+      current.freshUntil = Math.min(current.fetchedAt + FRESH_MS, earliestResetAt);
+      current.retryAt = earliestResetAt <= requestStartedAt ? current.fetchedAt + EXPIRED_RESPONSE_RETRY_MS : 0;
       current.failures = 0;
-      return current.snapshot;
+      return current.fetchedAt < current.freshUntil ? current.snapshot : stale(current, current.fetchedAt);
     } catch (error) {
       if (!stillCurrent(current)) return null;
       const status = error instanceof ServerApiError ? error.statusCode : 0;
+      const time = now();
       if (status === 429 && error instanceof ServerApiError) {
-        const delay = typeof error.retryAt === 'number' && Number.isFinite(error.retryAt) ? error.retryAt - now() : FRESH_MS;
-        current.retryAt = now() + Math.min(MAX_AGE_MS, Math.max(5_000, delay));
-        return stale(current);
+        const delay = typeof error.retryAt === 'number' && Number.isFinite(error.retryAt) ? error.retryAt - time : FRESH_MS;
+        current.retryAt = time + Math.min(MAX_AGE_MS, Math.max(5_000, delay));
+        return stale(current, time);
       }
       if (status === 0 || status >= 500) {
-        current.retryAt = now() + RETRY_DELAYS[current.failures]!;
+        current.retryAt = time + RETRY_DELAYS[current.failures]!;
         current.failures = Math.min(current.failures + 1, RETRY_DELAYS.length - 1);
-        return stale(current);
+        return stale(current, time);
       }
       current.snapshot = null;
-      current.retryAt = now() + ([401, 403, 404].includes(status) ? MAX_AGE_MS : FRESH_MS);
+      current.retryAt = time + ([401, 403, 404].includes(status) ? MAX_AGE_MS : FRESH_MS);
       return null;
     }
   }
@@ -142,10 +153,11 @@ export function createByokGroupQuotaReader(ports: {
       const key = keyOf(owner);
       if (entry?.key !== key) reset();
       if (!owner || !key) return Promise.resolve(null);
-      const current = entry ??= { key, snapshot: null, fetchedAt: 0, retryAt: 0, failures: 0 };
+      const current = entry ??= { key, snapshot: null, fetchedAt: 0, freshUntil: 0, retryAt: 0, failures: 0 };
       if (current.pending) return current.pending;
-      if (current.snapshot && now() - current.fetchedAt < FRESH_MS) return Promise.resolve(current.snapshot);
-      if (now() < current.retryAt) return Promise.resolve(stale(current));
+      const time = now();
+      if (current.snapshot && time < current.freshUntil) return Promise.resolve(current.snapshot);
+      if (time < current.retryAt) return Promise.resolve(stale(current, time));
       const controller = new AbortController();
       current.controller = controller;
       current.pending = refresh(current, owner, controller).finally(() => {
