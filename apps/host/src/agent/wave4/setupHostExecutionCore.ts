@@ -39,7 +39,7 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
   ports.admission();
   const capabilities = await ports.window({ action: 'capabilities' });
   const version = capabilities?.setupHostExecution;
-  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 3 && version !== 2 && version !== 1) unsupported();
+  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 4 && version !== 3 && version !== 2 && version !== 1) unsupported();
   ports.admission();
   const offered = await ports.window({ action: 'handoff', planId, version,
     selection: SETUP_HOST_EXECUTION_SELECTION, root: ports.root, profile: ports.profile });
@@ -82,10 +82,12 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
     const accepted = (keys as string[]).every(key => {
       const skill = plan.skills.find(item => item.key === key);
       if (skill) return isSetupHostSkill(skill, version);
-      return plan.settings.some(item => item.key === key) && isSetupHostSettingsKey(key, version);
+      return isSetupHostSettingsKey(key, version);
     });
     if (!accepted) expired();
-    const applied = await service.apply({ planId: plan.planId, keys: [...keys], approvedPluginKeys: [] }, ports.senderId,
+    const planned = (keys as string[]).filter(key => plan.skills.some(item => item.key === key) ||
+      plan.settings.some(item => item.key === key));
+    const applied = await service.apply({ planId: plan.planId, keys: planned, approvedPluginKeys: [] }, ports.senderId,
       async () => false, progress);
     const idle = (keys as string[]).filter(key => isSetupHostSettingsKey(key, version) &&
       !applied.results.some(result => result.key === key));

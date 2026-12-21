@@ -4,7 +4,7 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 4;
+export const SETUP_HOST_EXECUTION_VERSION = 5;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
 
@@ -14,7 +14,10 @@ export const SETUP_HOST_SETTINGS_GROUPS = [
   'subagentModels',
 ] as const;
 
+export const SETUP_HOST_V5_SETTINGS_GROUPS = ['auxiliaryModels', 'collaboration', 'memory', 'silentStopAutoResume'] as const;
+
 const HOST_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_SETTINGS_GROUPS.map(id => `settings:${id}`));
+const HOST_V5_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_V5_SETTINGS_GROUPS.map(id => `settings:${id}`));
 
 export function isSetupHostSkill(item: { state: string; localTransfer?: true },
   version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
@@ -22,7 +25,7 @@ export function isSetupHostSkill(item: { state: string; localTransfer?: true },
 }
 
 export function isSetupHostSettingsKey(key: string, version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
-  return version >= 4 && HOST_SETTINGS_KEYS.has(key);
+  return (version >= 4 && HOST_SETTINGS_KEYS.has(key)) || (version >= 5 && HOST_V5_SETTINGS_KEYS.has(key));
 }
 
 export function isSetupHostSettings(item: { key: string; state: string },
@@ -31,7 +34,7 @@ export function isSetupHostSettings(item: { key: string; state: string },
 }
 
 export function isSetupHostExecutionKey(key: unknown): key is string {
-  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key));
+  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key) || HOST_V5_SETTINGS_KEYS.has(key));
 }
 
 export type SetupHostExecutionRequest = {
