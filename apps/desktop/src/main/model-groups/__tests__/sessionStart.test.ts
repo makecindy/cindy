@@ -262,4 +262,28 @@ describe('a mode picks the first source of a new task and is settled when its fi
       'codex\u0000openai\u0000gpt-saved',
     );
   });
+
+  it('keeps an attached decision committable when finally calls discard(token) after attach', async () => {
+    const discardDecision = vi.fn();
+    const base = ports({
+      outcome: 'routed',
+      groupName: 'Ordered',
+      decisionId: 'd-attached',
+      route: { agentKind: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', agentDeviceId: 'share:B' },
+      modelName: 'Neon',
+      sourceName: 'ACP',
+      why: 'order',
+      quota: null,
+      trace: [],
+    });
+    const start = createModelGroupSessionStart({ ...base.value, discardDecision });
+    const prepared = await start.prepare('ordered', { keptModelName: 'gemini-4-neon' });
+    start.attach('sess-attached', prepared!.token);
+    start.discard(prepared!.token);
+    expect(discardDecision).not.toHaveBeenCalled();
+
+    start.dispatched('sess-attached', 'msg-attached');
+    expect(base.calls.commit).toHaveBeenCalledTimes(1);
+    expect(base.calls.commit).toHaveBeenCalledWith('d-attached');
+  });
 });

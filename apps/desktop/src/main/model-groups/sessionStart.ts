@@ -184,11 +184,11 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       };
     },
     discard(token: string): void {
-      const item = prepared.get(token) ?? byToken.get(token);
+      const item = prepared.get(token);
+      if (!item) return;
       prepared.delete(token);
-      byToken.delete(token);
-      if (item?.sessionId && attached.get(item.sessionId) === item) attached.delete(item.sessionId);
-      if (item?.result.decisionId) ports.discardDecision?.(item.result.decisionId);
+      if (byToken.get(token) === item) byToken.delete(token);
+      if (item.result.decisionId) ports.discardDecision?.(item.result.decisionId);
     },
     async retrySharedAcp(token: string, attempted: ReadonlySet<string>, hasImages: boolean) {
       const item = prepared.get(token);

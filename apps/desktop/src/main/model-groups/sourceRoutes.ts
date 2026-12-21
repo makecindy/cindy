@@ -764,7 +764,7 @@ export function augmentRouteWithSameAccountRemoteFailovers(
   const addedIndexByKey = new Map<string, number>();
   const coversByKey = new Map<string, Set<string>>();
   for (const candidate of route.candidates) {
-    if (candidate.agentDeviceId || candidate.agentKind === 'acp') continue;
+    if (candidate.off || candidate.agentDeviceId || candidate.agentKind === 'acp') continue;
     const localAgent = BUILTIN_AGENT_BY_GROUP_KIND[candidate.agentKind];
     if (!localAgent) continue;
     const localView = localViewsById.get(candidate.providerId);
