@@ -141,6 +141,7 @@ import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
+import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
 let activeRuntimeProbe: ((id: string) => boolean) | null = null;
@@ -167,6 +168,7 @@ interface PluginRuntimeOptions {
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
+  pipeInteractions?: HostPluginPipeInteractions;
   pluginWindowPrompts?: HostPluginWindowPrompts & {
     readonly windowOpens?: HostPluginWindowOpens;
     readonly pickDialogs?: HostPluginPickDialogs;
@@ -782,6 +784,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
     sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    interactions: () => options.pipeInteractions,
+    confirmCompanionAllow: (id, prompt, isCurrent) => {
+      if (!options.pluginWindowPrompts?.confirmCompanionAllow) throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' });
+      return options.pluginWindowPrompts.confirmCompanionAllow(id, prompt, isCurrent);
+    },
   });
   const changeChecks = createHostPluginChangeChecks({
     owner: () => {
