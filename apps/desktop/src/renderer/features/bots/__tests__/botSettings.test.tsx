@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotCapabilities, BotModelRoute, BotProfile } from '../botStore';
@@ -97,6 +98,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
 });
 
 vi.mock('../botStore', () => ({
+  normalizeDbProfile: (profile?: BotProfile) => profile ?? null,
   updateBotProfile: mocks.updateBotProfile,
   retryBotInvitation: mocks.retryBotInvitation,
   chooseBotAvatar: mocks.chooseBotAvatar,
@@ -1069,6 +1071,81 @@ describe('Bot settings unified autosave', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(['stale success', 'failure', 'merged success'] as const)(
+    'keeps a same-version remote avatar through a delayed rename (%s) and the next edit',
+    async outcome => {
+      const original = bot();
+      const name = 'New name';
+      const avatar = { avatar: 'cindy-media://blobs/' + 'c'.repeat(64) + '.png', avatarColor: 'teal' };
+      const confirmed = { ...original, ...avatar };
+      const renamed = { ...original, name, description: 'Host description' };
+      const ok = (profile: BotProfile) => ({ result: { ok: true, value: { profile } }, effects: [] });
+      const avatarReceipt = Promise.withResolvers<unknown>();
+      const renameReceipt = Promise.withResolvers<unknown>();
+      const choose = vi.fn(() => avatarReceipt.promise);
+      const update = vi.fn().mockReturnValueOnce(renameReceipt.promise)
+        .mockResolvedValue(ok({ ...confirmed, name, description: 'Next edit' }));
+      const invoke = vi.fn((_device, _channel, args) => {
+        const input = args[0]?.input;
+        if (input?.op === 'profile.chooseAvatar') return choose();
+        if (input?.op === 'profile.update') return update(input.args.patch);
+        return Promise.resolve({ effects: [] });
+      });
+      Object.assign(window.electronAPI, { deviceLink: { invoke } });
+      const { target, profiles } = createRemoteBotSettingsTarget({
+        deviceId: 'test-mac', deviceName: 'Mac', botId: original.id, online: () => true,
+        ops: new Set(['profile.get', 'profile.update', 'profile.chooseAvatar']),
+      });
+      profiles.adopt({ profile: original });
+      function RemoteSettings() {
+        const current = useSyncExternalStore(profiles.subscribe, profiles.get);
+        return <BotSettingsTargetContext.Provider value={target}>
+          <BotSettings bot={current!} onBack={vi.fn()} onOpenSession={vi.fn()} />
+        </BotSettingsTargetContext.Provider>;
+      }
+      const updates = () => update.mock.calls.map(([patch]) => patch);
+      vi.stubGlobal('Image', class { src = ''; width = 256; height = 256; decode = async () => {}; });
+      const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+      const output = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,cG9ydHJhaXQ=');
+      try {
+        render(<RemoteSettings />, { wrapper: ConfirmDialogProvider });
+        fireEvent.click(screen.getByRole('button', { name: 'bots.profile.title' }));
+        const picker = screen.getByRole('button', { name: 'bots.profile.changeAvatar' });
+        fireEvent.click(picker);
+        fireEvent.click(screen.getByRole('button', { name: 'Cindy' }));
+        await waitFor(() => expect(choose).toHaveBeenCalledTimes(1));
+        const nameField = screen.getByLabelText('bots.nameLabel');
+        fireEvent.change(nameField, { target: { value: name } });
+        fireEvent.blur(nameField);
+        expect(updates()).toEqual([{ name }]);
+        await act(async () => { avatarReceipt.resolve(ok(confirmed)); });
+        if (outcome === 'merged success') fireEvent.blur(nameField);
+        await act(async () => {
+          renameReceipt.resolve(outcome === 'failure'
+            ? { result: { ok: false, code: 'INVALID_PARAMS', message: 'Rejected' }, effects: [] }
+            : ok(outcome === 'merged success' ? { ...renamed, ...avatar } : renamed));
+        });
+        expect(profiles.get()).toMatchObject({
+          ...avatar, currentVersion: original.currentVersion, name: outcome === 'failure' ? original.name : name,
+        });
+        expect(nameField).toHaveProperty('value', name);
+        expect(picker.querySelector('img')?.getAttribute('src')).toMatch(/^cindy-remote-media:/);
+        const summary = screen.getByLabelText('bots.profile.summary');
+        expect(summary).toHaveProperty('value', outcome === 'failure' ? original.description : renamed.description);
+        expect(updates()).toEqual([{ name }]);
+        fireEvent.change(summary, { target: { value: 'Next edit' } });
+        await act(async () => { fireEvent.blur(summary); });
+        expect(updates()).toEqual([{ name }, {
+          ...(outcome === 'failure' ? { name } : {}), description: 'Next edit',
+        }]);
+      } finally {
+        context.mockRestore();
+        output.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it('turns memory on and off from the memory page', async () => {
     vi.useFakeTimers();

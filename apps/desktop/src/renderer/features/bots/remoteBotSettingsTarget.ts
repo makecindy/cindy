@@ -33,15 +33,25 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
   let writing = 0;
   let deferredRefresh: PromiseWithResolvers<BotProfile | undefined> | undefined;
   let drainingRefresh = false;
+  let confirmedAvatar: Pick<BotProfile, 'avatar' | 'avatarColor'> | null = null;
   const emit = () => listeners.forEach((listener) => listener());
-  const adopt = (raw: unknown): BotProfile => {
-    const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
-    if (!next) throw createIpcError('INTERNAL', 'Invalid buddy profile');
+  const publish = (next: BotProfile): BotProfile => {
     if (profile && JSON.stringify(profile) === JSON.stringify(next)) return profile;
     profile = next;
     emit();
     return next;
   };
+  const adopt = (raw: unknown, avatarReceipt = false): BotProfile => {
+    const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
+    if (!next) throw createIpcError('INTERNAL', 'Invalid buddy profile');
+    if (avatarReceipt) {
+      confirmedAvatar = { avatar: next.avatar, avatarColor: next.avatarColor };
+      readGeneration += 1;
+    }
+    return publish(next);
+  };
+  const preserveAvatar = (next: BotProfile, before: typeof confirmedAvatar): BotProfile =>
+    confirmedAvatar && confirmedAvatar !== before ? { ...next, ...confirmedAvatar } : next;
   const isCurrentRead = (read: number, writes: number) =>
     read === readGeneration && writing === 0 && writes === writeGeneration;
   const readProfile = async (read: number, writes: number) => {
@@ -98,6 +108,7 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
         { ...before.capabilities }, { ...before.capabilities, ...profilePatch.capabilities },
       )) throw createIpcError('UNSUPPORTED_CAPABILITY', 'Update the buddy computer to reselect the configured model');
       const generation = ++writeGeneration;
+      const avatarAtStart = confirmedAvatar;
       writing += 1;
       profile = { ...before, ...profilePatch, capabilities: { ...before.capabilities, ...profilePatch.capabilities } };
       emit();
@@ -120,8 +131,9 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
             : await invokeBotSettings(deviceId, 'profile.update', botId, { patch: part });
           saved += 1;
         }
-        const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
-        if (!next) throw createIpcError('INTERNAL', 'Invalid buddy profile');
+        const received = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
+        if (!received) throw createIpcError('INTERNAL', 'Invalid buddy profile');
+        const next = preserveAvatar(received, avatarAtStart);
         if (generation === writeGeneration) {
           profile = next;
           emit();
@@ -129,13 +141,13 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
         return next;
       } catch (error) {
         if (generation === writeGeneration) {
+          const avatarAtReread = confirmedAvatar;
           let reread: unknown = null;
           if (saved > 0 || extractIpcError(error)?.code === 'PRECONDITION_FAILED')
             reread = await invokeBotSettings(deviceId, 'profile.get', botId).catch(() => null);
-          if (reread && normalizeDbProfile((reread as { profile?: unknown }).profile)) adopt(reread);
-          else {
-            profile = before;
-            emit();
+          const received = normalizeDbProfile((reread as { profile?: unknown } | null)?.profile);
+          if (generation === writeGeneration) {
+            publish(received ? preserveAvatar(received, avatarAtReread) : preserveAvatar(before, avatarAtStart));
           }
         }
         throw error;
@@ -286,7 +298,7 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
       async chooseAvatar(_id, avatarImageBase64) {
         if (avatarImageBase64 === undefined) return null;
         const raw = await call('profile.chooseAvatar', { avatarImageBase64: await toRemoteAvatar(avatarImageBase64) });
-        return profiles.adopt(raw);
+        return profiles.adopt(raw, true);
       },
       async retryInvitation() {
         profiles.adopt(await call('profile.retryInvitation'));
