@@ -1,3 +1,4 @@
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import type { createWorkingDirectoryRecovery } from './workingDirectoryRecovery.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
@@ -13,6 +14,12 @@ interface ContinuationPorts {
   readiness(id: string, dir: string): Promise<'ready' | 'retry' | 'gone'>;
 }
 
+export function isTemporaryWorkspaceInput(head: AgentInputQueuedMessage | undefined): boolean {
+  if (!head?.localRendererInput || head.held || head.silent || head.sharedTaskAuthor || head.createOpts.remoteHostId) return false;
+  const dir = head.createOpts.workingDir;
+  return !!dir && !!getManagedWorktreeBasePath(dir.replace(/\\/g, '/'));
+}
+
 const continuing = new Set<string>();
 
 export async function continueInTemporaryWorkspace(
@@ -23,9 +30,8 @@ export async function continueInTemporaryWorkspace(
   const { queue, recovery } = ports;
   if (typeof failureId !== 'string' || !failureId || continuing.has(sessionId)) return null;
   const head = queue.getQueueControlSnapshot(sessionId).pendingQueue[0];
-  if (!head?.localRendererInput || head.held || head.silent || head.sharedTaskAuthor || head.createOpts.remoteHostId) return null;
+  if (!head || !isTemporaryWorkspaceInput(head)) return null;
   const dir = head.createOpts.workingDir;
-  if (!dir || !getManagedWorktreeBasePath(dir.replace(/\\/g, '/'))) return null;
   const current = () => {
     if (!ports.current() || queue.isPausedForUncertainDelivery(sessionId)) return false;
     const block = queue.getQueueBlock(sessionId);
@@ -34,7 +40,7 @@ export async function continueInTemporaryWorkspace(
     return state.recovery?.kind === 'queue-head' && state.recovery.workdirFailureId === failureId
       && !state.queueAbortPending && !state.queueInteractionLocks.length && !state.queueEditLocks.length
       && queue.getQueueControlSnapshot(sessionId).pendingQueue[0] === head
-      && !head.held && head.createOpts.workingDir === dir;
+      && state.recovery.canContinueInTemporaryWorkspace === true && head.createOpts.workingDir === dir;
   };
   if (!current()) return null;
   continuing.add(sessionId);

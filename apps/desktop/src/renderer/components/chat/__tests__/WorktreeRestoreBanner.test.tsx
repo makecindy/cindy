@@ -43,10 +43,10 @@ import { WorktreeRestoreBanner } from '../WorktreeRestoreBanner';
 const WORKTREE_PATH = '/repo/.cindy-worktrees/bold-hertz';
 const RECYCLED = { state: 'restorable', worktreePath: WORKTREE_PATH, hasSnapshot: false };
 
-function banner(sessionId: string, deviceId?: string, online = true, recheckKey?: string | null) {
+function banner(sessionId: string, deviceId?: string, online = true, recheckKey?: string | null, eligible?: boolean) {
   return (
     <Tooltip.Provider>
-      <WorktreeRestoreBanner sessionId={sessionId} deviceId={deviceId} online={online} recheckKey={recheckKey} />
+      <WorktreeRestoreBanner sessionId={sessionId} deviceId={deviceId} online={online} recheckKey={recheckKey} canContinueInTemporaryWorkspace={eligible} />
     </Tooltip.Provider>
   );
 }
@@ -77,11 +77,22 @@ describe('WorktreeRestoreBanner', () => {
     cleanup();
   });
 
+  it('requires explicit eligibility even on the local desktop and hides a revoked offer', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
+    const view = render(banner('s1', undefined, true, 'attempt'));
+    await expectNoBannerAfterStatusCheck(1);
+    view.rerender(banner('s1', undefined, true, 'attempt', true));
+    await screen.findByText('chat.worktreeRestoreBanner.temporaryAction');
+    view.rerender(banner('s1', undefined, true, 'attempt', false));
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    expect(mocks.retry).not.toHaveBeenCalled();
+  });
+
   it('offers a temporary workspace only after a local blocked send and waits for a click', async () => {
     mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
     const view = mountBanner();
     await expectNoBannerAfterStatusCheck(1);
-    view.rerender(banner('s1', undefined, true, 'attempt'));
+    view.rerender(banner('s1', undefined, true, 'attempt', true));
     const action = await screen.findByText('chat.worktreeRestoreBanner.temporaryAction');
     expect(mocks.retry).not.toHaveBeenCalled();
     mocks.retry.mockRejectedValueOnce(new Error('failed'));
@@ -95,11 +106,11 @@ describe('WorktreeRestoreBanner', () => {
 
   it('keeps the queue untouched on dismissal or when connected to a separate Host', async () => {
     mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
-    const view = render(banner('s1', undefined, true, 'attempt'));
+    const view = render(banner('s1', undefined, true, 'attempt', true));
     fireEvent.click(await screen.findByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
     expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
     window.electronAPI.hostClientMode = true;
-    view.rerender(banner('s1', undefined, true, 'new-attempt'));
+    view.rerender(banner('s1', undefined, true, 'new-attempt', true));
     await expectNoBannerAfterStatusCheck(2);
     expect(mocks.retry).not.toHaveBeenCalled();
   });

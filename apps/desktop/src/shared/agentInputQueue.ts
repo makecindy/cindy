@@ -352,7 +352,7 @@ export type AgentInputDelivery = 'turn' | 'steer';
 export type ReconnectHandoff = 'disabled' | 'exhausted';
 
 export type AgentInputRecovery =
-  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string; failedLocalCodexProviderId?: string }
+  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string; canContinueInTemporaryWorkspace?: true; failedLocalCodexProviderId?: string }
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
   | null;
 

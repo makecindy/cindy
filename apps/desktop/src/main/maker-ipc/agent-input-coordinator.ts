@@ -1,6 +1,7 @@
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
+import { isTemporaryWorkspaceInput } from './worktreeContinuationCore.js';
 import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
 import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
 import type { UserReplayTarget } from './agentHandoff.js';
@@ -6033,10 +6034,15 @@ export class AgentInputCoordinator {
     );
     const reconnectHandoff = turnError && state.errorReason === 'codex_reconnect_stalled' && state.recovery
       ? this.reconnectRecoveries.get(state.recovery) : undefined;
-    const recovery: AgentInputRecovery =
-      state.recovery?.kind === 'active-turn'
-        ? { ...state.recovery, item: this.toProjectedItem(state.recovery.item) }
-        : state.recovery;
+    let recovery = state.recovery;
+    if (recovery?.kind === 'active-turn') {
+      recovery = { ...recovery, item: this.toProjectedItem(recovery.item) };
+    } else if (recovery?.workdirFailureId && state.pendingQueue[0]?.clientId === recovery.clientId
+      && isTemporaryWorkspaceInput(state.pendingQueue[0]) && !state.queueAbortPending
+      && !state.queueInteractionLocks.length && !state.queueEditLocks.size && !state.pendingEdits.size
+      && !this.isPausedForUncertainDelivery(sessionId) && this.getQueueBlock(sessionId)?.code === 'WORKDIR_MISSING') {
+      recovery = { ...recovery, canContinueInTemporaryWorkspace: true };
+    }
     const pendingSteers = this.steerRequestLineages.get(sessionId);
     const turnInProgress = this.isDispatchBoundaryBusy(sessionId, state);
     const tailRecovery = this.toTailRecovery(state, error, turnError, turnInProgress);

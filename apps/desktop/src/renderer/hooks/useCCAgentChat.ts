@@ -185,6 +185,7 @@ interface UseCCAgentChatReturn {
   inputNotDispatched: boolean;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
+  canContinueInTemporaryWorkspace: boolean;
   errorCanContinue?: boolean;
   errorInstanceId?: string;
   errorPersistId: string | null;
@@ -948,6 +949,7 @@ export function useCCAgentChat(
     inputNotDispatched: lightState.inputNotDispatched,
     failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
+    canContinueInTemporaryWorkspace: lightState.canContinueInTemporaryWorkspace,
     errorCanContinue: lightState.errorCanContinue,
     errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,

@@ -58,6 +58,7 @@ export function WorktreeRestoreBanner({
   deviceId,
   online,
   recheckKey,
+  canContinueInTemporaryWorkspace,
   className,
   style,
 }: {
@@ -65,6 +66,7 @@ export function WorktreeRestoreBanner({
   deviceId?: string | null;
   online: boolean;
   recheckKey?: string | null;
+  canContinueInTemporaryWorkspace?: boolean;
   className?: string;
   style?: React.CSSProperties;
 }) {
@@ -193,7 +195,7 @@ export function WorktreeRestoreBanner({
 
   if (!online || phase === 'hidden') return null;
   if (phase === 'temporary' || phase === 'continuing') {
-    if (deviceId || !offer || offer.sessionId !== sessionId || offer.failureId !== recheckKey) return null;
+    if (!canContinueInTemporaryWorkspace || deviceId || !offer || offer.sessionId !== sessionId || offer.failureId !== recheckKey) return null;
     const continueChat = async () => {
       const generation = restoreGeneration.current;
       setPhase('continuing');

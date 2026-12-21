@@ -1926,6 +1926,7 @@ function CCAgentSessionContent({
     inputNotDispatched,
     failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
+    canContinueInTemporaryWorkspace,
     errorCanContinue,
     errorInstanceId,
     errorPersistId,
@@ -7540,6 +7541,7 @@ function CCAgentSessionContent({
                 online={rightSidebarDeviceLinkDeviceId === null || remoteConn === 'connected'}
                 sessionId={sessionId}
                 recheckKey={worktreeRestoreRecheckKey}
+                canContinueInTemporaryWorkspace={canContinueInTemporaryWorkspace}
                 style={{ width: inputWidth }}
               />
             )}

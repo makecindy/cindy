@@ -2036,11 +2036,15 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     });
   });
 
-  async function blockedWorktree() {
+  async function blockedWorktree(source: 'desktop' | 'phone' | 'computer' = 'desktop') {
     const h = createHarness();
     const sid = 'cleanup';
     const dir = '/repo/.cindy-worktrees/finished';
-    const item = makeItem('original', 'discuss the changes', { workingDir: dir, localRendererInput: true });
+    const item = stampTrustedDesktopQueuedOrigin(
+      makeItem('original', 'discuss the changes', { workingDir: dir, fromMobileClient: source === 'phone', localRendererInput: true }),
+      source !== 'desktop',
+      { rendererInput: true },
+    );
     item.createOpts.workingDir = dir;
     h.sendToAgent.mockResolvedValueOnce(hostSendFailure('WORKDIR_MISSING', 'missing'));
     h.coordinator.enqueue(sid, item);
@@ -2059,9 +2063,23 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     return { h, sid, dir, workspace, allocate, retry, opts };
   }
 
+  it.each(['phone', 'computer'] as const)('temporary continuation excludes %s input viewed on this desktop', async source => {
+    const { h, sid, workspace, allocate, retry, opts } = await blockedWorktree(source);
+    const projection = h.coordinator.getProjection(sid);
+    expect(projection.recovery).toMatchObject({ workdirFailureId: opts.temporaryWorktreeFailureId });
+    expect(projection.recovery).not.toHaveProperty('canContinueInTemporaryWorkspace');
+    expect(projection.pendingQueue[0]).not.toHaveProperty('localRendererInput');
+    await expect(retry(sid, opts)).rejects.toThrow();
+    expect(workspace.readDirectory).not.toHaveBeenCalled();
+    expect(allocate).not.toHaveBeenCalled();
+    expect(h.coordinator.getQueueBlock(sid)?.queuedMessageId).toBe('original');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])('temporary continuation retries the same blocked message once (paused: %s)', async paused => {
     const { h, sid, dir, workspace, allocate, retry, opts } = await blockedWorktree();
     if (paused) h.coordinator.pausePendingQueueForRewind(sid);
+    expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ canContinueInTemporaryWorkspace: true });
     const first = retry(sid, opts);
     await expect(retry(sid, opts)).rejects.toThrow();
     await first;
