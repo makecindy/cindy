@@ -43,7 +43,6 @@ import { app, BrowserWindow, ipcMain, Notification } from 'electron';
 import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 
 import {
-  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   MAX_FRAME_BYTES,
   REMOTE_AGENT_CHANNEL,
@@ -51,7 +50,6 @@ import {
   DeviceLinkError,
   parseProviderSharePeer,
   providerShareGuestPeer,
-  scrubProviderShareLabel,
   type InvokeResultPayload,
   type ProviderShareReceived,
 } from '@cindy/device-link';
@@ -83,6 +81,10 @@ import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-st
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
+import {
+  createProviderShareLink, executeProviderShareOwnerWriteCommand, parseProviderShareOwnerWriteCommand,
+  type ProviderShareCreateLinkPorts, type ProviderShareOwnerWritePorts,
+} from './providerShareOwnerWriteCore.js';
 import { createProviderShareInsightsReader } from './providerShareInsights.js';
 import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './providerShareQuota.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
@@ -109,7 +111,6 @@ import {
 } from '../usage/turnCostCalculator.js';
 import { rememberIssuedClipboardText } from '../textClipboard.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
-import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
 import { providerShareMemberNotes, providerShareReceivedNotes } from './providerShareMemberNotes.js';
 import { exportProviderShareRoster } from './providerShareRosterExport.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
@@ -743,26 +744,12 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
     case 'usage-history':
       return { action: 'usage-history', providerId: text(value.providerId, 'providerId') };
     case 'create-link':
-      return { action: 'create-link', providerId: text(value.providerId, 'providerId') };
-    case 'revoke-link': {
-      const linkId = text(value.linkId, 'linkId', 64);
-      if (!/^[a-f0-9]{64}$/.test(linkId)) throwIpcError('INVALID_PARAMS', 'Invalid linkId');
-      return { action: 'revoke-link', linkId };
-    }
+    case 'revoke-link':
     case 'approve':
     case 'reject':
-      return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
-    case 'set-member': {
-      const status = value.status;
-      if (status !== 'pause' && status !== 'resume' && status !== 'remove') throwIpcError('INVALID_PARAMS', 'Invalid status');
-      return { action: 'set-member', memberId: text(value.memberId, 'memberId', 128), status };
-    }
-    case 'set-member-note': {
-      if (typeof value.note !== 'string' || value.note.length > PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH) {
-        throwIpcError('INVALID_PARAMS', 'Invalid member note');
-      }
-      return { action: 'set-member-note', memberId: text(value.memberId, 'memberId', 128), note: normalizeProviderShareMemberNote(value.note) };
-    }
+    case 'set-member':
+    case 'set-member-note':
+      return parseProviderShareOwnerWriteCommand(value);
     case 'reshare-decide': {
       const decision = value.decision;
       if (decision !== 'approve' && decision !== 'reject') throwIpcError('INVALID_PARAMS', 'Invalid decision');
@@ -1139,54 +1126,46 @@ async function usageHistory(providerId: string): Promise<ProviderUsageHistoryVie
   });
 }
 
-async function createLink(
+const createLinkPorts: ProviderShareCreateLinkPorts = {
+  requireRunning: () => requireRunning(),
+  remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
+  remoteInvocationAllowed: providerId => isRemoteProviderInvocationAllowed(providerId),
+  pluginEngineOffered: providerId => isPluginEngineOfferedToGuests(providerId),
+  pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
+  listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+  deviceId: () => getDeviceId(),
+  createLink: (input, assertCurrent) => providerShareApi.createLink(input, assertCurrent),
+  markActive: () => markProviderShareHostActive(),
+  refresh: reason => refreshProviderShareHost(reason),
+  linkFor: invitation => providerShareLinkFor(invitation),
+};
+
+function createLink(
   providerId: string,
   assertCurrent: () => void = () => undefined,
   requireLinkId = false,
 ): Promise<ProviderShareLinkCreated> {
-  assertCurrent();
-  requireRunning();
-  if (!readDeviceLinkSettings().remoteControlEnabled) throwIpcError('PRECONDITION_FAILED', 'Remote control is off');
-  if (!isRemoteProviderInvocationAllowed(providerId)) throwIpcError('PRECONDITION_FAILED', 'Remote invocation is off for this provider');
-  let providerLabel: string;
-  if (pluginEngineKeyFromProviderId(providerId)) {
-    if (!isPluginEngineOfferedToGuests(providerId)) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin engine is not available for sharing');
-    }
-    const engine = listPluginEngineViews().find((item) => item.providerId === providerId);
-    if (!engine || engine.availability.state === 'unavailable' || engine.remoteUse?.shareSupported !== true) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin engine is not available for sharing');
-    }
-    providerLabel = scrubProviderShareLabel(engine.name, [], providerId);
-  } else {
-    const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
-    assertCurrent();
-    const provider = providers.find((item) => item.id === providerId);
-    if (!provider || !provider.connected || provider.agents.length === 0) throwIpcError('PRECONDITION_FAILED', 'Provider is not available');
-    providerLabel = scrubProviderShareLabel(provider.name, [provider.subscriptionAccount?.identity, provider.openAiAccount?.identity], provider.id);
-  }
-  if (!getDeviceId()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Device is not registered');
-  assertCurrent();
-  let created: Awaited<ReturnType<typeof providerShareApi.createLink>>;
-  try {
-    created = await providerShareApi.createLink({
-      providerId,
-      providerLabel,
-      deviceName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
-    }, assertCurrent);
-  } catch (error) {
-    assertCurrent();
-    throw error;
-  }
-  assertCurrent();
-  if (requireLinkId && !created.linkId) {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote share links require an update to the provider share server');
-  }
-  markProviderShareHostActive();
-  void refreshProviderShareHost('link');
-  const link = providerShareLinkFor(created.invitation);
-  return { link, expiresAt: created.expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
+  return createProviderShareLink(providerId, createLinkPorts, assertCurrent, requireLinkId);
 }
+
+const ownerWritePorts: ProviderShareOwnerWritePorts = {
+  requireRunning: () => requireRunning(),
+  createLink: (providerId, assertCurrent) => createLink(providerId, assertCurrent),
+  clearRequestQuiet: providerId => clearProviderShareRequestQuiet(providerId),
+  issued: (link, expiresAt) => rememberIssuedClipboardText(link, expiresAt),
+  revokeLink: linkId => providerShareApi.revokeLink(linkId),
+  approve: requestId => providerShareApi.approve(requestId),
+  reject: requestId => providerShareApi.reject(requestId),
+  setMember: (memberId, status) => providerShareApi.setMember(memberId, status),
+  applyLinkRevocation: linkId => applyLocalLinkRevocation(linkId),
+  applyRequestDecision: requestId => applyLocalRequestDecision(requestId),
+  applyMemberChange: (memberId, status, proof) => applyLocalMemberChange(memberId, status, proof),
+  refresh: reason => refreshProviderShareHost(reason),
+  captureOwner: () => captureProviderManagementScope(),
+  captureMemberWrite: memberId => captureProviderShareMemberWrite(memberId),
+  setMemberNote: (memberId, note, assertCurrent) => providerShareMemberNotes.set(memberId, note, assertCurrent),
+  ownedChanged: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
+};
 
 function insightsFailureCode(error: { code: unknown; message?: string }): IpcErrorCode {
   const code = typeof error.code === 'string' ? error.code : '';
@@ -1398,48 +1377,13 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       return ownUsage(command.providerId, command.range);
     case 'usage-history':
       return usageHistory(command.providerId);
-    case 'create-link': {
-      const created = await createLink(command.providerId, assertCurrent);
-      await clearProviderShareRequestQuiet(command.providerId);
-      assertCurrent();
-      rememberIssuedClipboardText(created.link, created.expiresAt);
-      return created;
-    }
+    case 'create-link':
     case 'revoke-link':
-      requireRunning();
-      await providerShareApi.revokeLink(command.linkId);
-      assertCurrent();
-      applyLocalLinkRevocation(command.linkId);
-      void refreshProviderShareHost('revoke-link');
-      return { ok: true };
     case 'approve':
     case 'reject':
-      requireRunning();
-      if (command.action === 'approve') await providerShareApi.approve(command.requestId);
-      else await providerShareApi.reject(command.requestId);
-      assertCurrent();
-      applyLocalRequestDecision(command.requestId);
-      void refreshProviderShareHost(command.action);
-      return { ok: true };
-    case 'set-member': {
-      requireRunning();
-      const result = await providerShareApi.setMember(command.memberId, command.status);
-      assertCurrent();
-      applyLocalMemberChange(command.memberId, result.status, result.authorityCommit);
-      void refreshProviderShareHost('member');
-      return { ok: true };
-    }
-    case 'set-member-note': {
-      const assertOwner = captureProviderManagementScope();
-      requireRunning();
-      await refreshProviderShareHost('management');
-      assertCurrent();
-      assertOwner();
-      const assertMember = captureProviderShareMemberWrite(command.memberId);
-      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); assertMember(); });
-      emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-      return { ok: true };
-    }
+    case 'set-member':
+    case 'set-member-note':
+      return executeProviderShareOwnerWriteCommand(command, ownerWritePorts, assertCurrent);
     case 'reshare-decide': {
       const decided = await decideProviderShareReshare(command.id, command.decision, Date.now(), assertCurrent);
       assertCurrent();
