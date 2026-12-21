@@ -283,8 +283,10 @@ export class RemoteDesktopController {
   private idleStopped = new Set<string>();
   private starting = false;
   private viewerDisplay: ViewerDisplayHandle | null = null;
+  private viewerDisplaySourceId: string | null = null;
+  private lastReplacedDisplay: { fromId: string; toId: string } | null = null;
   private viewerDisplayCreating: Promise<void> | null = null;
-  private displayRestoring: Promise<void> | null = null;
+  private displayRestoring: Promise<{ fromId: string; toId: string } | null> | null = null;
   private originalResolution: {
     displayId: string;
     modeId: string;
@@ -637,7 +639,7 @@ export class RemoteDesktopController {
       if (active?.handoff) this.deps.handoffEnded?.(active.handoff.requestId);
       if (active?.screen) this.deps.liveScreens?.close();
       this.viewerDisplay?.dispose();
-      if (!this.viewerDisplay?.restore) this.viewerDisplay = null;
+      if (!this.viewerDisplay?.restore) this.clearViewerDisplay();
       if (this.viewerDisplay || this.viewerDisplayCreating || this.originalResolution)
         void this.restoreStoppedDisplay().catch(() => {});
       this.viewerGeometryManaged = false;
@@ -736,10 +738,8 @@ export class RemoteDesktopController {
         }
         active.sourceDisplayId = restored.id;
         active.display = restored;
-        if (this.originalResolution) {
-          this.originalResolution = { ...this.originalResolution, displayId: restored.id };
-        }
-        this.viewerDisplay = null;
+        this.rebindOriginalResolution(restored.id);
+        this.clearViewerDisplay();
       }
       const modes = await this.deps.displayModes(active.sourceDisplayId);
       requireCurrent();
@@ -790,23 +790,51 @@ export class RemoteDesktopController {
       this.displayChanging = false;
     }
   }
-  private restoreStoppedDisplay(): Promise<void> {
+  private clearViewerDisplay(): void {
+    this.viewerDisplay = null;
+    this.viewerDisplaySourceId = null;
+  }
+  private rebindOriginalResolution(displayId: string): void {
+    if (this.originalResolution) {
+      this.originalResolution = { ...this.originalResolution, displayId };
+    }
+  }
+  private resolveStartDisplay(
+    displays: readonly RemoteDesktopDisplay[],
+    displayId: string,
+    allowReplacement: boolean,
+    replacedDisplay: { fromId: string; toId: string } | null,
+  ): { displayId: string; display: RemoteDesktopDisplay | undefined } {
+    const direct = displays.find((d) => d.id === displayId);
+    if (direct || !allowReplacement) return { displayId, display: direct };
+    const replacement = replacedDisplay ?? this.lastReplacedDisplay;
+    if (replacement && displayId === replacement.fromId) {
+      const replaced = displays.find((d) => d.id === replacement.toId);
+      if (replaced) return { displayId: replacement.toId, display: replaced };
+    }
+    return { displayId, display: undefined };
+  }
+  private restoreStoppedDisplay(): Promise<{ fromId: string; toId: string } | null> {
     if (this.displayRestoring) return this.displayRestoring;
     if (
       this.active ||
       (!this.viewerDisplay && !this.viewerDisplayCreating && !this.originalResolution)
     ) {
-      return Promise.resolve();
+      return Promise.resolve(null);
     }
-    const pending = (async () => {
+    const pending = (async (): Promise<{ fromId: string; toId: string } | null> => {
       if (this.viewerDisplayCreating) await this.viewerDisplayCreating.catch(() => {});
       if (this.resolutionWrite) await this.resolutionWrite.catch(() => {});
       const handle = this.viewerDisplay;
+      const fromId = this.viewerDisplaySourceId;
       const restored = await handle?.restore?.(() => !this.active && this.viewerDisplay === handle);
-      if (this.viewerDisplay === handle) this.viewerDisplay = null;
-      if (restored?.id && this.originalResolution) {
-        this.originalResolution = { ...this.originalResolution, displayId: restored.id };
-      }
+      if (this.viewerDisplay === handle) this.clearViewerDisplay();
+      if (restored?.id) this.rebindOriginalResolution(restored.id);
+      const replaced =
+        fromId && restored?.id && restored.id !== fromId
+          ? { fromId, toId: restored.id }
+          : null;
+      if (handle) this.lastReplacedDisplay = replaced;
       const original = this.originalResolution;
       if (original) {
         if ((await this.deps.displayPresent?.(original.displayId)) !== false)
@@ -821,6 +849,7 @@ export class RemoteDesktopController {
           );
         if (this.originalResolution === original) this.originalResolution = null;
       }
+      return replaced;
     })();
     this.displayRestoring = pending;
     void pending
@@ -1294,6 +1323,7 @@ export class RemoteDesktopController {
       candidate.expires = this.now() + REMOTE_DESKTOP_LEASE_MS;
       this.inputRecoveryUsed = false;
       this.pendingPrivacy = null;
+      this.lastReplacedDisplay = null;
       this.active = candidate;
       this.deps.changed();
       return { ...lease, controlling: true, privacyActive: true };
@@ -1356,8 +1386,16 @@ export class RemoteDesktopController {
     this.startingPeer = peer;
     const generation = this.startGeneration;
     try {
-      if (!this.active && (this.viewerDisplay || this.viewerDisplayCreating || this.originalResolution))
-        await this.restoreStoppedDisplay();
+      let replacedDisplay: { fromId: string; toId: string } | null = null;
+      if (
+        !this.active &&
+        (this.viewerDisplay ||
+          this.viewerDisplayCreating ||
+          this.originalResolution ||
+          this.displayRestoring)
+      ) {
+        replacedDisplay = (await this.restoreStoppedDisplay()) ?? replacedDisplay;
+      }
       if (!this.active && this.deps.prepare) {
         const current = () =>
           this.startingPeer === peer &&
@@ -1400,14 +1438,21 @@ export class RemoteDesktopController {
         if (!this.authenticationCurrent(peer, authenticationSession))
           throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
       }
-      const displayId = handoff?.displayId ?? request.displayId;
-      let display = caps.displays.find((d) => d.id === displayId);
+      let { displayId, display } = this.resolveStartDisplay(
+        caps.displays,
+        handoff?.displayId ?? request.displayId,
+        handoff === undefined,
+        replacedDisplay,
+      );
       const deferredDisplayCheck =
         !display &&
-        Boolean(this.viewerDisplay) &&
-        Boolean(this.active) &&
-        (request.takeover === true || resumesActive) &&
-        displayId === this.active!.sourceDisplayId;
+        handoff === undefined &&
+        ((Boolean(this.viewerDisplay) &&
+          Boolean(this.active) &&
+          (request.takeover === true || resumesActive) &&
+          displayId === this.active!.sourceDisplayId) ||
+          (Boolean(this.displayRestoring) && displayId === this.viewerDisplaySourceId) ||
+          (hadCleanup && this.lastReplacedDisplay?.fromId === displayId));
       if (!display && !deferredDisplayCheck) throw new Error('DESKTOP_DISPLAY_MISSING');
       assertStartCurrent(false);
       if (caps.permissions && !desktopPermissionReady(caps.permissions.screenRecording))
@@ -1432,7 +1477,7 @@ export class RemoteDesktopController {
           this.displayRestoring,
       );
       if (restoredDisplay) {
-        await this.restoreStoppedDisplay();
+        replacedDisplay = (await this.restoreStoppedDisplay()) ?? replacedDisplay;
       }
       if (hadCleanup || stoppedActive || hadSafetyWait || restoredDisplay) {
         const refreshed = await this.deps.capabilities();
@@ -1441,7 +1486,12 @@ export class RemoteDesktopController {
           throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
         if (request.privacyScreenOnStart && !this.canStartPrivately(refreshed))
           throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-        display = refreshed.displays.find((d) => d.id === displayId);
+        ({ displayId, display } = this.resolveStartDisplay(
+          refreshed.displays,
+          displayId,
+          handoff === undefined,
+          replacedDisplay,
+        ));
         if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
       }
       if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
@@ -1485,6 +1535,7 @@ export class RemoteDesktopController {
         return await this.startProtected(candidate, lease, () => assertStartCurrent(true));
       }
       if (!handoff) this.protectedPeers.delete(peer);
+      this.lastReplacedDisplay = null;
       this.active = candidate;
       this.deps.changed();
       return lease;
@@ -1522,7 +1573,13 @@ export class RemoteDesktopController {
       this.deps.authorized(peer) &&
       this.authenticationCurrent(peer, authenticationSession);
     try {
-      if (!this.active && (this.viewerDisplay || this.viewerDisplayCreating || this.originalResolution))
+      if (
+        !this.active &&
+        (this.viewerDisplay ||
+          this.viewerDisplayCreating ||
+          this.originalResolution ||
+          this.displayRestoring)
+      )
         await this.restoreStoppedDisplay();
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       if (this.locking) throw new Error('DESKTOP_BUSY');
@@ -1576,6 +1633,7 @@ export class RemoteDesktopController {
         controlling: false,
         screen: opened.screen,
       };
+      this.lastReplacedDisplay = null;
       this.active = {
         ...lease,
         peer,
@@ -1756,6 +1814,7 @@ export class RemoteDesktopController {
               throw new Error('DESKTOP_LEASE_EXPIRED');
             }
             this.viewerDisplay = handle;
+            this.viewerDisplaySourceId = active.sourceDisplayId;
           }
           let display =
             request.op === 'restoreViewerDisplay'
@@ -1770,10 +1829,8 @@ export class RemoteDesktopController {
             throw new Error('DESKTOP_DISPLAY_MISSING');
           if (request.op === 'restoreViewerDisplay') {
             active.sourceDisplayId = display.id;
-            this.viewerDisplay = null;
-            if (this.originalResolution) {
-              this.originalResolution = { ...this.originalResolution, displayId: display.id };
-            }
+            this.clearViewerDisplay();
+            this.rebindOriginalResolution(display.id);
             const original = this.originalResolution;
             if (original) {
               this.resolutionWrite = (this.deps.restoreResolution ?? this.deps.resolution)!(
@@ -2081,10 +2138,8 @@ export class RemoteDesktopController {
               if (!restoredCaps.displays.some((display) => display.id === restored.id))
                 throw new Error('DESKTOP_DISPLAY_MISSING');
               active.sourceDisplayId = restored.id;
-              if (this.originalResolution) {
-                this.originalResolution = { ...this.originalResolution, displayId: restored.id };
-              }
-              this.viewerDisplay = null;
+              this.rebindOriginalResolution(restored.id);
+              this.clearViewerDisplay();
               active.display = restored;
             } finally {
               this.displayChanging = false;
