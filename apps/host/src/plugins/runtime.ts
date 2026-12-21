@@ -60,7 +60,11 @@ import { clearGhostUnread, loadGhostUnread, markGhostUnread, readGhostUnread } f
 import { forgetGhostRecommendations, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { revokeForgeInstallAutoConsentForUninstall } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
 import { setPluginRuntimeProbe } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
-import { getDirDepositVault, getSaveDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
+import {
+  DIR_DEPOSIT_PATH_CHANGED_MESSAGE,
+  getDirDepositVault,
+  getSaveDepositVault,
+} from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
 import { PluginDownloadSlot } from '../../../desktop/src/main/cindy-brain/downloadSlot.js';
 import { createDownloader } from '../../../desktop/src/main/downloader/service.js';
 import { createPluginFileAccessCore } from '../../../desktop/src/main/mcp-apps/pluginFileAccessCore.js';
@@ -879,13 +883,33 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     pickDialogs: options.pluginWindowPrompts?.pickDialogs && {
       dialogs: options.pluginWindowPrompts.pickDialogs,
       call: {
+        protectedRoot: options.profileDir,
         getMutationTarget: id => (current() ? revision(getGhost(id)) || null : null),
         getPendingCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId),
         holdCall: (id, callId, budgetMs) => dispatcher.holdCall(id, callId, budgetMs),
         releaseCall: (id, callId) => dispatcher.releaseCall(id, callId),
-        depositDir: (id, dirAbs) => getDirDepositVault().deposit({ ghostId: id, dirAbs, workdirAbs: null, userGranted: true }),
+        depositDir: (id, dirAbs, expectedRealPath) => {
+          const result = getDirDepositVault().deposit({
+            ghostId: id,
+            dirAbs,
+            workdirAbs: null,
+            userGranted: true,
+            ...(expectedRealPath ? { expectedRealPath } : {}),
+          });
+          if (!result.ok && result.message === DIR_DEPOSIT_PATH_CHANGED_MESSAGE) {
+            return { ...result, reason: 'PATH_CHANGED' as const };
+          }
+          return result;
+        },
+        discardDeposit: (id, token) => { getDirDepositVault().take(id, token); },
         recordPickedDir: recordGhostPickedDir,
-        issueDirectory: (id, dirAbs, assertCurrent) => issueHostPickedDirectory(options.profileDir, id, dirAbs, assertCurrent),
+        issueDirectory: (id, dirAbs, assertCurrent) => issueHostPickedDirectory(
+          options.profileDir,
+          id,
+          dirAbs,
+          assertCurrent,
+          { skipSyncReverify: true },
+        ),
       },
     },
     workspaceRequests: options.pluginWindowPrompts?.workspaceRequests && {
