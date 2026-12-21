@@ -11,25 +11,47 @@ class UsageWidgetFallbackTest {
   }
 
   @Test
-  fun computesDensityWithinNormalAndFallbackBudgets() {
+  fun computesDensityWithinRoundedPixelBudgetsIncludingOversizedWidgets() {
     val normalSmall = computeWidgetDrawDensity(158f, 158f, 3f, 2_000_000L)
     assertEquals(3f, normalSmall, 0.001f)
+    assertTrue(widgetBitmapByteSize(158f, 158f, normalSmall) <= 2_000_000L)
 
     val fallbackMaxDensity = minOf(3f * WIDGET_FALLBACK_DENSITY_SCALE, WIDGET_FALLBACK_MAX_DENSITY)
-    val fallbackLarge = computeWidgetDrawDensity(
-      338f,
-      354f,
+    for ((widthDp, heightDp) in listOf(
+      338f to 354f,
+      1000f to 800f,
+      4000f to 4000f,
+      10000f to 1f,
+      257f to 255f,
+    )) {
+      val density = computeWidgetDrawDensity(
+        widthDp,
+        heightDp,
+        3f,
+        WIDGET_FALLBACK_BITMAP_BUDGET_BYTES,
+        maxDensity = fallbackMaxDensity,
+      )
+      assertTrue(density > 0f)
+      assertTrue(density <= fallbackMaxDensity)
+      val actualBytes = widgetBitmapByteSize(widthDp, heightDp, density)
+      assertTrue(
+        "expected rounded bitmap bytes ($actualBytes) <= ${WIDGET_FALLBACK_BITMAP_BUDGET_BYTES} for ${widthDp}x${heightDp}",
+        actualBytes <= WIDGET_FALLBACK_BITMAP_BUDGET_BYTES,
+      )
+    }
+
+    val oversized1000x800 = computeWidgetDrawDensity(
+      1000f,
+      800f,
       3f,
       WIDGET_FALLBACK_BITMAP_BUDGET_BYTES,
       maxDensity = fallbackMaxDensity,
     )
-    assertTrue(fallbackLarge >= WIDGET_MIN_DRAW_DENSITY)
-    assertTrue(fallbackLarge <= fallbackMaxDensity)
-    val singleBitmapBytes = 338.0 * fallbackLarge * 354.0 * fallbackLarge * 4.0
-    assertTrue(singleBitmapBytes <= WIDGET_FALLBACK_BITMAP_BUDGET_BYTES)
+    assertTrue(oversized1000x800 < 0.3f)
+    assertTrue(widgetBitmapByteSize(1000f, 800f, oversized1000x800) <= WIDGET_FALLBACK_BITMAP_BUDGET_BYTES)
 
-    val floored = computeWidgetDrawDensity(5000f, 5000f, 3f, 100L)
-    assertEquals(WIDGET_MIN_DRAW_DENSITY, floored, 0.0001f)
+    val tinyBudgetDensity = computeWidgetDrawDensity(5000f, 5000f, 3f, 100L)
+    assertTrue(widgetBitmapByteSize(5000f, 5000f, tinyBudgetDensity) <= 100L)
   }
 
   @Test
@@ -146,5 +168,38 @@ class UsageWidgetFallbackTest {
     assertEquals(listOf("primary", "fallback"), failures)
     assertEquals(2, allBitmaps.size)
     assertTrue(allBitmaps.all { it.recycled })
+  }
+
+  @Test
+  fun abandonsQuietlyAndRecyclesAllBitmapsWhenSecondaryUpdateAlsoFailsWithBinderLimit() {
+    val primaryBitmaps = mutableListOf<FakeBitmap>()
+    val fallbackBitmaps = mutableListOf<FakeBitmap>()
+    val failures = mutableListOf<Pair<String, String>>()
+
+    val updated = runWidgetUpdateWithFallback(
+      renderPrimary = { track ->
+        FakeBitmap("p-light").also { primaryBitmaps.add(it); track(it) }
+        FakeBitmap("p-dark").also { primaryBitmaps.add(it); track(it) }
+        "primary-views"
+      },
+      renderFallback = { track ->
+        FakeBitmap("f-light").also { fallbackBitmaps.add(it); track(it) }
+        FakeBitmap("f-dark").also { fallbackBitmaps.add(it); track(it) }
+        "fallback-views"
+      },
+      applyUpdate = { views ->
+        if (views == "primary-views") {
+          throw RuntimeException("binder", IllegalStateException("TransactionTooLargeException"))
+        }
+        throw IllegalArgumentException("RemoteViews exceeds bitmap memory usage")
+      },
+      recycle = { it.recycled = true },
+      onFailure = { phase, error -> failures.add(phase to error.javaClass.simpleName) },
+    )
+
+    assertFalse(updated)
+    assertEquals(listOf("primary" to "RuntimeException", "fallback" to "IllegalArgumentException"), failures)
+    assertTrue(primaryBitmaps.all { it.recycled })
+    assertTrue(fallbackBitmaps.all { it.recycled })
   }
 }

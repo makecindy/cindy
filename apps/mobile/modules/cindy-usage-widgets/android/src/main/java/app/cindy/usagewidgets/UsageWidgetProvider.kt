@@ -13,11 +13,26 @@ import android.os.Bundle
 import android.util.Log
 import android.util.SizeF
 import android.widget.RemoteViews
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-internal const val WIDGET_MIN_DRAW_DENSITY = 0.3f
 internal const val WIDGET_FALLBACK_DENSITY_SCALE = 0.5f
 internal const val WIDGET_FALLBACK_MAX_DENSITY = 1.5f
 internal const val WIDGET_FALLBACK_BITMAP_BUDGET_BYTES = 256L * 1024L
+
+internal fun widgetBitmapPixelSize(widthDp: Float, heightDp: Float, density: Float): Pair<Int, Int> {
+  val safeWidth = if (widthDp.isFinite() && widthDp > 0f) widthDp else 1f
+  val safeHeight = if (heightDp.isFinite() && heightDp > 0f) heightDp else 1f
+  val safeDensity = if (density.isFinite() && density > 0f) density else Float.MIN_VALUE
+  val pxWidth = maxOf(1, (safeWidth * safeDensity).roundToInt())
+  val pxHeight = maxOf(1, (safeHeight * safeDensity).roundToInt())
+  return pxWidth to pxHeight
+}
+
+internal fun widgetBitmapByteSize(widthDp: Float, heightDp: Float, density: Float): Long {
+  val (pxWidth, pxHeight) = widgetBitmapPixelSize(widthDp, heightDp, density)
+  return pxWidth.toLong() * pxHeight.toLong() * 4L
+}
 
 internal fun computeWidgetDrawDensity(
   widthDp: Float,
@@ -25,11 +40,26 @@ internal fun computeWidgetDrawDensity(
   displayDensity: Float,
   budgetBytes: Long,
   maxDensity: Float = displayDensity,
-  minDensity: Float = WIDGET_MIN_DRAW_DENSITY,
 ): Float {
-  var density = minOf(displayDensity, maxDensity).coerceAtLeast(minDensity)
-  while (widthDp * density * heightDp * density * 4.0 > budgetBytes && density > minDensity) {
-    density = (density * 0.9f).coerceAtLeast(minDensity)
+  val safeWidth = if (widthDp.isFinite() && widthDp > 0f) widthDp else 1f
+  val safeHeight = if (heightDp.isFinite() && heightDp > 0f) heightDp else 1f
+  val safeDisplay = if (displayDensity.isFinite() && displayDensity > 0f) displayDensity else 1f
+  val safeMax = if (maxDensity.isFinite() && maxDensity > 0f) maxDensity else safeDisplay
+  val safeBudget = budgetBytes.coerceAtLeast(4L)
+  var density = minOf(safeDisplay, safeMax)
+  if (widgetBitmapByteSize(safeWidth, safeHeight, density) <= safeBudget) return density
+
+  val target = sqrt(safeBudget.toDouble() / (4.0 * safeWidth.toDouble() * safeHeight.toDouble())).toFloat()
+  if (target.isFinite() && target > 0f && target < density) {
+    density = target
+  }
+
+  while (widgetBitmapByteSize(safeWidth, safeHeight, density) > safeBudget) {
+    val (pxWidth, pxHeight) = widgetBitmapPixelSize(safeWidth, safeHeight, density)
+    if (pxWidth <= 1 && pxHeight <= 1) break
+    val next = density * 0.95f
+    if (!next.isFinite() || next <= 0f || next >= density) break
+    density = next
   }
   return density
 }

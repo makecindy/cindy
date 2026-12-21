@@ -30,8 +30,7 @@ object WidgetRenderer {
     nowMs: Long = System.currentTimeMillis(), family: WidgetFamily = WidgetFamily.of(widthDp, heightDp),
     pinnedCount: Int = 0,
   ): Bitmap {
-    val pxWidth = max(1, (widthDp * density).roundToInt())
-    val pxHeight = max(1, (heightDp * density).roundToInt())
+    val (pxWidth, pxHeight) = widgetBitmapPixelSize(widthDp, heightDp, density)
     val bitmap = Bitmap.createBitmap(pxWidth, pxHeight, Bitmap.Config.ARGB_8888)
     try {
       val canvas = Canvas(bitmap)

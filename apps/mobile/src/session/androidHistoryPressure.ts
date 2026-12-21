@@ -13,7 +13,7 @@ interface NativeHistoryPressure {
 
 export function observeAndroidHistoryPressure(
   trim: () => void,
-  trimForeground?: () => void,
+  trimForeground: () => void = trim,
 ) {
   if (Platform.OS !== 'android') return;
   const native = requireOptionalNativeModule<NativeHistoryPressure>('CindyHistoryPressure');
@@ -32,7 +32,7 @@ export function observeAndroidHistoryPressure(
     const id = pendingForeground;
     pendingForeground = undefined;
     if (typeof native.consumeForegroundTrim === 'function' && native.consumeForegroundTrim(id)) {
-      trimForeground?.();
+      trimForeground();
     }
   };
   const backgroundSubscription = native.addListener('onHistoryTrim', ({ id }) => {
@@ -40,7 +40,7 @@ export function observeAndroidHistoryPressure(
     pendingBackground = id;
     consumeBackground();
   });
-  const foregroundSubscription = trimForeground && typeof native.consumeForegroundTrim === 'function'
+  const foregroundSubscription = typeof native.consumeForegroundTrim === 'function'
     ? native.addListener('onForegroundMemoryCritical', ({ id }) => {
       if (disposed) return;
       pendingForeground = id;

@@ -112,18 +112,14 @@ export async function loadModelViewerRuntime(): Promise<string> {
   return pendingModelViewer;
 }
 
-export function releaseWebViewRuntimeCache(): void {
-  cachedMermaid = null;
-  cachedDrawio = null;
-  cachedPdf = null;
-  cachedModelViewer = null;
-}
-
 export function resetWebViewRuntimeCacheForTests(): void {
-  releaseWebViewRuntimeCache();
+  cachedMermaid = null;
   pendingMermaid = null;
+  cachedDrawio = null;
   pendingDrawio = null;
+  cachedPdf = null;
   pendingPdf = null;
+  cachedModelViewer = null;
   pendingModelViewer = null;
 }
 

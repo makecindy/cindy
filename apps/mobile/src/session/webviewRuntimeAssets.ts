@@ -64,15 +64,11 @@ export async function loadModelViewerRuntime(): Promise<string> {
   return getCachedModelViewerRuntime() ?? '';
 }
 
-export function releaseWebViewRuntimeCache(): void {
+export function resetWebViewRuntimeCacheForTests(): void {
   cachedMermaid = null;
   cachedDrawio = null;
   cachedPdf = null;
   cachedModelViewer = null;
-}
-
-export function resetWebViewRuntimeCacheForTests(): void {
-  releaseWebViewRuntimeCache();
 }
 
 export async function loadRecapRuntime(): Promise<string> {

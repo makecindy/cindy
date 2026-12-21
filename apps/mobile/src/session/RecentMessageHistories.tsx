@@ -14,7 +14,6 @@ import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } fro
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
 import { createHistoryPressureMonitor } from './historyMemoryPressure';
 import { observeAndroidHistoryPressure } from './androidHistoryPressure';
-import { releaseWebViewRuntimeCache } from './webviewRuntimeAssets';
 import { remoteSessionStore, RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 
 import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistoryActivity';
@@ -110,17 +109,8 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
       releaseDetachedRemoteHistoryViews();
       return remoteSessionStore.releaseIdleMessageCaches();
     };
-    const releaseForegroundCaches = () => {
-      releaseWebViewRuntimeCache();
-      void import('expo-image')
-        .then(mod => mod.Image?.clearMemoryCache?.())
-        .catch(error => {
-          mobileDebugLog('warn', 'recovery', 'foreground image memory cache clear failed', error);
-        });
-      release();
-    };
     const monitor = createHistoryPressureMonitor(release);
-    const pressure = observeAndroidHistoryPressure(monitor.trim, releaseForegroundCaches);
+    const pressure = observeAndroidHistoryPressure(monitor.trim);
     let timer: ReturnType<typeof setInterval> | undefined;
     const sync = (state: string | null | undefined) => {
       pressure?.sync(state);
