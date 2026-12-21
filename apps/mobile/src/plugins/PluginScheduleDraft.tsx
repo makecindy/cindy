@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   Platform,
   Pressable,
@@ -69,6 +70,14 @@ const SCHEDULE_REFUSAL_KEYS = {
   'bound-model-selection': 'plugins.automationBoundModelSelectionUnsupported',
 } as const satisfies Record<ScheduleUnsupportedReason, string>;
 
+function isSameValueRecord(a: object, b: object): boolean {
+  const left = a as Record<string, unknown>,
+    right = b as Record<string, unknown>;
+  return [...Object.keys(a), ...Object.keys(b)].every((key) =>
+    Object.is(left[key], right[key]),
+  );
+}
+
 export function PluginScheduleDraft({
   intent,
   deviceId,
@@ -129,6 +138,11 @@ export function PluginScheduleDraft({
     }));
   };
   const [checkEnabled, setCheckEnabled] = useState(true);
+  const [initial] = useState(() => ({
+    draft: { ...draft, intervalMinutesTouched: undefined },
+    frequency,
+    clock,
+  }));
   useEffect(() => {
     let cancelled = false;
     const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, "claude-code"));
@@ -347,6 +361,22 @@ export function PluginScheduleDraft({
   const modelName = activeRouteLabel
     ? (concreteModelName ? `${activeRouteLabel} (${concreteModelName})` : activeRouteLabel)
     : concreteModelName;
+  const dirty =
+    !isSameValueRecord({ ...draft, intervalMinutesTouched: undefined }, initial.draft) ||
+    frequency !== initial.frequency ||
+    clock !== initial.clock ||
+    !checkEnabled;
+  const requestClose = () => {
+    if (sent.current || !dirty) return onClose();
+    Alert.alert(
+      t("automations.form.unsavedTitle"),
+      t("automations.form.unsavedBody"),
+      [
+        { text: t("automations.form.keepEditing"), style: "cancel" },
+        { text: t("automations.form.discard"), style: "destructive", onPress: onClose },
+      ],
+    );
+  };
   return (
     <>
       <SheetModal
@@ -354,7 +384,7 @@ export function PluginScheduleDraft({
         onClosed={() => { if (picker) setPickerVisible(true); }}
         keyboardAvoiding
         onBackdropPress={() => {}}
-        onRequestClose={onClose}
+        onRequestClose={requestClose}
       >
         <ScrollView
           keyboardShouldPersistTaps="handled"

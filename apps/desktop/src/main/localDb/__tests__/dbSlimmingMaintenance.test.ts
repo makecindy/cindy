@@ -374,7 +374,13 @@ describe('runDbSlimmingMaintenance', () => {
     const standalone = JSON.stringify({ ok: true, output: url('e'), padding });
     const ordinary = JSON.stringify({ ok: true, output: padding }).replace('output', 'outp\\u0075t');
     const inline = JSON.stringify({ ok: true, result: { xdt_media_inline: true, xdt_image_url: url('f') }, padding });
-    const compactable = { direct, nested, hidden, external, ordinary };
+    const imageCount = JSON.stringify({ xdt_image_url_count: 0, padding }).replace('image', 'im\\u0061ge');
+    const nestedCount = JSON.stringify(JSON.stringify({ ok: true, result: { previous_xdt_card_id: 3, padding } })
+      .replace('card', 'c\\u0061rd'));
+    const audio = JSON.stringify({ ok: true, result: { xdt_audio_urls: ['https://example.com/track.ogg'], padding } })
+      .replace('audio', 'a\\u0075dio');
+    const video = JSON.stringify({ xdt_video_url: 'https://example.com/clip.mp4', padding }).replace('video', 'v\\u0069deo');
+    const compactable = { direct, nested, hidden, external, ordinary, imageCount, nestedCount };
     const bytes = Object.values(compactable).reduce((sum, text) => sum + Buffer.byteLength(text), 0);
     const db = new Database(dbFilePath);
     try {
@@ -385,7 +391,7 @@ describe('runDbSlimmingMaintenance', () => {
       `);
       const add = db.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'bot', ?, ?, ?)");
       add.run('user', 'u', 'user', '"draw"', 100);
-      const results = { ...compactable, encoded, standalone, inline };
+      const results = { ...compactable, encoded, standalone, inline, audio, video };
       Object.entries(results).forEach(([key, content], index) => add.run(key, key, 'tool_result', content, 200 + index));
       add.run('reply', 'r', 'assistant', '"done"', 300);
       add.run('boundary', 'b', 'context_rebuild', '{}', 400);
@@ -394,7 +400,7 @@ describe('runDbSlimmingMaintenance', () => {
       db.close();
     }
 
-    for (const [id, count] of [[REQUEST_ID, 5], ['35bcc848-5cb1-4728-8690-cce4c98aad55', 0]] as const) {
+    for (const [id, count] of [[REQUEST_ID, 7], ['35bcc848-5cb1-4728-8690-cce4c98aad55', 0]] as const) {
       const summary = readDbSlimmingAuxSummary(dbFilePath);
       const req = request({ id, scannedAt: Date.now() });
       const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -408,11 +414,15 @@ describe('runDbSlimmingMaintenance', () => {
         const read = (key: string) => verify.prepare('SELECT content FROM messages WHERE id = ?').pluck().get(key) as string;
         expect(extractPayloadToolResultMedia(read('nested'))).toMatchObject([{ kind: 'image', url: url('b') }]);
         expect(read('encoded')).toBe(encoded);
+        expect(read('audio')).toBe(audio);
+        expect(read('video')).toBe(video);
         expect(read('standalone')).toBe(standalone);
         expect(read('inline')).toBe(inline);
         expect(JSON.parse(read('hidden'))).toMatchObject({ _xdt_render_image: false, truncated: true });
         expect(JSON.parse(read('external'))).toMatchObject({ truncated: true });
         expect(JSON.parse(read('ordinary'))).toMatchObject({ type: 'tool_result_compacted' });
+        expect(JSON.parse(read('imageCount'))).toMatchObject({ type: 'tool_result_compacted' });
+        expect(JSON.parse(read('nestedCount'))).toMatchObject({ type: 'tool_result_compacted' });
         expect(read('new')).toBe(ordinary);
         const stored = Object.keys(compactable).reduce((sum, key) => sum + Buffer.byteLength(read(key)), 0);
         expect(summary).toMatchObject({ compactableToolResultCount: count, compactableToolResultBytes: count ? bytes - stored : 0 });
