@@ -25,6 +25,7 @@ import {
 } from '../maker-ipc/scheduledModelSelection';
 import { ScheduledOwnerChangedError } from '../maker-ipc/scheduledSessionBootstrap.js';
 import type { PiModelSelectionOptions } from '../maker-ipc/sessionRuntimeSelectionApply.js';
+import { getSessionRuntimeControlSnapshot } from '../maker-ipc/sessionRuntimeControl.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
@@ -425,6 +426,18 @@ function assertScheduledBillingAvailable(session: Session, waitMessage?: () => s
 class QueuedModelChangedError extends QueuedRouteDisabledError {}
 function queuedRouteMismatch(reason: string): QueuedRouteDisabledError {
   return new QueuedRouteDisabledError(`Scheduled model route changed before queued dispatch (${reason})`);
+}
+
+function matchingSessionRuntimeOverride(
+  sessionId: string,
+  agentKind: EngineKind | undefined,
+  agentDeviceId: string | null | undefined,
+) {
+  const override = getSessionRuntimeControlSnapshot(sessionId).effectiveOverride;
+  if (!override) return null;
+  if (agentKind && override.agentKind !== agentKind) return null;
+  if ((override.agentDeviceId ?? null) !== (agentDeviceId ?? null)) return null;
+  return override;
 }
 
 type QueuedRouteFence = {
@@ -1996,11 +2009,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           holder.releaseAgentSwitchLock?.();
           holder.releaseAgentSwitchLock = undefined;
           return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
-            agentKind: meta?.agentKind,
-            model: meta?.model,
-            effort: meta?.effort,
-            fastMode: meta?.fastMode,
-            providerId: row?.providerId ?? null,
+            agentKind: heartbeatAgentKind ?? meta?.agentKind,
+            model: heartbeatModel ?? meta?.model,
+            effort: heartbeatEffort ?? meta?.effort,
+            fastMode: heartbeatFastMode ?? meta?.fastMode,
+            providerId: heartbeatProviderId ?? row?.providerId ?? null,
           }, { enqueuePrompt });
         }
         if (selection && !resolvedSelection) {
@@ -2058,12 +2071,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
         resumeSessionId = meta?.sdkSessionId;
         heartbeatWorkingDir = meta?.workDir;
         if (meta?.workspaceKind) heartbeatWorkspace = { workspaceKind: meta.workspaceKind, projectDir: meta.projectDir };
-        heartbeatModel = meta?.model;
-        heartbeatEffort = meta?.effort;
-        heartbeatAgentKind = meta?.agentKind;
-        heartbeatFastMode = meta?.fastMode;
-        heartbeatProviderId = row?.providerId ?? null;
-        heartbeatAgentDeviceId = !row.remoteHostId ? row.agentDeviceId || undefined : undefined;
+        const runtimeOverride = !schedule.model?.trim()
+          ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId)
+          : null;
+        heartbeatModel = runtimeOverride?.model ?? meta?.model;
+        heartbeatEffort = runtimeOverride?.effort ?? meta?.effort;
+        heartbeatAgentKind = runtimeOverride?.agentKind ?? meta?.agentKind;
+        heartbeatFastMode = runtimeOverride?.fastMode ?? meta?.fastMode;
+        heartbeatProviderId = runtimeOverride?.providerId ?? row?.providerId ?? null;
+        heartbeatAgentDeviceId = !row.remoteHostId
+          ? runtimeOverride?.agentDeviceId ?? row.agentDeviceId || undefined
+          : undefined;
         heartbeatPermissions = routinePermissionSnapshot(undefined, {
           permissionMode: row.permissionMode,
           planModeEnabled: row.planModeEnabled,
@@ -3702,14 +3720,23 @@ export class MakerScheduleRunner implements ScheduleRunner {
             : null;
           const refreshedProviderId = getSessionProvider(sessionId)
             ?? (rowSnapshot ? (rowSnapshot.providerId ?? null) : (meta ? null : routingBaseline.providerId));
+          const runtimeOverride = !schedule.model?.trim()
+            ? matchingSessionRuntimeOverride(
+              sessionId,
+              meta?.agentKind ?? routingBaseline.agentKind,
+              rowSnapshot?.agentDeviceId ?? routingBaseline.agentDeviceId,
+            )
+            : null;
           routingBaseline = {
             ...routingBaseline,
-            model: meta ? meta.model : (rowSnapshot?.model ?? routingBaseline.model),
-            agentKind: meta ? meta.agentKind : (rowSnapshot ? dbToMakerEngineKind(rowSnapshot.agentKind) : routingBaseline.agentKind),
-            ...(rowSnapshot ? { agentDeviceId: rowSnapshot.agentDeviceId ?? null } : {}),
-            effort: meta ? meta.effort : routingBaseline.effort,
-            fastMode: (hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode),
-            providerId: refreshedProviderId,
+            model: runtimeOverride?.model ?? (meta ? meta.model : (rowSnapshot?.model ?? routingBaseline.model)),
+            agentKind: runtimeOverride?.agentKind
+              ?? (meta ? meta.agentKind : (rowSnapshot ? dbToMakerEngineKind(rowSnapshot.agentKind) : routingBaseline.agentKind)),
+            ...(rowSnapshot ? { agentDeviceId: runtimeOverride?.agentDeviceId ?? rowSnapshot.agentDeviceId ?? null } : {}),
+            effort: runtimeOverride?.effort ?? (meta ? meta.effort : routingBaseline.effort),
+            fastMode: runtimeOverride?.fastMode
+              ?? ((hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode)),
+            providerId: runtimeOverride?.providerId ?? refreshedProviderId,
           };
         }
         if (preparingLocalCodexRebuild) return;

@@ -46,6 +46,7 @@ import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
+import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../maker-ipc/sessionRuntimeControl.js';
 
 const mocks = vi.hoisted(() => ({
   createMessage: vi.fn(),
@@ -537,6 +538,7 @@ function latestNotifiedRun(notifier: Notifier & { notify: ReturnType<typeof vi.f
 }
 
 beforeEach(() => {
+  clearSessionRuntimeControlState(SESSION_ID);
   setCodexAppliedCustomProviderRoutes([]);
   vi.clearAllMocks();
   mocks.isSessionInTurn.mockReturnValue(false);
@@ -1732,6 +1734,55 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(await fire).toMatchObject({ sessionId: SESSION_ID });
     expect(admitPluginEngine).toHaveBeenNthCalledWith(1, expect.objectContaining({ agentDeviceId: 'studio' }));
     expect(admitPluginEngine).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentDeviceId: 'studio' }));
+  });
+
+  it('uses the active fallback route for an inherited heartbeat after automatic model fallback', async () => {
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      providerId: 'xd',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const requiresModelSwitchRebuild = vi.fn(async (model: string) => model === 'auto');
+    Object.assign(harness.session as unknown as Record<string, unknown>, {
+      agentKind: 'codex',
+      model: 'deepseek/deepseek-v4-pro',
+      requiresModelSwitchRebuild,
+    });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID,
+      source: 'fallback',
+      deferred: false,
+      profile: {
+        agentKind: 'codex',
+        model: 'deepseek/deepseek-v4-pro',
+        providerId: 'xd',
+        agentDeviceId: null,
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    const queue = createQueueHarness({ busy: true });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'auto',
+      metaEffort: 'max',
+    });
+    const fire = runner.fire(
+      heartbeatSchedule({ agentKind: 'codex', model: undefined, modelAgentKind: undefined, providerId: undefined }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
+    harness.emit({ type: 'done', data: {} });
+
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('deepseek/deepseek-v4-pro', { providerId: 'xd' });
   });
 
   it('runs a bound follow-up on a scheduler-created plugin-engine task and refuses persistentSession', async () => {
