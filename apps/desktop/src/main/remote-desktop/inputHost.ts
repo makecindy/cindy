@@ -48,6 +48,11 @@ import {
   windowsCargoTarget,
   type WindowsDesktopConnection,
 } from './windowsHost';
+import {
+  WindowsDisplayModesManager,
+  waitForWindowsDisplayRect,
+  type WindowsDisplayRect,
+} from './windowsDisplayModesCore';
 import { holdSystemLockShortcut } from './systemLockShortcut';
 
 const exec = promisify(execFile);
@@ -105,6 +110,9 @@ async function resolveBinary(): Promise<string> {
       digest.update(await fs.readFile(path.join(sourceRoot, '.cargo', 'config.toml')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'clipboard.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'desktop.rs')));
+      digest.update(
+        await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'display_modes.rs')),
+      );
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'mute.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'editable.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'privacy.rs')));
@@ -891,6 +899,65 @@ function x11ModesToDip(
   });
 }
 
+const windowsDisplayModes = new WindowsDisplayModesManager(() =>
+  resolveBinary().catch(() => null),
+);
+
+export function windowsPhysicalRectForDisplay(display: {
+  bounds: { x: number; y: number; width: number; height: number };
+  scaleFactor?: number;
+}): WindowsDisplayRect {
+  if (typeof screen.dipToScreenRect === 'function') {
+    const rect = screen.dipToScreenRect(null, display.bounds);
+    return {
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    };
+  }
+  const scale =
+    typeof display.scaleFactor === 'number' &&
+    Number.isFinite(display.scaleFactor) &&
+    display.scaleFactor > 0
+      ? display.scaleFactor
+      : 1;
+  return {
+    x: Math.round(display.bounds.x * scale),
+    y: Math.round(display.bounds.y * scale),
+    width: Math.round(display.bounds.width * scale),
+    height: Math.round(display.bounds.height * scale),
+  };
+}
+
+function windowsPhysicalRect(displayId: string): WindowsDisplayRect | null {
+  const display = screen.getAllDisplays().find(({ id }) => String(id) === displayId);
+  return display ? windowsPhysicalRectForDisplay(display) : null;
+}
+
+export async function windowsDisplayModesAvailable(): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  return windowsDisplayModes.available();
+}
+
+export function clearSavedWindowsDisplayMode(displayId: string): void {
+  windowsDisplayModes.clearSaved(displayId);
+}
+
+export async function waitForWindowsDisplay(
+  displayId: string,
+  expected: { width: number; height: number } | undefined,
+  beforeChange: () => void,
+  options: { requirePresent?: boolean } = {},
+): Promise<void> {
+  await waitForWindowsDisplayRect(
+    () => windowsPhysicalRect(displayId),
+    expected,
+    beforeChange,
+    options,
+  );
+}
+
 export async function readDesktopDisplayModes(
   displayId: string,
 ): Promise<RemoteDesktopDisplayMode[]> {
@@ -903,6 +970,9 @@ export async function readDesktopDisplayModes(
       return x11ModesToDip(modes, display);
     }
     return readLinuxDisplayModes(displayId);
+  }
+  if (process.platform === 'win32') {
+    return windowsDisplayModes.read(displayId, windowsPhysicalRect(displayId));
   }
   if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId))
     throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
@@ -989,6 +1059,15 @@ export async function setDesktopDisplayMode(
       }
       if (onX11) savedX11RestoreOutputs.delete(displayId);
       return await setLinuxDisplayMode(displayId, modeId, beforeChange);
+    }
+    if (process.platform === 'win32') {
+      return await windowsDisplayModes.set(
+        displayId,
+        windowsPhysicalRect(displayId),
+        modeId,
+        beforeChange,
+        { restoringOriginal, temporary },
+      );
     }
     if (
       process.platform !== 'darwin' ||

@@ -8,7 +8,7 @@ import { useProviderTaskHeader } from '../../../src/renderer/components/settings
 import { useProviderTasksInUse } from '../../../src/renderer/components/settings/useProviderTasksInUse';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
-import { buildModelGroupRouteNote, deviceLinkNameSources, modelGroupLocationNameFrom } from '../../../src/renderer/features/model-groups/modelGroupsClient';
+import { buildModelGroupRouteNote, deviceLinkNameSources, modelGroupLocationNameFrom, routeSourceNameForSelf } from '../../../src/renderer/features/model-groups/modelGroupsClient';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
@@ -558,7 +558,7 @@ function RemoteSourceNote() {
   const devices = deviceLinkNameSources([
     { deviceId: 'desk', name: '剪辑室', selfName: 'STUDIO-PC', isSelf: true, platform: 'win32' } as DeviceLinkDeviceView,
     { deviceId: 'render', name: '渲染室', isSelf: false, platform: 'win32' } as DeviceLinkDeviceView,
-  ], 'render');
+  ], routeSourceNameForSelf('render'));
   const note = buildModelGroupRouteNote({
     outcome: 'routed', groupName: 'Writing', modelName: 'GPT-5.4', sourceName: 'OpenAI',
     route: { agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4', agentDeviceId: 'desk' },
