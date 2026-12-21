@@ -4627,7 +4627,7 @@ describe('maker SEND transaction', () => {
       await expect(transaction.sendToAgentAccepted(session.id, { type: 'user', content: [
         { type: 'text', text: 'read this' }, { type: 'image', base64: 'aGk=', mimeType: 'image/png' },
       ] }, undefined, { persistUserMessage: { clientId: 'attachment-input', content: 'read this' } }))
-        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed' });
+        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (local_storage_failed)' });
       expect(partial).not.toBe('');
       await expect(attachmentFs.stat(partial)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
