@@ -82,6 +82,7 @@ export interface HostPluginPipeObservePorts {
   selfDeviceId?(): string | null;
   projectTasks(project: string, assertAuthorized: () => void): Promise<PluginObserveTask[]>;
   sessionStatus(ids: string[], assertAuthorized: () => void): Promise<PluginSessionStatus[]>;
+  remoteSessionStatus?(ids: string[], deviceId: string, guard: () => void): Promise<PluginSessionStatus[]>;
   openTask?(taskId: string, guard: () => void): Promise<void>;
   openSession?(sessionId: string, guard: () => void): Promise<void>;
 }
@@ -378,8 +379,9 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       },
       sessionStatus: async (ids, deviceId, guard) => {
         guard();
-        if (!isLocalDevice(deviceId)) throw codedError('UNSUPPORTED_CAPABILITY');
-        return await ports.observe.sessionStatus(ids, guard);
+        if (isLocalDevice(deviceId)) return await ports.observe.sessionStatus(ids, guard);
+        if (!ports.observe.remoteSessionStatus) throw codedError('UNSUPPORTED_CAPABILITY');
+        return await ports.observe.remoteSessionStatus(ids, deviceId!, guard);
       },
     };
     return await handlePluginObserveRequest(

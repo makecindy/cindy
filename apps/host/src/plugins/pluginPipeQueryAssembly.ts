@@ -59,6 +59,7 @@ import { createHostPluginTargetDelivery } from './pluginTargetDeliveryCore.js';
 import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
 import { createHostPluginCompanionOpen } from './pluginCompanionOpenCore.js';
 import { createHostPluginObserveOpen } from './pluginObserveOpenCore.js';
+import { createHostPluginObserveRemoteStatus, type HostPluginObserveDevicePorts } from './pluginObserveRemoteStatusCore.js';
 import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 import { createHostPluginCapabilityConsent, type HostPluginCapabilityConsentPorts } from './pluginCapabilityConsentCore.js';
 
@@ -69,6 +70,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   execution(): HostPluginTaskExecutionPorts | undefined;
   taskControls?(): HostPluginTaskControlPorts | undefined;
   taskWindow?(): HostPluginTaskWindow | undefined;
+  observeDevices?: HostPluginObserveDevicePorts;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
@@ -647,6 +649,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       return row ?? null;
     },
   });
+  const remoteStatus = deps.observeDevices && createHostPluginObserveRemoteStatus(deps.observeDevices);
 
   const queries = createHostPluginPipeQueryCore({
     getGhost: deps.getGhost,
@@ -658,6 +661,10 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       ? { consent: createHostPluginCapabilityConsent({ ...deps.capabilityConsent, getGhost: deps.getGhost }) }
       : {}),
     observe: {
+      ...(remoteStatus ? {
+        selfDeviceId: remoteStatus.selfDeviceId,
+        remoteSessionStatus: (ids: string[], deviceId: string, guard: () => void) => remoteStatus.read(ids, deviceId, guard),
+      } : {}),
       async projectTasks(project, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
         const tasks = await listPluginObserveTasks(project);

@@ -16,6 +16,7 @@ import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { createHostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
+import type { HostPluginObserveDeviceLink } from './pluginObserveRemoteStatusCore.js';
 import type { HostPluginTaskWindow } from './pluginTaskControlsCore.js';
 
 const OWNER = 'local-owner';
@@ -35,6 +36,42 @@ function recordingWindow(state: { attached: boolean; focusable: boolean }, focus
   };
 }
 
+type Device = { deviceId: string; platform: string; online: boolean; controlEnabled: boolean; remoteControlEnabled: boolean };
+type Reply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
+
+function remoteDevices() {
+  const link = {
+    self: 'host-self',
+    devices: [] as Device[],
+    closeEpochs: new Map<string, number>(),
+    lists: 0,
+    listGate: undefined as Promise<void> | undefined,
+    listError: undefined as Error | undefined,
+    invokes: [] as Array<{ peer: string; channel: string; args: unknown[]; noResultCache: boolean | undefined }>,
+    reply: (_args: unknown[]): Reply => ({ ok: true, result: { sessions: [] } }),
+    duringInvoke: undefined as (() => void) | undefined,
+  };
+  const port = {
+    getSelfDeviceId: () => link.self,
+    async listAccountDevices() {
+      link.lists += 1;
+      await link.listGate;
+      if (link.listError) throw link.listError;
+      return { devices: link.devices.map(device => ({ ...device, name: device.deviceId })) };
+    },
+    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], preSend?: () => void, noResultCache?: boolean) {
+      const change = link.duringInvoke;
+      link.duringInvoke = undefined;
+      change?.();
+      preSend?.();
+      link.invokes.push({ peer, channel, args, noResultCache });
+      return link.reply(args);
+    },
+    getRemoteLinkCloseEpoch: (deviceId: string) => link.closeEpochs.get(deviceId) ?? 0,
+  } as unknown as HostPluginObserveDeviceLink;
+  return { link, port };
+}
+
 async function fixture(t: TestContext) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-observe-open-')));
@@ -49,7 +86,10 @@ async function fixture(t: TestContext) {
     boundary: boolean;
     window: HostPluginTaskWindow | undefined;
     duringSessionRead?: () => void;
-  } = { revision: 'rev-1', boundary: false, window: undefined };
+    deviceLink: HostPluginObserveDeviceLink | null;
+    canUseDeviceLink: boolean;
+    now: number;
+  } = { revision: 'rev-1', boundary: false, window: undefined, deviceLink: null, canUseDeviceLink: true, now: 0 };
   const db = new Database(dbPath, {
     verbose: sql => {
       if (typeof sql !== 'string' || !state.duringSessionRead || !/from "sessions"/i.test(sql)) return;
@@ -93,6 +133,7 @@ async function fixture(t: TestContext) {
     ownerId: OWNER,
     execution: () => undefined,
     taskWindow: () => state.window,
+    observeDevices: { link: () => state.deviceLink, canUseDeviceLink: () => state.canUseDeviceLink, now: () => state.now },
     hostRequests: {
       media: () => null,
       machineStatus: async () => { throw new Error('unexpected machine status request'); },
@@ -217,4 +258,140 @@ test('open-session goes through the original-window focus port with the current 
     { documentId: 'doc-main', ownerGeneration: 4, sessionId: 'task-a' },
     { documentId: 'doc-main', ownerGeneration: 4, sessionId: 'task-archived' },
   ]);
+});
+
+const statuses = (sessions: unknown) => ({ ok: true, data: { sessions } });
+
+test('session-status reads a remote computer through the Host device link and keeps local and own ids on this computer', async t => {
+  const f = await fixture(t);
+  const remote = remoteDevices();
+  f.state.deviceLink = remote.port;
+  remote.link.devices = [
+    { deviceId: 'device-2', platform: 'darwin', online: true, controlEnabled: true, remoteControlEnabled: true },
+    { deviceId: 'device-off', platform: 'win32', online: false, controlEnabled: true, remoteControlEnabled: true },
+    { deviceId: 'phone', platform: 'ios', online: true, controlEnabled: true, remoteControlEnabled: true },
+    { deviceId: 'device-blocked', platform: 'darwin', online: true, controlEnabled: false, remoteControlEnabled: true },
+    { deviceId: 'device-closed', platform: 'linux', online: true, controlEnabled: true, remoteControlEnabled: false },
+  ];
+  remote.link.reply = args => {
+    const ids = (args[0] as { ids: string[] }).ids;
+    return { ok: true, result: { sessions: ids.map(id => ({ id, status: 'running' })) } };
+  };
+  const local = statuses([{ id: 'task-a', status: 'idle' }]);
+  assert.deepEqual(await f.send({ kind: 'session-status', sessionIds: ['task-a'] }), local);
+  assert.deepEqual(await f.send({ kind: 'session-status', sessionIds: ['task-a'], deviceId: 'local' }), local);
+  assert.deepEqual(await f.send({ kind: 'session-status', sessionIds: ['task-a'], deviceId: 'host-self' }), local);
+  assert.equal(remote.link.lists, 0);
+
+  assert.deepEqual(await f.send({ kind: 'session-status', sessionIds: ['remote-1', 'remote-2'], deviceId: 'device-2' }),
+    statuses([{ id: 'remote-1', status: 'running' }, { id: 'remote-2', status: 'running' }]));
+  assert.deepEqual(remote.link.invokes, [{
+    peer: 'device-2', channel: 'local-db:sessions:get-many',
+    args: [{ projection: 'sidebar-status', ids: ['remote-1', 'remote-2'] }], noResultCache: true,
+  }]);
+
+  assert.equal(await f.code({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' }, NO_HISTORY), 'PERMISSION_DENIED');
+  for (const [deviceId, expected] of [
+    ['device-off', 'REMOTE_UNAVAILABLE'], ['device-missing', 'REMOTE_UNAVAILABLE'], ['phone', 'REMOTE_UNAVAILABLE'],
+    ['device-blocked', 'PERMISSION_DENIED'], ['device-closed', 'PERMISSION_DENIED'],
+  ]) {
+    assert.equal(await f.code({ kind: 'session-status', sessionIds: ['remote-1'], deviceId }), expected, deviceId);
+  }
+  for (const [reply, expected] of [
+    [{ ok: false, error: { code: 'VERSION_MISMATCH', message: 'old peer' } }, 'UNSUPPORTED_CAPABILITY'],
+    [{ ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] revoked' } }, 'PERMISSION_DENIED'],
+    [{ ok: false, error: { code: 'TIMEOUT', message: 'slow' } }, 'REMOTE_UNAVAILABLE'],
+    [{ ok: true, result: { sessions: [{ id: 'other', status: 'running' }] } }, 'REMOTE_UNAVAILABLE'],
+    [{ ok: true, result: { sessions: [{ id: 'remote-1', status: 'deleted' }] } }, 'REMOTE_UNAVAILABLE'],
+  ] as Array<[Reply, string]>) {
+    remote.link.reply = () => reply;
+    assert.equal(await f.code({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' }), expected, JSON.stringify(reply));
+  }
+  remote.link.listError = new Error('[PRECONDITION_FAILED] Device directory is unavailable');
+  assert.equal(await f.code({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' }), 'REMOTE_UNAVAILABLE');
+  remote.link.listError = undefined;
+  f.state.canUseDeviceLink = false;
+  assert.equal(await f.code({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' }), 'PERMISSION_DENIED');
+  f.state.canUseDeviceLink = true;
+  f.state.deviceLink = null;
+  assert.equal(await f.code({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' }), 'REMOTE_UNAVAILABLE');
+  assert.equal(await f.code({ kind: 'session-status', sessionIds: ['task-a'], deviceId: 'host-self' }), 'REMOTE_UNAVAILABLE');
+  f.state.canUseDeviceLink = false;
+  assert.equal(await f.code({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' }), 'PERMISSION_DENIED');
+  f.state.canUseDeviceLink = true;
+  assert.deepEqual(await f.send({ kind: 'session-status', sessionIds: ['task-a'] }), local);
+  assert.equal(remote.link.invokes.length, 6);
+});
+
+test('remote session-status refuses when authorization, the link or its close epoch changes mid-request', async t => {
+  const f = await fixture(t);
+  const remote = remoteDevices();
+  f.state.deviceLink = remote.port;
+  remote.link.devices = [{ deviceId: 'device-2', platform: 'darwin', online: true, controlEnabled: true, remoteControlEnabled: true }];
+  remote.link.reply = () => ({ ok: true, result: { sessions: [{ id: 'remote-1', status: 'idle' }] } });
+  const ask = () => f.send({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' });
+  const changes: Array<[string, () => void, () => void, string]> = [
+    ['revoked', () => { f.state.revision = 'rev-2'; }, () => { f.state.revision = 'rev-1'; }, 'PERMISSION_DENIED'],
+    ['owner boundary', () => { f.state.boundary = true; }, () => { f.state.boundary = false; }, 'PERMISSION_DENIED'],
+    ['link closed', () => { remote.link.closeEpochs.set('device-2', 1); }, () => {}, 'REMOTE_UNAVAILABLE'],
+    ['link replaced', () => { f.state.deviceLink = remoteDevices().port; }, () => { f.state.deviceLink = remote.port; }, 'REMOTE_UNAVAILABLE'],
+  ];
+  for (const [label, change, restore, expected] of changes) {
+    remote.link.duringInvoke = change;
+    const result = await ask();
+    restore();
+    assert.equal(remote.link.duringInvoke, undefined, label);
+    assert.equal(result.ok, false, `${label}: ${JSON.stringify(result)}`);
+    assert.equal((result as Extract<Result, { ok: false }>).error.code, expected, label);
+  }
+  assert.equal(remote.link.invokes.length, 0);
+
+  let release!: () => void;
+  remote.link.listGate = new Promise(resolve => { release = resolve; });
+  const pending = ask();
+  await new Promise(resolve => setImmediate(resolve));
+  f.state.revision = 'rev-2';
+  release();
+  assert.equal(((await pending) as Extract<Result, { ok: false }>).error.code, 'PERMISSION_DENIED');
+  f.state.revision = 'rev-1';
+  remote.link.listGate = undefined;
+  assert.equal(remote.link.invokes.length, 0);
+  assert.deepEqual(await ask(), statuses([{ id: 'remote-1', status: 'idle' }]));
+});
+
+test('concurrent remote session-status requests share one in-flight device directory read', async t => {
+  const f = await fixture(t);
+  const remote = remoteDevices();
+  f.state.deviceLink = remote.port;
+  remote.link.devices = [{ deviceId: 'device-2', platform: 'darwin', online: true, controlEnabled: true, remoteControlEnabled: true }];
+  remote.link.reply = () => ({ ok: true, result: { sessions: [{ id: 'remote-1', status: 'done' }] } });
+  const ask = () => f.send({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' });
+  const done = statuses([{ id: 'remote-1', status: 'done' }]);
+
+  let release!: () => void;
+  remote.link.listGate = new Promise(resolve => { release = resolve; });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const first = ask();
+  const second = ask();
+  await flush();
+  assert.equal(remote.link.lists, 1);
+  f.state.now = 299;
+  const third = ask();
+  await flush();
+  assert.equal(remote.link.lists, 1);
+  f.state.now = 300;
+  const late = ask();
+  await flush();
+  assert.equal(remote.link.lists, 2);
+  release();
+  assert.deepEqual(await Promise.all([first, second, third, late]), [done, done, done, done]);
+  remote.link.listGate = undefined;
+
+  assert.deepEqual(await ask(), done);
+  assert.equal(remote.link.lists, 3);
+  remote.link.listError = new Error('[PRECONDITION_FAILED] Device directory is incomplete');
+  assert.equal(await f.code({ kind: 'session-status', sessionIds: ['remote-1'], deviceId: 'device-2' }), 'REMOTE_UNAVAILABLE');
+  remote.link.listError = undefined;
+  assert.deepEqual(await ask(), done);
+  assert.equal(remote.link.lists, 5);
 });
