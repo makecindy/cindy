@@ -110,7 +110,7 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
       rebroadcastTodaySpend: () => {},
       sessionTurn: {
         captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
-        refreshMediaUserTurnCost: (db, sessionId, clientId) => refreshMediaUserTurnCost(db, sessionId, clientId),
+        refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
         broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
         broadcastSchedulerChanged: () => {},
         broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
