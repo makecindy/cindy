@@ -3,8 +3,7 @@ import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import type { createWorkingDirectoryRecovery } from './workingDirectoryRecovery.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 
-type Queue = Pick<AgentInputCoordinator, 'getQueueBlock' | 'getProjection' | 'getQueueControlSnapshot'
-  | 'isPausedForUncertainDelivery' | 'resume' | 'retryLastError'>;
+type Queue = Pick<AgentInputCoordinator, 'getTemporaryWorkspaceInput' | 'getProjection' | 'resume' | 'retryLastError'>;
 
 interface ContinuationPorts {
   queue: Queue;
@@ -29,19 +28,11 @@ export async function continueInTemporaryWorkspace(
 ) {
   const { queue, recovery } = ports;
   if (typeof failureId !== 'string' || !failureId || continuing.has(sessionId)) return null;
-  const head = queue.getQueueControlSnapshot(sessionId).pendingQueue[0];
-  if (!head || !isTemporaryWorkspaceInput(head)) return null;
+  const head = queue.getTemporaryWorkspaceInput(sessionId, failureId);
+  if (!head) return null;
   const dir = head.createOpts.workingDir;
-  const current = () => {
-    if (!ports.current() || queue.isPausedForUncertainDelivery(sessionId)) return false;
-    const block = queue.getQueueBlock(sessionId);
-    if (block?.code !== 'WORKDIR_MISSING' || block.queuedMessageId !== head.clientId) return false;
-    const state = queue.getProjection(sessionId);
-    return state.recovery?.kind === 'queue-head' && state.recovery.workdirFailureId === failureId
-      && !state.queueAbortPending && !state.queueInteractionLocks.length && !state.queueEditLocks.length
-      && queue.getQueueControlSnapshot(sessionId).pendingQueue[0] === head
-      && state.recovery.canContinueInTemporaryWorkspace === true && head.createOpts.workingDir === dir;
-  };
+  const current = () => ports.current() && queue.getTemporaryWorkspaceInput(sessionId, failureId) === head
+    && head.createOpts.workingDir === dir;
   if (!current()) return null;
   continuing.add(sessionId);
   try {

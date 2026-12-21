@@ -101,7 +101,7 @@ export function WorktreeRestoreBanner({
           ? await api.deviceLink.invoke(deviceId, 'worktree:restore-status', [sessionId]) as Awaited<ReturnType<typeof api.worktreeRestoreStatus>>
           : await api.worktreeRestoreStatus(sessionId);
         if (cancelled) return;
-        if (status?.state === 'gone' && !deviceId && !api.hostClientMode
+        if (status?.state === 'gone' && status.confirmedMissing === true && !deviceId && !api.hostClientMode
           && recheckKey && !recheckKey.startsWith('WORKDIR_MISSING: ')) {
           setOffer({ sessionId, failureId: recheckKey });
           setPhase('temporary');

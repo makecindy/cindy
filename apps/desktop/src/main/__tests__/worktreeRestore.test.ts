@@ -358,6 +358,7 @@ describe('worktree restore', () => {
     });
     await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toEqual({
       state: 'gone',
+      confirmedMissing: true,
       worktreePath: wtPath,
     });
   });
@@ -408,6 +409,7 @@ describe('worktree restore', () => {
 
   it('new and legacy branches both exist → fail closed without restoring either', async () => {
     gitExecMock.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'for-each-ref') return { stdout: 'refs/heads/cindy/wt1\nrefs/heads/xdt/wt1', stderr: '' };
       if (
         args[0] === 'rev-parse' &&
         (args.includes('refs/heads/cindy/wt1') || args.includes('refs/heads/xdt/wt1'))
@@ -756,9 +758,19 @@ describe('worktree restore', () => {
     }
   });
 
+  it('does not confirm a missing worktree when the missing base repository prevents a ref probe', async () => {
+    fsSync.renameSync(baseRepo, path.join(tmpRoot, 'moved'));
+    gitExecMock.mockRejectedValue(new Error('missing base repository'));
+    await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toEqual({ state: 'gone', worktreePath: wtPath });
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+    expect(storeSetMock).not.toHaveBeenCalled();
+  });
+
   it('only reports gone after a successful branch inventory confirms missing refs', async () => {
+    await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toMatchObject({ state: 'gone', confirmedMissing: true });
     await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('gone');
     gitExecMock.mockRejectedValue(new Error('git temporarily unavailable'));
+    await expect(mod.getWorktreeRestoreStatus('s1')).resolves.toEqual({ state: 'gone', worktreePath: wtPath });
     await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
   });
 

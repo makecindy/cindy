@@ -77,8 +77,15 @@ describe('WorktreeRestoreBanner', () => {
     cleanup();
   });
 
-  it('requires explicit eligibility even on the local desktop and hides a revoked offer', async () => {
+  it('hides temporary continuation when the base repository or branch inventory cannot be verified', async () => {
     mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
+    render(banner('s1', undefined, true, 'attempt', true));
+    await expectNoBannerAfterStatusCheck(1);
+    expect(mocks.retry).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit eligibility even on the local desktop and hides a revoked offer', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH, confirmedMissing: true });
     const view = render(banner('s1', undefined, true, 'attempt'));
     await expectNoBannerAfterStatusCheck(1);
     view.rerender(banner('s1', undefined, true, 'attempt', true));
@@ -89,7 +96,7 @@ describe('WorktreeRestoreBanner', () => {
   });
 
   it('offers a temporary workspace only after a local blocked send and waits for a click', async () => {
-    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH, confirmedMissing: true });
     const view = mountBanner();
     await expectNoBannerAfterStatusCheck(1);
     view.rerender(banner('s1', undefined, true, 'attempt', true));
@@ -105,7 +112,7 @@ describe('WorktreeRestoreBanner', () => {
   });
 
   it('keeps the queue untouched on dismissal or when connected to a separate Host', async () => {
-    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH, confirmedMissing: true });
     const view = render(banner('s1', undefined, true, 'attempt', true));
     fireEvent.click(await screen.findByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
     expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();

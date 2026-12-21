@@ -1700,6 +1700,15 @@ export class AgentInputCoordinator {
     return this.projectQueueInspection(state);
   }
 
+  getTemporaryWorkspaceInput(sessionId: string, failureId: string): AgentInputQueuedMessage | undefined {
+    const state = this.states.get(sessionId);
+    if (!failureId || state?.recovery?.kind !== 'queue-head' || state.recovery.workdirFailureId !== failureId
+      || state.queueAbortPending || state.queueInteractionLocks.length || state.queueEditLocks.size || state.pendingEdits.size
+      || this.isPausedForUncertainDelivery(sessionId) || this.getQueueBlock(sessionId)?.code !== 'WORKDIR_MISSING') return;
+    const head = queueRowAtFront(state.pendingQueue, state.recovery.clientId);
+    return isTemporaryWorkspaceInput(head) ? head : undefined;
+  }
+
   getVisibleQueueBlock(sessionId: string) {
     const state = this.states.get(sessionId);
     const head = state?.recovery?.kind === 'queue-head'
@@ -6037,10 +6046,7 @@ export class AgentInputCoordinator {
     let recovery = state.recovery;
     if (recovery?.kind === 'active-turn') {
       recovery = { ...recovery, item: this.toProjectedItem(recovery.item) };
-    } else if (recovery?.workdirFailureId && state.pendingQueue[0]?.clientId === recovery.clientId
-      && isTemporaryWorkspaceInput(state.pendingQueue[0]) && !state.queueAbortPending
-      && !state.queueInteractionLocks.length && !state.queueEditLocks.size && !state.pendingEdits.size
-      && !this.isPausedForUncertainDelivery(sessionId) && this.getQueueBlock(sessionId)?.code === 'WORKDIR_MISSING') {
+    } else if (recovery?.workdirFailureId && this.getTemporaryWorkspaceInput(sessionId, recovery.workdirFailureId)) {
       recovery = { ...recovery, canContinueInTemporaryWorkspace: true };
     }
     const pendingSteers = this.steerRequestLineages.get(sessionId);

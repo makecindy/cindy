@@ -5347,7 +5347,7 @@ interface ElectronAPI {
         autoRestoreFailed?: boolean;
         autoRestoreFailureReason?: 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
       }
-    | { state: 'gone'; worktreePath: string }
+    | { state: 'gone'; worktreePath: string; confirmedMissing?: true }
   >;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
     ok: boolean;

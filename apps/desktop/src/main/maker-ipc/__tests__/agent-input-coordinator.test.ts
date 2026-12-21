@@ -2036,7 +2036,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     });
   });
 
-  async function blockedWorktree(source: 'desktop' | 'phone' | 'computer' = 'desktop') {
+  async function blockedWorktree(source: 'desktop' | 'phone' | 'computer' = 'desktop', heldFirst = false) {
     const h = createHarness();
     const sid = 'cleanup';
     const dir = '/repo/.cindy-worktrees/finished';
@@ -2046,6 +2046,14 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       { rendererInput: true },
     );
     item.createOpts.workingDir = dir;
+    if (heldFirst) {
+      await h.coordinator.ensureQueueRestored(sid);
+      h.setRunning(true);
+      h.coordinator.enqueue(sid, makeItem('held', 'save for later'));
+      await flush();
+      h.coordinator.hold(sid, 'held');
+      h.setRunning(false);
+    }
     h.sendToAgent.mockResolvedValueOnce(hostSendFailure('WORKDIR_MISSING', 'missing'));
     h.coordinator.enqueue(sid, item);
     await flush();
@@ -2074,6 +2082,30 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(allocate).not.toHaveBeenCalled();
     expect(h.coordinator.getQueueBlock(sid)?.queuedMessageId).toBe('original');
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('temporary continuation skips an earlier held row without moving or releasing it', async () => {
+    const { h, sid, allocate, retry, opts } = await blockedWorktree('desktop', true);
+    const before = h.coordinator.getProjection(sid);
+    expect(before.pendingQueue.map(row => row.clientId)).toEqual(['held', 'original']);
+    expect(before.recovery).toMatchObject({ clientId: 'original', canContinueInTemporaryWorkspace: true });
+    await retry(sid, opts);
+    await flush();
+    expect(allocate).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'held', held: true }]);
+  });
+
+  it('temporary continuation stops if a held row takes the front during the probe', async () => {
+    const { h, sid, workspace, allocate, retry, opts } = await blockedWorktree('desktop', true);
+    workspace.readiness.mockImplementationOnce(async () => {
+      h.coordinator.releaseHold(sid, 'held');
+      return 'gone';
+    });
+    await expect(retry(sid, opts)).rejects.toThrow();
+    expect(workspace.readiness).toHaveBeenCalledOnce();
+    expect(allocate).not.toHaveBeenCalled();
+    expect(h.coordinator.hasPendingQueueItem(sid, 'original')).toBe(true);
   });
 
   it.each([false, true])('temporary continuation retries the same blocked message once (paused: %s)', async paused => {
