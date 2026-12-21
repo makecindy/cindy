@@ -166,12 +166,16 @@ it('does not render an outgoing contact again in colleagues', async () => {
     }],
   };
   h.action.mockImplementation(async (action: { kind: string }) => {
-    if (action.kind === 'searchColleagues') return { ok: true, data: [{ id: 'outgoing', name: 'Alex', receiving: true }] };
+    if (action.kind === 'searchColleagues') return { ok: true, data: [
+      { id: 'outgoing', name: 'Alex', receiving: true },
+      { id: 'remote-only', name: 'Remote colleague', receiving: true },
+    ] };
     return { ok: true, data: [] };
   });
   render(<MemoryRouter><PeerInboxPeople snapshot={outgoingSnapshot} onBack={() => undefined} /></MemoryRouter>);
 
+  await screen.findByRole('button', { name: 'Remote colleague' });
   await waitFor(() => expect(screen.getAllByRole('button', { name: 'Alex' })).toHaveLength(1));
   expect(screen.getAllByText('peerInbox.people.pending').length).toBeGreaterThan(0);
-  expect(screen.queryByText('peerInbox.people.colleagues')).toBeNull();
+  expect(screen.getAllByText('peerInbox.people.colleagues').length).toBeGreaterThan(0);
 });

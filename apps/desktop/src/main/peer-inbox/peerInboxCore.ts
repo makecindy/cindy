@@ -599,7 +599,11 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         await post(`/inbox/contacts/${action.actorId}/remove`);
         break;
       case 'searchColleagues':
-        return ports.request(`/inbox/colleagues?query=${encodeURIComponent(truncatePeerInboxSearchQuery(action.query))}`, { method: 'GET' });
+        return (ports.request(`/inbox/colleagues?query=${encodeURIComponent(truncatePeerInboxSearchQuery(action.query))}`, { method: 'GET' }) as Promise<Array<PeerInboxPerson & { receiving: boolean }>>)
+          .catch((error): Array<PeerInboxPerson & { receiving: boolean }> => {
+            if (error instanceof PeerInboxError && error.code === 'ORGANIZATION_REQUIRED') return [];
+            throw error;
+          });
     }
     await sync();
     return null;
