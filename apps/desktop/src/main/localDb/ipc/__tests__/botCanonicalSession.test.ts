@@ -5793,8 +5793,6 @@ describe('Bots list unread projection', () => {
     });
   });
 
-  // #12190, DB tier. A settings save can commit while the shared message FIFO is
-  // occupied. The receipt must include its own queued chat without scanning other chats.
   it.each(['same', 'other', 'unassigned'])('scopes the settings receipt to queued chat writes (%s)', async scope => {
     const same = scope === 'same';
     const sessionId = await canonicalFor('bot-1');

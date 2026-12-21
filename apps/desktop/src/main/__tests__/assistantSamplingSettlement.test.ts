@@ -8,8 +8,6 @@ import { createAssistantSamplingSettlementStore } from '../assistantSamplingSett
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
-// Production recovery store, real isolated filesystem: a rejected DB patch is
-// still replayable after process-local state is lost and account owners change.
 it('recovers immutable accepted/failed intents across restart without crossing owners or losing concurrent entries', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sampling-settlements-'));
   roots.push(root);
@@ -28,12 +26,10 @@ it('recovers immutable accepted/failed intents across restart without crossing o
   owner = 'a';
   expect(restarted.hasPendingWrite('s')).toBe(false);
   expect(restarted.list('s').map(entry => entry.persistId).sort()).toEqual(['accepted', 'failed']);
-  // Acknowledge only a known durable DB update, keeping unrelated intents intact.
   restarted.acknowledge(accepted);
   expect(restarted.list('s')).toEqual([failed]);
   restarted.acknowledge(failed);
   expect(restarted.list('s')).toEqual([]);
-  // The original process may still be open while a second instance replays.
   expect(store.list('s')).toEqual([]);
   expect(store.hasPendingWrite('s')).toBe(false);
   owner = 'b';

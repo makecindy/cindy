@@ -246,8 +246,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): Promise<boolean> {
     const assertCurrent = guard ?? preview?.assertCurrent;
     assertCurrent?.();
-    // Settings receipts read a preview, not a global persistence checkpoint.
-    // Wait for ordinary messages before checking for durable sampling outcomes.
     if (preview && !failedWrites.length) {
       await sessionWriteTails.get(sessionId);
       assertCurrent?.();

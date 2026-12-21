@@ -10,13 +10,7 @@ interface Settlement {
 }
 export interface PendingSamplingSettlement extends Settlement { file: string }
 
-/** One immutable intent per file: independent writers cannot overwrite each other.
- * The owner's DB update is idempotent; acknowledge only this intent after it succeeds.
- * These small writes happen at sampling boundaries, never on text deltas.
- */
 export function createAssistantSamplingSettlementStore(directory: () => string) {
-  // Writes are immutable. Track only files written by this instance that have
-  // yet to be acknowledged, partitioned by the owner directory and session.
   const pending = new Map<string, Set<string>>();
   const sessionKey = (root: string, sessionId: string) => JSON.stringify([root, sessionId]);
   return {
@@ -43,10 +37,7 @@ export function createAssistantSamplingSettlementStore(directory: () => string) 
         pending.delete(key);
         return [];
       }
-      // The atomic writer can leave only a backup after an interrupted replacement.
       const files = new Set(names.filter(name => /^[0-9a-f-]{36}\.json(?:\.bak)?$/.test(name)).map(name => name.replace(/\.bak$/, '')));
-      // Another process using this owner directory may already have replayed
-      // and removed our files. Reconcile the index during the existing read.
       const written = pending.get(key);
       if (written) {
         for (const file of written) if (!files.has(path.basename(file))) written.delete(file);
@@ -65,7 +56,6 @@ export function createAssistantSamplingSettlementStore(directory: () => string) 
       });
     },
     acknowledge(entry: PendingSamplingSettlement): void {
-      // Exact file captured at enqueue, not a path re-resolved after an account switch.
       fs.rmSync(entry.file, { force: true });
       const key = sessionKey(path.dirname(entry.file), entry.sessionId);
       const files = pending.get(key);
