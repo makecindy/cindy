@@ -643,6 +643,76 @@ test('Host moves a task with its schedules and Goal into a real peer Host and re
   assert.equal((await f.peer()).schedules.length, 3);
 });
 
+test('Host keeps a moved Goal waiting when the peer Host fails to resume it once, and finishes only after a later receipt resumes it without resending the task input', { timeout: 120000 }, async t => {
+  const f = await boundMove(t, 'bound+arrival');
+  f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
+  await f.ask('fail-next-goal-resume');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: true } }));
+  const id = f.record()!.targetSessionId as string;
+  const waiting = await f.ask('inspect', id);
+  const first = await f.peer();
+  assert.deepEqual([waiting.stage, waiting.move?.continued, first.goals.map(goal => [goal.status, goal.reason])],
+    ['active', undefined, [['paused', 'paused: task moved to this computer']]]);
+  assert.deepEqual(first.log.filter(entry => entry.startsWith('goal-resume')), ['goal-resume-failed:' + id]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings), settled.pausedBindings], ['complete', ['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  const after = await f.peer();
+  const done = await f.ask('inspect', id);
+  assert.deepEqual(after.log.filter(entry => entry.startsWith('goal-resume')), ['goal-resume-failed:' + id, 'goal-resume:' + id]);
+  assert.notEqual(after.goals[0].reason, 'paused: task moved to this computer');
+  assert.equal(done.move?.continued, true);
+  const row = done.rows.find(item => item.id === id)!;
+  assert.equal((JSON.parse(row.clients) as string[]).filter(client => client === 'task-move-continue:' + id).length, 1);
+  assert.deepEqual(f.local(), { schedules: [], goal: { status: 'paused', reason: 'paused: task moved to another computer', objective: 'ship it' } });
+  assert.equal(after.schedules.length, 3);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host finishes a move whose moved Goal could not resume once the task was removed on the peer, and does not resume that Goal there', { timeout: 120000 }, async t => {
+  const f = await boundMove(t, 'bound+arrival');
+  f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
+  await f.ask('fail-next-goal-resume');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: true } }));
+  const id = f.record()!.targetSessionId as string;
+  assert.equal((await f.ask('inspect', id)).move?.continued, undefined);
+  await f.ask('tamper', id);
+  const settled = await f.retry();
+  assert.equal(settled.stage, 'complete');
+  const after = await f.peer();
+  assert.deepEqual([after.goals.map(goal => [goal.status, goal.reason]), after.log.filter(entry => entry.startsWith('goal-resume'))],
+    [[['paused', 'paused: task moved to this computer']], ['goal-resume-failed:' + id]]);
+  assert.equal((await f.ask('inspect', id)).move?.continued, true);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host keeps a moved Goal waiting while the peer Goal owner is briefly away, and leaves a Goal the user paused there in the meantime alone', { timeout: 120000 }, async t => {
+  const f = await boundMove(t, 'bound+arrival');
+  f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
+  await f.ask('owners-away-after-goal-import');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: true } }));
+  const id = f.record()!.targetSessionId as string;
+  assert.equal((await f.ask('inspect', id)).move?.continued, undefined);
+  await assert.rejects(f.retry());
+  const away = await f.peer();
+  assert.deepEqual([away.goals.map(goal => [goal.status, goal.reason]), away.log.filter(entry => entry.startsWith('goal-resume'))],
+    [[['paused', 'paused: task moved to this computer']], []]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  await f.ask('pause-goal', id);
+  await f.ask('release');
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings)], ['complete', ['Idle', 'Once', 'Weekly', 'goal']]);
+  const after = await f.peer();
+  assert.deepEqual([after.goals.map(goal => [goal.status, goal.reason]), after.log.filter(entry => entry.startsWith('goal-resume')),
+    after.log.filter(entry => entry.startsWith('goal-import')).length], [[['paused', 'paused: stopped by user']], [], 1]);
+  const done = await f.ask('inspect', id);
+  assert.equal(done.move?.continued, true);
+  assert.equal((JSON.parse(done.rows.find(item => item.id === id)!.clients) as string[]).filter(client => client === 'task-move-continue:' + id).length, 1);
+  assert.deepEqual(f.local(), { schedules: [], goal: { status: 'paused', reason: 'paused: task moved to another computer', objective: 'ship it' } });
+  assert.equal(after.schedules.length, 3);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
 test('Host keeps schedules and a Goal changed here after the move-out mark, and never lets source changes after the peer committed block finishing', { timeout: 120000 }, async t => {
   const f = await boundMove(t);
   f.loseReceipt();

@@ -96,11 +96,12 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
   const session = { epoch: 1 };
   const bindingLog: string[] = [];
   const bindings = options.bindings ? createTestBindingOwners(raw, bindingLog) : null;
+  const ownersAway = { on: false };
   if (bindings) t.after(() => bindings.dispose());
   const services = {
     ...(bindings && {
       hostGoal: { taskMoveBindings: bindings.goals },
-      captureMaintenance: () => ({ taskMoveBindings: bindings.schedules }),
+      captureMaintenance: () => ownersAway.on ? null : { taskMoveBindings: bindings.schedules },
     }),
     eventHub: createEventHub(), account: { realm: 'global' }, layout: { configDir: root, version: '1.0.0' },
     agentGraph: { maker: { getSession: () => undefined } }, currentGateway: () => null, busy: new Set<string>(),
@@ -133,6 +134,6 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
   const memory = { budget: 1024 ** 3 };
   context.mock.method(memorySource, 'read', () => ({ pinned: memory.budget * 4 }));
   const pinMemory = (bytes: number) => { memory.budget = bytes; };
-  return { bindings, bindingLog, pinMemory, root, profile, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner, confirmations, owners, busy: services.busy,
+  return { bindings, bindingLog, ownersAway, pinMemory, root, profile, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner, confirmations, owners, busy: services.busy,
     maker: services.agentGraph.maker as { getSession(id: string): unknown } };
 }

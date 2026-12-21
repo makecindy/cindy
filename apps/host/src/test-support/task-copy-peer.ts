@@ -68,7 +68,29 @@ process.on('message', async (message: { op: string; id?: string }) => {
     schedules.restore = (input, move, check) => ++calls < 2 ? restore(input, move, check)
       : Promise.reject(createIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready'));
   }
+  if (message.op === 'fail-next-goal-resume' && f.bindings) {
+    const goals = f.bindings.goals;
+    const resume = goals.resume;
+    goals.resume = id => {
+      goals.resume = resume;
+      f.bindingLog.push('goal-resume-failed:' + id);
+      return Promise.reject(new Error('synthetic goal resume failure'));
+    };
+  }
+  if (message.op === 'owners-away-after-goal-import' && f.bindings) {
+    const goals = f.bindings.goals;
+    const importMoved = goals.importMoved;
+    goals.importMoved = async (state, check) => {
+      goals.importMoved = importMoved;
+      f.bindingLog.push('goal-import:' + state.sessionId);
+      const imported = await importMoved(state, check);
+      f.ownersAway.on = true;
+      return imported;
+    };
+  }
+  if (message.op === 'pause-goal' && f.bindings && message.id) await f.bindings.resumeThenPauseGoal(message.id);
   if (message.op === 'release') {
+    f.ownersAway.on = false;
     f.state.held = false;
     unready?.();
     unready = undefined;

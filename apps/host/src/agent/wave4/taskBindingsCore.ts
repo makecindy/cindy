@@ -141,12 +141,17 @@ export async function restoreTaskBindings(input: {
   return restored;
 }
 
+export function movedGoalToResume(bundle: TaskMoveBindingsBundle | undefined, restored: RestoredBindings | undefined,
+  sourceSessionId: string) {
+  const goal = bundle?.goals.find(moved => moved.sessionId === sourceSessionId);
+  return !!goal && !!restored?.goals.includes(goal.sessionId) && (goal.status === 'active' || goal.status === 'usageLimited');
+}
+
 export async function resumeMovedGoal(input: {
   bundle: TaskMoveBindingsBundle | undefined; restored: RestoredBindings | undefined; sourceSessionId: string;
   sessionId: string; owners: TaskBindingOwners; check(): void;
 }) {
-  const goal = input.bundle?.goals.find(moved => moved.sessionId === input.sourceSessionId);
-  if (!goal || !input.restored?.goals.includes(goal.sessionId) || (goal.status !== 'active' && goal.status !== 'usageLimited')) return;
+  if (!movedGoalToResume(input.bundle, input.restored, input.sourceSessionId)) return;
   input.check();
   const current = await input.owners.goals.get(input.sessionId, input.check);
   input.check();

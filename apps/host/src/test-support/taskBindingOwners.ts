@@ -26,6 +26,7 @@ export interface SeededBindings { weekly: string; once: string; idle: string; pe
 export function createTestBindingOwners(raw: Database.Database, log: string[]): TaskBindingOwners & {
   edit(id: string, name: string): Promise<void>;
   editGoal(sessionId: string, objective: string): Promise<void>;
+  resumeThenPauseGoal(sessionId: string): Promise<void>;
   add(sessionId: string, name: string, extra?: Partial<CreateScheduleInput>): Promise<string>;
   drop(id: string): Promise<void>;
   tick(at: number): Promise<void>;
@@ -98,6 +99,11 @@ export function createTestBindingOwners(raw: Database.Database, log: string[]): 
     },
     async editGoal(sessionId, objective) {
       await goals.updateGoal(sessionId, { objective });
+    },
+    async resumeThenPauseGoal(sessionId) {
+      await goals.resumeGoal(sessionId);
+      log.push('goal-user-resume:' + sessionId);
+      await goals.pauseGoal(sessionId, 'paused: stopped by user');
     },
     async add(sessionId, name, extra = {}) {
       const added = await scheduler.create({ prompt: 'later', kind: 'cron', timezone: 'UTC', agentKind: 'acp', useWorktree: false,

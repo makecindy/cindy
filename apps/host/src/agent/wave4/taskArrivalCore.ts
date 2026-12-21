@@ -6,8 +6,9 @@ import { getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../../../.
 import { copyDirectory } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { continuationPrompt } from '../../../../desktop/src/main/task-migration/continuationPromptCore.js';
 import type { IncomingMigration } from '../../../../desktop/src/main/task-migration/journal.js';
+import { movedTaskRejection } from '../../../../desktop/src/main/task-migration/moveFence.js';
 import type { createInputQueue } from '../input-queue.mjs';
-import { resumeMovedGoal, type TaskBindingOwners } from './taskBindingsCore.js';
+import { movedGoalToResume, resumeMovedGoal, type TaskBindingOwners } from './taskBindingsCore.js';
 
 type Queue = Pick<ReturnType<typeof createInputQueue>, 'inputStatus' | 'enqueue' | 'getProjection' | 'resumeRestoredQueueForStartup'>;
 export type TaskArrival = (record: IncomingMigration, check: () => void,
@@ -87,8 +88,10 @@ export function taskArrival(input: Partial<Queue>, current: () => void, name: ()
         if (projection.pendingQueue.length === 1 && projection.pendingQueue[0].clientId === clientId)
           queue.resumeRestoredQueueForStartup(id);
       }
-      const owners = move.restored?.goals.length ? bindings?.() : undefined;
-      if (owners) {
+      if (state !== 'removed' && !movedTaskRejection(id) && movedGoalToResume(move.bindings, move.restored, record.sourceSessionId)) {
+        const owners = bindings?.();
+        authorize();
+        if (!owners) return saved;
         try {
           await resumeMovedGoal({
             bundle: move.bindings, restored: move.restored, sourceSessionId: record.sourceSessionId, sessionId: id, owners,
@@ -96,6 +99,7 @@ export function taskArrival(input: Partial<Queue>, current: () => void, name: ()
           });
         } catch {
           authorize();
+          return saved;
         }
       }
       const done = { ...saved, move: { ...move, continued: true as const } };
