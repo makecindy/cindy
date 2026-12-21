@@ -23,6 +23,7 @@ import {
 import { MODEL_IMAGE_PREVIEW_BUDGET } from '../shared/image-compressor.js';
 import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
+import { COMPACTION_STORM_MAX_SKIPPED_USAGE } from './compaction-storm.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
@@ -38708,19 +38709,40 @@ describe('CodexAgent compaction storm escalation', () => {
     inputTokens: number,
   ): void {
     usageTotal += inputTokens;
+    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal);
+  }
+
+  function pushUsageSnapshot(
+    handlers: ThreadEventHandlers,
+    turnId: string,
+    inputTokens: number,
+    totalTokens: number,
+  ): void {
     handlers.tokenUsageUpdated?.({
       threadId: 'start-thread-id',
       turnId,
       tokenUsage: {
         total: {
-          totalTokens: usageTotal,
-          inputTokens: usageTotal,
+          totalTokens,
+          inputTokens: totalTokens,
           cachedInputTokens: 0,
           outputTokens: 0,
         },
         last: { inputTokens, cachedInputTokens: 0, outputTokens: 0 },
         modelContextWindow: 258_400,
       },
+    } as never);
+  }
+
+  function pushCompactionBoundary(
+    handlers: ThreadEventHandlers,
+    turnId: string,
+    seq: number,
+  ): void {
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId,
+      item: { id: `compact-${seq}`, type: 'contextCompaction' },
     } as never);
   }
 
@@ -38732,11 +38754,7 @@ describe('CodexAgent compaction storm escalation', () => {
     post: number,
   ): void {
     pushUsageTokens(handlers, turnId, pre);
-    handlers.itemCompleted?.({
-      threadId: 'start-thread-id',
-      turnId,
-      item: { id: `compact-${seq}`, type: 'contextCompaction' },
-    } as never);
+    pushCompactionBoundary(handlers, turnId, seq);
     pushUsageTokens(handlers, turnId, 0);
     pushUsageTokens(handlers, turnId, post);
   }
@@ -38805,7 +38823,7 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
-  it('压缩确实生效时不熔断 —— 正常长会话不被误杀', async () => {
+  it.each(['normal', 'duplicate-after', 'stale-after', 'stale-before'])('压缩确实生效时不熔断 (%s)', async (scenario) => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);
     const handle = await agent.startSession({
@@ -38820,14 +38838,58 @@ describe('CodexAgent compaction storm escalation', () => {
     handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
 
     for (const [i, [pre, post]] of HEALTHY_ROUNDS.entries()) {
-      pushCompactionCycle(handlers, 'turn-1', i, pre, post);
+      if (scenario === 'stale-before') pushUsageTokens(handlers, 'turn-1', post);
+      pushUsageTokens(handlers, 'turn-1', pre);
+      if (scenario === 'stale-before') pushUsageSnapshot(handlers, 'turn-1', post, usageTotal - pre);
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0);
+      if (scenario === 'duplicate-after') pushUsageSnapshot(handlers, 'turn-1', pre, usageTotal);
+      if (scenario === 'stale-after') pushUsageSnapshot(handlers, 'turn-1', pre - 1_000, usageTotal - 1_000);
+      pushUsageTokens(handlers, 'turn-1', post);
     }
 
     await flushEvents();
+    expect(seen.filter(ev => ev.type === 'compact_boundary')).toHaveLength(HEALTHY_ROUNDS.length);
     expect(findStormError(seen)).toBeUndefined();
     expect(
       host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
     ).toBe(false);
+    await handle.close();
+  });
+
+  it('零标记超过上限后放弃该次判断，同样大小的新请求仍可触发熔断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-same-input',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    pushCompactionCycle(handlers, 'turn-1', 1, 200_000, 200_000);
+    pushCompactionCycle(handlers, 'turn-1', 2, 200_000, 200_000);
+    pushCompactionBoundary(handlers, 'turn-1', 3);
+    for (let i = 0; i < COMPACTION_STORM_MAX_SKIPPED_USAGE + 1; i++) {
+      pushUsageTokens(handlers, 'turn-1', 0);
+    }
+    pushUsageTokens(handlers, 'turn-1', 200_000);
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+    expect(interrupts()).toHaveLength(0);
+
+    pushCompactionCycle(handlers, 'turn-1', 4, 200_000, 200_000);
+    await flushEvents();
+    expect(findStormError(seen)?.data).toMatchObject({
+      reason: 'codex_compaction_not_converging',
+      isTerminal: true,
+    });
+    expect(interrupts()).toHaveLength(1);
     await handle.close();
   });
 
