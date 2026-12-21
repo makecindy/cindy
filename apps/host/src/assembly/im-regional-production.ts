@@ -20,7 +20,7 @@ type BaseOffer = NonNullable<ReturnType<typeof createImRegionalOffer>>;
 type Confirmations = Pick<
   ReturnType<typeof createHostConfirmations>,
   'captureDocument' | 'sendToDocument'
->;
+> & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'canSendToDocument'>>;
 
 export interface HostImRegionalProductionPorts {
   readonly instanceId: string;
@@ -121,6 +121,7 @@ export function createHostImRegionalProduction(ports: HostImRegionalProductionPo
           current: input.current,
           captureDocument: input.confirmations.captureDocument,
           sendToDocument: input.confirmations.sendToDocument,
+          canSendToDocument: input.confirmations.canSendToDocument,
           offer,
         });
         activeAttachment = attachment;

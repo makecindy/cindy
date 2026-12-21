@@ -272,6 +272,7 @@ import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } fro
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
 import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
 import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
@@ -3508,6 +3509,10 @@ assertRouteCurrent();
     } else {
       const binaryPath = this.deps.binaryPath;
       localBinaryPath = binaryPath;
+      if (hostPurpose !== 'control-plane') {
+        env = { ...env };
+        applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
+      }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         binaryPath,
         env,
@@ -7632,9 +7637,7 @@ assertRouteCurrent();
           ? { developerInstructions }
           : {}),
       };
-      try {
-        acquireHostBindingLeaseIfNeeded();
-        assertCurrentHost('thread/resume');
+      const resumeAndBind = async () => {
         let providerHistoryFork = false;
         const matchesImportedHistory = async (file: unknown, id: string, provider: string | undefined) =>
           !hosted && !reviewMode && !localClient && !!sid && !!mutableProviderId && !!sessionCodexHome
@@ -7643,7 +7646,7 @@ assertRouteCurrent();
             sessionId: sid, threadId: params.threadId, providerId: mutableProviderId, rolloutPath: file,
           })
           && await readCodexRolloutModelProvider(file, id) === provider;
-        const resume = () => withMcpDiscoveryContext(async () => {
+        const requestResume = async () => {
           assertCurrentHost('thread/resume dispatch');
           const requestOptions = {
             ...criticalThreadRpcOptions(),
@@ -7676,23 +7679,8 @@ assertRouteCurrent();
             providerHistoryFork = true;
             return fork;
           }
-        });
-        let resp: ThreadResumeResponse;
-        try {
-          resp = await resume();
-        } catch (error) {
-          if (indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
-          startup.threadDispatched = false;
-          assertCurrentHost('thread/unarchive');
-          const restoredPath = await syncCodexArchiveState(
-            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
-            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
-          );
-          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
-          preparedResumePath = restoredPath;
-          params.path = restoredPath;
-          resp = await resume();
-        }
+        };
+        const resp = await requestResume();
         assertCurrentHost('thread/resume');
         if (Object.hasOwn(resp, 'serviceTier')) {
           serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -7748,12 +7736,33 @@ assertRouteCurrent();
         }
         threadTouchedPlanMode = true;
         planModeDefaultMarkerNeeded = true;
+        assertCurrentHost('thread/resume MCP registration');
+        registerRootCodexMcpContext();
         log.info('thread/resume ok', {
           threadId,
           model: resp.model,
           modelProvider: codexThreadModelProviderId ?? null,
           serviceTier: serviceTierState.value ?? null,
         });
+      };
+      try {
+        acquireHostBindingLeaseIfNeeded();
+        assertCurrentHost('thread/resume');
+        try {
+          await withMcpDiscoveryContext(resumeAndBind);
+        } catch (error) {
+          if (threadId || indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
+          startup.threadDispatched = false;
+          assertCurrentHost('thread/unarchive');
+          const restoredPath = await syncCodexArchiveState(
+            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
+            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
+          );
+          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
+          preparedResumePath = restoredPath;
+          params.path = restoredPath;
+          await withMcpDiscoveryContext(resumeAndBind);
+        }
       } catch (e) {
         if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
         let freshThreadStarted = false;
@@ -12591,6 +12600,7 @@ assertRouteCurrent();
             previousTotal: previousTotal?.totalTokens ?? null,
             cumulativeTotal: cumulativeTotal.totalTokens,
           });
+          if (totalInput > 0) return;
         }
         const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now());
         if (stormDecision?.escalate) {

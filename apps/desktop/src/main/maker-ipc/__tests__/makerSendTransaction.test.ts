@@ -9660,8 +9660,33 @@ describe('session-agent-switch handoff injection', () => {
       { persistUserMessage: { clientId: content, content } });
     const delivered = () => sessions.map(session =>
       vi.mocked(session.send).mock.calls.map(([message]) => (message as UserMessage).content));
-    return { send, row: () => row, sessions, deps, persisted, delivered };
+    return { send, row: () => row, sessions, deps, switchDeps, persisted, delivered };
   }
+
+  it('applies a pending Codex switch on send and consumes long failure history once', async () => {
+    const harness = silentSwitchSendHarness();
+    const output = 'x'.repeat(8_000);
+    harness.switchDeps.listMessagesForHandoff = async () => [
+      { role: 'user', content: 'Run checks', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 'a', content: { toolName: 'Bash', input: { command: 'check' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 'a', content: { exitCode: 1, output }, createdAt: 3 },
+      { role: 'tool_use', toolUseId: 'b', content: { toolName: 'Bash', input: { command: 'test' } }, createdAt: 4 },
+      { role: 'tool_result', toolUseId: 'b', content: { exitCode: 2, output: output + ' src/app.test.ts' }, createdAt: 5 },
+    ];
+    await performSessionAgentSwitch(harness.switchDeps, {
+      sessionId: 'session-1', targetAgentKind: 'codex', model: 'target-model', providerId: 'target-provider',
+    });
+    expect(harness.row().agentKind).toBe('pi');
+    await expect(harness.send('Continue')).resolves.toMatchObject({ accepted: true });
+    await expect(harness.send('Next')).resolves.toMatchObject({ accepted: true });
+    expect(harness.sessions.map(session => session.agentKind)).toEqual(['pi', 'codex']);
+    const [pi, codex] = harness.delivered();
+    expect(pi).toEqual([]);
+    expect(codex).toEqual([expect.stringContaining('Failed attempts:\n- check → exit 1\n- src/app.test.ts'), 'Next']);
+    expect(codex![0]).toContain('Continue');
+    expect(harness.persisted()).toEqual(['Continue', 'Next']);
+    expect(harness.deps.consumePendingHandoff).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
 
   const xdAuto = (agent: 'pi' | 'codex', silentSwitch?: boolean): XdGatewayModelInfo => ({
     id: 'auto', name: 'Auto', contextWindow: 128_000, availability: 'available', agents: [agent],

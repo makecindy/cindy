@@ -35,6 +35,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 import { StorageManagementCard } from '../StorageManagementCard';
+import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 function render(ui: ReactElement) {
@@ -96,7 +97,8 @@ function maintenanceApi() {
       grantId: 'directory-grant',
       displayPath: 'D:\\Backups',
     })),
-    schedule: vi.fn(async () => ({ scheduled: true as const })),
+    schedule: vi.fn(async (): Promise<{ scheduled: boolean; restartAttempt?: string }> => ({ scheduled: true })),
+    restartOutcome: vi.fn(async (): Promise<{ outcome: 'accepted' | 'refused' }> => ({ outcome: 'accepted' })),
     openLastBackupDirectory: vi.fn(async () => ({ opened: true })),
   };
 }
@@ -195,6 +197,57 @@ describe('StorageManagementCard fixed cache directories', () => {
       scope: 'remote-media', draftUrls: [], evictCacheHashes: ['cached-image'],
       zeroRefHashes: [], deadDirNames: [], cleanTmpFiles: false,
     }));
+  });
+
+  it('clears more remote image copies than one Host request allows in contract-sized batches', async () => {
+    const api = window.electronAPI.cindyMediaStorage;
+    const evictable = Array.from({ length: 10_001 }, (_, index) => ({ hash: `cached-${index}`, ext: '.png', bytes: 1 }));
+    vi.mocked(api.scan).mockResolvedValue({
+      success: true, zeroRef: { count: 0, bytes: 0, hashes: [], protectedCount: 0 },
+      cache: { totalBytes: 10_001, count: 10_001, limitBytes: 0, excessBytes: 10_001, evictable },
+      tmpFileCount: 0, deadDirs: [],
+    });
+    vi.mocked(api.cleanup).mockImplementation(async (params) => ({
+      protectionComplete: true, freedBytes: params.evictCacheHashes.length, zeroRef: { deleted: 0, skipped: 0, freedBytes: 0 },
+      cacheEvicted: { deleted: params.evictCacheHashes.length, skipped: 0, freedBytes: params.evictCacheHashes.length },
+      deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0,
+    }));
+    render(<StorageManagementCard />);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.about.storage.remoteMediaClearButton' }));
+    await screen.findByRole('alertdialog');
+    const buttons = screen.getAllByRole('button', { name: 'settings.about.storage.remoteMediaClearButton' });
+    fireEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(vi.mocked(api.cleanup).mock.calls.map(([params]) => [params.scope, params.evictCacheHashes.length]))
+      .toEqual([['remote-media', 10_000], ['remote-media', 1]]);
+    expect(translateMock).toHaveBeenCalledWith('settings.about.storage.cleanupDoneToast', { size: formatBytes(10_001) });
+  });
+
+  it('stops remote image cleanup at a rejected batch and refreshes what was already freed', async () => {
+    const api = window.electronAPI.cindyMediaStorage;
+    const evictable = Array.from({ length: 25_000 }, (_, index) => ({ hash: `cached-${index}`, ext: '.png', bytes: 1 }));
+    vi.mocked(api.scan).mockResolvedValue({
+      success: true, zeroRef: { count: 0, bytes: 0, hashes: [], protectedCount: 0 },
+      cache: { totalBytes: 25_000, count: 25_000, limitBytes: 0, excessBytes: 25_000, evictable },
+      tmpFileCount: 0, deadDirs: [],
+    });
+    vi.mocked(api.cleanup)
+      .mockResolvedValueOnce({
+        protectionComplete: true, freedBytes: 10_000, zeroRef: { deleted: 0, skipped: 0, freedBytes: 0 },
+        cacheEvicted: { deleted: 10_000, skipped: 0, freedBytes: 10_000 },
+        deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0,
+      })
+      .mockRejectedValueOnce(new Error('[HOST_HOLD] storage is paused'));
+    render(<StorageManagementCard />);
+    await waitFor(() => expect(api.stats).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.about.storage.remoteMediaClearButton' }));
+    await screen.findByRole('alertdialog');
+    const buttons = screen.getAllByRole('button', { name: 'settings.about.storage.remoteMediaClearButton' });
+    fireEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.about.storage.cleanupFailed'));
+    expect(api.cleanup).toHaveBeenCalledTimes(2);
+    expect(toast.success).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.stats).toHaveBeenCalledTimes(2));
   });
 
   it('renders both directory actions without scanning either directory', async () => {
@@ -981,6 +1034,84 @@ describe('StorageManagementCard database cleanup', () => {
         name: 'settings.about.storage.dbSlimmingExecutionLoading',
       }),
     ).toBeTruthy();
+    expect(document.body.dataset.appInteractionLocked).toBe('1');
+  });
+
+  async function confirmScheduledRestart() {
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' }),
+    );
+    await screen.findByRole('alertdialog', {
+      name: 'settings.about.storage.dbSlimmingScanResultTitle',
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingConfirmButton' }),
+    );
+  }
+
+  it('unlocks for an explicit retry only after the Host reports this restart was refused', async () => {
+    const maintenance = window.electronAPI.localDb.maintenance;
+    const refusal = Promise.withResolvers<{ outcome: 'accepted' | 'refused' }>();
+    vi.mocked(maintenance.schedule)
+      .mockResolvedValueOnce({ scheduled: true, restartAttempt: 'attempt-1' })
+      .mockResolvedValueOnce({ scheduled: true, restartAttempt: 'attempt-2' });
+    vi.mocked(maintenance.restartOutcome)
+      .mockRejectedValueOnce(new Error('Error invoking remote method: Error: [RESULT_UNKNOWN] answer never arrived'))
+      .mockImplementationOnce(() => refusal.promise)
+      .mockResolvedValueOnce({ outcome: 'accepted' });
+    render(<StorageManagementCard />);
+    await confirmScheduledRestart();
+
+    await waitFor(() => expect(maintenance.restartOutcome).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(maintenance.restartOutcome).mock.calls).toEqual([['attempt-1'], ['attempt-1']]);
+    expect(
+      screen.getByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingExecutionLoading' }),
+    ).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+
+    refusal.resolve({ outcome: 'refused' });
+    expect(
+      await screen.findByRole('alertdialog', {
+        name: 'settings.about.storage.dbSlimmingScanResultTitle',
+      }),
+    ).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledWith('settings.about.storage.dbSlimmingRestartRefused');
+    expect(
+      screen.queryByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingExecutionLoading' }),
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingConfirmButton' }),
+    );
+    await waitFor(() => expect(maintenance.restartOutcome).toHaveBeenLastCalledWith('attempt-2'));
+    expect(maintenance.schedule).toHaveBeenCalledTimes(2);
+    expect(
+      await screen.findByRole('alertdialog', {
+        name: 'settings.about.storage.dbSlimmingExecutionLoading',
+      }),
+    ).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(document.body.dataset.appInteractionLocked).toBe('1');
+  });
+
+  it('stays locked when the restart outcome cannot be confirmed', async () => {
+    const maintenance = window.electronAPI.localDb.maintenance;
+    vi.mocked(maintenance.schedule).mockResolvedValueOnce({ scheduled: true, restartAttempt: 'attempt-1' });
+    vi.mocked(maintenance.restartOutcome).mockRejectedValueOnce(
+      new Error('Error invoking remote method: Error: [PRECONDITION_FAILED] Original database maintenance scope unavailable'),
+    );
+    render(<StorageManagementCard />);
+    await confirmScheduledRestart();
+
+    await waitFor(() => expect(maintenance.restartOutcome).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(
+      screen.getByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingExecutionLoading' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingScanResultTitle' }),
+    ).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
     expect(document.body.dataset.appInteractionLocked).toBe('1');
   });
 

@@ -52,7 +52,7 @@ export function normalizeByokInferenceBase(endpoint: string | null): string | nu
   return endpoint?.trim().replace(/\/+$/, '').replace(/\/v1$/, '') || null;
 }
 
-let pluginDirectoryReader: () => { organizationId: string | null; live: boolean; authoritative: boolean; providers: readonly ByokProvider[] } =
+let pluginDirectoryReader: () => { organizationId: string | null; live: boolean; authoritative: boolean; providers: readonly ByokProvider[]; pausedPluginProviderIds?: ReadonlySet<string> } =
   () => ({ organizationId: null, live: false, authoritative: false, providers: [] });
 
 export function setByokPluginDirectoryReader(next: typeof pluginDirectoryReader): void {
@@ -123,6 +123,11 @@ export function hasUnidentifiedByokPluginBinding(providers: readonly ByokProvide
   return providers.some(p => p.invalidPluginEngine && !p.invalidPluginEngine.ghostId && !p.invalidPluginEngine.pluginId);
 }
 
+export function hasEligibleByokPluginBinding(provider: ByokProvider): boolean {
+  return !!provider.pluginEngine && !provider.invalidPluginEngine
+    && provider.upstreamAccess?.state !== 'requires_application';
+}
+
 export function boundByokModelsForRecord(
   record: ByokBindingIdentity,
   directory: ReturnType<typeof readByokPluginDirectory>,
@@ -134,6 +139,7 @@ export function boundByokModelsForRecord(
       || referencesByokBinding(directory.providers, record) ? {} : undefined;
   }
   return Object.fromEntries(bound.map(provider => [
-    provider.id, directory.live ? provider.models.filter(model => model.pluginEngine?.wireProtocol === "anthropic-messages").map(model => model.id) : [],
+    provider.id, directory.live && !directory.pausedPluginProviderIds?.has(provider.id) && hasEligibleByokPluginBinding(provider)
+      ? provider.models.filter(model => model.pluginEngine?.wireProtocol === 'anthropic-messages').map(model => model.id) : [],
   ]));
 }

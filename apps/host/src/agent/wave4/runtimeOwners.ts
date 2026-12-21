@@ -71,7 +71,10 @@ import { createRemoteOutboxRuntime, isRemoteOutboxChannel } from './remoteOutbox
 import { createSessionHistoryReads, isSessionHistoryReadChannel, type SessionHistoryReadPorts } from './sessionHistoryReadCore.js';
 import { createWritableDirectoryRuntime } from './writableDirectoryRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
-import { createSetupMigrationHost, type SetupLink } from './setupMigrationCore.js';
+import { createSetupMigrationHost, type SetupHostExecutor, type SetupLink } from './setupMigrationCore.js';
+import { VIEWER_RELAY_IPC } from '@cindy/maker-shared/host-ipc-registry';
+import { relayViewer } from './viewerRelayCore.js';
+import { SETUP_HOST_EXECUTION_CHANNEL } from './setupHostExecutionCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
 import { createSessionHistoryWrites, isSessionHistoryWriteChannel, type SessionHistoryWritePorts } from './sessionHistoryWriteCore.js';
@@ -126,6 +129,10 @@ import type { createHostModelAccess } from '../model-access.js';
 import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitReviewWriteSource.js';
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
 import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.js';
+import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
+import { assembleTaskCopySource } from '../../assembly/task-copy.js';
+import type { TaskArrival } from './taskArrivalCore.js';
+import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -964,6 +971,11 @@ export interface BatchTwoPorts {
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
+  setupExecution?: SetupHostExecutor;
+  taskLink?(): TaskCopyReceiverLink | null;
+  taskVersion?(): string | undefined;
+  drainTaskHistories?(): Promise<void>;
+  taskArrival?: TaskArrival;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
@@ -1217,6 +1229,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (!run || run.runId !== status.runId) return;
     try { run.grant.assertCurrent(); } catch { return; }
     if (status.status !== 'pending' && status.status !== 'scanned') registrations.delete(kind);
+    if (kind === 'wecom') run.term.sendTeamRegistrationStatus?.(run.grant.registration, status);
     send();
   }
   function deliveryTeam() {
@@ -1334,6 +1347,9 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       if (!prior || (id !== undefined && id !== prior.runId)) return { ok: true };
       return run();
     }
+    if (kind === 'wecom' && term.canDeliverTeamRegistration && !term.canDeliverTeamRegistration(grant.registration)) {
+      throwIpcError('PRECONDITION_FAILED', 'Originating-window regional delivery unavailable');
+    }
     const generation = holdGeneration();
     const signal = AbortSignal.any([grant.document.signal, term.signal, req.signal]);
     let registered = false;
@@ -1413,7 +1429,14 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   }
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
-  const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink });
+  const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink,
+    execute: input.setupExecution });
+  const copies = new Set<Promise<unknown>>();
+  const copyTask = assembleTaskCopySource(profile, input, holdGeneration, {
+    signal: lifetime,
+    writable() { verify(); ports.assertWritable(); lease.assertCurrent(); },
+    track(job) { copies.add(job); void job.finally(() => copies.delete(job)).catch(() => {}); },
+  });
   function senderFor(document: DocumentRegistration) {
     const senderId = senders.get(document) ?? ++number;
     senders.set(document, senderId);
@@ -1465,6 +1488,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     }
     if (area === 'deviceOps') {
       switch (name) {
+        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant);
         case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
@@ -1473,6 +1497,10 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
         case 'setup-migration:first-run-guide':
         case 'setup-migration:preview': return value => migration(name, args(value), req, grant, senderFor(grant.registration));
+        case VIEWER_RELAY_IPC.channel: return !remote && input.setupLink
+          ? value => relayViewer(() => input.setupLink?.() ?? null, ctx, args(value), holdGeneration) : null;
+        case SETUP_HOST_EXECUTION_CHANNEL: return input.setupExecution
+          ? value => migration(name, args(value), req, grant, senderFor(grant.registration)) : null;
         case 'setup-migration:sources': return () => {
           const { actions, caller } = setup(grant, req);
           return actions.sources(caller);
@@ -1544,7 +1572,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     const drain = drafts?.retire();
     if (bound) { await Promise.all([drain, drainRegional()]); return; }
     try {
-      await Promise.all([queue, drain, sharing?.close(), teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), ...[...copies].map(job => job.catch(() => {})), teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }
@@ -2337,6 +2365,20 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       Object.assign(extraPorts, { regional: extra.regional, effects: extra.effects, recordRecycle: extra.recordRecycle,
         recordFinalization: extra.recordFinalization, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
       binding = extra.binding;
+      if (binding && originalOwner.dataOwnerId && sources?.second) {
+        attachTaskCopyReceiver({
+          owner: originalOwner.dataOwnerId, profile: originalLease.profile, signal: life.signal, source: sources.second, verify,
+          captureWritable() {
+            const generation = ports.profileHoldGeneration();
+            return () => {
+              if (generation !== ports.profileHoldGeneration() || ports.heldReason()) retired();
+              ports.assertWritable();
+              originalLease.assertCurrent();
+            };
+          },
+          track(job) { calls.add(job); void job.finally(() => calls.delete(job)).catch(() => {}); },
+        });
+      }
       supplied = true;
       extra.regional?.bindStartup?.((term, input) => {
         verify();
