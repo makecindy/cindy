@@ -1104,6 +1104,15 @@ it('docks detached windows back via cross-window drop or merge without lockScree
   await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
 
   const win1Bounds = win1.getBounds();
+  const canvasHoverHit = await call(REMOTE_VIEWER.OPEN, win2, {
+    generation: state2.generation,
+    action: 'dragHover',
+    screenX: win1Bounds.x + 120,
+    screenY: win1Bounds.y + 300,
+  });
+  expect(canvasHoverHit).toBe(false);
+  expect(call(REMOTE_VIEWER.STATE, win1).dropTarget).toBeUndefined();
+
   const hoverHit = await call(REMOTE_VIEWER.OPEN, win2, {
     generation: state2.generation,
     action: 'dragHover',
@@ -1155,4 +1164,29 @@ it('docks detached windows back via cross-window drop or merge without lockScree
     { op: 'stop', lease: 'lease-3' },
   ]);
   expect(call(REMOTE_VIEWER.STATE, win1).siblingDisplays).toBeUndefined();
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
+  call(REMOTE_VIEWER.READY, win2Reopened);
+  call(REMOTE_VIEWER.PRESENTED, win2Reopened);
+  const state2ForMergeAll = call(REMOTE_VIEWER.STATE, win2Reopened);
+  await call(REMOTE_VIEWER.REQUEST, win2Reopened, state2ForMergeAll.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win2Reopened, state2ForMergeAll.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
+  await call(REMOTE_VIEWER.OPEN, win2Reopened, {
+    generation: state2ForMergeAll.generation,
+    action: 'mergeAll',
+  });
+  expect(call(REMOTE_VIEWER.STATE, win1).active).toBe(true);
+  expect(call(REMOTE_VIEWER.STATE, win1).siblingDisplays).toBeUndefined();
+  expect(call(REMOTE_VIEWER.STATE, win2Reopened).active).toBe(false);
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
+  call(REMOTE_VIEWER.READY, win2Reopened);
+  call(REMOTE_VIEWER.PRESENTED, win2Reopened);
+  const state2ForClose = call(REMOTE_VIEWER.STATE, win2Reopened);
+  await call(REMOTE_VIEWER.REQUEST, win2Reopened, state2ForClose.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win2Reopened, state2ForClose.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
+  await call(REMOTE_VIEWER.CLOSE, win2Reopened, state2ForClose.generation);
+  expect(call(REMOTE_VIEWER.STATE, win1).active).toBe(true);
+  expect(call(REMOTE_VIEWER.STATE, win1).siblingDisplays).toBeUndefined();
+  expect(call(REMOTE_VIEWER.STATE, win2Reopened).active).toBe(false);
 });

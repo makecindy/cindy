@@ -138,6 +138,8 @@ async function requestRemote<T>(
 }
 
 const MAX_MULTI_DISPLAY_WINDOWS = 8;
+const TAB_BAR_DROP_TOP_MARGIN = 12;
+const TAB_BAR_DROP_HEIGHT = 96;
 
 type PlacementDropPoint = { screenX: number; screenY: number };
 
@@ -350,11 +352,12 @@ export class RemoteDesktopViewerWindows {
     ];
     for (const candidate of ordered) {
       const bounds = candidate.window!.getBounds();
+      const dropBottom = bounds.y + Math.min(bounds.height, TAB_BAR_DROP_HEIGHT);
       if (
         dropPoint.screenX >= bounds.x &&
         dropPoint.screenX <= bounds.x + bounds.width &&
-        dropPoint.screenY >= bounds.y &&
-        dropPoint.screenY <= bounds.y + bounds.height
+        dropPoint.screenY >= bounds.y - TAB_BAR_DROP_TOP_MARGIN &&
+        dropPoint.screenY <= dropBottom
       ) {
         return candidate;
       }
@@ -786,6 +789,10 @@ export class RemoteDesktopViewerWindows {
     }
     const sourceTarget = sourceEntry.connection.target;
     if (!sourceTarget || sourceTarget.handoff || sourceTarget.screen) return;
+    if (sourceEntry.role === 'child') {
+      await this.returnChildToPrimary(sourceEntry, true, event.sender);
+      return;
+    }
     const siblings = this.activeDesktopEntries(sourceTarget.deviceId, sourceEntry);
     await Promise.all(
       siblings.map(async (sibling) => {
@@ -1191,6 +1198,16 @@ export class RemoteDesktopViewerWindows {
       const entry = this.entry(event);
       if (generation !== entry.connection.generation) return;
       const target = entry.connection.target;
+      if (
+        entry.role === 'child' &&
+        target &&
+        !target.handoff &&
+        !target.screen &&
+        this.activeDesktopEntries(target.deviceId, entry).length > 0
+      ) {
+        await this.returnChildToPrimary(entry, false);
+        return;
+      }
       if (entry.role === 'primary' && target && !target.handoff && !target.screen) {
         this.dropTargetEntry = null;
         const children = this.activeDesktopEntries(target.deviceId, entry);

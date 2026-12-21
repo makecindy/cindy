@@ -77,14 +77,19 @@ vi.mock('../viewerController', async (importOriginal) => ({
     close = () => this._api.close(1);
   },
 }));
-const fullscreen = vi.hoisted(() => ({ value: false }));
+const fullscreen = vi.hoisted(() => ({ value: false, isMac: true }));
 vi.mock('@/hooks/useMacFullscreen', () => ({
-  useMacFullscreen: () => ({ isMac: true, isFullscreen: fullscreen.value }),
+  useMacFullscreen: () => ({ isMac: fullscreen.isMac, isFullscreen: fullscreen.value }),
 }));
-vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => null }));
+vi.mock('@/components/title-bar/WindowControls', () => ({
+  WindowControls: ({ onClose, closeLabel }: { onClose?: () => void; closeLabel?: string }) => (
+    <button type="button" aria-label={closeLabel ?? 'window-close'} onClick={() => onClose?.()} />
+  ),
+}));
 
 afterEach(() => {
   fullscreen.value = false;
+  fullscreen.isMac = true;
   cleanup();
   vi.clearAllMocks();
 });
@@ -1608,6 +1613,14 @@ it('shows one-click multi-display window action only when host supports multiDis
   fireEvent.click(detachBtn);
   expect(lifecycle.openDisplay).toHaveBeenCalledWith('d2', undefined);
 
+  fireEvent.contextMenu(within(tablist).getByRole('tab', { name: 'Display 2' }));
+  fireEvent.click(
+    await screen.findByRole('menuitem', {
+      name: i18n.t('remoteDesktop.viewer.detachToNewWindow'),
+    }),
+  );
+  expect(lifecycle.openDisplay).toHaveBeenCalledTimes(2);
+
   act(() =>
     lifecycle.update?.({
       ...baseSnapshot,
@@ -1662,8 +1675,111 @@ it('shows one-click multi-display window action only when host supports multiDis
   expect(document.querySelector('.remote-viewer-merge-pill')).toBeNull();
   expect(window2Tabs[0]!.closest('.remote-viewer-tab')?.getAttribute('data-draggable')).toBe('true');
 
+  fireEvent.contextMenu(window2Tabs[0]!);
+  fireEvent.click(
+    await screen.findByRole('menuitem', {
+      name: i18n.t('remoteDesktop.viewer.returnToMainWindow'),
+    }),
+  );
+  expect(lifecycle.mergeDisplay).toHaveBeenCalledWith('d2', true);
+
   fireEvent.click(
     screen.getByRole('button', { name: i18n.t('remoteDesktop.viewer.displayPanel') }),
   );
   expect(await screen.findByText(i18n.t('remoteDesktop.viewer.audioInOtherWindow'))).toBeTruthy();
+  expect(
+    screen.queryByRole('button', { name: i18n.t('remoteDesktop.viewer.mergeIntoWindow') }),
+  ).toBeNull();
+  expect(
+    screen.getByRole('button', { name: i18n.t('remoteDesktop.viewer.returnToMainWindow') }),
+  ).toBeTruthy();
+});
+
+it('closes a Windows child display window directly back to main without disconnect dialog', async () => {
+  fullscreen.isMac = false;
+  const closeSpy = vi.fn(async () => {});
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      platform: 'win32',
+      windowMinimize: vi.fn(),
+      windowMaximize: vi.fn(),
+      windowClose: vi.fn(),
+      onWindowMaximizedChange: () => () => {},
+      getWindowMaximizedState: async () => false,
+      onFullscreenChange: () => () => {},
+      getFullscreenState: async () => false,
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+        close: closeSpy,
+        openDisplay: vi.fn(async () => {}),
+        mergeDisplay: vi.fn(async () => {}),
+        mergeAllDisplays: vi.fn(async () => {}),
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  await act(async () => {});
+
+  act(() =>
+    lifecycle.update?.({
+      target: { deviceId: 'host-1', name: 'XD-PC', displayId: 'd2' },
+      ready: true,
+      controlling: true,
+      controlPending: false,
+      status: 'live',
+      error: null,
+      displayId: 'd2',
+      ownedDisplays: ['d2'],
+      siblingDisplays: ['d1'],
+      hasSiblingWindows: true,
+      windowRole: 'child',
+      audioOwner: false,
+      transport: 'direct',
+      latency: 4,
+      settings: { fps: 30, quality: 'auto', audio: true },
+      caps: {
+        version: 1,
+        enabled: true,
+        canControl: true,
+        platform: 'win32',
+        multiDisplay: true,
+        displays: [
+          { id: 'd1', name: 'DELL U2719D (1)', width: 2560, height: 1440 },
+          { id: 'd2', name: 'DELL U2719D (2)', width: 2560, height: 1440 },
+        ],
+      },
+      preferences: {
+        audio: true,
+        idleTimeoutMinutes: 5,
+        privacyScreen: false,
+        hostMute: false,
+        clipboardSync: false,
+        lockOnExit: false,
+        connectionRoute: 'auto',
+      },
+      turnAvailable: null,
+      safety: { privacyActive: false, notice: null, clipboardProgress: null },
+      receiveRate: null,
+      videoQuality: null,
+      closing: false,
+      credential: null,
+      credentialBusy: false,
+      credentialNotice: null,
+      fittedDisplay: null,
+    }),
+  );
+
+  const returnCloseBtn = screen.getByRole('button', {
+    name: i18n.t('remoteDesktop.viewer.returnToMainWindow'),
+  });
+  fireEvent.click(returnCloseBtn);
+  expect(closeSpy).toHaveBeenCalledWith(1);
+  expect(screen.queryByText(i18n.t('remoteDesktop.viewer.confirmDisconnect'))).toBeNull();
 });

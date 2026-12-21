@@ -1561,6 +1561,8 @@
       "focusSingleDisplay": "Focus single display",
       "resizeSplitView": "Resize split panes",
       "confirmDisconnectAllHint": "This will close all separated display windows and end the remote desktop session. Apps on the computer will keep running.",
+      "returnToMainWindow": "Merge to main window",
+      "detachToNewWindow": "Detach to new window",
       "dropToMergeSlot": "Drop to merge here",
       "dragToMergeHint": "Release to merge {{display}} into target window"
     },

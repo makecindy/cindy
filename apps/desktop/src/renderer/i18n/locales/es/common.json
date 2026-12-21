@@ -1579,6 +1579,8 @@
       "focusSingleDisplay": "Enfocar una sola pantalla",
       "resizeSplitView": "Ajustar división",
       "confirmDisconnectAllHint": "Se cerrarán todas las ventanas de pantalla separadas y finalizará la conexión de escritorio remoto. Las aplicaciones seguirán ejecutándose.",
+      "returnToMainWindow": "Volver a la ventana principal",
+      "detachToNewWindow": "Separar en ventana nueva",
       "dropToMergeSlot": "Suelta para unir aquí",
       "dragToMergeHint": "Suelta para unir {{display}} en la ventana de destino"
     },

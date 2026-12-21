@@ -1561,6 +1561,8 @@
       "focusSingleDisplay": "Fokus satu layar",
       "resizeSplitView": "Ubah ukuran panel pisah",
       "confirmDisconnectAllHint": "Semua jendela layar yang dipisahkan akan ditutup dan koneksi desktop jarak jauh akan berakhir. Aplikasi di komputer akan tetap berjalan.",
+      "returnToMainWindow": "Gabung ke jendela utama",
+      "detachToNewWindow": "Pisahkan ke jendela baru",
       "dropToMergeSlot": "Lepaskan untuk gabung di sini",
       "dragToMergeHint": "Lepaskan untuk menggabungkan {{display}} ke jendela tujuan"
     },

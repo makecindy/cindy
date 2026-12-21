@@ -1579,6 +1579,8 @@
       "focusSingleDisplay": "Afficher un seul écran",
       "resizeSplitView": "Redimensionner les volets",
       "confirmDisconnectAllHint": "Toutes les fenêtres d’écran séparées seront fermées et la connexion au bureau à distance prendra fin. Les applications continueront de fonctionner.",
+      "returnToMainWindow": "Ramener dans la fenêtre principale",
+      "detachToNewWindow": "Détacher dans une nouvelle fenêtre",
       "dropToMergeSlot": "Relâchez pour fusionner ici",
       "dragToMergeHint": "Relâchez pour fusionner {{display}} dans la fenêtre cible"
     },
