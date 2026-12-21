@@ -357,12 +357,16 @@ for (const fault of ['hold', 'db', 'lease', 'owner', 'window']) test('after ACK 
   assert.equal(f.sent.length, 1);
 });
 
+function attachmentDraft(items: { key: string; filename: string; bytes: number }[] = []) {
+  return { accountId: 'a', draftId: 'd', key: randomUUID(), from: 'a@example.test',
+    fields: [...['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name })),
+      { name: 'attachmentItems', label: 'Attachments', value: JSON.stringify(items), kind: 'mail-attachments' as const }],
+    attachments: items.map(item => item.filename), state: 'draft' as const, status: 'Synced', sendLabel: 'Send', fromLabel: 'From' };
+}
+
 for (const mode of ['local', 'upload', 'corrupt', 'cancel', 'wrong', 'hold', 'failed']) test('attachment ' + mode, async t => {
   const f = await fixture(t), a = await f.window();
-  const mail = { accountId: 'a', draftId: 'd', key: randomUUID(), from: 'a@example.test',
-    fields: [...['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name })),
-      { name: 'attachmentItems', label: 'Attachments', value: '[]', kind: 'mail-attachments' as const }],
-    attachments: [], state: 'draft' as const, status: 'Synced', sendLabel: 'Send', fromLabel: 'From' };
+  const mail = attachmentDraft();
   await f.save(renderMailCard(mail));
   const args = ['mail:attach:' + mail.key, null, Object.fromEntries(mail.fields.map(v => [v.name, v.value]))] as const;
   if (mode === 'wrong') { f.state.pick = 'cancel'; await f.noSend((await f.window()).call(...args)); }
@@ -385,4 +389,51 @@ for (const mode of ['local', 'upload', 'corrupt', 'cancel', 'wrong', 'hold', 'fa
     assert.equal(fs.existsSync(f.staged), false);
   }
   assert.equal(f.state.stages, ['wrong', 'cancel', 'hold'].includes(mode) ? 0 : 1);
+});
+
+test('rekeying an existing attachment or changing drafts cannot confirm a pick', async t => {
+  const f = await fixture(t), a = await f.window();
+  const old = { key: 'old', filename: 'note.txt', bytes: 4 }, added = { ...old, key: 'new' };
+  const mail = attachmentDraft([old]);
+  await f.save(renderMailCard(mail));
+  const result = a.call('mail:attach:' + mail.key, null, Object.fromEntries(mail.fields.map(v => [v.name, v.value])));
+  const { clickId } = await f.wait(result);
+  const next = { ...attachmentDraft([old, added]), key: mail.key };
+  for (const draft of [{ ...attachmentDraft([added]), key: mail.key }, { ...next, key: randomUUID() },
+    { ...next, state: 'error' as const }, { ...next, supersededBy: 'other' }]) {
+    const confirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+    assert.ok(confirm);
+    await f.save(renderMailCard(draft));
+    await confirm();
+  }
+  f.api.updated(id, f.state.run, 'call', renderMailCard(next));
+  assert.equal(f.api.captureMailUpdate(id, {}, 'call'), undefined);
+  assert.equal(f.api.captureMailUpdate('other', f.state.run, 'call'), undefined);
+  assert.equal(f.api.captureMailUpdate(id, f.state.run, 'other'), undefined);
+  assert.equal(f.state.activities, 1);
+  f.tick(8000);
+  assert.deepEqual((await result).result, { ok: false });
+  assert.equal(f.ack(clickId), false);
+  assert.equal(f.state.activities, 0);
+  assert.equal(f.state.used, 0);
+});
+
+test('a delayed draft write cannot undo rejection or confirm a later pick', async t => {
+  const f = await fixture(t), a = await f.window();
+  const mail = attachmentDraft();
+  await f.save(renderMailCard(mail));
+  const pick = () => a.call('mail:attach:' + mail.key, null, Object.fromEntries(mail.fields.map(v => [v.name, v.value])));
+  const first = pick(), { clickId } = await f.wait(first);
+  const confirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(confirm);
+  assert.ok(f.ack(clickId, 'rejected'));
+  assert.deepEqual((await first).result, { ok: false });
+  const second = pick(), next = await f.wait(second);
+  const saved = attachmentDraft([{ key: 'added', filename: 'note.txt', bytes: 4 }]);
+  await f.save(renderMailCard({ ...saved, key: mail.key }));
+  await confirm();
+  assert.equal(f.state.activities, 1);
+  assert.ok(f.ack(next.clickId, 'rejected'));
+  assert.deepEqual((await second).result, { ok: false });
+  assert.equal(f.state.used, 0);
 });

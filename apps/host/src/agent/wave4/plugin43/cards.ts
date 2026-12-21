@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isGhostCardPendingLocking, GHOST_CARD_ACTION_ACK_TYPE } from '@cindy/maker-shared/ghost-card-action';
+import { parseMailAttachmentItems, readMailCard, type MailAttachmentItem } from '@cindy/maker-shared/ghost-card-form';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import { GhostCardActionDispatcher, type CardActionDispatchDeps } from '../../../../../desktop/src/main/cindy-brain/cardActionDispatch.js';
@@ -56,7 +57,30 @@ export interface PluginCardPorts extends SessionRequestPorts {
 type Flight = {
   id: string; generation: object; click: string; spawn: string; session: string | null;
   verify: Check; write: Check; resolve(value: boolean): void; accepted: boolean; stop?: Check;
+  attachmentAdded?: (html: string) => boolean;
 };
+
+function createAttachmentMatcher(html: string, event: Extract<GhostPipeEventPush, { name: 'card-action' }>) {
+  const mail = readMailCard(html);
+  const field = mail?.fields.find(f => f.kind === 'mail-attachments');
+  if (!mail || !field || !event.mailAttachment || !event.formValues) return;
+  const before = parseMailAttachmentItems(field.value);
+  const sent = parseMailAttachmentItems(event.formValues[field.name]);
+  if (!before || !sent) return;
+  const { filename, bytes, contentId } = event.mailAttachment;
+  const matchesFile = (item: MailAttachmentItem) => item.filename === filename &&
+    (item.bytes === undefined || item.bytes === bytes) && item.contentId?.replace(/^<|>$/g, '') === contentId;
+  const existing = new Set([...before, ...sent].map(item => item.key));
+  const count = Math.max(before.filter(matchesFile).length, sent.filter(matchesFile).length);
+  return (nextHtml: string) => {
+    const next = readMailCard(nextHtml);
+    if (!next || next.key !== mail.key || next.draftId !== mail.draftId || next.accountId !== mail.accountId ||
+        next.supersededBy || !['draft', 'syncing'].includes(next.state)) return false;
+    const updated = next.fields.find(f => f.kind === 'mail-attachments' && f.name === field.name);
+    const added = updated && parseMailAttachmentItems(updated.value)?.filter(matchesFile);
+    return !!added && added.length > count && added.some(item => !existing.has(item.key));
+  };
+}
 
 function requireCard(value: unknown): asserts value {
   if (!value) throwIpcError('PRECONDITION_FAILED', 'Plugin card expired');
@@ -159,6 +183,7 @@ export function createPluginCards(ports: PluginCardPorts) {
   }
 
   function updated(id: string, generation: object, call: string, html: string) {
+    if (flights.get(call)?.attachmentAdded) return;
     const affected = [...flights, ...notices].filter(([key, f]) => key === call || f.spawn === call);
     if (!affected.length || !affected.every(([, f]) => matches(f, id, generation))) return;
     for (const [key] of affected) {
@@ -168,6 +193,20 @@ export function createPluginCards(ports: PluginCardPorts) {
       if (pending?.clickId === flight.click && !pending.label && valid(flight.write)) flight.resolve(true);
     }
     tracker.cardUpdated(call, html);
+  }
+
+  function captureMailUpdate(id: string, generation: object, call: string) {
+    const flight = flights.get(call);
+    if (!flight?.attachmentAdded || !matches(flight, id, generation)) return;
+    const { attachmentAdded } = flight;
+    return async () => {
+      if (flights.get(call) !== flight || !valid(flight.write)) return;
+      const row = await getGhostCard(call, client.drizzle);
+      if (!row || row.ghostId !== id || row.sessionId !== flight.session || flights.get(call) !== flight ||
+          !matches(flight, id, generation) || !valid(flight.write) || !attachmentAdded(row.html)) return;
+      flight.resolve(true);
+      tracker.cardUpdated(call, row.html);
+    };
   }
 
   function retire(id: string, generation: object) {
@@ -199,10 +238,15 @@ export function createPluginCards(ports: PluginCardPorts) {
     let identity: Check | undefined, running: object | null = null;
     let resolvedGhostId: string | undefined;
     let resolvedApprovalToken: string | undefined;
+    let persistedHtml: string | undefined;
     const dispatcher = new GhostCardActionDispatcher({
       ownerScope: { capture: () => scope, isCurrent: key => key === scope, isStable: () => valid(write) },
       resolveLiveInfo: key => cards.callInfoOf(key),
-      resolvePersistedCard: key => getGhostCard(key, client.drizzle),
+      async resolvePersistedCard(key) {
+        const row = await getGhostCard(key, client.drizzle);
+        persistedHtml = row?.html;
+        return row;
+      },
       reopenForAction(key, info) {
         write();
         const live = cards.callInfoOf(key);
@@ -272,10 +316,12 @@ export function createPluginCards(ports: PluginCardPorts) {
         const { spawnCallId, sessionId } = event;
         const view = tracker.view(call);
         requireCard(typeof spawnCallId === 'string' && (!click || (view?.clickId === click && isGhostCardPendingLocking(view))));
+        const attachmentAdded = event.name === 'card-action' && event.mailAttachment && persistedHtml
+          ? createAttachmentMatcher(persistedHtml, event) : undefined;
         requireCard(ports.send(id, generation, event));
         sent = true;
         if (click) flights.set(call, { id, generation, click, spawn: spawnCallId, session: sessionId ?? null,
-          verify: identity, write, accepted: false, resolve: result.resolve });
+          verify: identity, write, accepted: false, resolve: result.resolve, attachmentAdded });
       },
       onActivityStart(key, session, id) {
         const f = flights.get(call);
@@ -298,5 +344,5 @@ export function createPluginCards(ports: PluginCardPorts) {
     return dispatched.ok ? { ok: sent } : localCardActionReply(dispatched);
   }
 
-  return { action, snapshot, isPendingLocked: (callId: string) => tracker.isLocked(callId), acknowledge, updated, retire, close };
+  return { action, snapshot, isPendingLocked: (callId: string) => tracker.isLocked(callId), acknowledge, updated, captureMailUpdate, retire, close };
 }
