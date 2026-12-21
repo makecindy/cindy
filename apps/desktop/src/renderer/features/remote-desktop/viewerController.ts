@@ -620,7 +620,7 @@ export class DesktopViewerController {
     this.credentialSettings = null;
     if (scope.active) void this.connect();
   }
-  private cancel(preserveFrame = false, preserveLease = false): void {
+  private cancel(preserveFrame = false, preserveLease = false): Promise<void> {
     this.epoch++;
     if (this.protectedDesktop) preserveFrame = false;
     this.protectedDesktop = false;
@@ -657,7 +657,10 @@ export class DesktopViewerController {
     this.media.reset();
     this.videoRoute.rebuild();
     this.runtime?.receive({ type: 'releaseInput' });
-    void this.session.stop(false, preserveLease).catch(() => {});
+    const released = this.session.stop(false, preserveLease).then(
+      () => undefined,
+      () => undefined,
+    );
     this.runtime?.receive({ type: 'stop', preserveFrame });
     this.publish({
       controlling: false,
@@ -672,6 +675,7 @@ export class DesktopViewerController {
       fittedDisplay: null,
       displayChangeFailed: false,
     });
+    return released;
   }
   private async connect({ takeover = false, skipResolution = false } = {}): Promise<void> {
     if (this.opening || !this.scope.active || this.state.closing || this.disposed) return;
@@ -1027,22 +1031,48 @@ export class DesktopViewerController {
       !this.state.caps.displays.some((d) => d.id === displayId)
     )
       return;
+    const generation = this.scope.generation;
     if (displayId === this.state.displayId && fallbackDisplayId && fallbackDisplayId !== displayId) {
       if (this.state.controlling && (this.state.caps.windowDisplay || this.state.caps.multiDisplay)) {
         const lease = this.session.lease;
-        await this.switchDisplay(fallbackDisplayId);
+        const switched = await this.switchDisplay(fallbackDisplayId);
         if (
           this.disposed ||
           !this.scope.active ||
           this.state.closing ||
+          this.scope.generation !== generation
+        )
+          return;
+        if (switched.status === 'reconnected') {
+          await switched.released;
+          if (
+            this.disposed ||
+            !this.scope.active ||
+            this.state.closing ||
+            this.scope.generation !== generation ||
+            this.epoch !== switched.epoch ||
+            this.state.displayId !== fallbackDisplayId
+          )
+            return;
+        } else if (
+          switched.status !== 'switched' ||
           !lease ||
           this.session.lease !== lease ||
           lease.display.id !== fallbackDisplayId
+        ) {
+          return;
+        }
+      } else {
+        const epoch = this.epoch;
+        await this.session.stop(false).catch(() => {});
+        if (
+          this.disposed ||
+          !this.scope.active ||
+          this.state.closing ||
+          this.scope.generation !== generation ||
+          this.epoch !== epoch
         )
           return;
-      } else {
-        await this.session.stop(false).catch(() => {});
-        if (this.disposed || !this.scope.active || this.state.closing) return;
         this.reconnectDisplay(fallbackDisplayId);
       }
     }
@@ -1108,9 +1138,17 @@ export class DesktopViewerController {
       this.showWindowHint(hint.id);
     else void this.switchDisplay(hint.id, hint.serial);
   }
-  private async switchDisplay(displayId: string, serial?: number): Promise<void> {
+  private async switchDisplay(
+    displayId: string,
+    serial?: number,
+  ): Promise<
+    | { status: 'switched' }
+    | { status: 'reconnected'; epoch: number; released: Promise<void> }
+    | { status: 'failed' }
+  > {
     const lease = this.session.lease;
-    if (!lease || this.state.controlPending || this.state.closing || this.displaySwitching) return;
+    if (!lease || this.state.controlPending || this.state.closing || this.displaySwitching)
+      return { status: 'failed' };
     const previousDisplayId = lease.display.id;
     this.displaySwitching = true;
     this.showWindowHint(null);
@@ -1118,11 +1156,14 @@ export class DesktopViewerController {
     if (serial === undefined) this.publish({ displayId, displayChangeFailed: false });
     try {
       const next = await this.session.switchDisplay(displayId, serial);
-      if (this.session.lease !== lease) return;
+      if (this.session.lease !== lease) return { status: 'failed' };
       if (!next) {
-        if (serial === undefined) this.reconnectDisplay(displayId);
-        else this.showWindowHint(displayId);
-        return;
+        if (serial === undefined) {
+          const fallback = this.reconnectDisplay(displayId);
+          return { status: 'reconnected', ...fallback };
+        }
+        this.showWindowHint(displayId);
+        return { status: 'failed' };
       }
       this.hostMode = null;
       this.cancelWindowResize();
@@ -1138,8 +1179,9 @@ export class DesktopViewerController {
       });
       if (!next.videoKept) this.syncControl();
       this.applyDisplay(next.display, true, false, next.videoKept);
+      return { status: 'switched' };
     } catch (error) {
-      if (this.session.lease !== lease) return;
+      if (this.session.lease !== lease) return { status: 'failed' };
       if (error instanceof Error && error.message === 'DESKTOP_DISPLAY_BUSY') {
         if (
           serial === undefined &&
@@ -1150,13 +1192,18 @@ export class DesktopViewerController {
           this.publish({ displayId: previousDisplayId });
         }
         this.showWindowHint(displayId);
+        return { status: 'failed' };
       } else if (
         serial === undefined &&
         error instanceof Error &&
         error.message === 'DESKTOP_INPUT_UNSUPPORTED'
-      )
-        this.reconnectDisplay(displayId);
-      else this.fail(error, 'input');
+      ) {
+        const fallback = this.reconnectDisplay(displayId);
+        return { status: 'reconnected', ...fallback };
+      } else {
+        this.fail(error, 'input');
+        return { status: 'failed' };
+      }
     } finally {
       this.displaySwitching = false;
       const queued = this.queuedDisplaySwitch;
@@ -1180,13 +1227,15 @@ export class DesktopViewerController {
       }
     }
   }
-  private reconnectDisplay(displayId: string): void {
-    this.cancel(true);
+  private reconnectDisplay(displayId: string): { epoch: number; released: Promise<void> } {
+    const released = this.cancel(true);
+    const epoch = this.epoch;
     this.videoRoute.restart();
     this.resuming = false;
     this.pendingDisplayId = displayId;
     this.publish({ displayId });
     void this.connect();
+    return { epoch, released };
   }
   settings(patch: Partial<RemoteDesktopVideoSettings>): void {
     this.publish({ settings: { ...this.state.settings, ...patch } });

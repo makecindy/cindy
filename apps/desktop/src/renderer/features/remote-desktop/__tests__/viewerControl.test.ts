@@ -417,6 +417,80 @@ it('keeps displayId synced on queued switch videoKept:false, rolls back busy que
   expect(openDisplay).not.toHaveBeenCalled();
 });
 
+it('completes active-display detachment after reconnect fallback once the old lease stops, and aborts if superseded', async () => {
+  const linuxMultiCaps = {
+    ...multiDisplayCaps,
+    multiDisplay: true as const,
+    windowDisplay: false,
+    displays: [
+      ...multiDisplayCaps.displays,
+      { id: 'three', name: 'Third', width: 1920, height: 1080 },
+    ],
+  };
+  const openDisplay = vi.fn(async () => {});
+  const current = await fixture(undefined, false, {
+    caps: linuxMultiCaps,
+    api: { openDisplay },
+  });
+  present();
+
+  const originalRequest = current.api.request;
+  let releaseStop = deferred<{ ok: true }>();
+  let leaseCounter = 1;
+  vi.spyOn(current.api, 'request').mockImplementation((generation, request) => {
+    if (request.op === 'stop') return releaseStop.promise;
+    if (request.op === 'start') {
+      const display =
+        linuxMultiCaps.displays.find((item) => item.id === request.displayId) ??
+        linuxMultiCaps.displays[0];
+      return Promise.resolve({
+        lease: `lease-${++leaseCounter}`,
+        display,
+        controlling: request.control === true,
+      });
+    }
+    return originalRequest(generation, request);
+  });
+
+  current.switchDisplay.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_INPUT_UNSUPPORTED'));
+  const detachUnsupported = controller.detachDisplay('one', 'two', { screenX: 400, screenY: 180 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot.displayId).toBe('two');
+  expect(openDisplay).not.toHaveBeenCalled();
+
+  releaseStop.resolve({ ok: true });
+  await detachUnsupported;
+  expect(openDisplay).toHaveBeenCalledExactlyOnceWith(1, 'one', { screenX: 400, screenY: 180 });
+
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'framePresented', epoch: `lease-${leaseCounter}`, displayRevision: 0 });
+  expect(snapshot).toMatchObject({ displayId: 'two', controlling: true });
+  openDisplay.mockClear();
+  releaseStop = deferred<{ ok: true }>();
+  current.switchDisplay.mockResolvedValueOnce(null);
+  const detachNull = controller.detachDisplay('two', 'one');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot.displayId).toBe('one');
+  expect(openDisplay).not.toHaveBeenCalled();
+
+  releaseStop.resolve({ ok: true });
+  await detachNull;
+  expect(openDisplay).toHaveBeenCalledExactlyOnceWith(1, 'two', undefined);
+
+  await vi.advanceTimersByTimeAsync(0);
+  runtime.post?.({ type: 'framePresented', epoch: `lease-${leaseCounter}`, displayRevision: 0 });
+  expect(snapshot).toMatchObject({ displayId: 'one', controlling: true });
+  openDisplay.mockClear();
+  releaseStop = deferred<{ ok: true }>();
+  current.switchDisplay.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_INPUT_UNSUPPORTED'));
+  const detachSuperseded = controller.detachDisplay('one', 'two');
+  await vi.advanceTimersByTimeAsync(0);
+  controller.selectDisplay('three');
+  releaseStop.resolve({ ok: true });
+  await detachSuperseded;
+  expect(openDisplay).not.toHaveBeenCalled();
+});
+
 it('waits for the new video attempt before accepting input on the switched display', async () => {
   const current = await fixture(undefined, false, { caps: multiDisplayCaps });
   const request = vi.spyOn(current.api, 'request');
