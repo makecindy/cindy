@@ -107,6 +107,7 @@ export class RemoteViewerConnection {
         audioOwner?: boolean;
       };
       onDisplayChanged?(): void;
+      onPreferencesChanged?(): void;
     },
   ) {}
   get currentDisplay(): { id: string; name: string } | null {
@@ -144,8 +145,14 @@ export class RemoteViewerConnection {
     const safetyChanged =
       value.privacyScreen !== this.preferencesValue.privacyScreen ||
       value.hostMute !== this.preferencesValue.hostMute;
+    const lifecycleChanged =
+      value.lockOnExit !== this.preferencesValue.lockOnExit ||
+      value.idleTimeoutMinutes !== this.preferencesValue.idleTimeoutMinutes;
     this.preferencesValue = { ...value };
     if (safetyChanged) this.safetyState.invalidate(false);
+    if (lifecycleChanged && this.lease && this.active) {
+      void this.request(this.generation, { op: 'heartbeat', lease: this.lease });
+    }
   }
   bind(target: RemoteViewerTarget): void {
     const owner = this.deps.owner();
@@ -191,6 +198,7 @@ export class RemoteViewerConnection {
           }
         : {}),
       ...(siblings?.audioOwner !== undefined ? { audioOwner: siblings.audioOwner } : {}),
+      ...(this.target ? { preferences: { ...this.preferencesValue } } : {}),
     };
   }
   setActive(active: boolean): void {
@@ -703,6 +711,7 @@ export class RemoteViewerConnection {
         value.hostMute !== this.preferencesValue.hostMute;
       this.preferencesValue = value;
       if (safetyChanged) this.safetyState.invalidate(false);
+      this.deps.onPreferencesChanged?.();
       if (
         (patch.lockOnExit !== undefined || patch.idleTimeoutMinutes !== undefined) &&
         this.lease

@@ -107,6 +107,7 @@ export interface RemoteViewerState {
   activateDisplayId?: string;
   activateDisplaySeq?: number;
   audioOwner?: boolean;
+  preferences?: RemoteViewerPreferences;
 }
 export type RemoteViewerReply = { ok: true; result: unknown } | { ok: false; code: string };
 export interface RemoteViewerPreferences {

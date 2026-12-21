@@ -499,11 +499,59 @@ export class DesktopViewerController {
       const nextAudioOwner = scope.audioOwner ?? true;
       const audioOwnerChanged = nextAudioOwner !== this.state.audioOwner;
       if (audioOwnerChanged) patch.audioOwner = nextAudioOwner;
+      const prevPrefs = this.state.preferences;
+      const nextPrefs = scope.preferences;
+      const prefsChanged = Boolean(
+        nextPrefs &&
+          (nextPrefs.audio !== prevPrefs.audio ||
+            nextPrefs.privacyScreen !== prevPrefs.privacyScreen ||
+            nextPrefs.hostMute !== prevPrefs.hostMute ||
+            nextPrefs.clipboardSync !== prevPrefs.clipboardSync ||
+            nextPrefs.lockOnExit !== prevPrefs.lockOnExit ||
+            nextPrefs.idleTimeoutMinutes !== prevPrefs.idleTimeoutMinutes ||
+            nextPrefs.connectionRoute !== prevPrefs.connectionRoute),
+      );
+      const prefAudioChanged = Boolean(nextPrefs && nextPrefs.audio !== this.state.settings.audio);
+      const prefRouteChanged = Boolean(
+        nextPrefs && nextPrefs.connectionRoute !== prevPrefs.connectionRoute,
+      );
+      const prefClipboardChanged = Boolean(
+        nextPrefs && nextPrefs.clipboardSync !== prevPrefs.clipboardSync,
+      );
+      const prefSafetyChanged = Boolean(
+        nextPrefs &&
+          (nextPrefs.privacyScreen !== prevPrefs.privacyScreen ||
+            nextPrefs.hostMute !== prevPrefs.hostMute),
+      );
+      if (prefsChanged && nextPrefs) {
+        this.preferenceRevision++;
+        patch.preferences = { ...nextPrefs };
+        if (prefAudioChanged) {
+          patch.settings = { ...this.state.settings, audio: nextPrefs.audio };
+        }
+        if (prefRouteChanged && nextPrefs.connectionRoute === 'direct') {
+          patch.turnAvailable = null;
+        }
+      }
       if (Object.keys(patch).length > 0) this.publish(patch);
       if (nextHasSiblings && this.state.windowTarget) this.showWindowHint(null);
-      if (audioOwnerChanged && this.state.settings.audio && this.state.caps?.systemAudio === true) {
+      if (prefClipboardChanged && nextPrefs) {
+        this.runtime.receive({ type: 'fileClipboard', enabled: nextPrefs.clipboardSync });
+      }
+      if (prefRouteChanged) {
+        this.media.resetPlan();
+        this.videoRoute.rebuild();
+      }
+      if (
+        (audioOwnerChanged && this.state.settings.audio && this.state.caps?.systemAudio === true) ||
+        (prefAudioChanged && this.state.caps?.systemAudio === true) ||
+        prefRouteChanged
+      ) {
         this.pendingSettings = true;
         this.applySettings();
+      }
+      if (prefSafetyChanged) {
+        void this.refreshSafety();
       }
       if (
         scope.activateDisplaySeq &&
@@ -556,7 +604,12 @@ export class DesktopViewerController {
       credential: null,
       credentialBusy: false,
       credentialNotice: null,
-      preferences: { ...DEFAULT_VIEWER_PREFERENCES },
+      preferences: scope.preferences
+        ? { ...scope.preferences }
+        : { ...DEFAULT_VIEWER_PREFERENCES },
+      ...(scope.preferences
+        ? { settings: { ...this.state.settings, audio: scope.preferences.audio } }
+        : {}),
       turnAvailable: null,
       window: null,
       screen: null,

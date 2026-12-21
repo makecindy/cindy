@@ -1947,3 +1947,48 @@ it('waits for the newest paste gate before starting copy sync when another paste
   expect(clipboardSync).toHaveBeenCalledTimes(2);
   expect(clipboardSync).toHaveBeenLastCalledWith(1, 'copy');
 });
+
+it('applies synchronized preferences pushed via active scope updates without re-saving', async () => {
+  let emitActive!: Parameters<RemoteDesktopViewerApi['onActive']>[0];
+  const safety = vi.fn(async () => idle);
+  const preferences = vi.fn(async () => ({ ...DEFAULT_VIEWER_PREFERENCES }));
+  await fixture(undefined, false, {
+    caps: { ...multiDisplayCaps, systemAudio: true, hostMute: true },
+    api: {
+      onActive: (callback) => {
+        emitActive = callback;
+        return () => {};
+      },
+      safety,
+      preferences,
+    },
+  });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  safety.mockClear();
+  preferences.mockClear();
+  runtime.receive.mockClear();
+
+  const updated = {
+    ...DEFAULT_VIEWER_PREFERENCES,
+    hostMute: true,
+    audio: false,
+    clipboardSync: false,
+    connectionRoute: 'relay' as const,
+  };
+  emitActive({
+    generation: 1,
+    active: true,
+    target: { deviceId: 'host', name: 'Computer' },
+    hasSiblingWindows: true,
+    preferences: updated,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(snapshot.preferences).toEqual(updated);
+  expect(snapshot.settings.audio).toBe(false);
+  expect(preferences).not.toHaveBeenCalled();
+  expect(safety).toHaveBeenCalledTimes(1);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'fileClipboard', enabled: false });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'videoSettings', audio: false });
+});

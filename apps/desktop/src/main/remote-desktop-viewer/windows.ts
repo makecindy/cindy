@@ -314,7 +314,7 @@ export class RemoteDesktopViewerWindows {
     const displayLabel = multi ? entry.connection.displayName() : null;
     return [target?.name, displayLabel, t('remoteDesktop.title')].filter(Boolean).join(' · ');
   }
-  private syncPeerGroup(deviceId?: string | null): void {
+  private syncPeerGroup(deviceId?: string | null, skipSendEntry?: Entry): void {
     if (!deviceId) return;
     const group = this.activeDesktopEntries(deviceId);
     this.normalizeGroupOwnership(deviceId, group);
@@ -322,9 +322,14 @@ export class RemoteDesktopViewerWindows {
     for (const member of group) {
       const title = this.nativeTitleFor(member);
       const snapshot = member.connection.snapshot();
-      const signature = `${title}|${snapshot.windowRole ?? 'primary'}|${snapshot.dropTarget ?? false}|${snapshot.audioOwner ?? true}|${snapshot.hasSiblingWindows ?? false}|${(snapshot.ownedDisplays ?? []).join(',')}|${(snapshot.siblingDisplays ?? []).join(',')}|${snapshot.activateDisplaySeq ?? 0}:${snapshot.activateDisplayId ?? ''}`;
+      const prefs = snapshot.preferences;
+      const prefSig = prefs
+        ? `${prefs.audio}:${prefs.privacyScreen}:${prefs.hostMute}:${prefs.clipboardSync}:${prefs.lockOnExit}:${prefs.idleTimeoutMinutes}:${prefs.connectionRoute}`
+        : '';
+      const signature = `${title}|${snapshot.windowRole ?? 'primary'}|${snapshot.dropTarget ?? false}|${snapshot.audioOwner ?? true}|${snapshot.hasSiblingWindows ?? false}|${(snapshot.ownedDisplays ?? []).join(',')}|${(snapshot.siblingDisplays ?? []).join(',')}|${snapshot.activateDisplaySeq ?? 0}:${snapshot.activateDisplayId ?? ''}|${prefSig}`;
       if (member.lastGroupSignature === signature) continue;
       member.lastGroupSignature = signature;
+      if (member === skipSendEntry) continue;
       const win = member.window;
       if (!win || win.isDestroyed()) continue;
       try {
@@ -973,6 +978,7 @@ export class RemoteDesktopViewerWindows {
             candidate.connection.applyExternalPreferences(saved);
           }
         }
+        this.syncPeerGroup(device, entry);
         return saved;
       },
       resolution: readViewerResolution,
@@ -987,6 +993,7 @@ export class RemoteDesktopViewerWindows {
       },
       siblingState: () => this.siblingStateFor(entry),
       onDisplayChanged: () => this.syncPeerGroup(entry.connection.target?.deviceId),
+      onPreferencesChanged: () => this.syncPeerGroup(entry.connection.target?.deviceId, entry),
       channel: (generation, id, request) => {
         const win = entry.window;
         if (!win || win.isDestroyed()) return false;

@@ -1299,3 +1299,112 @@ it('closes Windows sibling windows on privacyScreen toggle and orders stops befo
     { op: 'stop', lease: 'lease-1', lockScreen: true },
   ]);
 });
+
+it('pushes synchronized preferences to sibling renderers bidirectionally and syncs sibling heartbeats', async () => {
+  const sender: any = { id: 103 };
+  let leaseCount = 0;
+  vi.mocked(remoteInvoke).mockImplementation(async (...args: any[]) => {
+    args[3]?.preSend?.();
+    fixture.calls.push(args);
+    const req = args[2][0];
+    if (req.op === 'capabilities') {
+      return {
+        ok: true,
+        result: {
+          enabled: true,
+          platform: 'darwin',
+          multiDisplay: true,
+          hostMute: true,
+          lockOnExit: true,
+          displays: [
+            { id: 'd1', name: 'Left', width: 1920, height: 1080 },
+            { id: 'd2', name: 'Right', width: 1920, height: 1080 },
+          ],
+        },
+      };
+    }
+    if (req.op === 'start') {
+      leaseCount += 1;
+      return {
+        ok: true,
+        result: {
+          lease: `lease-${leaseCount}`,
+          display: {
+            id: req.displayId,
+            name: req.displayId === 'd1' ? 'Left' : 'Right',
+            width: 1920,
+            height: 1080,
+          },
+          controlling: true,
+        },
+      };
+    }
+    return { ok: true, result: { controlling: true } };
+  });
+
+  manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+  manager.register();
+  manager.open(sender, { deviceId: 'host-mac', name: 'Mac Mini' });
+  const win1 = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win1);
+  call(REMOTE_VIEWER.PRESENTED, win1);
+  const state1 = call(REMOTE_VIEWER.STATE, win1);
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, {
+    op: 'start',
+    displayId: 'd1',
+    multiDisplay: true,
+  });
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
+  const win2 = fixture.windows[1];
+  call(REMOTE_VIEWER.READY, win2);
+  call(REMOTE_VIEWER.PRESENTED, win2);
+  const state2 = call(REMOTE_VIEWER.STATE, win2);
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, {
+    op: 'start',
+    displayId: 'd2',
+    multiDisplay: true,
+  });
+
+  win1.webContents.send.mockClear();
+  win2.webContents.send.mockClear();
+
+  await call(REMOTE_VIEWER.PREFERENCES, win1, state1.generation, { hostMute: true });
+  const win2ActiveCalls = win2.webContents.send.mock.calls.filter(
+    ([channel]: [string]) => channel === REMOTE_VIEWER.ACTIVE,
+  );
+  expect(win2ActiveCalls).toHaveLength(1);
+  expect(win2ActiveCalls[0][1].preferences.hostMute).toBe(true);
+  expect(call(REMOTE_VIEWER.STATE, win2).preferences.hostMute).toBe(true);
+  expect(
+    win1.webContents.send.mock.calls.filter(
+      ([channel]: [string]) => channel === REMOTE_VIEWER.ACTIVE,
+    ),
+  ).toHaveLength(0);
+
+  win1.webContents.send.mockClear();
+  win2.webContents.send.mockClear();
+
+  await call(REMOTE_VIEWER.PREFERENCES, win2, state2.generation, { hostMute: false });
+  const win1ActiveCalls = win1.webContents.send.mock.calls.filter(
+    ([channel]: [string]) => channel === REMOTE_VIEWER.ACTIVE,
+  );
+  expect(win1ActiveCalls).toHaveLength(1);
+  expect(win1ActiveCalls[0][1].preferences.hostMute).toBe(false);
+  expect(call(REMOTE_VIEWER.STATE, win1).preferences.hostMute).toBe(false);
+
+  fixture.calls.length = 0;
+  win2.webContents.send.mockClear();
+  await call(REMOTE_VIEWER.PREFERENCES, win1, state1.generation, { lockOnExit: true });
+  await vi.waitFor(() => {
+    expect(
+      fixture.calls.some(
+        ([, , [req]]) =>
+          req.op === 'heartbeat' && req.lease === 'lease-2' && req.lockOnExit === true,
+      ),
+    ).toBe(true);
+  });
+  expect(call(REMOTE_VIEWER.STATE, win2).preferences.lockOnExit).toBe(true);
+});
