@@ -154,6 +154,20 @@ it('keeps a silently completed task out of Pending from its persisted last-turn 
   expect(taskInboxSection({ lastTurnInboxPolicy: 'bogus' as never }, idle, now)).toBe('inbox');
 });
 
+it('does not create a pending delivery on a first silent run or from a user send alone', () => {
+  const sent = '2026-12-17T02:59:00Z';
+  const now = Date.parse('2026-12-17T03:00:00Z');
+  const idle = { running: false, waiting: false, following: true };
+  const first = { status: 'active', inboxHandledAt: null, lastActivityAt: null };
+  const silent = { ...first, lastTurnInboxPolicy: 'silent' as const };
+  expect(taskInboxSection(first, { ...idle, turnInboxPolicy: 'silent' }, now)).toBeNull();
+  expect(taskInboxSection(silent, { ...idle, projectMuted: true, unread: true }, now)).toBeNull();
+  expect(taskInboxSection({ ...silent, userSendAt: sent }, idle, now)).toBeNull();
+  expect(taskInboxSection({ ...silent, userSendAt: sent, lastActivityAt: sent }, idle, now)).toBeNull();
+  expect(taskInboxSection({ ...silent, lastActivityAt: 'invalid' }, idle, now)).toBeNull();
+  expect(taskInboxSection({ ...silent, lastActivityAt: sent, inboxHandledAt: undefined }, idle, now)).toBeNull();
+});
+
 it('preserves an unhandled non-silent delivery when a later silent round completes', () => {
   const now = Date.parse('2026-12-17T03:00:00Z');
   const task = {
@@ -167,7 +181,15 @@ it('preserves an unhandled non-silent delivery when a later silent round complet
     quietRun: true,
     projectMuted: true,
   };
-  expect(taskInboxSection(task, signals, now)).toBe('inbox');
+  const previous = { ...task, lastTurnInboxPolicy: 'notify' as const, userSendAt: '2026-12-17T02:58:00Z' };
+  for (const unread of [true, false]) {
+    const idle = { running: false, waiting: false, unread };
+    expect(taskInboxSection(previous, idle, now)).toBe('inbox');
+    expect(taskInboxSection(previous, { ...idle, turnInboxPolicy: 'silent' }, now)).toBe('inbox');
+    expect(taskInboxSection(task, { ...signals, unread }, now)).toBe('inbox');
+  }
+  expect(taskInboxSection({ ...task, inboxHandledAt: '2026-12-17T02:58:00Z' }, signals, now)).toBe('inbox');
+  expect(taskInboxSection({ ...task, inboxHandledAt: task.lastActivityAt }, signals, now)).toBeNull();
   expect(taskInboxSection({ ...task, inboxHandledAt: '2026-12-17T03:00:00Z' }, signals, now)).toBeNull();
   expect(taskInboxSection(task, { ...signals, teammate: true }, now)).toBeNull();
 });

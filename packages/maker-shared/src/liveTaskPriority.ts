@@ -83,11 +83,14 @@ export function taskInboxSection(
   if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
   if (signals.waiting) return 'inbox';
   if (signals.running) return 'working';
+  if (signals.teammate) return null;
   const turnInboxPolicy = signals.turnInboxPolicy ?? parseTurnInboxPolicy(task.lastTurnInboxPolicy);
-  const hasUnhandledInboxDelivery = task.inboxHandledAt !== undefined && !taskInboxHandled(task);
-  if (!signals.teammate && turnInboxPolicy === 'silent' && hasUnhandledInboxDelivery) return 'inbox';
-  if (signals.teammate || turnInboxPolicy === 'silent' ||
-      (signals.projectMuted && turnInboxPolicy !== 'notify')) return null;
+  if (turnInboxPolicy === 'silent') {
+    const activityAt = Date.parse(task.lastActivityAt ?? '');
+    if (!Number.isFinite(activityAt) || (task.userSendAt && activityAt <= Date.parse(task.userSendAt))) return null;
+    return taskInboxHandled(task) ? null : 'inbox';
+  }
+  if (signals.projectMuted && turnInboxPolicy !== 'notify') return null;
   if (signals.unread) return 'inbox';
   if (isHandledImTask(task)) return 'archived';
   if (signals.quietRun) return 'working';
