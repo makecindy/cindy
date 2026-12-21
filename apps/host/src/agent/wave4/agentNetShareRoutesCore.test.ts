@@ -9,6 +9,7 @@ import type { ProviderShareApi } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import { createProviderShareAliasApi } from '../../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
+import { createHostSharedTaskApi } from '../../shared-tasks.js';
 import { createHostAgentNetShareRoutes, type HostAgentNetShareRoutesInput } from './agentNetShareRoutesCore.js';
 
 const codec = {
@@ -35,7 +36,9 @@ function fixture(overrides: Partial<HostAgentNetShareRoutesInput['network']> = {
   const open = () => createHostAgentNetShareRoutes({ profile, owner: 'owner', device: 'device-a', codec, network, check });
   const file = (version: 2 | 3) => ownerScopedPath(profile, 'owner', 'device-link-relay', 'agent-net', `sharing-v${version}.enc`);
   const saved = (version: 2 | 3) => fs.existsSync(file(version)) ? JSON.parse(codec.decrypt(fs.readFileSync(file(version), 'utf8'))) : null;
-  return { open, saved, file, network, requests: () => requests, revoke: () => { allowed = false; },
+  const sharedTasks = () => createHostSharedTaskApi(profile, 'owner', 'device-a', codec,
+    { ...network, legacyRequest: async () => { requests++; throw new Error('legacy'); } }, check);
+  return { open, sharedTasks, saved, file, network, requests: () => requests, revoke: () => { allowed = false; },
     cleanup: () => fs.rmSync(profile, { recursive: true, force: true }) };
 }
 
@@ -151,7 +154,7 @@ function legacyApi(calls: string[]): ProviderShareApi {
   return new Proxy({}, { get: (_, name: string) => record(name) }) as ProviderShareApi;
 }
 
-test('provider share commands route by alias through the shared alias api', async t => {
+test('provider share commands route by alias, and a retired guest can still reach its share to rejoin', async t => {
   const f = fixture();
   t.after(f.cleanup);
   const routes = f.open(), calls: string[] = [], failures: string[] = [];
@@ -162,11 +165,15 @@ test('provider share commands route by alias through the shared alias api', asyn
   }));
   await api.reject('req-legacy');
   assert.deepEqual(calls, ['reject']);
-  await assert.rejects(api.reject('req-1'), /PERMISSION_DENIED/);
-  assert.deepEqual(failures, ['PERMISSION_DENIED']);
+  await assert.rejects(api.reject('req-1'));
+  assert.equal(failures.length, 1);
+  assert.notEqual(failures[0], 'PERMISSION_DENIED');
+  const sent = f.requests();
+  assert.ok(sent > 0);
   await assert.rejects(api.setMember('member-1', 'pause'), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
   assert.deepEqual(calls, ['reject']);
-  assert.equal(f.requests(), 0);
+  assert.equal(f.requests(), sent);
+  assert.throws(() => routes.business(routes.route('provider-share', 'share-1')!, { refuseRetired: true }), /PERMISSION_DENIED/);
 });
 
 test('createLink refuses before any request or write when Agent-Net is required but not ready', async t => {
@@ -182,4 +189,12 @@ test('createLink refuses before any request or write when Agent-Net is required 
   assert.equal(f.requests(), 0);
   assert.equal(f.saved(2), null);
   assert.equal(f.saved(3), null);
+});
+
+test('shared tasks still refuse a retired route before any request', async t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  f.open().remember({ ...base, kind: 'shared-task', guest: true, memberId: 'member-1', seed, retired: true });
+  await assert.rejects(f.sharedTasks().tasks.get('share-1'), /PERMISSION_DENIED/);
+  assert.equal(f.requests(), 0);
 });

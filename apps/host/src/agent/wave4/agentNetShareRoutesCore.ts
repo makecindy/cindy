@@ -141,9 +141,9 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
   function identity(version: Version) {
     return identityFromSeed('cindy-agent-net/sharing-business/2', load(version).seed, device);
   }
-  function business(target: AgentNetSharingRoute) {
+  function business(target: AgentNetSharingRoute, options: { refuseRetired?: boolean } = {}) {
     guardRoute(target);
-    if (target.retired) throw new Error('PERMISSION_DENIED');
+    if (options.refuseRetired && target.retired) throw new Error('PERMISSION_DENIED');
     const doc = load(target.v);
     const member = target.memberId || target.guest ? null : pinnedMember(target);
     if (target.v === 3 && !target.guest && !target.memberId && !member) throw new Error('AGENT_NET_SHARING_MEMBER_UNAVAILABLE');
@@ -189,7 +189,9 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
 
   function providerShareAliasPorts(legacy: ProviderShareApi, extra: HostProviderShareAliasExtras): ProviderShareAliasPorts {
     const kind = 'provider-share';
-    const captureScope = extra.captureScope ?? (() => ({ isCurrent() { check(); return true; } }));
+    const captureScope = extra.captureScope ?? (() => ({ isCurrent() {
+      try { check(); return true; } catch { return false; }
+    } }));
     const scoped = (target: AgentNetSharingRoute) => createProviderShareApi({ captureScope, async request(path, options) {
       if (!options.isCurrent()) throw new ProviderShareScopeChangedError();
       try { return await request(target, path, options); } catch (error) { extra.failed(error); }

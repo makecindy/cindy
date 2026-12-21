@@ -15,7 +15,8 @@ export type { HostSharingNetwork };
 export function createHostSharedTaskApi(profile: string, owner: string, device: string, codec: SharingVaultCodec,
   net: HostSharingNetwork, check: () => void, journalIds: () => Promise<string[]> = async () => []) {
   const vault = createHostAgentNetShareRoutes({ profile, owner, device, codec, network: net, check });
-  const { pinnedMember, business } = vault;
+  const { pinnedMember } = vault;
+  const business = (r: AgentNetSharingRoute) => vault.business(r, { refuseRetired: true });
   const routes = () => vault.routes('shared-task');
   const routeFor = (id: string) => vault.route('shared-task', id) ?? undefined;
   const remember = (r: AgentNetSharingRoute) => { vault.remember(r, { newAdmission: true }); };
