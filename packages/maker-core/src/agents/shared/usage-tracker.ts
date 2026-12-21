@@ -308,9 +308,14 @@ export class UsageTracker {
       if (typeof turnUsage.costUsd === 'number') {
         this.cumulativeCostUsd = turnUsage.costUsd;
       }
+      const emptyUsage = turnUsage.inputTokens === 0 && turnUsage.outputTokens === 0 &&
+        cacheRead === 0 && cacheCreate === 0;
+      const preserveMeasuredContext = emptyUsage && this.contextMeasured &&
+        this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate > 0;
       if (
-        turnUsage.replaceLastApi ??
-        (this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)
+        (turnUsage.replaceLastApi ??
+          (this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)) &&
+        !preserveMeasuredContext
       ) {
         this.lastApi.input = turnUsage.inputTokens;
         this.lastApi.cacheRead = cacheRead;

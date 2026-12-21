@@ -532,7 +532,11 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     }
   });
 
-  it.each([0, 320_000])('still reports measured context (%s tokens) when stopping after API usage', async (inputTokens) => {
+  it.each([
+    [0, undefined, 0],
+    [320_000, undefined, 320_000],
+    [320_000, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, 320_000],
+  ] as const)('still reports measured context (%i tokens) when stopping after API usage (%s)', async (inputTokens, stopUsage, expectedContextTokens) => {
     const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
       resumeSessionId: 'fb-1008-resumed',
       resolveModelContextLimit: () => 1_048_576,
@@ -549,10 +553,10 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       });
       await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'measured usage');
       await handle.requestGracefulStop?.();
-      stream.emit({ ...turnResult('stopped'), usage: undefined });
+      stream.emit({ ...turnResult('stopped'), usage: stopUsage });
       await waitFor(() => events.some(isProductTerminal), 'stop terminal');
       const status = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
-      expect(status?.data).toMatchObject({ contextTokens: inputTokens, contextWindow: 1_048_576, isRunning: false });
+      expect(status?.data).toMatchObject({ contextTokens: expectedContextTokens, contextWindow: 1_048_576, isRunning: false });
     } finally {
       stream.end();
       await handle.close();
