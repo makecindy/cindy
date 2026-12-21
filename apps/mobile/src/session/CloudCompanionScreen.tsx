@@ -52,6 +52,7 @@ import { staleCompanionChatCount } from './teammateNavigation';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { TEAMMATE_COLLECTION_ID, useTeammateRoster } from './useTeammateRoster';
 import { reuseJsonSnapshot } from '@/utils/reuseJsonSnapshot';
+import { usePartnerConversationVisit } from './partnerConversationVisits';
 
 const PRESENCE_DOT = 6;
 const REPLY_AVATAR_GAP = 10;
@@ -101,6 +102,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const name = actor?.name || title;
   const currentHome = actor?.homeDeviceId ?? deviceId;
   const room = useCloudCompanionRoom(actorId, name, true);
+  usePartnerConversationVisit({ enabled: focused, userId: user?.id ?? '', deviceId, botId });
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const cached = cachedBotItem(user?.id ?? '', TEAMMATE_COLLECTION_ID, deviceId, botId);
   const imageUrl = useMemo(() => {

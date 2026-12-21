@@ -80,6 +80,18 @@ export function partnerSessionIdentityKey(
   return `${session.deviceLinkDeviceId ?? ''}:${session.id}`;
 }
 
+export function partnerTaskCompletionKey(
+  session: Pick<PartnerTaskSessionLike, 'id' | 'deviceLinkDeviceId' | 'lastTurnEndedAt'>,
+  activityAtMs: number,
+): string {
+  const endedAt = session.lastTurnEndedAt;
+  const endedAtMs = typeof endedAt === 'number' ? endedAt : typeof endedAt === 'string' ? Date.parse(endedAt) : NaN;
+  return JSON.stringify([
+    session.deviceLinkDeviceId ?? '', session.id,
+    Number.isFinite(endedAtMs) ? endedAtMs : activityAtMs,
+  ]);
+}
+
 function partnerActiveTaskRank(
   item: Pick<ClassifiedPartnerTask<PartnerTaskSessionLike>, 'status' | 'unreadDone'>,
 ): number {
@@ -250,12 +262,7 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     else if (item.status === 'error') errorCount += 1;
     else if (item.unreadDone) {
       unreadDoneCount += 1;
-      const endedAt = item.session.lastTurnEndedAt;
-      const endedAtMs = typeof endedAt === 'number' ? endedAt : typeof endedAt === 'string' ? Date.parse(endedAt) : NaN;
-      unreadDoneKeys.push(JSON.stringify([
-        item.session.deviceLinkDeviceId ?? '', item.session.id,
-        Number.isFinite(endedAtMs) ? endedAtMs : item.activityAtMs,
-      ]));
+      unreadDoneKeys.push(partnerTaskCompletionKey(item.session, item.activityAtMs));
     }
   }
 

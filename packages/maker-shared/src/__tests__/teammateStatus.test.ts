@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   aggregateTeammateStatus,
   partnerTaskDoneAckKey,
+  partnerTaskRelayReadKey,
+  partnerTaskTurnSeenKey,
   hasUnacknowledgedPartnerTaskDone,
   mergeTeammateTaskStatus,
   isRelevantBotGroupFailure,
@@ -63,6 +65,22 @@ describe('teammate avatar status', () => {
     ).toBe('running');
     expect(hasUnacknowledgedPartnerTaskDone(baseSummary, taskDoneAck)).toBe(false);
     expect(hasUnacknowledgedPartnerTaskDone({ ...baseSummary, unreadDoneKeys: ['task:2000'] }, taskDoneAck)).toBe(true);
+  });
+
+  it('treats a completion whose result was read in the partner conversation as seen, without hiding waits, errors, work or unread', () => {
+    const doneKey = JSON.stringify(['mac', 'report', 3_000]);
+    const summary = { sidebarTasks: [{}], workingCount: 0, unreadDoneCount: 1, unreadDoneKeys: [doneKey], awaitingCount: 0, errorCount: 0 };
+    const relayRead = { [partnerTaskRelayReadKey('mac', 'report')]: 1_000 };
+    const taskDoneAck = { partnerKey: 'helper', acknowledgements: relayRead };
+    expect(mergeTeammateTaskStatus('idle', summary, 'bot', { taskDoneAck })).toBe('idle');
+    expect(mergeTeammateTaskStatus('unread', summary, 'bot', { taskDoneAck })).toBe('unread');
+    expect(mergeTeammateTaskStatus('idle', { ...summary, awaitingCount: 1 }, 'bot', { taskDoneAck })).toBe('awaiting');
+    expect(mergeTeammateTaskStatus('idle', { ...summary, errorCount: 1 }, 'bot', { taskDoneAck })).toBe('error');
+    expect(mergeTeammateTaskStatus('idle', { ...summary, workingCount: 1 }, 'bot', { taskDoneAck })).toBe('running');
+    expect(mergeTeammateTaskStatus('idle', { ...summary, unreadDoneKeys: [JSON.stringify(['mac', 'report', 500])] }, 'bot', { taskDoneAck })).toBe('done');
+    expect(mergeTeammateTaskStatus('idle', { ...summary, unreadDoneKeys: [JSON.stringify(['mac', 'other', 3_000])] }, 'bot', { taskDoneAck })).toBe('done');
+    const laterTurn = { partnerKey: 'helper', acknowledgements: { ...relayRead, [partnerTaskTurnSeenKey('mac', 'report')]: 2_000 } };
+    expect(mergeTeammateTaskStatus('idle', summary, 'bot', { taskDoneAck: laterTurn })).toBe('done');
   });
 
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {

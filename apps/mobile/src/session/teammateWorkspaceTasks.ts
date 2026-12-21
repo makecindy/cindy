@@ -78,7 +78,7 @@ export function mobileSessionIdentityKey(
   return partnerSessionIdentityKey(session);
 }
 
-function activityTimestampMs(session: RemoteSession): number {
+export function mobileSessionActivityAtMs(session: RemoteSession): number {
   const iso = getSessionListActivityAt(session);
   const parsed = iso ? Date.parse(iso) : NaN;
   if (Number.isFinite(parsed)) return parsed;
@@ -109,7 +109,7 @@ export function classifyMobileTeammateTasks(
 
     return {
       session,
-      activityAtMs: activityTimestampMs(session),
+      activityAtMs: mobileSessionActivityAtMs(session),
       signals: {
         hasPendingInteraction: hasPending,
         hasError,
