@@ -383,6 +383,37 @@ describe('provider share guest polling (characterization of the received-list po
     expect(state.requestReads.filter(id => id === 'stopped')).toHaveLength(2);
   });
 
+  it.each(['approved', 'rejected', 'expired'] as const)(
+    'reports %s only to the controller that accepted, without additional service reads',
+    async status => {
+      state.listed = [[]];
+      const settled = vi.fn();
+      guest.startProviderShareGuest({ changed: vi.fn(), settled });
+      await settle();
+      const expiresAt = new Date(Date.now() + 50_000).toISOString();
+      vi.mocked(api.sendRequest).mockResolvedValueOnce({
+        requestId: 'legacy-request', status: 'pending', pairingCode: '4712', expiresAt,
+      });
+      const link = 'https://device-link.test/provider-share/join#' + 'B'.repeat(43);
+      const input = { operation: 'status', requestId: 'legacy-request' };
+      await expect(guest.receiveRemoteProviderShare({ operation: 'accept', link }, 'phone')).resolves.toEqual({
+        status: 'pending', pairingCode: '4712', requestId: 'legacy-request', expiresAt,
+      });
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'pending' });
+      await expect(guest.receiveRemoteProviderShare(input, 'another-phone')).resolves.toEqual({ status: 'unknown' });
+      expect(state.requestReads).toEqual([]);
+      state.requests.set('legacy-request', [status]);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await settle();
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status });
+      expect(state.requestReads).toEqual(['legacy-request']);
+      expect(settled).toHaveBeenCalledOnce();
+      guest.stopProviderShareGuest();
+      guest.startProviderShareGuest({ changed: vi.fn(), settled });
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'unknown' });
+    },
+  );
+
   it('refreshes received shares immediately without polling when sendProviderShareRequest returns approved directly', async () => {
     const cross = await import('../providerShareCrossRegion');
     state.listed = [[], [share('m-direct', 'share-direct')]];

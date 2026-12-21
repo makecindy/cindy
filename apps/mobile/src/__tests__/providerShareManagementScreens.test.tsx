@@ -235,7 +235,9 @@ it('previews on the only reachable computer, accepts once on confirmation and re
 });
 
 it('sends the invitation only to the selected computer and shows the legacy pairing code', async () => {
-  mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({ status: 'pending', pairingCode: '4712' });
+  mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({
+    status: 'pending', pairingCode: '4712', requestId: 'legacy-request', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
   openInvitation([online, { ...online, deviceId: 'other' }]);
   fireEvent.click(await screen.findByText('Mac Studio (1)'));
   fireEvent.click(await screen.findByTestId('providerShare.accept'));
@@ -243,6 +245,40 @@ it('sends the invitation only to the selected computer and shows the legacy pair
   expect(mocks.invoke.mock.calls.map(call => call[0])).toEqual(['other', 'other']);
   expect(screen.queryByText('providerShare.link.approved')).toBeNull();
 });
+
+it.each(['approved', 'rejected', 'expired', 'withdrawn'] as const)(
+  'settles a legacy invitation on the phone when the computer reports %s',
+  async status => {
+    vi.useFakeTimers();
+    mocks.invoke.mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce({
+        status: 'pending', pairingCode: '4712', requestId: 'legacy-request',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      })
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status });
+    if (status === 'approved') mocks.invoke.mockResolvedValueOnce({ ready: true, shares: [] });
+    await act(async () => openInvitation());
+    await act(async () => fireEvent.click(screen.getByTestId('providerShare.accept')));
+    expect(screen.getByText('4712')).toBeDefined();
+    setAppState('background');
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    setAppState('active');
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.getByText('4712')).toBeDefined();
+    expect(mocks.invoke).toHaveBeenNthCalledWith(3, 'studio', PROVIDER_GROUP_REMOTE_CHANNEL,
+      [{ action: 'receive-share', operation: 'status', requestId: 'legacy-request' }],
+      expect.objectContaining({ noResultCache: true }));
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.getByText(status === 'approved' ? 'providerShare.link.approved' : 'providerShare.link.invalid')).toBeDefined();
+    expect(screen.queryByText('4712')).toBeNull();
+    if (status === 'approved') expect(mocks.invoke.mock.calls[4]?.slice(0, 2))
+      .toEqual(['studio', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]);
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(mocks.invoke).toHaveBeenCalledTimes(status === 'approved' ? 5 : 4);
+  },
+);
 
 it('retains the copy fallback with no online computer and on older desktop versions', async () => {
   openInvitation([]);

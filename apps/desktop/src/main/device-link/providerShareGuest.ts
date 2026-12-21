@@ -177,8 +177,29 @@ export async function previewProviderShare(link: string | ProviderShareInvitatio
   return (v2?.api ?? providerShareApi).preview(intent.invitation).catch(error => handleMembershipError(rt, error));
 }
 
-export async function receiveRemoteProviderShare(raw: { operation?: unknown; link?: unknown }) {
-  const { operation, link } = raw;
+type RemoteShareStatus = {
+  controller: string;
+  status: ProviderShareRequestState['status'];
+  retireAt: number;
+};
+const remoteShareStatuses = new WeakMap<GuestSession['pending'], Map<string, RemoteShareStatus>>();
+const REMOTE_SHARE_STATUS_LIMIT = 64;
+const REMOTE_SHARE_STATUS_GRACE_MS = 60_000;
+
+export async function receiveRemoteProviderShare(
+  raw: { operation?: unknown; link?: unknown; requestId?: unknown },
+  controller = '',
+) {
+  const { operation, link, requestId } = raw;
+  if (operation === 'status') {
+    if (typeof requestId !== 'string' || !requestId || requestId.length > 128) {
+      throwIpcError('INVALID_PARAMS', 'Invalid share request');
+    }
+    const rt = guest.requireSession();
+    const entry = remoteShareStatuses.get(rt.pending)?.get(requestId);
+    return { status: rt.current() && entry?.controller === controller && entry.retireAt > Date.now()
+      ? entry.status : 'unknown' };
+  }
   if ((operation !== 'preview' && operation !== 'accept') || typeof link !== 'string' || !link.trim() || link.length > 8192) {
     throwIpcError('INVALID_PARAMS', 'Invalid share invitation');
   }
@@ -192,9 +213,21 @@ export async function receiveRemoteProviderShare(raw: { operation?: unknown; lin
     }
     const result = await sendProviderShareRequest(link);
     if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
-    return result.status === 'pending'
-      ? { status: 'pending', pairingCode: result.pairingCode }
-      : { status: result.status };
+    if (result.status !== 'pending') return { status: result.status };
+    const requests = remoteShareStatuses.get(rt.pending) ?? new Map<string, RemoteShareStatus>();
+    for (const [id, entry] of requests) {
+      if (entry.retireAt <= Date.now()) requests.delete(id);
+    }
+    if (requests.size >= REMOTE_SHARE_STATUS_LIMIT) {
+      const oldest = requests.keys().next().value;
+      if (oldest !== undefined) requests.delete(oldest);
+    }
+    const expiresAt = Date.parse(result.expiresAt);
+    requests.set(result.requestId, {
+      controller, status: 'pending', retireAt: expiresAt + REMOTE_SHARE_STATUS_GRACE_MS,
+    });
+    remoteShareStatuses.set(rt.pending, requests);
+    return { status: 'pending', pairingCode: result.pairingCode, requestId: result.requestId, expiresAt: result.expiresAt };
   } catch (error) {
     if (rt.current() && isIpcError(error)) {
       switch (error.code) {
@@ -234,9 +267,14 @@ function pollRequest(rt: GuestSession, requestId: string): void {
           return;
         }
         rt.pending.delete(requestId);
-        if (state.status === 'approved') {
-          if (entry.cross) await refreshProviderShareCrossRegion(entry.cross.region);
-          else await refreshReceivedShares('approved');
+        try {
+          if (state.status === 'approved') {
+            if (entry.cross) await refreshProviderShareCrossRegion(entry.cross.region);
+            else await refreshReceivedShares('approved');
+          }
+        } finally {
+          const remote = remoteShareStatuses.get(rt.pending)?.get(requestId);
+          if (remote && rt.current()) remote.status = state.status;
         }
         rt.settled(state, entry.preview);
       } catch (error) {
@@ -301,6 +339,8 @@ export async function withdrawProviderShareRequest(requestId: string): Promise<v
   else await providerShareApi.withdraw(requestId);
   if (pending?.timer) clearTimeout(pending.timer);
   rt.pending.delete(requestId);
+  const remote = remoteShareStatuses.get(rt.pending)?.get(requestId);
+  if (remote && rt.current()) remote.status = 'withdrawn';
 }
 
 export async function leaveProviderShare(memberId: string): Promise<void> {

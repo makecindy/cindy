@@ -55,7 +55,7 @@ export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (
       if (isGroupContinuityRequest(raw)) return continuity.handle(controller, raw);
       if (isProviderManagementRequest(raw)) return handleProviderManagementRequest(raw, options);
       if (raw && typeof raw === 'object' && 'action' in raw && raw.action === 'receive-share') {
-        return receiveRemoteProviderShare(raw as { operation?: unknown; link?: unknown });
+        return receiveRemoteProviderShare(raw as { operation?: unknown; link?: unknown; requestId?: unknown }, controller);
       }
       return handleProviderGroupRemote(deps, controller, raw);
     }),

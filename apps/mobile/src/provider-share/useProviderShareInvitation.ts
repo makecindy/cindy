@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import {
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   PROVIDER_GROUP_REMOTE_CHANNEL,
@@ -21,10 +22,13 @@ type View =
   | { kind: 'loading' | 'offline' | 'failed' | 'update' | 'invalid' | 'self' | 'uncertain' }
   | { kind: 'choose'; computers: Computer[] }
   | { kind: 'preview' | 'accepting'; owner: string; provider: string; computer: Computer }
-  | { kind: 'pending'; code: string }
+  | { kind: 'pending'; code: string; computer: Computer; requestId: string; deadline: number }
   | { kind: 'approved' | 'member'; computer: Computer };
 
-function recordFailure(stage: 'devices' | 'preview' | 'accept' | 'catalog', error: unknown) {
+const SHARE_APPROVAL_CHECK_MS = 5_000;
+const SHARE_APPROVAL_GRACE_MS = 60_000;
+
+function recordFailure(stage: 'devices' | 'preview' | 'accept' | 'catalog' | 'status', error: unknown) {
   const code = classifyShareManagementError(error);
   if (code !== 'needs-update' && !(error instanceof Error && error.name === 'AbortError')) {
     mobileDebugLog('warn', 'device-link', 'provider share invitation failed', { stage, code });
@@ -46,6 +50,15 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
     && getSelfHostedRelayRouteGeneration() === relay && getProviderShareLinkIntentSequence() === sequence,
   [owner, relay, sequence]);
 
+  const refreshCatalog = useCallback((deviceId: string, preSend: () => void, valid: () => boolean) => {
+    void refreshProviderShareCatalogs(deviceId, () => invoke(
+      deviceId, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+      [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] }], { preSend },
+    ), { force: true }).catch(error => {
+      if (valid()) recordFailure('catalog', error);
+    });
+  }, [invoke]);
+
   const request = useCallback(async (computer: Computer, operation: 'preview' | 'accept', valid: () => boolean) => {
     const { deviceId } = computer;
     const allowed = revokedDevicesStore.captureRevocationCheck();
@@ -60,19 +73,23 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
       preSend();
       if (reply.status === 'member' || (operation === 'accept' && reply.status === 'approved')) {
         setView({ kind: reply.status, computer });
-        void refreshProviderShareCatalogs(deviceId, () => invoke(
-          deviceId, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
-          [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] }], { preSend },
-        ), { force: true }).catch(error => {
-          if (valid() && allowed(deviceId)) recordFailure('catalog', error);
-        });
+        refreshCatalog(deviceId, preSend, () => valid() && allowed(deviceId));
       } else if (operation === 'preview' && reply.status === 'preview'
         && typeof reply.owner === 'string' && reply.owner.trim()
         && typeof reply.provider === 'string' && reply.provider.trim()) {
         setView({ kind: 'preview', owner: reply.owner, provider: reply.provider, computer });
       } else if (operation === 'accept' && reply.status === 'pending'
         && typeof reply.pairingCode === 'string' && /^\d{4}$/.test(reply.pairingCode)) {
-        setView({ kind: 'pending', code: reply.pairingCode });
+        const expiresAt = typeof reply.expiresAt === 'string' ? Date.parse(reply.expiresAt) : NaN;
+        if (typeof reply.requestId === 'string' && reply.requestId.length > 0 && reply.requestId.length <= 128
+          && Number.isFinite(expiresAt)) {
+          setView({
+            kind: 'pending', code: reply.pairingCode, computer, requestId: reply.requestId,
+            deadline: expiresAt + SHARE_APPROVAL_GRACE_MS,
+          });
+        } else {
+          setView({ kind: 'uncertain' });
+        }
       } else if (reply.status === 'self' || reply.status === 'invalid' || reply.status === 'expired'
         || reply.status === 'rejected' || reply.status === 'withdrawn') {
         setView({ kind: reply.status === 'self' ? 'self' : 'invalid' });
@@ -85,7 +102,59 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
       setView({ kind: operation === 'accept' ? 'uncertain' : code === 'needs-update' ? 'update'
         : code === 'offline' ? 'offline' : 'failed' });
     }
-  }, [invoke, link]);
+  }, [invoke, link, refreshCatalog]);
+
+  useEffect(() => {
+    if (view.kind !== 'pending') return;
+    const { computer, deadline, requestId } = view;
+    const { deviceId } = computer;
+    const allowed = revokedDevicesStore.captureRevocationCheck();
+    let watching = true;
+    let timer: ReturnType<typeof setTimeout>;
+    let delayed = false;
+    const valid = () => watching && current() && allowed(deviceId);
+    const preSend = () => {
+      if (!valid()) throw new Error('SHARE_DEVICE_CHANGED');
+    };
+    function schedule(delay = SHARE_APPROVAL_CHECK_MS) {
+      timer = setTimeout(() => { void readStatus(); }, Math.max(0, Math.min(delay, deadline - Date.now())));
+    }
+    async function readStatus() {
+      if (!watching || !current()) return;
+      if (!allowed(deviceId) || Date.now() >= deadline) {
+        setView({ kind: 'uncertain' });
+        return;
+      }
+      if (AppState.currentState !== 'active') {
+        schedule();
+        return;
+      }
+      try {
+        const reply = await invoke<Record<string, unknown>>(deviceId, PROVIDER_GROUP_REMOTE_CHANNEL,
+          [{ action: 'receive-share', operation: 'status', requestId }], { preSend, noResultCache: true });
+        if (!valid()) return;
+        delayed = false;
+        if (reply.status === 'pending') schedule();
+        else if (reply.status === 'approved') {
+          setView({ kind: 'approved', computer });
+          refreshCatalog(deviceId, () => {
+            if (!current() || !allowed(deviceId)) throw new Error('SHARE_DEVICE_CHANGED');
+          }, () => current() && allowed(deviceId));
+        } else if (reply.status === 'rejected' || reply.status === 'withdrawn' || reply.status === 'expired') {
+          setView({ kind: 'invalid' });
+        } else {
+          setView({ kind: 'uncertain' });
+        }
+      } catch (error) {
+        if (!valid()) return;
+        if (!delayed) recordFailure('status', error);
+        delayed = true;
+        schedule(3 * SHARE_APPROVAL_CHECK_MS);
+      }
+    }
+    schedule();
+    return () => { watching = false; clearTimeout(timer); };
+  }, [current, invoke, refreshCatalog, view]);
 
   useEffect(() => {
     active.current = true;
