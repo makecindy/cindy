@@ -12,6 +12,7 @@ import {
 import {
   parseProviderShareAgentNetLinkRequest, type ProviderShareAgentNetLinkResponse,
 } from '../../../../desktop/src/shared/providerShareAgentNetLink.js';
+import { createLinkedJoiner, type ProviderShareLinkedJoinSources } from './providerShareLinkedJoinCore.js';
 
 export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   dormant: '属主侧关联分享（§17 L1）：登记来宾双钥、来访准入、撤回、待解绑与恢复。休眠，不注册通道、不进 hostIpcEntries，不起定时器；待解绑的重试只记下一次可推进的时间，由调用方再调 reconcile。',
@@ -28,6 +29,7 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   route: '来宾换到新路由登记时，同一分享在旧路由下的其他来宾随之移除，也调用 invalidate 让它们之前捕获的授权失效。',
   admission: '准入记活跃时落盘若发现存储已被改过而退场旧状态，这次准入改用重新读出的存储再判一次（不再记活跃），不凭旧状态放行。',
   stale: '向服务器发解绑前重读存储密文：桌面在上次失败后改过存储（例如重新登记了这个分享并存回来宾双钥）就退场旧状态，按新读出的存储重来一次，只解绑新存储里仍是待解绑的分享，不凭内存里过时的待解绑删掉桌面刚恢复的服务器链接；没有待解绑时不重读，读不出就等下次重试。',
+  joiner: '加入方（L2）与属主侧共用同一份存储、写权和墓碑：退出加入按 [shareId, seed] 记墓碑，落盘失败或重开存储后仍保持退出。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
 } as const;
 
@@ -63,6 +65,7 @@ export interface ProviderShareLinkedHostSources {
   business(route: LinkRoute, member: AgentNetClient, seed: string, check: () => void): LinkedBusinessClient;
   log: { info(message: string): void; warn(message: string): void };
   now?(): number;
+  joiner?: ProviderShareLinkedJoinSources;
 }
 
 interface State {
@@ -88,14 +91,15 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
   const now = () => sources.now?.() ?? Date.now();
   let state: State | null = null;
   let closed = false;
-  const tombstones = new Map<string, { revoked: Map<string, LinkedGuestRef>; unlinked: Set<string> }>();
+  const tombstones = new Map<string, { revoked: Map<string, LinkedGuestRef>; unlinked: Set<string>; forgotten: Set<string> }>();
   const withdrawnAt = new Map<string, number>();
   let withdrawals = 0;
   const shareMark = (shareId: string) => JSON.stringify(['share', shareId]);
+  const joinedMark = (link: { shareId: string; seed: string }) => JSON.stringify([link.shareId, link.seed]);
 
   function tombstonesFor(id: string) {
     let entry = tombstones.get(id);
-    if (!entry) { entry = { revoked: new Map(), unlinked: new Set() }; tombstones.set(id, entry); }
+    if (!entry) { entry = { revoked: new Map(), unlinked: new Set(), forgotten: new Set() }; tombstones.set(id, entry); }
     return entry;
   }
 
@@ -104,7 +108,8 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     if (!entry) return vault;
     return { ...vault, hosted: vault.hosted.map(h => entry.unlinked.has(h.shareId)
       ? (h.pendingUnlink ? h : { ...h, guests: [], pendingUnlink: true as const })
-      : { ...h, guests: h.guests.filter(g => !entry.revoked.has(hostedGuestKey(h.shareId, g))) }) };
+      : { ...h, guests: h.guests.filter(g => !entry.revoked.has(hostedGuestKey(h.shareId, g))) }),
+      joined: vault.joined.filter(j => !entry.forgotten.has(joinedMark(j))) };
   }
 
   function retire() {
@@ -450,6 +455,30 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     };
   }
 
+  const joiner = createLinkedJoiner<State>({
+    open,
+    tryOpen,
+    current: s => state === s && !closed,
+    guard,
+    capture() { try { return sources.authority.capture(); } catch { return null; } },
+    commit(s, vault, grant) {
+      const previous = s.vault;
+      s.vault = vault;
+      try { persist(s, grant); } catch (error) {
+        if (state === s) s.vault = previous;
+        throw error;
+      }
+    },
+    apply,
+    forgotten: (s, link) => { tombstonesFor(s.store.id).forgotten.add(joinedMark(link)); },
+    device: () => sources.device(),
+    official: () => sources.official(),
+    realm: () => sources.realm(),
+    now,
+    log: sources.log,
+    sources: sources.joiner,
+  });
+
   return {
     link,
     admission,
@@ -457,6 +486,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     reconcile,
     hosted,
     executorSource,
+    joiner,
     close() { closed = true; retire(); },
   };
 }
