@@ -299,3 +299,17 @@ test('video kinds and job queries stay unsupported on the Host', async t => {
   assert.equal(f.requests.handles({ kind: 'gen_image' }), true);
   assert.equal(f.requests.handles({ kind: 'edit_image' }), true);
 });
+
+test('guest-origin image requests expose pending shared-guest work until settled', async t => {
+  let sharedGuest = true;
+  const f = await imageFixture(t, { isSharedGuestCall: () => sharedGuest });
+  const gate = f.holdGateway();
+  const pending = f.send({ kind: 'gen_image', prompt: 'guest image', callId: 'c-guest' });
+  await f.reachedGateway(pending);
+  sharedGuest = false;
+  assert.equal(f.requests.hasPendingSharedGuestWorkFor(plugin), true);
+  gate.open();
+  const result = await pending;
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(f.requests.hasPendingSharedGuestWorkFor(plugin), false);
+});

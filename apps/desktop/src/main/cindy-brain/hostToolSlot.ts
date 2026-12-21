@@ -186,7 +186,9 @@ export function composePendingGhostCallLookup(
       (dispatcher?.hasPendingSharedGuestCallFor(id, isGuestSession) ?? false)
       || (nodeBroker?.hasPendingSharedGuestRpcFor(id) ?? false)
       || (hookGateway?.hasPendingSharedGuestHookFor(id, isGuestSession) ?? false)
-      || activeBackground.some(lookup => lookup.hasPendingSharedGuestWorkFor(id)),
+      || activeBackground.some(
+        lookup => typeof lookup.hasPendingSharedGuestWorkFor === 'function' && lookup.hasPendingSharedGuestWorkFor(id) === true,
+      ),
   };
 }
 

@@ -87,6 +87,10 @@ export interface HostPluginAgentRequestPorts {
   getSession(id: string): HostPluginAgentSession | undefined;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   callSession(id: string, callId: string): string | undefined;
+  isSharedGuestCall?(id: string, callId?: string): boolean;
+  getOwnerScopeKey?(): string;
+  isOwnerBoundaryPending?(): boolean;
+  isDispatchedSessionActive?(sessionId: string): boolean;
   holdCall?(id: string, callId: string, budgetMs: number): void;
   releaseCall?(id: string, callId: string): void;
   store?: Partial<HostPluginErrandStore>;
@@ -104,6 +108,7 @@ export interface HostPluginAgentRequests {
   handleErrandRequest(id: string, payload: unknown, call: HostPluginAgentCall): Promise<GhostPipeAgentErrandResult>;
   userActionIssued(id: string, session: string): void;
   busy(id: string): boolean;
+  hasPendingSharedGuestWorkFor(id: string): boolean;
   invalidatePlugin(id: string): void;
   close(): void;
 }
@@ -393,8 +398,18 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     return ports.userActions.consume(token, id, session);
   }
 
+  const isDispatchedSessionActive = (sessionId: string): boolean => {
+    if (ports.isDispatchedSessionActive) return ports.isDispatchedSessionActive(sessionId);
+    const tasks = ports.execution()?.tasks;
+    return tasks ? !tasks.idle(sessionId) : !closed;
+  };
+
   const agentSlot = new GhostAgentSlot({
     getGhost: id => ports.getGhost(id),
+    ...(ports.isSharedGuestCall ? { isSharedGuestCall: (id: string) => ports.isSharedGuestCall!(id) } : {}),
+    ...(ports.getOwnerScopeKey ? { getOwnerScopeKey: ports.getOwnerScopeKey } : {}),
+    ...(ports.isOwnerBoundaryPending ? { isOwnerBoundaryPending: ports.isOwnerBoundaryPending } : {}),
+    isDispatchedSessionActive,
     userActions: {
       peek: (token, id) => ports.userActions.peek(token, id),
       consume: (token, id, session) => consumeFor(agentCalls.get(id), token, id, session),
@@ -516,6 +531,10 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
   const errandSlot = new GhostErrandSlot({
     getGhost: id => ports.getGhost(id),
     resolveSourceSessionId: (id, callId) => (callId === 'unattributed' ? undefined : ports.callSession(id, callId)),
+    ...(ports.isSharedGuestCall ? { isSharedGuestCall: (id: string, callId?: string) => ports.isSharedGuestCall!(id, callId) } : {}),
+    ...(ports.getOwnerScopeKey ? { getOwnerScopeKey: ports.getOwnerScopeKey } : {}),
+    ...(ports.isOwnerBoundaryPending ? { isOwnerBoundaryPending: ports.isOwnerBoundaryPending } : {}),
+    isDispatchedSessionActive,
     runner: runErrand,
     ...(ports.holdCall ? { holdPipeCall: ports.holdCall } : {}),
     ...(ports.releaseCall ? { releasePipeCall: ports.releaseCall } : {}),
@@ -579,6 +598,8 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     },
 
     busy: id => agentCalls.has(id) || errandCalls.has(id) || errandSlot.hasActiveErrandFor(id),
+
+    hasPendingSharedGuestWorkFor: id => !closed && (errandSlot.hasPendingSharedGuestWorkFor(id) || agentSlot.hasPendingSharedGuestWorkFor(id)),
 
     invalidatePlugin(id) {
       epochs.set(id, epochOf(id) + 1);

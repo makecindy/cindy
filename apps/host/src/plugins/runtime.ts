@@ -772,6 +772,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   const cindyRequests = createHostPluginCindyRequests({
     getGhost,
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
     owner: () => {
       if (!current() || pausedReason() || !matchesHostIpcOwnerStamp(runtimeOwner, getActiveDataOwnerPushStamp())) return null;
       const db = getCurrentDbClientSnapshot();
@@ -824,6 +826,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
   const agentRequests = createHostPluginAgentRequests({
     getGhost: id => (current() ? getGhost(id) ?? null : null),
+    isSharedGuestCall: (id, callId) =>
+      isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
+    getOwnerScopeKey: () => owner,
+    isOwnerBoundaryPending: () => !current(),
     userActions: cardDelivery.userActions,
     execution: () => taskExecution,
     ...(options.agentTaskHandoff ? { taskSessions: createHostPluginAgentTaskSessions({ handoff: options.agentTaskHandoff }) } : {}),
@@ -1176,7 +1182,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     dispatcher,
     node,
     taskPlugins,
-    [network, fsSlot, download, sharedGuestPipeInflight, ...(options.backgroundGuestWork ?? [])],
+    [network, fsSlot, download, cindyRequests, agentRequests, sharedGuestPipeInflight, ...(options.backgroundGuestWork ?? [])],
   )!;
   configurePluginHarnessRegistry({
     listGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),

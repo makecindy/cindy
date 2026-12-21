@@ -135,6 +135,7 @@ export interface ImageFixtureOptions {
   syncing?: boolean;
   video?: readonly string[];
   mediaRequest?: boolean;
+  isSharedGuestCall?: (id: string, callId?: string) => boolean;
 }
 
 export interface FixtureVideoTask {
@@ -341,6 +342,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   let switched = false;
   const requests = createHostPluginCindyRequests({
     getGhost: id => ghosts.get(id) ?? null,
+    ...(options.isSharedGuestCall ? { isSharedGuestCall: options.isSharedGuestCall } : {}),
     owner: () => {
       if (hold.held || switched) return null;
       const db = getCurrentDbClientSnapshot();
