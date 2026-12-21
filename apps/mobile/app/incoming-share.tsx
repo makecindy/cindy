@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -32,6 +32,8 @@ import { Text } from '@/components/AppText';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
+import { GeometryContext } from '@/platform/geometryContext';
+import { windowDivision } from '@/platform/windowGeometry';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -152,6 +154,7 @@ function IncomingShareGroupTile({
 }
 
 export default function IncomingShareScreen() {
+  const geometry = useContext(GeometryContext);
   const unassignedBatches = useUnassignedIncomingShareBatches();
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [handoffBatchId, setHandoffBatchId] = useState<string | null>(null);
@@ -427,12 +430,21 @@ export default function IncomingShareScreen() {
     if (next) setPickedDeviceId(next.deviceId);
   };
 
+  const split = Platform.OS === 'android' && geometry ? windowDivision(geometry) : null;
+  const pane = split?.axis === 'vertical'
+    ? (split.first.width > split.second.width ? split.first : split.second)
+    : null;
+  const panePadding = geometry && pane ? {
+    paddingLeft: Math.max(0, pane.x - geometry.insets.left),
+    paddingRight: Math.max(0, geometry.width - geometry.insets.right - pane.x - pane.width),
+  } : null;
+
   const safeEdges = Platform.OS === 'ios'
     ? (['bottom', 'left', 'right'] as const)
     : (['top', 'bottom', 'left', 'right'] as const);
 
   return (
-    <SafeAreaView edges={safeEdges} style={styles.root}>
+    <SafeAreaView edges={safeEdges} style={[styles.root, panePadding]}>
       {Platform.OS === 'ios' && (
         <View style={styles.grabberWrap} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
           <View style={styles.grabber} />
