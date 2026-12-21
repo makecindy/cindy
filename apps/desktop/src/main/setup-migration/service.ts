@@ -40,7 +40,7 @@ import {
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
 import { setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
-import { isSetupHostSkill } from './setupWindowHandoffCore.js';
+import { isSetupHostSettings, isSetupHostSkill } from './setupWindowHandoffCore.js';
 
 function stringList(value: unknown, max: number): string[] {
   if (!Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
@@ -783,7 +783,10 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     if (!owner || !stored?.authorize || !stored.execute || stored.owner !== owner || stored.senderId !== senderId ||
         stored.applying || stored.continuation || stored.expiresAt <= deps.now() || !request.keys.length ||
         new Set(request.keys).size !== request.keys.length) return null;
-    const hosted = new Set(stored.plan.skills.filter((item) => isSetupHostSkill(item)).map((item) => item.key));
+    const hosted = new Set([
+      ...stored.plan.skills.filter((item) => isSetupHostSkill(item)).map((item) => item.key),
+      ...stored.plan.settings.filter((item) => isSetupHostSettings(item)).map((item) => item.key),
+    ]);
     const keys = request.keys.filter((key) => hosted.has(key));
     if (!keys.length) return null;
     const restKeys = request.keys.filter((key) => !hosted.has(key));

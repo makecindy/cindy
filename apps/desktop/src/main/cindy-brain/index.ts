@@ -4370,8 +4370,8 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
 }
 
 export function notifyGhostSessionEvent(
-  kind: 'created' | 'archived' | 'switched',
-  data: { sessionId: string; workdir?: string },
+  kind: 'created' | 'archived' | 'switched' | 'updated',
+  data: { sessionId: string; workdir?: string; changes?: { title?: string } },
   shouldPublish: () => boolean | Promise<boolean> = () => true,
   onRetry: (resetPrimary?: boolean) => void = () => {},
 ): void {
@@ -4410,7 +4410,9 @@ export function notifyGhostSessionEvent(
           ? 'did-session-created'
           : kind === 'archived'
             ? 'did-session-archived'
-            : 'did-session-switched',
+            : kind === 'updated'
+              ? 'did-session-updated'
+              : 'did-session-switched',
         payload,
       );
     } catch {
@@ -9154,6 +9156,7 @@ export async function installOrUpdateMarketGhostPackage(
     beforeCommitInLock?: () => void;
     beforeRuntimeStopInLock?: () => void;
     assertCurrent?: () => void;
+    assertMutationCurrent?: () => void;
     onPackagePlacedInLock?: () => void;
     afterCommitInLock?: (
       installed: InstalledGhost,
@@ -9187,6 +9190,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     beforeCommitInLock?: () => void;
     beforeRuntimeStopInLock?: () => void;
     assertCurrent?: () => void;
+    assertMutationCurrent?: () => void;
     onPackagePlacedInLock?: () => void;
     afterCommitInLock?: (
       installed: InstalledGhost,
@@ -9303,6 +9307,7 @@ async function installOrUpdateMarketGhostPackageLocked(
         ...(expected.reclaimLegacyBareInstance ? { reclaimLegacyBareInstance: true } : {}),
         expectedPackageSha256: inspected.packageSha256,
         consent: { decision: expected.consent, manifest: inspected.manifest },
+        assertMutationCurrent: expected.assertMutationCurrent,
         beforePackagePlacement: () => {
           expected.assertCurrent?.();
           expected.beforeCommitInLock?.();
@@ -9363,6 +9368,7 @@ async function installOrUpdateMarketGhostPackageLocked(
           ...archiveUpdateOption,
           ...(trustOverride ? { trustOverride } : {}),
           namespace: marketNamespace,
+          assertMutationCurrent: expected.assertMutationCurrent,
           beforePackageCommit: () => {
             expected.assertCurrent?.();
             return getGhostOauthAccountManager().prepareAccountsForChangedClients(

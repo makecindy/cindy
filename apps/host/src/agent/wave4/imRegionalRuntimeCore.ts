@@ -119,7 +119,8 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       evidence: {
         preflight,
         assertRecovery(last) {
-          if (!previous || last?.phase !== 'active' || previous.operationId !== last.operationId ||
+          const released = last?.phase === 'active' || (previousConnectionLost && last?.phase === 'abort' && last.holder === 'host');
+          if (!previous || !released || previous.operationId !== last?.operationId ||
               previous.epoch !== last.epoch || last.target !== instance) deny();
         },
         assertActive(row) {
@@ -202,7 +203,8 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
         wx = createImRegionalWechat({ ...wechat, providers: controllers.providers, desktopProfile: profile,
           partition: { credentials, owner, profile, realm: identity.realm, assertCurrent: current },
           readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
-          readRealm: ports.realm, admission: ports.admission, holdGeneration: ports.holdGeneration });
+          readRealm: ports.realm, admission: ports.admission, holdGeneration: ports.holdGeneration,
+          captureDocument, sendToDocument, canSendToDocument: ports.canSendToDocument });
         const results = await Promise.allSettled([controllers.start(), wx.start(lease, check)]);
         for (const r of results) if (r.status === 'rejected') throw r.reason;
         check();
@@ -234,6 +236,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
           if (session?.term === term && !stopping) {
             failedStartup = error;
             await drain().catch(() => {});
+            releaseFailedStartup();
           }
           throw error;
         });
@@ -377,6 +380,17 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       }
     },
   };
+  function releaseFailedStartup() {
+    if (session || stopping || closing || closed || holdPaused || connectionDraining) return;
+    previous = undefined;
+    previousConnectionLost = false;
+    try {
+      if (!host.retireCleanly()) host.releaseRetired();
+    } catch {
+      host.releaseRetired();
+    }
+    host = handover();
+  }
   async function handleConnectionLost() {
     if (closing || closed || !session?.term) return;
     connectionDraining = true;
@@ -387,7 +401,11 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
       session?.preserveReply();
     }
     await drain();
-    host.releaseRetired();
+    try {
+      if (!host.retireCleanly()) host.releaseRetired();
+    } catch {
+      host.releaseRetired();
+    }
     if (!session && !stopping) {
       hostReleased = true;
       if (!holdPaused && !closing && !closed) {
