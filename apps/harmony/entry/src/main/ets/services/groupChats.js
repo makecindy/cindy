@@ -73,7 +73,7 @@ function lastGroupPost(messages) {
     && message.content.every(block => block && typeof block === 'object')));
 }
 
-function topicReplies(messages, names) {
+export function topicReplies(messages, names) {
   const latest = new Map();
   for (const message of messages) {
     if (!message?.threadRootId || message.deleted || message.origin === 'system' || !chatCursor(message.seq)) continue;

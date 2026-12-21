@@ -2760,6 +2760,7 @@ test('topic group main list shows the latest two snapshot replies per topic with
   let topicMessages = [rootA, reply(4, self, 'r4\nnext line'), reply(2, bot, 'r2'), reply(3, bot, 'r3'), reply(6, bot, 'secret', { deleted: true }), reply(7, bot, 'joined', { origin: 'system' }), rootC];
   let mode = 'topic';
   const reads = new Map();
+  let threadPage = [reply(8, bot, 'r8', { deleted: true }), reply(4, self, 'edited'), reply(3, bot, 'r3')];
   const app = await roomFixture('topic-replies', async url => {
     const path = url.split('/v1')[1];
     reads.set(path, (reads.get(path) || 0) + 1);
@@ -2769,6 +2770,7 @@ test('topic group main list shows the latest two snapshot replies per topic with
     if (path === '/conversations/' + topic.id + '/snapshot') return { room: { ...topic, chat_mode: mode }, members, messages: topicMessages };
     if (path === '/conversations/' + plain.id + '/snapshot') return { room: plain, members, messages: [{ ...roomMessage(2, bot, 1), replyCount: 1 }, reply(3, bot, 'plain reply')] };
     if (path === '/conversations/' + topic.id + '/messages?limit=100') return [rootC, rootA];
+    if (path === '/conversations/' + topic.id + '/messages?limit=100&threadRootId=' + rootA.id) return threadPage;
     if (path === '/conversations/' + plain.id + '/messages?limit=100') return [{ ...roomMessage(2, bot, 1), replyCount: 1 }];
     if (path.endsWith('/executions')) return [];
     assert.fail('Unexpected path ' + path);
@@ -2793,6 +2795,16 @@ test('topic group main list shows the latest two snapshot replies per topic with
   await app.refreshCompanions();
   assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
   assert.equal(app.state.cloudMessages, before);
+  await app.openRoomThread(rootA.id);
+  assert.ok(app.closeRoomThread());
+  await until(() => !app.state.cloudLoading);
+  assert.deepEqual(shown()[0][2], ['Editor:r3', me + ':edited']);
+  threadPage = [];
+  await app.openRoomThread(rootA.id);
+  assert.ok(app.closeRoomThread());
+  await until(() => !app.state.cloudLoading);
+  assert.equal(shown()[0][2], undefined);
+  assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
   topic.head = '9'; mode = 'standard';
   await app.refreshCompanions();
   assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined]]);

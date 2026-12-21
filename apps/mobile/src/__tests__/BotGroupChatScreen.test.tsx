@@ -5641,12 +5641,15 @@ describe('main group timeline unread divider', () => {
     expect(texts('msg201')).toEqual(['Leo · Older reply', 'Leo · Newest reply']);
     expect(texts('msg202')).toEqual(['Leo · Another topic']);
 
-    await render(data([{ ...readingRows[0]!, threadPreview: undefined, reactions: [{ emoji: '👍', count: 1, me: true }] }]), 'ready', undefined, '');
+    await render(data([{ ...readingRows[1]!, threadPreview: undefined }]), 'ready', undefined, '');
+    expect(texts('msg202')).toEqual([]);
+    expect(row('msg202')?.textContent).not.toContain('Another topic');
+    await render(data([{ ...readingRows[0]!, reactions: [{ emoji: '👍', count: 1, me: true }] }]), 'ready', undefined, '');
     expect(texts('msg201')).toEqual(['Leo · Older reply', 'Leo · Newest reply']);
 
     await render(data([message('r-new', 0, { threadRootId: 'msg201', deleted: true })]), 'ready', undefined, '');
     expect(texts('msg201')).toEqual(['Leo · First reply', 'Leo · Older reply']);
-    expect(texts('msg202')).toEqual(['Leo · Another topic']);
+    expect(texts('msg202')).toEqual([]);
     expect(row('msg201')?.textContent).not.toContain('Newest reply');
 
     await render(data(['r-first', 'r-old'].map(id => message(id, 0, { threadRootId: 'msg201', deleted: true }))), 'ready', undefined, '');

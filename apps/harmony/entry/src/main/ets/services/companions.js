@@ -7,7 +7,7 @@ import { request } from './platform';
 
 import { serverMessage, compareRoomRows, conversationRows } from './companionTimeline';
 import { RoomActions } from './roomActions';
-import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, lostRoom } from './groupChats';
+import { ServerGroups, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, lostRoom } from './groupChats';
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
 const descriptor = locale => ({ protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-link', 'status'], locale });
@@ -520,6 +520,14 @@ export class Companions {
         const row = serverMessage(message, room, this.groups.self, this.groups.rows.get(room.id)?.memberNames);
         if (row) room.messages.set(row.id, row);
         else room.messages.delete(message.id);
+      }
+      if (room.thread && !older) {
+        const group = this.groups.rows.get(room.id);
+        if (group?.topicReplies) {
+          const latest = topicReplies(page, group.memberNames).get(room.thread);
+          if (latest) group.topicReplies.set(room.thread, latest);
+          else group.topicReplies.delete(room.thread);
+        }
       }
       if (older) room.loadedOlder = true;
       const nextBefore = hitClearBoundary ? null : before;
