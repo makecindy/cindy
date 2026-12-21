@@ -821,9 +821,10 @@ function pi400ErrorEnvelope(rawError: string) {
   const code = error?.code ?? body.code ?? (error ?? body).type;
   const modelUnavailable = code === 'model_not_found';
   const invalidRequest = body.type === 'invalid_request_error' || error?.type === 'invalid_request_error';
+  if (!invalidRequest && !modelUnavailable) return undefined;
   const detail = prefix[1] === ':' ? undefined : piErrorMessageFromBody(body);
   return {
-    errorStatus: invalidRequest || modelUnavailable ? 400 : undefined,
+    errorStatus: 400,
     modelUnavailable,
     message: detail ? '400: ' + detail : undefined,
   };

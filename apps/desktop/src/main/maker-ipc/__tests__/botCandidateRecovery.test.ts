@@ -91,6 +91,10 @@ describe('Bot candidate recovery', () => {
   describe.each(['agent_settled', 'auto_retry_end'] as const)('Pi %s', terminal => {
     it.each([
       [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
+      [undefined, {
+        raw: '400 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"Account unavailable"}}',
+        usageLimit: true,
+      }, true, 'connection', 'connection'],
       [401, 'Invalid API key', true, 'connection', 'connection'],
       [502, 'Bad Gateway', true, 'transient', 'model'],
       [404, '{"code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
@@ -132,7 +136,7 @@ describe('Bot candidate recovery', () => {
       [404, 'model_not_found', false, null, null],
       [404, 'Not Found', false, null, null],
       [422, 'Invalid input', false, null, null],
-    ] as const)('preserves candidate and model-group recovery on Pi terminal HTTP %i (%s)', async (status, body, available, settledScope, exhaustedScope) => {
+    ] as const)('preserves candidate and model-group recovery on Pi terminal HTTP %s (%s)', async (status, body, available, settledScope, exhaustedScope) => {
       const logger: Parameters<typeof createPiTranslateContext>[0] = {
         trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
       };
@@ -152,7 +156,8 @@ describe('Bot candidate recovery', () => {
         expect(errors[0].data).toMatchObject({ isTerminal: true });
         const { message, signals } = readTerminalTurnErrorSignals(errors[0], errors[0]);
         expect(signals.errorStatus).toBe(status);
-        expect(signals.usageLimit).toBe(status === 429 ? true : undefined);
+        const quota = typeof body === 'object' && 'usageLimit' in body ? body.usageLimit : status === 429;
+        expect(signals.usageLimit).toBe(quota ? true : undefined);
         expect(isBotCandidateUnavailable({ ...signals, message })).toBe(available);
         expect(modelGroupFailureScope({ ...signals, message })).toBe(terminal === 'auto_retry_end' ? exhaustedScope : settledScope);
       } finally {

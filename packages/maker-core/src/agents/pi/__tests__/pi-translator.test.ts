@@ -784,6 +784,21 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
+  it.each(['insufficient_quota', 'billing_error', 'rate_limit_error', 'unknown_provider_error'])(
+    'keeps non-request Pi 400 responses intact for %s recovery', type => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const sdkError = '400 ' + JSON.stringify({ error: { type, code: type, message: 'Account unavailable' } });
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: {
+        role: 'assistant', content: [], stopReason: 'error', errorMessage: sdkError,
+      } }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      expect(events.find(event => event.type === 'error')?.data).toMatchObject({ message: sdkError, sdkError, isTerminal: true });
+      disposePiTranslateContext(ctx);
+    },
+  );
+
   it('keeps a long non-JSON 400 body on the fallback path', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
