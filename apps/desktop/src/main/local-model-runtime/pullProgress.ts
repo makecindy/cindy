@@ -3,7 +3,7 @@ import {
   downloadPhaseOfPull,
   type LocalModelPullProgress,
 } from '../../shared/localModelRuntime.js';
-import { createDownloadProgressReporter } from '../downloader/index.js';
+import { createDownloadProgressReporter } from '../downloader/service.js';
 import type { OllamaPullEvent } from './ollamaClient.js';
 
 export interface PullLayer {

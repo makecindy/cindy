@@ -602,6 +602,38 @@ it('expires fallback quotas while open and stops local expiry work while hidden'
   expect(h.invoke).toHaveBeenCalledTimes(1);
 });
 
+it('uses anonymous shared accounts from the host only until their reset, without reading the share directly', async () => {
+  const shared = { providerId: 'openai', agentDeviceId: 'share:abc' };
+  const payload = {
+    groups: [],
+    expandedRoutes: [{
+      id: 'expanded:gpt', name: 'GPT', parent: { id: 'all', name: 'OpenAI' },
+      candidates: [{ ...shared, agentKind: 'codex' as const, model: 'gpt-6' }],
+    }],
+    sourceRoutes: [{ id: 'all', name: 'OpenAI', sources: [{ providerId: 'openai' }, shared] }],
+  };
+  h.invoke.mockResolvedValue({
+    trace: [{ ...shared, model: 'gpt-6', quota: { usedPercent: 100 } }],
+    sharedQuotaAccounts: { [shared.agentDeviceId]: [80, 90].map((remainingPercent) => ({
+      state: 'ready', windows: [{ kind: 'week', resetsAt: 1_000, remainingPercent }],
+    })) },
+  });
+  let balance: ReturnType<typeof useSessionMixedBalance>;
+  function Picker() {
+    balance = useMobileMixedBalances({
+      deviceId: 'host', visible: true, payload, localProviderIds: ['openai'], poolsReady: true,
+      poolOf: (deviceId) => deviceId ? undefined : { accounts: [{ id: 'local', left: 10 }] },
+      memberName: (_, name) => name, candidateName: (candidate) => candidate.model, accountName: String,
+    }).get(mixedBalanceKeyOfSourceRoute('all')) ?? null;
+    return null;
+  }
+  await act(async () => root.render(createElement(Picker)));
+  expect(balance!).toMatchObject({ left: 60, pool: { measuredMemberCount: 3 } });
+  await advance(1_000);
+  expect(balance!).toMatchObject({ left: 10, pool: { measuredMemberCount: 1 } });
+  expect(h.invoke.mock.calls.map(([device, channel]) => [device, channel])).toEqual([['host', 'model-groups:resolve']]);
+});
+
 it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an open %s without new host reads', async (surface) => {
   const share = 'share:abc';
   const routeId = 'auto:anthropic';

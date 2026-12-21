@@ -423,6 +423,151 @@ describe('maker session CREATE_SESSION IPC handler', () => {
       'lock:preset-session-1:end',
     ]);
   });
+
+  it('logs providerId, agentDeviceId, and inferred routeSource for remote agent device bootstrap', async () => {
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      agentKind: 'pi',
+      workingDir: '/repo',
+      model: 'model-m2',
+      providerId: 'provider-p2',
+      agentDeviceId: 'computer-b',
+    });
+
+    expect(deps.logCreateSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentKind: 'pi',
+        model: 'model-m2',
+        providerId: 'provider-p2',
+        agentDeviceId: 'computer-b',
+        routeSource: 'remote-agent-device',
+      }),
+    );
+  });
+
+  it('logs providerId, agentDeviceId=null, and routeSource=direct on deferred dialogue creation', async () => {
+    const harness = new IpcHarness();
+    const prepared = {
+      sessionId: 'session-deferred',
+      agentKind: 'pi',
+      workDir: '/dialogues/session-deferred',
+      session: { id: 'session-deferred', workingDir: '/dialogues/session-deferred', source: null },
+    };
+    const deps = createDeps({ prepareSession: vi.fn().mockResolvedValue(prepared) });
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'session-deferred',
+      agentKind: 'pi',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogues/session-deferred',
+      model: 'model-m1',
+      providerId: 'provider-p1',
+      deferRuntimeStart: true,
+    });
+
+    expect(deps.logCreateSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentKind: 'pi',
+        model: 'model-m1',
+        providerId: 'provider-p1',
+        agentDeviceId: null,
+        routeSource: 'direct',
+        deferredRuntimeStart: true,
+      }),
+    );
+  });
+
+  it('infers routeSource for model-group and plugin-engine sessions', async () => {
+    const harness = new IpcHarness();
+    const deps = createDeps();
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      modelGroup: 'group-default',
+    });
+    expect(deps.logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'openai',
+        agentDeviceId: null,
+        routeSource: 'model-group',
+      }),
+    );
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: 'default',
+      providerId: 'acp-plugin:demo:harness',
+    });
+    expect(deps.logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'acp-plugin:demo:harness',
+        agentDeviceId: null,
+        routeSource: 'plugin-engine',
+      }),
+    );
+  });
+
+  it('infers model-group provenance from an existing session model-group binding when modelGroup is not passed on opts', async () => {
+    const harness = new IpcHarness();
+    const deps = createDeps({
+      bootstrapSession: vi.fn(async (opts: { id?: string }) => ({
+        session: createSessionStub({ id: opts.id ?? 'bound-session' }),
+        didInjectOrcaInstructions: false,
+        didInjectProjectContext: true,
+      })),
+      isModelGroupBound: vi.fn((sessionId: string) => sessionId === 'bound-session' || sessionId === 'bound-deferred'),
+      prepareSession: vi.fn(async (opts) => ({
+        sessionId: opts.id ?? 'bound-deferred',
+        agentKind: opts.agentKind,
+        workDir: opts.workingDir,
+        session: { id: opts.id ?? 'bound-deferred', workingDir: opts.workingDir },
+      })),
+    });
+    registerMakerSessionCreateHandler(harness, deps);
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'bound-session',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: 'studio-1',
+    });
+    expect(deps.logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'openai',
+        agentDeviceId: 'studio-1',
+        routeSource: 'model-group',
+      }),
+    );
+
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'bound-deferred',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogue',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      deferRuntimeStart: true,
+    });
+    expect(deps.logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'openai',
+        agentDeviceId: null,
+        routeSource: 'model-group',
+        deferredRuntimeStart: true,
+      }),
+    );
+  });
 });
 
 it('a late terminal cancellation snapshot cannot cancel a replacement or sibling creation', async () => {

@@ -54,6 +54,25 @@ export function isOpenRouterModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
+export function isOpenRouterApiBaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://openrouter.ai' && /^\/api(?:\/v1)?\/?$/.test(url.pathname) &&
+      !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}
+
+export function isOpenRouterChatImageModel(baseUrl: string | undefined, metadata: Pick<ModelMetadata, 'mode' | 'modalities'> | undefined): boolean {
+  return metadata?.mode === 'image_generation' && metadata.modalities?.output.includes('text') === true
+    && metadata.modalities.output.includes('image') && baseUrl !== undefined && isOpenRouterApiBaseUrl(baseUrl);
+}
+
+export function openRouterDiscoveryCatalogUrl(baseUrl: string, modelsUrl?: string | null): string | undefined {
+  if (!isOpenRouterApiBaseUrl(baseUrl)) return undefined;
+  if (!modelsUrl) return 'https://openrouter.ai/api/v1/models';
+  return isOpenRouterModelsUrl(modelsUrl) ? modelsUrl : undefined;
+}
+
 function isNousModelsUrl(value: string): boolean {
   try {
     const url = new URL(value);
@@ -170,6 +189,7 @@ export function parseModelsListResponse(
   json: unknown,
   sourceUrl?: string,
   onCatalogId?: (id: string) => void,
+  discoverOpenRouterImages = true,
 ): DiscoveredModel[] | null {
   if (sourceUrl && isOpenHubsModelsUrl(sourceUrl)) {
     if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
@@ -189,6 +209,8 @@ export function parseModelsListResponse(
   })();
   if (!list) return null;
   const glmModels = /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
+  const isOpenRouter = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl);
+  const imageCatalog = isOpenRouter && new URL(sourceUrl).searchParams.get('output_modalities') === 'image';
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
   const magpieCatalog = list.some(item => !!item && typeof item === "object" && !!discoveredMagpieSource(item as Record<string, unknown>));
   const openCode = openCodeModelsChannel(sourceUrl);
@@ -230,7 +252,7 @@ export function parseModelsListResponse(
           : null;
     if (!id || seen.has(id)) continue;
     onCatalogId?.(id);
-    if (sourceUrl && isOpenRouterModelsUrl(sourceUrl) && item && typeof item === 'object') {
+    if (isOpenRouter && item && typeof item === 'object') {
       const endpoints = (item as { endpoints?: unknown }).endpoints;
       if (Array.isArray(endpoints) && endpoints.length > 0 &&
         endpoints.every(endpoint => endpoint === '/api/v1/batches')) continue;
@@ -324,9 +346,10 @@ export function parseModelsListResponse(
     const elevenLabsMode = record.model_id === id && typeof record.can_do_text_to_speech === 'boolean'
       ? record.can_do_text_to_speech ? 'audio_speech' : 'other'
       : undefined;
-    const openRouterSpeech = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl)
-      && Array.isArray(architecture?.output_modalities)
-      && architecture.output_modalities.includes('speech');
+    const outputs = isOpenRouter && Array.isArray(architecture?.output_modalities) ? architecture.output_modalities : [];
+    const openRouterSpeech = outputs.includes('speech');
+    const openRouterImage = discoverOpenRouterImages && outputs.includes('image');
+    const openRouterMode = openRouterSpeech ? 'audio_speech' : openRouterImage ? 'image_generation' : undefined;
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
@@ -338,7 +361,7 @@ export function parseModelsListResponse(
       )
         ? { name }
         : {}),
-      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
+      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? openRouterMode ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
       modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
@@ -401,7 +424,6 @@ export function parseModelsListResponse(
       discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
       delete discoveredMetadata.contextWindowMax;
     }
-    const isOpenRouter = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl);
     const isNous = sourceUrl !== undefined && isNousModelsUrl(sourceUrl);
     const speechPricing =
       openRouterSpeech ||
@@ -413,7 +435,7 @@ export function parseModelsListResponse(
         ? (record.pricing as Record<string, unknown>)
         : undefined;
     const prices =
-      !speechPricing &&
+      !speechPricing && !(imageCatalog && openRouterImage && !outputs.includes('text')) &&
       (magpieCatalog ||
         isOpenRouter ||
         isNous ||
@@ -439,6 +461,8 @@ export function parseModelsListResponse(
     const discoveredSource = discoveredMagpieSource(record);
     out.push({
       id,
+      ...(discoverOpenRouterImages && isOpenRouter && !discoveredMetadata.mode && outputs.length === 1 && outputs[0] === 'text'
+        ? { openRouterTextOnly: true as const } : {}),
       ...(discoveredSource ? { discoveredSource } : {}),
       ...(magpieCatalog ? { opaqueModelId: true as const } : {}),
       ...(Array.isArray(serviceTiers) || Array.isArray(additionalSpeedTiers)

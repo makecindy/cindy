@@ -742,13 +742,19 @@ async function normalizeForUndici(
   init: Parameters<typeof globalThis.fetch>[1],
 ): Promise<{ url: string; init: Record<string, unknown> }> {
   const request = new Request(input as RequestInfo, init as RequestInit);
-  const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined;
+  const streamBody = Boolean(request.body)
+    && request.redirect !== 'follow'
+    && (init as { duplex?: string } | undefined)?.duplex === 'half';
+  const body = request.body
+    ? streamBody ? request.body : Buffer.from(await request.arrayBuffer())
+    : undefined;
   return {
     url: request.url,
     init: {
       method: request.method,
       headers: [...request.headers] as Array<[string, string]>,
       ...(body ? { body } : {}),
+      ...(streamBody ? { duplex: 'half' } : {}),
       redirect: request.redirect,
       signal: request.signal,
     },

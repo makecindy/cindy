@@ -26,6 +26,7 @@ import {
   patchBuildGradleSigning,
   patchGradlePropertiesMemory,
 } from './lib/android-local.mjs';
+import { archiveNativeSymbols } from './lib/android-native-symbols.mjs';
 import { resolveJavaRuntimeEnv } from './java-runtime-env.mjs';
 import { clearBundlerCache } from './lib/bundler-cache.mjs';
 import {
@@ -166,13 +167,19 @@ function buildAndroidArtifacts(env, region, artifactKinds) {
   run(gradlew, tasks, { cwd: androidDir, env: javaEnv });
 
   const artifacts = {};
+  const mappings = {};
+  const variants = [];
   if (artifactKinds.includes('apk')) {
+    const apkVariant = region.authRegion === 'global' ? 'websiteRelease' : 'release';
     artifacts.apk = findSingleArtifact(
       join(androidDir, region.authRegion === 'global'
         ? 'app/build/outputs/apk/website/release' : 'app/build/outputs/apk/release'),
       '.apk',
       region.authRegion === 'global' ? 'assembleWebsiteRelease' : 'assembleRelease',
     );
+    variants.push(apkVariant);
+    const apkMapping = join(androidDir, 'app/build/outputs/mapping', apkVariant, 'mapping.txt');
+    if (existsSync(apkMapping)) mappings[apkVariant] = apkMapping;
   }
   if (artifactKinds.includes('aab')) {
     artifacts.aab = findSingleArtifact(
@@ -180,8 +187,11 @@ function buildAndroidArtifacts(env, region, artifactKinds) {
       '.aab',
       'bundlePlayRelease',
     );
+    variants.push('playRelease');
+    const aabMapping = join(androidDir, 'app/build/outputs/mapping/playRelease/mapping.txt');
+    if (existsSync(aabMapping)) mappings.playRelease = aabMapping;
   }
-  return { androidDir, artifacts, javaEnv };
+  return { androidDir, artifacts, mappings, variants, javaEnv };
 }
 
 function locateAapt2() {
@@ -436,7 +446,17 @@ async function main() {
   const runtimeVersion = uniqueRuntimeVersions[0];
   if (region.authRegion === 'global') validateDistributionPermissions(built.artifacts);
 
+  const symbols = resolve(MOBILE_DIR, 'artifacts/android-native-symbols', rawRegion, String(versionCode));
+  try {
+    const { archived, missing, dynamic } = archiveNativeSymbols(built.androidDir, built.variants, symbols);
+    log(`  Native 符号归档 ${archived} 个库，其中仅动态符号 ${dynamic} 个，缺失或已剥离 ${missing} 项，私有目录 ${symbols}`);
+    if (!archived) log('  警告：本次无可用 Native 符号，请检查 NDK 和 Gradle 中间产物。');
+  } catch {
+    log('  警告：Native 符号归档未完成，请检查 ANDROID_NDK_HOME 和归档目录。');
+  }
+
   const finalArtifacts = { ...built.artifacts };
+  const finalMappings = { ...built.mappings };
   if (typeof args.out === 'string' && args.out) {
     androidBuildFailureStage = ANDROID_BUILD_FAILURE_STAGE.output;
     const outDir = resolve(String(args.out));
@@ -447,12 +467,20 @@ async function main() {
       copyFileSync(source, destination);
       finalArtifacts[kind] = destination;
     }
+    for (const [variant, source] of Object.entries(built.mappings)) {
+      const destination = join(outDir, `mapping-${variant}.txt`);
+      copyFileSync(source, destination);
+      finalMappings[variant] = destination;
+    }
   }
 
   console.log('');
   console.log('==================== Android 构建完成 ====================');
   for (const kind of artifactKinds) {
     console.log(`  ${kind.padEnd(14)} : ${finalArtifacts[kind]}`);
+  }
+  for (const [variant, mappingPath] of Object.entries(finalMappings)) {
+    console.log(`  ${`mapping(${variant})`.padEnd(14)} : ${mappingPath}`);
   }
   console.log(`  version        : ${version} (${versionCode})`);
   console.log(`  runtimeVersion : ${runtimeVersion}`);

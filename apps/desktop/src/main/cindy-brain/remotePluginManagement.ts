@@ -66,6 +66,11 @@ function publicationStatus(transfer: ContributionTransferView): RemotePluginPubl
   if (transfer.operation?.status === 'succeeded' && transfer.operation.receipt) return { stage: 'submitted' };
   return { stage: 'failed', errorCode: transfer.operation?.failure?.code ?? transfer.errorCode ?? 'INTERNAL' };
 }
+export interface RemotePublicationCaller {
+  readonly peer: string;
+  current(): boolean;
+  visible(): boolean;
+}
 export interface RemotePluginManagementDeps {
   list(): InstalledGhost[];
   listForRead?(): Promise<InstalledGhost[]>;
@@ -91,11 +96,12 @@ export interface RemotePluginManagementDeps {
     ): void;
   };
   publication?: {
-    prepare(instanceId: string, expected: ContributionInstallationBinding): Promise<PreparedPluginContribution>;
-    submit(preparedId: string, assertCaller: () => Promise<void>): Promise<ContributionTransferView>;
-    status(transferId: string): Promise<ContributionTransferView> | ContributionTransferView;
-    discard(preparedId: string): Promise<void>;
+    prepare(instanceId: string, expected: ContributionInstallationBinding, caller: RemotePublicationCaller): Promise<PreparedPluginContribution>;
+    submit(preparedId: string, assertCaller: () => Promise<void>, caller: RemotePublicationCaller): Promise<ContributionTransferView>;
+    status(transferId: string, caller: RemotePublicationCaller): Promise<ContributionTransferView> | ContributionTransferView;
+    discard(preparedId: string, caller: RemotePublicationCaller): Promise<void>;
   };
+  publicationOffered?(): boolean;
   capture(peer: string): () => boolean;
   captureReceipt(peer: string): () => boolean;
   agentOperation?(ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean): Promise<Record<string, unknown>>;
@@ -218,6 +224,9 @@ export class RemotePluginManagement {
   private listForRead() {
     return this.deps.listForRead?.() ?? this.deps.list();
   }
+  activeCount(): number {
+    return this.inFlight.size;
+  }
   async drain(): Promise<void> {
     await Promise.allSettled(this.inFlight);
   }
@@ -266,13 +275,17 @@ export class RemotePluginManagement {
       disabled: disabled.filter((id) => visible.has(id)),
     };
   }
+  private publicationOffered(): boolean {
+    return !!this.deps.publication && this.deps.publicationOffered?.() !== false;
+  }
   private async publish(peer: string, request: RemoteActionInvokeRequest): Promise<unknown> {
-    const publication = this.deps.publication;
+    const preparing = request.actionId === 'management:publish-prepare';
+    const publication = !preparing || this.publicationOffered() ? this.deps.publication : undefined;
     if (!publication) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the target computer');
     const input = request.input ?? {};
     const target = request.resourceRef?.id;
 
-    if (request.actionId === 'management:publish-prepare') {
+    if (preparing) {
       if (!target || Object.keys(input).some(key => key !== 'expectedInstalledApproval' && key !== 'expectedVersion'))
         return invalid();
       const current = this.deps.capture(peer);
@@ -284,15 +297,16 @@ export class RemotePluginManagement {
       if (installed.publishingSource?.kind !== 'local' ||
         ghostInstallApprovalToken(installed.approval) !== expectedApproval || installed.manifest.version !== expectedVersion)
         return { errorCode: 'CONTRIBUTION_PACKAGE_CHANGED' };
-      const preview = await publication.prepare(target, { directory: installed.dir, approvalToken: expectedApproval })
+      const caller: RemotePublicationCaller = { peer, current, visible };
+      const preview = await publication.prepare(target, { directory: installed.dir, approvalToken: expectedApproval }, caller)
         .catch((error: unknown) => ({ errorCode: extractIpcError(error)?.code ?? 'INTERNAL' }));
       if ('errorCode' in preview) return preview;
       if (!current() || !visible() || this.publicationPreviews.size >= 128) {
-        await publication.discard(preview.preparedId).catch(() => undefined);
+        await publication.discard(preview.preparedId, caller).catch(() => undefined);
         return unavailable();
       }
       if (preview.instanceId !== target || preview.version !== expectedVersion) {
-        await publication.discard(preview.preparedId).catch(() => undefined);
+        await publication.discard(preview.preparedId, caller).catch(() => undefined);
         return { errorCode: 'CONTRIBUTION_PACKAGE_CHANGED' };
       }
       this.publicationPreviews.set(preview.preparedId, { peer, current, visible, expiresAt: Date.parse(preview.expiresAt) });
@@ -303,6 +317,7 @@ export class RemotePluginManagement {
     const id = str(input.preparedId);
     const preview = this.publicationPreviews.get(id);
     if (!preview || preview.peer !== peer || !preview.visible()) return unavailable();
+    const caller: RemotePublicationCaller = { peer, current: preview.current, visible: preview.visible };
 
     const action = request.actionId;
     if (action !== 'management:publish-submit' && action !== 'management:publish-status' && action !== 'management:publish-discard')
@@ -310,14 +325,14 @@ export class RemotePluginManagement {
     if (preview.submission) {
       if (action === 'management:publish-discard') return { discarded: false };
       const status = preview.transferId
-        ? publicationStatus(await publication.status(preview.transferId))
+        ? publicationStatus(await publication.status(preview.transferId, caller))
         : await preview.submission;
       return preview.visible() ? status : unavailable();
     }
     if (action !== 'management:publish-submit') {
       if (!preview.discarded) {
         preview.discarded = true;
-        await publication.discard(id).catch(() => undefined);
+        await publication.discard(id, caller).catch(() => undefined);
       }
       return action === 'management:publish-status'
         ? { stage: 'failed', errorCode: 'MUTATION_CANCELLED' }
@@ -330,7 +345,7 @@ export class RemotePluginManagement {
     };
     if (!preview.current() || !preview.visible()) return unavailable();
     preview.expiresAt = Date.now() + 30 * 60_000;
-    preview.submission = publication.submit(id, assertCaller).then(transfer => {
+    preview.submission = publication.submit(id, assertCaller, caller).then(transfer => {
       preview.transferId = transfer.localId;
       return publicationStatus(transfer);
     }).catch((error: unknown) => ({ stage: 'failed', errorCode: extractIpcError(error)?.code ?? 'INTERNAL' }));
@@ -342,7 +357,8 @@ export class RemotePluginManagement {
     for (const [id, preview] of this.publicationPreviews) {
       if (preview.expiresAt > Date.now() && preview.visible()) continue;
       this.publicationPreviews.delete(id);
-      if (!preview.submission && !preview.discarded) void this.deps.publication?.discard(id).catch(() => undefined);
+      if (!preview.submission && !preview.discarded)
+        void this.deps.publication?.discard(id, { peer: preview.peer, current: preview.current, visible: preview.visible }).catch(() => undefined);
     }
     for (const [peer, selection] of this.browsedProjects) {
       if (!selection.current()) this.browsedProjects.delete(peer);
@@ -456,6 +472,7 @@ export class RemotePluginManagement {
       const oversizedIcons = new Set(ghosts.flatMap(({ iconDataUrl }) =>
         iconDataUrl && iconDataUrl.length > GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS ? [iconDataUrl] : []));
       const compactedIcons = new Map<string, string | undefined>();
+      const offered = this.publicationOffered();
       if (oversizedIcons.size) {
         await Promise.all([...oversizedIcons].map(async (icon) => {
           compactedIcons.set(icon, await compactIconDataUrlForRemote(icon));
@@ -482,7 +499,7 @@ export class RemotePluginManagement {
         );
         return {
           ...projected,
-          ...(this.deps.publication && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
+          ...(offered && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
           ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
         };
       });
@@ -496,7 +513,7 @@ export class RemotePluginManagement {
         ...(this.deps.settingsPage ? { settingsPage: true } : {}),
         ...(this.deps.advertiseFileInstall ? { installFile: !!this.deps.installFile } : {}),
         ...(this.deps.installShare ? { localShares: true } : {}),
-        ...(this.deps.publication ? { communityPublication: true } : {}),
+        ...(offered ? { communityPublication: true } : {}),
         ...(scopeProjects ? { projects: scopeProjects.map(({ id, name, path }) => ({ id, name, ...(path ? { path } : {}) })) } : {}),
         ...(this.deps.projects?.resolve ? { projectBrowse: true } : {}),
       });

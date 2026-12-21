@@ -344,6 +344,9 @@ export function freezeHard30(historical: Array<{ taskId: string; solveRate: numb
   if (!Array.isArray(historical) || historical.length < taskCount) throw new Error(`hard-30 requires at least ${taskCount} independent historical tasks`);
   if (historical.some((item) => typeof item?.taskId !== 'string' || !item.taskId.trim())) throw new Error('hard-30 requires non-empty historical task IDs');
   if (new Set(historical.map((item) => item.taskId)).size !== historical.length) throw new Error('hard-30 history contains duplicate task IDs');
+  if (historical.some(({ solveRate }) => !Number.isFinite(solveRate) || solveRate < 0 || solveRate > 1)) {
+    throw new Error('hard-30 requires a finite solveRate between 0 and 1 inclusive for every historical task');
+  }
   const sorted = [...historical].sort((a, b) => a.solveRate - b.solveRate || a.taskId.localeCompare(b.taskId));
   const taskIds = sorted.slice(0, taskCount).map((item) => item.taskId);
   return { schemaVersion: 1, source: 'independent-historical-data', taskIds, taskListDigest: sha256(JSON.stringify(taskIds)) };

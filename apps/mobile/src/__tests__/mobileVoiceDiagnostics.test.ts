@@ -101,6 +101,17 @@ const messages = () =>
   );
 
 describe('mobile voice diagnostics', () => {
+  it.each([
+    ['Refinement deadline exceeded', 'refine_deadline_exceeded'],
+    ['Refinement stopped producing text', 'refine_idle_timeout'],
+  ])('distinguishes refinement timeouts in the latency summary: %s', (reason, code) => {
+    const record = createMobileVoiceTimelineRecorder({ provider: 'managed' });
+    record({ type: 'refine_rejected', runId: 'test-run', at: 1000, reason, elapsedMs: 750 });
+    expect(messages().find(({ args }) => args[0] === 'refinement latency summary')?.args[1])
+      .toMatchObject({ outcome: 'rejected', reason: code });
+    expect(records.join('\n')).not.toContain(reason);
+  });
+
   it.each(['text', 'empty', 'rate_limit'] as const)('recovers an empty mobile recording and diagnoses the result: %s', async (outcome) => {
     vi.useFakeTimers();
     let emit: (event: AsrEvent) => void = () => {};

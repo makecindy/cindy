@@ -9,6 +9,8 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import { createProviderShareManagementSource, PROVIDER_SHARE_COMMAND_CHANNEL } from '../presweep/providerShareManagement.js';
 import { createHostProviderShareGuest, type HostReceivedSharesDeps } from '../provider-share-received.js';
+import { createHostShareDirectory, SHARE_DIRECTORY_CHANNEL } from '../provider-share-directory.js';
+import type { createHostDeviceLink } from '../../device-link.js';
 import type { SessionControlAdmission } from '../session-control-admission.js';
 
 type LocalAction = Exclude<ProviderShareCommandAction, ProviderSharePureNodeCommand['action']>;
@@ -27,7 +29,8 @@ export interface ProviderGuestCatalogSources {
   readonly sessionControl: SessionControlAdmission;
   readonly lifetime: AbortSignal;
   holdGeneration(): number;
-  invokeShare: CatalogInvoke;
+  invokeShare?: CatalogInvoke;
+  deviceLink?(): Pick<ReturnType<typeof createHostDeviceLink>, 'settingsRevocation' | 'invokeGuardedDeviceRead'> | null;
   captureDocument(ctx: Caller, owner: () => HostIpcOwnerStamp, delivery: { assertCurrent(): void }): RequestDocumentScope | null;
   local?(registration: DocumentRegistration, action: LocalAction): LocalPort | undefined;
   changed(owner: HostIpcOwnerStamp, action: ProviderShareCommandAction): void;
@@ -76,6 +79,19 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
       } });
     },
   });
+  const link = sources.deviceLink?.();
+  const directory = link && createHostShareDirectory({
+    shares: guest,
+    ownerKey: received.authorityOwnerKey,
+    isBoundaryPending: received.isBoundaryPending,
+    holdGeneration: () => sources.holdGeneration(),
+    revocation: () => link.settingsRevocation,
+    read: read => link.invokeGuardedDeviceRead(read),
+  });
+  function currentLink() {
+    if (!link || sources.deviceLink?.() !== link || !link.settingsRevocation) refused();
+    return link.settingsRevocation;
+  }
   function stop() {
     running = false;
     guest.stop();
@@ -138,6 +154,8 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
       if (!running || guest.state() !== 'confirmed') refused();
     }
     confirmed();
+    if (sources.deviceLink) currentLink();
+    else if (!sources.invokeShare) refused();
     const shares = guest.list();
     const epochs = shares.map(row => guest.accessEpoch(row.shareId));
     function authorized() {
@@ -147,7 +165,8 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
     const revoked = Promise.withResolvers<never>();
     const cancel = () => revoked.reject(new Error('Provider share retired'));
     const unsubscribe = guest.onChanged(() => { if (!valid(authorized)) cancel(); });
-    const signal = AbortSignal.any([scope.signal, shutdown.signal]);
+    const flight = new AbortController();
+    const signal = AbortSignal.any([scope.signal, shutdown.signal, flight.signal]);
     signal.addEventListener('abort', cancel, { once: true });
     let refusedSend = false;
     try {
@@ -161,7 +180,23 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
             catch (error) { refusedSend = true; throw error; }
           };
           preSend();
-          return sources.invokeShare(peer, channel, input, { preSend });
+          if (!directory) return (sources.invokeShare ?? refused())(peer, channel, input, { preSend });
+          if (channel !== SHARE_DIRECTORY_CHANNEL) refused();
+          const row = shares.find(item => peer === 'share:' + item.shareId) ?? refused();
+          return directory.readCatalog(row.shareId, input, {
+            signal,
+            assertCurrent() {
+              signal.throwIfAborted();
+              currentLink();
+              preSend();
+            },
+            captured(access) {
+              ctx.registerReplyCheck!(() => valid(() => {
+                confirmed();
+                currentLink().assertCurrent(access.revocation);
+              }));
+            },
+          });
         },
       })]);
       if (refusedSend) refused();
@@ -170,6 +205,7 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
     } finally {
       unsubscribe();
       signal.removeEventListener('abort', cancel);
+      flight.abort();
     }
   }
 
@@ -185,6 +221,18 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
       check();
       if (isProviderSharePureNodeAction(action)) {
         return management[PROVIDER_SHARE_COMMAND_CHANNEL](args, { ...ctx, assertCallerAuthorized: scope.assertCurrent });
+      }
+      if (sources.deviceLink && (action === 'received' || (action === 'received-snapshot' && raw.favoriteRecovery === undefined))) {
+        const verify = () => {
+          scope.assertCurrent();
+          currentLink();
+          if (!running || guest.state() !== 'confirmed' || guest.snapshot().receivedChangeSequence !== revision) refused();
+        };
+        verify();
+        ctx.registerReplyCheck!(() => valid(verify));
+        if (action === 'received-snapshot') return guest.snapshot();
+        void guest.refresh('ui');
+        return guest.list();
       }
       if (!local) throwIpcError('UNSUPPORTED_CAPABILITY', 'Local provider sharing action unavailable');
       const current = () => {

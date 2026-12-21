@@ -60,6 +60,7 @@ export interface RemoteSession {
   activeTurnStartedAt?: number | null;
   interruptedTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   status: RemoteSessionStatus;
   agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   agentDeviceId?: string | null;
@@ -221,6 +222,7 @@ export interface RemoteSerializedAttachment {
 export interface QueuedRemoteMessage {
   waitingForRemoteAccount?: true;
   durableDelivery?: true;
+  held?: true;
   clientId: string;
   text: string;
   persistedContent: string;
@@ -286,6 +288,7 @@ export interface InputProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: boolean;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];

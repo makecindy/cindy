@@ -16,6 +16,7 @@ export interface PersonalChannelCoreDeps {
   readChoice(channel: PersonalChannel): PersonalChannelChoice;
   writeChoice(channel: PersonalChannel, patch: Partial<PersonalChannelChoice>): void;
   clearChoice(channel: PersonalChannel): boolean;
+  clearCompanion(channel: Exclude<PersonalChannel, 'wechat'>, botId: string): boolean;
   listChannelsForCompanion(botId: string): Array<Exclude<PersonalChannel, 'wechat'>>;
   readBotStatus(botId: string): Promise<string | null>;
   withBotLocks<T>(botIds: string[], run: () => Promise<T>): Promise<T>;
@@ -119,9 +120,7 @@ export function createPersonalChannelCore(deps: PersonalChannelCoreDeps) {
         deps.assertOwnerSettled(ownerKey);
         const clear = () => {
           deps.assertOwnerSettled(ownerKey);
-          if (deps.readChoice(channel).companionBotId === botId) {
-            deps.writeChoice(channel, { companionBotId: null });
-          }
+          deps.clearCompanion(channel, botId);
         };
         try {
           await deps.switchReplyTarget(channel, clear, { allowWhileBusy: true });

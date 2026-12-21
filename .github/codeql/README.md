@@ -34,4 +34,14 @@
 
 每次 main 推送独立运行，PR 仅取消同一个 PR 的过时任务。日常 JS/TS 排除列明的测试与预览文件，保留运行时代码、默认查询和 SARIF 上传，关闭 JS/TS 数据库上传。每周日北京时间 03:23 计划运行一次不带路径排除的扫描，结果单独分类。
 
-Java 沿用现有免构建模式。[该模式不分析 Kotlin](https://docs.github.com/en/code-security/reference/code-scanning/codeql/codeql-build-options-and-steps-for-compiled-languages)，周扫也有此限制。验证 Kotlin 覆盖需要另行接入 Android 构建。
+上面的 Advanced 工作流对 Java 使用免构建模式。[该模式不分析 Kotlin](https://docs.github.com/en/code-security/reference/code-scanning/codeql/build-options-for-compiled-languages)，周扫也有此限制。
+
+## 默认扫描的 Java 和 Kotlin 构建
+
+Default Setup 检测到 Kotlin 后会自动寻找构建入口。[codeql/build.xml](../../codeql/build.xml) 供 GitHub 的 Java/Kotlin 自动构建调用。只在全新的 Linux CI 检出上执行 `ant -f codeql/build.xml`，需要 Node.js、JDK 17、curl、unzip 和 Android SDK。脚本会安装锁定的移动端依赖并用 Expo 生成 Android 工程，已有 Android 工程时会停止。
+
+Kotlin 测试样例用脚本里锁定版本和 SHA-256 的官方 Kotlin 编译器编译，不用运行器自带的 `kotlinc`。运行器镜像升级后自带版本可能超出 CodeQL 支持的范围，自动构建会报 `kotlin-version-too-new` 并失败。升级编译器时同时修改版本和校验和，版本须低于 CodeQL 当前支持的上限（CodeQL 2.27.7 为 2.4.30），并与移动端 Gradle 使用的 Kotlin 版本保持一致。
+
+入口编译独立的 Java 测试、三组 Kotlin 测试样例，以及各 Android 模块的调试源码和测试源码。它不打包 APK，也不为打包构建 JNI 动态库。Rust 仍由独立的 Rust 分析任务检查。新增 JVM 源码目录时需核对 [编译任务映射](../../codeql/build-jvm.mjs)。
+
+验收时分别核对 Java 和 Kotlin 的实际覆盖数。只看到 `Analyze (java-kotlin)` 成功无法证明 Kotlin 已被提取。

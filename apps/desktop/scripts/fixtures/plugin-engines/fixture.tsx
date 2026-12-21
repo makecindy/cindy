@@ -10,6 +10,7 @@ import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import type { PluginEngineSelection } from '../../../src/renderer/lib/pluginEngineSelection';
 import { VendorIcon } from '../../../src/renderer/components/sidebar/VendorIcon';
 import { PermissionSelector } from '../../../src/renderer/components/new-chat/PermissionSelector';
+import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 
 const providers = [
   {
@@ -103,11 +104,17 @@ const byokProvider: ProviderView = {
 function BoundDroidPicker({ scenario }: { scenario: string }) {
   const hasEffort = scenario === 'byok-droid-effort';
   const ready = scenario === 'byok-droid-ready' || hasEffort;
+  const locked = scenario === 'byok-droid-upstream';
+  const access: Pick<CatalogModel, 'availability' | 'upstreamAccess'> = locked ? {
+    availability: 'requires_payment',
+    upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl: 'https://it.example.test/factory' },
+  } : {};
   const [active, setActive] = useState<PluginEngineSelection | null>(null);
   const provider = {
     ...byokProvider,
+    models: { 'claude-code': [{ ...boundModel, ...access }] },
     byokPluginModels: [...pluginOnlyModels, ...byokProvider.byokPluginModels!].map(model => ({
-      ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
+      ...model, ...access, byokPluginOnly: model.id !== boundModel.id, byokPluginEngine: { wireProtocol: 'anthropic-messages' as const },
       ...(hasEffort && model.id === 'claude-sonnet-droid'
         ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as CatalogModel['efforts'], defaultEffort: 'high' as const }
         : {}),
@@ -123,7 +130,7 @@ function BoundDroidPicker({ scenario }: { scenario: string }) {
     },
     models: [], permissionModes: modes, defaultPermissionMode: 'ask',
     byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
-    boundByokModels: { [provider.id]: provider.byokPluginModels.map(model => model.id) },
+    boundByokModels: { [provider.id]: locked ? [] : provider.byokPluginModels.map(model => model.id) },
   };
   return (
     <main className="mx-auto w-full max-w-[640px] p-3">
@@ -334,6 +341,7 @@ commitProvidersSnapshot(beginProvidersRefresh(), providerSnapshot);
 
 void mountPage({
   host: (ctx) => ({
+    ...(ctx.case === 'byok-droid-upstream' ? { modelAccess: { retryByok: async () => ({ state: 'ready' }) } } : {}),
     ...(ctx.case.startsWith('byok-droid-') ? { ghosts: {
       listSync: () => ({ ghosts: [{
         instanceKey: droidInstance, namespace: 'acme', namespaceState: 'confirmed',
@@ -383,7 +391,7 @@ void mountPage({
   }),
   render: (ctx) =>
     ctx.case.startsWith('byok-droid-')
-      ? <MemoryRouter><BoundDroidPicker scenario={ctx.case} /></MemoryRouter>
+      ? <MemoryRouter><ConfirmDialogProvider><BoundDroidPicker scenario={ctx.case} /></ConfirmDialogProvider></MemoryRouter>
       : ctx.case === 'antigravity-quota'
       ? <AntigravityQuotaPicker />
       : ctx.case === 'quick-draft'

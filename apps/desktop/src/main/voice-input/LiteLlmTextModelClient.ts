@@ -70,7 +70,7 @@ type LiteLlmTextModelClientOptions = {
   beforeDispatch?: () => void;
 };
 
-type ParsedSseBlock = { data: unknown };
+type ParsedSseBlock = { data: unknown; done?: boolean };
 
 export class LiteLlmTextModelClient implements TextModelClient {
   private readonly proxyApiKey?: string;
@@ -290,59 +290,60 @@ async function readStreamingChatCompletion(input: {
   let usageSummary: UsageSummary = { usagePresent: false };
   let servedModel: string | undefined;
   let streamError: string | null = null;
+  let previousEndedWithCr = false;
+  const consumeBlock = (block: string): boolean => {
+    assertResponseWithinLimit(block.length);
+    const event = parseSseBlock(block);
+    if (!event) return false;
+    if (event.done) return true;
+    const { data } = event;
+    if (!servedModel && isRecord(data) && typeof data.model === 'string' && data.model) {
+      servedModel = data.model;
+    }
+    if (isRecord(data) && isRecord(data.error)) {
+      streamError = typeof data.error.message === 'string' && data.error.message
+        ? data.error.message
+        : 'LiteLLM refinement stream failed';
+    }
+    const delta = extractDeltaContent(data);
+    if (delta) {
+      if (delta.trim()) input.onTextProgress();
+      content += delta;
+      assertResponseWithinLimit(content.length);
+      input.onTextContent(content);
+    }
+    const chunkUsage = extractUsageSummary(data);
+    if (chunkUsage.usagePresent) usageSummary = chunkUsage;
+    return false;
+  };
+
   try {
-    while (true) {
+    readStream: while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       input.onFirstByte();
       const chunk = decoder.decode(value, { stream: true });
+      if (!chunk) continue;
       rawChars += chunk.length;
       assertResponseWithinLimit(rawChars, MAX_STREAM_CHARS);
-      buf += normalizeSseLineEndings(chunk);
+      buf += normalizeSseLineEndings(previousEndedWithCr && chunk.startsWith('\n') ? chunk.slice(1) : chunk);
+      previousEndedWithCr = chunk.endsWith('\r');
       let idx = buf.indexOf('\n\n');
       while (idx >= 0) {
         const block = buf.slice(0, idx);
         buf = buf.slice(idx + 2);
-        assertResponseWithinLimit(block.length);
-        const event = parseSseBlock(block);
-        if (event) {
-          if (!servedModel && isRecord(event.data) && typeof event.data.model === 'string' && event.data.model) {
-            servedModel = event.data.model;
-          }
-          if (isRecord(event.data) && isRecord(event.data.error)) {
-            streamError = typeof event.data.error.message === 'string'
-              ? event.data.error.message
-              : 'LiteLLM refinement stream failed';
-          }
-          const delta = extractDeltaContent(event.data);
-          if (delta) {
-            if (delta.trim()) input.onTextProgress();
-            content += delta;
-            assertResponseWithinLimit(content.length);
-            input.onTextContent(content);
-          }
-          const chunkUsage = extractUsageSummary(event.data);
-          if (chunkUsage.usagePresent) usageSummary = chunkUsage;
+        if (consumeBlock(block)) {
+          buf = '';
+          void reader.cancel().catch(() => {});
+          break readStream;
         }
         idx = buf.indexOf('\n\n');
       }
       assertResponseWithinLimit(buf.length);
     }
     if (buf.trim()) {
-      const event = parseSseBlock(buf);
-      if (event) {
-        if (!servedModel && isRecord(event.data) && typeof event.data.model === 'string' && event.data.model) {
-          servedModel = event.data.model;
-        }
-        const delta = extractDeltaContent(event.data);
-        if (delta) {
-          content += delta;
-          assertResponseWithinLimit(content.length);
-          input.onTextContent(content);
-        }
-        const chunkUsage = extractUsageSummary(event.data);
-        if (chunkUsage.usagePresent) usageSummary = chunkUsage;
-      }
+      consumeBlock(buf);
+      buf = '';
     }
   } finally {
     const tail = parseSseBlock(buf);
@@ -384,7 +385,7 @@ function parseSseBlock(block: string): ParsedSseBlock | null {
   }
   if (dataLines.length === 0) return null;
   const dataStr = dataLines.join('\n');
-  if (dataStr === '[DONE]') return { data: {} };
+  if (dataStr === '[DONE]') return { data: null, done: true };
   try {
     return { data: JSON.parse(dataStr) };
   } catch {

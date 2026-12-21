@@ -2765,8 +2765,10 @@ describe('Provider history handshake lifetime', () => {
 
       await act(async () => {
         if (event === 'presence') {
-          client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
-            appVersion: 'test', online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+          for (const online of [false, true]) {
+            client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
+              appVersion: 'test', online, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+          }
         } else if (event === 'reconnect') {
           client.status = 'stopped'; client.statusChanged('stopped');
           client.status = 'online'; client.statusChanged('online');
@@ -2796,6 +2798,22 @@ describe('Provider history handshake lifetime', () => {
       expect(currentClient.openLink).toHaveBeenCalledTimes(currentClient === client ? 2 : 1);
     },
   );
+
+  it('keeps the in-flight handshake when the first online roster entry arrives', async () => {
+    const client = transport.clients[0];
+    const open = deferredAccept();
+    client.openLink.mockReturnValueOnce(open.promise);
+    const pending = await readHistory();
+    await act(async () => {
+      client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
+        appVersion: 'test', online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
+    });
+    await readHistory();
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    await act(async () => open.resolve(accepted(supported)));
+    expect(await pending.result).toBe('history page');
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
 
   it('does not send a stale supported invocation or invalidate another peer', async () => {
     const client = transport.clients[0];
@@ -2927,6 +2945,35 @@ describe('Provider Agent-Net peer redial window', () => {
     await act(async () => { client.presenceChanged(hostOnline); });
     expect(client.openLink).not.toHaveBeenCalled();
     expect(sends(client)).toHaveLength(0);
+  });
+
+  it.each([false, true])('rechecks user close before a directory change releases a shared handshake (close=%s)', async close => {
+    const client = transport.clients[0];
+    const legacy = new transport.Client();
+    legacy.status = 'connecting';
+    legacy.waitUntilOnline.mockImplementation(() => new Promise<never>(() => {}));
+    client.separate = legacy;
+    client.scopedPeers.add('host');
+    client.openLink.mockResolvedValue(accepted());
+    let requests!: Promise<unknown>[];
+    await act(async () => {
+      requests = [context.openLink('host'), context.openLink('host')].map(request => request.catch(error => error));
+    });
+    expect(legacy.waitUntilOnline).toHaveBeenCalledOnce();
+    expect(client.openLink).not.toHaveBeenCalled();
+    await act(async () => {
+      client.scopedPeers.delete('host');
+      for (const listener of agentNetDirectoryListeners) listener();
+      if (close) context.closeLink('host');
+    });
+    const results = await Promise.all(requests);
+    if (close) {
+      expect(results).toMatchObject([{ code: 'LINK_NOT_OPEN' }, { code: 'LINK_NOT_OPEN' }]);
+      expect(client.openLink).not.toHaveBeenCalled();
+    } else {
+      expect(results).toEqual([accepted(), accepted()]);
+      expect(client.openLink).toHaveBeenCalledOnce();
+    }
   });
 
   it('does not send a link-open if the user closes during connection readiness after redial', async () => {

@@ -1,5 +1,7 @@
 import {
+  desktopPermissionReady,
   parseRemoteDesktopRequest,
+  type RemoteDesktopLease,
   type RemoteDesktopCapabilities,
 } from '@cindy/device-link';
 
@@ -36,7 +38,7 @@ export interface StandbyRemoteDesktopRouterDeps {
   now?: () => number;
 }
 
-type StartToken = { peer: string; cancelled: boolean };
+type StartToken = { peer: string; cancelled: boolean; protectedDisplay?: string };
 
 function rememberBounded(store: Set<string>, value: string): void {
   if (store.has(value)) store.delete(value);
@@ -58,13 +60,30 @@ function isEndedLeaseError(error: unknown): boolean {
   return error instanceof Error && ENDED_LEASE_ERRORS.has(error.message);
 }
 
+function supportsProtectedStart(caps: Partial<RemoteDesktopCapabilities>, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' && caps.platform === 'win32' && caps.version === 1 &&
+    caps.enabled === true && caps.canControl === true && caps.privacyScreen === true &&
+    caps.privacyScreenOnStart === true && Array.isArray(caps.displays) && caps.displays.length > 0 &&
+    (!caps.permissions || (desktopPermissionReady(caps.permissions.screenRecording) &&
+      desktopPermissionReady(caps.permissions.accessibility)));
+}
+
+function missingConfirmation(token: StartToken, result: unknown): boolean {
+  if (token.protectedDisplay === undefined) return false;
+  const lease = result as Partial<RemoteDesktopLease> | null;
+  return !readLeaseId(result) || lease?.controlling !== true || lease.privacyActive !== true ||
+    lease.display?.id !== token.protectedDisplay || lease.screen !== undefined || lease.window !== undefined;
+}
+
 export function mergeStandbyCapabilities(
   result: unknown,
   platform: NodeJS.Platform,
 ): unknown {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
-  const caps = result as Partial<RemoteDesktopCapabilities>;
-  if (caps.version !== 1 || caps.enabled !== true) return result;
+  const caps = { ...result } as Partial<RemoteDesktopCapabilities>;
+  if (platform === 'win32') delete caps.handoffWindow;
+  if (!supportsProtectedStart(caps, platform)) delete caps.privacyScreenOnStart;
+  if (caps.version !== 1 || caps.enabled !== true) return caps;
   return {
     ...caps,
     ...(platform === 'darwin' ? { handoffWindow: true } : {}),
@@ -87,6 +106,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
   const embeddedLeases = new Set<string>();
   const displacedDaemonLeases = new Set<string>();
   const inactiveDaemonLeases = new Set<string>();
+  const protectedPeers = new Set<string>();
   const displacedPeers = new Set<string>();
   const activeStarts = new Set<StartToken>();
   let embeddedSessionKind: 'desktop' | 'handoff' | 'screen' | null = null;
@@ -259,13 +279,16 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     const result = await deps.requestEmbedded(peer, value, source);
     const lease = readLeaseId(result);
     if (lease) rememberBounded(embeddedLeases, lease);
-    if (token.cancelled || !deps.isAuthorized(peer)) {
+    const invalid = missingConfirmation(token, result);
+    if (invalid || token.cancelled || !deps.isAuthorized(peer)) {
       if (lease && deps.hasEmbeddedLease(lease)) {
         await deps.stopEmbeddedForCancel(peer).catch(() => {});
       }
+      if (invalid) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       throw new Error('DESKTOP_LEASE_EXPIRED');
     }
     if (!isResume) displacedPeers.delete(peer);
+    if (lease && kind === 'desktop' && token.protectedDisplay === undefined) protectedPeers.delete(peer);
     embeddedSessionKind = kind;
     return result;
   }
@@ -280,7 +303,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
   ): Promise<unknown> {
     const result = await service.requestDesktop(peer, value);
     const lease = readLeaseId(result);
-    if (token.cancelled || !deps.isAuthorized(peer)) {
+    const invalid = missingConfirmation(token, result);
+    if (invalid || token.cancelled || !deps.isAuthorized(peer)) {
       if (lease) {
         for (const prior of priorLeases) {
           if (prior && prior !== lease) markDaemonLeaseInactive(prior);
@@ -308,6 +332,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           pendingDaemonSession = { service, lease, peer, startedAt: now() };
         }
       }
+      if (invalid) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       throw new Error('DESKTOP_LEASE_EXPIRED');
     }
     if (lease) {
@@ -319,7 +344,15 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       pendingDaemonSession = { service, lease, peer, startedAt: now() };
     }
     if (!isResume) displacedPeers.delete(peer);
+    if (lease && token.protectedDisplay === undefined) protectedPeers.delete(peer);
     return result;
+  }
+
+  function checkProtectedDaemon(token: StartToken, caps: unknown): void {
+    if (token.protectedDisplay === undefined) return;
+    if (!caps || typeof caps !== 'object' || !supportsProtectedStart(caps, deps.platform()))
+      throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    assertDaemonStartReady(caps, token.protectedDisplay);
   }
 
   function cancel(peer?: string): void {
@@ -334,6 +367,11 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     source: 'relay' | 'media' = 'relay',
   ): Promise<unknown> {
     const parsed = parseRemoteDesktopRequest(value);
+    if (parsed.op === 'start' && parsed.handoff !== undefined && deps.platform() === 'win32') {
+      if (!deps.isAuthorized(peer))
+        throw new Error(source === 'relay' ? 'DESKTOP_LEASE_EXPIRED' : 'DESKTOP_DISABLED');
+      throw new Error('DESKTOP_HANDOFF_UNAVAILABLE');
+    }
     if (source !== 'relay') return deps.requestEmbedded(peer, value, source);
     if (parsed.op === 'screens' || parsed.op === 'permissions') {
       return deps.requestEmbedded(peer, value, source);
@@ -347,7 +385,10 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         embeddedSessionKind !== 'screen';
       if (service?.isDesktopStandby && !embeddedBlocksDaemon && (await standbyPermissionsReady(service))) {
         const caps = await service.requestDesktop(peer, value);
-        return mergeStandbyCapabilities(caps, deps.platform());
+        const merged = mergeStandbyCapabilities(caps, deps.platform());
+        if (!deps.isAuthorized(peer) && merged && typeof merged === 'object')
+          delete (merged as Partial<RemoteDesktopCapabilities>).privacyScreenOnStart;
+        return merged;
       }
       return deps.requestEmbedded(peer, value, source);
     }
@@ -364,6 +405,14 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           const service = deps.getStandbyService();
           const embeddedOnly = parsed.handoff !== undefined || parsed.screen !== undefined;
           const isResume = parsed.resume === true;
+          if (!embeddedOnly) {
+            if (parsed.privacyScreenOnStart) {
+              token.protectedDisplay = parsed.displayId;
+              rememberBounded(protectedPeers, peer);
+            } else if (isResume && protectedPeers.has(peer)) {
+              throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+            }
+          }
           if (embeddedOnly) {
             if (!deps.hasEmbeddedState()) {
               const daemonActive = await resolveActiveDaemonSession(service);
@@ -397,6 +446,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
                 assertStartCurrent(token);
                 const daemonCaps = await service.requestDesktop(peer, { op: 'capabilities' });
                 assertStartCurrent(token);
+                checkProtectedDaemon(token, daemonCaps);
                 assertDaemonStartReady(daemonCaps, parsed.displayId);
                 const evictedPeer = deps.embeddedPeer();
                 await deps.stopEmbeddedForTakeover();
@@ -420,6 +470,11 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
             assertStartCurrent(token);
             if (activeBefore || (await standbyPermissionsReady(service))) {
               assertStartCurrent(token);
+              if (token.protectedDisplay !== undefined) {
+                const caps = await service.requestDesktop(peer, { op: 'capabilities' });
+                assertStartCurrent(token);
+                checkProtectedDaemon(token, caps);
+              }
               return await startOnDaemon(
                 token,
                 service,

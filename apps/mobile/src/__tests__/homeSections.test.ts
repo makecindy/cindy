@@ -41,6 +41,27 @@ function presentation(over: Partial<MobileHomePresentation>): MobileHomePresenta
 }
 
 describe('buildHomeSections', () => {
+  it('orders projects by the newest creation time including grouped runs, breaking ties by key', () => {
+    const task = (id: string, createdAt: string) => {
+      const item = listItem(id, '2026-06-01T00:00:00Z');
+      item.session.createdAt = createdAt;
+      return item;
+    };
+    const automation = task('bundle', '2026-05-01');
+    const run = task('run', '2026-06-03T02:00:00+02:00');
+    automation.automationGroup = {
+      key: 'bundle', baseKey: 'bundle', title: 'Recurring task', sessionCount: 1, items: [run],
+      primarySessionId: 'run', sessionIds: ['run'], children: [],
+    };
+    const beta = projectGroup('beta', '', [task('c', 'invalid'), task('b', '2026-06-03T00:00:00Z'), task('a', '2026-06-03')]);
+    const alpha = projectGroup('alpha', '', [task('old', '2026-05-05'), automation]);
+    const rows = buildGroupedHomeRows(presentation({ projects: [beta, alpha] }), { sortBy: 'created' });
+    expect(rows.map(row => row.key)).toEqual(['alpha', 'beta']);
+    expect(rows.map(row => row.kind === 'project' && row.project.sessions.map(item => item.session.id)))
+      .toEqual([['bundle', 'old'], ['a', 'b', 'c']]);
+    expect(beta.sessions.map(item => item.session.id)).toEqual(['c', 'b', 'a']);
+  });
+
   it('keeps dialogue group keys distinct across computers', () => {
     const chats = ['a', 'b'].map(id => {
       const item = listItem(id, '2026-06-02T00:00:00Z');
@@ -853,4 +874,26 @@ it('groups IM tasks into an im folder row when groupIm is enabled', () => {
     ['im', ['im-plugin', 'im-x']],
     ['project', ['desktop-1', 'wecom-project']],
   ]);
+});
+
+it('keeps silently completed tasks out of Pending after the offline sweep drops their live activity', () => {
+  const at = '2026-12-17T01:00:00.000Z';
+  const row = (id: string, lastTurnInboxPolicy?: 'silent' | 'notify' | null, liveActivity?: object) => ({
+    ...listItem(id, at),
+    session: { id, status: 'active', lastActivityAt: at, ...(lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy } : {}) },
+    ...(liveActivity ? { liveActivity } : {}),
+  }) as unknown as RemoteSessionListItem;
+  const home = presentation({
+    chats: [
+      row('silent-offline', 'silent'),
+      row('silent-then-notify', 'silent', { phase: 'completed', attention: true, turnInboxPolicy: 'notify' }),
+      row('ordinary', null),
+      row('older-host', undefined),
+    ],
+  });
+  const idle = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const ids = buildInboxHomeSections(home, new Set(), idle, Date.parse('2026-12-17T02:00:00.000Z'))
+    .find(section => section.key === 'inbox-inbox')!.data
+    .flatMap(item => item.kind === 'session' ? [item.item.session.id] : []);
+  expect(ids.sort()).toEqual(['older-host', 'ordinary', 'silent-then-notify']);
 });

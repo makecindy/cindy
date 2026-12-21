@@ -5,6 +5,7 @@ public class CindyComposerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyComposer")
     Constant("available") { true }
+    Constant("interruptedKeyboardRecovery") { true }
     Constant("keyboardRecovery") { true }
     Constant("hardwareSubmit") { true }
     Constant("detachDraftForSend") { true }
@@ -206,6 +207,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   private var releasingForPresentation = false
   private static let minSoftwareKeyboardHeight: CGFloat = 100
   private var softwareKeyboardVisible = false
+  private var softwareKeyboardExpected = false
   private var keyboardHiddenWhileFocused = false
   private var recoveringKeyboard = false
   private var recoveryGeneration: UInt = 0
@@ -271,6 +273,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   @objc private func keyboardHidden() {
     guard editor.isFirstResponder, coveredByPresentation else { return }
     softwareKeyboardVisible = false
+    softwareKeyboardExpected = false
     keyboardHiddenWhileFocused = false
     recoveringKeyboard = false
     recoveryGeneration &+= 1
@@ -287,10 +290,19 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   }
   @objc private func keyboardWillShow(_ note: Notification) {
     guard Self.isSoftwareKeyboardFrame(note) else { return }
+    if editor.isFirstResponder { softwareKeyboardExpected = true }
     keyboardHiddenWhileFocused = false
   }
   @objc private func keyboardDidShow(_ note: Notification) {
-    guard Self.isSoftwareKeyboardFrame(note) else { return }
+    if let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+       frame.height < Self.minSoftwareKeyboardHeight {
+      softwareKeyboardVisible = false
+      if frame.height != 0 { softwareKeyboardExpected = false }
+      keyboardHiddenWhileFocused = softwareKeyboardExpected && editor.isFirstResponder
+        && !recoveringKeyboard && !releasingForPresentation
+      return
+    }
+    if editor.isFirstResponder { softwareKeyboardExpected = true }
     softwareKeyboardVisible = true
     keyboardHiddenWhileFocused = false
   }
@@ -309,12 +321,14 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     }
     recoveryGeneration &+= 1
     recoveringKeyboard = false
+    softwareKeyboardExpected = false
     editor.becomeFirstResponder()
   }
   private func recoverKeyboardIfNeeded() {
     guard editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard, !coveredByPresentation, window != nil else { return }
     keyboardHiddenWhileFocused = false
     softwareKeyboardVisible = false
+    softwareKeyboardExpected = false
     let selection = editor.selectedRange
     releasingForPresentation = true
     editor.resignFirstResponder()
@@ -376,6 +390,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     recoveryGeneration &+= 1
     keyboardHiddenWhileFocused = false
     recoveringKeyboard = false
+    softwareKeyboardExpected = false
     guard focusHeldForPresentation || wasRecoveringUnfocused else { editor.resignFirstResponder(); return }
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
@@ -633,6 +648,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   }
   func textViewDidEndEditing(_ textView: UITextView) {
     guard !releasingForPresentation else { return }
+    softwareKeyboardExpected = false
     recoveryGeneration &+= 1
     recoveringKeyboard = false
     focusHeldForPresentation = false

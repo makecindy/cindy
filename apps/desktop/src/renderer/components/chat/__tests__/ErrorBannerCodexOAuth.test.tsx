@@ -553,6 +553,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     ['runtime auth-required', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, undefined, true],
     ['startup login-required', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, engineProvider, undefined, true],
     ['session open auth-required', 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session', undefined, engineProvider, undefined, true],
+    ['source unavailable', 'The current model source is unavailable.', 'provider_auth_or_access', engineProvider, undefined, false],
     ['verification', 'Google account verification is required.', 'acp-auth-required', engineProvider, undefined, false],
     ['shared task', 'The agent needs you to sign in again.', 'acp-auth-required', boundProvider, sharedTaskHostPeer('shared-task', 'owner-device'), false],
     ['remote BYOK task', 'The agent needs you to sign in again.', 'acp-auth-required', boundProvider, 'other-computer', false],
@@ -2141,5 +2142,62 @@ describe('output-limit guidance', () => {
     render(<ErrorBanner error="limit" errorReason="output-limit" outputLimit={{ outputTokens: 131072, reasoningTokens }} onRetry={vi.fn()} />);
     const expected = reasoningTokens === 131064 ? 'logic.errors.outputLimitReasoning' : 'logic.errors.outputLimit';
     expect(screen.getByText(`logic.errors.outputLimitUsage ${expected}`)).toBeTruthy();
+  });
+});
+
+describe('Codex fallback metadata mismatch', () => {
+  const error =
+    'LAZY_CREATE_FAILED: Codex native fallback metadata changed; update the bundled compatibility descriptor';
+
+  it('reports a startup failure instead of a queued message and keeps Retry', () => {
+    const retry = vi.fn();
+    render(
+      <ErrorBanner
+        error={error}
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={retry}
+        agentKind="codex"
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.codexFallbackMetadataStale')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.codexFallbackMetadataStaleRecovery')).toBeTruthy();
+    expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
+    expect(screen.getByText((text) => text.includes('update the bundled compatibility descriptor'))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
+  });
+
+  it('does not claim updating local Codex helps a remote task', () => {
+    render(
+      <ErrorBanner
+        error={error}
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={vi.fn()}
+        agentKind="codex"
+        agentDeviceId="device-1"
+      />,
+    );
+
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStale')).toBeNull();
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStaleRecovery')).toBeNull();
+  });
+
+  it('leaves other queue-head failures on the queued presentation', () => {
+    render(
+      <ErrorBanner
+        error="Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL"
+        retryText="original input"
+        queuedSendRecovery
+        onRetry={vi.fn()}
+        agentKind="codex"
+      />,
+    );
+
+    expect(screen.getByText('newChat.pendingQueue.queued')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.codexFallbackMetadataStale')).toBeNull();
   });
 });

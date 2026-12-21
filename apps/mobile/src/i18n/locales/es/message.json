@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "El equipo remoto no responde en este momento, por lo que no se detuvo la tarea en segundo plano. Inténtalo más tarde"
   },
   "renderer": {
+    "sourcePeer": "Del Cindy de {{name}}",
+    "sourcePeerUnnamed": "Un mensaje de Cindy",
     "sourceLocalApp": "Enviado por la aplicación local “{{name}}”",
     "sourceLocalAppId": "ID de la aplicación: {{id}}",
     "failedSamplingAttempt": "Esta respuesta no se completó. Su contenido es sólo de referencia.",
@@ -433,6 +435,10 @@
     "moveUp": "Mover antes",
     "moveDown": "Mover después",
     "cancelSend": "Cancelar envío",
+    "hold": "Pausar envío",
+    "releaseHold": "Reanudar envío",
+    "held": "En pausa",
+    "heldCount": "{{n}} en pausa · toca «En pausa» debajo del mensaje para reanudar",
     "collapseQueued": "Contraer mensajes en cola",
     "expandRemainingQueued": "Expandir {{n}} más mensajes en cola",
     "collapse": "Contraer",
@@ -504,6 +510,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} alcanzó su límite de uso; continúa en {{to}}",
         "auth": "{{from}} no está autenticado; continúa en {{to}}",
+        "source-unavailable": "{{from}} no está disponible; continúa en {{to}}",
         "unavailable": "No se pudo alcanzar {{from}}; continúa en {{to}}",
         "overload": "{{from}} estaba sobrecargado; continúa en {{to}}",
         "failed": "{{from}} tuvo un problema; continúa en {{to}}"
@@ -568,7 +575,8 @@
       "syntheticHint": "Esta instrucción fue generada por el sistema. Puedes cancelarla, pero no editarla ni enviarla como interjección.",
       "steeringHint": "La interjección se envía al turno actual, por lo que aún no se puede editar ni mover.",
       "editHint": "Este mensaje se está editando y el envío automático desde el escritorio está en pausa.",
-      "interactionHint": "Otra operación está reordenando o utilizando la cola, por lo que este mensaje aún no se puede editar."
+      "interactionHint": "Otra operación está reordenando o utilizando la cola, por lo que este mensaje aún no se puede editar.",
+      "heldSteerDisabled": "Este mensaje está en pausa. Reanúdalo antes de incorporarlo."
     }
   },
   "payloadPresentation": {
@@ -651,6 +659,7 @@
     "sendTextUnavailable": "No se pudo preparar el mensaje para enviarlo.",
     "sendFailed": "El mensaje no fue enviado. Tus entradas todavía están aquí.",
     "playVideo": "Reproducir vídeo",
+    "switchToOriginalVideo": "Vista previa · Reproducir original",
     "downloadVideo": "Descargar vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "No se puede calcular este valor.",

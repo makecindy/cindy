@@ -121,6 +121,7 @@ export function SidebarInlineSearch({
             ref={inputRef}
             onFocus={search.resume}
             onClick={search.resume}
+            onContextMenu={(event) => event.stopPropagation()}
             value={search.query}
             onChange={(event) => search.setQuery(event.target.value)}
             placeholder={t('ccAgent.search.placeholder')}
