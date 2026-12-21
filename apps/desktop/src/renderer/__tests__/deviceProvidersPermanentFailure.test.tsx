@@ -10,6 +10,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { refreshProviderShareFavoriteMembership, refreshProviderShareReceived, resetProviderShareStoreForTests, useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { invalidateRemoteCatalogSnapshots, refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
 import * as providers from '@/hooks/useDeviceProviders';
+import { isRoutedCatalogAuthoritativelyAbsent } from '@/lib/routedCatalogAvailability';
 import {
   evictAllRemoteCapabilities,
   evictDeviceCapabilities,
@@ -2093,6 +2094,52 @@ describe('received-share model catalog freshness', () => {
       await act(async () => { window.dispatchEvent(new Event('focus')); });
       await flushMounted();
       expect(routedReads.length).toBe(readsAfterRecovery);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops the authoritative absence of a route when the task-host provider invalidation discards the locations snapshot', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await mountSharePicker();
+      await f.unmountCatalog();
+      let hostShares: Array<{ agentDeviceId: string; name: string }> = [{ agentDeviceId: 'share:a', name: 'Share A' }];
+      let holdLocations = false;
+      const original = f.invoke.getMockImplementation()!;
+      f.invoke.mockImplementation(async (device, channel, ...args: unknown[]) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const request = (args[0] as Array<{ op?: string; agentDeviceId?: string; channel?: string }>)[0];
+          if (request?.op === 'locations') {
+            if (holdLocations) return new Promise<never>(() => {});
+            return { status: 'complete', locations: hostShares } as never;
+          }
+          if (request?.op === 'read' && request.agentDeviceId && request.channel) {
+            if (!hostShares.some((loc) => loc.agentDeviceId === request.agentDeviceId)) {
+              throw new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+            }
+            return original(device, request.channel);
+          }
+        }
+        return original(device, channel);
+      });
+
+      const target = modelCatalogKey('share:a', 'task-host')!;
+      await renderHookFixture(() => ({
+        locations: useControlledModelLocations('task-host'),
+        providers: providers.useDeviceProviders(target),
+      }));
+      await flushMounted();
+
+      hostShares = [];
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+      expect(isRoutedCatalogAuthoritativelyAbsent(target)).toBe(true);
+
+      holdLocations = true;
+      await act(async () => { providers.evictDeviceProviders('task-host'); });
+      expect(isRoutedCatalogAuthoritativelyAbsent(target)).toBe(false);
     } finally {
       vi.useRealTimers();
     }

@@ -52,6 +52,7 @@ const refreshes = new Map<
 >();
 
 const shareCatalogRetries = new Map<string, Promise<void>>();
+const shareCatalogRetryGenerations = new Map<string, number>();
 const shareCatalogRecoverySequences = new Map<string, number>();
 
 export function wasShareCatalogRecovered(deviceId: string, receivedChangeSequence: number): boolean {
@@ -62,9 +63,9 @@ export function retryProviderShareCatalog(deviceId: string): Promise<void> {
   const pending = shareCatalogRetries.get(deviceId);
   if (pending) return pending;
   const owner = getDataOwnerGeneration();
-  const generation = getDeviceProvidersGeneration(deviceId);
   const route = parseModelCatalogKey(deviceId);
   const endpointsAreCurrent = captureRouteEndpoints(deviceId);
+  shareCatalogRetryGenerations.set(deviceId, getDeviceProvidersGeneration(deviceId));
   const retry = (async () => {
     let result: { receivedChangeSequence?: number } | undefined;
     if (route) {
@@ -81,7 +82,7 @@ export function retryProviderShareCatalog(deviceId: string): Promise<void> {
       result = await window.electronAPI?.providerShare?.command({ action: 'retry-model-catalog', agentDeviceId: deviceId });
     }
     if (isDataOwnerGenerationCurrent(owner) && endpointsAreCurrent()
-      && isDeviceProvidersGenerationCurrent(deviceId, generation)) {
+      && isDeviceProvidersGenerationCurrent(deviceId, shareCatalogRetryGenerations.get(deviceId) ?? Number.NaN)) {
       if (route) clearRoutedCatalogNegativeCache(deviceId);
       else clearRoutedCatalogNegativeCacheForAgentDevice(deviceId);
       const refresh = refreshRemoteCatalogSnapshot(deviceId, undefined, { ignoreRouteSuppression: true });
@@ -91,7 +92,10 @@ export function retryProviderShareCatalog(deviceId: string): Promise<void> {
       await refresh;
     }
   })().finally(() => {
-    if (shareCatalogRetries.get(deviceId) === retry) shareCatalogRetries.delete(deviceId);
+    if (shareCatalogRetries.get(deviceId) === retry) {
+      shareCatalogRetries.delete(deviceId);
+      shareCatalogRetryGenerations.delete(deviceId);
+    }
   });
   shareCatalogRetries.set(deviceId, retry);
   return retry;
@@ -124,6 +128,9 @@ function settleSuppressedRoutedCatalog(routeKey: string, force = false): void {
   }
   if (settle || hasDeviceCapabilitiesCachedOrInflight(routeKey)) {
     evictDeviceCapabilities(routeKey, { keepIdle: true, error: MODEL_CATALOG_SOURCE_UNAVAILABLE });
+  }
+  if (shareCatalogRetryGenerations.has(routeKey)) {
+    shareCatalogRetryGenerations.set(routeKey, getDeviceProvidersGeneration(routeKey));
   }
 }
 
@@ -220,6 +227,7 @@ export function invalidateRemoteCatalogSnapshots(): void {
   evictAllRemoteCapabilities({ keepIdle: true });
   refreshes.clear();
   shareCatalogRetries.clear();
+  shareCatalogRetryGenerations.clear();
   shareCatalogRecoverySequences.clear();
 }
 

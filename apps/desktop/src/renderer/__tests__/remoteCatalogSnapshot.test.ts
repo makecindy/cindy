@@ -789,6 +789,45 @@ describe('unavailable routed share negative caching and recovery', () => {
     }
   });
 
+  it('still clears the negative cache and force-refreshes when a suppression settlement evicts the route during an explicit retry', async () => {
+    const host = 'task-host';
+    const route = modelCatalogKey('share:retry-settle', host)!;
+    const retryHeld = deferred();
+    let routeAvailable = false;
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL) return { providers: [] };
+      const request = args[0] as { op?: string; channel?: string };
+      if (request?.op === CONTROLLED_MODEL_CATALOG_RETRY_SHARE) {
+        await retryHeld.promise;
+        routeAvailable = true;
+        return { ok: true };
+      }
+      if (!routeAvailable) throw new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+      return request.channel === 'maker:provider:list'
+        ? { providers: [{ id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], models: { codex: [] } }] }
+        : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] };
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    const events = vi.fn();
+    const off = providers.subscribeDeviceProviders(route, events);
+    const reads = () => invoke.mock.calls.filter(([, channel, args]) =>
+      channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'read').length;
+    try {
+      await providers.prefetchDeviceProviders(route).catch(() => undefined);
+      const readsBeforeRetry = reads();
+      expect(readsBeforeRetry).toBeGreaterThan(0);
+      const retry = retryProviderShareCatalog(route);
+      refreshDiscoveredCatalogRoutes(host);
+      retryHeld.resolve();
+      await retry;
+      expect(reads()).toBeGreaterThan(readsBeforeRetry);
+      expect(events.mock.calls.at(-1)?.[0]?.status).not.toBe('error');
+    } finally {
+      retryHeld.resolve();
+      off();
+    }
+  });
+
   it('fences an older routed refusal arriving after source-device invalidation and before replacement success', async () => {
     const host = 'task-host';
     const source = 'peer-source';

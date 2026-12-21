@@ -855,6 +855,7 @@ function createEntry(
         if (activeRequest === null) revalidate();
         return;
       }
+      clearControlledLocationsAuthority(owner, deviceId);
       revision += 1;
       queuedRequest = null;
       hasResolved = false;
