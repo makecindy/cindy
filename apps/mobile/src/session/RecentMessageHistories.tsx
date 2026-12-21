@@ -118,6 +118,13 @@ function clearExpoImageMemoryCache(): void {
   }
 }
 
+export function releaseAndroidIdleMemoryCaches(): void {
+  if (Platform.OS !== 'android') return;
+  clearExpoImageMemoryCache();
+  clearWebViewRuntimeCache();
+  runMemoryPressureReleasers();
+}
+
 export function RecentMessageHistoriesProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const { selected, appearance } = useWallpaper();
@@ -128,9 +135,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   useEffect(() => {
     const release = () => {
       releaseDetachedRemoteHistoryViews();
-      clearExpoImageMemoryCache();
-      clearWebViewRuntimeCache();
-      runMemoryPressureReleasers();
+      releaseAndroidIdleMemoryCaches();
       return remoteSessionStore.releaseIdleMessageCaches();
     };
     const monitor = createHistoryPressureMonitor(release);

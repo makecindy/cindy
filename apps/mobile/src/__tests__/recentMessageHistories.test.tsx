@@ -243,23 +243,37 @@ describe('resident five-task message lists outside route lifetimes', () => {
     trim.platform = platform;
     trim.available = platform === 'ios';
     state.native = true;
-    await show('a');
-    const release = mountHistory('a', 'old');
-    await show('b');
-    const releaseActive = mountHistory('b', 'current');
-    await act(async () => release());
-    expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
-    expect(unmounts).toEqual([]);
-    expect(trim.listener).toBeUndefined();
-    await act(async () => appLifecycle.warnings.forEach(listener => listener()));
-    expect(unmounts).toEqual(['a']);
-    expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
-    expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
-    expect(mounts.get('b')).toBe(1);
-    expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
-    expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
-    expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
-    releaseActive();
+    const idleReleaser = vi.fn();
+    const unregister = registerMemoryPressureReleaser('test-platform-scope', idleReleaser);
+    let releaseActive: (() => void) | undefined;
+    try {
+      await show('a');
+      const release = mountHistory('a', 'old');
+      await show('b');
+      releaseActive = mountHistory('b', 'current');
+      await act(async () => release());
+      expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
+      expect(unmounts).toEqual([]);
+      expect(trim.listener).toBeUndefined();
+      await act(async () => appLifecycle.warnings.forEach(listener => listener()));
+      expect(unmounts).toEqual(['a']);
+      expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+      expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
+      expect(mounts.get('b')).toBe(1);
+      expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+      if (platform === 'android') {
+        expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+        expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
+        expect(idleReleaser).toHaveBeenCalledTimes(1);
+      } else {
+        expect(trim.clearImageMemoryCache).not.toHaveBeenCalled();
+        expect(trim.clearWebViewRuntimeCache).not.toHaveBeenCalled();
+        expect(idleReleaser).not.toHaveBeenCalled();
+      }
+    } finally {
+      unregister();
+      releaseActive?.();
+    }
   });
   async function changeState(next: string) {
     await act(async () => {

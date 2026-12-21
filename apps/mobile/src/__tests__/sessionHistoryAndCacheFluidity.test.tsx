@@ -722,4 +722,68 @@ describe('session history and cache fluidity regressions', () => {
     expect(peekChatMessages('room-active')).toBeNull();
     expect(peekCloudConversation('actor-active')).toBeNull();
   });
+
+  it('protects queued and in-flight chat and cloud disk writes across memory pressure without losing state', async () => {
+    vi.useFakeTimers();
+    try {
+      const makeCloudPage = (actorId: string, text: string): CachedCloudConversation => ({
+        roomId: `cloud-${actorId}`,
+        before: null,
+        messages: [{
+          id: `cm-${actorId}-${text}`,
+          seq: '1',
+          authorId: 'u1',
+          author: { kind: 'human', name: 'User' } as never,
+          content: [{ type: 'text', text } as never],
+        } as never],
+      });
+      const textOfChat = (page: CachedChatPage | null) =>
+        (page?.page.messages[0]?.content[0] as { text?: string } | undefined)?.text;
+      const textOfCloud = (page: CachedCloudConversation | null) =>
+        (page?.messages[0]?.content[0] as { text?: string } | undefined)?.text;
+
+      await cacheChatMessages('room-queued', makeChatPage('room-queued', 'OLD_QUEUED'), false);
+      await cacheChatMessages('room-writing', makeChatPage('room-writing', 'OLD_WRITING'), false);
+      await flushChatMessageCache();
+      await cacheCloudConversation('actor-writing', makeCloudPage('actor-writing', 'OLD_CLOUD_WRITE'));
+
+      const queuedWrite = cacheChatMessages('room-queued', makeChatPage('room-queued', 'NEW_QUEUED'), true);
+      cacheChatThreadIndex('room-queued', makeThreadIndex('room-queued', '99'));
+
+      const chatWriteGate = enqueueGate(
+        h.diskWriteGatesByKey,
+        `u-fluidity:chat-server:${JSON.stringify(['room-writing', null])}`,
+      );
+      const inFlightChatWrite = cacheChatMessages('room-writing', makeChatPage('room-writing', 'NEW_WRITING'), false);
+
+      const cloudWriteGate = enqueueGate(h.diskWriteGatesByKey, 'u-fluidity:cloud-companion:actor-writing');
+      const inFlightCloudWrite = cacheCloudConversation('actor-writing', makeCloudPage('actor-writing', 'NEW_CLOUD_WRITE'));
+
+      runMemoryPressureReleasers();
+
+      expect(textOfChat(peekChatMessages('room-queued'))).toBe('NEW_QUEUED');
+      expect(peekChatThreadIndex('room-queued')?.cursor).toBe('99');
+      expect(textOfChat(peekChatMessages('room-writing'))).toBe('NEW_WRITING');
+      expect(textOfCloud(peekCloudConversation('actor-writing'))).toBe('NEW_CLOUD_WRITE');
+
+      chatWriteGate.release();
+      cloudWriteGate.release();
+      vi.advanceTimersByTime(500);
+      await Promise.all([queuedWrite, inFlightChatWrite, inFlightCloudWrite]);
+      await flushChatMessageCache();
+
+      runMemoryPressureReleasers();
+      expect(peekChatMessages('room-queued')).toBeNull();
+      expect(peekChatThreadIndex('room-queued')).toBeNull();
+      expect(peekChatMessages('room-writing')).toBeNull();
+      expect(peekCloudConversation('actor-writing')).toBeNull();
+
+      expect(textOfChat(await readChatMessages('room-queued'))).toBe('NEW_QUEUED');
+      expect((await readChatThreadIndex('room-queued'))?.cursor).toBe('99');
+      expect(textOfChat(await readChatMessages('room-writing'))).toBe('NEW_WRITING');
+      expect(textOfCloud(await readCloudConversation('actor-writing'))).toBe('NEW_CLOUD_WRITE');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
