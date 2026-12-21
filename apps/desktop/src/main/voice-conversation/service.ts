@@ -1701,6 +1701,15 @@ export class VoiceConversationService {
             await this.resumeSleepAfterRevokedWake(call);
             throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
           }
+          if (
+            this.call === call &&
+            call.suspendedForDictation &&
+            error instanceof Error &&
+            error.message === 'input_ended'
+          ) {
+            this.deps.log?.info('call wake yielded to dictation', { callId: call.id });
+            return { inputGeneration: call.inputGeneration };
+          }
           throw error;
         }
       }

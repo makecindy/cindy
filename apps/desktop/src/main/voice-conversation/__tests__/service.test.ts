@@ -1010,3 +1010,27 @@ it('keeps the call asleep when dictation cancels a revoked wake setup', async ()
   expect(isVoiceConversationSleeping()).toBe(true);
   await service.end(1);
 });
+
+it('keeps a manually woken call when dictation cancels the replacement ASR setup', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  await service.setCallSleeping(1, selection.callId, true);
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(provider);
+      }),
+  );
+  const waking = service.setCallSleeping(1, selection.callId, false);
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(2));
+  expect(await service.suspendForDictation()).toBe(true);
+  releaseProvider();
+
+  await expect(waking).resolves.toEqual({ inputGeneration: expect.any(Number) });
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(hasVoiceConversationLease()).toBe(true);
+  await service.resumeFromDictation();
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(3));
+  await service.end(1);
+});
