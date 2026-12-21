@@ -152,9 +152,17 @@ export function clearRouteSourceFailure(scope: string, target: ModelGroupFailure
 
 export function clearRouteScopeFailures(
   scope: string,
-  filter?: { providerId?: string | null; agentDeviceId?: string | null },
+  filter?: {
+    providerId?: string | null;
+    providerMatches?: (providerId: string) => boolean;
+    agentDeviceId?: string | null;
+    accountId?: string | null;
+  },
 ): void {
   const filterProvider = filter?.providerId?.trim() || null;
+  const providerMatches = filter?.providerMatches;
+  const hasProviderFilter = filterProvider !== null || providerMatches !== undefined;
+  const filterAccount = filter?.accountId?.trim() || null;
   const hasDeviceFilter = filter?.agentDeviceId !== undefined;
   const filterLoc = hasDeviceFilter ? locOf(filter?.agentDeviceId) : null;
   for (const key of [...entries.keys()]) {
@@ -166,7 +174,17 @@ export function clearRouteScopeFailures(
     }
     if (!Array.isArray(parsed) || parsed[1] !== scope) continue;
     if (filterLoc !== null && parsed[2] !== filterLoc) continue;
-    if (filterProvider !== null && parsed[0] !== 'device' && parsed[3] !== filterProvider) continue;
+    const kind = parsed[0];
+    if (hasProviderFilter) {
+      if (kind === 'device' || typeof parsed[3] !== 'string') continue;
+      if (filterProvider !== null && parsed[3] !== filterProvider) continue;
+      if (providerMatches && !providerMatches(parsed[3])) continue;
+    }
+    if (filterAccount !== null) {
+      if (kind === 'device') continue;
+      if (kind === 'account' && parsed[4] !== filterAccount) continue;
+      if (kind === 'model' && parsed[6] !== '' && parsed[6] !== filterAccount) continue;
+    }
     entries.delete(key);
   }
 }

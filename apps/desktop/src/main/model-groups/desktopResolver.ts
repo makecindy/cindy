@@ -52,6 +52,7 @@ import {
   readSubscriptionPool,
   readSubscriptionPoolScheduling,
 } from '../subscription-accounts/runtime.js';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
 import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
@@ -631,13 +632,22 @@ function ensurePluginEnginesSubscription(): void {
     clearInnerGroupCache(providerId);
     clearRouteScopeFailures(activeOwnerScopeKey(), { providerId });
   });
-  onSubscriptionAccountsChanged(() => {
+  onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
     clearInnerGroupCache();
-    clearRouteScopeFailures(activeOwnerScopeKey(), { agentDeviceId: null });
+    if (change !== 'usage' && change !== 'load') {
+      clearRouteScopeFailures(activeOwnerScopeKey(), {
+        agentDeviceId: null,
+        providerMatches: (providerId) =>
+          providerId === provider || resolveSubscriptionPoolProvider(providerId)?.kind === provider,
+        ...(resetAccountId ? { accountId: resetAccountId } : {}),
+      });
+    }
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
-  onPluginEngineAccountsChanged(() => {
-    clearRouteScopeFailures(activeOwnerScopeKey(), { agentDeviceId: null });
+  onPluginEngineAccountsChanged((providerId, change) => {
+    if (change !== 'usage' && change !== 'load') {
+      clearRouteScopeFailures(activeOwnerScopeKey(), { agentDeviceId: null, providerId });
+    }
     desktopModelGroupRuntime.refreshLocalAccounts();
   });
   onProviderShareReceivedChanged((changed) => {

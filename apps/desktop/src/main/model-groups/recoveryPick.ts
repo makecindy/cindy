@@ -73,22 +73,33 @@ export function pickRecoveryCandidate(
     const failureCooldown = sourceCooling.has(key) ? 8 : 0;
     return failureCooldown + cooldown + engine + location;
   };
-  let eligible = route.candidates.flatMap((candidate, index) =>
-    modelGroupCandidateHasQuota(candidate, facts[index], now, route) ? [index] : []);
-  if (!eligible.length && options.allowCreditsFallback) {
-    eligible = route.candidates.flatMap((candidate, index) =>
-      modelGroupCandidateHasCreditsFallback(candidate, facts[index], now, route) ? [index] : []);
-  }
-  if (!eligible.length) return null;
-  const prefer = (predicate: (index: number) => boolean) => {
-    const preferred = eligible.filter(predicate);
-    if (preferred.length) eligible = preferred;
+  const isCooling = (index: number) => {
+    const untilMs = facts[index]?.coolingUntilMs;
+    return typeof untilMs === 'number' && untilMs > now;
   };
-  if (context?.hasImages) prefer(index => facts[index].acceptsImage === true);
+  const prefer = (list: number[], predicate: (index: number) => boolean) => {
+    const preferred = list.filter(predicate);
+    return preferred.length ? preferred : list;
+  };
   const { contextTokens } = options;
-  if (contextTokens && Number.isFinite(contextTokens)) {
-    prefer(index => modelGroupFitsContext(contextTokens, facts[index].contextWindow));
-  }
+  const applyPreferences = (list: number[]) => {
+    let next = list;
+    if (context?.hasImages) next = prefer(next, index => facts[index].acceptsImage === true);
+    if (contextTokens && Number.isFinite(contextTokens)) {
+      next = prefer(next, index => modelGroupFitsContext(contextTokens, facts[index].contextWindow));
+    }
+    return next;
+  };
+  const quotaEligible = applyPreferences(route.candidates.flatMap((candidate, index) =>
+    modelGroupCandidateHasQuota(candidate, facts[index], now, route) ? [index] : []));
+  const creditsEligible = options.allowCreditsFallback && !quotaEligible.some(index => !isCooling(index))
+    ? applyPreferences(route.candidates.flatMap((candidate, index) =>
+        modelGroupCandidateHasCreditsFallback(candidate, facts[index], now, route) ? [index] : []))
+    : [];
+  const eligible = creditsEligible.length
+    ? [...new Set([...quotaEligible, ...creditsEligible])]
+    : quotaEligible;
+  if (!eligible.length) return null;
   const pool = new Set(eligible);
   const candidates = route.candidates.map((candidate, index) =>
     candidate.off || pool.has(index) ? candidate : { ...candidate, off: true });

@@ -343,4 +343,36 @@ describe('sourceCooldown and same-account remote failover', () => {
       target: { providerId: 'openai', agentDeviceId: 'studio', model: 'gpt-6.2-sol' },
     });
   });
+
+  it('scopes clearRouteScopeFailures by providerMatches, accountId, and local/remote location without dropping unrelated entries', () => {
+    const scope = 'scoped-clear';
+    const piBroke: ModelGroupCandidate = { agentKind: 'pi', providerId: 'pi-broke', model: 'm1' };
+    const openAiA1: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6.2-sol' };
+    const openAiA2: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', accountId: 'a2', model: 'gpt-6.2-sol' };
+    const openAiAliasA1: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai-sub-1', accountId: 'a1', model: 'gpt-6.2-sol' };
+    const remoteDevice: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', agentDeviceId: 'studio', model: 'gpt-6.2-sol' };
+
+    recordRouteSourceFailure(scope, piBroke, 'billing', { now: NOW });
+    recordRouteSourceFailure(scope, openAiA1, 'connection', { now: NOW });
+    recordRouteSourceFailure(scope, openAiA2, 'connection', { now: NOW });
+    recordRouteSourceFailure(scope, openAiAliasA1, 'connection', { now: NOW });
+    recordRouteSourceFailure(scope, remoteDevice, 'device', { now: NOW });
+
+    clearRouteScopeFailures(scope, {
+      agentDeviceId: null,
+      providerMatches: (providerId) => providerId === 'openai' || providerId.startsWith('openai-'),
+      accountId: 'a1',
+    });
+
+    expect(routeSourceCooldownUntil(scope, openAiA1, NOW + 10)).toBeNull();
+    expect(routeSourceCooldownUntil(scope, openAiAliasA1, NOW + 10)).toBeNull();
+    expect(routeSourceCooldownUntil(scope, openAiA2, NOW + 10)).not.toBeNull();
+    expect(routeSourceCooldownUntil(scope, piBroke, NOW + 10)).not.toBeNull();
+    expect(routeSourceCooldownUntil(scope, remoteDevice, NOW + 10)).not.toBeNull();
+
+    clearRouteScopeFailures(scope, { providerId: 'openai' });
+    expect(routeSourceCooldownUntil(scope, openAiA2, NOW + 10)).toBeNull();
+    expect(routeSourceCooldownUntil(scope, piBroke, NOW + 10)).not.toBeNull();
+    expect(routeSourceCooldownUntil(scope, remoteDevice, NOW + 10)).not.toBeNull();
+  });
 });
