@@ -181,7 +181,6 @@ export function createStandbyClipboard(
     },
   ));
   async function run(request: Transfer, isCurrent: () => boolean, sync: boolean) {
-    if (platform === 'darwin' && sync) throw new Error(unavailable);
     if (!(await supported())) throw new Error(unavailable);
     if (!isCurrent()) throw new Error(expired);
     if (!sync && !(await input([{ kind: 'release' }]))) throw new Error(unavailable);

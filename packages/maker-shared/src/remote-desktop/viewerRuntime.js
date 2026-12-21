@@ -2288,16 +2288,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const held = hardwareKeys.has("ControlLeft");
     const modifierEvents = held ? 3 : 0;
     const capacity = MAX_PENDING_INPUTS - pending.length - modifierEvents;
+    const nativeBytes = (event) => utf8Bytes(JSON.stringify(event)) + 3;
+    const controlKey = { kind: "key", code: "ControlLeft", down: false };
+    let bytes = pending.reduce((sum, event) => sum + nativeBytes(event), 0);
+    bytes += modifierEvents * nativeBytes(controlKey);
     const chunks = [];
     for (const chunk of keyboardChunks(text)) {
-      if (chunks.length >= capacity) {
+      const event = { kind: "text", text: chunk };
+      bytes += nativeBytes(event);
+      if (chunks.length >= capacity || bytes > MAX_INPUT_PAYLOAD_BYTES) {
         post({ type: "pasteTooLong" });
         return;
       }
-      chunks.push(chunk);
+      chunks.push(event);
     }
-    if (held) queue({ kind: "key", code: "ControlLeft", down: false });
-    for (const chunk of chunks) queue({ kind: "text", text: chunk });
+    if (held) queue(controlKey);
+    for (const event of chunks) queue(event);
     if (held) queue({ kind: "key", code: "ControlLeft", down: true });
     flush();
     resetKeyboard();

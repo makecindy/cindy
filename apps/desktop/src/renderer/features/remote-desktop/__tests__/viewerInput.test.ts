@@ -416,7 +416,15 @@ it.each(['control', 'meta'])('orders file copy and paste and replays ordinary %s
   expect(messages.some(m => m.type === 'clipboardIntent' && m.action === 'copy')).toBe(true);
 });
 
-it.each(['a', '\n'])('rejects an oversized fallback paste before queuing any input (%j)', character => {
+it.each([
+  ['a', 256 * 1024],
+  ['\n', 96 * 1024],
+  ['a', 64 * 1024],
+  ['汉', 11 * 1024],
+  ['🎉', 8192],
+  ['"', 16 * 1024],
+  ['a', 32_600],
+] as const)('rejects an oversized fallback paste before queuing any input (%j × %i)', (character, count) => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
     fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
   viewer.receive({ type: 'control', enabled: true });
@@ -434,7 +442,7 @@ it.each(['a', '\n'])('rejects an oversized fallback paste before queuing any inp
   ));
   key('ControlLeft', true);
   vi.advanceTimersByTime(50);
-  paste(character.repeat(character === 'a' ? 256 * 1024 : 96 * 1024));
+  paste(character.repeat(count));
   key('ControlLeft', false);
   vi.advanceTimersByTime(100);
   expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
@@ -449,6 +457,29 @@ it.each(['a', '\n'])('rejects an oversized fallback paste before queuing any inp
   vi.advanceTimersByTime(100);
   expect(events().filter(e => e.kind === 'text')).toEqual([{ kind: 'text', text: 'after' }]);
   expect(events().filter(e => e.code === 'ArrowLeft').map(e => e.down)).toEqual([true, false]);
+});
+
+it('keeps a complete fallback paste within the native byte budget before the first native ack', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(50);
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  const text = 'a'.repeat(30 * 1024);
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlLeft', ctrlKey: true, bubbles: true }));
+  input.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }),
+    { clipboardData: { files: [], getData: () => text } }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft', bubbles: true }));
+  vi.advanceTimersByTime(149);
+  const batches = messages.filter(m => m.type === 'input');
+  expect(batches.length).toBeGreaterThan(1);
+  const queued = batches.reduce((total, m) => total + Buffer.byteLength(JSON.stringify(m.events) + '\n'), 0);
+  expect(queued).toBeLessThanOrEqual(32_768);
+  expect(events().filter(e => e.kind === 'text').map(e => e.text).join('')).toBe(text);
+  expect(messages.some(m => m.type === 'inputOverflow' || m.type === 'pasteTooLong')).toBe(false);
 });
 
 it.each([true, false])('uses the local paste event once on an input-only Mac with desktopFiles=%s', desktopFiles => {

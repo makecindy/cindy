@@ -192,7 +192,7 @@ export class RemoteDesktopService {
     const clipboard = this.adapter.clipboard;
     const nativeFileBoard = clipboard && this.adapter.platform === 'win32'
       ? desktopFileClipboard(clipboard.ports.clipboardVersion, () => []) : undefined;
-    const supportsClipboardSync = this.adapter.platform === 'win32';
+    const supportsClipboardSync = this.adapter.platform === 'win32' || this.adapter.platform === 'darwin';
     let clipboardAvailable = false;
     this.controller = new RemoteDesktopController({
       directFiles: options.directFiles,

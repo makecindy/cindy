@@ -93,19 +93,19 @@ describe('standalone remote viewer authority', () => {
     expect(await connection.files(generation, 'cancel')).toBe(false);
   });
 
-  it('transfers text on demand from Windows even if a Mac advertises background sync', async () => {
+  it('runs Mac clipboard sync under control and still sends a single manual paste', async () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    const tick = vi.spyOn(ClipboardSync.prototype, 'tick').mockResolvedValue(undefined);
     try {
       const { connection, request, enables, control, clipboard } = syncFixture(() => true);
       const read = vi.spyOn(clipboard, 'read').mockResolvedValue(JSON.stringify({ text: 'manual' }));
-      const version = vi.spyOn(clipboard, 'version');
       request.mockResolvedValueOnce({ platform: 'darwin', clipboardSync: true, clipboardContent: true });
       const generation = await control();
       await connection.safety(generation);
       await connection.focusChanged();
       await connection.syncClipboard(generation);
-      expect(enables()).toEqual([]);
-      expect(version).not.toHaveBeenCalled();
+      expect(enables()).toEqual([true]);
+      expect(tick).toHaveBeenCalled();
       expect(read).not.toHaveBeenCalled();
       request.mockResolvedValueOnce({ id: 'test' });
       expect(await connection.clipboard(generation, 'paste')).toMatchObject({ ok: true });
@@ -114,6 +114,7 @@ describe('standalone remote viewer authority', () => {
         .map(m => m.action)).toEqual(['begin', 'write', 'commit', 'cancel']);
       connection.deactivate();
     } finally {
+      tick.mockRestore();
       vi.unstubAllGlobals();
     }
   });
