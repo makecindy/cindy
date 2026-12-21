@@ -50,6 +50,16 @@ export function failureKindSql(alias: RunTable) {
     ELSE 'execution' END`;
 }
 
+function legacyPrecheckGateFailureSql(alias: RunTable) {
+  const row = sql.raw(alias);
+  return sql`(${row}.status = 'failed' AND ${row}.pre_run_hook_result IS NULL AND (
+    ${row}.error_msg LIKE 'Stopped by plugin "%'
+    OR (${row}.error_msg LIKE 'Plugin "%'
+      AND ${row}.error_msg LIKE '%" was unavailable or did not answer; handled by this task''s failure setting')
+    OR ${row}.error_msg = 'PR status lookup is unavailable on this host'
+  ))`;
+}
+
 export function failureRecoveredSql(alias: RunTable) {
   const row = sql.raw(alias);
   return sql<boolean>`CASE WHEN ${row}.status IN ('failed', 'interrupted') THEN EXISTS (
@@ -65,7 +75,7 @@ export function failureRecoveredSql(alias: RunTable) {
               THEN json_extract(recovered.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END)
           OR ${mergedPrFollowEndedRunSql('recovered')}
         )
-        AND (${precheckSourceSql(alias)} IS NOT NULL OR (
+        AND (${precheckSourceSql(alias)} IS NOT NULL OR ${legacyPrecheckGateFailureSql(alias)} OR (
           ${row}.status = 'interrupted' AND ${row}.error_msg = 'app restarted'
           AND (${row}.session_id IS NULL OR trim(${row}.session_id) = '')
           AND ${row}.pre_run_hook_result IS NULL AND ${row}.cost_attribution = 'unavailable'

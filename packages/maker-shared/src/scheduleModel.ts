@@ -1022,8 +1022,21 @@ function isHealthyCheckRecoveryRun(run: RemoteScheduleRun): boolean {
   );
 }
 
+function isLegacyPrecheckGateFailure(
+  run: Pick<RemoteScheduleRun, 'status' | 'errorMsg' | 'preRunHookResult'>,
+): boolean {
+  if (run.status !== 'failed' || run.preRunHookResult != null) return false;
+  const msg = run.errorMsg ?? '';
+  return (
+    /^Stopped by plugin "[^"]+"(?:: |$)/.test(msg)
+    || /^Plugin "[^"]+" was unavailable or did not answer; handled by this task's failure setting$/.test(msg)
+    || msg === 'PR status lookup is unavailable on this host'
+  );
+}
+
 function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
   if (classifyScheduleFailure(run) !== 'execution') return true;
+  if (isLegacyPrecheckGateFailure(run)) return true;
   return run.status === 'interrupted' && run.errorMsg === 'app restarted'
     && !run.sessionId?.trim() && !run.preRunHookResult
     && run.costAttribution === 'unavailable';

@@ -534,6 +534,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         maxRead: sql<number>`coalesce(max(${scheduleRuns.readAt}), 0)`.mapWith(Number),
         maxFinished: sql<number>`coalesce(max(${scheduleRuns.finishedAt}), 0)`.mapWith(Number),
         running: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'running' then 1 else 0 end), 0)`.mapWith(Number),
+        successN: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'success' then 1 else 0 end), 0)`.mapWith(Number),
+        failedN: sql<number>`coalesce(sum(case when ${scheduleRuns.status} in ('failed', 'interrupted') then 1 else 0 end), 0)`.mapWith(Number),
       })
       .from(scheduleRuns);
     const [scheduleStats] = await db
@@ -557,6 +559,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       runStats?.maxRead ?? 0,
       runStats?.maxFinished ?? 0,
       runStats?.running ?? 0,
+      runStats?.successN ?? 0,
+      runStats?.failedN ?? 0,
       scheduleStats?.n ?? 0,
       scheduleStats?.nextFireSum ?? 0,
       scheduleStats?.nextFireN ?? 0,

@@ -178,15 +178,25 @@ function applyScheduleTimings(
   if (timings.size === 0) return index;
   let next: Map<string, AutomationScheduleSessionInfo> | undefined;
   for (const [sessionId, info] of index) {
-    const nextFireAt = timings.get(info.scheduleId);
-    if (nextFireAt === undefined || nextFireAt === info.nextFireAt) continue;
+    const timingNextFireAt = timings.get(info.scheduleId);
+    const nextFireAt = timingNextFireAt !== undefined ? timingNextFireAt : info.nextFireAt;
+    const failedScheduleId = info.latestFailedRun?.scheduleId ?? info.scheduleId;
+    const failedScheduleStatus = info.latestFailedRun?.scheduleStatus ?? info.scheduleStatus;
+    const failedTimingNextFireAt = info.latestFailedRun && failedScheduleStatus === 'active'
+      ? timings.get(failedScheduleId)
+      : undefined;
+    const nextFailedRun =
+      info.latestFailedRun
+      && failedTimingNextFireAt !== undefined
+      && info.latestFailedRun.nextFireAt !== failedTimingNextFireAt
+        ? { ...info.latestFailedRun, nextFireAt: failedTimingNextFireAt }
+        : info.latestFailedRun;
+    if (nextFireAt === info.nextFireAt && nextFailedRun === info.latestFailedRun) continue;
     next ??= new Map(index);
     next.set(sessionId, {
       ...info,
       nextFireAt,
-      ...(info.latestFailedRun && info.scheduleStatus === 'active'
-        ? { latestFailedRun: { ...info.latestFailedRun, nextFireAt } }
-        : {}),
+      ...(nextFailedRun !== info.latestFailedRun ? { latestFailedRun: nextFailedRun } : {}),
     });
   }
   return next ?? index;
@@ -965,7 +975,15 @@ const actions = {
     const shard = shards.get(deviceId);
     if (!shard?.scheduleIndex) return false;
     for (const info of shard.scheduleIndex.values()) {
-      if (info.scheduleId === patch.scheduleId && patch.preRunCheckSucceeded && info.hasFailedRun) {
+      if (
+        patch.preRunCheckSucceeded
+        && (info.hasFailedRun || !!info.latestFailedRun)
+        && (
+          info.scheduleId === patch.scheduleId
+          || info.latestFailedRun?.scheduleId === patch.scheduleId
+          || info.failedScheduleIds?.includes(patch.scheduleId)
+        )
+      ) {
         return false;
       }
     }

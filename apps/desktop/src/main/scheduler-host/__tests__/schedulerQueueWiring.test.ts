@@ -131,7 +131,7 @@ describe('scheduler queue wiring', () => {
       expect(mocks.notifierNotify).not.toHaveBeenCalled();
     }
     const noHook = await runner.fire({ ...schedule, preRunHook: undefined } as never, { ...ctx, timed: true });
-    expect(noHook).toEqual({ sessionId: '', skipped: true });
+    expect(noHook).toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
     expect(await runner.fire(schedule as never, { ...ctx, trigger: { kind: 'watch', source: 'pr-status', detail: schedule.prTrigger.url } })).toEqual({ sessionId: 'task' });
   });
   it('samples GitLab status on a timer and dispatches the runner only on the follow-up event', async () => {
@@ -145,13 +145,49 @@ describe('scheduler queue wiring', () => {
       preRunHook: { command: 'check' } };
     const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal };
     const runner = mocks.schedulerOptions!.runner;
-    expect(await runner.fire(schedule as never, { ...ctx, timed: true })).toEqual({ sessionId: '', skipped: true });
+    expect(await runner.fire(schedule as never, { ...ctx, timed: true })).toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
     expect(refreshSchedulePr).toHaveBeenCalledExactlyOnceWith(schedule.prTrigger.url, schedule);
     expect(readPrMergedAt).not.toHaveBeenCalled();
     expect(mocks.runnerFire).not.toHaveBeenCalled();
     mocks.runnerFire.mockResolvedValue({ sessionId: 'task' });
     await runner.fire(schedule as never, { ...ctx, runId: 'change', trigger: { kind: 'watch', source: 'pr-status', detail: schedule.prTrigger.url } });
     expect(mocks.runnerFire).toHaveBeenCalledTimes(1);
+  });
+
+  it('records PR reconciliation failure and healthy skip recovery while keeping status-only skips unattested', async () => {
+    const refreshSchedulePr = vi.fn<() => Promise<number | null>>()
+      .mockRejectedValueOnce(new Error('gh auth expired'))
+      .mockResolvedValue(null);
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr,
+    });
+    const onPreRunHookCompleted = vi.fn(async () => {});
+    const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal, timed: true, onPreRunHookCompleted };
+    const runner = mocks.schedulerOptions!.runner;
+    const schedule = { id: 'pr', recurring: true, prTrigger: { url: 'https://github.com/example/project/pull/1', change: 'review' } };
+
+    await expect(runner.fire(schedule as never, ctx)).rejects.toThrow('gh auth expired');
+    expect(onPreRunHookCompleted).toHaveBeenLastCalledWith(expect.objectContaining({
+      status: 'failed',
+      decision: 'block',
+      stderr: '',
+      error: 'gh auth expired',
+    }));
+
+    const recovered = await runner.fire(schedule as never, ctx);
+    expect(recovered).toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
+    expect(onPreRunHookCompleted).toHaveBeenLastCalledWith(expect.objectContaining({
+      status: 'skipped',
+      decision: 'skip',
+      checkSucceeded: true,
+    }));
+
+    onPreRunHookCompleted.mockClear();
+    const statusOnly = await runner.fire({ ...schedule, preRunHook: { command: 'check' } } as never, ctx);
+    expect(statusOnly).toMatchObject({ skipped: true, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\]/) });
+    expect(statusOnly).not.toHaveProperty('preRunCheckSucceeded');
+    expect(onPreRunHookCompleted).not.toHaveBeenCalled();
   });
   it.each([
     { case: 'a round completed since the merge', minutesAgo: 10, succeeded: true, ends: true },

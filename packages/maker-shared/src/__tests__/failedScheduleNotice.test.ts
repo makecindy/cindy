@@ -96,6 +96,47 @@ describe('historical schedule failure notice', () => {
       preRunHookResult: { decision: 'skip', checkSucceeded: true } });
     expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'projected-execution']);
   });
+  it('recovers legacy plugin-gate and PR-lookup failures on a healthy check and tracks all failedScheduleIds per session', () => {
+    const legacyRows: RemoteScheduleRun[] = [
+      { id: 'plugin-stop', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 1, errorMsg: 'Stopped by plugin "Gate": quiet hours' },
+      { id: 'plugin-down', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 2, errorMsg: 'Plugin "Gate" was unavailable or did not answer; handled by this task\'s failure setting' },
+      { id: 'pr-lookup', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 3, errorMsg: 'PR status lookup is unavailable on this host' },
+      { id: 'fallback-skip', scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt: 4 },
+      { id: 'exec-fail', scheduleId: 'b', sessionId: 's', status: 'failed', firedAt: 5, errorMsg: 'agent crashed' },
+      { id: 'newer-ok', scheduleId: 'c', sessionId: 's', status: 'success', firedAt: 6, readAt: 6 },
+    ];
+    const before = buildSessionScheduleIndex([], new Map([
+      ['a', legacyRows.filter((r) => r.scheduleId === 'a')],
+      ['b', legacyRows.filter((r) => r.scheduleId === 'b')],
+      ['c', legacyRows.filter((r) => r.scheduleId === 'c')],
+    ])).get('s');
+    expect(before?.scheduleId).toBe('c');
+    expect(before?.failedScheduleIds).toEqual(['a', 'b']);
+
+    const afterHealthySkip = buildSessionScheduleIndex([], new Map([
+      ['a', [...legacyRows.filter((r) => r.scheduleId === 'a'), {
+        id: 'healthy-a', scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt: 7,
+        preRunHookResult: { decision: 'skip', checkSucceeded: true },
+      }]],
+      ['b', legacyRows.filter((r) => r.scheduleId === 'b')],
+      ['c', legacyRows.filter((r) => r.scheduleId === 'c')],
+    ])).get('s');
+    expect(afterHealthySkip?.failedScheduleIds).toEqual(['b']);
+    expect(afterHealthySkip?.latestFailedRun?.scheduleId).toBe('b');
+
+    const afterAllRecovered = buildSessionScheduleIndex([], new Map([
+      ['a', [...legacyRows.filter((r) => r.scheduleId === 'a'), {
+        id: 'healthy-a', scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt: 7,
+        preRunHookResult: { decision: 'skip', checkSucceeded: true },
+      }]],
+      ['b', [...legacyRows.filter((r) => r.scheduleId === 'b'), {
+        id: 'success-b', scheduleId: 'b', sessionId: 's', status: 'success', firedAt: 8, readAt: 8,
+      }]],
+      ['c', legacyRows.filter((r) => r.scheduleId === 'c')],
+    ])).get('s');
+    expect(afterAllRecovered?.failedScheduleIds).toBeUndefined();
+    expect(afterAllRecovered?.latestFailedRun).toBeUndefined();
+  });
   it.each(['readOnly', 'tailError', 'interrupted', 'continuationPending', 'error', 'credentialWait', 'streaming', 'running'])(
     'yields to %s', (field) => {
       expect(shouldShowFailedScheduleNotice(visible)).toBe(true);
