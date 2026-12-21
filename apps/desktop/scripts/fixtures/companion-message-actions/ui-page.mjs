@@ -25,6 +25,10 @@ export default {
   },
   cases: {
     default: { about: 'No topic: quote/copy always visible, create topic in More' },
+    'long-reply': {
+      about: 'Plain JSON wraps inside the companion bubble after resizing and copies verbatim',
+      data: { reply: JSON.stringify({ receipt: Array.from({ length: 48 }, (_, i) => `Parcel${i}`).join(''), sent: true }) },
+    },
     'feishu-quote': { about: 'Feishu reply preview and accepted reply show the same readable excerpt' },
     read: { about: 'Original topic entry with count/time' },
     unread: { about: 'Original topic entry with unread indicator' },
@@ -43,6 +47,22 @@ export default {
     );
   },
   async check(page, ui) {
+    if (ui.case === 'long-reply') {
+      const answer = page.locator('[data-answer]');
+      const bubble = answer.locator('[data-bot-reply-bubble]');
+      assert.equal(await bubble.locator('p').textContent(), ui.data.reply);
+      const resizedWidth = ui.viewport.width > 480 ? 460 : 1000;
+      for (const width of [ui.viewport.width, resizedWidth]) {
+        await page.setViewportSize({ ...ui.viewport, width });
+        const overflow = await bubble.evaluate(el => el.scrollWidth - el.clientWidth);
+        assert.ok(overflow <= 1, `Reply exceeds its bubble by ${overflow}px at ${width}px`);
+      }
+      await ui.capture('resized');
+      await answer.getByRole('button', { name: await ui.t('chat.messageActionBar.copy'), exact: true }).click();
+      await page.waitForFunction(() => window.__copiedText !== undefined);
+      assert.equal(await page.evaluate(() => window.__copiedText), ui.data.reply);
+      return;
+    }
     if (ui.case === 'feishu-quote') {
       const editor = page.locator('[contenteditable=true]');
       await editor.fill('收到，我会核对新版记录。');

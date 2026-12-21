@@ -25,7 +25,7 @@ import { BotDmThreadsProvider } from '../../../src/renderer/features/bots/botDmT
 import { BotDmThreadPanel } from '../../../src/renderer/features/bots/BotDmThreadViews';
 const rootSessionId = 'fixture-companion';
 const bot = { id: 'fixture-bot', name: 'Aster', avatar: null };
-const messages: ChatMessage[] = [
+const defaultMessages: ChatMessage[] = [
   { clientId: 'owner', role: 'user', content: '请帮我核对消息下的操作。', images: [], files: [] },
   {
     clientId: 'answer',
@@ -42,7 +42,7 @@ const feishuMessage: ChatMessage = {
 };
 const names = { owner: 'Chris', companion: 'Aster' };
 const noop = () => {};
-function Fixture({ kind }: { kind: string }) {
+function Fixture({ kind, messages }: { kind: string; messages: ChatMessage[] }) {
   const quote = usePendingBotReplyQuote(rootSessionId);
   const feishu = kind === 'feishu-quote';
   const ownerMessage = feishu ? feishuMessage : messages[0];
@@ -73,7 +73,7 @@ function Fixture({ kind }: { kind: string }) {
     botName: bot.name,
     bot,
     rootSessionId,
-    threads: new Map(kind === 'default' ? [] : [['answer', thread]]),
+    threads: new Map(kind === 'default' || kind === 'long-reply' ? [] : [['answer', thread]]),
     openRootClientId: topic,
     isUnread: () => kind === 'unread',
     openThread: setTopic,
@@ -206,10 +206,13 @@ void mountPage({
       onGlobalShortcutTrigger: subscription('voice-shortcut'),
     },
     deviceLink: { onRemotePush: subscription('remote-push') },
-    ghosts: { listSync: () => ({ ghosts: [] }) },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghostsChanged') },
   },
   render: (ctx) => {
+    const messages = ctx.case === 'long-reply'
+      ? [defaultMessages[0], { ...defaultMessages[1], content: String(ctx.data.reply) }]
+      : defaultMessages;
     (window as any).__threadRoot = { messages };
-    return <Fixture kind={ctx.case} />;
+    return <Fixture kind={ctx.case} messages={messages} />;
   },
 });

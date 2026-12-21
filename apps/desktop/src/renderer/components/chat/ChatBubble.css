@@ -2,6 +2,10 @@
   container: chat-bubble-layout / inline-size;
 }
 
+[data-bot-reply-bubble] .msg-markdown p {
+  overflow-wrap: anywhere;
+}
+
 :root[data-own-bubble-color] .chat-own-bubble {
   --msg-user-bg: var(--own-bubble-light-background);
   --msg-user-border: var(--own-bubble-light-border);
