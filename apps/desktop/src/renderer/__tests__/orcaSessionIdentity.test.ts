@@ -103,6 +103,19 @@ describe('orcaSessionIdentity', () => {
     expect(rows.filter(isArchivedOrcaWorkerSession).map(row => row.id)).toEqual(['archived-root', 'archived-child']);
   });
 
+  it('keeps execution-device history read-only only while archived and still managed', () => {
+    const lead = { leadDeviceId: 'device', leadDeviceName: 'Work', leadSessionId: 'lead', leadTitle: 'Team', workerLabel: 'Worker' };
+    const stopped = { ...lead, releasedAt: 1, runtimeClosed: true as const };
+    const archived = { status: 'archived', orcaRole: null, orcaRemoteLead: stopped };
+    expect(isSearchableSession(archived, 'archived')).toBe(true);
+    expect(isArchivedOrcaWorkerSession(archived)).toBe(true);
+    expect(isArchivedOrcaWorkerSession({ ...archived, orcaRemoteLead: lead })).toBe(true);
+    expect(isArchivedOrcaWorkerSession({ ...archived, orcaRemoteLead: null })).toBe(false);
+    for (const orcaRemoteLead of [lead, { ...lead, releasedAt: 1 }, stopped]) {
+      expect(isArchivedOrcaWorkerSession({ status: 'active', orcaRemoteLead })).toBe(false);
+    }
+  });
+
   it.each([null, { leadSessionId: 'deleted-lead' }])('opens archived Worker history independently of its old Lead %j', async workflow => {
     const api = electronApiMock();
     api.localDb.orcaWorkflows.getByWorkerSession.mockResolvedValue(workflow);

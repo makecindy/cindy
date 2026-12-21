@@ -13,8 +13,12 @@ export function isOrcaWorkerSession(session: { orcaRole?: OrcaRole | null }): bo
   return session.orcaRole === 'worker';
 }
 
-export function isArchivedOrcaWorkerSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
-  return isOrcaWorkerSession(session) && session.status === 'archived';
+export function isArchivedOrcaWorkerSession(session: {
+  orcaRole?: OrcaRole | null;
+  orcaRemoteLead?: OrcaRemoteLead | null;
+  status?: string;
+}): boolean {
+  return session.status === 'archived' && (isOrcaWorkerSession(session) || session.orcaRemoteLead != null);
 }
 
 export function isTaskListSession(session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null }): boolean {

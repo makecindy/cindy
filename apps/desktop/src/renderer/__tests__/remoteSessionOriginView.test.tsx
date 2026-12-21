@@ -163,6 +163,7 @@ function installSessionViewApi(local?: {
     return null;
   });
   const unsubscribe = () => () => {};
+  const enqueue = vi.fn(async () => projection());
   vi.stubGlobal('electronAPI', {
     remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
     platform: local?.platform ?? 'linux', remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
@@ -192,7 +193,7 @@ function installSessionViewApi(local?: {
       listDesktopCommands: async () => ({ success: true, commands: [] }), listAgentCommands: async () => ({ success: true, commands: [] }),
       listAgentSkills: async () => ({ success: true, skills: [] }), getSessionAgentSwitchIntent: async () => null,
       codexRuntimeRouteGet: async () => ({ authInjection: 'provider-oauth' }), onCodexRuntimeRouteChanged: unsubscribe,
-      auth: { onStateChanged: unsubscribe }, input: { getProjection: async () => projection(), onProjectionChanged: unsubscribe },
+      auth: { onStateChanged: unsubscribe }, input: { getProjection: async () => projection(), enqueue, onProjectionChanged: unsubscribe },
       silentEncryptedRetryGet: async () => ({ enabled: false }), crossAgent: { onStep: unsubscribe, detect: async () => ({ items: [] }) },
       onDesktopCommandTriggered: unsubscribe, onPiPackagesChanged: unsubscribe,
       onSessionCredentialSwitchApplied: unsubscribe, onSessionCredentialSwitchFailed: unsubscribe },
@@ -205,7 +206,7 @@ function installSessionViewApi(local?: {
       recentWorkdirs: { list: async () => [], onChanged: unsubscribe }, projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: { listWorkersByLead: async () => [], getByLeadSession: async () => null } },
   });
-  return { invoke, listeners };
+  return { invoke, listeners, enqueue };
 }
 
 it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
@@ -230,6 +231,46 @@ it('keeps the real session composer writable and sends to the new home with an o
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('new-home', 'maker:input:enqueue', expect.any(Array)));
   expect(invoke.mock.calls.some(([device]) => device === 'former-home')).toBe(false);
   expect(remoteProjectsStore.getDeviceSessions('former-home')).toHaveLength(1);
+});
+
+it.each(['archived', 'active'] as const)('locks execution-device Worker history opened %s and preserves its draft', async status => {
+  const row: Session = {
+    ...session('Execution history'), id: `worker-history-${status}`, status, source: 'desktop', orcaRole: null,
+    orcaRemoteLead: { leadDeviceId: 'device', leadDeviceName: 'Work', leadSessionId: 'lead', leadTitle: 'Team',
+      workerLabel: 'Worker', releasedAt: 1, runtimeClosed: true },
+  };
+  const message = { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Stored message', createdAt: row.createdAt };
+  const { listeners, enqueue } = installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message });
+  const patch = (changes: Partial<Session>) => act(() => {
+    for (const notify of listeners) notify({ sessionId: row.id, patch: changes });
+  });
+  await i18n.changeLanguage('zh-CN');
+  const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+      <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  await view.findByText(message.content);
+  const editor = view.container.querySelector<HTMLElement>('.ProseMirror')!;
+  const user = userEvent.setup();
+  const draft = status === 'active' ? 'Keep this' : '';
+  if (status === 'active') {
+    await user.type(editor, draft);
+    expect(editor.textContent).toBe(draft);
+    patch({ status: 'archived' });
+  }
+  await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('false'));
+  const send = view.getByRole('button', { name: i18n.t('newChat.sendButton.send') });
+  expect(send.hasAttribute('disabled')).toBe(true);
+  await user.click(editor);
+  await user.keyboard('ignored{Enter}{Control>}{Enter}{/Control}');
+  await user.paste('ignored');
+  await user.click(send);
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(editor.textContent).toBe(draft);
+  patch({ orcaRemoteLead: null });
+  await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('true'));
+  expect(editor.textContent).toBe(draft);
 });
 
 it.each(['win32', 'darwin'])('focuses a loaded search hit with a pending session patch on %s', async platform => {
