@@ -28,15 +28,13 @@ type Props = {
   partial: boolean;
   single: boolean;
   close(): void;
-  source?: string;
-  manage?(): void;
 };
-export default function Studio({ connections, history, year, partial, single, close, source: selectedSource, manage }: Props) {
+export default function Studio({ connections, history, year, partial, single, close }: Props) {
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
   const tr = (k: string) => t('devices.recap.' + k);
   const label = single ? tr('single') : t('devices.usageAllComputers');
-  const source = (selectedSource ?? label) + (partial ? ' · ' + tr('partial') : '');
+  const source = label + (partial ? ' · ' + tr('partial') : '');
   const reduced = useReducedMotion();
   const [payload] = useState(() => ({
     connections,
@@ -198,9 +196,6 @@ export default function Studio({ connections, history, year, partial, single, cl
       <SafeAreaView style={[s.full, { backgroundColor: palette.surface }]}>
         <View style={s.row}>
           <Text style={[s.meta, { flex: 1, color: palette.textSecondary }]}>{source}</Text>
-          {manage && <Pressable accessibilityRole="button" onPress={manage} style={s.manage}>
-            <Text style={[s.meta, { color: palette.textPrimary }]}>{tr('consent.manage')}</Text>
-          </Pressable>}
           <Pressable
             accessibilityLabel={t('shared.closePanel')}
             accessibilityRole="button"
@@ -296,7 +291,6 @@ export default function Studio({ connections, history, year, partial, single, cl
   );
 }
 const s = StyleSheet.create({
-  manage: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.sm },
   full: { flex: 1 },
   center: { alignItems: 'center', justifyContent: 'center' },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg },

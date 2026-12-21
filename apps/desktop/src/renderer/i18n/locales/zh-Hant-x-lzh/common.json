@@ -12706,26 +12706,11 @@
     }
   },
   "usageHistory": {
+    "recapConsent": {
+      "description": "Cindy 将使用「{{source}}」的 2026 年用量日期、模型和 Token 用量，以及当前连接的模型供应商和订阅账号信息，生成这次回顾。",
+      "agree": "同意并查看"
+    },
     "recap": {
-      "consent": {
-        "source": "來源電腦",
-        "computers": "已選擇 {{number}} 台電腦",
-        "thisComputer": "這台電腦",
-        "offline": "離線",
-        "remote": "Cindy 會將所選電腦的用量日期、模型與 Token 用量同步到目前裝置，用於產生這次回顧。",
-        "local": "Cindy 使用這台電腦的用量日期、模型與 Token 用量，在本機產生回顧。",
-        "notice": "年度回顧隱私說明",
-        "manage": "資料與授權",
-        "manageDescription": "你可以撤回在這台裝置上產生回顧的同意。撤回後仍可繼續使用 Cindy。",
-        "withdraw": "撤回同意",
-        "back": "返回",
-        "later": "稍後",
-        "agree": "同意並產生",
-        "generate": "產生回顧",
-        "loading": "載入中…",
-        "empty": "這段期間沒有用量記錄。",
-        "unavailable": "暫時無法取得回顧資料。請檢查連線，更新所選電腦上的 Cindy 後再試。"
-      },
       "oneDay": "與 Cindy 共此日",
       "fewDays": "與 Cindy 共數日",
       "footprints": "同行之跡",

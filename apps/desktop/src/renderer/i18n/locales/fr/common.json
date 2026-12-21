@@ -12873,26 +12873,11 @@
     }
   },
   "usageHistory": {
+    "recapConsent": {
+      "description": "Cindy uses 2026 usage dates, models and token counts from {{source}}, plus information about connected model providers and subscription accounts, to create this recap.",
+      "agree": "Agree and view recap"
+    },
     "recap": {
-      "consent": {
-        "source": "Source computers",
-        "computers": "Selected computers · {{number}}",
-        "thisComputer": "This computer",
-        "offline": "Offline",
-        "remote": "Cindy syncs usage dates, models and Token counts from your selected computers to create the recap on this device.",
-        "local": "Cindy uses the date, model and Token usage on this computer to create the recap here.",
-        "notice": "Year in Review Privacy Notice",
-        "manage": "Data and consent",
-        "manageDescription": "You can withdraw your choice for the recap on this device. You can still use Cindy.",
-        "withdraw": "Withdraw consent",
-        "back": "Back",
-        "later": "Later",
-        "agree": "Agree and generate",
-        "generate": "Generate recap",
-        "loading": "Loading…",
-        "empty": "No usage for this period.",
-        "unavailable": "Recap data is unavailable. Check your connection and update Cindy on the selected computers, then try again."
-      },
       "oneDay": "Une journée avec Cindy",
       "fewDays": "Ces jours avec Cindy",
       "footprints": "Nos traces",

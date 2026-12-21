@@ -16,8 +16,7 @@ export interface YearRecap {
 }
 
 export function buildYearRecaps(
-  history: Pick<UsageHistoryPayload, 'todayKey'> & {
-    days: Pick<UsageHistoryPayload['days'][number], 'day' | 'tokens'>[];
+  history: Pick<UsageHistoryPayload, 'days' | 'todayKey'> & {
     modelDaily?: Pick<UsageHistoryPayload['modelDaily'][number], 'day' | 'tokens' | 'cacheReadTokens'>[];
   },
 ): YearRecap[] {

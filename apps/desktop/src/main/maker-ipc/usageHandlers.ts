@@ -1,9 +1,5 @@
 import { CLAUDE_QUOTA_STATE_READ } from '../../shared/claudeQuotaState';
 
-import { isScopedPeer } from '@cindy/device-link';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
-import { readRecapUsageRows } from '../usage/recapUsageCore.js';
 import type { AgentKind } from '@cindy/maker-core';
 import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import type {
@@ -217,19 +213,6 @@ export function registerMakerUsageHandlers(
     const parsed = parseUsageDeviceRowsRequest(request);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'sinceDay must be YYYY-MM-DD');
     return await deps.readUsageDeviceRows(parsed);
-  });
-
-  registry.handle(MAKER_INVOKE.USAGE_RECAP_ROWS, async (event, throughDay: unknown) => {
-    const source = getDeviceLinkInvokeContext();
-    if (source?.sharedTask || (source && isScopedPeer(source.controllerDeviceId))) {
-      throwIpcError('PERMISSION_DENIED', 'Year in Review requires a same-account device');
-    }
-    if (!source) deps.assertTrustedSender(event);
-    const scope = activeOwnerScopeKey();
-    if (isAppSessionBoundaryPending()) throwIpcError('PERMISSION_DENIED', 'Account changed');
-    const result = await readRecapUsageRows(throughDay);
-    if (scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throwIpcError('PERMISSION_DENIED', 'Account changed');
-    return result;
   });
 
   registry.handle(MAKER_INVOKE.USAGE_SUBSCRIPTION_CAPACITY, async (event, query: unknown) => {

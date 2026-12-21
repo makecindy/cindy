@@ -1439,7 +1439,6 @@ const BACKGROUND_REMOTE_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
-  'maker:usage:recap-rows',
   'git-context:pr-refs:list-all',
 ]);
 function withRemoteDbAdmission<T>(channel: string | undefined, fn: () => T): T {
@@ -5201,7 +5200,6 @@ function rememberRemoteInvokeResult(
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
 ): void {
-  if (channel === 'maker:usage:recap-rows') return;
   const resultBytes = measureInvokeResultWireBytes(result);
   if (resultBytes === null) return;
   const bytes = resultBytes + encodedByteLength(fingerprint);

@@ -8364,7 +8364,6 @@ interface ElectronAPI {
         cb: (pricing: import('../shared/regionalMoney').ModelPricingCatalog) => void,
       ) => () => void;
       /** 用量历史聚合 (首页仪表盘)。wire 形态与 main/usage/usageHistory.ts 的 UsageHistoryPayload 同形。 */
-      getRecapRows: (throughDay: string) => Promise<unknown>;
       getHistory: (opts?: {
         currency?: 'USD' | 'CNY';
         days?: number | 'all';

@@ -1,24 +1,7 @@
 {
   "recap": {
-    "consent": {
-      "source": "来源电脑",
-      "computers": "已选 {{number}} 台电脑",
-      "thisComputer": "这台电脑",
-      "offline": "离线",
-      "remote": "Cindy 将所选电脑的用量日期、模型和 Token 用量同步到当前设备，用于生成这次回顾。",
-      "local": "Cindy 使用这台电脑的用量日期、模型和 Token 用量，在本机生成回顾。",
-      "notice": "年度回顾隐私说明",
-      "manage": "数据与授权",
-      "manageDescription": "你可以撤回在这台设备上生成回顾的同意，撤回后仍可继续使用 Cindy。",
-      "withdraw": "撤回同意",
-      "back": "返回",
-      "later": "稍后",
-      "agree": "同意并生成",
-      "generate": "生成回顾",
-      "loading": "正在加载…",
-      "empty": "这段时间没有用量记录。",
-      "unavailable": "暂时无法获取回顾数据。请检查连接，更新所选电脑上的 Cindy 后再试。"
-    },
+    "consentDescription": "Cindy 将使用「{{source}}」的 2026 年用量日期、模型和 Token 用量，以及当前连接的模型供应商和订阅账号信息，生成这次回顾。",
+    "consentAgree": "同意并查看",
     "title": "年度回顾",
     "poster": "年度海报",
     "share": "分享视频",

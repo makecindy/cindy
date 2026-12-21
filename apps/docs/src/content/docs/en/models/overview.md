@@ -29,7 +29,7 @@ sources:
   - "apps/desktop/src/renderer/assets/recapStoryArt.ts"
   - "apps/desktop/src/renderer/assets/recapCharts.ts"
   - "apps/desktop/src/main/usage/recapProviderYears.ts"
-  - "packages/maker-shared/src/recapUsage.ts"
+  - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
 verified: 2026-12-20
@@ -45,13 +45,20 @@ Open **Settings → Model Providers** and choose a source you have access to.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
 
-## How do I open my 2026 year in review?
+## Why don’t I see a year in review card?
 
-Open the invitation on the desktop new task page or mobile home screen from December 15 through January 7. You can also open the recap in **Settings → Usage history** on desktop or **Usage overview** on mobile.
+From December 15 through January 7, Cindy shows an invitation on the desktop new task page and mobile home screen if you had token usage on at least seven days in the year being reviewed. The days can be spread out. Using multiple computers on the same day counts once.
 
-On desktop, choose **This computer** to generate a recap using its local usage. For a cross-device recap, check which computers are selected and choose **Agree and generate**. To remove your consent, open **Data and consent → Withdraw consent** on the device where you generated it.
+You can still open your year in review from **Settings → Usage history** after just one day of usage or after opening or dismissing the invitation.
 
-**Providers used this year** counts model providers that Cindy can identify in the selected computers’ usage records for the period shown. If Cindy shows partial data, bring the selected computers online and update Cindy on them, then open the recap again.
+## Why does my year in review show fewer subscriptions than expected?
+
+Open **Settings → Usage history**, select a computer or **All devices**, then open the year in review and go to **My setup**.
+
+- **Providers used this year** counts providers that Cindy can identify in the retained usage records for the selected year. Cindy does not infer providers from model names.
+- **Currently connected** uses the connections Cindy can read when you open the recap. The same subscription on several computers counts once. Distinct accounts with one provider count separately. This includes xAI and Google Gemini accounts connected through Antigravity. API keys do not count as subscriptions.
+
+If you see **Partial data**, bring your computers online, check that Cindy can reach them, then reopen the recap. Older versions and earlier records may lack provider information. Recap images and videos show counts without account identities.
 
 ## How can I see how each model’s usage has grown?
 

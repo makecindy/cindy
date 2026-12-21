@@ -8616,7 +8616,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       getReferenceModelPricing: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:usage:reference-model-pricing'),
       onReferenceModelPricingChanged: fanOutMakerUsageReferenceModelPricing,
-      getRecapRows: (throughDay: string): Promise<unknown> => ipcRenderer.invoke('maker:usage:recap-rows', throughDay),
       getHistory: (opts?: {
         currency?: 'USD' | 'CNY';
         days?: number | 'all';

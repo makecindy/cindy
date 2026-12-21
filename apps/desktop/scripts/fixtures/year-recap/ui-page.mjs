@@ -6,10 +6,10 @@ export default {
   real: 'Desktop recap dialog, theme rendering, chapter controls and translated labels',
   notCovered: 'Production analytics, peer refresh, native clipboard and video download',
   cases: {
+    consent: { about: 'One confirmation before opening the existing cross-device recap' },
     workbench: {
-      about: 'Yearly model providers and active computers',
+      about: 'Yearly providers and currently connected accounts including plugin engines',
     },
-    consent: { about: 'Selected computers, optional consent, and the privacy notice' },
     growth: { about: 'Model 1 doubles its usage while its share falls from 80% to 40%' },
     entry: { about: 'An eligible invitation and the permanent one-day shortcut in a narrow window' },
     default: { about: 'Scroll rankings, inspect a date and keep it when switching themes' },
@@ -20,11 +20,26 @@ export default {
   },
   async ready(page) {
     if (await page.locator('[data-recap-entries]').count()) return;
-    await page.locator('button[aria-haspopup="dialog"] , button[data-settings-search-action]').click();
-    await page.getByRole('dialog').waitFor();
+    await page.locator('button[data-settings-search-action]').click();
+    await page.getByRole('alertdialog').or(page.getByRole('dialog')).waitFor();
   },
   async check(page, ui) {
     const dialog = page.getByRole('dialog');
+    if (ui.case === 'consent') {
+      const prompt = page.getByRole('alertdialog');
+      assert.match(await prompt.innerText(), /Notebook/);
+      await page.keyboard.press('Escape');
+      await prompt.waitFor({ state: 'hidden' });
+      assert.equal(await dialog.count(), 0);
+      await page.locator('button[data-settings-search-action]').click();
+      await prompt.getByRole('button', { name: await ui.t('usageHistory.recapConsent.agree'), exact: true }).click();
+      await dialog.waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await page.locator('button[data-settings-search-action]').click();
+      await prompt.waitFor();
+      return;
+    }
     if (ui.case === 'entry') {
       const triggers = page.locator('button[aria-haspopup="dialog"]');
       assert.equal(await triggers.count(), 2);
@@ -46,23 +61,6 @@ export default {
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });
       }
-      return;
-    }
-    if (ui.case === 'consent') {
-      await dialog.getByRole('checkbox', { name: 'Notebook' }).waitFor();
-      assert.equal(await dialog.getByRole('checkbox').count(), 2);
-      await ui.capture('consent');
-      const notice = await ui.t('usageHistory.recap.consent.notice');
-      await dialog.getByRole('button', { name: notice, exact: true }).press('Enter');
-      const heading = dialog.getByRole('heading', { name: 'Year in Review Privacy Notice', exact: true });
-      await heading.waitFor();
-      assert.equal(await heading.getAttribute('lang'), 'en');
-      assert.match(await dialog.innerText(), /privacy@cindy.app/);
-      assert.doesNotMatch(await dialog.innerText(), /privacy@cindy.cn/);
-      await ui.capture('privacy');
-      await dialog.getByRole('button', { name: await ui.t('usageHistory.recap.consent.back'), exact: true }).click();
-      await dialog.getByRole('button', { name: await ui.t('usageHistory.recap.consent.later'), exact: true }).click();
-      await dialog.waitFor({ state: 'hidden' });
       return;
     }
     const key = async (name) =>
@@ -122,7 +120,7 @@ export default {
       assert.equal(await chapter(3).getAttribute('aria-current'), 'step');
       await dialog.getByRole('button', { name: await ui.t('titleBar.close'), exact: true }).click();
       await dialog.waitFor({ state: 'hidden' });
-      await page.locator('button[data-settings-search-action]').click();
+      await page.locator('button[aria-haspopup="dialog"]').click();
       await ready();
       assert.equal(await chapter(1).getAttribute('aria-current'), 'step');
       await page.keyboard.press('Escape');

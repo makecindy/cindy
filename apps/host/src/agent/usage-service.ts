@@ -20,8 +20,6 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../deskt
 import { getCurrentDbClientUserId } from '../../../desktop/src/main/localDb/client/current.js';
 import { getAllSpendDays, localDayKey } from '../../../desktop/src/main/localDb/dailySpend.js';
 import { currentProviderYears } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
-import type { RecapRowsResponse } from '@cindy/maker-shared/recap-usage';
-import { readRecapUsageRows } from '../../../desktop/src/main/usage/recapUsageCore.js';
 import { getModelUsageSince } from '../../../desktop/src/main/localDb/dailyModelUsage.js';
 import { getSessionUsageSince, getUsageTaskMeta } from '../../../desktop/src/main/localDb/dailySessionUsage.js';
 import { readRemoteBotSessionAccessBatch } from '../../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
@@ -192,7 +190,6 @@ export interface HostUsageService {
   readApiKeyPresent(): { present: boolean };
   readToday(agentKind: unknown): Promise<AgentTodayUsage>;
   readAccount(agentKind: unknown, providerId?: unknown): Promise<HostUsageAccountResult>;
-  readRecapRows(throughDay: unknown): Promise<RecapRowsResponse>;
   readDeviceRows(request: unknown): Promise<UsageDeviceRowsResponse>;
   readCodexRateLimits(providerId?: unknown): Promise<MobileCodexRateLimitsResult>;
   consumeCodexRateLimitReset(
@@ -542,13 +539,6 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
           ?? (providerId === CLAUDE_QUOTA_STATE_READ ? usagePorts?.readClaudeAccountQuotaClear?.() ?? null : null);
       }
       return null;
-    },
-
-    async readRecapRows(throughDay: unknown) {
-      assertCurrent();
-      const result = await readRecapUsageRows(throughDay);
-      assertCurrent();
-      return result;
     },
 
     async readDeviceRows(request: unknown): Promise<UsageDeviceRowsResponse> {

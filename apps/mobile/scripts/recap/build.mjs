@@ -15,9 +15,7 @@ for (const lang of readdirSync(localeDir, { withFileTypes: true })
   .filter((d) => d.isDirectory())
   .sort((a, b) => (a.name < b.name ? -1 : 1))) {
   const { usageHistory } = JSON.parse(readFileSync(resolve(localeDir, lang.name, 'common.json'), 'utf8'));
-  if (usageHistory) {
-    copy[lang.name] = Object.fromEntries(Object.entries(usageHistory.recap).filter(([key]) => key !== 'consent'));
-  }
+  if (usageHistory) copy[lang.name] = usageHistory.recap;
 }
 const entries = [
   ...catalog.modelRegistry.baseModels.map((base) => ({ id: base.id, name: base.defaults.name })),

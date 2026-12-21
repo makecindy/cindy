@@ -50,7 +50,6 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
-  'maker:usage:recap-rows',
   'maker:usage:zhipu-coding-plan',
   'provider-share:insights:v1',
   'provider-share:agent-net-link:v1',

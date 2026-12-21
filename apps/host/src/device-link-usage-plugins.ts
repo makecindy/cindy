@@ -904,11 +904,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     usageService.readAccount(agentKind, providerId),
   );
 
-  registry.register(MAKER_INVOKE.USAGE_RECAP_ROWS, async ([throughDay]) => {
-    assertSameAccountOwner();
-    return usageService.readRecapRows(throughDay);
-  });
-
   registry.register(MAKER_INVOKE.USAGE_DEVICE_ROWS, async ([request]) =>
     usageService.readDeviceRows(request),
   );
