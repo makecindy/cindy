@@ -1,12 +1,16 @@
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
+import { ensureSidebarTabWindowsStateReady, getSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
-import { addTab, closeTab, ensureHydrated, getBucket, setActiveTab } from '../store';
+import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, settleTabStateWrites } from '../store';
+import type { SidebarTabPluginPreviewNavigation } from '../../../../shared/sidebarTabWindow';
+import { peekBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation } from './browserTabNavigation';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { sidebarTabLimitMessageKey } from './sidebarTabLimit';
 import { routeSidebarCommand } from './detachedSidebarRouting';
+import { getPendingTabHandoff, isTabHostedHere } from './tabHosting';
 import { resolveEmbeddedSidebarHost } from './embeddedSidebarHost';
 import { isBrowserOpenablePath } from '../../../../shared/browserOpenableExts';
 
@@ -75,6 +79,64 @@ function previewUrlKey(url: string): string | undefined {
   }
 }
 
+type PluginPreviewTabState = {
+  url?: string;
+  pluginPreview?: { instanceId: string; dataOwnerId: string | null; slot?: string };
+};
+
+function matchesPluginPreview(
+  tab: ReturnType<typeof getBucket>['tabs'][number],
+  pluginPreview: RsbPluginPreview,
+): boolean {
+  if (tab.kind !== 'web-browser' || !tab.state || typeof tab.state !== 'object') return false;
+  const { pluginPreview: identity } = tab.state as PluginPreviewTabState;
+  return identity?.instanceId === pluginPreview.instanceId &&
+    identity.dataOwnerId === pluginPreview.ownerStamp.dataOwnerId;
+}
+
+export async function updatePluginPreviewBrowserTab(
+  tabId: string,
+  { sessionId, url, pluginPreview }: SidebarTabPluginPreviewNavigation,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const canNavigate = () => isCurrent() && isDataOwnerPushStampCurrent(pluginPreview.ownerStamp) && isTabHostedHere(tabId);
+  if (!canNavigate()) return;
+  const tab = getBucket(sessionId).tabs.find((item) => item.id === tabId);
+  if (!tab || !matchesPluginPreview(tab, pluginPreview)) return;
+  const state = tab.state as PluginPreviewTabState;
+  const currentSlot = state.pluginPreview?.slot;
+  if (typeof currentSlot === 'string' && currentSlot !== pluginPreview.slot) return;
+  const previousUrl = state.url ?? '';
+  const urlChanged = (previewUrlKey(previousUrl) ?? previousUrl) !== (previewUrlKey(url) ?? url);
+  if (!pluginPreview.slot && urlChanged) return;
+  const needsIdentityUpdate = Boolean(pluginPreview.slot && currentSlot !== pluginPreview.slot);
+  const needsWrite = urlChanged || needsIdentityUpdate;
+  const navigation = urlChanged || pluginPreview.reload
+    ? queueBrowserTabNavigation(tabId, urlChanged ? url : previousUrl, { reloadIfSame: pluginPreview.reload, deferred: needsWrite })
+    : undefined;
+  if (!needsWrite) return;
+  try {
+    await patchTabState(sessionId, tabId, (current) => ({
+      ...(current as PluginPreviewTabState),
+      ...(urlChanged ? { url, title: '', favicon: null, isAudible: false } : {}),
+      pluginPreview: {
+        instanceId: pluginPreview.instanceId,
+        dataOwnerId: pluginPreview.ownerStamp.dataOwnerId,
+        slot: pluginPreview.slot,
+      },
+    }));
+  } catch (error) {
+    if (navigation && peekBrowserTabNavigation(tabId) === navigation) {
+      await settleTabStateWrites(sessionId, tabId);
+      const restored = getBucket(sessionId).tabs.find((item) => item.id === tabId);
+      const rollbackUrl = canNavigate() ? (restored?.state as PluginPreviewTabState | undefined)?.url : undefined;
+      settleBrowserTabNavigation(tabId, navigation, false, rollbackUrl);
+    }
+    throw error;
+  }
+  if (navigation) settleBrowserTabNavigation(tabId, navigation, canNavigate());
+}
+
 export async function openUrlInSidebarBrowser(
   sessionId: string,
   url: string,
@@ -105,17 +167,55 @@ export async function openUrlInSidebarBrowser(
   const pluginIdentity = pluginPreview && {
     instanceId: pluginPreview.instanceId,
     dataOwnerId: pluginPreview.ownerStamp.dataOwnerId,
+    ...(pluginPreview.slot ? { slot: pluginPreview.slot } : {}),
   };
-  const urlKey = pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
-  if (pluginIdentity && urlKey) {
-    const match = getBucket(hostSessionId).tabs.find((tab) => {
-      if (tab.kind !== 'web-browser' || !tab.state || typeof tab.state !== 'object') return false;
-      const state = tab.state as { url?: unknown; pluginPreview?: Partial<typeof pluginIdentity> };
-      return state.pluginPreview?.instanceId === pluginIdentity.instanceId &&
-        state.pluginPreview.dataOwnerId === pluginIdentity.dataOwnerId &&
-        typeof state.url === 'string' && previewUrlKey(state.url) === urlKey;
-    });
-    if (match) {
+  const slotKey = pluginPreview?.slot;
+  const urlKey = !slotKey && pluginPreview?.reuseExisting ? previewUrlKey(url) : undefined;
+  if (pluginPreview && (slotKey || urlKey)) {
+    await ensureSidebarTabWindowsStateReady();
+    if (!isCurrent()) return 'stale-context';
+    const conflictingTabIds = new Set<string>();
+    while (true) {
+      const bucket = getBucket(hostSessionId);
+      const windows = getSidebarTabWindowsState();
+      const previews = bucket.tabs.filter((tab) => !conflictingTabIds.has(tab.id) && matchesPluginPreview(tab, pluginPreview));
+      const getPreviewState = (tab: (typeof previews)[number]) => tab.state as PluginPreviewTabState;
+      const getSlot = (tab: (typeof previews)[number]) => {
+        const window = windows[tab.id];
+        const claim = window?.previewSlot;
+        if (window?.sessionId === hostSessionId && claim?.instanceId === pluginPreview.instanceId &&
+            isDataOwnerPushStampCurrent(claim.ownerStamp)) return claim.slot;
+        return getPreviewState(tab).pluginPreview?.slot;
+      };
+      const legacy = previews.filter((tab) => typeof getSlot(tab) !== 'string');
+      const match = slotKey
+        ? previews.find((tab) => getSlot(tab) === slotKey) ?? legacy.at(-1)
+        : legacy.find((tab) => {
+          const candidateUrl = getPreviewState(tab).url;
+          return typeof candidateUrl === 'string' && previewUrlKey(candidateUrl) === urlKey;
+        });
+      if (!match) break;
+
+      const handoff = getPendingTabHandoff(match.id);
+      if (handoff) {
+        await Promise.allSettled([handoff]);
+        if (!isCurrent()) return 'stale-context';
+        continue;
+      }
+      if (!isTabHostedHere(match.id) && (slotKey || pluginPreview.reload)) {
+        const routed = await window.electronAPI.sidebarTabWindow.focus(match.id, {
+          userInitiated: false,
+          statePatch: { pluginPreviewNavigation: { sessionId: hostSessionId, url, pluginPreview } },
+        });
+        if (!isCurrent()) return 'stale-context';
+        if (routed === 'preview-slot-conflict') {
+          conflictingTabIds.add(match.id);
+          continue;
+        }
+        return routed === true ? 'routed' : 'stale-context';
+      }
+      await updatePluginPreviewBrowserTab(match.id, { sessionId: hostSessionId, url, pluginPreview }, isCurrent);
+      if (!isCurrent()) return 'stale-context';
       await setActiveTab(hostSessionId, match.id, { userInitiated: false });
       if (!isCurrent()) return 'stale-context';
       requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });

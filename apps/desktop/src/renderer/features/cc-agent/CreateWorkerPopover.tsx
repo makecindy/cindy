@@ -40,7 +40,8 @@ import { pluginEngineModelName, resolveActivePluginEngine, type PluginEngineSele
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { UNSAFE_LocationContext, useNavigate } from 'react-router-dom';
+import type { OrcaTeamRestoreTarget } from './orcaTeamSettingsReturn';
 import { TriangleAlert, X } from 'lucide-react';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
 import { selfDeviceName } from '@/components/settings/deviceLabels';
@@ -381,6 +382,7 @@ function CreateWorkerPopoverForm({
   const { t } = useTranslation();
   const { confirm: confirmDialog } = useConfirmDialog();
   const navigate = useNavigate();
+  const location = useContext(UNSAFE_LocationContext)?.location;
   const [singleDraft, setSingleDraft] = useState(() => createWorkerDraft(
     Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0),
   ));
@@ -2776,9 +2778,28 @@ function CreateWorkerPopoverForm({
           companions={eligibleCompanions}
           progress={teamProgress}
           limits={appendTeamLimits === undefined ? teamLimits : appendTeamLimits}
-          onOpenLimitSettings={leadDeviceId || isSidebarWindow() ? undefined : () => {
+          onOpenLimitSettings={leadDeviceId || isSidebarWindow() ? undefined : (runId) => {
+            const returnOwner = getDataOwnerGeneration();
+            let restoreTeam: OrcaTeamRestoreTarget | undefined;
+            if (teamProgress) {
+              if (runId && leadSessionId) restoreTeam = { kind: 'progress', leadSessionId, runId, teamId: appendTeamId };
+            } else if (newTaskDraftKey) {
+              restoreTeam = { kind: 'new-task', draftKey: newTaskDraftKey };
+            } else if (leadSessionId) {
+              restoreTeam = appendTeamId ? { kind: 'append-team', leadSessionId, teamId: appendTeamId }
+                : { kind: 'enable-team', leadSessionId };
+            }
             handleClose();
-            navigate('/settings?section=collaboration');
+            if (!location) {
+              navigate('/settings?section=collaboration');
+              return;
+            }
+            const returnState = restoreTeam
+              ? { ...location.state, restoreOrcaTeam: { ...restoreTeam, owner: returnOwner } }
+              : location.state ?? undefined;
+            navigate('/settings?section=collaboration', {
+              state: { returnTo: location.pathname + location.search, returnState, returnOwner },
+            });
           }}
           favoritesContext={favoritesContext ?? (newLocalTeam
             ? { leadIsOnCurrentComputer: true, capabilities: newLocalTeamCapabilities }

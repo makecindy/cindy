@@ -244,6 +244,7 @@ import {
 } from '../shared/device-hosted.js';
 import { isSensitiveCredentialPath } from '../shared/sensitive-credential-paths.js';
 import { classifyShellCommand } from '../shared/auto-review.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 
 type ClaudeSdkEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -1509,6 +1510,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     if (hosted && !env.MCP_TIMEOUT) env.MCP_TIMEOUT = String(DEVICE_HOSTED_MCP_TIMEOUT_MS);
     if (!opts.remoteHostId && !hosted && !reviewMode && opts.sessionId) {
       Object.assign(env, this.deps.runtimeConfig.taskShellEnv?.({ sessionId: opts.sessionId }));
+    }
+    if (!opts.remoteHostId) {
+      applyMacOsPkillGuardEnv(env, { mode: 'path-only' });
     }
     if (guestRouteHeader) {
       env.ANTHROPIC_CUSTOM_HEADERS = env.ANTHROPIC_CUSTOM_HEADERS

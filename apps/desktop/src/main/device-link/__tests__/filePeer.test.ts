@@ -802,6 +802,42 @@ describe('authorized file peer source', () => {
     ]);
     expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'close', connection }]);
   });
+  it('releases a task-copy stream the Host rejects after setup so an immediate plugin upload to it still lands', async () => {
+    const peer = 'task-copy-then-package-host';
+    const taskConnection = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+    const packageConnection = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    let taskCaps = 0;
+    const invoke = vi.fn(async (_peer: string, _channel: string, [request]: unknown[]) => {
+      const { action, purpose } = request as { action: string; purpose?: string };
+      if (action === 'caps' && purpose === 'task-copy') {
+        taskCaps += 1;
+        return { ok: true, result: { version: 1, streaming: true, streamTransport: true, purpose: 'task-copy', attachments: taskCaps === 1 } };
+      }
+      if (action === 'caps') return { ok: true, result: { version: 1, streaming: true, pluginPackages: true } };
+      if (action === 'stream-open') return { ok: true, result: { connection: taskConnection } };
+      if (action === 'close') return { ok: true, result: {} };
+      return { ok: true, result: { connection: packageConnection, sdp: 'v=0' } };
+    });
+    mock.commandReply.mockImplementation(action => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: { ticket } })
+      : 'v=0');
+    const bytes = Buffer.from('package fixture');
+    const mime = 'application/octet-stream';
+    setFilePeerStreamTransport(() => true);
+    try {
+      await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke, undefined, undefined, 'task-copy')).resolves.toBeNull();
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'stream-open', purpose: 'task-copy' }]);
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'close', connection: taskConnection }]);
+      await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke, undefined, undefined, 'plugin-package'))
+        .resolves.toContain(ticket);
+      expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [
+        { action: 'offer', sdp: 'v=0', purpose: 'plugin-package' },
+      ]);
+    } finally {
+      setFilePeerStreamTransport(() => false);
+    }
+  });
   it('carries a download and an upload over the Agent-Net session instead of WebRTC, with the same checks', async () => {
     const big = Buffer.alloc(700 * 1024, 7);
     big.write('start', 0);

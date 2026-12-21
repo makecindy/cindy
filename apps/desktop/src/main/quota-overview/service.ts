@@ -21,11 +21,11 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getAppCapabilities, requireAppCapability } from '../appCapabilities.js';
-import { getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
+import { getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated, onAppSessionStable } from '../appSessionState.js';
 import * as authManager from '../authManager.js';
 import { projectModelAccessBalance, projectModelAccessCreditUsage } from '../billing/projection.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { remoteBackgroundInvoke } from '../device-link/index.js';
+import { onDeviceLinkConnectivitySignal, remoteBackgroundInvoke } from '../device-link/index.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { getReceivedShares, onProviderShareReceivedChanged, providerShareAccessEpoch } from '../device-link/providerShareGuest.js';
 import { readReceivedProviderShareQuota } from '../device-link/providerShareRuntime.js';
@@ -73,8 +73,8 @@ import {
 } from '../menubar/collect.js';
 import { MENUBAR_HARNESS_LOGOS } from '../menubar/logos.js';
 import { OwnedInFlight } from '../menubar/ownedInFlight.js';
-import { onMenubarRouteConfigChanged, readMenubarRouteConfig } from '../menubar/routeConfig.js';
-import { readRemoteSubscriptions, retainRemoteSubscriptions, type RemoteSeen } from '../menubar/remoteSubscriptions.js';
+import { invalidateMenubarRemoteCatalog, needsMenubarRemoteCatalogRecovery, onMenubarRouteConfigChanged, readMenubarRouteConfig } from '../menubar/routeConfig.js';
+import { isComputerPeer, isRemoteQuotaDevice, readRemoteSubscriptions, retainRemoteSubscriptions, type RemoteSeen } from '../menubar/remoteSubscriptions.js';
 import { readMenubarSettings, writeMenubarSettings } from '../menubar/settingsStore.js';
 import { SharedQuotaReader } from '../menubar/sharedSubscriptions.js';
 import {
@@ -173,10 +173,10 @@ export class QuotaOverviewService {
   private usageOwnerId: string | null = null;
   private usageChain: Promise<unknown> = Promise.resolve();
   private remote: (TimedCache<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }>
-    & { incomplete: boolean; failures: number; retryAfterMs: number }) | null = null;
+    & { unreachable: Set<string>; incomplete: boolean; failures: number; retryAfterMs: number }) | null = null;
   private remoteSeen: TimedCache<Map<string, RemoteSeen>> | null = null;
   private deviceDirectory: (TimedCache<readonly DeviceLinkDeviceView[]> & { expiresAtMs: number }) | null = null;
-  private readonly remoteInFlight = new OwnedInFlight<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[]; incomplete: boolean }>();
+  private readonly remoteInFlight = new OwnedInFlight<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[]; unreachable: Set<string>; incomplete: boolean }>();
   private readonly resets = new Map<string, TimedCache<MenubarResetCredits | null>>();
   private readonly pluginUsage = new Map<string, TimedCache<GhostHarnessUsage | null>>();
   private readonly pluginUsageInFlight = new Map<string, OwnedInFlight<GhostHarnessUsage | null>>();
@@ -184,6 +184,8 @@ export class QuotaOverviewService {
   private shared: { scope: string; sources: MenubarSubscriptionInput[]; routingPools: QuotaRoutingPoolSummary[] } | null = null;
 
   private rebuildTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly readyPeers = new Set<string | null>();
+  private recentRecovery: { until: number; peers: Set<string | null> } | null = null;
   private remoteRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
   private interactiveTimer: ReturnType<typeof setInterval> | null = null;
@@ -399,6 +401,17 @@ export class QuotaOverviewService {
       onProviderPresentationChanged(() => this.scheduleRebuild(0)),
       onActiveCatalogChanged(() => this.scheduleRebuild()),
       onMenubarRouteConfigChanged(() => this.scheduleRebuild()),
+      onAppSessionStable(() => {
+        if (this.readyPeers.size) this.scheduleRebuild(0);
+      }),
+      onDeviceLinkConnectivitySignal(signal => {
+        if (signal.kind === 'network-changed') return;
+        const peer = signal.kind === 'peer-online' ? signal.deviceId : null;
+        if (this.recentRecovery && Date.now() < this.recentRecovery.until && this.recentRecovery.peers.has(peer)) return;
+        if (!this.building && !isAppSessionBoundaryPending() && !this.remoteRecovery(peer)) return;
+        this.readyPeers.add(peer);
+        this.scheduleRebuild();
+      }),
       onProviderDisableChange(() => this.scheduleRebuild()),
       onSubscriptionAccountsChanged(accountsChanged),
       onPluginEngineAccountsChanged(accountsChanged),
@@ -427,6 +440,8 @@ export class QuotaOverviewService {
           this.usageOwnerId = ownerId;
           this.balanceBackoff = null;
           this.usageCache.clear();
+          this.readyPeers.clear();
+          this.recentRecovery = null;
           this.remote = null;
           this.remoteSeen = null;
           this.deviceDirectory = null;
@@ -493,6 +508,8 @@ export class QuotaOverviewService {
     this.shared = null;
     this.lastBuild = null;
     this.remoteMaxAgeOverrideMs = null;
+    this.readyPeers.clear();
+    this.recentRecovery = null;
     this.usageCache.clear();
     this.remote = null;
     this.deviceDirectory = null;
@@ -571,11 +588,13 @@ export class QuotaOverviewService {
       const nowMs = Date.now();
       if (isAppSessionBoundaryPending()) {
       } else if (!hasDataOwner()) {
+        this.readyPeers.clear();
         this.publish(emptyMenubarInputs(nowMs, deviceName()), nowMs, false, 'sign-in');
       } else {
+        const recover = this.consumeRemoteRecovery(nowMs);
         await this.collectAndPublish(nowMs, force, () => {
           stale = true;
-        }, remoteMaxAgeOverrideMs, resetReads);
+        }, recover ? 0 : remoteMaxAgeOverrideMs, resetReads);
       }
     } catch (error) {
       log.warn('quota overview rebuild failed', { error: errorMessage(error) });
@@ -779,6 +798,36 @@ export class QuotaOverviewService {
     return payload;
   }
 
+  private consumeRemoteRecovery(nowMs: number): boolean {
+    if (!this.readyPeers.size) return false;
+    const peers = new Set(this.readyPeers);
+    this.readyPeers.clear();
+    const recovery = [...peers].map(peer => this.remoteRecovery(peer));
+    if (!recovery.some(Boolean)) return false;
+    peers.add(null);
+    for (const device of this.deviceDirectory?.value ?? []) {
+      if (isRemoteQuotaDevice(device)) peers.add(device.deviceId);
+    }
+    this.recentRecovery = { until: nowMs + REMOTE_RETRY_BASE_MS, peers };
+    invalidateMenubarRemoteCatalog();
+    return recovery.includes('quota');
+  }
+
+  private remoteRecovery(peer: string | null): 'quota' | 'catalog' | null {
+    if (!getAppCapabilities().canUseDeviceLink) return null;
+    const cached = this.remote;
+    if (!cached) return hasDataOwner() ? 'quota' : null;
+    if (cached.ownerId !== getActiveAppSession().dataOwnerId) return null;
+    const devices = this.deviceDirectory?.value;
+    if (!devices?.length) return 'quota';
+    if (peer !== null) {
+      const device = devices.find(item => item.deviceId === peer);
+      if (!device || cached.unreachable.has(peer)) return 'quota';
+      if (!isComputerPeer(device)) return null;
+    } else if (cached.incomplete) return 'quota';
+    return needsMenubarRemoteCatalogRecovery(peer) ? 'catalog' : null;
+  }
+
   private async readRemote(
     force: boolean,
     nowMs: number,
@@ -799,7 +848,7 @@ export class QuotaOverviewService {
       return cached.value;
     }
     const epoch = this.collectionEpoch;
-    const { incomplete, ...value } = await this.remoteInFlight.run(ownerId, async () => {
+    const { incomplete, unreachable, ...value } = await this.remoteInFlight.run(ownerId, async () => {
       const read = await readRemoteSubscriptions({
         nowMs,
         listDevices: async () => {
@@ -818,13 +867,13 @@ export class QuotaOverviewService {
       const previous = this.remoteSeen?.ownerId === ownerId ? this.remoteSeen.value : new Map<string, RemoteSeen>();
       const retained = retainRemoteSubscriptions(previous, read, Date.now());
       if (getActiveAppSession().dataOwnerId === ownerId) this.remoteSeen = { ownerId, value: retained.seen, readAtMs: Date.now() };
-      return { sources: retained.sources, pools: retained.pools, incomplete: read.incomplete };
+      return { sources: retained.sources, pools: retained.pools, unreachable: read.unreachable, incomplete: read.incomplete };
     });
     if (getActiveAppSession().dataOwnerId !== ownerId) return { sources: [], pools: [] };
     if (epoch !== this.collectionEpoch) return value;
     const failures = incomplete ? (!force && cached?.incomplete ? cached.failures : 0) + 1 : 0;
     const retryAfterMs = incomplete ? remoteRetryDelayMs(failures) : 0;
-    this.remote = { ownerId, value, readAtMs: Date.now(), incomplete, failures, retryAfterMs };
+    this.remote = { ownerId, value, readAtMs: Date.now(), unreachable, incomplete, failures, retryAfterMs };
     if (incomplete) this.scheduleRemoteRetry(this.remoteMaxAgeMs(null, false, this.remote));
     else if (this.remoteRetryTimer) {
       clearTimeout(this.remoteRetryTimer);

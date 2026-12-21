@@ -85,6 +85,7 @@ const service = createSetupMigrationService({
         skills: request.skills?.map(name => ({ name, outcome: 'approved' as const })) ?? null,
         async fetchSkillArchive(name) {
           die('after-transfer');
+          if (name === 'beta') die('before-second');
           return Buffer.from(name);
         },
       };
@@ -115,7 +116,11 @@ const service = createSetupMigrationService({
   apply: {
     marketNames: unused, addMarketSource: unused, pluginDetail: unused, installPlugin: unused,
     findGhost: () => null, setPluginEnabled: unused, setSkillEnabled: unused, pluginSetupMissing: unused,
-    findSkill: async name => found(name),
+    findSkill: async name => {
+      if (mode === 'revoke-at-lookup' && name === 'beta') owner = 'owner-b';
+      if (mode === 'appear-at-lookup' && name === 'beta' && !installed().includes(name)) add('installed.json', name);
+      return found(name);
+    },
     async installSkill(name, _scope, writer) {
       assert.ok(writer);
       await writer.publishLocked(() => {

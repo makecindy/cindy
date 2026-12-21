@@ -150,9 +150,15 @@ export class ScheduleWebhookCore {
   private stopped = false;
   private releasePluginEvents: (() => void) | null = null;
   private refreshing: Promise<void> = Promise.resolve();
+  private refreshQueued = false;
   private readonly onChanged = () => {
+    if (this.refreshQueued) return;
+    this.refreshQueued = true;
     runDetached(() => {
-      this.refreshing = this.refreshing.then(() => this.refresh()).catch((error) => {
+      this.refreshing = this.refreshing.then(() => {
+        this.refreshQueued = false;
+        return this.refresh();
+      }).catch((error) => {
         this.logger.warn?.('[schedule-webhook] refresh failed', { error: String(error) });
       });
     });

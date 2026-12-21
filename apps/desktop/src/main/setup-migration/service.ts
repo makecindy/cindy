@@ -39,7 +39,8 @@ import {
 } from './plan.js';
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
-import type { SetupTransferApplyDeps } from './transferApply.js';
+import { setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
+import { isSetupHostSettings, isSetupHostSkill } from './setupWindowHandoffCore.js';
 
 function stringList(value: unknown, max: number): string[] {
   if (!Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
@@ -109,6 +110,8 @@ export interface SetupMigrationServiceDeps {
   settingsGroups: readonly SetupSettingsGroup[];
   hostClient?: boolean;
   executionRoot?(): string;
+  executionWriter?(): void;
+  executionReclaim?(): Promise<void>;
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
   transfer(deviceId: string): SetupTransferApplyDeps;
   readState(): PersistedSetupMigrationState;
@@ -129,8 +132,10 @@ interface StoredPlan {
   senderId: number;
   expiresAt: number;
   applying: boolean;
+  continuation?: object;
   authorize?: (planId: string) => Promise<SetupCheck>;
   execute?: Awaited<ReturnType<typeof captureSetupExecution>>;
+  recapture?: () => ReturnType<typeof captureSetupExecution>;
   scope?: SetupActionScope;
 }
 
@@ -464,7 +469,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       if (stored.expiresAt <= now && !stored.applying) plans.delete(id);
     }
     while (plans.size > MAX_PLANS) {
-      const oldest = [...plans.entries()].find(([, stored]) => !stored.applying);
+      const oldest = [...plans.entries()].find(([, stored]) => !stored.applying && !stored.continuation);
       if (!oldest) break;
       plans.delete(oldest[0]);
     }
@@ -484,9 +489,14 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize']) {
     const check = () => requireCurrent(owner, scope?.assertCurrent);
     check();
-    const execute = deps.executionRoot ? await captureSetupExecution(deps.executionRoot, check,
-      () => deps.ownerKey() === owner ? deps.readState().lastRun?.applyReceipt ?? null : setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed'))
-      : undefined;
+    if (deps.executionRoot) {
+      await deps.executionReclaim?.().catch(() => {});
+      check();
+    }
+    const recapture = deps.executionRoot ? () => captureSetupExecution(deps.executionRoot!, check,
+      () => deps.ownerKey() === owner ? deps.readState().lastRun?.applyReceipt ?? null : setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed'),
+      deps.executionWriter) : undefined;
+    const execute = await recapture?.();
     check();
     if (deps.hostClient && deps.executionRoot && !authorize) setupError('SETUP_PLAN_EXPIRED', 'Original window required');
     if (authorize && !execute) setupError('PRECONDITION_FAILED', 'Migration storage unavailable');
@@ -551,7 +561,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     prune();
     check();
     plans.set(planId, {
-      scope, authorize, execute,
+      scope, authorize, execute, recapture,
       plan,
       snapshot,
       owner,
@@ -568,6 +578,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     senderId: number,
     windowPrompt: GhostInstallConsentPrompt,
     emit: (progress: SetupMigrationProgress) => void,
+    continuation?: object,
   ): Promise<SetupMigrationApplyResponse> {
     const owner = requireOwner();
     const stored = plans.get(request.planId);
@@ -575,12 +586,25 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       !stored ||
       stored.owner !== owner ||
       stored.senderId !== senderId ||
-      stored.expiresAt <= deps.now()
+      stored.expiresAt <= deps.now() ||
+      stored.continuation !== continuation
     ) {
       setupError('SETUP_PLAN_EXPIRED', 'Read the other computer again before applying');
     }
+    stored.continuation = undefined;
     stored.scope?.assertCurrent();
     if (stored.applying) setupError('PRECONDITION_FAILED', 'This setup is already being applied');
+    if (continuation && stored.execute) {
+      stored.applying = true;
+      try {
+        stored.execute = await stored.recapture!();
+      } catch (error) {
+        stored.applying = false;
+        plans.delete(request.planId);
+        throw error;
+      }
+      stored.applying = false;
+    }
     const known = new Set(planKeys(stored.plan));
     const keys = new Set(request.keys.filter((key) => known.has(key)));
     const consentKeys = new Set(
@@ -742,12 +766,78 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     return collectSetupSnapshot(deps.source);
   }
 
-  function applyWindowRequest(raw: unknown, senderId: number, prompt: GhostInstallConsentPrompt, emit: (progress: SetupMigrationProgress) => void) {
-    return apply(parseApplyRequest(raw), senderId, prompt, emit);
+  function applyWindowRequest(raw: unknown, senderId: number, prompt: GhostInstallConsentPrompt,
+    emit: (progress: SetupMigrationProgress) => void, continuation?: object) {
+    return apply(parseApplyRequest(raw), senderId, prompt, emit, continuation);
+  }
+
+  function reserveHostPlan(raw: unknown, senderId: number) {
+    let request: SetupMigrationApplyRequest;
+    try {
+      request = parseApplyRequest(raw);
+    } catch {
+      return null;
+    }
+    const owner = deps.ownerKey();
+    const stored = plans.get(request.planId);
+    if (!owner || !stored?.authorize || !stored.execute || stored.owner !== owner || stored.senderId !== senderId ||
+        stored.applying || stored.continuation || stored.expiresAt <= deps.now() || !request.keys.length ||
+        new Set(request.keys).size !== request.keys.length) return null;
+    const hosted = new Set([
+      ...stored.plan.skills.filter((item) => isSetupHostSkill(item)).map((item) => item.key),
+      ...stored.plan.settings.filter((item) => isSetupHostSettings(item)).map((item) => item.key),
+    ]);
+    const keys = request.keys.filter((key) => hosted.has(key));
+    if (!keys.length) return null;
+    const restOf = (restKeys: readonly string[]) => restKeys.length ? {
+      planId: request.planId, keys: [...restKeys],
+      approvedPluginKeys: request.approvedPluginKeys.filter((key) => restKeys.includes(key)),
+    } : null;
+    const restKeys = request.keys.filter((key) => !hosted.has(key));
+    if (setupTransferKeys(stored.plan, new Set(restKeys)).length) return null;
+    let rest = restOf(restKeys);
+    stored.scope?.assertCurrent();
+    stored.applying = true;
+    let settled = false;
+    const hostRequest = {
+      planId: request.planId, deviceId: stored.plan.source.deviceId, name: stored.plan.source.name,
+      snapshot: structuredClone(stored.snapshot), keys, continues: rest !== null,
+    };
+    return {
+      request: hostRequest,
+      get rest() { return rest; },
+      deferToDesktop(moved: readonly string[]) {
+        if (settled || !moved.length || moved.some((key) => !hostRequest.keys.includes(key)) ||
+            moved.length >= hostRequest.keys.length) setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+        hostRequest.keys = hostRequest.keys.filter((key) => !moved.includes(key));
+        rest = restOf(request.keys.filter((key) => !hostRequest.keys.includes(key)));
+        hostRequest.continues = true;
+      },
+      check() {
+        requireCurrent(owner, stored.scope?.assertCurrent);
+        if (settled || plans.get(request.planId) !== stored || stored.expiresAt <= deps.now()) {
+          setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+        }
+      },
+      settle(handed: boolean, continuing = false): object | undefined {
+        if (settled) return undefined;
+        settled = true;
+        const current = plans.get(request.planId) === stored;
+        if (handed && continuing && rest && current) {
+          const token = {};
+          stored.continuation = token;
+          stored.applying = false;
+          return token;
+        }
+        stored.applying = false;
+        if (handed && current) plans.delete(request.planId);
+        return undefined;
+      },
+    };
   }
 
   return { buildPreview, legacyMigrated: deps.legacyMigrated, looksNew: deps.looksNew,
-    sources, preview, apply, applyWindowRequest, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
+    sources, preview, apply, applyWindowRequest, reserveHostPlan, refreshChecklist: evaluateChecklist, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
 }
 
 export type SetupMigrationService = ReturnType<typeof createSetupMigrationService>;
