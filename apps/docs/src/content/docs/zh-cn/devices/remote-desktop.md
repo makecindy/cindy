@@ -23,6 +23,7 @@ sources:
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/viewerController.ts"
   - "apps/desktop/native/remote-desktop/macos-input.swift"
+  - "apps/remote-daemon/src/platform/standbyClipboard.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
@@ -39,8 +40,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-20
-verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
+verified: 2026-12-21
+verifiedRevision: 0cabb23387c5bc787272a73cee2f222aff56ff60
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -74,6 +75,12 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 操作普通桌面无需额外授权。若要操作锁屏界面或管理员提示，在被控电脑打开 **设置 → 远程连接 → 远程桌面 → 锁屏控制**，点 **授权开启**，在本机确认 Windows 管理员提示。取消后普通桌面仍可使用。重启或更新 Cindy 后需再次授权。
 
 状态暂时无法确认时，点 **重新检测**。不再需要时点 **移除服务**，确认状态已恢复为未开启。
+
+## 从 Windows 粘贴文本到 Mac
+
+取得 Mac 桌面的控制权并开启剪贴板同步。在 Windows 上复制文本，点一下远程画面中的输入框，按一次 Ctrl+V。连接支持同步时，也可以在文本同步后右键点按 Mac 输入框，选择**粘贴**。
+
+如果连接不支持剪贴板同步，Ctrl+V 仍可直接输入纯文本，Mac 剪贴板会保留原内容。要使用 Mac 的粘贴菜单，请更新两端的 Cindy 后重新连接。
 
 ## 在两台电脑之间传文件
 

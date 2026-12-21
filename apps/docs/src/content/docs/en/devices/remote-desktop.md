@@ -23,6 +23,7 @@ sources:
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/viewerController.ts"
   - "apps/desktop/native/remote-desktop/macos-input.swift"
+  - "apps/remote-daemon/src/platform/standbyClipboard.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
@@ -39,8 +40,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-20
-verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
+verified: 2026-12-21
+verifiedRevision: 0cabb23387c5bc787272a73cee2f222aff56ff60
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -74,6 +75,12 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
 If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+
+## Paste text from Windows into a Mac
+
+Take control of the Mac desktop and enable clipboard sync. Copy text on Windows, click a text field in the remote view, and press Ctrl+V once. When the Mac supports clipboard sync, you can also right-click the field and choose **Paste** after the text syncs.
+
+If the connection lacks clipboard support, Ctrl+V can enter plain text directly. This leaves the Mac clipboard unchanged. Update Cindy on both computers and reconnect to use the Mac’s Paste command.
 
 ## Transfer files between computers
 
