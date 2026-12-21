@@ -136,7 +136,7 @@ function installSessionViewApi(local?: {
   row: Session;
   detail: Promise<Session>;
   message: { id: string; sessionId: string; clientId: string; role: string; content: string; createdAt: string };
-}) {
+}, remote = session('Current copy')) {
   type PatchListener = Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0];
   const listeners = new Set<PatchListener>();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -152,7 +152,7 @@ function installSessionViewApi(local?: {
     queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null,
     recovery: null, errorRetryText: null, credentialSwitchWait: null });
   const invoke = vi.fn(async (_device: string, channel: string) => {
-    if (channel === 'local-db:sessions:get') return session('Current copy');
+    if (channel === 'local-db:sessions:get') return remote;
     if (channel === 'maker:input:get-projection' || channel === 'maker:input:enqueue') return projection();
     if (channel === 'maker:get-capabilities') return h.capabilities;
     if (channel === 'maker:list-agent-skills' || channel === 'maker:list-agent-commands') return { success: true, skills: [], commands: [] };
@@ -233,11 +233,14 @@ it('keeps the real session composer writable and sends to the new home with an o
   expect(remoteProjectsStore.getDeviceSessions('former-home')).toHaveLength(1);
 });
 
+const remoteLead = {
+  leadDeviceId: 'lead-device', leadDeviceName: 'Studio', leadSessionId: 'lead-session', leadTitle: 'Team', workerLabel: 'worker',
+};
+
 it.each(['archived', 'active'] as const)('locks execution-device Worker history opened %s and preserves its draft', async status => {
   const row: Session = {
     ...session('Execution history'), id: `worker-history-${status}`, status, source: 'desktop', orcaRole: null,
-    orcaRemoteLead: { leadDeviceId: 'device', leadDeviceName: 'Work', leadSessionId: 'lead', leadTitle: 'Team',
-      workerLabel: 'Worker', releasedAt: 1, runtimeClosed: true },
+    orcaRemoteLead: status === 'active' ? remoteLead : { ...remoteLead, releasedAt: 1, runtimeClosed: true },
   };
   const message = { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Stored message', createdAt: row.createdAt };
   const { listeners, enqueue } = installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message });
@@ -273,8 +276,35 @@ it.each(['archived', 'active'] as const)('locks execution-device Worker history 
   expect(editor.textContent).toBe(draft);
 });
 
-it.each(['win32', 'darwin'])('focuses a loaded search hit with a pending session patch on %s', async platform => {
-  const row: Session = { ...session('Search task'), id: `local-search-${platform}`, source: 'desktop', workspaceKind: 'dialogue', workingDir: null };
+it.each([
+  { status: 'active', orcaRemoteLead: { ...remoteLead, releasedAt: 0 } },
+  { status: 'archived', orcaRemoteLead: remoteLead },
+] as const)('locks the remote composer when a Worker becomes history ($status)', async patch => {
+  const row: Session = { ...session('Remote Worker'), source: 'desktop', orcaRemoteLead: remoteLead };
+  installSessionViewApi(undefined, row);
+  remoteProjectsStore.setDeviceSessions('new-home', 'New home', [row]);
+  remoteProjectsStore.pinSessionOrigin('new-home', row.id);
+  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/migrated-canonical']}>
+      <CCAgentSessionView sessionIdProp={row.id} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  const editor = () => document.querySelector('[contenteditable="true"]');
+  await waitFor(() => expect(editor()).not.toBeNull());
+  act(() => remoteProjectsStore.applyPatch('new-home', row.id, patch));
+  await waitFor(() => expect(editor()).toBeNull());
+  expect(remoteProjectsStore.getDeviceSessions('new-home').find(s => s.id === row.id)).toMatchObject(patch);
+});
+
+it.each([
+  { platform: 'win32', remoteWorker: false },
+  { platform: 'darwin', remoteWorker: false },
+  { platform: 'win32', remoteWorker: true },
+])('focuses a loaded search hit with a pending session patch on $platform (remote worker: $remoteWorker)', async ({ platform, remoteWorker }) => {
+  const row: Session = {
+    ...session('Search task'), id: `local-search-${platform}-${remoteWorker}`, source: 'desktop', workspaceKind: 'dialogue', workingDir: null,
+    orcaRemoteLead: remoteWorker ? { ...remoteLead, releasedAt: 1 } : null,
+  };
   const message = { id: 'stored', sessionId: row.id, clientId: 'hit', role: 'user', content: 'Find me', createdAt: row.createdAt };
   const detail = Promise.withResolvers<Session>();
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -334,6 +364,10 @@ it.each(['win32', 'darwin'])('focuses a loaded search hit with a pending session
     const target = focus.mock.calls[0][0].getTarget();
     expect(target?.dataset.messageClientId).toBe(message.clientId);
     expect(scrollIntoView.mock.contexts).toContain(target);
+    if (remoteWorker) {
+      expect(document.querySelector('header')?.textContent).toContain(i18n.t('ccAgent.sessionHeader.orcaRemoteLeadReleased', { device: 'Studio' }));
+      expect(document.querySelector('[contenteditable="true"]')).toBeNull();
+    }
     expect(errors).toEqual([]);
   } finally {
     cleanup();
