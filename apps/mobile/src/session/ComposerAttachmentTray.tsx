@@ -10,6 +10,7 @@ import { attachmentDisplayLabel, pendingUploadDisplayLabel } from '@/session/att
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
 const THUMB_SIZE = 72;
+const MIN_TOUCH_TARGET = 44;
 
 export interface ComposerAttachmentTrayProps {
   attachments: readonly RemoteSerializedAttachment[];
@@ -103,7 +104,6 @@ export function ComposerAttachmentTray({
               accessibilityLabel={t('composer.attachments.removeAttachment', { name: attachment.name })}
               accessibilityRole="button"
               disabled={removeDisabled}
-              hitSlop={8}
               onPress={() => onRemove(attachment.id)}
               style={({ pressed }) => [styles.chipRemove, pressed && styles.pressed]}
               testID={`${testIDPrefix}.attachmentRemoveButton`}
@@ -182,7 +182,6 @@ export function ComposerAttachmentTray({
             accessibilityLabel={pending.failed ? t('composer.attachments.removeFailed', { name: pending.name }) : t('composer.attachments.cancelUpload', { name: pending.name })}
             accessibilityRole="button"
             disabled={removeDisabled}
-            hitSlop={8}
             onPress={() => onRemovePending?.(pending.localId)}
             style={({ pressed }) => [styles.chipRemove, pressed && styles.pressed]}
             testID={`${testIDPrefix}.attachmentPendingRemoveButton`}
@@ -216,6 +215,7 @@ export interface ComposerAttachmentCollapsedBadgeProps {
 }
 
 const COLLAPSED_BADGE_SIZE = 30;
+const COLLAPSED_BADGE_TOUCH_INSET = (MIN_TOUCH_TARGET - COLLAPSED_BADGE_SIZE) / 2;
 
 export function ComposerAttachmentCollapsedBadge({
   attachments,
@@ -248,18 +248,20 @@ export function ComposerAttachmentCollapsedBadge({
       style={({ pressed }) => [styles.collapsedBadge, pressed && styles.pressed]}
       testID={testID}
     >
-      {firstPreview ? (
-        <Image contentFit="cover" source={{ uri: firstPreview }} style={styles.collapsedBadgeImage} transition={0} />
-      ) : (
-        <View style={styles.collapsedBadgeFallback}>
-          <Text style={styles.collapsedBadgeFallbackText}>{count}</Text>
-        </View>
-      )}
-      {firstPreview && extra > 0 ? (
-        <View style={styles.collapsedBadgeOverlay}>
-          <Text style={styles.collapsedBadgeOverlayText}>{`+${extra}`}</Text>
-        </View>
-      ) : null}
+      <View style={styles.collapsedBadgeThumb}>
+        {firstPreview ? (
+          <Image contentFit="cover" source={{ uri: firstPreview }} style={styles.collapsedBadgeImage} transition={0} />
+        ) : (
+          <View style={styles.collapsedBadgeFallback}>
+            <Text style={styles.collapsedBadgeFallbackText}>{count}</Text>
+          </View>
+        )}
+        {firstPreview && extra > 0 ? (
+          <View style={styles.collapsedBadgeOverlay}>
+            <Text style={styles.collapsedBadgeOverlayText}>{`+${extra}`}</Text>
+          </View>
+        ) : null}
+      </View>
     </Pressable>
   );
 }
@@ -363,18 +365,31 @@ function makeTrayStyles(colors: ThemeColors) {
     },
     chipRemove: {
       alignItems: 'center' as const,
+      flexDirection: 'row' as const,
       flexShrink: 0,
-      justifyContent: 'center' as const,
+      justifyContent: 'flex-end' as const,
+      marginLeft: -(MIN_TOUCH_TARGET - spacing.md - iconSize.sm),
+      marginRight: -spacing.md,
+      minHeight: MIN_TOUCH_TARGET,
+      minWidth: MIN_TOUCH_TARGET,
+      paddingRight: spacing.md,
     },
     pressed: {
       opacity: 0.7,
     },
     collapsedBadge: {
+      alignItems: 'center' as const,
+      height: MIN_TOUCH_TARGET,
+      justifyContent: 'center' as const,
+      marginLeft: -COLLAPSED_BADGE_TOUCH_INSET,
+      marginRight: spacing.sm - COLLAPSED_BADGE_TOUCH_INSET,
+      width: MIN_TOUCH_TARGET,
+    },
+    collapsedBadgeThumb: {
       borderColor: colors.border,
       borderRadius: radius.container,
       borderWidth: StyleSheet.hairlineWidth,
       height: COLLAPSED_BADGE_SIZE,
-      marginRight: spacing.sm,
       overflow: 'hidden' as const,
       width: COLLAPSED_BADGE_SIZE,
     },
