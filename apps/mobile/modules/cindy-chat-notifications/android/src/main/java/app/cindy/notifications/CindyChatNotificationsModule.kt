@@ -9,30 +9,6 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.functions.Queues
 import java.net.URI
 
-internal fun startForegroundServiceSafely(
-  isPaused: Boolean,
-  isRunning: Boolean,
-  hasWindowFocus: Boolean,
-  startService: () -> Unit,
-  clearState: () -> Unit,
-  onStartFailure: (Exception) -> Unit,
-): Boolean {
-  if (isPaused || isRunning) return false
-  check(hasWindowFocus) { "CHAT_OPEN_APP_REQUIRED" }
-  return try {
-    startService()
-    true
-  } catch (error: IllegalStateException) {
-    onStartFailure(error)
-    clearState()
-    false
-  } catch (error: SecurityException) {
-    onStartFailure(error)
-    clearState()
-    false
-  }
-}
-
 class CindyChatNotificationsModule : Module() {
   companion object {
     private const val TAG = "CindyChatNotifications"
@@ -42,13 +18,19 @@ class CindyChatNotificationsModule : Module() {
     context.getSharedPreferences("cindy-chat-background", Context.MODE_PRIVATE).getBoolean("paused", false)
 
   private fun startConnectionService(context: Context) {
-    startForegroundServiceSafely(
+    ChatConnectionService.state.startForegroundServiceIfNeeded(
       isPaused = isPaused(context),
-      isRunning = ChatConnectionService.running,
       hasWindowFocus = appContext.currentActivity?.hasWindowFocus() == true,
-      startService = { ContextCompat.startForegroundService(context, Intent(context, ChatConnectionService::class.java)) },
-      clearState = { ChatConnectionService.clear() },
-      onStartFailure = { error -> Log.w(TAG, "stage=start-foreground-service error=${error.javaClass.simpleName}") },
+      startService = { generation ->
+        ContextCompat.startForegroundService(
+          context,
+          Intent(context, ChatConnectionService::class.java)
+            .putExtra(ChatConnectionService.EXTRA_START_GENERATION, generation),
+        )
+      },
+      onStartFailure = { error ->
+        Log.w(TAG, "stage=start-foreground-service error=${error.javaClass.simpleName}")
+      },
     )
   }
   override fun definition() = ModuleDefinition {

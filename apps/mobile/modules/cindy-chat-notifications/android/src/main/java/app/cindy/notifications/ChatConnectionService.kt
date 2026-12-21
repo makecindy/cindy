@@ -21,88 +21,35 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
-
-internal fun submitIfActive(
-  executor: ExecutorService,
-  isClosed: () -> Boolean,
-  task: () -> Unit,
-): Boolean {
-  if (isClosed() || executor.isShutdown) return false
-  return try {
-    executor.execute {
-      if (!isClosed()) task()
-    }
-    true
-  } catch (_: RejectedExecutionException) {
-    false
-  }
-}
-
-internal fun handleChatServiceStart(
-  isStopAction: Boolean,
-  hasConfig: Boolean,
-  isPaused: Boolean,
-  promoteForeground: () -> Boolean,
-  markPaused: () -> Unit,
-  clearState: () -> Unit,
-  stopCleanly: () -> Unit,
-  startRefresh: () -> Unit,
-) {
-  if (isStopAction) {
-    promoteForeground()
-    markPaused()
-    clearState()
-    stopCleanly()
-    return
-  }
-  val promoted = promoteForeground()
-  if (!promoted || !hasConfig || isPaused) {
-    if (!promoted) clearState()
-    stopCleanly()
-    return
-  }
-  startRefresh()
-}
-
-internal data class ChatConnection(val owner: String, val actor: String, val base: String, val token: String,
-  val title: String, val stopLabel: String, val preview: Boolean, val language: String = "en",
-  val taskBase: String = "", val taskUser: String = "") {
-  fun sameTransport(other: ChatConnection) =
-    owner == other.owner && base == other.base && actor == other.actor && token == other.token
-}
 
 class ChatConnectionService : Service() {
   companion object {
-    @Volatile private var configuration: ChatConnection? = null
-    @Volatile var running = false; private set
+    internal val state = ChatConnectionServiceState()
+    private val configuration: ChatConnection? get() = state.configuration
+    val running: Boolean get() = state.running
     @Volatile var refreshRequested: ((Boolean) -> Unit)? = null
-    @Volatile private var authParked = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var configurationChanged: (() -> Unit)? = null
     internal fun requestRefresh(force: Boolean) {
-      if (force) authParked = true
+      if (force) state.markAuthParked()
       mainHandler.post { refreshRequested?.invoke(force) }
     }
     internal fun markAuthParked() {
-      authParked = true
+      state.markAuthParked()
     }
     internal fun onRefreshListenerAttached() {
-      if (authParked) requestRefresh(true)
+      if (state.authParked) requestRefresh(true)
     }
     internal fun configure(value: ChatConnection) {
-      if (configuration == value) return
-      if (configuration?.token != value.token) authParked = false
-      configuration = value; configurationChanged?.invoke()
+      state.configure(value)
     }
-    fun clear() { configuration = null; running = false; authParked = false }
+    fun clear() { state.clear() }
     private const val TAG = "ChatConnectionService"
     private const val CHANNEL = "chat-background"
     private const val ID = 7041
     private const val STOP = "app.cindy.notifications.STOP"
+    internal const val EXTRA_START_GENERATION = "app.cindy.notifications.START_GENERATION"
   }
   private val handler = Handler(Looper.getMainLooper())
   private val executor = Executors.newSingleThreadExecutor()
@@ -146,8 +93,8 @@ class ChatConnectionService : Service() {
   }
   override fun onBind(intent: Intent?): IBinder? = null
   override fun onCreate() {
-    super.onCreate(); running = true
-    configurationChanged = { handler.removeCallbacks(refresh); handler.post(refresh) }
+    super.onCreate()
+    state.onServiceCreated { handler.removeCallbacks(refresh); handler.post(refresh) }
   }
   private fun promoteToForeground(config: ChatConnection?): Boolean {
     return try {
@@ -195,22 +142,20 @@ class ChatConnectionService : Service() {
     stopSelf(startId)
   }
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val config = configuration
     val prefs = getSharedPreferences("cindy-chat-background", MODE_PRIVATE)
-    handleChatServiceStart(
+    state.handleStartCommand(
       isStopAction = intent?.action == STOP,
-      hasConfig = config != null,
+      intentGeneration = intent?.getLongExtra(EXTRA_START_GENERATION, 0L) ?: 0L,
       isPaused = prefs.getBoolean("paused", false),
-      promoteForeground = { promoteToForeground(config) },
+      promoteForeground = { config -> promoteToForeground(config) },
       markPaused = { prefs.edit().putBoolean("paused", true).apply() },
-      clearState = { clear() },
       stopCleanly = { stopSelfCleanly(startId) },
-      startRefresh = { running = true; handler.removeCallbacks(refresh); handler.post(refresh) },
+      startRefresh = { handler.removeCallbacks(refresh); handler.post(refresh) },
     )
     return START_NOT_STICKY
   }
   override fun onDestroy() {
-    stopped = true; running = false; active = null; configurationChanged = null; tasks.close()
+    stopped = true; state.onServiceDestroyed(); active = null; tasks.close()
     handler.removeCallbacksAndMessages(null); socket?.cancel(); socket = null
     http.dispatcher.cancelAll(); executor.shutdownNow()
     runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
