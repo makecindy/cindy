@@ -23,6 +23,7 @@ import {
 import type { SessionPrivacy } from './platform/windowsPrivacy.js';
 import type { RemoteCredentialProvider } from './credentials/credentialProvider.js';
 import type { ActiveRemoteDesktopSummary, RemoteDaemonSettings } from './protocol.js';
+import { openTurnTls } from './media/turnTls.js';
 import {
   NativeMediaClient,
   type NativeMediaReadyInfo,
@@ -33,13 +34,24 @@ export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
 const MAC_VIDEO_STARTUP_MS = 2500;
 
-function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2]) {
+async function nativeDesktopIceServers(
+  config: DesktopVideoIceConfig, signal: AbortSignal, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2],
+) {
   const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region, route);
-  const compatible = iceServers.flatMap((server) => {
-    const urls = server.urls.filter((url) => url.startsWith('stun:') ||
-      (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
-    return urls.length ? [{ ...server, urls }] : [];
-  });
+  const isUdpTurn = (url: string) => url.startsWith('turn:') && !url.endsWith('?transport=tcp');
+  const hasUdp = iceServers.some(server => server.urls.some(isUdpTurn));
+  const compatible: DesktopIceServer[] = [];
+  for (const server of iceServers) {
+    const urls = server.urls.filter(url => url.startsWith('stun:') || isUdpTurn(url));
+    if (!hasUdp && server.username && server.credential) {
+      for (const url of server.urls) {
+        if (!url.startsWith('turns:')) continue;
+        const local = await openTurnTls(url, signal);
+        if (local) urls.push(local);
+      }
+    }
+    if (urls.length) compatible.push({ ...server, urls });
+  }
   const relayOnly = route === 'relay' || iceTransportPolicy === 'relay';
   if (relayOnly && !compatible.some(server => server.urls.some(url => url.startsWith('turn:')))) {
     throw new Error('DESKTOP_RELAY_UNAVAILABLE');
@@ -115,6 +127,7 @@ export interface RemoteDesktopServiceOptions {
 interface MediaOffer {
   lease: string;
   attemptId?: string;
+  transport: AbortController;
   retireSent?: boolean;
   resumeSnapshotsAt?: number;
 }
@@ -308,7 +321,7 @@ export class RemoteDesktopService {
         : undefined,
       offer: async (lease, sdp, settings, cursorOverlay, attemptId, ice) => {
         if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
-        const offer: MediaOffer = { lease: lease.lease, attemptId };
+        const offer: MediaOffer = { lease: lease.lease, attemptId, transport: new AbortController() };
         this.pendingOffer = offer;
         let replacedNativeLease: string | null = null;
         const requireCurrentLease = () => {
@@ -324,7 +337,8 @@ export class RemoteDesktopService {
             const config = options.loadDesktopVideoIce && ice
               ? await options.loadDesktopVideoIce(ice.peerDeviceId).catch(() => ({ kind: 'stun' as const }))
               : { kind: 'stun' as const };
-            return nativeDesktopIceServers(config, ice?.region, ice?.route);
+            requireCurrentLease();
+            return nativeDesktopIceServers(config, offer.transport.signal, ice?.region, ice?.route);
           };
           const transport = await resolveTransport();
           requireCurrentLease();
@@ -578,12 +592,14 @@ export class RemoteDesktopService {
 
   private cancelVideo(): void {
     this.macSnapshot?.abort();
+    this.pendingOffer?.transport.abort();
     this.pendingOffer = null;
     this.stoppedOffer = null;
     if (this.mediaOffer) this.retireMedia(this.mediaOffer);
   }
 
   private retireMedia(offer: MediaOffer, stopNative = true): void {
+    offer.transport.abort();
     if (this.mediaOffer !== offer) return;
     this.mediaOffer = null;
     this.adapter.stopVideoPump?.(offer.lease);

@@ -107,7 +107,9 @@ const receivedInputs = [];
 const daemonRestarts = [];
 let clock = Date.now();
 
-const forceTurn = process.env.CINDY_TEST_LOCAL_TURN === '1';
+const tlsTurn = process.env.CINDY_TEST_LOCAL_TURN === 'tls';
+const forceTurn = tlsTurn || process.env.CINDY_TEST_LOCAL_TURN === '1';
+let ingress;
 let turn;
 let turnServer;
 let iceRequests = 0;
@@ -122,7 +124,7 @@ const daemon = new RemoteDaemonServer({
     synthetic: true,
     iceServers: [],
     onInput: (events) => receivedInputs.push(...events),
-  }), ...(forceTurn ? { loadIceServers: undefined } : {}) },
+  }), ...(forceTurn ? { loadIceServers: undefined } : {}), ...(tlsTurn ? { readFrame: async () => 'jpeg' } : {}) },
   onRequestRestart: (targetVersion) => {
     daemonRestarts.push(targetVersion);
   },
@@ -138,7 +140,11 @@ const httpServer = createServer((req, res) => {
       req.headers.authorization === 'Bearer test-token' && turnServer) {
     iceRequests++;
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ iceServers: [turnServer], expiresAt: new Date(Date.now() + 600000).toISOString(), iceTransportPolicy: 'relay' }));
+    res.end(JSON.stringify({
+      iceServers: [ingress?.server ?? turnServer],
+      expiresAt: new Date(Date.now() + 600000).toISOString(),
+      iceTransportPolicy: tlsTurn && !desktopV1.isConnected ? 'all' : 'relay',
+    }));
     return;
   }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -161,6 +167,7 @@ try {
     turn = spawn(executable, [], { stdio: ['pipe', 'pipe', 'inherit'] });
     const lines = createInterface({ input: turn.stdout });
     turnServer = JSON.parse((await lines[Symbol.asyncIterator]().next()).value);
+    if (tlsTurn) ingress = await (await import('./local-turn-tls.mjs')).localTurnTls(tmpRoot, turnServer);
     relay = new WebSocketServer({ server: httpServer, path: '/api/device-link/ws' });
     relay.on('connection', socket => socket.on('message', raw => {
       const frame = JSON.parse(raw.toString());
@@ -210,6 +217,24 @@ try {
   assert.ok(started?.lease, 'daemon must allocate remote desktop lease');
   let lease = started.lease;
 
+  if (ingress) {
+    const sdp = await page.evaluate(async () => {
+      const pc = new RTCPeerConnection();
+      try {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.createDataChannel('input-v1');
+        return (await pc.createOffer()).sdp;
+      } finally { pc.close(); }
+    });
+    const attemptId = 'untrusted';
+    await ingress.checkUntrusted(() => request([{ op: 'offer', lease, attemptId, sdp, iceRoute: 'relay' }]));
+    const ice = await request([{ op: 'ice', lease, attemptId, candidates: [], after: 0 }]);
+    assert.equal(ice.candidates.length, 0);
+    assert.equal((await request([{ op: 'frame', lease }])).jpeg, 'jpeg');
+    assert.equal((await request([{ op: 'heartbeat', lease }])).controlling, true);
+    await request([{ op: 'ice', lease, attemptId, candidates: [], after: 0, retire: true }]);
+  }
+
   let streamingEvents = 0;
   let iceExchanges = 0;
 
@@ -241,6 +266,7 @@ try {
         {
           op: 'offer',
           lease,
+          ...(tlsTurn && !desktopV1.isConnected ? { iceRoute: 'relay' } : {}),
           attemptId: msg.attemptId,
           sdp: msg.sdp,
           settings: { fps: 30, quality: 'saver', audio: false },
@@ -331,7 +357,9 @@ try {
           bytesReceived = s.bytesReceived ?? 0;
         }
       }
+      const pair = [...stats.values()].find(s => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
       return {
+        remoteCandidate: stats.get(pair?.remoteCandidateId)?.candidateType,
         localCandidate: [...stats.values()].find(s => s.type === 'local-candidate')?.candidateType,
         connectionState: pc.connectionState,
         dcState: dc?.readyState ?? 'missing',
@@ -373,6 +401,7 @@ try {
   assert.equal(beforeUpgrade.videoHeight, 360);
   assert.ok(beforeUpgrade.framesDecoded >= 8, `expected >= 8 decoded H.264 frames, got ${beforeUpgrade.framesDecoded}`);
   assert.ok(iceExchanges >= 1, 'expected Trickle ICE exchange');
+  if (tlsTurn) assert.equal(beforeUpgrade.remoteCandidate, 'relay');
   daemon.remoteDesktop.signalingLost('chromium-viewer');
   assert.equal(daemon.remoteDesktop.getActiveSummary()?.lease, lease, 'keep connected media before the first heartbeat');
 
@@ -480,6 +509,7 @@ try {
   const resumed = await waitUntil(s => s.framesDecoded >= 8 && s.dcState === 'open', 'fresh connection without desktop');
   if (forceTurn) {
     assert.equal(resumed.localCandidate, 'relay');
+    if (tlsTurn) assert.equal(resumed.remoteCandidate, 'relay');
     assert.ok(iceRequests >= 2);
   }
   await page.evaluate(() => window.__cindyDc.send(JSON.stringify({
@@ -526,6 +556,7 @@ try {
     JSON.stringify({
       ok: true,
       framesAfterReconnect: resumed.framesDecoded, iceRequests, candidate: resumed.localCandidate,
+      peerCandidate: resumed.remoteCandidate,
       framesBeforeUpgrade: beforeUpgrade.framesDecoded,
       framesDuringUpgrade: duringUpgrade.framesDecoded,
       bytesReceived: duringUpgrade.bytesReceived,
@@ -541,6 +572,7 @@ try {
   desktopV2?.disconnect();
   await browser?.close().catch(() => {});
   turn?.stdin.end();
+  ingress?.close();
   relay?.close();
   httpServer.close();
   await daemon.close();

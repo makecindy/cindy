@@ -1,3 +1,4 @@
+import { createSocket } from 'node:dgram';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import {
   MAX_FRAME_BYTES,
   desktopStunServers,
   REMOTE_DESKTOP_CHANNEL,
+  resolveDesktopVideoIceConfig,
   type DesktopInput,
   type DesktopVideoIceConfig,
 } from '@cindy/device-link';
@@ -122,10 +124,11 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await server.start();
     const offer = vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
     const udp = { urls: ['turn:example.test:3478?transport=udp'], username: 'test', credential: 'test' };
-    const tcp = { urls: ['turns:example.test:5349?transport=tcp'], username: 'test', credential: 'test' };
+    const tcp = { urls: ['turn:example.test:3478?transport=tcp'], username: 'test', credential: 'test' };
+    const tls = { ...tcp, urls: ['turns:example.test:5349?transport=tcp'] };
     const loadDesktopVideoIce = vi.fn(async (): Promise<DesktopVideoIceConfig> => ({
       kind: 'grouped', expiresAt: Date.now() + 600_000,
-      groups: [{ region: 'example-tcp', iceServers: [tcp], iceTransportPolicy: 'all' }, { region: 'example-udp', iceServers: [udp, tcp], iceTransportPolicy: 'relay' }],
+      groups: [{ region: 'example-tcp', iceServers: [tcp], iceTransportPolicy: 'all' }, { region: 'example-udp', iceServers: [udp, tls], iceTransportPolicy: 'relay' }],
     }));
     desktopV1 = new RemoteDaemonBridgeClient({
       rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null, loadDesktopVideoIce,
@@ -161,6 +164,68 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(loadDesktopVideoIce).toHaveBeenCalledTimes(3);
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await expect(negotiate('example-udp', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
+  });
+
+  it('scopes paired TURN TLS to the authorized media attempt and retains control on relay failure', async () => {
+    const rootDir = path.join(tmpRoot, 'paired-turn');
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: 'darwin',
+      listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
+      canControl: async () => true,
+      readFrame: async () => 'jpeg',
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
+    daemon = server;
+    await server.start();
+    const offer = vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
+    const stun = desktopStunServers().flatMap(server => server.urls);
+    const tls = 'turns:relay.example.test:443?transport=tcp';
+    const loadDesktopVideoIce = vi.fn(() => resolveDesktopVideoIceConfig(async () => ({
+      iceServers: [{ urls: [...stun, tls], username: 'test', credential: 'test' }],
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    })));
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null, loadDesktopVideoIce,
+    });
+    await desktopV1.connect();
+    const invoke = (request: object) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [request]);
+    const { lease } = await invoke({ op: 'start', displayId: '1', control: true }) as { lease: string };
+    const negotiate = (attemptId: string, iceRoute?: string) => invoke({ op: 'offer', lease, attemptId, iceRoute, sdp: 'v=0\r\n' });
+    const assertRelay = (relayOnly: boolean) => {
+      const params = offer.mock.lastCall![0];
+      expect(params.relayOnly).toBe(relayOnly);
+      expect(params.iceServers).toEqual([{
+        urls: [...stun, expect.stringMatching(/^turn:127\.0\.0\.1:\d+\?transport=udp$/)],
+        username: 'test', credential: 'test',
+      }]);
+      return Number(params.iceServers![0].urls.at(-1)!.split(':')[2].split('?')[0]);
+    };
+    const assertReleased = async (port: number) => {
+      const probe = createSocket('udp4');
+      try {
+        probe.bind(port, '127.0.0.1');
+        await once(probe, 'listening');
+      } finally { probe.close(); }
+    };
+    await negotiate('automatic');
+    const initialPort = assertRelay(false);
+    await negotiate('direct', 'direct');
+    expect(loadDesktopVideoIce).toHaveBeenCalledExactlyOnceWith('viewer');
+    expect(offer.mock.lastCall![0].iceServers).toEqual(desktopStunServers());
+    await assertReleased(initialPort);
+    loadDesktopVideoIce.mockResolvedValueOnce({
+      kind: 'flat', expiresAt: Date.now() - 1, iceTransportPolicy: 'all',
+      iceServers: [{ urls: [tls], username: 'expired', credential: 'expired' }],
+    });
+    await expect(negotiate('expired', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
+    expect(offer).toHaveBeenCalledTimes(2);
+    await expect(invoke({ op: 'frame', lease })).resolves.toMatchObject({ jpeg: 'jpeg' });
+    await expect(invoke({ op: 'heartbeat', lease })).resolves.toMatchObject({ controlling: true });
+    await negotiate('forced', 'relay');
+    const forcedPort = assertRelay(true);
+    server.updateSettings({ revokedControllers: ['viewer'] });
+    await assertReleased(forcedPort);
+    await expect(negotiate('revoked', 'relay')).rejects.toThrow();
+    expect(offer).toHaveBeenCalledTimes(3);
   });
 
   it('acknowledges only a confirmed retirement of the requested video attempt and keeps the lease', async () => {
