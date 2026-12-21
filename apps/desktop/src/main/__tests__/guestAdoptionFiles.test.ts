@@ -82,7 +82,10 @@ describe('guest adoption files', () => {
 
     await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: true });
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(true);
-    fs.appendFileSync(owner('guest-adoption-copied-files.jsonl'), `${JSON.stringify(guest('model-groups.json'))}\nnot-json\n`);
+    fs.appendFileSync(
+      owner('guest-adoption-copied-files.jsonl'),
+      `${JSON.stringify({ copy: guest('model-groups.json') })}\n${JSON.stringify(guest('model-groups.json'))}\nnot-json\n`,
+    );
 
     await discardGuestOwnerFileCopies(userData, 'owner-a');
 
@@ -94,6 +97,42 @@ describe('guest adoption files', () => {
     expect(fs.readFileSync(guest('model-groups.json'), 'utf8')).toBe('guest-groups');
     expect(countOwnerMemoryFiles(userData, 'owner-a')).toBe(0);
     await expect(discardGuestOwnerFileCopies(userData, 'owner-a')).resolves.toBeUndefined();
+  });
+
+  it('records each copy before making it, so nothing is copied without a way back', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    fs.mkdirSync(owner('guest-adoption-copied-files.jsonl'), { recursive: true });
+
+    await expect(
+      copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true }),
+    ).rejects.toMatchObject({ code: 'EISDIR' });
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+
+    fs.rmSync(owner('guest-adoption-copied-files.jsonl'), { recursive: true });
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    const lines = fs
+      .readFileSync(owner('guest-adoption-copied-files.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as unknown);
+    expect(lines).toEqual([{ copy: owner('user-memory', 'user_role.md') }]);
+  });
+
+  it('never undoes a file that was already there when the copy raced it', async () => {
+    const userData = root();
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(owner('user-memory', 'user_role.md'), 'owner-memory');
+    write(
+      owner('guest-adoption-copied-files.jsonl'),
+      `${JSON.stringify({ copy: owner('user-memory', 'user_role.md') })}\n${JSON.stringify({ keep: owner('user-memory', 'user_role.md') })}\n`,
+    );
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+
+    expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('owner-memory');
   });
 
   it('keeps copied files once the adoption finishes', async () => {

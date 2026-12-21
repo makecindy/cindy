@@ -36,7 +36,15 @@ const TARGET_CONTENT_TABLES = [
   'wechat_inbox',
 ] as const;
 
-const NEVER_ADOPTED_TABLES = ['custom_mcp_servers'] as const;
+const NEVER_ADOPTED_TABLES = [
+  'custom_mcp_servers',
+  'bot_group_messages',
+  'bot_groups',
+  'bot_direct_messages',
+  'bot_direct_message_threads',
+  'hook_group_messages',
+  'hook_group_context_cursors',
+] as const;
 
 const TASK_ORIGIN_COLUMNS = [
   ['media_refs', 'origin_session_id'],

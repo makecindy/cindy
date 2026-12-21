@@ -59,19 +59,54 @@ function isSkippedEntry(file: string): boolean {
   return SKIPPED_ENTRY_PATTERNS.some((pattern) => pattern.test(name));
 }
 
-async function copyFileIfAbsent(source: string, target: string, journal: string): Promise<void> {
+type CopyJournalEntry = { copy: string } | { keep: string };
+
+class CopyJournal {
+  private constructor(private readonly handle: fs.promises.FileHandle) {}
+
+  static async open(file: string): Promise<CopyJournal> {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    return new CopyJournal(await fs.promises.open(file, 'a'));
+  }
+
+  async record(entry: CopyJournalEntry): Promise<void> {
+    await this.handle.appendFile(`${JSON.stringify(entry)}\n`);
+    await this.handle.datasync();
+  }
+
+  close(): Promise<void> {
+    return this.handle.close();
+  }
+}
+
+async function pathExists(file: string): Promise<boolean> {
   try {
-    await fs.promises.mkdir(path.dirname(target), { recursive: true });
+    await fs.promises.lstat(file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function copyFileIfAbsent(source: string, target: string, journal: CopyJournal): Promise<void> {
+  if (!(await pathExists(source)) || (await pathExists(target))) return;
+  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  await journal.record({ copy: target });
+  try {
     await fs.promises.copyFile(source, target, fs.constants.COPYFILE_EXCL);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === 'ENOENT' || code === 'EEXIST') return;
+    if (code === 'EEXIST') {
+      await journal.record({ keep: target });
+      return;
+    }
+    if (code === 'ENOENT') return;
     throw error;
   }
-  await fs.promises.appendFile(journal, `${JSON.stringify(target)}\n`);
 }
 
-async function copyDirectoryIfPresent(source: string, target: string, journal: string): Promise<void> {
+async function copyDirectoryIfPresent(source: string, target: string, journal: CopyJournal): Promise<void> {
   for (const entry of directoryEntries(source)) {
     const from = path.join(source, entry.name);
     if (isSkippedEntry(from)) continue;
@@ -93,16 +128,19 @@ export async function copyGuestOwnerFiles(
 ): Promise<void> {
   const from = (...parts: string[]) => ownerScopedPath(userDataDir, fromOwnerId, ...parts);
   const to = (...parts: string[]) => ownerScopedPath(userDataDir, toOwnerId, ...parts);
-  const journal = copyJournalPath(userDataDir, toOwnerId);
-  await fs.promises.mkdir(path.dirname(journal), { recursive: true });
-  const files: string[] = [...GUEST_ADOPTION_SETTINGS_FILES];
-  if (selection.projects) files.push(...GUEST_ADOPTION_PROJECT_FILES);
-  if (selection.memory) files.push(...GUEST_ADOPTION_MEMORY_FILES);
-  for (const file of files) await copyFileIfAbsent(from(file), to(file), journal);
-  if (selection.memory) {
-    for (const directory of GUEST_ADOPTION_MEMORY_DIRS) {
-      await copyDirectoryIfPresent(from(directory), to(directory), journal);
+  const journal = await CopyJournal.open(copyJournalPath(userDataDir, toOwnerId));
+  try {
+    const files: string[] = [...GUEST_ADOPTION_SETTINGS_FILES];
+    if (selection.projects) files.push(...GUEST_ADOPTION_PROJECT_FILES);
+    if (selection.memory) files.push(...GUEST_ADOPTION_MEMORY_FILES);
+    for (const file of files) await copyFileIfAbsent(from(file), to(file), journal);
+    if (selection.memory) {
+      for (const directory of GUEST_ADOPTION_MEMORY_DIRS) {
+        await copyDirectoryIfPresent(from(directory), to(directory), journal);
+      }
     }
+  } finally {
+    await journal.close();
   }
 }
 
@@ -114,21 +152,30 @@ async function removeIfPresent(file: string): Promise<void> {
   }
 }
 
+function insideOwnerRoot(entry: unknown, ownerRoot: string): string | null {
+  if (typeof entry !== 'string') return null;
+  const resolved = path.resolve(entry);
+  return resolved.startsWith(`${ownerRoot}${path.sep}`) ? resolved : null;
+}
+
 function journalEntries(raw: string, ownerRoot: string): string[] {
-  const entries: string[] = [];
+  const copied = new Set<string>();
+  const kept = new Set<string>();
   for (const line of raw.split('\n')) {
     if (!line) continue;
-    let entry: unknown;
+    let entry: Partial<Record<'copy' | 'keep', unknown>> | null;
     try {
-      entry = JSON.parse(line);
+      entry = JSON.parse(line) as Partial<Record<'copy' | 'keep', unknown>> | null;
     } catch {
       continue;
     }
-    if (typeof entry !== 'string') continue;
-    const resolved = path.resolve(entry);
-    if (resolved.startsWith(`${ownerRoot}${path.sep}`)) entries.push(resolved);
+    if (!entry || typeof entry !== 'object') continue;
+    const copy = insideOwnerRoot(entry.copy, ownerRoot);
+    const keep = insideOwnerRoot(entry.keep, ownerRoot);
+    if (copy) copied.add(copy);
+    if (keep) kept.add(keep);
   }
-  return entries;
+  return [...copied].filter((file) => !kept.has(file));
 }
 
 export async function discardGuestOwnerFileCopies(userDataDir: string, ownerId: string): Promise<void> {

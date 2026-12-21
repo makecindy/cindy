@@ -172,7 +172,21 @@ describe('guest adoption snapshot', () => {
     const db = createBetterSqliteDatabase(template, { readonly: true, fileMustExist: true });
     try {
       loadSqliteVec(db);
-      const parents = new Set(['sessions', 'schedules', 'custom_providers', 'recent_workdirs', 'messages', 'embedding_jobs']);
+      const parents = new Set([
+        'sessions',
+        'schedules',
+        'custom_providers',
+        'recent_workdirs',
+        'messages',
+        'embedding_jobs',
+        'custom_mcp_servers',
+        'bot_groups',
+        'bot_group_messages',
+        'bot_direct_message_threads',
+        'bot_direct_messages',
+        'hook_group_messages',
+        'hook_group_context_cursors',
+      ]);
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
       const blocking: string[] = [];
       for (const table of tables) {
@@ -217,25 +231,51 @@ describe('guest adoption snapshot', () => {
     expect(isGuestAdoptionTargetDbEmpty(file)).toBe(false);
   });
 
-  it('keeps every offered item when all are selected, but never carries MCP connections', async () => {
-    const file = freshDb();
-    seed(file);
-    const db = createBetterSqliteDatabase(file);
-    try {
-      db.prepare(
-        "INSERT INTO custom_mcp_servers (id, name, transport, url, headers, created_at, updated_at) VALUES ('mcp-1', 'Fixture', 'http', 'https://mcp.example.test', '{\"Authorization\":\"fixture\"}', 1, 1)",
-      ).run();
-    } finally {
-      db.close();
+  it('keeps every offered item when all are selected, but never carries MCP connections or private chats', async () => {
+    for (const selection of [ALL, { tasks: false, projects: false, schedules: false, customProviders: false }]) {
+      const file = freshDb();
+      seed(file);
+      const db = createBetterSqliteDatabase(file);
+      try {
+        db.prepare(
+          "INSERT INTO custom_mcp_servers (id, name, transport, url, headers, created_at, updated_at) VALUES ('mcp-1', 'Fixture', 'http', 'https://mcp.example.test', '{\"Authorization\":\"fixture\"}', 1, 1)",
+        ).run();
+        db.prepare("INSERT INTO bot_groups (id, name, created_at, updated_at) VALUES ('g-1', 'Fixture', 1, 1)").run();
+        db.prepare(
+          "INSERT INTO bot_group_messages (id, group_id, sequence, author_kind, content, created_at) VALUES ('gm-1', 'g-1', 1, 'user', 'fixture group chat', 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO bot_direct_message_threads (id, bot_a_id, bot_b_id, max_messages, expires_at, created_at, updated_at) VALUES ('dt-1', 'bot-a', 'bot-b', 10, 9999999999999, 1, 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO bot_direct_messages (id, thread_id, sequence, sender_bot_id, recipient_bot_id, content, created_at) VALUES ('dm-1', 'dt-1', 1, 'bot-a', 'bot-b', 'fixture direct chat', 1)",
+        ).run();
+        db.prepare(
+          "INSERT INTO hook_group_messages (provider, chat_id, message_id, author, text, sent_at, created_at) VALUES ('fixture', 'chat-1', 'msg-1', 'Fixture', 'fixture captured chat', 1, 1)",
+        ).run();
+      } finally {
+        db.close();
+      }
+      const progress = vi.fn();
+      await pruneGuestAdoptionSnapshot(file, selection, progress);
+      expect(progress).toHaveBeenLastCalledWith(1);
+      for (const table of [
+        'custom_mcp_servers',
+        'bot_groups',
+        'bot_group_messages',
+        'bot_direct_message_threads',
+        'bot_direct_messages',
+        'hook_group_messages',
+      ]) {
+        expect(read<number>(file, `SELECT count(*) FROM ${table}`)).toBe(0);
+      }
+      if (selection === ALL) {
+        expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
+        expect(read<number>(file, 'SELECT count(*) FROM schedules')).toBe(2);
+        expect(read<number>(file, 'SELECT count(*) FROM recent_workdirs')).toBe(2);
+        expect(read<number>(file, 'SELECT count(*) FROM custom_providers')).toBe(1);
+      }
     }
-    const progress = vi.fn();
-    await pruneGuestAdoptionSnapshot(file, ALL, progress);
-    expect(progress).toHaveBeenLastCalledWith(1);
-    expect(read<number>(file, 'SELECT count(*) FROM custom_mcp_servers')).toBe(0);
-    expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
-    expect(read<number>(file, 'SELECT count(*) FROM schedules')).toBe(2);
-    expect(read<number>(file, 'SELECT count(*) FROM recent_workdirs')).toBe(2);
-    expect(read<number>(file, 'SELECT count(*) FROM custom_providers')).toBe(1);
   });
 
   it('drops tasks with their history while keeping schedules and settings', async () => {
