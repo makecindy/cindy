@@ -70,6 +70,39 @@ describe('scheduler project groups', () => {
     };
   }
 
+  it.each([false, true])('keeps expired dialogue schedules last in the list and keyboard order with run history: %s', (hasRuns) => {
+    const sample = schedules(null, null)[0];
+    const items = (['active', 'paused', 'expired'] as const).map((status, index) => ({
+      ...sample,
+      key: scheduleItemKey(null, status),
+      schedule: {
+        ...sample.schedule, id: status, status, workspaceKind: 'dialogue' as const, workingDir: undefined,
+        lastFiredAt: hasRuns ? 10 + index : undefined, updatedAt: hasRuns ? 3 - index : index + 1,
+      },
+    }));
+    const expected = [items[1].key, items[0].key, items[2].key];
+    const props = windowsDeviceProps();
+    render(<TaskListPane {...props} items={items} showDeviceHeaders={false} deviceSections={undefined} selectedKey={null} />);
+    expect(screen.getAllByRole('listitem').map((el) => el.dataset.scheduleKey)).toEqual(expected);
+    expect(flattenVisualScheduleKeys(items, false)).toEqual(expected);
+  });
+
+  it('prioritizes project schedules only within the same expiration group', () => {
+    const sample = schedules('pc', 'win32')[0];
+    const items = (['active', 'expired'] as const).flatMap(status =>
+      (['user', 'project'] as const).map(source => {
+        const id = `${status}-${source}`;
+        return {
+          ...sample, key: scheduleItemKey('pc', id),
+          schedule: { ...sample.schedule, id, status, source, lastFiredAt: source === 'user' ? 10 : 1 },
+        };
+      }),
+    );
+    expect(flattenVisualScheduleKeys(items, false)).toEqual([
+      'pc:active-project', 'pc:active-user', 'pc:expired-project', 'pc:expired-user',
+    ]);
+  });
+
   it('keeps the original project path for actions and collapses both Windows spellings', () => {
     const props = windowsDeviceProps();
     render(<TaskListPane {...props} selectedKey={null} />);

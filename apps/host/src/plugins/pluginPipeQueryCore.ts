@@ -136,6 +136,13 @@ export interface HostPluginPipeTasksPorts {
     hidden: boolean,
     assertWritable: () => void,
   ): Promise<PluginTaskView>;
+  models?(pluginId: string, assertAuthorized: () => void): Promise<unknown>;
+  canSetModel?(): boolean;
+  setModel?(pluginId: string, request: Extract<PluginTaskRequest, { kind: 'setModel' }>, assertWritable: () => void): Promise<unknown>;
+  canOpen?(): boolean;
+  open?(pluginId: string, taskId: string, assertAuthorized: () => void): Promise<unknown>;
+  canArchive?(): boolean;
+  archive?(pluginId: string, taskId: string, assertWritable: () => void): Promise<PluginTaskView>;
 }
 
 export interface HostPluginPipeQueryPorts {
@@ -559,6 +566,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable'); }
       const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
       const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
+      const writable = (port: unknown, ready?: () => boolean) => Boolean(port && ready?.() && ctx.canWrite());
       return {
         ok: true,
         data: {
@@ -566,8 +574,12 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           experimental: true,
           operations: [
             ...HOST_PLUGIN_TASK_OPERATIONS,
+            ...(ports.tasks.models ? ['models' as const] : []),
             ...(canCreate ? ['create' as const] : []),
             ...(canDispatch ? ['send' as const, 'cancel' as const] : []),
+            ...(writable(ports.tasks.setModel, ports.tasks.canSetModel) ? ['setModel' as const] : []),
+            ...(ports.tasks.open && ports.tasks.canOpen?.() ? ['open' as const] : []),
+            ...(writable(ports.tasks.archive, ports.tasks.canArchive) ? ['archive' as const] : []),
           ],
           targets: ['own-plugin-local-session'],
           maxPageSize: 100,
@@ -638,6 +650,24 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         case 'setHidden':
           assertWritable();
           data = await ports.tasks.setHidden(id, payload.taskId, payload.hidden, assertWritable);
+          break;
+        case 'models':
+          if (!ports.tasks.models) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.models(id, assertAuthorized);
+          break;
+        case 'setModel':
+          assertWritable();
+          if (!ports.tasks.setModel) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.setModel(id, payload, assertWritable);
+          break;
+        case 'open':
+          if (!ports.tasks.open) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.open(id, payload.taskId, assertAuthorized);
+          break;
+        case 'archive':
+          assertWritable();
+          if (!ports.tasks.archive) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          data = await ports.tasks.archive(id, payload.taskId, assertWritable);
           break;
         default:
           throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');

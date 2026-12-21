@@ -107,6 +107,8 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/lib/userPreferences.types.ts",
 	"apps/desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts",
 	"apps/desktop/src/renderer/features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser.ts",
+	"apps/desktop/src/renderer/features/plugin/lib/ghostPluginViewModel.ts",
+	"apps/desktop/src/renderer/features/plugin/lib/pluginMarketPresentation.ts",
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",
 	"apps/desktop/src/renderer/vendor/tapdb/**",
 	"apps/desktop/src/renderer/i18n/locales/**",
