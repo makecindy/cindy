@@ -42,6 +42,7 @@ export type WorkerRuntimeRead = {
   binding: ModelGroupSessionBindingView | null;
   groupSupport: 'available' | 'unsupported' | 'loadFailed';
   intentKnown: boolean;
+  intentFailed: boolean;
 };
 
 export class WorkerRuntimeUnavailable extends Error {
@@ -154,14 +155,15 @@ export async function readWorkerRuntime(target: WorkerRuntimeTarget, team: Worke
     ? binding.taskEffortLevel : null;
   const future = session.runtimePending?.profile;
   const switchIntent = intent.status === 'fulfilled' ? intent.value : null;
-  const pending = future ? {
+  const intentFailed = !!switchIntent && 'preparation' in switchIntent && switchIntent.preparation === 'failed';
+  const pending = switchIntent && (!future || !intentFailed) ? {
+    ...effective, agentKind: switchIntent.targetAgentKind, model: switchIntent.model, providerId: switchIntent.providerId,
+    agentDeviceId: 'agentDeviceId' in switchIntent ? (switchIntent.agentDeviceId as string | null) ?? null : effective.agentDeviceId,
+    effort: switchIntent.effort ?? (future ? null : effective.effort),
+    fastMode: switchIntent.fastMode ?? (future ? false : effective.fastMode),
+  } : future ? {
     ...effective, ...future, agentDeviceId: future.agentDeviceId === undefined ? effective.agentDeviceId : future.agentDeviceId,
-  }
-    : switchIntent ? {
-        ...effective, agentKind: switchIntent.targetAgentKind, model: switchIntent.model, providerId: switchIntent.providerId,
-        agentDeviceId: 'agentDeviceId' in switchIntent ? (switchIntent.agentDeviceId as string | null) ?? null : effective.agentDeviceId,
-        effort: switchIntent.effort ?? effective.effort, fastMode: switchIntent.fastMode ?? effective.fastMode,
-      } : binding?.pendingSwitch ? effective : null;
+  } : binding?.pendingSwitch ? effective : null;
   return {
     session, effective,
     pending: pending && binding?.pendingSwitch ? {
@@ -172,6 +174,7 @@ export async function readWorkerRuntime(target: WorkerRuntimeTarget, team: Worke
       fastMode: binding.deferredFastMode ?? pending.fastMode,
     } : pending,
     binding,
+    intentFailed,
     groupSupport: group.status === 'fulfilled' ? 'available' : extractRemoteOptionalReadMiss(group.reason, 'model-groups:get-session-binding') !== null ? 'unsupported' : 'loadFailed',
     intentKnown: intent.status === 'fulfilled' || extractRemoteOptionalReadMiss(intent.reason, 'maker:get-session-agent-switch-intent') !== null,
   };
@@ -264,6 +267,8 @@ export function pickWorkerMergedRoute(
 export function confirmWorkerRuntimeWrite(
   read: WorkerRuntimeRead, write: WorkerRuntimeWrite,
 ): WorkerRuntimeDecision {
+  if (!read.intentKnown) throw new WorkerRuntimeUnavailable('loadFailed');
+  if (read.intentFailed) throw new Error('[CONFLICT]');
   const selection = write.selection;
   const matches = (candidate: WorkerRuntimeSelection) =>
     sameWorkerRuntime({

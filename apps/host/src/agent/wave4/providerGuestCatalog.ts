@@ -273,9 +273,24 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
     directoryRegion: share => guest.requests.directoryRegion(share),
   };
 
+  const reads: typeof guest.reads = {
+    changeSequence() { deliver(); return guest.reads.changeSequence(); },
+    resolveWhenReady(agentDeviceId, options) {
+      writable();
+      if (!running) refused();
+      return guest.reads.resolveWhenReady(agentDeviceId, options);
+    },
+  };
+
   return {
     receivedShares: {
       state() { deliver(); return guest.state(); },
+      snapshot(recovery?: Parameters<typeof guest.snapshot>[0]) {
+        deliver();
+        if (!running) refused();
+        return guest.snapshot(recovery);
+      },
+      reads,
       accessEpoch(id: string) { deliver(); return guest.accessEpoch(id); },
       list(options?: { retainUnavailable: true }) {
         deliver();
