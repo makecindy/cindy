@@ -9,7 +9,7 @@ import type { WorkerTeamDraft, WorkerTeamExistingMember } from '../../../src/ren
 import type { WorkerInfo } from '../../../src/renderer/features/cc-agent/hooks/useWorkers';
 import { ExistingWorkerRuntimeFields, useWorkerRuntimeFields } from '../../../src/renderer/features/cc-agent/ExistingWorkerRuntimeFields';
 import { useExistingWorkerRuntime } from '../../../src/renderer/features/cc-agent/useExistingWorkerRuntime';
-import { workerRuntimeSelection } from '../../../src/renderer/features/cc-agent/existingWorkerRuntime';
+import { changeWorkerRouteTaskEffort, workerRuntimeSelection } from '../../../src/renderer/features/cc-agent/existingWorkerRuntime';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import type { ModelGroupsConfig } from '../../../src/shared/modelGroups';
 
@@ -48,18 +48,19 @@ const worker: WorkerInfo = {
   agent: 'codex', model: 'nova-3-pro', effort: 'high', focused: false, idleSince: null,
 };
 
-function PendingRoute() {
+function PendingRoute({ effort }: { effort?: string | null }) {
   const selection = { type: 'route' as const, id: 'writing' };
   const session = { id: worker.sessionId, agentKind: 'codex', model: 'gpt-4o', effort: 'high', permissionMode: 'auto' } as Session;
   const effective = workerRuntimeSelection(session);
-  const pending = { ...effective, group: selection };
   const binding = { selection, routeName: 'Writing', autoSwitch: true, pendingSwitch: true, isSourceRoute: true, deferredEffort: 'low' };
+  const pending = { ...effective, group: selection, effort: binding.deferredEffort, routeTaskEffort: binding.deferredEffort };
+  const runtime = effort === undefined ? pending : changeWorkerRouteTaskEffort(pending, effort);
   const groups: ModelGroupsConfig = { routes: [{
     id: selection.id, name: 'Writing', strategy: 'order', parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
     candidates: [{ agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4' }],
   }] };
   const editor = {
-    ...useExistingWorkerRuntime(undefined, member.id), runtime: pending, permission: session.permissionMode,
+    ...useExistingWorkerRuntime(undefined, member.id), runtime, permission: session.permissionMode,
     loaded: {
       target: { sessionId: session.id, deviceId: null, crossDevice: false },
       read: { session, effective, pending, binding, groupSupport: 'available' as const, intentKnown: true },
@@ -88,5 +89,7 @@ function Toolbar() {
 void mountPage({
   host: { localDb: { orcaWorkflows: { projectLabel: async () => ({ name: '界面示例', path: '/demo/layout' }) } } },
   render: ({ case: scene }) => scene === 'pending-route' ? <PendingRoute />
+    : scene === 'pending-effort' ? <PendingRoute effort="high" />
+    : scene === 'pending-reset' ? <PendingRoute effort={null} />
     : scene === 'pencil' ? <Toolbar /> : <Canvas readOnly={scene === 'read-only'} />,
 });

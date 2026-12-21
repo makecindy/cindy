@@ -149,7 +149,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
   const pending = loaded?.read.pending;
   const pendingSource = pendingWorkerSourceRoute(loaded?.read, groups);
   const draftBinding = pendingSource && draft && sameWorkerModelGroup(draft.group, pendingSource.binding.selection)
-    ? pendingSource.binding : undefined;
+    ? { ...pendingSource.binding, deferredEffort: draft.routeTaskEffort ?? undefined } : undefined;
   const pendingModelName = useWorkerModelName(pending ? {
     agent: pending.agentKind, modelId: pendingSource ? pendingSource.model : pending.model,
     providerId: pending.providerId ?? undefined,
