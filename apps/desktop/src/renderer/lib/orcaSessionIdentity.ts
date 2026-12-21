@@ -17,6 +17,11 @@ export function isArchivedOrcaWorkerSession(session: { orcaRole?: OrcaRole | nul
   return isOrcaWorkerSession(session) && session.status === 'archived';
 }
 
+export function isOrcaWorkerHistory(session: Pick<Session, 'orcaRole' | 'status' | 'orcaRemoteLead'>): boolean {
+  return isArchivedOrcaWorkerSession(session) ||
+    (session.orcaRemoteLead != null && (session.status === 'archived' || session.orcaRemoteLead.releasedAt != null));
+}
+
 export function isTaskListSession(session: { orcaRole?: OrcaRole | null; orcaRemoteLead?: OrcaRemoteLead | null }): boolean {
   return taskListSession(session);
 }

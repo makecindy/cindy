@@ -7,7 +7,8 @@ import type { ProviderShareReceived } from '@cindy/device-link';
 import { selfDeviceName } from '@/components/settings/deviceLabels';
 
 import { providerShareAgentDeviceId } from '../../provider-share/providerShareFormat';
-import { deviceLinkNameSources, modelGroupLocationNameFrom, useModelGroupLocationName } from '../modelGroupsClient';
+import { applyDeviceRename } from '../../device-link/useDeviceLinkDeviceList';
+import { deviceLinkNameSources, modelGroupLocationNameFrom, routeSourceNameForSelf, useModelGroupLocationName } from '../modelGroupsClient';
 import { ModelGroupsTargetContext, type ModelGroupsTarget } from '../modelGroupsTarget';
 
 vi.mock('react-i18next', () => ({
@@ -35,6 +36,21 @@ const instanceShare: ProviderShareReceived = {
 afterEach(cleanup);
 
 describe('smart routing location names on another computer', () => {
+  it('uses the renamed source computer for a remote task and keeps the registered name as a fallback', () => {
+    const source = { deviceId: 'studio', name: 'Original', selfName: 'Original', platform: 'win32', isSelf: true } as DeviceLinkDeviceView;
+    const renamed = applyDeviceRename([source], source.deviceId, 'Editing room');
+    const sourceName = routeSourceNameForSelf('render-pc');
+    const remoteName = modelGroupLocationNameFrom(deviceLinkNameSources(renamed, sourceName));
+    expect(remoteName('studio')).toBe('Editing room');
+    expect(modelGroupLocationNameFrom(deviceLinkNameSources(renamed))('studio')).toBe('Original');
+    const local = deviceLinkNameSources(renamed, routeSourceNameForSelf(source.deviceId));
+    expect(modelGroupLocationNameFrom(local)('studio')).toBe('Original');
+    for (const name of ['', 'studio']) {
+      const directory = deviceLinkNameSources([{ ...source, name }], sourceName);
+      expect(modelGroupLocationNameFrom(directory)('studio')).toBe('Original');
+    }
+  });
+
   it('prefers live names and share notes to a saved label and never displays an ID as the fallback', () => {
     const locationName = modelGroupLocationNameFrom(deviceLinkNameSources([
       { deviceId: 'a', name: 'Studio', isSelf: true, selfName: 'System', platform: 'win32' } as DeviceLinkDeviceView,
