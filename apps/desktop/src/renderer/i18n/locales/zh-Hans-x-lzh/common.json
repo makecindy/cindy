@@ -22572,6 +22572,9 @@
         "timeout": "时限（秒，可略）",
         "timeoutPlaceholder": "不限",
         "capabilities": {
+          "state_get": "读自运之态",
+          "state_set": "记自运之态",
+          "notify": "示桌面通知",
           "github_read": "读 GitHub",
           "jira_read": "读 Jira",
           "jira_comment": "评 Jira",
@@ -22586,6 +22589,9 @@
         "capabilitiesSearch": "寻能",
         "capabilitiesEmpty": "无相合之能",
         "capabilityDescs": {
+          "state_get": "读此自运所存之值",
+          "state_set": "记值以备此自运后用",
+          "notify": "此自运若启桌面通知，则示之",
           "github_read": "读 PR、CI、评议及所见之变；查询不系差事",
           "jira_read": "查读 Jira 单（依 key 读 / JQL 寻）",
           "jira_comment": "于 Jira 单增评",

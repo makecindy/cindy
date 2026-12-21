@@ -22572,6 +22572,9 @@
         "timeout": "超时（秒，可选）",
         "timeoutPlaceholder": "不限制",
         "capabilities": {
+          "state_get": "读取自动化状态",
+          "state_set": "写入自动化状态",
+          "notify": "显示桌面通知",
           "github_read": "读取 GitHub",
           "jira_read": "读取 Jira",
           "jira_comment": "评论 Jira",
@@ -22586,6 +22589,9 @@
         "capabilitiesSearch": "搜索能力",
         "capabilitiesEmpty": "没有匹配的能力",
         "capabilityDescs": {
+          "state_get": "读取此自动化保存的数据",
+          "state_set": "保存数据供此自动化后续运行使用",
+          "notify": "在此自动化启用桌面通知时显示通知",
           "github_read": "读取 PR、CI、评审与观察到的变化；查询不会关联任务",
           "jira_read": "读取 Jira Issue（按 key 读取 / JQL 搜索）",
           "jira_comment": "向 Jira Issue 添加评论",

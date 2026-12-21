@@ -1557,21 +1557,53 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
     expect(result).toEqual({ delivered: true, remaining: 9 });
   });
 
-  it("notify is limited to 10 per executor per hour and denies without the grant", async () => {
+  it("shares the rolling notification quota across runs of the same automation", async () => {
     const notifyUser = vi.fn();
-    const broker = new SchedulerScriptCapabilityBroker({
-      notifyUser,
-    } as never);
-    for (let i = 0; i < 10; i += 1) {
-      await broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), runId: "r2" });
+    const broker = new SchedulerScriptCapabilityBroker({ notifyUser });
+    const request = { method: "notify", params: { title: "t", body: "b" } };
+    const granted = new Set(["notify"] as const);
+    const target = schedule();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(0);
+      await broker.call(request, granted, { schedule: target, runId: "first" });
+      vi.setSystemTime(1_000);
+      for (let i = 0; i < 9; i += 1) {
+        await broker.call(request, granted, { schedule: target, runId: "second" });
+      }
+      vi.setSystemTime(3_599_999);
+      await expect(broker.call(request, granted, { schedule: target, runId: "third" }))
+        .rejects.toMatchObject({ code: "RATE_LIMITED" });
+      expect(notifyUser).toHaveBeenCalledTimes(10);
+      await expect(broker.call(request, granted, { schedule: schedule({ id: "another-schedule" }), runId: "third" }))
+        .resolves.toEqual({ delivered: true, remaining: 9 });
+      vi.setSystemTime(3_600_000);
+      await expect(broker.call(request, granted, { schedule: target, runId: "fourth" }))
+        .resolves.toEqual({ delivered: true, remaining: 0 });
+      vi.setSystemTime(7_200_000);
+      await expect(broker.call(request, granted, { schedule: target, runId: "fifth" }))
+        .resolves.toEqual({ delivered: true, remaining: 9 });
+    } finally {
+      vi.useRealTimers();
     }
-    await expect(
-      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), runId: "r2" }),
-    ).rejects.toMatchObject({ code: "RATE_LIMITED" });
-    expect(notifyUser).toHaveBeenCalledTimes(10);
-    await expect(
-      broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule(), runId: "r3" }),
-    ).resolves.toBeTruthy();
+  });
+
+  it("skips desktop notifications and preserves quota when disabled for the automation", async () => {
+    const notifyUser = vi.fn();
+    const broker = new SchedulerScriptCapabilityBroker({ notifyUser });
+    const request = { method: "notify", params: { title: "t", body: "b" } };
+    const granted = new Set(["notify"] as const);
+    const target = schedule({ notify: { desktop: false, feishu: true } });
+    await expect(broker.call(request, granted, { schedule: target }))
+      .resolves.toEqual({ delivered: false, remaining: 10 });
+    expect(notifyUser).not.toHaveBeenCalled();
+    await expect(broker.call(request, granted, { schedule: schedule() }))
+      .resolves.toEqual({ delivered: true, remaining: 9 });
+    expect(notifyUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("notify requires a capability grant and a notification channel", async () => {
+    const broker = new SchedulerScriptCapabilityBroker({ notifyUser: vi.fn() });
     await expect(
       broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set([]), { schedule: schedule() }),
     ).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });

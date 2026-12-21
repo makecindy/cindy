@@ -22572,6 +22572,9 @@
         "timeout": "제한 시간(초, 선택 사항)",
         "timeoutPlaceholder": "제한 없음",
         "capabilities": {
+          "state_get": "자동화 상태 읽기",
+          "state_set": "자동화 상태 쓰기",
+          "notify": "데스크톱 알림 표시",
           "github_read": "GitHub 읽기",
           "jira_read": "Jira 읽기",
           "jira_comment": "Jira 댓글 작성",
@@ -22586,6 +22589,9 @@
         "capabilitiesSearch": "기능 검색",
         "capabilitiesEmpty": "일치하는 기능이 없습니다",
         "capabilityDescs": {
+          "state_get": "이 자동화에 저장된 값을 읽습니다",
+          "state_set": "이 자동화의 이후 실행에 사용할 값을 저장합니다",
+          "notify": "이 자동화에서 데스크톱 알림이 켜져 있으면 알림을 표시합니다",
           "github_read": "PR, CI, 리뷰 및 관찰된 변경 사항 읽기. 작업에 연결하지 않습니다",
           "jira_read": "Jira 이슈 조회·읽기(키 조회 / JQL 검색)",
           "jira_comment": "Jira 이슈에 댓글 추가",

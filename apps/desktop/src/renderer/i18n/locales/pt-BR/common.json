@@ -22969,6 +22969,9 @@
         "timeout": "Tempo limite (segundos, opcional)",
         "timeoutPlaceholder": "Sem tempo limite",
         "capabilities": {
+          "state_get": "Ler o estado da automação",
+          "state_set": "Gravar o estado da automação",
+          "notify": "Mostrar notificações na área de trabalho",
           "github_read": "Ler GitHub",
           "jira_read": "Ler Jira",
           "jira_comment": "Comentar no Jira",
@@ -22983,6 +22986,9 @@
         "capabilitiesSearch": "Buscar recursos",
         "capabilitiesEmpty": "Nenhum recurso correspondente",
         "capabilityDescs": {
+          "state_get": "Ler os valores salvos para esta automação",
+          "state_set": "Salvar valores para as próximas execuções desta automação",
+          "notify": "Mostrar notificações na área de trabalho quando estiverem ativadas para esta automação",
           "github_read": "Ler PR, CI, revisões e alterações observadas sem vincular tarefas",
           "jira_read": "Ler issues do Jira (obter por chave / busca JQL)",
           "jira_comment": "Adicionar comentários a issues do Jira",

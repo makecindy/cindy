@@ -22711,6 +22711,9 @@
         "timeout": "Zeitlimit (Sekunden, optional)",
         "timeoutPlaceholder": "Kein Zeitlimit",
         "capabilities": {
+          "state_get": "Automatisierungsstatus lesen",
+          "state_set": "Automatisierungsstatus schreiben",
+          "notify": "Desktop-Benachrichtigungen anzeigen",
           "github_read": "GitHub lesen",
           "jira_read": "Jira lesen",
           "jira_comment": "In Jira kommentieren",
@@ -22725,6 +22728,9 @@
         "capabilitiesSearch": "Funktionen suchen",
         "capabilitiesEmpty": "Keine passenden Funktionen",
         "capabilityDescs": {
+          "state_get": "Gespeicherte Werte dieser Automatisierung lesen",
+          "state_set": "Werte für spätere Ausführungen dieser Automatisierung speichern",
+          "notify": "Desktop-Benachrichtigungen anzeigen, wenn sie für diese Automatisierung aktiviert sind",
           "github_read": "PRs, CI, Reviews und beobachtete Änderungen lesen, ohne Aufgaben zu verknüpfen",
           "jira_read": "Jira-Vorgänge lesen (per Schlüssel / JQL-Suche)",
           "jira_comment": "Kommentare zu Jira-Vorgängen hinzufügen",

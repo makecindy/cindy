@@ -22709,6 +22709,9 @@
         "timeout": "Timeout (seconds, optional)",
         "timeoutPlaceholder": "No timeout",
         "capabilities": {
+          "state_get": "Read automation state",
+          "state_set": "Write automation state",
+          "notify": "Show desktop notifications",
           "github_read": "Read GitHub",
           "jira_read": "Read Jira",
           "jira_comment": "Comment on Jira",
@@ -22723,6 +22726,9 @@
         "capabilitiesSearch": "Search capabilities",
         "capabilitiesEmpty": "No matching capabilities",
         "capabilityDescs": {
+          "state_get": "Read saved values for this automation",
+          "state_set": "Save values for future runs of this automation",
+          "notify": "Show desktop notifications when enabled for this automation",
           "github_read": "Read PR status, CI, reviews and observed changes; queries do not link sessions",
           "jira_read": "Read Jira issues (get by key / JQL search)",
           "jira_comment": "Add comments to Jira issues",

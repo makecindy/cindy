@@ -22572,6 +22572,9 @@
         "timeout": "タイムアウト（秒、任意）",
         "timeoutPlaceholder": "制限なし",
         "capabilities": {
+          "state_get": "自動化の状態を読み取る",
+          "state_set": "自動化の状態を書き込む",
+          "notify": "デスクトップ通知を表示",
           "github_read": "GitHub の読み取り",
           "jira_read": "Jira の読み取り",
           "jira_comment": "Jira へのコメント",
@@ -22586,6 +22589,9 @@
         "capabilitiesSearch": "機能を検索",
         "capabilitiesEmpty": "一致する機能がありません",
         "capabilityDescs": {
+          "state_get": "この自動化が保存した値を読み取る",
+          "state_set": "この自動化の次回以降の実行で使う値を保存する",
+          "notify": "この自動化でデスクトップ通知が有効な場合に通知を表示する",
           "github_read": "PR、CI、レビューと観測した変更を読み取ります。タスクには関連付けません",
           "jira_read": "Jira 課題の照会・読み取り（キー指定 / JQL 検索）",
           "jira_comment": "Jira 課題へのコメント追加",

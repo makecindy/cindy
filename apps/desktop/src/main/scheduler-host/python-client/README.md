@@ -36,7 +36,7 @@ spawn 你的脚本;脚本通过 stdin/stdout 的 JSONL 协议(`cindy-script/1`)�
 | `sessions.dispatch` | `sessions_dispatch(message, title?, target_session_id?, silent?)` | 创建或唤醒 Cindy 会话并投递消息；新会话配置继承任务本身（agent/model/目录），脚本无法伪造；`silent=True` 时本轮静默（正常完成不通知、不进收件箱「待处理」） |
 | `state.get` | `state_read(key)` | 读本自动化自己状态文件里的一个键：返回 `{"found": bool, "value": …}`，键不存在或文件未创建时 `found=false`、`value=null`。与其他自动化完全隔离 |
 | `state.set` | `state_write(key, value)` | 合并写入本自动化状态文件的一个键并原子落盘；整个文件上限 256 KB，超限整体拒绝（`STATE_TOO_LARGE`）且原状态不变 |
-| `notify` | `call_rpc("notify", {"title": title, "body": body})` | 通过桌面通知渠道发送，每个执行体每小时最多 10 条。仅在宿主支持且用户启用通知时显示 |
+| `notify` | `notify(title, body)` | 请求发送桌面通知，返回 `{"delivered": bool, "remaining": int}`。同一自动化的所有运行共享滚动一小时内的 10 条额度。关闭该自动化的桌面通知时返回 `delivered=false`，且不消耗额度。显示通知仍需宿主支持并启用桌面通知 |
 
 ## 查询同一自动化的投递记录
 

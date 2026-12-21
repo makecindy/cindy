@@ -195,6 +195,9 @@ async function callJira(
   return result.result;
 }
 
+const NOTIFICATION_LIMIT = 10;
+const NOTIFICATION_WINDOW_MS = 60 * 60 * 1000;
+
 const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   method: string;
   capability: ScriptCapability | null;
@@ -217,7 +220,7 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
   { method: 'state.get', capability: 'state.get', params: '{key}', description: '读本自动化自己状态文件里的一个键（文件缺失或键不存在返回 null）；与其他自动化完全隔离' },
   { method: 'state.set', capability: 'state.set', params: '{key,value}', description: '合并写入本自动化状态文件的一个键；原子写入，整个文件上限 256 KB，超限整体拒绝且原状态不变' },
-  { method: 'notify', capability: 'notify', params: '{title,body}', description: '经桌面通知通道发一条用户通知，标题里标明自动化名称；每个执行体每小时最多 10 条，超出拒绝' },
+  { method: 'notify', capability: 'notify', params: '{title,body}', description: '为启用了桌面通知的自动化发送通知，标题包含自动化名称。同一自动化的所有运行在任意一小时内共可发送 10 条' },
 ];
 
 export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
@@ -569,17 +572,22 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         const title = requireString(params, 'title').trim();
         const body = requireString(params, 'body');
         if (!title) fail('INVALID_ARGS', 'title must not be empty');
-        const bucket = `${context.schedule.id}:${context.runId ?? 'shared'}`;
         const now = Date.now();
-        const recent = (this.notifyTimestamps.get(bucket) ?? []).filter((at) => now - at < 3_600_000);
-        if (recent.length >= 10) {
-          this.notifyTimestamps.set(bucket, recent);
-          fail('RATE_LIMITED', 'notify limit exceeded: at most 10 notifications per executor per hour');
+        const isRecent = (at: number) => now - at < NOTIFICATION_WINDOW_MS;
+        for (const [scheduleId, timestamps] of this.notifyTimestamps) {
+          if (!timestamps.some(isRecent)) this.notifyTimestamps.delete(scheduleId);
         }
+        const scheduleId = context.schedule.id;
+        const recent = (this.notifyTimestamps.get(scheduleId) ?? []).filter(isRecent);
+        if (!context.schedule.notify.desktop) return { delivered: false, remaining: NOTIFICATION_LIMIT - recent.length };
+        if (recent.length >= NOTIFICATION_LIMIT) {
+          fail('RATE_LIMITED', `notify limit exceeded: at most ${NOTIFICATION_LIMIT} notifications per automation per hour`);
+        }
+
         recent.push(now);
-        this.notifyTimestamps.set(bucket, recent);
+        this.notifyTimestamps.set(scheduleId, recent);
         await notifyUser({ schedule: context.schedule, title, body });
-        return { delivered: true, remaining: 10 - recent.length };
+        return { delivered: true, remaining: NOTIFICATION_LIMIT - recent.length };
       }
       case 'state.set': {
         requireCapability(granted, 'state.set');

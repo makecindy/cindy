@@ -129,6 +129,15 @@ def state_write(key: str, value: Any) -> dict:
     return call_rpc("state.set", {"key": key, "value": value})
 
 
+def notify(title: str, body: str) -> dict:
+    """请求发送桌面通知，返回是否提交给通知渠道及本自动化的剩余额度。
+
+    需要 notify 能力。关闭本自动化的桌面通知时返回 delivered=False，且不消耗额度。
+    同一自动化的所有运行共享滚动一小时内的 10 条额度。
+    """
+    return call_rpc("notify", {"title": title, "body": body})
+
+
 def sessions_dispatch(
     message: str,
     title: str = "",
