@@ -102,6 +102,185 @@ describe('provider share guest request commands', () => {
     expect(session.pending.size).toBe(0);
   });
 
+  it('does not publish an approved request after the account changes during the received-list refresh', async () => {
+    vi.useFakeTimers();
+    const refresh = Promise.withResolvers<void>();
+    const refreshReceived = vi.fn(() => refresh.promise);
+    const h = harness({ refreshReceived });
+
+    await h.requests.send('invite');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(refreshReceived).toHaveBeenCalledExactlyOnceWith('approved');
+    h.switchAccount();
+    refresh.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.settled).toEqual([]);
+  });
+
+  it('resumes a cross-region poll whose reply arrived during an aborted account boundary', async () => {
+    vi.useFakeTimers();
+    const status = Promise.withResolvers<ProviderShareRequestState>();
+    const getRequest = vi.fn(async () => approved('request-1')).mockReturnValueOnce(status.promise);
+    const h = harness({
+      resolveLink: async () => ({ invitation: 'invite', region: 'cn' }),
+      crossRegion: {
+        ...harness().sources.crossRegion,
+        sendRequest: async () => ({ state: pending('request-1'), requestToken: 'fixture' }),
+        getRequest,
+        refresh: async () => {},
+      },
+    });
+    let boundaryPending = false;
+    h.session.current = () => !boundaryPending;
+
+    await h.requests.send('invite');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(getRequest).toHaveBeenCalledExactlyOnceWith('cn', 'request-1', 'fixture');
+    boundaryPending = true;
+    status.resolve(approved('request-1'));
+    await vi.advanceTimersByTimeAsync(30);
+    expect(getRequest).toHaveBeenCalledTimes(1);
+    expect(h.settled).toEqual([]);
+
+    boundaryPending = false;
+    await vi.advanceTimersByTimeAsync(30);
+    expect(getRequest).toHaveBeenCalledTimes(2);
+    expect(h.settled).toEqual([approved('request-1')]);
+    expect(h.session.pending.size).toBe(0);
+  });
+
+  it.each(['same account resumes', 'new account'] as const)('defers an approved notification while the boundary is pending (%s)', async outcome => {
+    vi.useFakeTimers();
+    const refresh = Promise.withResolvers<void>();
+    const refreshReceived = vi.fn(() => refresh.promise);
+    const getRequest = vi.fn(async () => approved('request-1'));
+    const h = harness({ refreshReceived, api: { ...harness().sources.api, getRequest } });
+    let boundaryPending = false;
+    let ownerChanged = false;
+    h.session.current = () => !boundaryPending && !ownerChanged;
+    h.session.active = () => !ownerChanged;
+
+    await h.requests.send('invite');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(refreshReceived).toHaveBeenCalledExactlyOnceWith('approved');
+    boundaryPending = true;
+    refresh.resolve();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(h.settled).toEqual([]);
+    expect(getRequest).toHaveBeenCalledTimes(1);
+
+    ownerChanged = outcome === 'new account';
+    boundaryPending = false;
+    if (ownerChanged) {
+      const next = harness();
+      await next.requests.send('invite');
+      await vi.advanceTimersByTimeAsync(30);
+      expect(next.settled).toEqual([approved('request-1')]);
+    } else {
+      await vi.advanceTimersByTimeAsync(30);
+      expect(h.session.pending.size).toBe(0);
+    }
+
+    expect(h.settled).toEqual(ownerChanged ? [] : [approved('request-1')]);
+    expect(getRequest).toHaveBeenCalledTimes(1);
+    expect(refreshReceived).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed status read but delivers approval once even when the received-list refresh fails', async () => {
+    vi.useFakeTimers();
+    const getRequest = vi.fn(async () => approved('request-1'))
+      .mockRejectedValueOnce(new Error('status unavailable'));
+    const refreshReceived = vi.fn(async () => { throw new Error('fixture details'); });
+    const warn = vi.fn();
+    const h = harness({ api: { ...harness().sources.api, getRequest }, refreshReceived, warn });
+
+    await h.requests.send('invite');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.settled).toEqual([]);
+    await vi.advanceTimersByTimeAsync(40);
+
+    expect(getRequest).toHaveBeenCalledTimes(2);
+    expect(refreshReceived).toHaveBeenCalledExactlyOnceWith('approved');
+    expect(h.settled).toEqual([approved('request-1')]);
+    expect(h.session.pending.size).toBe(0);
+    expect(warn).toHaveBeenLastCalledWith('provider share approval refresh failed', {});
+  });
+
+  it('only polls once when a repeated send returns the same pending request', async () => {
+    vi.useFakeTimers();
+    const getRequest = vi.fn(async () => approved('request-1'));
+    const h = harness({ api: { ...harness().sources.api, getRequest } });
+
+    await h.requests.send('invite');
+    await h.requests.send('invite');
+    await vi.advanceTimersByTimeAsync(40);
+
+    expect(getRequest).toHaveBeenCalledExactlyOnceWith('request-1');
+    expect(h.settled).toEqual([approved('request-1')]);
+  });
+
+  it.each(['status read', 'received-list refresh'] as const)('ignores a replaced same-ID request after its late %s', async phase => {
+    vi.useFakeTimers();
+    const old = { ...approved('request-1'), memberId: 'member-old' };
+    const latest = { ...approved('request-1'), memberId: 'member-new' };
+    const oldStatus = Promise.withResolvers<ProviderShareRequestState>();
+    const oldRefresh = Promise.withResolvers<void>();
+    const getRequest = vi.fn(async (): Promise<ProviderShareRequestState> => latest)
+      .mockImplementationOnce(() => phase === 'status read' ? oldStatus.promise : Promise.resolve(old));
+    const refreshReceived = vi.fn(async () => {})
+      .mockImplementationOnce(() => phase === 'received-list refresh' ? oldRefresh.promise : Promise.resolve());
+    const h = harness({ api: { ...harness().sources.api, getRequest }, refreshReceived });
+
+    await h.requests.send('old');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(getRequest).toHaveBeenCalledExactlyOnceWith('request-1');
+    if (phase === 'received-list refresh') expect(refreshReceived).toHaveBeenCalledExactlyOnceWith('approved');
+
+    await h.requests.send('new');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(h.settled).toEqual([latest]);
+    oldStatus.resolve(old);
+    oldRefresh.resolve();
+    await vi.advanceTimersByTimeAsync(40);
+
+    expect(h.settled).toEqual([latest]);
+    expect(getRequest).toHaveBeenCalledTimes(2);
+    expect(h.session.pending.size).toBe(0);
+  });
+
+  it('leaves the newer same-ID poll intact after the previous withdraw completes', async () => {
+    vi.useFakeTimers();
+    const finishWithdraw = Promise.withResolvers<void>();
+    const withdraw = vi.fn(() => finishWithdraw.promise);
+    const h = harness({ api: { ...harness().sources.api, withdraw } });
+
+    await h.requests.send('old');
+    const withdrawing = h.requests.withdraw('request-1');
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith('request-1');
+    await h.requests.send('new');
+    finishWithdraw.resolve();
+    await withdrawing;
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(h.settled).toEqual([approved('request-1')]);
+  });
+
+  it('returns an immediate approval without polling the previous same-ID entry again', async () => {
+    vi.useFakeTimers();
+    const getRequest = vi.fn(async () => approved('request-1'));
+    const sendRequest = vi.fn(async () => pending('request-1'))
+      .mockResolvedValueOnce(pending('request-1')).mockResolvedValueOnce(approved('request-1'));
+    const h = harness({ api: { ...harness().sources.api, getRequest, sendRequest } });
+
+    await h.requests.send('invite');
+    await expect(h.requests.send('invite')).resolves.toEqual(approved('request-1'));
+    await vi.advanceTimersByTimeAsync(40);
+
+    expect(getRequest).not.toHaveBeenCalled();
+    expect(h.settled).toEqual([]);
+  });
+
   it('refuses a send once the account changed and never polls for it', async () => {
     const h = harness({ identityCard: async () => { h.switchAccount(); return 'card'; } });
     await expect(h.requests.send('invite')).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
