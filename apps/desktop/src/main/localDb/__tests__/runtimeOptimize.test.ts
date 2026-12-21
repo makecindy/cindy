@@ -229,7 +229,10 @@ describe('main native connection quarantine', () => {
     const actual = await vi.importActual<typeof import('../migrate')>('../migrate');
     const drizzleDir = path.join(fixture.root, 'drizzle');
     fs.mkdirSync(drizzleDir);
-    fs.writeFileSync(path.join(drizzleDir, '0111_fixture.sql'), 'CREATE TABLE synthetic_guard(id INTEGER);');
+    fs.writeFileSync(
+      path.join(drizzleDir, '0111_fixture.sql'),
+      'CREATE TABLE synthetic_guard(id INTEGER); INSERT INTO synthetic_guard VALUES (1);',
+    );
     configureMigrationRuntime({ drizzleDir, isPackaged: true });
     const file = path.join(fixture.root, 'migration.db');
     const db = new Database(file);

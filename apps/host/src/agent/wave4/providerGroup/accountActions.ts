@@ -43,6 +43,7 @@ export interface ProviderGroupAccountActionsPorts {
   rebalanceDecision(sessionId: string, memberKey: string, remember: boolean, clientId: string | undefined, control: RebalanceDecisionControl): Promise<boolean>;
   rebalancePreference(sessionId: string, enabled: boolean, control: RebalancePreferenceControl): Promise<boolean>;
   changed?(providerId: string): void;
+  withWriter?<T>(work: () => Promise<T>): Promise<T>;
 }
 
 type SessionPrefsFile = { autoRebalance: Record<string, number>; disabledRebalance: Record<string, number> };
@@ -266,8 +267,9 @@ export function createProviderGroupAccountActions(ports: ProviderGroupAccountAct
       if (latest.source.kind !== source.kind || latest.target.kind !== target.kind) rejectScope('Providers changed during account merge');
       const merged = test.ok ? test : { ok: true as const, probe: test };
       if (canonical) {
-        await (ports.mergeLocalAccounts ? ports.mergeLocalAccounts(providerId, targetProviderId, guard.assertCurrent)
-          : mergeOpenAiPool(latest.views, providerId, targetProviderId, guard.assertCurrent, guard.canWrite));
+        const write = () => ports.mergeLocalAccounts ? ports.mergeLocalAccounts(providerId, targetProviderId, guard.assertCurrent)
+          : mergeOpenAiPool(latest.views, providerId, targetProviderId, guard.assertCurrent, guard.canWrite);
+        await (ports.withWriter ? ports.withWriter(write) : write());
       } else {
         if (!ports.writeGroup) throwIpcError('UNSUPPORTED_CAPABILITY', 'Provider group writer unavailable');
         const existing = prior ?? { strategy: DEFAULT_ROUTE_STRATEGY, autoSwitch: true, members: [{

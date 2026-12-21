@@ -2,7 +2,7 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { i18n } from '@/i18n';
 
-const HASH_CHUNK_BYTES = 1024 * 1024;
+export const HASH_CHUNK_BYTES = 256 * 1024;
 const NON_CANCELLABLE_NATIVE_HASH_MAX_BYTES = 16 * 1024 * 1024;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_DECODE_TABLE = (() => {
@@ -69,6 +69,8 @@ export async function sha256MobileAttachmentFile(
           throw new Error(i18n.t('composer.upload.incompleteRead', { expected: length, actual: bytes.byteLength }));
         }
         hash.update(bytes);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        if (options.signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
       }
       return toHex(hash.digest());
     } finally {

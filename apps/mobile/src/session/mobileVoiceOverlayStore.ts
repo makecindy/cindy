@@ -156,16 +156,26 @@ export function updateMobileVoiceOverlay(
     phase: MobileVoiceOverlayPhase;
   },
 ): void {
-  if (!currentEntry || currentEntry.state.sessionId !== sessionId) return;
+  const entry = currentEntry;
+  if (!entry || entry.state.sessionId !== sessionId) return;
   const level = Number.isFinite(input.level) ? Math.max(0, Math.min(1, input.level)) : 0;
+  const nextLevel = entry.state.held ? 0 : level;
+  const nextPhase = entry.state.held ? 'listening' : input.phase;
+  const state = entry.state;
+  if (
+    state.settled === input.settled
+    && state.pending === input.pending
+    && state.level === nextLevel
+    && state.phase === nextPhase
+  ) return;
   currentEntry = {
-    ...currentEntry,
+    ...entry,
     state: {
-      ...currentEntry.state,
+      ...state,
       settled: input.settled,
       pending: input.pending,
-      level: currentEntry.state.held ? 0 : level,
-      phase: currentEntry.state.held ? 'listening' : input.phase,
+      level: nextLevel,
+      phase: nextPhase,
     },
   };
   emit();

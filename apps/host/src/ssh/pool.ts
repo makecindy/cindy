@@ -225,6 +225,16 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       onStatus: pool.onAnyStatus.bind(pool),
       hydrate: (configs: HostConfig[], check: () => void) => pool.hydrate(configs, check),
       reloadTrust: () => trust.reload(),
+      async pinDevice(alias: string, fingerprint: string, check: () => void) {
+        check();
+        trust.reload();
+        const previous = await trust.get(alias);
+        check();
+        if (previous !== fingerprint && !await trust.pin(alias, fingerprint, previous, () => { check(); return true; }))
+          throw targetChanged();
+        check();
+        return previous !== fingerprint;
+      },
       pinned: async (alias: string) => (await trust.get(alias)) !== null,
     },
     captureAdmission: captureDialAdmission,

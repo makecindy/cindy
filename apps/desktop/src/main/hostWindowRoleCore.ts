@@ -1,3 +1,5 @@
+import { normalizeOllamaPullName } from '../shared/localModelRuntime.js';
+import { createMediaWindows } from './device-link/mediaWindowDrainCore.js';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron';
 import type { HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
@@ -21,6 +23,7 @@ import { captureConsent, type ConsentChannel } from './privacyConsentCore.js';
 import { contributionHandoffMessage, type ContributionHandoffReceipt } from './plugin-contributions/contributionHandoffProofCore.js';
 
 const identity = generateKeyPairSync('ed25519');
+export const mediaWindows = createMediaWindows(identity.privateKey);
 export const nativeWindowPublicKey = identity.publicKey;
 export const nativeWindowPublicKeySpki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -290,6 +293,8 @@ export function createHostWindowRoles(source: WindowSource) {
         target.frame.send(MARKET_INSTALL_PROGRESS_PUSH_CHANNEL, event, ownerStamp);
       }
     });
+    mediaWindows.enroll({ frame: target.frame, documentId, instanceId, streamId, connectionGeneration,
+      owner: ownerStamp, signal: active, check });
     return {
       signal: active, senderId: target.senderId,
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
@@ -332,6 +337,18 @@ export function createHostWindowRoles(source: WindowSource) {
       stop: () => lifetime.abort(),
       subscribe(channel: string, args: readonly unknown[]) {
         check();
+        const model = channel === 'maker:local-model:pull' ? 'pull' : channel === 'maker:local-model:install' ? 'install' : null;
+        if (model) {
+          if (!progress.models) expired();
+          const name = typeof args[0] === 'string' && normalizeOllamaPullName(args[0]);
+          const downloadId = randomUUID();
+          const unsubscribe = progress.models(documentId, downloadId, model, active, value => {
+            check();
+            if (model === 'pull' && value.name !== name) return;
+            target.frame.send(model === 'pull' ? 'maker:local-model:pull-progress' : 'maker:local-model:install-progress', value);
+          });
+          return { downloadId, unsubscribe };
+        }
         const kind = channel === 'appearance-settings:ensure-wallpaper-image' ? 'image'
           : channel === 'appearance-settings:ensure-wallpaper-video' ? 'video' : undefined;
         if (!kind) return;

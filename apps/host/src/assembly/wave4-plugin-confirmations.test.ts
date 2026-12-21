@@ -1,3 +1,5 @@
+import { ServerResponse } from 'node:http';
+import { LIVE_SCREEN_REPLY_IPC } from '@cindy/maker-shared/host-ipc-registry';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -44,6 +46,7 @@ import { createPreparedLinuxCredentialStore } from '../credentials/store.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
+import { createHeadlessPluginSandbox } from '../plugins/chromium-sandbox.js';
 import { createHostPluginRuntime } from '../plugins/runtime.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -57,7 +60,7 @@ import { hostAssemblySources } from './wiring/index.js';
 import { batchOneSources } from './wiring/services.js';
 import { createWave4ConfirmationsWiring } from './wave4-plugin-confirmations-window.js';
 
-const entries = HOST_IPC_FAMILIES['wave4-plugin-confirmations']!;
+const entries = [...HOST_IPC_FAMILIES['wave4-plugin-confirmations']!, LIVE_SCREEN_REPLY_IPC];
 const lifetime = 'internal:document-lifetime';
 
 type StreamEvent = Record<string, unknown>;
@@ -186,7 +189,12 @@ function createEventWaiter<T>(signal: AbortSignal) {
   };
 }
 
-async function createFixture(context: TestContext, options?: { user?: User; forgeConfirmTimeoutMs?: number }) {
+async function createFixture(context: TestContext, options?: {
+  user?: User;
+  forgeConfirmTimeoutMs?: number;
+  confirmTimeoutMs?: number;
+  confirmPlugin?: boolean;
+}) {
   const t = lifoCleanup(context);
   const delayTrace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
   delayTrace?.first.splice(0);
@@ -289,6 +297,7 @@ async function createFixture(context: TestContext, options?: { user?: User; forg
     readOwnerStamp: readOwner,
     now: () => clock,
     ...(options?.forgeConfirmTimeoutMs !== undefined ? { forgeConfirmTimeoutMs: options.forgeConfirmTimeoutMs } : {}),
+    ...(options?.confirmTimeoutMs !== undefined ? { confirmTimeoutMs: options.confirmTimeoutMs } : {}),
   });
   t.after(() => wiredConfirmations.close());
   confirmations = wiredConfirmations.confirmations;
@@ -337,11 +346,44 @@ async function createFixture(context: TestContext, options?: { user?: User; forg
   assert.ok(!('rejection' in installedPlain), JSON.stringify(installedPlain));
   const plainId = installedGhostStoragePart(installedPlain.ghost);
 
+  let confirmId = '';
+  if (options?.confirmPlugin) {
+    const confirmPkg = await writeTestCindyPackage(path.join(root, 'ask-demo.cindy'), {
+      schemaVersion: 3,
+      minCindyVersion: '0.1.61',
+      id: 'ask-demo',
+      name: 'Ask Demo',
+      kind: 'chip',
+      version: '1.0.0',
+      entry: 'main.js',
+      confirm: true,
+      launch: 'resident',
+      panel: { html: 'panel.html' },
+      tools: [{ name: 'ask', description: 'Ask', parameters: { type: 'object' } }],
+    }, { 'main.js': 'export default 1;', 'panel.html': '<p>Ask</p>' });
+    const installedConfirm = await manager.install(confirmPkg, { namespace: 'local', uiCapabilityApproved: true });
+    assert.ok(!('rejection' in installedConfirm), JSON.stringify(installedConfirm));
+    confirmId = installedGhostStoragePart(installedConfirm.ghost);
+  }
+  const pages = new Map<string, (message: unknown) => Promise<unknown>>();
+
   const credentials = await createPreparedLinuxCredentialStore({
     userDataDir: profile,
     keyPromise: Promise.resolve(randomBytes(16)),
   });
   const runtime = await createHostPluginRuntime({
+    ...(options?.confirmPlugin ? {
+      createSandbox: (ports: Parameters<typeof createHeadlessPluginSandbox>[0]) => ({
+        ...createHeadlessPluginSandbox(ports),
+        adapter: {
+          create(source: Parameters<typeof ports.send>[0]) {
+            const key = installedGhostStoragePart(source);
+            pages.set(key, message => ports.send(source, message));
+            return { load: async () => {}, destroy() { pages.delete(key); }, crashForTest() {}, onGone() {} };
+          },
+        },
+      }),
+    } : {}),
     profileDir: profile,
     ownerId: user.id,
     manager,
@@ -409,6 +451,7 @@ async function createFixture(context: TestContext, options?: { user?: User; forg
     batch: batchOneSources(services as never, source as never),
   });
   t.after(owners.retire);
+  if (options?.confirmPlugin) await runtime.reconcile();
 
   const assembly = createHostAssemblyContext(hostAssemblySources(services as never));
   const bound = wave4PluginConfirmations.bind(assembly);
@@ -417,7 +460,7 @@ async function createFixture(context: TestContext, options?: { user?: User; forg
     instanceId,
     readOwnerStamp: readOwner,
     assertWritable: authority.assertWritable,
-    bindings: bound,
+    bindings: { ...bound, ...wave4PluginConfirmations.nativeInternal(assembly) },
   });
 
   const serverToken = randomUUID();
@@ -529,8 +572,8 @@ async function createFixture(context: TestContext, options?: { user?: User; forg
       assert.deepEqual(boundWindow.body.result, { handled: false });
     }
 
-    async function resolveInstallConsent(body: Record<string, unknown>, includeDocumentHeaders = true) {
-      const response = await fetch(`${baseUrl}/api/ghosts/install-consent/resolve`, {
+    async function resolveConfirmation(kind: 'confirm' | 'install-consent', body: Record<string, unknown>, includeDocumentHeaders = true) {
+      const response = await fetch(`${baseUrl}/api/ghosts/${kind}/resolve`, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${serverToken}`,
@@ -551,7 +594,9 @@ async function createFixture(context: TestContext, options?: { user?: User; forg
       streamId: streamObj.id,
       events: eventLog.items,
       call: (channel: string, ...args: unknown[]) => postIpc(channel, { args, documentTicket: ticket }),
-      resolveInstallConsent,
+      resolveInstallConsent: (body: Record<string, unknown>, includeDocumentHeaders = true) =>
+        resolveConfirmation('install-consent', body, includeDocumentHeaders),
+      resolveConfirm: (body: Record<string, unknown>) => resolveConfirmation('confirm', body),
       retire: () => postIpc(lifetime, { operation: 'retire', ticket }),
       disconnect: () => stream.stop(),
       waitPrompt(channel: string, predicate?: (payload: Record<string, unknown>) => boolean) {
@@ -581,8 +626,14 @@ async function createFixture(context: TestContext, options?: { user?: User; forg
     hostService,
     registeredBindings,
     publishedEvents,
-    richId,
+    richId, richGhost: installedRich.ghost,
     plainId,
+    confirmId,
+    sendFromPage(message: unknown) {
+      const send = pages.get(confirmId);
+      assert.ok(send, 'confirm plugin page is not running');
+      return send(message);
+    },
     delayTrace,
     advanceClock(ms: number) { clock += ms; },
     openWindow,
@@ -763,6 +814,100 @@ test('ghosts:form:resolve routes to original window, rejects cross-window/replay
   await winMain.waitPrompt('ghosts:form-request', p => p.requestId !== id1 && p.requestId !== id2);
   await winMain.retire();
   assert.deepEqual(await thirdForm, { ok: true, outcome: 'cancel' });
+});
+
+test('a confirm-request from the plugin page asks only the original window, answers once and fails closed without a window', async context => {
+  const f = await createFixture(context, { confirmPlugin: true });
+  const ask = { type: 'confirm-request', body: 'Delete the draft?', confirmText: 'Delete', danger: true };
+  const unavailable = (result: unknown) => assert.equal((result as { errorCode?: unknown }).errorCode, 'UNAVAILABLE', JSON.stringify(result));
+
+  unavailable(await f.sendFromPage(ask));
+  const winSecondary = await f.openWindow('secondary');
+  const winMain = await f.openWindow('main');
+
+  f.advanceClock(4_000);
+  unavailable(await f.sendFromPage({ ...ask, mobilePageId: randomUUID() }));
+  assert.equal(winMain.events.some(event => event.channel === 'ghosts:confirm-request'), false);
+
+  f.advanceClock(4_000);
+  const first = f.sendFromPage(ask);
+  const prompt1 = await winMain.waitPrompt('ghosts:confirm-request');
+  const id1 = prompt1.requestId as string;
+  assert.deepEqual({ ghostId: prompt1.ghostId, body: prompt1.body, confirmText: prompt1.confirmText, danger: prompt1.danger },
+    { ghostId: f.confirmId, body: 'Delete the draft?', confirmText: 'Delete', danger: true });
+  assert.equal(winSecondary.events.some(event => event.channel === 'ghosts:confirm-request'), false);
+  assert.equal((await f.sendFromPage(ask) as { errorCode?: unknown }).errorCode, 'RATE_LIMITED');
+  f.advanceClock(4_000);
+  assert.equal((await f.sendFromPage(ask) as { errorCode?: unknown }).errorCode, 'BUSY');
+
+  assert.deepEqual((await winSecondary.resolveConfirm({ requestId: id1, confirmed: true })).body, { handled: false });
+  assert.deepEqual((await winMain.resolveConfirm({ requestId: id1, confirmed: true })).body, { handled: true });
+  assert.deepEqual((await winMain.resolveConfirm({ requestId: id1, confirmed: false })).body, { handled: false });
+  assert.deepEqual(await first, { ok: true, confirmed: true });
+  await winMain.waitPrompt('ghosts:confirm-dismissed', p => p.requestId === id1);
+
+  f.advanceClock(4_000);
+  const second = f.sendFromPage(ask);
+  await winMain.waitPrompt('ghosts:confirm-request', p => p.requestId !== id1);
+  await winMain.retire();
+  assert.deepEqual(await second, { ok: true, confirmed: false });
+
+  f.advanceClock(4_000);
+  const third = f.sendFromPage(ask);
+  const prompt3 = await winSecondary.waitPrompt('ghosts:confirm-request');
+  assert.deepEqual((await winSecondary.resolveConfirm({ requestId: prompt3.requestId, confirmed: false })).body, { handled: true });
+  assert.deepEqual(await third, { ok: true, confirmed: false });
+
+  await winSecondary.retire();
+  f.advanceClock(4_000);
+  unavailable(await f.sendFromPage(ask));
+
+  const winAfter = await f.openWindow('main');
+  f.advanceClock(4_000);
+  const retired = f.sendFromPage(ask);
+  const retiredPrompt = await winAfter.waitPrompt('ghosts:confirm-request');
+  assert.deepEqual(await f.runtime.setEnabled(f.confirmId, false), { ok: true });
+  assert.equal((await retired as { errorCode?: unknown }).errorCode, 'LIFECYCLE_INVALIDATED');
+  await winAfter.waitPrompt('ghosts:confirm-dismissed', p => p.requestId === retiredPrompt.requestId);
+  assert.deepEqual((await winAfter.resolveConfirm({ requestId: retiredPrompt.requestId, confirmed: true })).body, { handled: false });
+});
+
+test('a confirm-request answered yes still returns no after a profile hold or an account switch back and forth', async context => {
+  const f = await createFixture(context, { confirmPlugin: true });
+  const ask = { type: 'confirm-request', body: 'Send it?' };
+  const win = await f.openWindow('main');
+  const seen = new Set<unknown>();
+  async function prompt() {
+    const next = await win.waitPrompt('ghosts:confirm-request', p => !seen.has(p.requestId));
+    seen.add(next.requestId);
+    return next.requestId;
+  }
+
+  const held = f.sendFromPage(ask);
+  const heldId = await prompt();
+  f.state.held = true;
+  f.state.generation += 1;
+  f.state.held = false;
+  assert.deepEqual((await win.resolveConfirm({ requestId: heldId, confirmed: true })).body, { handled: true });
+  assert.deepEqual(await held, { ok: true, confirmed: false });
+
+  f.advanceClock(4_000);
+  const switched = f.sendFromPage(ask);
+  const switchedId = await prompt();
+  configureHostOwner({ userDataDir: f.profile, ownerId: 'other-owner' });
+  configureHostOwner({ userDataDir: f.profile, ownerId: f.user.id });
+  assert.deepEqual((await win.resolveConfirm({ requestId: switchedId, confirmed: true })).body, { handled: false });
+  assert.equal((await switched as { errorCode?: unknown }).errorCode, 'LIFECYCLE_INVALIDATED');
+});
+
+test('an unanswered confirm-request times out as no and dismisses the prompt in the original window', async context => {
+  const f = await createFixture(context, { confirmPlugin: true, confirmTimeoutMs: 200 });
+  const win = await f.openWindow('main');
+  const pending = f.sendFromPage({ type: 'confirm-request', body: 'Still there?' });
+  const prompt = await win.waitPrompt('ghosts:confirm-request');
+  assert.deepEqual(await pending, { ok: true, confirmed: false });
+  await win.waitPrompt('ghosts:confirm-dismissed', p => p.requestId === prompt.requestId);
+  assert.deepEqual((await win.resolveConfirm({ requestId: prompt.requestId, confirmed: true })).body, { handled: false });
 });
 
 test('ghosts:model-picker:resolve enforces original window, keeps picker open on unavailable/ACP route, and resolves once', async context => {
@@ -1224,4 +1369,89 @@ test('forge-oidc-install:resolve-confirm blocks late execution on missing window
   assert.equal(f.manager.list().some(g => g.manifest.id === 'guard-oidc'), false);
 
   configureHostOwner({ userDataDir: f.profile, ownerId: f.user.id });
+});
+
+test('live screen replies require the original main document and close on plugin retirement', async context => {
+  const f = await createFixture(context);
+  const secondary = await f.openWindow('secondary');
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const pending = screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id: 'screen' }, () => true);
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  assert.equal(frame.document, main.docId);
+  assert.equal(secondary.events.some(event => event.channel === 'ghosts:live-screen-view'), false);
+  const reply = { key: frame.key, requestId: frame.requestId, result: { ok: true, view: 'lv-test' } };
+  const wrong = await secondary.call(LIVE_SCREEN_REPLY_IPC.channel, reply);
+  assert.notEqual(wrong.body.result, true);
+  const accepted = await main.call(LIVE_SCREEN_REPLY_IPC.channel, reply);
+  assert.equal(accepted.body.result, true, JSON.stringify(accepted.body));
+  assert.deepEqual(await pending, reply.result);
+  assert.equal(screens.busy(f.richId), true);
+  assert.equal((await main.call(LIVE_SCREEN_REPLY_IPC.channel, reply)).body.result, false);
+  f.pluginWindowPrompts.invalidatePlugin(f.richId);
+  const closed = await main.waitPrompt('ghosts:live-screen-view', value => value.retire === true);
+  assert.equal(closed.key, frame.key);
+  assert.equal(screens.busy(f.richId), false);
+});
+
+test('live screen replies ignore an open overtaken by ended', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const pending = screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id: 'screen' }, () => true);
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  assert.equal((await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, ended: 'lv-test' })).body.result, true);
+  await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, requestId: frame.requestId, result: { ok: true, view: 'lv-test' } });
+  assert.equal(screens.busy(f.richId), false);
+  assert.notEqual((await pending as { ok: boolean }).ok, true);
+});
+
+test('live screen replies preserve queued retirement under backpressure', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const pending = screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id: 'screen' }, () => true);
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  const write = ServerResponse.prototype.write;
+  let queued: ServerResponse | undefined;
+  context.mock.method(ServerResponse.prototype, 'write', function (this: ServerResponse, ...args: unknown[]) {
+    const accepted = Reflect.apply(write, this, args);
+    if (!String(args[0]).includes('"retire":true')) return accepted;
+    queued = this;
+    Object.defineProperty(this, 'writableLength', { configurable: true, value: 12 });
+    return false;
+  });
+  screens.invalidate(f.richId);
+  await pending;
+  assert.ok(queued);
+  Reflect.deleteProperty(queued, 'writableLength');
+  assert.equal(queued.destroyed, false);
+  await main.waitPrompt('ghosts:live-screen-view', value => value.retire === true && value.key === frame.key);
+});
+
+test('live screen replies acknowledge an ended sibling without losing the other view', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const open = (id: string) => screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id }, () => true);
+  const first = open('one');
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  const reply = async (body: object) => (await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, ...body })).body.result;
+  assert.equal(await reply({ requestId: frame.requestId, result: { ok: true, view: 'one' } }), true);
+  assert.deepEqual(await first, { ok: true, view: 'one' });
+  const second = open('two');
+  const next = await main.waitPrompt('ghosts:live-screen-view', p => p.requestId !== frame.requestId);
+  assert.equal(next.key, frame.key);
+  assert.equal(await reply({ ended: 'two' }), true);
+  const late = { requestId: next.requestId, result: { ok: true, view: 'two' } };
+  assert.equal(await reply(late), true);
+  assert.equal((await second as { ok: boolean }).ok, false);
+  assert.equal(screens.busy(f.richId), true);
+  assert.equal(await reply(late), false);
+  assert.equal(await reply({ ended: 'one' }), true);
+  assert.equal(screens.busy(f.richId), false);
 });

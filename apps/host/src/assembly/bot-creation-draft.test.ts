@@ -387,12 +387,12 @@ async function setupRouteFixture(t: TestContext, options: { systemLocale?: Suppo
   };
 }
 
-test('contract registry mounts generate-draft and create:v2 with native connection scope and keeps group detail in the read-only rooms contract', () => {
+test('contract registry mounts generate-draft, generate-avatar and create:v2 with native connection scope and keeps group detail in the read-only rooms contract', () => {
   assert.deepEqual(
     HOST_IPC_FAMILIES['bot-creation-draft'].map((entry) => entry.channel),
-    ['local-db:bots:create:v2', 'local-db:bots:generate-draft'],
+    ['local-db:bots:create:v2', 'local-db:bots:generate-avatar', 'local-db:bots:generate-draft'],
   );
-  for (const ch of ['local-db:bots:generate-draft', 'local-db:bots:create:v2']) {
+  for (const ch of ['local-db:bots:generate-draft', 'local-db:bots:generate-avatar', 'local-db:bots:create:v2']) {
     const entry = findHostIpcEntry(ch)!;
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
@@ -401,8 +401,14 @@ test('contract registry mounts generate-draft and create:v2 with native connecti
   const ordinaryCreate = findHostIpcEntry('local-db:bots:create')!;
   assert.equal(ordinaryCreate.nativeOnly, undefined);
   assert.equal(ordinaryCreate.documentScope, undefined);
-  assert.equal(findHostIpcEntry('local-db:bots:generate-avatar'), undefined);
-  assert.equal(findHostIpcEntry('maker:bot-lifecycle:action'), undefined);
+  const lifecycle = findHostIpcEntry('maker:bot-lifecycle:action');
+  assert.ok(lifecycle);
+  assert.ok(HOST_IPC_FAMILIES['wave4-bot-records'].some(entry => entry.channel === lifecycle.channel));
+  assert.equal(HOST_IPC_FAMILIES['bot-creation-draft'].some(entry => entry.channel === lifecycle.channel), false);
+  assert.equal(lifecycle.access, 'write');
+  assert.deepEqual(lifecycle.audience, ['local']);
+  assert.equal(lifecycle.nativeOnly, true);
+  assert.equal(lifecycle.documentScope, 'connection');
   const groupDetail = findHostIpcEntry('maker:bot-group:get');
   assert.ok(groupDetail);
   assert.ok(HOST_IPC_FAMILIES['wave4-group-rooms'].some(entry => entry.channel === groupDetail.channel));
