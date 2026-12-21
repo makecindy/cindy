@@ -1041,6 +1041,7 @@ import { ChatFileChipMenuSheet } from '@/session/ChatFileChipMenuSheet';
 import { MessageDeleteMenu } from '@/session/MessageDeleteMenu';
 import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { SessionTransientNotice, type SessionTransientNoticeValue } from '@/session/SessionTransientNotice';
+import { SessionImageOmissionNotice } from '@/session/SessionImageOmissionNotice';
 import { formatLocalizedSeconds } from '@/session/sessionDurationFormat';
 import {
   chatFileChipMenuRows,
@@ -15086,6 +15087,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ) : null}
                 </>} />
               )}
+              {!companionChat && !shareSelectionActive ? (
+                <SessionImageOmissionNotice
+                  deviceId={deviceId}
+                  sessionId={sessionId}
+                  style={{ marginHorizontal: composerTouchLayout.composerPaddingHorizontal }}
+                />
+              ) : null}
               {!splitComposer && renderActivity ? (
                 <View pointerEvents="box-none" style={[
                   styles.composerActivityFrame,

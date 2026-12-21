@@ -62,6 +62,7 @@
     "invalidUploadUrl": "服务端未返有效之附件上传地址。",
     "noImageRead": "未读得可上传之图。",
     "emptyImage": "此图为空，不可作附件遣之。",
+    "imageOmitted": "有图未传予模型。若仍需用，请复添之。",
     "imageTooLargeSend": "图逾 {{size}} MB，暂不可遣。",
     "sessionExpiredImage": "登门已过期，请重新登门后再上传图。",
     "sessionExpiredFile": "登门已过期，请重新登门后再上传附件。",

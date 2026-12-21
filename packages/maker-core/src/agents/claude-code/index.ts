@@ -5942,6 +5942,18 @@ export class ClaudeCodeAgent extends BaseAgent {
         releaseCancellationRebuildGate?.();
       }
     }
+    let imageOmissionSequence = 0;
+    const emitImageOmissionNotices = (notices: readonly string[]): void => {
+      if (notices.length === 0) return;
+      const imageOmissionId = ++imageOmissionSequence;
+      for (const message of notices) {
+        eventQueue.push({
+          type: 'error',
+          data: { message, isTerminal: false, reason: 'image-attachment-omitted', imageOmissionId },
+          source: 'claude-code',
+        });
+      }
+    };
     const warnIfRemoteDesktopAttachment = (content: UserMessage['content']): void => {
       if (!opts.remoteHostId || !Array.isArray(content)) return;
       const hasDesktopLocalAttachment = content.some(
@@ -6354,9 +6366,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             throw new Error('Claude input queue is closed');
           }
           userInputAccepted = true;
-          for (const message of invalidImageNotices) {
-            eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
-          }
+          emitImageOmissionNotices(invalidImageNotices);
           rollbackUnacceptedFork = undefined;
           if (unacceptedForks.delete(q) && sdkSessionId) {
             durableSdkSessionId = sdkSessionId;
@@ -6436,9 +6446,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (!accepted) {
           throw new Error('No active Claude turn to steer: input queue is closed');
         }
-        for (const message of invalidImageNotices) {
-          eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
-        }
+        emitImageOmissionNotices(invalidImageNotices);
         lastSteerTurnGeneration = turnState.generation;
         if (sendOpts?.messageUuid) {
           unconsumedSteeredMessageUuids.push(sendOpts.messageUuid);

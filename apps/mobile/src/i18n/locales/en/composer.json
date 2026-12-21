@@ -62,6 +62,7 @@
     "invalidUploadUrl": "The server did not return a valid attachment upload URL.",
     "noImageRead": "No uploadable image was read.",
     "emptyImage": "This image is empty and can't be sent as an attachment.",
+    "imageOmitted": "Not all images were sent to the model. Add any missing images again if needed.",
     "imageTooLargeSend": "The image exceeds {{size}} MB and can't be sent for now.",
     "sessionExpiredImage": "Your session has expired. Sign in again to upload the image.",
     "sessionExpiredFile": "Your session has expired. Sign in again to upload the attachment.",
