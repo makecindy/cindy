@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import {
   appendProviderRequestPath,
   buildUserProvider,
+  miniMaxPlanModelMetadata,
   providerBaseUrlForApi,
   storedCustomProviderId,
   type CatalogModel,
@@ -724,6 +725,28 @@ function buildHostProxyProvider(config: CustomProviderConfig) {
   };
 }
 
+function miniMaxRegistryProxyLimits(
+  config: CustomProviderConfig,
+  target: ResolvedCustomRuntimeTarget & { upstreamModelId: string },
+): HostModelProxyLimits {
+  const { agent, protocol, baseUrl, requestPath, upstreamModelId } = target;
+  const runtime = config.runtimes[agent];
+  if (runtime?.catalogPresetId !== 'minimax-cn' || config.auth?.method !== 'oauth'
+      || !miniMaxPlanModelMetadata(upstreamModelId, config.auth.oauth, { baseUrl, wireProtocol: protocol, requestPath })) {
+    return {};
+  }
+  const { presets, modelRegistry } = getBaseOfficialCatalog();
+  const projected = buildUserProvider({ ...config, runtimes: { [agent]: runtime } }, {
+    presets, modelRegistry, publishedPresets: getPublishedProviderPresets(),
+  });
+  const projectedTarget = resolveCustomRuntimeTarget(projected, agent, upstreamModelId);
+  if (!projectedTarget || projectedTarget.protocol !== protocol || projectedTarget.baseUrl !== baseUrl
+      || projectedTarget.requestPath !== requestPath) {
+    return {};
+  }
+  return hostModelProxyLimits(projected.models[agent]?.find(model => model.id === upstreamModelId));
+}
+
 export async function resolveHostModelProxyRoute(
   input: {
     hostProviderId: string;
@@ -896,6 +919,7 @@ export async function resolveHostModelProxyRoute(
     ...hostModelProxyLimits(modelListedOnAnyRuntime ? provider.models[agent]?.find(entry =>
       stripCustomProviderModelPrefix(entry.id, hostProviderId, storedId) === upstreamModelId,
     ) : undefined),
+    ...(modelListedOnAnyRuntime ? miniMaxRegistryProxyLimits(custom, matched) : {}),
     assertAuthorized: assertCustomCoherent,
     ...(authMethod === 'oauth'
       ? {

@@ -46,6 +46,46 @@ describe('pluginHarnessModelProxy', () => {
       await expect(resolve()).resolves.toMatchObject({
         protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
       });
+      const registry = BUNDLED_CATALOG.modelRegistry!;
+      const registryOnly = {
+        ...BUNDLED_CATALOG,
+        presets: [],
+        modelRegistry: { ...registry, updatedAt: '2026-12-21T00:00:00.000Z', interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+          profile.id === 'minimax-cn-anthropic-messages'
+            ? { ...profile, defaults: { ...profile.defaults, maxOutputTokens: 131_072 } }
+            : profile,
+        ) },
+      };
+      setActiveCatalog(mergeWithBundled(registryOnly), { authorityCatalog: registryOnly });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      const liveRoute = await resolve();
+      const differentRoute = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: '2026-12-22T00:00:00.000Z',
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
+            profile.id === 'minimax-cn-anthropic-messages'
+              ? { ...profile, requestPath: '/v1/alternate-messages' }
+              : profile,
+          ),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(differentRoute), { authorityCatalog: differentRoute });
+      expect(getBaseOfficialCatalog().modelRegistry?.interfaceProfiles?.find(
+        profile => profile.id === 'minimax-cn-anthropic-messages',
+      )?.requestPath).toBe('/v1/alternate-messages');
+      const existingRoute = await resolve();
+      expect(existingRoute).toMatchObject({
+        protocol: liveRoute.protocol,
+        upstreamBaseUrl: liveRoute.upstreamBaseUrl,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
+      });
+      expect(existingRoute.requestPath).toBe(liveRoute.requestPath);
+      await expect(liveRoute.assertAuthorized?.()).resolves.toBeUndefined();
       setActiveCatalog(BUNDLED_CATALOG);
       await expect(resolve()).resolves.toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 524_288 });
     } finally {
