@@ -13,7 +13,7 @@ import type { ProviderShareOwnerWriteApi, ProviderShareOwnerWriteRuntime } from 
 export type HostProviderShareOwnerWriteApi = ProviderShareOwnerWriteApi & { createLink: ProviderShareCreateLinkPorts['createLink'] };
 
 export const PROVIDER_SHARE_OWNER_WRITE_HOST_CORE_NOTES = {
-  legacyOnly: '这里只有服务器旧路由；Agent-Net 路由、别名和加密专用由 providerShareOwnerWriteLocalCore 的 agentNet 端口拦下，4c-1 合入后再接。',
+  legacyOnly: '这里只有服务器旧路由；Agent-Net 路由和别名由 providerShareOwnerWriteLocalCore 经 4c-1 共享别名 API 分流（create-link 为 O2，revoke-link、approve、reject 为 O3），加密专用时没有别名的写在那里拒绝。',
   memberChanges: 'Host 列表权威没有在途读取登记，成员变更后由 authorityCommit 把 invalidatedRevision 提前，在途旧读只会被判为不完整并保留本地已应用的快照。',
   identityCard: '旧路由建链和桌面一样先向账号服务取 share-link 身份卡，nonce 取 deviceId:providerId 的 sha256。',
   dispatchCheck: '属主写请求带上 LocalCore 给的发起方/写入租约/路由检查，放进服务器客户端的 beforeDispatch，在令牌刷新和出站排队之后、真正发出前执行；被拦下时抛回检查本身的错误，而不是包成 REQUEST_NOT_SENT。',
