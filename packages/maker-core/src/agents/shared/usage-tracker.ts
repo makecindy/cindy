@@ -68,7 +68,8 @@ export class UsageTracker {
   private confirmedStreamPrompts = new Map<string, ConfirmedPrompt>();
   private lastContextSegmentIndex = -1;
 
-  private lastApi = { input: 0, cacheRead: 0, cacheCreate: 0 };
+  private lastApi: { input: number; cacheRead: number; cacheCreate: number; beforeCompact?: true } =
+    { input: 0, cacheRead: 0, cacheCreate: 0 };
   private contextMeasured = false;
 
   get hasMeasuredContext(): boolean {
@@ -250,11 +251,17 @@ export class UsageTracker {
   }
 
   setContextTokensAfterCompact(postTokens: number): void {
-    if (postTokens > 0) {
-      this.lastContextSegmentIndex = this.currentTurnSegments.length;
+    this.lastContextSegmentIndex = this.currentTurnSegments.length;
+    if (Number.isFinite(postTokens) && postTokens > 0) {
       this.lastApi = { input: postTokens, cacheRead: 0, cacheCreate: 0 };
       this.contextMeasured = true;
+    } else {
+      this.lastApi = { ...this.lastApi, beforeCompact: true };
     }
+  }
+
+  get contextPredatesCompact(): boolean {
+    return this.lastApi.beforeCompact === true;
   }
 
   setContextWindow(window: number): void {
@@ -314,12 +321,12 @@ export class UsageTracker {
         this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate > 0;
       if (
         (turnUsage.replaceLastApi ??
-          (this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)) &&
+          (this.contextPredatesCompact
+            ? turnUsage.inputTokens + cacheRead + cacheCreate > 0
+            : this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)) &&
         !preserveMeasuredContext
       ) {
-        this.lastApi.input = turnUsage.inputTokens;
-        this.lastApi.cacheRead = cacheRead;
-        this.lastApi.cacheCreate = cacheCreate;
+        this.lastApi = { input: turnUsage.inputTokens, cacheRead, cacheCreate };
         if (turnUsage.inputTokens + cacheRead + cacheCreate > 0 || turnUsage.outputTokens > 0) {
           this.contextMeasured = true;
         }
