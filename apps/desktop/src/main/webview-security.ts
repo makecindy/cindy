@@ -835,8 +835,14 @@ export function installBrowserVideoReferrer(browserSession: Session): void {
 }
 
 export function installWebviewHardener(): void {
-  const browserSession = session.fromPartition(BROWSER_PARTITION);
-  applyBrowserSessionUserAgent(browserSession);
+  let browserSession: Session | undefined;
+  const getBrowserSession = (): Session => {
+    if (!browserSession) {
+      browserSession = session.fromPartition(BROWSER_PARTITION);
+      applyBrowserSessionUserAgent(browserSession);
+    }
+    return browserSession;
+  };
   app.on('web-contents-created', (_event, contents) => {
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
     let pendingGhostScope: string | undefined;
@@ -898,6 +904,7 @@ export function installWebviewHardener(): void {
         pendingCaptchaAttach = true;
         return;
       }
+      const browserSession = getBrowserSession();
       installBrowserVideoReferrer(browserSession);
       installBrowserPopupSwipePreload(browserSession);
       applyWebviewHardening(

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { app, session } from 'electron';
 import type { BrowserWindow, Session, WebContents } from 'electron';
 import { RSB_NOOPENER_HINT_CHANNEL } from '../../shared/rsbNativePopup';
 import {
@@ -60,6 +61,7 @@ import {
   installBrowserGuestHandlers,
   installBrowserVideoReferrer,
   installDeferredPopupRouter,
+  installWebviewHardener,
   installLoginCaptchaGuestHandlers,
   isAllowedLoginCaptchaUrl,
   isGuestShortcutKeyDownType,
@@ -75,6 +77,38 @@ it('removes app-specific user-agent tokens from the sidebar browser session', ()
   } as unknown as Session, 'Mozilla/5.0 Chrome/134.0.0.0 Cindy/0.1.198 Electron/42.11.16');
 
   expect(setUserAgent).toHaveBeenCalledExactlyOnceWith('Mozilla/5.0 Chrome/134.0.0.0');
+});
+
+it('defers sidebar browser session creation until the first browser attachment', () => {
+  const browserSession = {
+    setUserAgent: vi.fn(),
+    getPreloadScripts: vi.fn(() => []),
+    registerPreloadScript: vi.fn(),
+    webRequest: { onBeforeSendHeaders: vi.fn() },
+  } as unknown as Session;
+  const fromPartition = vi.spyOn(session, 'fromPartition').mockReturnValue(browserSession);
+  const appWithUserAgent = app as unknown as { userAgentFallback: string };
+  const previousUserAgent = appWithUserAgent.userAgentFallback;
+  appWithUserAgent.userAgentFallback = 'Mozilla/5.0 Chrome/134.0.0.0 Cindy/0.1.198 Electron/42.11.16';
+
+  let installedListener: ((...args: unknown[]) => void) | undefined;
+  try {
+    installWebviewHardener();
+    installedListener = app.listeners('web-contents-created').at(-1) as ((...args: unknown[]) => void) | undefined;
+    expect(fromPartition).not.toHaveBeenCalled();
+
+    const contents = new EventEmitter();
+    app.emit('web-contents-created', {}, contents as unknown as WebContents);
+    expect(fromPartition).not.toHaveBeenCalled();
+
+    contents.emit('will-attach-webview', { preventDefault: vi.fn() }, {}, { src: 'https://example.com' });
+    expect(fromPartition).toHaveBeenCalledExactlyOnceWith(BROWSER_PARTITION);
+    expect(browserSession.setUserAgent).toHaveBeenCalledExactlyOnceWith('Mozilla/5.0 Chrome/134.0.0.0');
+  } finally {
+    if (installedListener) app.removeListener('web-contents-created', installedListener);
+    appWithUserAgent.userAgentFallback = previousUserAgent;
+    vi.restoreAllMocks();
+  }
 });
 
 it('retains app identity on player return without replacing website embed origins', () => {
