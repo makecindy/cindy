@@ -22,7 +22,7 @@ import type { MakerScheduleRunner, SchedulerQueueDeps } from './runner';
 import type { ScriptScheduleRunner } from './script-runner';
 import { setSilencedRunProbe } from './silent-output';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
-import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
+import { canConfirmSkippedPreRunCheck, screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
 import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
@@ -225,7 +225,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           }
           if (reconciliation) {
             const hasPreRunHook = Boolean(schedule.preRunHook?.command.trim());
-            const checkSucceeded = !hasPreRunHook && !schedule.preRunPlugin;
+            const checkSucceeded = canConfirmSkippedPreRunCheck(schedule, 'pr-status');
             if (checkSucceeded) {
               await ctx.onPreRunHookCompleted?.({
                 status: 'skipped',

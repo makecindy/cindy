@@ -6,6 +6,11 @@ function isRoutineBackingSchedule(schedule: Schedule): boolean {
   return schedule.source === 'bot' && schedule.id.startsWith('routine-');
 }
 
+export function canConfirmSkippedPreRunCheck(schedule: Schedule, completed: 'plugin' | 'pr-status'): boolean {
+  return !schedule.preRunHook?.command.trim() &&
+    (completed === 'plugin' ? !schedule.prTrigger : !schedule.preRunPlugin);
+}
+
 export async function screenScheduleRun(
   screen: (
     point: 'will-schedule-run',
@@ -43,7 +48,7 @@ export async function screenScheduleRun(
     : gate.reason ? `Stopped by plugin "${gate.ghostName}": ${gate.reason}` : `Stopped by plugin "${gate.ghostName}"`;
   if (gate.action === 'skip') {
     if (!gate.failure) {
-      const checkSucceeded = !schedule.preRunHook?.command.trim();
+      const checkSucceeded = canConfirmSkippedPreRunCheck(schedule, 'plugin');
       await ctx.onPreRunHookCompleted?.({
         status: 'skipped',
         decision: 'skip',

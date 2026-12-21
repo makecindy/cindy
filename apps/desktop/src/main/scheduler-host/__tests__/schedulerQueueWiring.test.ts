@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MakerScheduleRunnerDeps } from '../runner.desktop';
 import type { StartSchedulerDeps } from '../index.desktop';
-import type { SchedulerOptions } from '@cindy/maker-scheduler';
+import type { FireContext, Schedule, SchedulerOptions } from '@cindy/maker-scheduler';
 
 const mocks = vi.hoisted(() => ({
   pendingInput: vi.fn<(sessionId: string) => boolean>(),
@@ -190,10 +190,52 @@ describe('scheduler queue wiring', () => {
     expect(statusOnly).toMatchObject({ skipped: true, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\]/) });
     expect(statusOnly).not.toHaveProperty('preRunCheckSucceeded');
     expect(onPreRunHookCompleted).not.toHaveBeenCalled();
+  });
+  it('keeps partial PR and plugin checks from attesting recovery for the same schedule', async () => {
+    const refreshSchedulePr = vi.fn<() => Promise<number | null>>()
+      .mockRejectedValueOnce(new Error('gh auth expired'))
+      .mockResolvedValue(null);
+    const screenControlPoint = vi.fn(async () => ({
+      action: 'skip', ghostId: 'gate', ghostName: 'Gate', reason: 'off hours', failure: false,
+    } as const));
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr, screenControlPoint,
+    });
+    const onPreRunHookCompleted = vi.fn<NonNullable<FireContext['onPreRunHookCompleted']>>();
+    const ctx = { runId: 'manual', firedAt: 0, signal: new AbortController().signal, onPreRunHookCompleted };
+    const runner = mocks.schedulerOptions!.runner;
+    const schedule: Pick<Schedule, 'id' | 'recurring' | 'prTrigger' | 'preRunPlugin'> = {
+      id: 'pr', recurring: true,
+      prTrigger: { url: 'https://github.com/example/project/pull/1', change: 'review' },
+      preRunPlugin: { pluginId: 'gate', onFailure: 'block' },
+    };
 
-    const withPlugin = { ...schedule, preRunPlugin: { pluginId: 'gate', onFailure: 'block' } };
-    expect(await runner.fire(withPlugin as never, ctx)).toEqual({ sessionId: '', skipped: true });
+    await expect(runner.fire(schedule as Schedule, { ...ctx, runId: 'failed-poll', timed: true }))
+      .rejects.toThrow('gh auth expired');
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', decision: 'block', error: 'gh auth expired',
+    }));
+    expect(screenControlPoint).not.toHaveBeenCalled();
+    onPreRunHookCompleted.mockClear();
+
+    expect(await runner.fire(schedule as Schedule, ctx)).toEqual({
+      sessionId: '', skipped: true, resultText: 'Stopped by plugin "Gate": off hours',
+    });
+    expect(refreshSchedulePr).toHaveBeenCalledTimes(1);
+    expect(screenControlPoint).toHaveBeenCalledTimes(1);
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'skipped', decision: 'skip',
+    }));
+    expect(onPreRunHookCompleted.mock.calls[0]?.[0]).not.toHaveProperty('checkSucceeded');
+    onPreRunHookCompleted.mockClear();
+
+    expect(await runner.fire(schedule as Schedule, { ...ctx, runId: 'healthy-poll', timed: true }))
+      .toEqual({ sessionId: '', skipped: true });
+    expect(refreshSchedulePr).toHaveBeenCalledTimes(2);
+    expect(screenControlPoint).toHaveBeenCalledTimes(1);
     expect(onPreRunHookCompleted).not.toHaveBeenCalled();
+    expect(mocks.runnerFire).not.toHaveBeenCalled();
   });
   it.each([
     { case: 'a round completed since the merge', minutesAgo: 10, succeeded: true, ends: true },
