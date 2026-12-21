@@ -303,3 +303,51 @@ test('aborted transport, pause and owner change independently fence the card por
   delivery.close();
   assert.throws(() => delivery.mount(() => { throw Error('unexpected mount'); }), /RECEIVER/);
 });
+
+test('agent user actions are one-shot and stay bound to the card session, live page and write lease', async t => {
+  const { runtime, ghost, id } = await fixture(t);
+  const controller = new AbortController();
+  let paused = false, held = false;
+  const issued: string[][] = [];
+  const delivery = createCardDelivery({
+    cards: runtime.cards, current: () => true, getGhostReadOnly: runtime.getGhostReadOnly,
+    isCurrent: candidate => candidate.enabled, signal: () => controller.signal,
+    paused: () => paused, held: () => held, admit: key => key === id,
+    spawn: async () => { throw Error('already running'); },
+    accept: () => true, publish() {},
+    userActionIssued(key, sessionId) { issued.push([key, sessionId]); },
+  });
+  delivery.starting(ghost);
+  const { receiver: { ports } } = delivery.mount(ports => ({
+    ports, retire() {}, close() {}, updated() {}, acknowledge: () => true,
+  }));
+  delivery.stateChanged(id, 'running');
+  const { userActions } = delivery;
+  const token = ports.issueUserActionToken(id, session)!;
+  assert.deepEqual(issued, [[id, session]]);
+  assert.deepEqual(userActions.peek(token, id), { ok: true, sessionId: session });
+  assert.equal(userActions.peek(token, 'other').ok, false);
+  assert.equal(userActions.peek('missing', id).ok, false);
+  assert.equal(userActions.consume(token, id, 'other-session'), false);
+  paused = true;
+  assert.equal(userActions.consume(token, id, session), false);
+  paused = false;
+  held = true;
+  assert.equal(userActions.consume(token, id, session), false);
+  held = false;
+  assert.equal(userActions.consume(token, id, session), true);
+  assert.equal(userActions.consume(token, id, session), false);
+  const replaced = ports.issueUserActionToken(id, session)!;
+  delivery.starting(ghost);
+  delivery.stateChanged(id, 'running');
+  assert.equal(userActions.peek(replaced, id).ok, false);
+  assert.equal(userActions.consume(replaced, id, session), false);
+  const rerun = ports.issueUserActionToken(id, session)!;
+  delivery.stateChanged(id, 'running');
+  assert.equal(userActions.peek(rerun, id).ok, false);
+  assert.equal(userActions.consume(rerun, id, session), false);
+  const aborted = ports.issueUserActionToken(id, session)!;
+  controller.abort();
+  assert.equal(userActions.consume(aborted, id, session), false);
+  delivery.close();
+});

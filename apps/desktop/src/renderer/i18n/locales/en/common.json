@@ -5597,6 +5597,8 @@
         "codexResetCredits": "{{count}} limit reset credits"
       },
       "localAccount": {
+        "usePi": "Use local Pi sign-in",
+        "piUnavailable": "The local Pi sign-in is no longer available. Sign in with Google to connect.",
         "useClaude": "Sign in with Claude Code",
         "unavailable": "The built-in Claude Code isn't ready yet. Try again shortly."
       },
@@ -21054,10 +21056,10 @@
       "savedModel": {
         "loading": "Connecting to the selected model…",
         "checkFailed": "Could not check the selected model",
-        "engine": "The selected engine is unavailable. Choose a model for this session.",
-        "source": "The selected source is unavailable. Choose a model for this session.",
-        "model": "The selected model is unavailable. Choose a model for this session.",
-        "thisTaskOnly": "Model selected for this session only"
+        "engine": "The selected engine is unavailable. Choose another model.",
+        "source": "The selected source is unavailable. Choose another model.",
+        "model": "The selected model is unavailable. Choose another model.",
+        "recentEffortOnly": "The previous reasoning effort applies to this session only"
       },
       "deviceStillLoading": "The remote device is still loading. Wait a moment.",
       "remoteDefaultsLoadFailed": "Could not load the remote device settings. Check the connection; Cindy is retrying.",

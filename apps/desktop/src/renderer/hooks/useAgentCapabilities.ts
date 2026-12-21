@@ -13,6 +13,12 @@ import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 import { MetadataSnapshotExpiry } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
+import {
+  captureRoutedCatalogReadTicket,
+  noteRoutedCatalogRefusal,
+  noteRoutedCatalogSuccess,
+  retainRoutedCatalogConsumer,
+} from '@/lib/routedCatalogAvailability';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
@@ -351,12 +357,17 @@ export function subscribeDeviceCapabilities(
   const bucket = remoteListeners.get(key) ?? new Set<(event: DeviceCapabilitiesEvent) => void>();
   bucket.add(listener);
   remoteListeners.set(key, bucket);
+  const releaseConsumer = retainRoutedCatalogConsumer(deviceId);
+  let active = true;
   return () => {
+    if (!active) return;
+    active = false;
     bucket.delete(listener);
     if (bucket.size === 0) {
       cancelCatalogRecovery(bucket);
       remoteListeners.delete(key);
     }
+    releaseConsumer();
   };
 }
 
@@ -383,6 +394,7 @@ async function fetchCapabilities(
       : localGen === startGen && localSnapshotRevision === startLocalSnapshotRevision;
 
   const requestedAt = deviceId ? { wall: Date.now(), mono: performance.now() } : null;
+  let availabilityTicket: ReturnType<typeof captureRoutedCatalogReadTicket> = null;
   let raw: Promise<AgentCapabilities>;
   if (deviceId) {
     const dl = getDeviceLink();
@@ -406,6 +418,7 @@ async function fetchCapabilities(
         throw new Error(message);
       }
     }
+    availabilityTicket = captureRoutedCatalogReadTicket(deviceId);
     raw = invokeModelCatalog(dl, deviceId, 'maker:get-capabilities', [agentKind]) as Promise<AgentCapabilities>;
   } else {
     const api = getMakerApi();
@@ -442,6 +455,7 @@ async function fetchCapabilities(
           displayCache.delete(key);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Agent capabilities snapshot expired');
         }
+        noteRoutedCatalogSuccess(availabilityTicket);
         cache.set(key, caps);
         if (deviceId) displayCache.set(key, caps);
         inflight.delete(key);
@@ -463,6 +477,7 @@ async function fetchCapabilities(
       return caps;
     })
     .catch((e) => {
+      if (deviceId) noteRoutedCatalogRefusal(availabilityTicket, e);
       if (isCurrent()) {
         inflight.delete(key);
         if (deviceId) {
@@ -684,9 +699,22 @@ export function getCachedControlledDeviceCapabilityTargets(taskDeviceId: string)
   return [...devices];
 }
 
+export function hasDeviceCapabilitiesCachedOrInflight(deviceId: string): boolean {
+  return ALL_AGENT_KINDS.some((agentKind) => {
+    const k = cacheKey(agentKind, deviceId);
+    return inflight.has(k) || cache.has(k) || displayCache.has(k);
+  });
+}
+
 export function evictDeviceCapabilities(
   deviceId: string,
-  options?: { retainDisplaySnapshot?: boolean; directOnly?: boolean; keepIdle?: boolean },
+  options?: {
+    retainDisplaySnapshot?: boolean;
+    directOnly?: boolean;
+    keepIdle?: boolean;
+    skipRoutedKeys?: ReadonlySet<string>;
+    error?: string;
+  },
 ): void {
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
@@ -701,6 +729,7 @@ export function evictDeviceCapabilities(
     for (const key of scopedDevices) {
       const route = parseModelCatalogKey(key);
       if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
+        if (options?.skipRoutedKeys?.has(key)) continue;
         evictDeviceCapabilities(key, options);
       }
     }
@@ -725,7 +754,7 @@ export function evictDeviceCapabilities(
         ? { status: 'stale' }
         : {
             status: 'error',
-            error: MODEL_CATALOG_TARGET_OFFLINE,
+            error: options.error ?? MODEL_CATALOG_TARGET_OFFLINE,
             ...(!options.retainDisplaySnapshot ? { clearDisplay: true as const } : {}),
           }
       : {

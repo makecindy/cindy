@@ -5674,6 +5674,8 @@
         "codexResetCredits": "{{count}} créditos para restablecer el límite"
       },
       "localAccount": {
+        "usePi": "Usar la sesión local de Pi",
+        "piUnavailable": "La sesión local de Pi ya no está disponible. Inicia sesión con Google.",
         "useClaude": "Iniciar sesión con Claude Code",
         "unavailable": "El Claude Code integrado aún no está listo. Vuelve a intentarlo en breve."
       },
@@ -21276,10 +21278,10 @@
       "savedModel": {
         "loading": "Conectando con el modelo seleccionado…",
         "checkFailed": "No se pudo comprobar el modelo seleccionado",
-        "engine": "El motor seleccionado no está disponible. Elige un modelo para esta tarea.",
-        "source": "La fuente seleccionada no está disponible. Elige un modelo para esta tarea.",
-        "model": "El modelo seleccionado no está disponible. Elige un modelo para esta tarea.",
-        "thisTaskOnly": "El modelo seleccionado solo se aplica a esta tarea"
+        "engine": "El motor seleccionado no está disponible. Elige otro modelo.",
+        "source": "La fuente seleccionada no está disponible. Elige otro modelo.",
+        "model": "El modelo seleccionado no está disponible. Elige otro modelo.",
+        "recentEffortOnly": "La intensidad de razonamiento anterior solo se aplica a esta tarea"
       },
       "deviceStillLoading": "El dispositivo remoto aún se está cargando. Espera",
       "remoteDefaultsLoadFailed": "No se pudo cargar la configuración del dispositivo remoto. Revisa la conexión; Cindy lo está reintentando.",

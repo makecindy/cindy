@@ -288,6 +288,24 @@ export class ScheduleWebhookQueue {
     endpoint.receipts = Object.fromEntries(kept);
   }
 
+  private pruneExpiredReceiptsAcrossEndpoints(state: ScheduleWebhookQueueState, now: number): void {
+    for (const endpoint of Object.values(state.endpoints)) {
+      let hasExpired = false;
+      for (const at of Object.values(endpoint.receipts)) {
+        if (now - at >= SCHEDULE_WEBHOOK_LIMITS.receiptTtlMs) {
+          hasExpired = true;
+          break;
+        }
+      }
+      if (!hasExpired) continue;
+      const live: Record<string, number> = {};
+      for (const [deliveryId, at] of Object.entries(endpoint.receipts)) {
+        if (now - at < SCHEDULE_WEBHOOK_LIMITS.receiptTtlMs) live[deliveryId] = at;
+      }
+      endpoint.receipts = live;
+    }
+  }
+
   private mutate<T>(change: (state: ScheduleWebhookQueueState) => T | Promise<T>): Promise<T> {
     const write = this.writes.catch(() => undefined).then(async () => {
       const snapshot = structuredClone(this.state);
@@ -304,6 +322,7 @@ export class ScheduleWebhookQueue {
         }
       }
       const result = await change(snapshot);
+      this.pruneExpiredReceiptsAcrossEndpoints(snapshot, this.deps.now());
       await this.deps.save(snapshot);
       this.state = snapshot;
       for (const [id, batch] of retries) {

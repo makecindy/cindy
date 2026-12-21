@@ -35,7 +35,8 @@ export function abortedUpload(record: OutgoingCopy, owner: string, refs: string[
 function checkManifest(record: PendingCopy, owner: string) {
   const pending = record.peerCleanup ?? invalid();
   const { files, next, outcome, checksum } = pending;
-  if (record.stage !== 'transferring' || record.workers || record.targetProject !== null || record.finalized ||
+  if (record.stage !== 'transferring' || record.workers || record.finalized || record.waitingForTurn !== undefined || record.peerWait ||
+      (record.targetProject !== null && (typeof record.targetProject !== 'string' || !record.targetProject)) ||
       (record.move ? record.move !== true || !/^[a-f0-9]{64}$/.test(record.peerMove ?? '') || typeof record.autoContinue !== 'boolean'
         : record.peerMove !== undefined || record.autoContinue !== undefined) ||
       record.targetSessionId !== record.id || !Number.isSafeInteger(next) || next < 0 ||
@@ -55,7 +56,7 @@ function checkManifest(record: PendingCopy, owner: string) {
     return { files, refs: files.map(ref => take(ref)), next, outcome, receive: undefined };
   }
   const receive = parseTaskMigrationRequest({
-    action: 'receive', id: record.id, sourceSessionId: record.sessionId, targetProject: null, files,
+    action: 'receive', id: record.id, sourceSessionId: record.sessionId, targetProject: record.targetProject, files,
   });
   if (receive.action !== 'receive' || copyDigest(receive) !== record.peerCopyDigest || Object.keys(files).length !== 3 ||
       files.session.size > 32 * 1024 ** 2 || files.workspace.size > 72 * 1024 ** 2 || files.manifest.size > 8 * 1024 ** 2) invalid();

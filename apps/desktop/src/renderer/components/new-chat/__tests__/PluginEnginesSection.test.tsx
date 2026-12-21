@@ -2375,6 +2375,42 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
+  it('shows an exhausted account cap in the focused header and model row until it resets', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const model = { id: 'gemini-pro', displayName: 'Gemini Pro' };
+    const reporting = engine('shared-quota:agy', 'Shared Quota', { reportsUsage: true, models: [model] });
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'Weekly', remainingPercent: 0, resetsAt: now + 90_000 },
+        { label: 'Gemini Models · 5h', remainingPercent: 90, models: [model.id], resetsAt: now + 3_600_000 },
+      ],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      renderDraftPicker({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId: model.id }, onSelect: vi.fn(),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Shared Quota' }));
+      await act(async () => { await Promise.resolve(); });
+      const row = () => screen.getByRole('option', { name: /Gemini Pro/ }).querySelector('[data-plugin-model-exhausted]');
+      const header = screen.getByLabelText(/Gemini.*quotaCard\.weeklyLabel.*quotaCard\.exhausted/);
+      expect(header.textContent).not.toContain('90%');
+      expect(row()?.textContent).toBe(header.querySelector('[data-quota-warning]')?.textContent);
+      expect(row()?.textContent).toContain('quotaCard.resetIn');
+
+      await act(async () => { vi.advanceTimersByTime(95_000); });
+      expect(screen.getByLabelText(/Gemini · 90%/).querySelector('[data-quota-warning]')).toBeNull();
+      expect(row()).toBeNull();
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+      vi.useRealTimers();
+    }
+  });
+
   it('isolates the focused pool in header/tooltip, annotates exhausted rows calmly, and avoids red styling or rail red dots', async () => {
     const now = Date.now();
     const getPluginEngineUsage = vi.fn(async () => ({
