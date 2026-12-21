@@ -461,7 +461,6 @@ export class VoiceConversationController {
     if (!this.enabled || !this.callId || this.blocked || this.sleeping || !this.isIdle()) return;
     const callId = this.callId;
     const epoch = this.epoch;
-    const wasMuted = this.state.muted;
     this.clearExitTimer();
     this.idleSince = null;
     this.exitAfterSend = null;
@@ -496,7 +495,6 @@ export class VoiceConversationController {
     void mic?.stop().catch(() => undefined);
     this.clearSpeakerFiltered();
     this.resetLevel();
-    const current = () => this.enabled && epoch === this.epoch && this.callId === callId;
     this.patch({
       phase: 'sleeping',
       transcript: '',
@@ -512,10 +510,9 @@ export class VoiceConversationController {
     log.info('voice mode entered idle sleep', { callId });
     try {
       await this.deps.api.setCallSleeping(callId, true);
-      if (wasMuted && current() && this.sleeping)
-        await this.deps.api.setInputMuted(callId, false).catch(() => undefined);
     } catch {
-      if (current() && this.sleeping) this.fail('connection');
+      if (this.enabled && epoch === this.epoch && this.callId === callId && this.sleeping)
+        this.fail('connection');
     }
   }
 

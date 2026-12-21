@@ -773,6 +773,7 @@ describe('WakeWordRuntime', () => {
     expect(sendVoiceCallCommand).toHaveBeenCalledExactlyOnceWith({
       type: 'resume',
       sessionId: 'session-1',
+      wakeEpoch: 1,
     });
     expect(sendVoiceCallCommand).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: 'start' }),

@@ -6,6 +6,7 @@ import { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost
 import { isTopLevelTitleAssistant } from '../localDb/latestMessageText.logic.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
+import { getWakeWordService } from '../voice-input/wake-word/service.js';
 import { createHash } from 'node:crypto';
 import { CompanionCallDialogue, CompanionSpeechUnsupportedError } from './dialogue.js';
 import {
@@ -198,7 +199,11 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
     )
   )
     throwIpcError('INVALID_PARAMS', 'Invalid call command');
-  return { type: value.type, sessionId } as VoiceCallCommand;
+  const wakeEpoch =
+    value.type === 'resume' && typeof value.wakeEpoch === 'number' && Number.isSafeInteger(value.wakeEpoch)
+      ? value.wakeEpoch
+      : undefined;
+  return { type: value.type, sessionId, ...(wakeEpoch !== undefined ? { wakeEpoch } : {}) } as VoiceCallCommand;
 }
 
 function boundedString(value: unknown, name: string, limit: number): string {
@@ -876,7 +881,14 @@ export function registerVoiceConversationIpc(deps: {
   });
   handle('call-command', (event, raw) => {
     observe(event);
-    return { ok: voiceCallCoordinator.command(readVoiceCallCommand(raw)) };
+    const command = readVoiceCallCommand(raw);
+    if (
+      command.type === 'resume' &&
+      command.wakeEpoch !== undefined &&
+      !getWakeWordService().consumeWakeResume(command.wakeEpoch)
+    )
+      return { ok: false };
+    return { ok: voiceCallCoordinator.command(command) };
   });
   ipcMain.on('voice-conversation:call-publish', (event, raw: unknown) => {
     if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-conversation:call-publish')) return;

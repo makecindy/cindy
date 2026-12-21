@@ -205,7 +205,11 @@ export function WakeWordRuntime() {
           const readyAt = Date.now();
           void Promise.resolve().then(() => {
             if (attemptId !== attemptRef.current || !captureCurrent()) return null;
-            return sendVoiceCallCommand({ type: 'resume', sessionId: detection.sessionId });
+            return sendVoiceCallCommand({
+              type: 'resume',
+              sessionId: detection.sessionId,
+              wakeEpoch: detection.epoch,
+            });
           })
             .catch(() => false)
             .then((accepted) => {

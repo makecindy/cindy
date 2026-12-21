@@ -1634,6 +1634,8 @@ export class VoiceConversationService {
       call.cancelRealtimeReconnect = undefined;
       call.realtimeReconnecting = false;
       call.reconnectAudio = undefined;
+      call.speechMuted = false;
+      call.realtimeMuted = false;
       if (call.selection.mode === 'realtime') {
         const session = call.realtime;
         const pending = call.pendingRealtime;
@@ -1659,7 +1661,7 @@ export class VoiceConversationService {
     call.subtitleRestartAttempts = 0;
     if (call.selection.mode === 'realtime') {
       ++call.inputGeneration;
-      if (!call.realtimeMuted && !call.suspendedForDictation) {
+      if (!call.suspendedForDictation) {
         if (call.realtimeStandby || call.realtimeWakePromise) {
           const selection = call.selection as VoiceConversationStart & RealtimeVoiceSelection;
           const assertCurrent = () => {
@@ -1677,7 +1679,7 @@ export class VoiceConversationService {
       }
     } else {
       ++call.inputGeneration;
-      if (!call.speechMuted && !call.suspendedForDictation) await this.ensureSpeechInput(call);
+      if (!call.suspendedForDictation) await this.ensureSpeechInput(call);
     }
     if (this.call !== call) throw new Error('call_ended');
     this.deps.log?.info('call resumed from sleep', {

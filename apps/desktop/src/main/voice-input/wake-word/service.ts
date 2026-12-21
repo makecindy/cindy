@@ -102,6 +102,7 @@ export class WakeWordService {
   private lexiconDir = '';
   private generation = 0;
   private captureEpoch = 0;
+  private wakeResumeEpoch: number | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private listeningListener: ((listening: boolean) => void) | null = null;
@@ -187,6 +188,17 @@ export class WakeWordService {
         ? { detectedToConnectedMs: timing.connectedAt - timing.detectedAt }
         : {}),
     });
+  }
+
+  authorizeWakeResume(epoch: number): void {
+    if (epoch === this.captureEpoch) this.wakeResumeEpoch = epoch;
+  }
+
+  consumeWakeResume(epoch: number | undefined): boolean {
+    if (epoch === undefined || epoch !== this.captureEpoch || epoch !== this.wakeResumeEpoch)
+      return false;
+    this.wakeResumeEpoch = null;
+    return true;
   }
 
   shutdown(): void {
@@ -403,6 +415,7 @@ export class WakeWordService {
       epoch,
     };
     focusMainWindow();
+    this.authorizeWakeResume(epoch);
     if (
       !sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection) &&
       !this.sendDetectionNow(detection)
@@ -447,6 +460,7 @@ export class WakeWordService {
 
   private invalidateDetections(): void {
     this.captureEpoch += 1;
+    this.wakeResumeEpoch = null;
     this.engine.reset();
   }
 

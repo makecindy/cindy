@@ -88,6 +88,9 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => h.boundary,
   onAppSessionInvalidated: vi.fn(() => () => {}),
 }));
+vi.mock('../../voice-input/wake-word/service.js', () => ({
+  getWakeWordService: () => ({ consumeWakeResume: (epoch: number) => epoch === 7 }),
+}));
 vi.mock('../../localDb/ipc/bots.js', () => ({
   getBotRemoteResourceSource: async () => ({ hiddenAt: null, canonicalSessionId: 'canonical' }),
 }));
@@ -1163,4 +1166,19 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
       },
     }),
   ).rejects.toThrow('Voice conversation is unavailable');
+
+  expect(await call('call-command', { type: 'resume', sessionId: 'sess-remote', wakeEpoch: 6 })).toEqual({
+    ok: false,
+  });
+  expect(receivedCommands.at(-1)).toEqual({
+    type: 'start',
+    sessionId: 'sess-remote',
+    bot: expect.objectContaining({ name: 'Remote Task' }),
+  });
+  expect(await call('call-command', { type: 'resume', sessionId: 'sess-remote', wakeEpoch: 7 })).toEqual({
+    ok: true,
+  });
+  expect(receivedCommands.at(-1)).toEqual({ type: 'resume', sessionId: 'sess-remote', wakeEpoch: 7 });
+  expect(await call('call-command', { type: 'resume', sessionId: 'sess-remote' })).toEqual({ ok: true });
+  expect(receivedCommands.at(-1)).toEqual({ type: 'resume', sessionId: 'sess-remote' });
 });

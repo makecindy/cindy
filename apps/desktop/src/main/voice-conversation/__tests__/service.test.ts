@@ -901,3 +901,20 @@ it('keeps the replacement speech input current when wake overtakes an unfinished
   await vi.waitFor(() => expect(replacement.appendAudio).toHaveBeenCalled());
   await service.end(1);
 });
+
+it('restores input on wake even when the call was muted when it fell asleep', async () => {
+  const { service, deps } = fixture();
+  await service.start(1, selection);
+  await service.setInputMuted(1, selection.callId, true);
+
+  await service.setCallSleeping(1, selection.callId, true);
+  await service.setCallSleeping(1, selection.callId, false);
+
+  expect(deps.createProvider).toHaveBeenCalledTimes(2);
+  expect(isVoiceConversationSleeping()).toBe(false);
+  const current = await service.setCallSleeping(1, selection.callId, false);
+  const replacement = await deps.createProvider.mock.results.at(-1)!.value;
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, current.inputGeneration);
+  await vi.waitFor(() => expect(replacement.appendAudio).toHaveBeenCalled());
+  await service.end(1);
+});

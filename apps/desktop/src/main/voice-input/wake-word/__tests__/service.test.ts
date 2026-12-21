@@ -719,7 +719,30 @@ describe('WakeWordService', () => {
       sessionId: 'session-1',
       phrase: expect.any(String),
       detectedAt: expect.any(Number),
+      epoch: expect.any(Number),
     });
+  });
+
+  it('authorizes a resume only from the epoch that produced the detection and drops it on invalidation', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const epoch = service.getStatus().epoch;
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+    service.setPaused('voice-call', true);
+    expect(service.consumeWakeResume(epoch)).toBe(false);
+
+    service.setPaused('voice-call', false);
+    await vi.advanceTimersByTimeAsync(250);
+    const reactivated = service.getStatus().epoch;
+    expect(reactivated).toBeGreaterThan(epoch);
+    service.authorizeWakeResume(reactivated);
+    expect(service.consumeWakeResume(epoch)).toBe(false);
+    expect(service.consumeWakeResume(reactivated)).toBe(true);
+    expect(service.consumeWakeResume(reactivated)).toBe(false);
   });
 
   it('excludes cloud-shadowed companions from wake targets', async () => {
