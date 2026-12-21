@@ -469,6 +469,33 @@ test('an object whose alias is missing but whose share has an Agent-Net host rou
   assert.ok(healed.calls.includes('route:member:share-1:m1:pause'), healed.calls.join());
 });
 
+test('revoking an unaliased link refreshes a missing owner list first and never treats an unknown list as a legacy share', async () => {
+  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k' } as AgentNetSharingRoute;
+  const key = `invitations:${linkId}`;
+  for (const owned of ['share-1', 'share-legacy', null] as const) {
+    let loaded = false;
+    const f = harness({}, {
+      ownedShareOf: (category, id) => loaded ? f.state.owned.get(`${category}:${id}`) ?? null : undefined,
+      refresh: async reason => { f.calls.push(`refresh:${reason}`); loaded = true; },
+    });
+    f.state.stored.set('share-1', route);
+    if (owned) f.state.owned.set(key, owned);
+    const run = commit(f.local, { action: 'revoke-link', linkId });
+    if (owned === 'share-1') await assert.rejects(run, code('UNSUPPORTED_CAPABILITY'));
+    else await run;
+    assert.equal(f.calls.filter(call => call === 'refresh:management').length, 1, f.calls.join());
+    assert.equal(f.calls.some(call => call.startsWith('api:revoke')), owned !== 'share-1', f.calls.join());
+  }
+  const stuck = harness({}, { ownedShareOf: () => undefined });
+  stuck.state.stored.set('share-1', route);
+  await assert.rejects(commit(stuck.local, { action: 'revoke-link', linkId }), code('DEVICE_LINK_NOT_CONNECTED'));
+  assert.ok(!stuck.calls.some(call => call.startsWith('api:') || call.startsWith('route:')), stuck.calls.join());
+  const aliased = harness({}, { ownedShareOf: () => undefined });
+  aliased.state.stored.set('share-1', { ...route, aliases: { invitations: [linkId] } });
+  await commit(aliased.local, { action: 'revoke-link', linkId });
+  assert.ok(!aliased.calls.includes('refresh:management') && aliased.calls.some(call => call.startsWith('route:revoke')), aliased.calls.join());
+});
+
 test('an aliased write hands the caller, lease and route check to the Agent-Net dispatch', async () => {
   for (const [raw, swap] of [
     [{ action: 'approve', requestId: 'r1' }, false],
@@ -494,12 +521,13 @@ test('an aliased write hands the caller, lease and route check to the Agent-Net 
 });
 
 test('a write through the Agent-Net alias store reports the caller, lease or owner failure itself, not a scope change', async () => {
-  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k', aliases: { requests: ['r1'], invitations: [linkId] } } as AgentNetSharingRoute;
+  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k', aliases: { requests: ['r1'], invitations: [linkId], members: ['m1'] } } as AgentNetSharingRoute;
   const encrypted = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' } as AgentNetSharingRoute;
   const cases: Array<[string, Record<string, unknown>, AgentNetSharingRoute | null]> = [
     ['aliased revoke-link', { action: 'revoke-link', linkId }, null],
     ['aliased approve', { action: 'approve', requestId: 'r1' }, null],
     ['aliased reject', { action: 'reject', requestId: 'r1' }, null],
+    ['aliased set-member', { action: 'set-member', memberId: 'm1', status: 'pause' }, null],
     ['encrypted create-link', { action: 'create-link', providerId: 'openai' }, encrypted],
     ['legacy create-link card', { action: 'create-link', providerId: 'openai' }, null],
   ];
@@ -528,7 +556,8 @@ test('a write through the Agent-Net alias store reports the caller, lease or own
             if (label === 'legacy create-link card') lose();
             return 'card-legacy';
           },
-          scoped: () => ({ createLink: dispatch('create'), revokeLink: dispatch('revoke'), approve: dispatch('approve'), reject: dispatch('reject') }) as unknown as ProviderShareApi,
+          scoped: () => ({ createLink: dispatch('create'), revokeLink: dispatch('revoke'), approve: dispatch('approve'), reject: dispatch('reject'),
+            setMember: dispatch('member') }) as unknown as ProviderShareApi,
           rememberService: () => undefined,
         };
       } } });

@@ -36,9 +36,9 @@ export const PROVIDER_SHARE_OWNER_WRITE_HOST_NOTES = {
   linkRouteStable: '路由按完整来源比对（版本、区域、服务器、网络、根公钥、宿主设备、类型和资源），同版本换中继也算变化；取身份卡期间已选路由或 Agent-Net 状态变化时，别名 API 的 scope 核对会以 ProviderShareScopeChangedError 拒绝，与桌面 scope 里 agentNetSelectionKey 变化时一致，不签出与当前路由不符的链接；发请求那一刻的核对也包含这一项。',
   aliasedWrites: 'revoke-link、approve、reject、set-member 的对象有 Agent-Net 别名时（O3、O1）改走 createProviderShareAliasApi 的 scoped 路由，加密专用时也允许；approve 由别名 API 登记 members 别名并核对 shareId。没有别名时仍走服务器旧路由，加密专用时拒绝。路由在端口调用时（准入刷新之后）选定，发请求前再比对；别名 API 自己再查一次别名时，查不到或查到别的路由都拒绝，旧路由一律不可用，不依赖装配让两处别名视图一致。',
   memberCommitByRoute: 'Agent-Net 成员的 set-member 由 Host 列表权威按路由出 authorityCommit（ShareOwnerHandle.captureMemberCommit(memberId, route)，接 4c-2 列表合并 Core 的同名能力），与桌面 captureAgentNetProviderShareMemberCommit 一致；服务器旧路由仍按 :legacy 列表键。',
-  aliasMissing: '别名缺失时不回落：对象没有别名，但属主完整列表里它所在的分享在本机保险库有 Agent-Net 宿主路由时，拒绝而不走服务器旧路由。准入刷新会经 4c-2 列表合并按行补登别名，所以这项核对只在准入之后、选路由和发请求时做，只有补登也失败（hold、写权交接）时才会拒绝，下一次刷新成功后即可重试。',
+  aliasMissing: '别名缺失时不回落：对象没有别名，但属主完整列表里它所在的分享在本机保险库有 Agent-Net 宿主路由时，拒绝而不走服务器旧路由。准入刷新会经 4c-2 列表合并按行补登别名，所以这项核对只在准入之后、选路由和发请求时做，只有补登也失败（hold、写权交接）时才会拒绝，下一次刷新成功后即可重试。revoke-link 的准入不刷新列表，所以对象没有别名且属主还没有完整列表时，先按 management 刷新一次；刷新后仍没有完整列表（ownedShareOf 返回 undefined）就报 DEVICE_LINK_NOT_CONNECTED，不当作“不在列表里”而回落服务器。',
   linkDispatchCheck: 'create-link 和按别名分流的写操作都把发起方、写入租约、属主运行时和路由稳定的核对合成一个检查，既交给别名 API 在取身份卡之后核对，也交给 ownerLinks.aliasPorts(check)。装配时这个 check 要传给 createHostAgentNetShareRoutes 的 check（Agent-Net 请求在 fetch 发出前核对、读写保险库前核对），并绑定到旧路由 legacy.createLink 调用 Host 写 API createLink(input, check)，在服务器客户端真正发出前再核对一次。aliasPorts 每次调用都要用这次的 check 新建别名库实例，不能复用构造时固定了 check 的实例；agentNet.selectedRoute 和 aliasPorts 的 selectedRoute 要接同一个来源。',
-  dispatchErrorCode: 'Agent-Net 别名库把 check 折进 captureScope().isCurrent()，共享 API 在 check 失败时只会报 ProviderShareScopeChangedError。走别名的写（create-link 与 revoke-link、approve、reject）收到这个错误时重跑发起方、写入租约和属主运行时的核对，失败就抛回那次核对自己的错误，与旧路由 dispatchCheck 一致；这些都还在时保留 ProviderShareScopeChangedError（真实的账号、区域或 Agent-Net 选择变化，含 linkRouteStable 里的路由变化）。',
+  dispatchErrorCode: 'Agent-Net 别名库把 check 折进 captureScope().isCurrent()，共享 API 在 check 失败时只会报 ProviderShareScopeChangedError。走别名的写（create-link 与 revoke-link、approve、reject、set-member）收到这个错误时重跑发起方、写入租约和属主运行时的核对，失败就抛回那次核对自己的错误，与旧路由 dispatchCheck 一致；这些都还在时保留 ProviderShareScopeChangedError（真实的账号、区域或 Agent-Net 选择变化，含 linkRouteStable 里的路由变化）。',
 } as const;
 
 export interface ProviderShareOwnerWriteRuntime {
@@ -48,7 +48,7 @@ export interface ProviderShareOwnerWriteRuntime {
   markActive(): void;
   captureMemberWrite(memberId: string): () => void;
   captureMemberCommit(memberId: string, route: AgentNetSharingRoute | null): ReturnType<ProviderShareAliasPorts['captureMemberCommit']>;
-  ownedShareOf(category: ProviderShareAliasCategory, id: string): string | null;
+  ownedShareOf(category: ProviderShareAliasCategory, id: string): string | null | undefined;
   applyLinkRevocation: ProviderShareOwnerWritePorts['applyLinkRevocation'];
   applyRequestDecision: ProviderShareOwnerWritePorts['applyRequestDecision'];
   applyMemberChange: ProviderShareOwnerWritePorts['applyMemberChange'];
@@ -148,13 +148,25 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
     const target = aliasTarget(command);
     const aliased = target ? agentNet.alias(...target) as AgentNetSharingRoute | null : null;
     if (!aliased) {
-      const shareId = admitted && target ? sources.owner?.()?.ownedShareOf(...target) : null;
-      if (shareId && agentNet.route(shareId)) unsupported();
+      if (admitted && target) {
+        const shareId = sources.owner?.()?.ownedShareOf(...target);
+        if (shareId === undefined) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share authority unavailable');
+        if (shareId && agentNet.route(shareId)) unsupported();
+      }
       if (!agentNet.allowsLegacy()) unsupported();
       return null;
     }
     requireOwnerLinks();
     return aliased;
+  }
+
+  async function ownerListForUnaliased(command: ProviderShareOwnerWriteCommand, owner: ProviderShareOwnerWriteRuntime, current: () => void) {
+    const target = aliasTarget(command);
+    if (!target || sources.agentNet?.alias(...target) || owner.ownedShareOf(...target) !== undefined) return;
+    const assertOwner = sources.captureOwner();
+    await owner.refresh('management');
+    assertOwner();
+    current();
   }
 
   function requireSources(command: ProviderShareOwnerWriteCommand) {
@@ -251,8 +263,9 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
         return target ? precise(() => aliasedApi(beforeDispatch, target).reject(requestId)) : requireApi().reject(requestId, beforeDispatch);
       },
       setMember: (memberId, status) => {
-        const { target, beforeDispatch } = guarded();
-        return target ? aliasedApi(beforeDispatch, target).setMember(memberId, status) : requireApi().setMember(memberId, status, beforeDispatch);
+        const { target, beforeDispatch, precise } = guarded();
+        return target ? precise(() => aliasedApi(beforeDispatch, target).setMember(memberId, status))
+          : requireApi().setMember(memberId, status, beforeDispatch);
       },
       applyLinkRevocation: linkId => { assertCurrent(); owner.applyLinkRevocation(linkId); },
       applyRequestDecision: requestId => { assertCurrent(); owner.applyRequestDecision(requestId); },
@@ -290,6 +303,7 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
             const writePorts = ports(owner, cleanup, current, () => writeRoute(command, true));
             await admitProviderShareCommand(command.action, false, current, writePorts.requireRunning,
               () => sources.captureOwner(), () => owner.refresh('management'), () => owner.requireComplete());
+            await ownerListForUnaliased(command, owner, current);
             const result = await executeProviderShareOwnerWriteCommand(command, writePorts, cleanup);
             check();
             return result;

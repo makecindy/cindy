@@ -148,7 +148,8 @@ export function hostProviderShareOwnerRuntime(owner: ShareOwnerHandle): Provider
     },
     captureMemberCommit: (memberId, route) => owner.captureMemberCommit(memberId, route),
     ownedShareOf(category, id) {
-      const listed = owner.complete() ?? [];
+      const listed = owner.complete();
+      if (!listed) return undefined;
       const share = listed.find(row => category === 'members' ? row.members.some(member => member.memberId === id)
         : category === 'requests' ? row.requests.some(request => request.requestId === id)
           : row.links?.some(link => link.linkId === id) || row.requests.some(request => request.linkId === id));
