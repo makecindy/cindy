@@ -165,7 +165,7 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
         async request(path, options) {
           if (!options.isCurrent()) throw new ProviderShareScopeChangedError();
           beforeDispatch();
-          try { return await routes.request(route, path, options); } catch (error) { failed(error); }
+          try { return await routes.request(route, path, options, beforeDispatch); } catch (error) { failed(error); }
         },
       });
       return { routes, ports: { ...ports, scoped: relay } satisfies ProviderShareAliasPorts };

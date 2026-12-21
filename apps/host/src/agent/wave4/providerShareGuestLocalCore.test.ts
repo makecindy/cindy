@@ -372,7 +372,7 @@ function agentNetFixture(options: { allowLegacy?: boolean; member?: HostAgentNet
     'POST /api/device-link/provider-shares/requests/request-9/withdraw': {},
     'POST /api/device-link/provider-shares/received/member-9/leave': {},
   };
-  const relay = { served: (_path: string) => {}, failure: undefined as unknown };
+  const relay = { served: (_path: string) => {}, prepare: async () => {}, failure: undefined as unknown };
   let vaultLive = true;
   const port = {
     allowLegacy: () => network.allowLegacy(),
@@ -380,8 +380,10 @@ function agentNetFixture(options: { allowLegacy?: boolean; member?: HostAgentNet
       const routes = open(() => { if (!vaultLive) throw createIpcError('PRECONDITION_FAILED', 'held'); check(); });
       return {
         ...routes,
-        async request(route: AgentNetSharingRoute, requestPath: string, init: { method: string }) {
+        async request(route: AgentNetSharingRoute, requestPath: string, init: { method: string }, beforeSend?: () => void) {
           check();
+          await relay.prepare();
+          beforeSend?.();
           relayed.push(`relay ${init.method} ${requestPath} ${route.resourceId}`);
           relay.served(requestPath);
           if (relay.failure) throw relay.failure;
@@ -518,5 +520,16 @@ test('a vault the writer no longer holds refuses before the relay request', asyn
   const f = fixture({ agentNet: () => a.port });
   a.holdVault();
   await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) })), code('PRECONDITION_FAILED'));
+  assert.deepEqual(a.relayed, []);
+});
+
+test('a caller change while the relay client prepares the request still stops it before it is sent', async t => {
+  const a = agentNetFixture();
+  t.after(a.cleanup);
+  const f = fixture({ agentNet: () => a.port });
+  let preparing = false;
+  a.relay.prepare = async () => { preparing = true; await Promise.resolve(); };
+  await assert.rejects(commit(await f.prepare({ action: 'send-request', link: a.link(relayRoute) }),
+    () => { if (preparing) throw createIpcError('PRECONDITION_FAILED', 'document retired'); }), code('PRECONDITION_FAILED'));
   assert.deepEqual(a.relayed, []);
 });

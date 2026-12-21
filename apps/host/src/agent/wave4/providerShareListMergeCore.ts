@@ -35,7 +35,7 @@ export interface ProviderShareListAgentNet {
   read(route: AgentNetSharingRoute, path: string, signal: AbortSignal): Promise<unknown>;
   rememberHost(shareId: string, origin: AgentNetSharingRoute): AgentNetSharingRoute | null;
   rememberGuest(route: AgentNetSharingRoute, memberId: string): AgentNetSharingRoute | null;
-  rememberAliases(route: AgentNetSharingRoute, aliases: Aliases): void;
+  rememberAliases(route: AgentNetSharingRoute, aliases: (latest: AgentNetSharingRoute) => Aliases): void;
   retireGuest(shareId: string): void;
 }
 
@@ -62,7 +62,7 @@ function applyMemberChange(shares: readonly ProviderShareOwned[], member: Provid
 }
 
 function unreadableVault(error: unknown): boolean {
-  return error instanceof Error && error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE';
+  return error instanceof Error && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE' || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
 }
 
 export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
@@ -88,12 +88,13 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     let net = deps.agentNet?.(assertListScope) ?? null;
     let legacyAllowed = net ? net.allowsLegacy() : !deps.encryptedSharing();
     let selected: AgentNetSharingRoute | null = null, known: readonly AgentNetSharingRoute[] = [], services: readonly AgentNetSharingRoute[] = [];
+    let vaultSkipped = false;
     if (net) {
       try { selected = net.selected(); known = net.known(); services = net.services(); }
       catch (error) {
         assertListScope();
         if (!received || !unreadableVault(error) || !net.allowsLegacy()) throw error;
-        net = null; selected = null; known = []; services = []; legacyAllowed = true;
+        net = null; selected = null; known = []; services = []; legacyAllowed = true; vaultSkipped = true;
       }
     }
     const hostedHere = (route: AgentNetSharingRoute) => !route.memberId && !route.guest && route.hostDeviceId === net?.device();
@@ -137,12 +138,12 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
       let route = known.find(item => item.resourceId === row.shareId) ?? null;
       if (!received && row.hostDeviceId === net.device()) route = net.rememberHost(row.shareId, resourceRoute(source.route, row.shareId, row.hostDeviceId));
       else if (received && row.memberId) route = net.rememberGuest(resourceRoute(source.route, row.shareId, row.hostDeviceId ?? ''), row.memberId);
-      if (route) net.rememberAliases(route, {
+      if (route) net.rememberAliases(route, latest => ({
         members: row.memberId ? [row.memberId] : row.members?.map(member => member.memberId) ?? [],
-        requests: row.requests?.map(request => request.requestId) ?? route.aliases?.requests ?? [],
-        invitations: [...new Set([...route.aliases?.invitations ?? [], ...row.requests?.flatMap(request => request.linkId ? [request.linkId] : []) ?? [],
+        requests: row.requests?.map(request => request.requestId) ?? latest.aliases?.requests ?? [],
+        invitations: [...new Set([...latest.aliases?.invitations ?? [], ...row.requests?.flatMap(request => request.linkId ? [request.linkId] : []) ?? [],
           ...row.links?.flatMap(link => link.linkId ? [link.linkId] : []) ?? []])],
-      });
+      }));
     };
     const complete = (i: number, input: Settled) => {
       assertListScope();
@@ -283,7 +284,8 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
     }
     const confirmed = new Set([...usable].filter(key => !failed.has(key)));
     const hasUnavailable = failed.size > 0 || unavailableSources.size > 0;
-    const authorityIncomplete = discoveryPending || hasUnavailable;
+    const authorityIncomplete = discoveryPending || hasUnavailable || vaultSkipped;
+    if (vaultSkipped) retryAfterMs = Math.min(retryAfterMs, 5_000);
     const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received, shareIds,
       incomplete: authorityIncomplete, unavailableSources, isCurrent: authorityCurrent });
     const refused = new Set<string>();
@@ -313,12 +315,12 @@ export function createProviderShareListMerge(deps: ProviderShareListMergeDeps) {
       }
     }
     assertListScope();
-    if (received && active.length > 0 && active.every(({ i }) => values[i].status === 'fulfilled')) onFresh?.();
+    if (received && !vaultSkipped && active.length > 0 && active.every(({ i }) => values[i].status === 'fulfilled')) onFresh?.();
     return { shares: [...rows.values()], unavailableShareIds: [...unavailable], shareBudgets, authorityCurrent,
       authoritySource: (shareId: string) => owners.get(shareId),
       authorityConfirmed: (sourceKey: string) => confirmed.has(sourceKey),
       ...authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained] } : {},
-      ...hasUnavailable ? { retryAfterMs } : {} };
+      ...hasUnavailable || vaultSkipped ? { retryAfterMs } : {} };
   }
 
   function invalidate(received: boolean): void {
@@ -404,7 +406,10 @@ export function providerShareListAgentNet(input: ProviderShareListAgentNetInput)
       rememberHost: (shareId, origin) => write(() => routes.remember({ ...origin, kind: 'provider-share', resourceId: shareId, guest: undefined }),
         () => stored(shareId)),
       rememberGuest: (route, memberId) => write(() => routes.rememberGuest(route, memberId), () => stored(route.resourceId)),
-      rememberAliases: (route, aliases) => write(() => { routes.remember({ ...route, aliases: { ...route.aliases, ...aliases } }); }, () => {}),
+      rememberAliases: (route, aliases) => write(() => {
+        const latest = stored(route.resourceId) ?? route;
+        routes.remember({ ...latest, aliases: { ...latest.aliases, ...aliases(latest) } });
+      }, () => {}),
       retireGuest: shareId => write(() => routes.retireGuest('provider-share', shareId), () => {}),
     };
   };

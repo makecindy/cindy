@@ -33,7 +33,7 @@ interface Fake {
   selected: AgentNetSharingRoute | null;
   legacy: boolean;
   active: boolean;
-  unreadable: boolean;
+  unreadable: boolean | string;
   replies: Map<string, () => Promise<unknown>>;
   reads: string[];
   writes: string[];
@@ -51,13 +51,16 @@ function fakeNet(fake: Fake): ProviderShareListAgentNet {
     selected: () => fake.selected,
     active: () => fake.active,
     allowsLegacy: () => fake.legacy,
-    known: () => { if (fake.unreadable) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE'); return [...fake.known]; },
+    known: () => { if (fake.unreadable) throw new Error(typeof fake.unreadable === 'string' ? fake.unreadable : 'AGENT_NET_SHARING_VAULT_UNREADABLE'); return [...fake.known]; },
     services: () => fake.services,
     hosts: target => !target.memberId && !target.guest && target.hostDeviceId === DEVICE,
     read: async target => { fake.reads.push(target.server); return fake.replies.get(target.server)!(); },
     rememberHost: (shareId, at) => { fake.writes.push('host ' + shareId); return store({ ...at, resourceId: shareId }); },
     rememberGuest: (target, memberId) => { fake.writes.push('guest ' + target.resourceId + ' ' + memberId); return store({ ...target, memberId, guest: true }); },
-    rememberAliases: (target, aliases) => { fake.writes.push('aliases ' + target.resourceId + ' ' + JSON.stringify(aliases)); store({ ...target, aliases }); },
+    rememberAliases: (target, aliases) => {
+      const next = aliases(fake.known.find(item => item.resourceId === target.resourceId) ?? target);
+      fake.writes.push('aliases ' + target.resourceId + ' ' + JSON.stringify(next)); store({ ...target, aliases: next });
+    },
     retireGuest: shareId => { fake.writes.push('retire ' + shareId); const at = fake.known.find(item => item.resourceId === shareId); if (at) at.retired = true; },
   };
 }
@@ -319,4 +322,46 @@ test('a list read never creates the sharing vault while writes are held, and cre
   writable = true;
   await assert.rejects(merge.aggregate(true, async () => ({ shares: [] }), { isCurrent: () => true }), error => error instanceof ProviderShareListUnavailableError);
   assert.deepEqual([fs.existsSync(vault), asked.length > 0], [true, true]);
+});
+
+test('a received list that skipped an unreadable or unavailable vault stays incomplete and never confirms freshness', async () => {
+  for (const unreadable of [true, 'AGENT_NET_SHARING_VAULT_UNAVAILABLE']) {
+    const { list, setLegacy } = setup({ unreadable });
+    setLegacy({ shares: [received('legacy')] });
+    let fresh = 0;
+    const result = await list(true, () => { fresh++; });
+    assert.deepEqual([result.shares.map(share => share.shareId), result.authorityIncomplete, fresh], [['legacy'], true, 0], String(unreadable));
+    assert.equal(typeof result.retryAfterMs, 'number');
+  }
+});
+
+test('an alias write retried after a vault race merges into the reloaded route instead of the stale one', async () => {
+  let conflicts = 1;
+  const stored = new Map<string, AgentNetSharingRoute>([['a', route('https://relay-a.test', 'a', { memberId: 'm-a', guest: true,
+    aliases: { invitations: ['old'] } })]]);
+  const open = () => ({
+    routes: () => [...stored.values()],
+    services: () => [origin('https://relay-a.test')],
+    pinnedMember: () => null,
+    request: async () => ({ shares: [received('a')] }),
+    remember: (next: AgentNetSharingRoute) => {
+      if (conflicts-- > 0) {
+        const current = stored.get(next.resourceId)!;
+        stored.set(next.resourceId, { ...current, aliases: { ...current.aliases, invitations: ['old', 'concurrent'] } });
+        throw new Error('AGENT_NET_SHARING_VAULT_CHANGED');
+      }
+      stored.set(next.resourceId, next);
+      return next;
+    },
+    rememberGuest: (next: AgentNetSharingRoute) => stored.get(next.resourceId) ?? next,
+    retireGuest: () => {},
+    seedPersisted: () => true,
+    persistSeed: () => {},
+  }) as unknown as ReturnType<Parameters<typeof providerShareListAgentNet>[0]['open']>;
+  const agentNet = providerShareListAgentNet({ open, device: () => DEVICE, writable: () => true, assertWritable: () => {},
+    network: { service: () => null, encryptedActive: () => false, allowLegacy: () => false } });
+  const merge = createProviderShareListMerge({ authorityOwnerKey: () => 'o', ownerScopeKey: () => 'o', endpoint: () => 'e',
+    encryptedSharing: () => false, agentNet, log: { warn: () => {} } });
+  await merge.aggregate(true, async () => ({ shares: [] }), { isCurrent: () => true });
+  assert.deepEqual(stored.get('a')?.aliases?.invitations, ['old', 'concurrent']);
 });
