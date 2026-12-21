@@ -964,8 +964,8 @@ import { getDirDepositVault, getSaveDepositVault, isPathInsideDir } from './dirD
 import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
 import {
   clearStalePluginPageActivityOnKeyChange,
+  readPluginSessionInstallationKey,
   resolvePluginSessionCleanupKey,
-  resolvePluginSessionInstallationKey,
 } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import {
@@ -4515,14 +4515,7 @@ function getPluginMarketLedger(): PluginMarketLedger {
 }
 
 export function getPluginSessionInstallationKey(ghost: InstalledGhost): string | undefined {
-  return resolvePluginSessionInstallationKey(
-    ghost,
-    (target) => getPluginMarketLedger().lookupInstallationForAuthorization(target),
-    (dir) => {
-      const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
-      return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
-    },
-  );
+  return readPluginSessionInstallationKey(ghost, getPluginMarketLedger);
 }
 
 export function getPluginSessionCleanupKey(ghost: InstalledGhost): string | undefined {

@@ -1,4 +1,5 @@
 import { dispatchPluginTaskOrigin, type NativeTaskOrigin } from './pluginTaskOriginCore.js';
+import { createHostPluginPageViews } from './pluginPageTasksCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { Session, McpProvider } from '@cindy/maker-core';
@@ -293,7 +294,16 @@ export function createHostPluginGateway(options: GatewayOptions) {
     run: registry.runPluginSurfaceTool,
     log: (message, fields) => answerLog.debug(message, fields),
   }, answerScope);
-  const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(), () => readDeviceLinkModelSelectionOrigin() === 'owner');
+  const pageViews = createHostPluginPageViews({
+    getGhost: id => runtime.getGhost(id),
+    ledgerPath: runtime.root('plugin-market', 'ledger.v1.json'),
+    readHostUi: id => registry.readPluginHostUi(id),
+    currentOwner: () => (runtime.current() && database && database === getCurrentDbClientSnapshot() ? database : undefined),
+    revision: config => host.serverRevision(config),
+  });
+  const unbindPageViews = runtime.bindPluginPageViews(pageViews.resolve);
+  const invokeMcpApp = createNodeMcpAppInvoker(host, () => runtime.assertCurrent(),
+    () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
     maintenanceActiveCount: () => (closed ? (closeSettled && inFlight === 0 ? 0 : null) : inFlight),
@@ -361,6 +371,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     releaseCaller: (caller: string) => host.releaseCaller(caller),
     async close() {
       closed = true;
+      unbindPageViews();
       let ok = false;
       try {
         await host.reset();

@@ -22,7 +22,7 @@ import type {
   PluginTargetRequest,
   PluginTargetView,
 } from '../../../desktop/src/shared/pluginTargets.js';
-import type { PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import type { PluginPageTaskView, PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { getGhostControlPointInfo } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.js';
 import {
   orgImProviderOf,
@@ -136,6 +136,12 @@ export interface HostPluginPipeTasksPorts {
     hidden: boolean,
     assertWritable: () => void,
   ): Promise<PluginTaskView>;
+  canPage?(): boolean;
+  page?(
+    pluginId: string,
+    request: Extract<PluginTaskRequest, { kind: 'createPage' | 'updatePage' }>,
+    assertWritable: () => void,
+  ): Promise<PluginPageTaskView>;
 }
 
 export interface HostPluginPipeQueryPorts {
@@ -559,6 +565,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable'); }
       const canDispatch = Boolean(ports.tasks.dispatch && ports.tasks.canDispatch?.() && ctx.canWrite());
       const canCreate = Boolean(ports.tasks.create && ports.tasks.canCreate?.() && ctx.canWrite());
+      const canPage = Boolean(ports.tasks.page && ports.tasks.canPage?.() && ctx.canWrite());
       return {
         ok: true,
         data: {
@@ -568,6 +575,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
             ...HOST_PLUGIN_TASK_OPERATIONS,
             ...(canCreate ? ['create' as const] : []),
             ...(canDispatch ? ['send' as const, 'cancel' as const] : []),
+            ...(canPage ? ['createPage' as const, 'updatePage' as const] : []),
           ],
           targets: ['own-plugin-local-session'],
           maxPageSize: 100,
@@ -638,6 +646,12 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         case 'setHidden':
           assertWritable();
           data = await ports.tasks.setHidden(id, payload.taskId, payload.hidden, assertWritable);
+          break;
+        case 'createPage':
+        case 'updatePage':
+          assertWritable();
+          if (!ports.tasks.page) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Plugin page tasks are unavailable');
+          data = await ports.tasks.page(id, payload, assertWritable);
           break;
         default:
           throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');

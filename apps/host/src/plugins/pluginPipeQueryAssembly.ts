@@ -2,6 +2,7 @@ import { createTaskPermissionBinding } from './pluginTaskPermissionCore.js';
 import type { PluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createPluginTaskDispatch, projectObservedRun, taskRunSettled } from './pluginTaskDispatchCore.js';
 import { preparePluginTaskCreation, type HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import { preparePluginPageTask } from './pluginPageTasksCore.js';
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -37,7 +38,7 @@ import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ip
 import { listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
-import type { PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
+import type { PluginPageBinding, PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createHostPluginPipeQueryCore, type HostPluginPipeQueries } from './pluginPipeQueryCore.js';
 import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 
@@ -55,6 +56,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
   hostRequests: HostPluginHostRequestPorts;
+  pageViews?(): ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
 }
 
 type StoredPluginTaskRun = PluginTaskRun & {
@@ -766,6 +768,28 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           if (view.hidden !== hidden) throw new PluginTaskError('REVISION_CONFLICT', 'Task visibility changed', true);
           return view;
         });
+      },
+      canPage: () => Boolean(deps.pageViews?.() && availableExecution()?.sessionPatched),
+      page(pluginId, request, assertWritable) {
+        const execution = deps.execution();
+        const resolve = deps.pageViews?.();
+        const sessionPatched = execution?.sessionPatched;
+        if (!execution || !resolve || !sessionPatched) {
+          throw new PluginTaskError('HOST_NOT_READY', 'Plugin page tasks are unavailable', true);
+        }
+        const admit = execution.capture();
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          admit();
+          if (deps.execution() !== execution || deps.pageViews?.() !== resolve) {
+            throw new PluginTaskError('PERMISSION_DENIED', 'Plugin page owner changed');
+          }
+        });
+        const run = preparePluginPageTask({
+          pluginId, request, client, check,
+          pages: { resolve, sessionCreated: id => execution.sessionCreated(id), sessionPatched },
+        });
+        return serializeWrite(run);
       },
     },
   });
