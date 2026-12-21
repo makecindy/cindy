@@ -279,6 +279,7 @@ import { ConversationSearchFilterSheet } from '@/session/ConversationSearchFilte
 import {
   cachedHomeSearchOrigins,
   homeSearchDeviceIdentity,
+  homeSearchProjectsReady,
   conversationSearchAllowsLocalWrites,
   conversationSearchOriginsFromDeviceModels,
   createHomeSearchSessionFilter,
@@ -2711,7 +2712,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     retainedState: viewSession,
     origins: searchOrigins,
     projects: searchProjects,
-    projectsReady: deviceIdentityCacheReady && hasSyncedOnce,
+    projectsReady: homeSearchProjectsReady({ deviceIdentityCacheReady, hasSyncedOnce, directoryBudgetObservedExpired }),
     projectAliases,
     pluginSources: pluginFilter,
   });

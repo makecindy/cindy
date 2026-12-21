@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { observeDirectoryBudgetExpiry } from '@/device-link/devices';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import { remoteSessionStore as store } from '@/session/remoteSessionStore';
 import { HomeViewSession } from '@/session/homeViewSession';
@@ -11,6 +12,7 @@ import {
   conversationSearchOriginsFromDeviceModels,
   createHomeSearchSessionFilter,
   homeSearchDeviceIdentity,
+  homeSearchProjectsReady,
   listConversationSearchProjects,
   nextConversationSearchProjectSelection,
   searchConversationsAcrossDevices,
@@ -160,7 +162,12 @@ describe('Home project selection across device directories', () => {
     });
     const projects = listConversationSearchProjects(sessions,
       new Set([...origins, ...cached].map(origin => origin.deviceId)), undefined, deviceScope);
-    await act(async () => root.render(<Probe retainedState={retainedState} projects={projects} origins={origins} projectsReady />));
+    const projectsReady = homeSearchProjectsReady({
+      deviceIdentityCacheReady: true, hasSyncedOnce: true, directoryBudgetObservedExpired: false,
+    });
+    await act(async () => root.render(
+      <Probe retainedState={retainedState} projects={projects} origins={origins} projectsReady={projectsReady} />,
+    ));
     const visible = () => {
       const sessionFilter = createHomeSearchSessionFilter([...origins, ...cached], {}, Date.now(), {
         projects: search.physicalProjectSelection, projectOptions: projects, deviceScope,
@@ -183,6 +190,40 @@ describe('Home project selection across device directories', () => {
     act(() => search.setQuery(''));
     expect(view.visible()).toEqual(['x']);
   }
+
+  it.each([
+    { phase: 'render observes expiry', expired: false, hasSyncedOnce: true },
+    { phase: 'response arrives out of budget', expired: true, hasSyncedOnce: true },
+    { phase: 'timer retires the directory first', expired: true, hasSyncedOnce: false },
+  ])('retains the physical project when $phase', async ({ expired, hasSyncedOnce }) => {
+    (await refresh(full, true)).toggle();
+    const interim = await refresh(partial, false);
+    expect(interim.visible()).toEqual(['x']);
+    expect(search.projectSelection).toEqual(['current:/repo']);
+
+    const budget = expired ? { expired } : { expired, wallUntil: 1000, monoUntil: 1000 };
+    const directoryBudgetObservedExpired = observeDirectoryBudgetExpiry(budget, 1001, 999);
+    expect(directoryBudgetObservedExpired).toBe(true);
+    const projectsReady = homeSearchProjectsReady({
+      deviceIdentityCacheReady: true, hasSyncedOnce, directoryBudgetObservedExpired,
+    });
+    await act(async () => root.render(
+      <Probe retainedState={retainedState} projects={[]} origins={[]} projectsReady={projectsReady} />,
+    ));
+    expect(search.physicalProjectSelection).toEqual(['legacy:/repo']);
+    expect(search.scopedOrigins).toEqual([]);
+    act(() => search.setQuery('needle'));
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(search.results).toEqual([]);
+
+    const restored = await refresh(full, true);
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(search.scopedOrigins.map(origin => origin.deviceId)).toEqual(['legacy']);
+    expect(search.results.map(result => result.session.id)).toEqual(['x']);
+    act(() => search.setQuery(''));
+    expect(restored.visible()).toEqual(['x']);
+    expect(invoke).not.toHaveBeenCalled();
+  });
 
   it.each(['complete', 'partial'])('keeps a project selected in the %s roster across refreshes', async timing => {
     const initial = await refresh(full, true);

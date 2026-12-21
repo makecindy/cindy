@@ -89,6 +89,14 @@ interface HomeSearchDeviceScope {
   identity?: DeviceIdentityIndex;
 }
 
+export function homeSearchProjectsReady(input: {
+  deviceIdentityCacheReady: boolean;
+  hasSyncedOnce: boolean;
+  directoryBudgetObservedExpired: boolean;
+}): boolean {
+  return input.deviceIdentityCacheReady && input.hasSyncedOnce && !input.directoryBudgetObservedExpired;
+}
+
 export function homeSearchDeviceIdentity(devices: readonly MobileHomeDeviceLike[], sessions: readonly MobileHomeSessionLike[]) {
   return buildDeviceIdentity(devices, sessions.flatMap(session =>
     !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source) ? [] :
