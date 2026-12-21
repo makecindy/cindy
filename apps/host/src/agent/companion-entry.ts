@@ -5,7 +5,8 @@ import type { RemoteResourceHostContext, RemoteResourceProvider } from '../../..
 import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botProfiles, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botProfileVersions, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botInvitationProgress, type BotInvitationProgress } from '../../../desktop/src/shared/botInvitation.js';
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import type { CompanionAutomationRestoreIssue } from '../../../desktop/src/main/companion-cloud/types.js';
 import { COMPANION_AUTOMATION_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
@@ -82,6 +83,83 @@ function omitConversationActivity<T extends RemoteCollectionItem>(item: T): T {
   return { ...item, display };
 }
 
+const RETRY_INVITATION_LABEL = {
+  fallback: 'Try Again',
+  translations: {
+    'zh-CN': '重试', 'zh-TW': '重試', ja: '再試行', ko: '다시 시도',
+    es: 'Volver a intentar', fr: 'Réessayer', de: 'Erneut versuchen',
+    'pt-PT': 'Tentar novamente', 'pt-BR': 'Tentar novamente', id: 'Coba lagi',
+    'zh-Hant-x-lzh': '再試', 'zh-Hans-x-lzh': '再试',
+  },
+} as const;
+
+function parseCapabilities(
+  raw: string | null | undefined,
+): { ok: true; value: Record<string, unknown> } | { ok: false } {
+  if (typeof raw !== 'string' || !raw.trim()) return { ok: false };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false };
+    return { ok: true, value: parsed as Record<string, unknown> };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function matchCompanionError(error: unknown) {
+  return /^\[(INVALID_PARAMS|ALREADY_EXISTS|PRECONDITION_FAILED|PERMISSION_DENIED)\]\s*(.*)$/s
+    .exec(error instanceof Error ? error.message : '');
+}
+
+function mapCompanionProfileError(error: unknown): never {
+  const match = matchCompanionError(error);
+  if (match) {
+    const [, code, message] = match;
+    if (code === 'INVALID_PARAMS' || code === 'ALREADY_EXISTS') {
+      throw new RemoteResourceRegistryError(code, message);
+    }
+    throwIpcError(code as 'PRECONDITION_FAILED' | 'PERMISSION_DENIED', message);
+  }
+  throw error;
+}
+
+function isIdentityOrAuthRejection(error: unknown): boolean {
+  if (error instanceof RemoteResourceRegistryError) return true;
+  return error instanceof ChatResponseError
+    && (error.message === 'IDENTITY_MISMATCH' || error.status === 401 || error.status === 403);
+}
+
+function isOrdinaryInvitation(capabilities: Record<string, unknown>): boolean {
+  const raw = capabilities.invitation;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const record = raw as Record<string, unknown>;
+  return !record.avatarRequested && record.welcomeClientId == null;
+}
+
+function unavailableCloudActorIds(
+  registeredActors: readonly CompanionRuntimeActor[],
+  selfDeviceId: string | null,
+): Set<string> {
+  const unavailable = new Set<string>();
+  for (const actor of registeredActors) {
+    if (actor.kind !== 'bot' || !actor.externalId) continue;
+    if (actor.disabled === true || (Boolean(actor.homeDeviceId) && actor.homeDeviceId !== selfDeviceId)) {
+      unavailable.add(actor.externalId);
+    }
+  }
+  return unavailable;
+}
+
+function isUnavailableCloudActor(
+  registeredActors: readonly CompanionRuntimeActor[],
+  botId: string,
+  selfDeviceId: string | null,
+): boolean {
+  return registeredActors.some(actor =>
+    actor.kind === 'bot' && actor.externalId === botId
+    && (actor.disabled === true || (Boolean(actor.homeDeviceId) && actor.homeDeviceId !== selfDeviceId)));
+}
+
 const AUTOMATION_PREVIEW_LIMIT = 20;
 const projectAutomationI18n = createMainI18n(() => []);
 const automationIssueLabels: Record<CompanionAutomationRestoreIssue, string> = {
@@ -137,6 +215,17 @@ export function createHostCompanionEntry(ports: {
     input: { id: string; name: string; avatarImageBase64: string; locale?: string },
     assertAccess: () => void,
   ): Promise<void>;
+  retryCompanionInvitation?(botId: string, assertAccess: () => void): Promise<void>;
+  createCompanionCanonicalSession?(
+    input: {
+      botId: string;
+      expectedCanonicalSessionId: string | null;
+      expectedProfileVersion: number;
+      recoverMissingOnly?: boolean;
+    },
+    assertAccess: () => void,
+  ): Promise<void>;
+  resumeCompanionInvitation?(botId: string): void;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
   readRegistry(maxAgeMs?: number, signal?: AbortSignal): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
@@ -248,38 +337,149 @@ export function createHostCompanionEntry(ports: {
     return stale;
   }
 
-  async function localSources({ allowStale = false } = {}): Promise<Array<BotRemoteResourceSource & { actorId: string }>> {
+  async function readPendingInvitationSources(
+    scope: ReadScope,
+    registeredActors: readonly CompanionRuntimeActor[],
+    botId?: string,
+  ): Promise<Array<BotRemoteResourceSource & { ordinaryInvitation: boolean }>> {
+    const unavailableIds = unavailableCloudActorIds(registeredActors, scope.self);
+    if (botId !== undefined && unavailableIds.has(botId)) return [];
+    const rows = await scope.db.client.drizzle.select({
+      id: botProfiles.id,
+      displayName: botProfiles.displayName,
+      description: botProfiles.description,
+      avatar: botProfiles.avatar,
+      avatarColor: botProfiles.avatarColor,
+      status: botProfiles.status,
+      hiddenAt: botProfiles.hiddenAt,
+      pinnedAt: botProfiles.pinnedAt,
+      currentVersion: botProfiles.currentVersion,
+      updatedAt: botProfiles.updatedAt,
+      capabilitiesJson: botProfileVersions.capabilitiesJson,
+    }).from(botProfiles)
+      .leftJoin(botProfileVersions, and(
+        eq(botProfileVersions.botId, botProfiles.id),
+        eq(botProfileVersions.version, botProfiles.currentVersion),
+      ))
+      .where(and(
+        botId === undefined ? undefined : eq(botProfiles.id, botId),
+        eq(botProfiles.status, 'active'),
+        isNull(botProfiles.hiddenAt),
+      ));
+    return rows.flatMap(profile => {
+      if (unavailableIds.has(profile.id)) return [];
+      const capabilities = parseCapabilities(profile.capabilitiesJson);
+      if (!capabilities.ok) return [];
+      const invitation = botInvitationProgress(capabilities.value.invitation);
+      if (!invitation || invitation.stage === 'ready') return [];
+      return [{
+        id: profile.id,
+        name: profile.displayName,
+        description: profile.description,
+        avatar: profile.avatar,
+        avatarColor: profile.avatarColor,
+        status: profile.status,
+        invitation,
+        ordinaryInvitation: isOrdinaryInvitation(capabilities.value),
+        lastMessagePreview: null,
+        lastMessageAt: null,
+        lastMessageRole: null,
+        needsAttention: false,
+        hiddenAt: profile.hiddenAt,
+        pinnedAt: profile.pinnedAt,
+        activityAt: profile.updatedAt,
+        currentVersion: profile.currentVersion,
+        updatedAt: profile.updatedAt,
+      } satisfies BotRemoteResourceSource & { ordinaryInvitation: boolean }];
+    });
+  }
+
+  async function assertCloudActorAvailable(scope: ReadScope, botId: string): Promise<void> {
+    if (!scope.self || isBlocked(scope)) throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+    const entry = readHomes({ ...scope, self: scope.self }, HOME_WRITE_PROOF_MS);
+    try {
+      const { registeredActors } = await entry.result;
+      assertCurrent(entry);
+      if (isUnavailableCloudActor(registeredActors, botId, scope.self)) {
+        throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+      }
+    } catch (error) {
+      if (entry.revision !== revision || entry.abort.signal.aborted || !sameScope(entry.scope, readScope())) {
+        throwIpcError('PRECONDITION_FAILED', 'Companion identity changed');
+      }
+      if (isIdentityOrAuthRejection(error)) throwIpcError('PRECONDITION_FAILED', 'Companion identity changed');
+      if (error instanceof Error && /^\[PRECONDITION_FAILED\]/.test(error.message)) throw error;
+      if (lastSettled && sameScope(lastSettled.scope, scope)) {
+        const previous = await lastSettled.result.catch(() => null);
+        if (previous && isUnavailableCloudActor(previous.registeredActors, botId, scope.self)) {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+        }
+      }
+    }
+  }
+
+  async function localSources({ allowStale = false, includePending = false, botId }: {
+    allowStale?: boolean;
+    includePending?: boolean;
+    botId?: string;
+  } = {}): Promise<{
+    ready: Array<BotRemoteResourceSource & { actorId: string }>;
+    pending: Array<BotRemoteResourceSource & { ordinaryInvitation: boolean }>;
+    registeredActors: CompanionRuntimeActor[];
+  }> {
     const scope = readScope();
-    if (!scope.self) { invalidate(); return []; }
-    if (isBlocked(scope)) return [];
+    if (!scope.self) { invalidate(); return { ready: [], pending: [], registeredActors: [] }; }
+    if (isBlocked(scope)) return { ready: [], pending: [], registeredActors: [] };
     const self = { ...scope, self: scope.self };
     const entry = allowStale ? readListHomes(self) : readHomes(self);
-    const { actors: ownActors } = await entry.result;
+    const { actors: ownActors, registeredActors } = await entry.result;
     assertCurrent(entry);
-    if (!ownActors.size) return [];
+    let pending = includePending ? await readPendingInvitationSources(scope, registeredActors, botId) : [];
+    assertCurrent(entry);
     const db = scope.db.client;
-    const [profiles, links] = await Promise.all([
-      db.drizzle.select().from(botProfiles).where(isNull(botProfiles.hiddenAt)),
-      db.drizzle.select({ botId: botSessionLinks.botId, sessionId: botSessionLinks.sessionId })
-        .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-        .where(and(eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt), eq(sessions.status, 'active'))),
-    ]);
-    assertCurrent(entry);
-    const canonical = new Map(links.map(link => [link.botId, link.sessionId]));
-    return profiles.flatMap(profile => {
-      const actor = ownActors.get(profile.id);
-      if (!actor || !canonical.has(profile.id) || profile.status === 'archived' || profile.status === 'deleting') return [];
-      return [{
-        id: profile.id, actorId: actor.id, name: actor.name, description: profile.description,
-        avatar: actor.avatar ?? profile.avatar, avatarColor: profile.avatarColor,
-        status: profile.status, canonicalSessionId: canonical.get(profile.id),
-        lastMessagePreview: null, lastMessageAt: null, lastMessageRole: null,
-        needsAttention: false, hiddenAt: profile.hiddenAt, pinnedAt: profile.pinnedAt,
-        activityAt: profile.updatedAt, currentVersion: profile.currentVersion, updatedAt: profile.updatedAt,
-      } satisfies BotRemoteResourceSource & { actorId: string }];
-    }).sort((left, right) => Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
-      || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0)
-      || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
+    let ready: Array<BotRemoteResourceSource & { actorId: string }> = [];
+    if (ownActors.size && (botId === undefined || ownActors.has(botId))) {
+      const [profiles, links] = await Promise.all([
+        db.drizzle.select().from(botProfiles).where(and(
+          botId === undefined ? undefined : eq(botProfiles.id, botId),
+          isNull(botProfiles.hiddenAt),
+        )),
+        db.drizzle.select({ botId: botSessionLinks.botId, sessionId: botSessionLinks.sessionId })
+          .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+          .where(and(
+            botId === undefined ? undefined : eq(botSessionLinks.botId, botId),
+            eq(botSessionLinks.role, 'canonical'),
+            isNull(botSessionLinks.archivedAt),
+            eq(sessions.status, 'active'),
+          )),
+      ]);
+      assertCurrent(entry);
+      const canonical = new Map(links.map(link => [link.botId, link.sessionId]));
+      if (pending.length) {
+        pending = pending.flatMap(source => {
+          const canonicalSessionId = ownActors.has(source.id) ? canonical.get(source.id) : undefined;
+          if (canonicalSessionId && source.invitation?.stage === 'avatar') return [];
+          return [canonicalSessionId ? { ...source, canonicalSessionId } : source];
+        });
+      }
+      const pendingIds = new Set(pending.map(source => source.id));
+      ready = profiles.flatMap(profile => {
+        if (pendingIds.has(profile.id)) return [];
+        const actor = ownActors.get(profile.id);
+        if (!actor || !canonical.has(profile.id) || profile.status === 'archived' || profile.status === 'deleting') return [];
+        return [{
+          id: profile.id, actorId: actor.id, name: actor.name, description: profile.description,
+          avatar: actor.avatar ?? profile.avatar, avatarColor: profile.avatarColor,
+          status: profile.status, canonicalSessionId: canonical.get(profile.id),
+          lastMessagePreview: null, lastMessageAt: null, lastMessageRole: null,
+          needsAttention: false, hiddenAt: profile.hiddenAt, pinnedAt: profile.pinnedAt,
+          activityAt: profile.updatedAt, currentVersion: profile.currentVersion, updatedAt: profile.updatedAt,
+        } satisfies BotRemoteResourceSource & { actorId: string }];
+      }).sort((left, right) => Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
+        || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0)
+        || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
+    }
+    return { ready, pending, registeredActors };
   }
   async function projectAutomationBlock(
     botId: string, scope: ReadScope, locale: string | undefined,
@@ -349,19 +549,177 @@ export function createHostCompanionEntry(ports: {
       const guard = () => { assertAccess(); assertScope(); };
       const botId = `bot_mobile_${createHash('sha256')
         .update(JSON.stringify([scope.owner, context.controllerDeviceId, requestId])).digest('hex').slice(0, 40)}`;
-      const [existing] = await scope.db.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
-        .where(eq(botProfiles.id, botId)).limit(1);
+      const readCreationProfileState = async (): Promise<{
+        id: string;
+        status: string;
+        hiddenAt: number | null;
+        currentVersion: number;
+        capabilitiesValid: boolean;
+        invitation: BotInvitationProgress | null;
+        ordinaryInvitation: boolean;
+        canonicalLinkSessionId: string | null;
+        hasActiveCanonicalSession: boolean;
+      } | null> => {
+        const [profiles, links] = await Promise.all([
+          scope.db.client.drizzle.select({
+            id: botProfiles.id,
+            status: botProfiles.status,
+            hiddenAt: botProfiles.hiddenAt,
+            currentVersion: botProfiles.currentVersion,
+            capabilitiesJson: botProfileVersions.capabilitiesJson,
+          }).from(botProfiles)
+            .leftJoin(botProfileVersions, and(
+              eq(botProfileVersions.botId, botProfiles.id),
+              eq(botProfileVersions.version, botProfiles.currentVersion),
+            ))
+            .where(eq(botProfiles.id, botId)).limit(1),
+          scope.db.client.drizzle.select({
+            sessionId: botSessionLinks.sessionId,
+            sessionStatus: sessions.status,
+          }).from(botSessionLinks)
+            .leftJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
+            .where(and(
+              eq(botSessionLinks.botId, botId),
+              eq(botSessionLinks.role, 'canonical'),
+              isNull(botSessionLinks.archivedAt),
+            ))
+            .limit(1),
+        ]);
+        const profile = profiles[0];
+        if (!profile) return null;
+        const link = links[0];
+        const capabilities = parseCapabilities(profile.capabilitiesJson);
+        return {
+          id: profile.id,
+          status: profile.status,
+          hiddenAt: profile.hiddenAt,
+          currentVersion: profile.currentVersion,
+          capabilitiesValid: capabilities.ok,
+          invitation: capabilities.ok ? (botInvitationProgress(capabilities.value.invitation) ?? null) : null,
+          ordinaryInvitation: capabilities.ok && isOrdinaryInvitation(capabilities.value),
+          canonicalLinkSessionId: link?.sessionId ?? null,
+          hasActiveCanonicalSession: Boolean(link && link.sessionStatus === 'active'),
+        };
+      };
+      let existing = await readCreationProfileState();
       guard();
+      let createdNow = false;
       if (!existing) {
         const locale = invoke.client?.locale;
         try {
           await create!({ id: botId, name, avatarImageBase64, ...(locale ? { locale } : {}) }, guard);
+          createdNow = true;
         } catch (error) {
-          const match = /^\[(INVALID_PARAMS|ALREADY_EXISTS)\]\s*(.*)$/s.exec(error instanceof Error ? error.message : '');
-          if (match) throw new RemoteResourceRegistryError(match[1] as 'INVALID_PARAMS' | 'ALREADY_EXISTS', match[2]);
-          throw error;
+          guard();
+          const match = matchCompanionError(error);
+          if (match?.[1] === 'ALREADY_EXISTS') {
+            existing = await readCreationProfileState();
+            guard();
+            if (!existing) throw new RemoteResourceRegistryError('ALREADY_EXISTS', match[2]);
+          } else {
+            mapCompanionProfileError(error);
+          }
         }
         guard();
+        if (createdNow) {
+          existing = await readCreationProfileState();
+          guard();
+          if (!existing) throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+        }
+      }
+      if (!existing || existing.status !== 'active' || existing.hiddenAt != null) {
+        throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+      }
+      if (!existing.capabilitiesValid) {
+        throwIpcError('PRECONDITION_FAILED', 'Buddy configuration is unreadable');
+      }
+      let retriedInvitation = false;
+      if (existing.invitation?.stage === 'failed') {
+        if (createdNow) throwIpcError('PRECONDITION_FAILED', 'Buddy preparation failed');
+        if (!existing.ordinaryInvitation || !ports.retryCompanionInvitation) {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy invitation failed');
+        }
+        await assertCloudActorAvailable(scope, botId);
+        guard();
+        existing = await readCreationProfileState();
+        guard();
+        if (!existing || existing.status !== 'active' || existing.hiddenAt != null) {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+        }
+        if (!existing.capabilitiesValid) {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy configuration is unreadable');
+        }
+        if (existing.invitation?.stage === 'failed') {
+          if (!existing.ordinaryInvitation) throwIpcError('PRECONDITION_FAILED', 'Buddy invitation failed');
+          try {
+            await ports.retryCompanionInvitation(botId, guard);
+            retriedInvitation = true;
+          } catch (error) {
+            guard();
+            if (matchCompanionError(error)?.[1] === 'PRECONDITION_FAILED') {
+              existing = await readCreationProfileState();
+              guard();
+              if (!existing || existing.status !== 'active' || existing.hiddenAt != null) {
+                throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+              }
+              if (existing.invitation?.stage === 'failed') mapCompanionProfileError(error);
+            } else {
+              mapCompanionProfileError(error);
+            }
+          }
+          guard();
+        }
+      }
+      if (!createdNow && !retriedInvitation && existing.invitation && existing.invitation.stage !== 'ready' && existing.invitation.stage !== 'failed') {
+        await assertCloudActorAvailable(scope, botId);
+        guard();
+        existing = await readCreationProfileState();
+        guard();
+        if (!existing || existing.status !== 'active' || existing.hiddenAt != null) {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+        }
+        if (!existing.capabilitiesValid) {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy configuration is unreadable');
+        }
+        if (existing.invitation && existing.invitation.stage !== 'ready' && existing.invitation.stage !== 'failed') {
+          ports.resumeCompanionInvitation?.(botId);
+        }
+      }
+      if (!retriedInvitation && !existing.hasActiveCanonicalSession && (!existing.invitation || existing.invitation.stage === 'ready')) {
+        if (!ports.createCompanionCanonicalSession) throwIpcError('PRECONDITION_FAILED', 'Buddy session unavailable');
+        const localHome = await verifyLocalHome(botId);
+        guard();
+        if (!localHome) throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+        const canonicalGuard = () => {
+          guard();
+          localHome.assertCurrent();
+          if (!localHome.isFresh()) throwIpcError('PRECONDITION_FAILED', 'Companion home proof expired');
+        };
+        try {
+          await ports.createCompanionCanonicalSession({
+            botId,
+            expectedCanonicalSessionId: existing.canonicalLinkSessionId,
+            expectedProfileVersion: existing.currentVersion,
+            recoverMissingOnly: false,
+          }, canonicalGuard);
+        } catch (error) {
+          guard();
+          if (matchCompanionError(error)?.[1] === 'PRECONDITION_FAILED') {
+            const recovered = await readCreationProfileState();
+            guard();
+            if (!recovered || recovered.status !== 'active' || recovered.hiddenAt != null || !recovered.hasActiveCanonicalSession) {
+              mapCompanionProfileError(error);
+            }
+          } else {
+            mapCompanionProfileError(error);
+          }
+        }
+        guard();
+        const recovered = await readCreationProfileState();
+        guard();
+        if (!recovered || recovered.status !== 'active' || recovered.hiddenAt != null || !recovered.hasActiveCanonicalSession) {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
+        }
       }
       invalidateRegistry();
       return { effects: [
@@ -387,7 +745,11 @@ export function createHostCompanionEntry(ports: {
       ...(ports.createCompanion ? { actions: [{ id: 'open-create', label: editorCopy.create }] } : {}) },
     async list(_context, request) {
       const query = request.query?.trim().toLocaleLowerCase() ?? '';
-      const sources = await localSources({ allowStale: true });
+      const { ready, pending } = await localSources({ allowStale: true, includePending: Boolean(ports.createCompanion) });
+      const sources = [...ready, ...pending].sort((left, right) =>
+        Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
+        || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0)
+        || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
       const filtered = query ? sources.filter(source => [source.name, source.description]
         .some(value => value.toLocaleLowerCase().includes(query))) : sources;
       const items = filtered.slice(0, Math.min(request.limit ?? 200, 200))
@@ -398,8 +760,86 @@ export function createHostCompanionEntry(ports: {
       if (request.ref.id === 'create') return createEditor(context, request);
       const scope = readScope();
       const version = revision;
-      const source = (await localSources()).find(row => row.id === request.ref.id);
-      if (!source) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+      let readySource: (BotRemoteResourceSource & { actorId: string }) | undefined;
+      let pendingSource: (BotRemoteResourceSource & { ordinaryInvitation: boolean }) | undefined;
+      let homeReadError: unknown;
+      try {
+        const loaded = await localSources({ includePending: Boolean(ports.createCompanion), botId: request.ref.id });
+        readySource = loaded.ready[0];
+        pendingSource = loaded.pending[0];
+      } catch (error) {
+        if (!ports.createCompanion || isIdentityOrAuthRejection(error)) throw error;
+        homeReadError = error;
+      }
+      if (!readySource) {
+        if (ports.createCompanion && scope.self && !isBlocked(scope)) {
+          let pending = pendingSource;
+          if (!pending && homeReadError !== undefined) {
+            const fallbackActors = lastSettled && sameScope(lastSettled.scope, scope)
+              ? (await lastSettled.result.catch(() => null))?.registeredActors ?? []
+              : [];
+            pending = (await readPendingInvitationSources(scope, fallbackActors, request.ref.id))[0];
+          }
+          if (version !== revision || !sameScope(scope, readScope()))
+            throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
+          if (pending) {
+            const resource = omitConversationActivity(botRemoteResourceFromSource(pending));
+            const retryInvitation = ports.retryCompanionInvitation;
+            if (pending.invitation?.stage !== 'failed' || !pending.ordinaryInvitation || !retryInvitation || scope.held) {
+              return resource;
+            }
+            const retryRevision = `${pending.currentVersion}:${pending.invitation.stage}:${pending.status}`;
+            const assertScope = () => {
+              const current = readScope();
+              if (!sameScope(scope, current) || current.held || isBlocked(current)) {
+                throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+              }
+            };
+            return actions.bind(context, {
+              ...resource,
+              revision: retryRevision,
+              actions: [{ id: 'retry-invitation', label: RETRY_INVITATION_LABEL }],
+            }, async () => {
+              assertScope();
+              await assertCloudActorAvailable(scope, pending.id);
+              assertScope();
+              const [current] = await readPendingInvitationSources(scope, [], pending.id);
+              assertScope();
+              const nextRevision = current && current.ordinaryInvitation
+                ? `${current.currentVersion}:${current.invitation?.stage}:${current.status}`
+                : '';
+              if (nextRevision !== retryRevision) {
+                throwIpcError('PRECONDITION_FAILED', 'Resource changed');
+              }
+            }, async (invoke, assertAccess) => {
+              if (invoke.actionId !== 'retry-invitation' || Object.keys(invoke.input ?? {}).length) {
+                throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid invitation retry');
+              }
+              const guard = () => { assertAccess(); assertScope(); };
+              guard();
+              await assertCloudActorAvailable(scope, pending.id);
+              guard();
+              const [current] = await readPendingInvitationSources(scope, [], pending.id);
+              guard();
+              if (!current || !current.ordinaryInvitation || current.invitation?.stage !== 'failed') {
+                throwIpcError('PRECONDITION_FAILED', 'Resource changed');
+              }
+              try {
+                await retryInvitation(pending.id, guard);
+              } catch (error) {
+                guard();
+                mapCompanionProfileError(error);
+              }
+              guard();
+              invalidateRegistry();
+              return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID }] };
+            });
+          }
+        }
+        if (homeReadError !== undefined) throw homeReadError;
+        throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+      }
+      const source = readySource;
       const resource = omitConversationActivity(botRemoteResourceFromSource(source));
       const block = request.client.primitives.includes('markdown')
         ? await projectAutomationBlock(source.id, scope, request.client.locale) : undefined;
@@ -458,7 +898,8 @@ export function createHostCompanionEntry(ports: {
         if (!setPinned) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Buddy pin is unavailable');
         assertAccess();
         const scope = readScope();
-        const source = (await localSources()).find(row => row.id === botId);
+        const loaded = await localSources({ includePending: Boolean(ports.createCompanion), botId });
+        const source = loaded.ready[0] ?? loaded.pending[0];
         if (!source || !sameScope(scope, readScope())) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
         let pinnedAt: number | null = source.pinnedAt ?? null;
         if (Boolean(source.pinnedAt) !== pinned) {

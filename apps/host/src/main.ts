@@ -3804,9 +3804,11 @@ function isHostCompanionModelVisible(provider: ProviderView, agent: AgentKind, m
   return !!model && isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })
     && isModelVisible(getModelVisibilityOverride(agent, provider.id, model.id), model.defaultEnabled);
 }
-const publishCompanionProfileChanged = (botId: string, change: 'created' | 'updated' = 'updated') =>
+const publishCompanionProfileChanged = (botId: string, change: 'created' | 'updated' = 'updated') => {
   eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.BOT_PROFILE_CHANGED,
     payload: { botId, change }, ownerStamp: getActiveDataOwnerPushStamp() });
+  eventHub.publish({ type: 'companion_roster_changed' });
+};
 const botDirectory = createHostBotProfiles({
   ...companionProfilePorts,
   canProvision: () => runtime.state === 'ready' && account.authenticated && !authClosed && !shuttingDown && !isHostProfileHeldSync(),
@@ -4069,9 +4071,9 @@ const hostLearn = learnRuntimeFor(hostAssemblyContext);
 const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 
-function resumeCompanionInvitations(): void {
+function resumeCompanionInvitations(botId?: string): void {
   if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
-  void recoverHostCompanionInvitations(profileDir, hostAssemblyContext.companionProfile).catch(error =>
+  void recoverHostCompanionInvitations(profileDir, hostAssemblyContext.companionProfile, botId).catch(error =>
     companionLog.warn('companion invitation recovery postponed', { error: error instanceof Error ? error.name : typeof error }));
 }
 const ipcRoute = createSkillhubHostIpcRoute({
@@ -6208,10 +6210,11 @@ function startDeviceLink(): void {
       eventHub.publish({ type: 'companion_roster_changed' });
       return pinnedAt;
     },
-    createCompanion: createHostRemoteCompanionCreator({
+    ...createHostRemoteCompanionCreator({
       route: ipcRoute, instance: instanceId, owner: getActiveDataOwnerPushStamp,
       rosterChanged: () => eventHub.publish({ type: 'companion_roster_changed' }),
     }),
+    resumeCompanionInvitation: botId => resumeCompanionInvitations(botId),
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {

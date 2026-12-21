@@ -796,6 +796,16 @@ test('companion-entry serves the remote create form and creates one buddy per re
       pinned_at INTEGER, attention_at INTEGER, attention_reason TEXT, canonical_session_id TEXT,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
+    CREATE TABLE bot_profile_versions (
+      id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, version INTEGER NOT NULL, identity_source TEXT NOT NULL,
+      capabilities_json TEXT NOT NULL, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY, status TEXT NOT NULL
+    );
+    CREATE TABLE bot_session_links (
+      bot_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, archived_at INTEGER
+    );
   `);
   configureHostOwner({ userDataDir: profile, ownerId: 'companion-create-fixture' });
   configureAppDataDir(path.join(profile, 'app-data'));
@@ -808,18 +818,84 @@ test('companion-entry serves the remote create form and creates one buddy per re
 
   let held = false;
   let failure;
+  let retryFailure;
+  let canonicalFailure;
+  let onCreateInsert;
+  let onRetryInvitation;
+  let onCreateCanonical;
+  let remoteActors = [];
+  let homesError;
+  let onHomesRequest;
   const created = [];
+  const retriedInvitations = [];
+  const canonicalRecoveries = [];
+  const resumedInvitationBotIds = [];
+  const pinnedCalls = [];
+  const seedVersion = (botId, version, capabilities) => {
+    sqlite.prepare(`INSERT OR REPLACE INTO bot_profile_versions VALUES (?, ?, ?, '', ?, 1)`)
+      .run(`${botId}-v${version}`, botId, version, JSON.stringify(capabilities));
+  };
   const entry = createHostCompanionEntry({
     selfDeviceId: () => 'host-1',
     profileHoldGeneration: () => 0,
     profileHeld: () => held,
-    async request(route) { throw new Error(`Unexpected route ${route}`); },
+    async request(route, signal) {
+      if (onHomesRequest) return onHomesRequest(route, signal);
+      if (homesError) throw homesError;
+      if (route === '/me') {
+        return { actor: { id: 'human-1' }, deviceId: 'host-1', capabilities: { companionHome: true } };
+      }
+      if (route === '/actors') return remoteActors;
+      throw new Error(`Unexpected route ${route}`);
+    },
+    async setPinned(botId, pinned, assertAccess) {
+      assertAccess();
+      pinnedCalls.push({ botId, pinned });
+      const value = pinned ? 1234 : null;
+      sqlite.prepare(`UPDATE bot_profiles SET pinned_at = ? WHERE id = ?`).run(value, botId);
+      return value;
+    },
     async createCompanion(input, assertAccess) {
       assertAccess();
-      if (failure) throw failure;
+      if (failure) {
+        onCreateInsert?.(input);
+        throw failure;
+      }
       created.push(input);
       sqlite.prepare(`INSERT INTO bot_profiles VALUES (?, ?, '', '', 'violet', 'active', 1, NULL, NULL, NULL, NULL, NULL, 1, 1)`)
         .run(input.id, input.name);
+      seedVersion(input.id, 1, { invitation: { stage: 'skills', startedAt: 1, updatedAt: 1 } });
+      onCreateInsert?.(input);
+    },
+    async retryCompanionInvitation(botId, assertAccess) {
+      assertAccess();
+      retriedInvitations.push(botId);
+      if (retryFailure) {
+        onRetryInvitation?.(botId);
+        throw retryFailure;
+      }
+      seedVersion(botId, 1, { invitation: { stage: 'skills', startedAt: 1, updatedAt: 2 } });
+      onRetryInvitation?.(botId);
+    },
+    async createCompanionCanonicalSession(input, assertAccess) {
+      assertAccess();
+      canonicalRecoveries.push(input);
+      if (canonicalFailure) {
+        onCreateCanonical?.(input, assertAccess);
+        throw canonicalFailure;
+      }
+      if (onCreateCanonical) {
+        onCreateCanonical(input, assertAccess);
+        return;
+      }
+      const sessionId = `session-${canonicalRecoveries.length}`;
+      sqlite.prepare(`INSERT OR REPLACE INTO sessions VALUES (?, 'active')`).run(sessionId);
+      sqlite.prepare(`DELETE FROM bot_session_links WHERE bot_id = ? AND role = 'canonical' AND archived_at IS NULL`).run(input.botId);
+      sqlite.prepare(`INSERT INTO bot_session_links VALUES (?, ?, 'canonical', NULL)`).run(input.botId, sessionId);
+      sqlite.prepare(`UPDATE bot_profiles SET canonical_session_id = ? WHERE id = ?`).run(sessionId, input.botId);
+    },
+    resumeCompanionInvitation(botId) {
+      resumedInvitationBotIds.push(botId);
     },
   });
   t.after(() => entry.dispose());
@@ -852,10 +928,229 @@ test('companion-entry serves the remote create form and creates one buddy per re
     { kind: 'refresh-collection', collectionId: 'teammates' },
     { kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'teammates', kind: 'bot', id: created[0].id } } },
   ]);
+  const botId = created[0].id;
+  assert.deepEqual(resumedInvitationBotIds, []);
+
+  const pendingListing = await entry.list(context, { collectionId: 'teammates', client });
+  assert.deepEqual(pendingListing.items.map(item => item.ref.id), [botId]);
+  const pendingResource = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.deepEqual(pendingResource.blocks?.find(block => block.id === 'invitation')?.data, { stage: 'skills' });
+  assert.equal(pendingResource.actions, undefined);
+  const pinnedPending = await entry.invokeSettingsAction(context, {
+    client,
+    collectionId: 'teammates',
+    resourceRef: { collectionId: 'teammates', kind: 'bot', id: botId },
+    actionId: 'pin',
+    input: { pinned: true },
+  }, () => {});
+  assert.equal(pinnedPending.pinnedAt, 1234);
+  assert.deepEqual(pinnedCalls, [{ botId, pinned: true }]);
+  sqlite.prepare(`UPDATE bot_profiles SET pinned_at = NULL WHERE id = ?`).run(botId);
 
   const retried = await submit(input);
   assert.equal(created.length, 1);
+  assert.equal(retriedInvitations.length, 0);
+  assert.equal(canonicalRecoveries.length, 0);
+  assert.deepEqual(resumedInvitationBotIds, [botId]);
   assert.deepEqual(retried.effects, first.effects);
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 2, error: 'network error' } });
+  homesError = new ChatResponseError('IDENTITY_MISMATCH', 403);
+  await assert.rejects(
+    entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client }),
+    err => err instanceof ChatResponseError && err.message === 'IDENTITY_MISMATCH',
+  );
+  homesError = new Error('cloud unavailable');
+  const failedResource = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.equal(failedResource.actions?.length, 1);
+  assert.deepEqual(failedResource.blocks?.find(block => block.id === 'invitation')?.data, {
+    stage: 'failed',
+    operationActions: { 'retry-invitation': failedResource.actions[0].id },
+  });
+  const retryResult = await entry.invokeSettingsAction(context, {
+    client,
+    collectionId: 'teammates',
+    resourceRef: failedResource.ref,
+    actionId: failedResource.actions[0].id,
+  }, () => {});
+  assert.deepEqual(retryResult, { effects: [{ kind: 'refresh-collection', collectionId: 'teammates' }] });
+  assert.deepEqual(retriedInvitations, [botId]);
+  homesError = undefined;
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 2, error: 'network error', avatarRequested: true } });
+  const nonOrdinaryFailed = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.equal(nonOrdinaryFailed.actions, undefined);
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 2, error: 'network error' } });
+  const staleFailedResource = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  seedVersion(botId, 1, { invitation: { stage: 'ready', startedAt: 1, updatedAt: 3 } });
+  await assert.rejects(entry.invokeSettingsAction(context, {
+    client,
+    collectionId: 'teammates',
+    resourceRef: staleFailedResource.ref,
+    actionId: staleFailedResource.actions[0].id,
+  }, () => {}), err => err?.code === 'PRECONDITION_FAILED');
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 2, error: 'network error' } });
+  const movedFailedResource = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  remoteActors = [{ id: 'actor-1', kind: 'bot', externalId: botId, name: 'Mochi', homeDeviceId: 'other-host' }];
+  entry.invalidate();
+  await assert.rejects(entry.invokeSettingsAction(context, {
+    client,
+    collectionId: 'teammates',
+    resourceRef: movedFailedResource.ref,
+    actionId: movedFailedResource.actions[0].id,
+  }, () => {}), err => err?.code === 'PRECONDITION_FAILED');
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  assert.deepEqual(retriedInvitations, [botId]);
+  remoteActors = [];
+  entry.invalidate();
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 2, error: 'network error' } });
+  entry.invalidate();
+  onHomesRequest = (_route, signal) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+    queueMicrotask(() => entry.invalidate());
+  });
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  assert.deepEqual(retriedInvitations, [botId]);
+  onHomesRequest = undefined;
+
+  sqlite.prepare(`UPDATE bot_profile_versions SET capabilities_json = '{corrupt' WHERE bot_id = ?`).run(botId);
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  sqlite.prepare(`UPDATE bot_profile_versions SET capabilities_json = '' WHERE bot_id = ?`).run(botId);
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 2, error: 'network error' } });
+  remoteActors = [{ id: 'actor-1', kind: 'bot', externalId: botId, name: 'Mochi', homeDeviceId: 'host-1', disabled: true }];
+  entry.invalidate();
+  await assert.rejects(entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client }),
+    err => err?.code === 'NOT_FOUND');
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  assert.deepEqual(retriedInvitations, [botId]);
+  remoteActors = [];
+  entry.invalidate();
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 2, error: 'network error' } });
+  const recoveredFailed = await submit(input);
+  assert.deepEqual(retriedInvitations, [botId, botId]);
+  assert.equal(canonicalRecoveries.length, 0);
+  assert.deepEqual(recoveredFailed.effects, first.effects);
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 3, error: 'network error' } });
+  retryFailure = new Error('[PRECONDITION_FAILED] No failed ordinary invitation to retry');
+  onRetryInvitation = () => {
+    seedVersion(botId, 1, { invitation: { stage: 'skills', startedAt: 1, updatedAt: 4 } });
+  };
+  const concurrentRetried = await submit(input);
+  assert.deepEqual(concurrentRetried.effects, first.effects);
+  onRetryInvitation = undefined;
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 5, error: 'network error' } });
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  retryFailure = undefined;
+
+  seedVersion(botId, 1, { invitation: { stage: 'ready', startedAt: 1, updatedAt: 6 } });
+  remoteActors = [{ id: 'actor-1', kind: 'bot', externalId: botId, name: 'Mochi', homeDeviceId: 'other-host' }];
+  entry.invalidate();
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  assert.equal(canonicalRecoveries.length, 0);
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 6, error: 'network error' } });
+  await assert.rejects(entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client }),
+    err => err?.code === 'NOT_FOUND');
+
+  seedVersion(botId, 1, { invitation: { stage: 'ready', startedAt: 1, updatedAt: 6 } });
+  remoteActors = [{ id: 'actor-1', kind: 'bot', externalId: botId, name: 'Mochi', homeDeviceId: 'host-1' }];
+  entry.invalidate();
+  let capturedCanonicalGuard;
+  onCreateCanonical = (_input, assertAccess) => {
+    capturedCanonicalGuard = assertAccess;
+    entry.invalidate();
+    assert.throws(() => capturedCanonicalGuard(), err => err?.code === 'NOT_FOUND');
+    throw new Error('[PRECONDITION_FAILED] Home proof invalidated');
+  };
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  onCreateCanonical = undefined;
+  canonicalRecoveries.length = 0;
+
+  entry.invalidate();
+  const recoveredCanonical = await submit(input);
+  assert.deepEqual(canonicalRecoveries, [{
+    botId,
+    expectedCanonicalSessionId: null,
+    expectedProfileVersion: 1,
+    recoverMissingOnly: false,
+  }]);
+  assert.deepEqual(recoveredCanonical.effects, first.effects);
+
+  seedVersion(botId, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 7, error: 'welcome failed' } });
+  const failedWithCanonical = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.equal(failedWithCanonical.actions?.length, 1);
+  assert.deepEqual(failedWithCanonical.blocks?.find(block => block.id === 'invitation')?.data, {
+    stage: 'failed',
+    operationActions: { 'retry-invitation': failedWithCanonical.actions[0].id },
+  });
+  assert.equal(failedWithCanonical.links.some(link =>
+    link.rel === 'conversation' && link.target.kind === 'session' && link.target.sessionId === 'session-1'), true);
+  seedVersion(botId, 1, { invitation: { stage: 'avatar', startedAt: 1, updatedAt: 7 } });
+  const avatarRetryWithCanonical = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.equal(Boolean(avatarRetryWithCanonical.blocks?.some(block => block.id === 'invitation')), false);
+  assert.equal(avatarRetryWithCanonical.links.some(link =>
+    link.rel === 'conversation' && link.target.kind === 'session' && link.target.sessionId === 'session-1'), true);
+  seedVersion(botId, 1, { invitation: { stage: 'ready', startedAt: 1, updatedAt: 8 } });
+
+  const readyAgain = await submit(input);
+  assert.equal(canonicalRecoveries.length, 1);
+  assert.deepEqual(readyAgain.effects, first.effects);
+
+  sqlite.prepare(`UPDATE sessions SET status = 'deleted' WHERE id = 'session-1'`).run();
+  const recoveredDeletedCanonical = await submit(input);
+  assert.deepEqual(canonicalRecoveries[1], {
+    botId,
+    expectedCanonicalSessionId: 'session-1',
+    expectedProfileVersion: 1,
+    recoverMissingOnly: false,
+  });
+  assert.deepEqual(recoveredDeletedCanonical.effects, first.effects);
+
+  sqlite.prepare(`UPDATE sessions SET status = 'archived' WHERE id = 'session-2'`).run();
+  onCreateCanonical = () => {};
+  await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  onCreateCanonical = undefined;
+
+  sqlite.prepare(`UPDATE sessions SET status = 'active' WHERE id = 'session-2'`).run();
+  for (const update of [
+    `UPDATE bot_profiles SET status = 'archived' WHERE id = ?`,
+    `UPDATE bot_profiles SET status = 'deleting' WHERE id = ?`,
+    `UPDATE bot_profiles SET status = 'paused' WHERE id = ?`,
+    `UPDATE bot_profiles SET status = 'active', hidden_at = 10 WHERE id = ?`,
+  ]) {
+    sqlite.prepare(update).run(botId);
+    await assert.rejects(submit(input), err => err?.code === 'PRECONDITION_FAILED');
+  }
+  sqlite.prepare(`UPDATE bot_profiles SET status = 'active', hidden_at = NULL WHERE id = ?`).run(botId);
+
+  onCreateInsert = createdInput => {
+    seedVersion(createdInput.id, 1, { invitation: { stage: 'failed', startedAt: 1, updatedAt: 1, error: 'sync fail' } });
+  };
+  await assert.rejects(
+    submit({ ...input, requestId: 'request-immediate-failed-1' }),
+    err => err?.code === 'PRECONDITION_FAILED',
+  );
+  onCreateInsert = undefined;
+
+  failure = new Error('[ALREADY_EXISTS] already exists');
+  onCreateInsert = raceInput => {
+    sqlite.prepare(`INSERT INTO bot_profiles VALUES (?, ?, '', '', 'violet', 'active', 1, NULL, NULL, NULL, NULL, NULL, 1, 1)`)
+      .run(raceInput.id, raceInput.name);
+    seedVersion(raceInput.id, 1, { invitation: { stage: 'skills', startedAt: 1, updatedAt: 1 } });
+  };
+  const raced = await submit({ ...input, requestId: 'request-concurrent-race-1' });
+  assert.equal(raced.effects[1].target.ref.id.startsWith('bot_mobile_'), true);
+  failure = undefined;
+  onCreateInsert = undefined;
 
   for (const bad of [
     { ...input, requestId: 'short' },
@@ -872,8 +1167,8 @@ test('companion-entry serves the remote create form and creates one buddy per re
   failure = new Error('[ALREADY_EXISTS] 已有同名伙伴，请换一个名字');
   await assert.rejects(submit({ ...input, requestId: 'request-duplicate-name' }), err => err?.code === 'ALREADY_EXISTS');
   failure = new Error('[PRECONDITION_FAILED] Companion database is not ready');
-  await assert.rejects(submit({ ...input, requestId: 'request-db-not-ready-1' }), /PRECONDITION_FAILED/);
-  assert.equal(created.length, 1);
+  await assert.rejects(submit({ ...input, requestId: 'request-db-not-ready-1' }), err => err?.code === 'PRECONDITION_FAILED');
+  assert.equal(created.length, 2);
   failure = undefined;
 
   const fetchedBeforeBlock = await entry.get(context, { ref, client });
@@ -882,7 +1177,7 @@ test('companion-entry serves the remote create form and creates one buddy per re
     client, collectionId: 'teammates', actionId: fetchedBeforeBlock.actions[0].id, resourceRef: ref,
     input: { ...input, requestId: 'request-identity-blocked' },
   }, () => {}), err => err?.code === 'PRECONDITION_FAILED');
-  assert.equal(created.length, 1);
+  assert.equal(created.length, 2);
   await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');
   entry.setIdentityBlocked(false);
 
