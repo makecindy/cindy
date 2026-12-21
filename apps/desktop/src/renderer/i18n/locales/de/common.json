@@ -3583,6 +3583,7 @@
         "dbSlimmingBackupDirectoryFailed": "Ein Sicherungsordner konnte nicht ausgewählt werden. Versuch es erneut.",
         "dbSlimmingScanFailed": "Die Datenbank konnte nicht gescannt werden. Versuch es erneut.",
         "dbSlimmingScheduleFailed": "Die Datenbankbereinigung konnte nicht geplant werden. Scanne erneut und versuch es noch einmal.",
+        "dbSlimmingRestartRefused": "Cindy konnte zum Bereinigen der Datenbank nicht neu starten. Es wurde nichts geändert. Versuche es später erneut",
         "dbSlimmingBackupMissing": "Die letzte Bereinigungssicherung wurde nicht gefunden.",
         "dbSlimmingBackupOpenFailed": "Der Speicherort der Bereinigungssicherung konnte nicht geöffnet werden. Versuch es erneut.",
         "dbSlimmingReportTasks": "{{deleted}} vorläufig gelöschte und {{archived}} archivierte Aufgaben werden bereinigt",
@@ -3623,6 +3624,8 @@
         "cancelButton": "Abbrechen",
         "confirmCleanup": "{{size}} bereinigen",
         "confirmCleanupNoSize": "Bereinigen",
+        "cleanupProtectionUnavailable": "Cindy konnte nicht prüfen, welche Dateien noch verwendet werden. Versuche die Bereinigung später erneut.",
+        "cleanupInterrupted": "Bereinigung gestoppt. Cindy konnte nicht prüfen, welche Dateien noch verwendet werden. Freigegeben: {{size}}. Übersprungen: {{skipped}}. Versuche es später erneut.",
         "cleanupDoneToast": "{{size}} freigegeben",
         "cleanupFailed": "Bereinigung fehlgeschlagen",
         "cleanupResult": "Bereinigung abgeschlossen, {{size}} freigegeben; {{skipped}} Elemente wurden sicher übersprungen, da sich ihr Status geändert hat",
@@ -14123,6 +14126,7 @@
         "cancel": "Abbrechen",
         "dismissFailed": "Schließen",
         "scheduledToast": "Verschiebung für den nächsten Cindy-Neustart vorgemerkt",
+        "restartRefused": "Cindy konnte diesmal nicht neu starten. Der Umzug bleibt geplant. Versuche den Neustart später erneut",
         "cancelledToast": "Verschiebung abgebrochen",
         "previewTitle": "Bereit zum Verschieben",
         "previewSummary": "Dateigröße: {{size}}",
@@ -17923,7 +17927,10 @@
         "customTitle": "Vor der Nutzung dieses Modells",
         "customHint": "Vor der Nutzung ist ein Antrag nötig. Klicke hier für Details.",
         "provider": "Anbieter: {{provider}}",
-        "destination": "Öffnet {{domain}}"
+        "destination": "Öffnet {{domain}}",
+        "pluginPreparation": "Sobald dein Zugriff bestätigt ist, bereitet Cindy das nötige Plugin vor. Bei der ersten Nutzung musst du möglicherweise ein Tool herunterladen und dich anmelden.",
+        "pluginPreparationMixed": "Sobald dein Zugriff bestätigt ist, bereitet Cindy das nötige Plugin vor, wenn du es nutzt. Bei der ersten Nutzung musst du möglicherweise ein Tool herunterladen und dich anmelden.",
+        "pluginSettingsLocked": "Für die Einrichtung des nötigen Plugins brauchst du zuerst Zugriff."
       },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",
@@ -23385,6 +23392,7 @@
       }
     },
     "deadline": {
+      "retention": "Diese Automatisierung und ihr Verlauf werden 7 Tage nach Ablauf gelöscht. Ungelesene Fehlermeldungen verzögern die Löschung. Verknüpfte Aufgaben bleiben erhalten.",
       "label": "Enddatum und Uhrzeit",
       "clear": "Leeren",
       "hint": "Für unbegrenzte Laufzeit leer lassen. Zeitzone: {{timezone}}. Danach starten keine automatischen Ausführungen mehr; bereits gestartete dürfen enden.",

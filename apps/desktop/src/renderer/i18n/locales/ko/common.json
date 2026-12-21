@@ -3545,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "백업 폴더를 선택할 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingScanFailed": "데이터베이스를 검사할 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingScheduleFailed": "데이터베이스 정리를 예약할 수 없습니다. 다시 검사한 후 시도해 주세요.",
+        "dbSlimmingRestartRefused": "데이터베이스 정리를 위한 다시 시작을 하지 못했습니다. 데이터는 바뀌지 않았습니다. 잠시 후 다시 시도하세요",
         "dbSlimmingBackupMissing": "최근 정리 백업을 찾을 수 없습니다.",
         "dbSlimmingBackupOpenFailed": "정리 백업 위치를 열 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingReportTasks": "소프트 삭제 작업 {{deleted}}개와 보관된 작업 {{archived}}개를 정리합니다",
@@ -3585,6 +3586,8 @@
         "cancelButton": "취소",
         "confirmCleanup": "{{size}} 정리",
         "confirmCleanupNoSize": "정리",
+        "cleanupProtectionUnavailable": "사용 중인 파일을 확인할 수 없어 정리할 수 없습니다. 나중에 다시 시도하세요.",
+        "cleanupInterrupted": "사용 중인 파일을 확인할 수 없어 정리를 중지했습니다. {{size}}을 확보하고 {{skipped}}개 항목을 건너뛰었습니다. 나중에 다시 시도하세요.",
         "cleanupDoneToast": "{{size}}를 확보했습니다",
         "cleanupFailed": "정리 실패",
         "cleanupResult": "정리 완료, {{size}}를 확보했습니다. {{skipped}}개 항목은 상태가 변경되어 안전하게 건너뛰었습니다",
@@ -14053,6 +14056,7 @@
         "cancel": "취소",
         "dismissFailed": "닫기",
         "scheduledToast": "다음 Cindy 재시작 시 이동하도록 예약했습니다",
+        "restartRefused": "이번에는 Cindy를 다시 시작하지 못했습니다. 이동 예약은 그대로입니다. 잠시 후 다시 시작해 보세요",
         "cancelledToast": "워크스페이스 이동이 취소되었습니다",
         "previewTitle": "워크스페이스 이동 준비 완료",
         "previewSummary": "파일 크기: {{size}}",
@@ -17833,7 +17837,10 @@
         "customTitle": "이 모델을 사용하기 전에",
         "customHint": "사용 전에 신청해야 합니다. 클릭하여 자세한 내용을 확인하세요.",
         "provider": "제공자: {{provider}}",
-        "destination": "{{domain}} 열기"
+        "destination": "{{domain}} 열기",
+        "pluginPreparation": "이용 자격이 확인되면 Cindy가 필요한 플러그인을 준비합니다. 처음 사용할 때는 도구를 다운로드하고 로그인해야 할 수 있습니다.",
+        "pluginPreparationMixed": "이용 자격이 확인된 뒤 연결된 플러그인을 사용하면 Cindy가 플러그인을 준비합니다. 처음 사용할 때는 도구를 다운로드하고 로그인해야 할 수 있습니다.",
+        "pluginSettingsLocked": "이용 자격을 얻은 뒤 연결된 플러그인을 설정할 수 있습니다."
       },
       "hidden": "숨김",
       "modelListAria": "모델 목록",
@@ -23245,6 +23252,7 @@
       }
     },
     "deadline": {
+      "retention": "만료 7일 후 이 자동화와 실행 기록이 삭제됩니다. 읽지 않은 실패 기록이 있으면 삭제가 연기됩니다. 연결된 작업은 유지됩니다.",
       "label": "종료 날짜 및 시간",
       "clear": "지우기",
       "hint": "비워 두면 제한이 없습니다. 시간은 {{timezone}} 기준입니다. 종료 시간 이후에는 자동 실행을 시작하지 않으며, 이미 시작한 실행은 완료됩니다.",

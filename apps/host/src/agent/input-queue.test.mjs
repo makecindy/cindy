@@ -3434,6 +3434,29 @@ test('steering a queued row takes it out of the queue, as the desktop does', asy
   await h.queue.dispose();
 });
 
+test('ordinary queued input settles a lost Host terminal without a steer or another wake', async t => {
+  const h = createHarness();
+  const id = 'queued-before-host-idle';
+  t.after(async () => { t.mock.timers.reset(); await h.queue.dispose(); });
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  const generation = session.getTurnGeneration();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' });
+  await settle();
+  t.mock.timers.tick(2_000);
+  await settle();
+  assert.deepEqual(session.sent, ['first']);
+  session.getObservedCurrentTurnTerminal = () => session.getTurnGeneration() === generation
+    ? { kind: 'done', generation } : { kind: 'none' };
+  session.running = false;
+  for (let i = 0; i < 20; i++) { t.mock.timers.tick(250); await settle(); }
+  assert.deepEqual(session.sent, ['first', 'second']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.equal(session.aborted, 0);
+  assert.deepEqual(session.steerMessages, []);
+});
+
 test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO', async t => {
   const ended = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -12921,7 +12944,7 @@ test('session writer clear cannot commit during a home change and succeeds after
   const writer = { profile: 'test', assertCurrent() {} };
   const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => writer } });
   t.after(() => h.queue.dispose());
-  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,list_message_count) VALUES (?,'desktop','active',1,1,4)", [id]);
   const at = new Date(500).toISOString();
   const release = tryBeginSessionWrite(id, 'handover');
   try {
@@ -12929,7 +12952,8 @@ test('session writer clear cannot commit during a home change and succeeds after
     assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
   } finally { release(); }
   await h.queue.sessionControls().clearSession(id, at);
-  assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, 500);
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, list_message_count FROM sessions WHERE id = ?', [id]),
+    { cleared_at: 500, list_message_count: null });
 });
 
 test('session writer clear survives a new queue reading the SQLite boundary', async t => {

@@ -3580,6 +3580,7 @@
         "dbSlimmingBackupDirectoryFailed": "Tidak dapat memilih direktori cadangan. Coba lagi.",
         "dbSlimmingScanFailed": "Tidak dapat memindai basis data. Coba lagi.",
         "dbSlimmingScheduleFailed": "Tidak dapat menjadwalkan pembersihan basis data. Pindai ulang lalu coba lagi.",
+        "dbSlimmingRestartRefused": "Cindy tidak dapat dimulai ulang untuk membersihkan database. Tidak ada yang diubah. Coba lagi nanti",
         "dbSlimmingBackupMissing": "Cadangan pembersihan terakhir tidak ditemukan.",
         "dbSlimmingBackupOpenFailed": "Tidak dapat membuka lokasi cadangan pembersihan. Coba lagi.",
         "dbSlimmingReportTasks": "Akan membersihkan {{deleted}} tugas yang dihapus lunak dan {{archived}} tugas yang diarsipkan",
@@ -3620,6 +3621,8 @@
         "cancelButton": "Batal",
         "confirmCleanup": "Bersihkan {{size}}",
         "confirmCleanupNoSize": "Bersihkan",
+        "cleanupProtectionUnavailable": "Cindy tidak dapat memeriksa file yang masih digunakan. Coba bersihkan lagi nanti.",
+        "cleanupInterrupted": "Pembersihan dihentikan karena Cindy tidak dapat memeriksa file yang masih digunakan. Ruang yang dikosongkan {{size}}, {{skipped}} item dilewati. Coba lagi nanti.",
         "cleanupDoneToast": "{{size}} dibebaskan",
         "cleanupFailed": "Pembersihan gagal",
         "cleanupResult": "Pembersihan selesai, {{size}} dibebaskan; {{skipped}} item dilewati dengan aman karena statusnya berubah",
@@ -14106,6 +14109,7 @@
         "cancel": "Batal",
         "dismissFailed": "Tutup",
         "scheduledToast": "Pemindahan ruang kerja dijadwalkan saat mulai ulang berikutnya",
+        "restartRefused": "Cindy tidak dapat dimulai ulang kali ini. Pemindahan tetap dijadwalkan. Coba mulai ulang lagi nanti",
         "cancelledToast": "Pemindahan ruang kerja dibatalkan",
         "previewTitle": "Siap memindahkan ruang kerja",
         "previewSummary": "Ukuran berkas: {{size}}",
@@ -17901,7 +17905,10 @@
         "customTitle": "Sebelum menggunakan model ini",
         "customHint": "Ajukan permohonan sebelum menggunakan model ini. Klik untuk melihat detail.",
         "provider": "Penyedia: {{provider}}",
-        "destination": "Membuka {{domain}}"
+        "destination": "Membuka {{domain}}",
+        "pluginPreparation": "Setelah akses dikonfirmasi, Cindy akan menyiapkan plugin yang diperlukan. Saat pertama kali menggunakan, kamu mungkin perlu mengunduh alat dan masuk.",
+        "pluginPreparationMixed": "Setelah akses dikonfirmasi, Cindy akan menyiapkan plugin yang diperlukan jika kamu menggunakannya. Saat pertama kali menggunakan, kamu mungkin perlu mengunduh alat dan masuk.",
+        "pluginSettingsLocked": "Dapatkan akses sebelum menyiapkan plugin yang diperlukan."
       },
       "hidden": "Disembunyikan",
       "modelListAria": "Daftar model",
@@ -23348,6 +23355,7 @@
       }
     },
     "deadline": {
+      "retention": "Otomatisasi ini dan riwayatnya dihapus 7 hari setelah kedaluwarsa. Kegagalan yang belum dibaca menunda penghapusan. Tugas terkait tetap disimpan.",
       "label": "Batas waktu",
       "clear": "Hapus",
       "hint": "Kosongkan bila tanpa batas. Waktu ditampilkan menurut {{timezone}}; setelah lewat batas, tidak ada proses otomatis baru, dan proses yang sudah mulai akan berlanjut hingga selesai.",

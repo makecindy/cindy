@@ -3631,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "Impossible de choisir un dossier de sauvegarde. Réessayez.",
         "dbSlimmingScanFailed": "Impossible d'analyser la base de données. Réessayez.",
         "dbSlimmingScheduleFailed": "Impossible de planifier le nettoyage de la base de données. Relancez l'analyse et réessayez.",
+        "dbSlimmingRestartRefused": "Cindy n’a pas pu redémarrer pour nettoyer la base de données. Rien n’a été modifié. Réessayez plus tard",
         "dbSlimmingBackupMissing": "Dernière sauvegarde de nettoyage introuvable.",
         "dbSlimmingBackupOpenFailed": "Impossible d'ouvrir l'emplacement de la sauvegarde de nettoyage. Réessayez.",
         "dbSlimmingReportTasks": "{{deleted}} tâches supprimées (suppression douce) et {{archived}} tâches archivées seront nettoyées",
@@ -3671,6 +3672,8 @@
         "cancelButton": "Annuler",
         "confirmCleanup": "Nettoyer {{size}}",
         "confirmCleanupNoSize": "Nettoyer",
+        "cleanupProtectionUnavailable": "Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Relancez le nettoyage plus tard.",
+        "cleanupInterrupted": "Nettoyage interrompu. Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Espace libéré : {{size}}. Éléments ignorés : {{skipped}}. Réessayez plus tard.",
         "cleanupDoneToast": "{{size}} libérés",
         "cleanupFailed": "Échec du nettoyage",
         "cleanupResult": "Nettoyage terminé, {{size}} libérés ; {{skipped}} éléments ont été ignorés par sécurité car leur état a changé",
@@ -14242,6 +14245,7 @@
         "cancel": "Annuler",
         "dismissFailed": "Fermer",
         "scheduledToast": "Déplacement programmé pour le prochain redémarrage de Cindy",
+        "restartRefused": "Cindy n’a pas pu redémarrer cette fois. Le déplacement reste prévu. Réessayez de redémarrer plus tard",
         "cancelledToast": "Déplacement annulé",
         "previewTitle": "Prêt à déplacer l'espace de travail",
         "previewSummary": "Taille des fichiers : {{size}}",
@@ -18088,7 +18092,10 @@
         "customTitle": "Avant d’utiliser ce modèle",
         "customHint": "Une demande est nécessaire avant toute utilisation. Cliquez pour en savoir plus.",
         "provider": "Fournisseur : {{provider}}",
-        "destination": "Ouvre {{domain}}"
+        "destination": "Ouvre {{domain}}",
+        "pluginPreparation": "Une fois l’accès confirmé, Cindy préparera le module requis. À la première utilisation, tu devras peut-être télécharger un outil et te connecter.",
+        "pluginPreparationMixed": "Une fois l’accès confirmé, Cindy préparera le module requis si tu l’utilises. À la première utilisation, tu devras peut-être télécharger un outil et te connecter.",
+        "pluginSettingsLocked": "Obtiens l’accès avant de configurer le module requis."
       },
       "hidden": "Masqué",
       "modelListAria": "Liste des modèles",
@@ -23644,6 +23651,7 @@
       }
     },
     "deadline": {
+      "retention": "Cette automatisation et son historique sont supprimés 7 jours après expiration. Les échecs non lus retardent la suppression. Les tâches associées sont conservées.",
       "label": "Date et heure de fin",
       "clear": "Effacer",
       "hint": "Laissez vide pour ne pas limiter la durée. Fuseau : {{timezone}}. Aucune exécution automatique ne démarrera après cette date ; celles en cours pourront se terminer.",

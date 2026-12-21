@@ -3629,6 +3629,7 @@ describe('codex proxy host', () => {
           expect.any(Function), expect.any(Function), expect.any(Function),
           expect.any(Function),
           expect.any(Function),
+          expect.any(Function),
         ],
         transformResponse: expect.any(Function),
         routingTransform: expect.any(Function),
@@ -9355,7 +9356,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(33);
+    expect(transforms).toHaveLength(34);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',
@@ -11897,6 +11898,108 @@ describe('Codex gateway rejection observer', () => {
     if (expected === undefined) expect(mockState.reportCindyGatewayKeyRejected).not.toHaveBeenCalled();
     else expect(mockState.reportCindyGatewayKeyRejected).toHaveBeenCalledExactlyOnceWith(expected);
   });
+});
+
+it('downgrades only tool images on XD text-only Responses routes', async () => {
+  const host = await freshCodexProxyHost(true);
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const { setCustomProviderKeyReader } = await import('../provider-route.js');
+  const { setCustomProviders, setXdGatewayModels } = await import('../active-catalog.js');
+  const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+  const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  const textModel = 'gpt-5.6-sol';
+  const prefixedModel = `codex/${textModel}`;
+  const image = { type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=' };
+  const user = { type: 'message', role: 'user', content: [image] };
+  const call = { type: 'function_call', name: 'view_image', call_id: 'call_screenshot', arguments: '{}' };
+  const caption = { type: 'input_text', text: 'Screenshot captured' };
+  const tool = { type: 'function_call_output', call_id: call.call_id, output: [caption, image] };
+  const customCall = { type: 'custom_tool_call', name: 'screenshot', call_id: 'call_custom', input: '' };
+  const custom = { type: 'custom_tool_call_output', call_id: customCall.call_id, output: [image, caption] };
+  const omitted = { type: 'input_text', text: expect.stringMatching(/image omitted/i) };
+  const received: Array<{ path: string | undefined; model: string; input: unknown[] }> = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    received.push({ path: req.url, model: body.model, input: body.input });
+    const rejected = req.url === '/v1/responses' && body.model === textModel && JSON.stringify(body.input).includes('"input_image"');
+    res.writeHead(rejected ? 400 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(rejected ? { error: { message: 'expected text' } } : { output: [] }));
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  mockState.gatewayBaseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  host.setCodexProxyAuthInjection('env-key');
+  host.setCodexProxyGatewayKeyReader(() => 'fixture-key');
+  const other = buildUserProvider({
+    id: 'cprov-screenshot', name: 'Screenshot fixture',
+    runtimes: {
+      codex: {
+        baseUrl: mockState.gatewayBaseUrl + '/other/v1',
+        wireProtocol: 'openai-responses',
+        models: [{ id: textModel, name: textModel }],
+      },
+    },
+  });
+  setCustomProviders([other]);
+  setCustomProviderKeyReader(() => 'fixture-key');
+  host.registerComposed('session-other', 'thread-other', 'fixture');
+  setSessionProvider('session-other', other.id);
+  setXdGatewayModels([
+    { id: textModel, agents: ['codex'], modalities: { input: ['text'], output: ['text'] } },
+    { id: prefixedModel, agents: ['codex'], modalities: { input: ['text', 'image'], output: ['text'] } },
+  ]);
+  host.registerComposed('session-2907', 'thread-2907', 'fixture');
+  setSessionProvider('session-2907', 'xd');
+  mockState.createAnthropicCompatProxy.mockImplementationOnce(options => real.createAnthropicCompatProxy({
+    ...options, resolveOutboundProxy: () => null,
+  }));
+  try {
+    await host.ensureCodexProxyReady();
+    const send = async (model: string, input: unknown[], thread = 'thread-2907') => {
+      const response = await fetch(`${host.getCodexProxyEndpoint()}/responses`, {
+        method: 'POST',
+        headers: { 'thread-id': thread, 'content-type': 'application/json', authorization: 'Bearer fixture-key' },
+        body: JSON.stringify({ model, input }),
+      });
+      await response.text();
+      return { status: response.status, ...received.at(-1) };
+    };
+    expect(await send(textModel, [call, tool])).toEqual({
+      status: 200, path: '/v1/responses', model: textModel,
+      input: [call, { ...tool, output: [caption, omitted] }],
+    });
+    expect(await send(textModel, [user])).toEqual({
+      status: 400, path: '/v1/responses', model: textModel, input: [user],
+    });
+    expect(await send(prefixedModel, [call, tool, user])).toEqual({
+      status: 200, path: '/v1/responses', model: prefixedModel, input: [call, tool, user],
+    });
+    expect(await send(textModel, [call, tool], 'thread-other')).toEqual({
+      status: 200, path: '/other/v1/responses', model: textModel, input: [call, tool],
+    });
+    setXdGatewayModels([{ id: textModel, agents: ['codex'], modalities: { input: ['text'], output: ['text'] } }]);
+    expect(await send(prefixedModel, [customCall, custom])).toEqual({
+      status: 200, path: '/v1/responses', model: prefixedModel,
+      input: [customCall, { ...custom, output: [omitted, caption] }],
+    });
+    expect(received).toHaveLength(5);
+  } finally {
+    await host.disposeCodexProxy();
+    clearSessionProvider('session-2907');
+    clearSessionProvider('session-other');
+    host.unregister('session-2907');
+    host.unregister('session-other');
+    host.clearCodexProxyAuthInjection();
+    setCustomProviderKeyReader(() => null);
+    setCustomProviders([]);
+    setXdGatewayModels([]);
+    mockState.gatewayBaseUrl = '';
+    host.setCodexProxyGatewayKeyReader(() => null);
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
 });
 
 it('repairs stale gateway bearer on the next HTTP request after a 401', async () => {

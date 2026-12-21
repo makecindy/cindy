@@ -199,6 +199,8 @@ src/agent/wave4/cloudSshRuntime.test.ts	5376
 src/agent/wave4/companionAvatarCore.test.ts	11480
 src/agent/wave4/credentialsSshBridge.test.ts	18906
 src/agent/wave4/databaseScanGrants.test.ts	28566
+src/agent/wave4/databaseSlimmingStartupCore.test.ts	14198
+src/agent/wave4/dbSlimmingStartupHandoverCore.test.ts	10584
 src/agent/wave4/deviceLocalRuntime.test.ts	7184
 src/agent/wave4/deviceOpsBridge.test.ts	68811
 src/agent/wave4/deviceTrafficCore.test.ts	7875
@@ -226,6 +228,7 @@ src/agent/wave4/localAgentAccess.test.ts	973
 src/agent/wave4/localAgentReadOwner.test.ts	10201
 src/agent/wave4/localGroupRoomsRuntime.test.ts	44940
 src/agent/wave4/lspWriteOwner.test.ts	24087
+src/agent/wave4/maintenanceReceiptKindsCore.test.ts	591
 src/agent/wave4/maintenanceRuntime.test.ts	28960
 src/agent/wave4/maintenanceSupervisorProcessCore.test.ts	40291
 src/agent/wave4/maintenanceTreeObserverCore.test.ts	3475
@@ -340,6 +343,7 @@ src/assembly/composer-draft-push.test.ts	25469
 src/assembly/composer-drafts-stage5.test.mjs	13756
 src/assembly/context.test.mjs	23294
 src/assembly/credentials-preferences-stage5.test.ts	830
+src/assembly/database-maintenance-executor.test.ts	35542
 src/assembly/database-maintenance.test.ts	21924
 src/assembly/device-command-executor.test.ts	1582
 src/assembly/device-file-actions-stage5.test.ts	1836
@@ -354,6 +358,7 @@ src/assembly/hook-official-telegram-sync.test.ts	39192
 src/assembly/hook-shared-prefs-storage.test.ts	11701
 src/assembly/im-domain.test.ts	1711
 src/assembly/im-domestic-stage5.test.ts	1177
+src/assembly/im-hook-reads.test.ts	31000
 src/assembly/im-mount.test.ts	22923
 src/assembly/im-regional-close.test.ts	26407
 src/assembly/im-regional.test.ts	26440
@@ -483,6 +488,13 @@ src/assembly/wave4-worktree-recycle-branch-pref.test.ts	38831
 src/assembly/windows-llama-recovery.test.ts	5586
 src/assembly/wiring-services.test.ts	18640
 src/assembly/worker-roles-stage5.test.ts	1119
+src/assembly/workspace-maintenance-prod-wiring.test.ts	58076
+src/assembly/workspace-maintenance-real-host-cold-start-hold.test.ts	105339
+src/assembly/workspace-maintenance-real-host-cold-start-recovery.test.ts	151215
+src/assembly/workspace-maintenance-real-host-handover-recovery.test.ts	158713
+src/assembly/workspace-maintenance-real-host-restart.test.ts	174786
+src/assembly/workspace-maintenance-real-host-unsupervised.test.ts	154044
+src/assembly/workspace-maintenance-writes.test.ts	14916
 src/assembly/workspace-startup-progress.test.ts	8055
 src/assembly/worktree-automation-mount.test.ts	32388
 src/auth-fetch.test.mjs	1481
@@ -707,6 +719,7 @@ src/telegram-runtime-regional.test.ts	21480
 src/telegram-runtime-wave4-ports.test.ts	17802
 src/telegram.test.mjs	35769
 src/test-support/cleanup.test.mjs	405
+src/test-support/esm-import-specifier.test.ts	276
 src/test-support/hook-plugin-fixture.test.mjs	2986
 src/typed-error.test.mjs	3482
 src/ui-text.test.mjs	992

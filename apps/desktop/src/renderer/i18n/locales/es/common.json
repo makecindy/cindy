@@ -3631,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "No se pudo elegir una carpeta de respaldo. Inténtalo de nuevo.",
         "dbSlimmingScanFailed": "No se pudo escanear la base de datos. Inténtalo de nuevo.",
         "dbSlimmingScheduleFailed": "No se pudo programar la limpieza de la base de datos. Vuelve a escanear e inténtalo de nuevo.",
+        "dbSlimmingRestartRefused": "Cindy no pudo reiniciarse para limpiar la base de datos. No se cambió nada. Vuelve a intentarlo más tarde",
         "dbSlimmingBackupMissing": "No se pudo encontrar la última copia de seguridad de limpieza.",
         "dbSlimmingBackupOpenFailed": "No se pudo abrir la ubicación de la copia de seguridad de limpieza. Inténtalo de nuevo.",
         "dbSlimmingReportTasks": "Se limpiarán {{deleted}} tareas eliminadas temporalmente y {{archived}} tareas archivadas",
@@ -3671,6 +3672,8 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpiar {{size}}",
         "confirmCleanupNoSize": "Limpiar",
+        "cleanupProtectionUnavailable": "Cindy no pudo comprobar qué archivos siguen en uso. Vuelve a intentar la limpieza más tarde.",
+        "cleanupInterrupted": "La limpieza se detuvo porque Cindy no pudo comprobar qué archivos siguen en uso. Espacio liberado: {{size}}. Elementos omitidos: {{skipped}}. Inténtalo más tarde.",
         "cleanupDoneToast": "Liberado {{size}}",
         "cleanupFailed": "Error de limpieza",
         "cleanupResult": "Limpieza finalizada; se liberaron {{size}}. {{skipped}} elementos se omitieron de forma segura porque su estado cambió",
@@ -14242,6 +14245,7 @@
         "cancel": "Cancelar",
         "dismissFailed": "Cerrar",
         "scheduledToast": "Movimiento programado para el próximo reinicio de Cindy",
+        "restartRefused": "Cindy no pudo reiniciarse esta vez. El traslado sigue programado. Vuelve a intentar reiniciar más tarde",
         "cancelledToast": "Movimiento cancelado",
         "previewTitle": "Listo para mover el espacio de trabajo",
         "previewSummary": "Tamaño: {{size}}",
@@ -18088,7 +18092,10 @@
         "customTitle": "Antes de usar este modelo",
         "customHint": "Debes presentar una solicitud antes de usarlo. Haz clic para ver los detalles.",
         "provider": "Proveedor: {{provider}}",
-        "destination": "Abre {{domain}}"
+        "destination": "Abre {{domain}}",
+        "pluginPreparation": "Una vez confirmado el acceso, Cindy preparará el complemento necesario. La primera vez, quizá tengas que descargar una herramienta e iniciar sesión.",
+        "pluginPreparationMixed": "Una vez confirmado el acceso, Cindy preparará el complemento necesario si lo usas. La primera vez, quizá tengas que descargar una herramienta e iniciar sesión.",
+        "pluginSettingsLocked": "Obtén acceso antes de configurar el complemento necesario."
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",
@@ -23644,6 +23651,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automatización y su historial se eliminan 7 días después de vencer. Los errores sin leer aplazan la limpieza. Las tareas vinculadas se conservan.",
       "label": "Fecha y hora de finalización",
       "clear": "Borrar",
       "hint": "Déjalo vacío para no limitarlo. Horario de {{timezone}}. Después de esta fecha y hora no se iniciarán nuevas ejecuciones automáticas; las ya iniciadas podrán finalizar.",

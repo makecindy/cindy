@@ -154,6 +154,8 @@ it.each([
   expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
   if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
     expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  } else {
+    expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
   }
   fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
   expect(choose).toHaveBeenCalledOnce();
@@ -164,7 +166,6 @@ it.each([
   rerender(<I18nextProvider i18n={i18n}><ErrorMessageCard message={error} /></I18nextProvider>);
   expect(screen.getByText(zhCN.ipcError[code])).toBeTruthy();
 });
-
 
 it.each([
   [undefined, zhCN.chat.errorBanner.upstreamServerError],
