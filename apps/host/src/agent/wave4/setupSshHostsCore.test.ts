@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,8 +24,14 @@ async function fixture(t: TestContext) {
   await fs.writeFile(managed, MANAGED_CONFIG_MARKER + '\nHost kept\n    HostName kept.invalid\n    User someuser\n');
   await fs.writeFile(path.join(ssh, 'config'), 'Include cindy.conf\n');
   const state = { current: true, connects: [] as string[], disconnects: [] as string[], connectError: null as Error | null,
-    removeError: null as Error | null, refreshError: false, retireOnConnect: false, lease: true, keys: 0 };
-  const check = () => assert.ok(state.current, 'retired');
+    removeError: null as Error | null, refreshError: false, retireOnConnect: false, lease: true, keys: 0,
+    checks: [] as { published: boolean; mutating: boolean }[], retireAt: 0, mutating: false,
+    beforeMutate: null as null | ((change: string) => Promise<void>) };
+  const check = () => {
+    state.checks.push({ published: /^Host box$/m.test(readFileSync(managed, 'utf8')), mutating: state.mutating });
+    if (state.checks.length === state.retireAt) state.current = false;
+    assert.ok(state.current, 'retired');
+  };
   const lease = () => assert.ok(state.lease, 'lease revoked');
   const hosts = new Map<string, { id: string; config: HostConfig; getStatus(): string }>();
   const pool = { get: (id: string) => hosts.get(id), captureActionTarget: async () => lease };
@@ -47,8 +54,9 @@ async function fixture(t: TestContext) {
     git: { findProjects: async () => [], isCurrentOwner: () => true },
     accessController: () => null, accessTarget: () => null, loadModel: async () => async () => ({ ok: true, text: '' }),
   };
-  const operations = assembleSshDirectoryOperations(ports as never, { profile: profileDir, assertCurrent: lease })(
-    { source: 'local', current: () => state.lease } as never, new AbortController().signal);
+  const capture = assembleSshDirectoryOperations(ports as never, { profile: profileDir, assertCurrent: lease });
+  const operations = (peer?: () => void) =>
+    capture({ source: 'local', current: () => state.lease } as never, new AbortController().signal, peer);
   const trust = createProfileHostKeyStore(profileDir, () => lease);
   const writer = createSetupSshHostWriter({
     async hydrate() {
@@ -57,9 +65,15 @@ async function fixture(t: TestContext) {
     },
     hosts: () => [...hosts.values()],
     trust,
-    async mutate(change, raw) {
+    async mutate(change, raw, guard) {
+      await state.beforeMutate?.(change);
       if (change === 'remove' && state.removeError) throw state.removeError;
-      return operations[change](raw);
+      state.mutating = true;
+      try {
+        return await operations(guard)[change](raw);
+      } finally {
+        state.mutating = false;
+      }
     },
     async connect(id) {
       state.connects.push(id);
@@ -77,7 +91,7 @@ async function fixture(t: TestContext) {
   const managedHosts = async () => (await readSshConfigDetailed(path.join(ssh, 'config'), { managedConfigPath: managed }))
     .hosts.map(host => [host.id, host.hostname, host.port, host.user, host.identityFile ?? null]);
   const trusted = async () => Object.fromEntries(await createProfileHostKeyStore(profileDir).readSnapshot());
-  return { state, writer, hosts, trust, ssh, managedHosts, trusted };
+  return { state, writer, hosts, trust, ssh, managedHosts, trusted, operations };
 }
 
 test('setup SSH on Host writes the host through the Host SSH directory and trusts the source host key in the Host profile', async t => {
@@ -182,5 +196,38 @@ test('setup SSH on Host keeps a host without a known key unverified instead of d
   assert.deepEqual(answer, { outcome: 'failed', code: 'SSH_HOST_KEY_UNVERIFIED', addedUnverified: true });
   assert.deepEqual((await f.managedHosts()).map(host => host[0]), ['kept', 'box']);
   assert.deepEqual(await f.trusted(), {});
+  assert.deepEqual(f.state.connects, []);
+});
+
+test('setup SSH on Host leaves a same-named host it did not write when another request adds it first', async t => {
+  for (const failure of ['already exists', 'other error'] as const) {
+    await t.test(failure, async t => {
+      const f = await fixture(t);
+      const mutations: string[] = [];
+      f.state.beforeMutate = async change => {
+        mutations.push(change);
+        if (change !== 'add' || mutations.length > 1) return;
+        await f.operations().add({ id: 'box', hostname: 'other.invalid', port: 22, user: 'them', authMethod: 'agent' });
+        if (failure === 'other error') throw Object.assign(new Error('busy'), { code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+      };
+      assert.deepEqual(await f.writer.addSshHost(box, path.join(f.ssh, 'cindy')),
+        { outcome: 'failed', code: failure === 'already exists' ? 'ALREADY_EXISTS' : 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+      assert.deepEqual(mutations, ['add']);
+      assert.deepEqual((await f.managedHosts()).map(host => host.slice(0, 2)), [['kept', 'kept.invalid'], ['box', 'other.invalid']]);
+      assert.deepEqual(f.state.connects, []);
+    });
+  }
+});
+
+test('setup SSH on Host publishes no host when the execution retires while the SSH write is pending', async t => {
+  const counted = await fixture(t);
+  assert.deepEqual(await counted.writer.addSshHost(box, path.join(counted.ssh, 'cindy')), { outcome: 'done' });
+  const firstPublished = counted.state.checks.findIndex(item => item.published);
+  assert.ok(firstPublished > 0 && counted.state.checks[firstPublished - 1].mutating);
+  const f = await fixture(t);
+  f.state.retireAt = firstPublished;
+  const result = await f.writer.addSshHost(box, path.join(f.ssh, 'cindy'));
+  assert.equal(result.outcome, 'failed');
+  assert.deepEqual((await f.managedHosts()).map(host => host[0]), ['kept']);
   assert.deepEqual(f.state.connects, []);
 });

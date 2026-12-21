@@ -3,12 +3,12 @@ import type { SetupSnapshotSshHost } from '@cindy/device-link';
 
 export interface SetupSshHostPorts {
   hydrate(): Promise<void>;
-  hosts(): readonly { config: Pick<HostConfig, 'id'> }[];
+  hosts(): readonly { config: Pick<HostConfig, 'id' | 'hostname' | 'port' | 'user' | 'identityFile' | 'managedByCindy'> }[];
   trust: {
     get(key: string): Promise<string | null>;
     pin(key: string, fingerprint: string, expected: string | null, isCurrent?: () => boolean): Promise<boolean>;
   };
-  mutate(change: 'add' | 'remove', raw: Record<string, unknown>): Promise<unknown>;
+  mutate(change: 'add' | 'remove', raw: Record<string, unknown>, check: () => void): Promise<unknown>;
   connect(id: string): Promise<unknown>;
   disconnect(id: string): Promise<void>;
   generateKey(): Promise<{ privateKeyPath: string; publicKey: string }>;
@@ -44,12 +44,18 @@ export function createSetupSshHostWriter(ports: SetupSshHostPorts, check: () => 
         await ports.hydrate();
         return ports.hosts().some(item => item.config.id === host.id);
       };
+      const ours = async () => {
+        await ports.hydrate();
+        const config = ports.hosts().find(item => item.config.id === host.id)?.config;
+        return Boolean(config?.managedByCindy && config.hostname === host.hostname && config.port === host.port &&
+          config.user === host.user && config.identityFile === identityFile);
+      };
       const rollback = async (code: string): Promise<SetupSshAddOutcome> => {
         try {
           check();
           await ports.disconnect(host.id).catch(() => {});
           check();
-          await ports.mutate('remove', { id: host.id });
+          await ports.mutate('remove', { id: host.id }, check);
           return { outcome: 'failed', code };
         } catch {
           return { outcome: 'failed', code, addedUnverified: true };
@@ -72,13 +78,13 @@ export function createSetupSshHostWriter(ports: SetupSshHostPorts, check: () => 
         await ports.mutate('add', {
           id: host.id, displayName: host.displayName, hostname: host.hostname, port: host.port,
           user: host.user, authMethod: 'key', identityFile,
-        });
+        }, check);
       } catch (error) {
         const code = failureCode(error);
-        if (existed) return { outcome: 'failed', code };
+        if (existed || code === 'ALREADY_EXISTS') return { outcome: 'failed', code };
         let added: boolean;
         try {
-          added = await present();
+          added = await ours();
         } catch {
           return { outcome: 'failed', code, addedUnverified: true };
         }
