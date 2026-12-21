@@ -215,14 +215,21 @@ function UserFileChip({
 }) {
   const chipRemote = isRemoteFileOrigin(useChatSessionFile().origin);
   const [resolvedPath, setResolvedPath] = useState<string | null>(null);
+  const resolutionVersionRef = useRef(0);
   useEffect(() => {
     let cancelled = false;
+    const version = ++resolutionVersionRef.current;
     setResolvedPath(null);
     if (chipRemote) return () => {
       cancelled = true;
     };
     void resolveLocalPathSmartCached(refText, workingDir).then((result) => {
-      if (cancelled || result.status !== 'unique' || result.kind === 'directory') return;
+      if (
+        cancelled ||
+        resolutionVersionRef.current !== version ||
+        result.status !== 'unique' ||
+        result.kind === 'directory'
+      ) return;
       setResolvedPath(result.absPath);
     });
     return () => {
@@ -231,7 +238,10 @@ function UserFileChip({
   }, [chipRemote, refText, workingDir]);
   const refreshResolvedPath = () => {
     if (chipRemote) return;
+    const version = ++resolutionVersionRef.current;
+    setResolvedPath(null);
     void resolveLocalPathSmart(refText, workingDir, { refresh: true }).then((result) => {
+      if (resolutionVersionRef.current !== version) return;
       if (result.status === 'unique' && result.kind !== 'directory') {
         setResolvedPath(result.absPath);
         return;

@@ -146,3 +146,52 @@ it('re-resolves user message paths when opening the plugin menu', async () => {
   fireEvent.click(await screen.findByRole('menuitem', { name: /TestViewer/ }));
   expect(openWithPlugin).toHaveBeenCalledExactlyOnceWith('/repo/user.md', 'viewer');
 });
+
+it('hides cached plugin choices while a refreshed path is unresolved', async () => {
+  let resolveRefresh: ((result: unknown) => void) | undefined;
+  const refreshResult = new Promise((resolve) => {
+    resolveRefresh = resolve;
+  });
+  const resolvePath = vi.fn(({ refresh }: { refresh?: boolean }) =>
+    refresh
+      ? refreshResult
+      : Promise.resolve({ status: 'unique', candidates: ['/repo/ambiguous.md'], kind: 'file' }));
+  const resolvePathBatch = vi.fn(async ({ hrefs }: { hrefs: string[] }) =>
+    Object.fromEntries(hrefs.map((href) => [
+      href,
+      { status: 'unique', candidates: ['/repo/ambiguous.md'], kind: 'file' },
+    ])));
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      listFileOpeners,
+      openWithPlugin,
+      resolvePath,
+      resolvePathBatch,
+      fsBrowse: { statPath: vi.fn(async () => ({ kind: 'file', birthtimeMs: 1001, mtimeMs: 1001 })) },
+    },
+  });
+  render(
+    <ChatSessionFileProvider value={{
+      sessionId: 'local', workingDir: '/repo', origin: { kind: 'local' }, localConfirmed: true,
+    }}>
+      <Tooltip.Provider>
+        <MemoryRouter>
+          <UserMessage
+            pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+            content="@ambiguous.md"
+            workingDir="/repo"
+            sessionId="local"
+            messageClientId="user-message"
+          />
+        </MemoryRouter>
+      </Tooltip.Provider>
+    </ChatSessionFileProvider>,
+  );
+  const trigger = await screen.findByRole('button', { name: 'ambiguous.md' });
+  await waitFor(() => expect(resolvePathBatch).toHaveBeenCalled());
+  fireEvent.contextMenu(trigger);
+  expect(listFileOpeners).not.toHaveBeenCalled();
+  resolveRefresh?.({ status: 'multiple', candidates: ['/repo/ambiguous.md', '/repo/other.md'] });
+  await waitFor(() => expect(listFileOpeners).not.toHaveBeenCalled());
+});
