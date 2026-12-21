@@ -409,9 +409,9 @@ export function SessionMenuSheet({
     writeDisabled: busy,
   });
 
-  const submitRename = useCallback(() => {
+  const submitRename = useCallback((nativeTitle?: string) => {
     renameSeqRef.current += 1;
-    const next = titleDraft.trim();
+    const next = (nativeTitle ?? titleDraft).trim();
     setRenaming(false);
     setRenameGenerating(false);
     setRenameError(null);
@@ -638,7 +638,9 @@ export function SessionMenuSheet({
                 setTitleDraft(value);
                 setRenameError(null);
               }}
-              onSubmitEditing={submitRename}
+              onSubmitEditing={(event) => submitRename(
+                Platform.OS === 'android' ? event?.nativeEvent.text : undefined,
+              )}
               placeholder={t('session.menu.titlePlaceholder')}
               placeholderTextColor={colors.textPlaceholder}
               returnKeyType="done"
@@ -1118,7 +1120,7 @@ export function SessionMenuSheet({
       primaryActions={[{
         accessibilityLabel: t('session.menu.confirmRename'),
         label: t('session.menu.renameSubmit'),
-        onPress: submitRename,
+        onPress: () => submitRename(),
         testID: 'session.renameButton',
         tone: 'primary',
       }]}
