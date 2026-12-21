@@ -831,29 +831,40 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         },
       };
       const rpcInbox = [];
-      const controlListeners = new Set();
+      let controlListeners = new Set();
       const controlReplies = [];
-      const worker = Object.assign(new EventEmitter(), {
-        stdin: new PassThrough(),
-        stdout: new PassThrough(),
-        stderr: new PassThrough(),
-        pid: 4321,
-        killed: false,
-        onControl(listener) { controlListeners.add(listener); },
-        sendControl(message) { controlReplies.push(message); return true; },
-        kill() { worker.killed = true; queueMicrotask(() => worker.emit('exit', 0, null)); return true; },
-      });
-      let workerBuf = '';
-      worker.stdin.on('data', chunk => {
-        workerBuf += String(chunk);
-        for (;;) {
-          const nl = workerBuf.indexOf('\n');
-          if (nl < 0) break;
-          const line = workerBuf.slice(0, nl);
-          workerBuf = workerBuf.slice(nl + 1);
-          if (line.trim()) rpcInbox.push(JSON.parse(line));
-        }
-      });
+      let hostWorkerPid = 4321;
+      const createHostWorker = () => {
+        const listeners = new Set();
+        controlListeners = listeners;
+        const w = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          pid: hostWorkerPid++,
+          killed: false,
+          onControl(listener) { listeners.add(listener); },
+          sendControl(message) { controlReplies.push(message); return true; },
+          kill() { w.killed = true; queueMicrotask(() => w.emit('exit', 0, null)); return true; },
+        });
+        let workerBuf = '';
+        w.stdin.on('data', chunk => {
+          workerBuf += String(chunk);
+          for (;;) {
+            const nl = workerBuf.indexOf('\n');
+            if (nl < 0) break;
+            const line = workerBuf.slice(0, nl);
+            workerBuf = workerBuf.slice(nl + 1);
+            if (line.trim()) rpcInbox.push(JSON.parse(line));
+          }
+        });
+        return w;
+      };
+      let worker = createHostWorker();
+      const exitHostWorker = () => {
+        worker.emit('exit', 0, null);
+        worker.stderr.end();
+      };
       let nodeBroker;
       let hostNetwork;
       const hostStreamControllers = [];
@@ -984,8 +995,10 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         },
         clearTimer: timer => { scheduledTimers.delete(timer); },
         spawnProcess: () => {
-          queueMicrotask(() => worker.emit('spawn'));
-          return worker;
+          worker = createHostWorker();
+          const spawned = worker;
+          queueMicrotask(() => spawned.emit('spawn'));
+          return spawned;
         },
         spawnChildProcess: () => {
           const child = Object.assign(new EventEmitter(), {
@@ -1037,9 +1050,15 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(writes.length, 4);
         worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[0].id, result: { done: true } })}\n`);
         await rpcPromise;
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        exitHostWorker();
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
-        assert.equal(body(await callFromWorker('host-req-2', 'after rpc settled')).ok, true);
+        const freshAfterRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_rpc', params: {} });
+        while (rpcInbox.length < 2) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(body(await callFromWorker('host-req-2', 'after tainted worker exited')).ok, true);
         assert.equal(writes.length, 5);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[1].id, result: { done: true } })}\n`);
+        await freshAfterRpc;
 
         let finishDownload;
         const downloadGate = new Promise(resolve => { finishDownload = resolve; });
@@ -1061,14 +1080,20 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
         assert.equal(body(await callFromWorker('host-dl-wait', 'during download wait')).errorCode, 'PERMISSION_DENIED');
         finishDownload();
-        while (rpcInbox.length < 2) await new Promise(resolve => setTimeout(resolve, 1));
+        while (rpcInbox.length < 3) await new Promise(resolve => setTimeout(resolve, 1));
         assert.equal(body(await callFromWorker('host-dl-run', 'after download resolved')).errorCode, 'PERMISSION_DENIED');
         assert.equal(writes.length, 5);
-        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[1].id, result: { done: 'dl' } })}\n`);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[2].id, result: { done: 'dl' } })}\n`);
         await downloadRpcPromise;
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        exitHostWorker();
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
-        assert.equal(body(await callFromWorker('host-dl-done', 'after download rpc settled')).ok, true);
+        const freshAfterDl = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_dl', params: {} });
+        while (rpcInbox.length < 4) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(body(await callFromWorker('host-dl-done', 'after download worker exited')).ok, true);
         assert.equal(writes.length, 6);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[3].id, result: { done: true } })}\n`);
+        await freshAfterDl;
 
         const timeoutParent = dispatcher.callGhostTool({
           ghostId: 'tavern', tool: 'page_action', args: {}, sessionId: 'host-page-timeout', sharedGuest: true,
@@ -1081,7 +1106,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         );
         dispatcher.handleToolResult('tavern', { callId: liveCallIds[4], ok: true, result: { jobId: 'job-timeout' } });
         await timeoutParent;
-        while (rpcInbox.length < 3) await new Promise(resolve => setTimeout(resolve, 1));
+        while (rpcInbox.length < 5) await new Promise(resolve => setTimeout(resolve, 1));
         const rpcTimerEntry = [...scheduledTimers.entries()].find(([, entry]) => entry.delayMs === 1_000);
         assert.ok(rpcTimerEntry);
         scheduledTimers.delete(rpcTimerEntry[0]);
@@ -1090,12 +1115,16 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
         assert.equal(body(await callFromWorker('host-timeout-denied', 'after rpc timeout')).errorCode, 'PERMISSION_DENIED');
         assert.equal(writes.length, 6);
-        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[2].id, result: { done: 'late' } })}\n`);
-        while (composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive)) {
-          await new Promise(resolve => setTimeout(resolve, 1));
-        }
-        assert.equal(body(await callFromWorker('host-timeout-ack', 'after late ack')).ok, true);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[4].id, result: { done: 'late' } })}\n`);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        exitHostWorker();
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const freshAfterTimeout = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_timeout', params: {} });
+        while (rpcInbox.length < 6) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(body(await callFromWorker('host-timeout-ack', 'after timed-out worker exited')).ok, true);
         assert.equal(writes.length, 7);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[5].id, result: { done: true } })}\n`);
+        await freshAfterTimeout;
 
         const releaseHostHookGuest = markSharedGuestSteer({ id: 'host-guest-hook-sess', instanceId: 'inst-host-hook' });
         const hostHookPromise = hookGateway.screenControlPoint(
@@ -1111,9 +1140,14 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(writes.length, 7);
         hookGateway.handleVerdict('tavern', { type: 'event-verdict', hookId: deliveredHooks[0].hookId, action: 'allow' });
         await hostHookPromise;
+        exitHostWorker();
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const freshAfterHook = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_hook', params: {} });
+        while (rpcInbox.length < 7) await new Promise(resolve => setTimeout(resolve, 1));
         assert.equal(body(await callFromWorker('host-hook-allowed', 'after guest hook')).ok, true);
         assert.equal(writes.length, 8);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[6].id, result: { done: true } })}\n`);
+        await freshAfterHook;
 
         let finishHostWake;
         hostHookWakeGate = new Promise(resolve => { finishHostWake = resolve; });
@@ -1133,9 +1167,14 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(body(await callFromWorker('host-queued-denied', 'from queued guest event')).errorCode, 'PERMISSION_DENIED');
         assert.equal(writes.length, 8);
         hookGateway.onRuntimeState('tavern', 'crashed');
+        exitHostWorker();
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const freshAfterQueued = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_queued', params: {} });
+        while (rpcInbox.length < 8) await new Promise(resolve => setTimeout(resolve, 1));
         assert.equal(body(await callFromWorker('host-queued-cleared', 'after runtime crash')).ok, true);
         assert.equal(writes.length, 9);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[7].id, result: { done: true } })}\n`);
+        await freshAfterQueued;
 
         nodeGhost.manifest.subscribe = {
           hooks: ['will-user-message'],
@@ -1168,9 +1207,14 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(writes.length, 9);
         hookGateway.handleVerdict('tavern', { type: 'event-verdict', hookId: deliveredHooks[2].hookId, action: 'allow' });
         await idleGuestUserHook;
+        exitHostWorker();
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const freshAfterIdleHook = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_idle_hook', params: {} });
+        while (rpcInbox.length < 9) await new Promise(resolve => setTimeout(resolve, 1));
         assert.equal(body(await callFromWorker('host-idle-guest-hook-cleared', 'after idle guest hook')).ok, true);
         assert.equal(writes.length, 10);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[8].id, result: { done: true } })}\n`);
+        await freshAfterIdleHook;
 
         let finishColdHostSpawn;
         let coldHostState = 'off';
@@ -1234,14 +1278,14 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         });
         await Promise.resolve();
         const bgChildRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'start_bg_child', params: {} });
-        while (rpcInbox.length < 4) await new Promise(resolve => setTimeout(resolve, 1));
+        while (rpcInbox.length < 10) await new Promise(resolve => setTimeout(resolve, 1));
         for (const listener of controlListeners) {
           listener({ type: 'spawn-child', reqId: 'host-spawn-child-1', entry: 'node/child.cjs' });
         }
         while (!controlReplies.some(reply => reply.type === 'spawn-child-result' && reply.reqId === 'host-spawn-child-1' && reply.ok === true)) {
           await new Promise(resolve => setTimeout(resolve, 1));
         }
-        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[3].id, result: { jobId: 'host-bg-child' } })}\n`);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[9].id, result: { jobId: 'host-bg-child' } })}\n`);
         await bgChildRpc;
         dispatcher.handleToolResult('tavern', { callId: liveCallIds[5], ok: true, result: { jobId: 'host-bg-child' } });
         await bgChildParent;
@@ -1254,12 +1298,22 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         }
         assert.equal(body(await callFromWorker('host-bg-child-denied', 'from surviving host child stdout')).errorCode, 'PERMISSION_DENIED');
         assert.equal(writes.length, 10);
+        const repliesBeforeExit = controlReplies.length;
         spawnedHostChildren[0].emit('exit', 0, null);
-        while (composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive)) {
+        while (!controlReplies.slice(repliesBeforeExit).some(reply => reply.type === 'child-exit')) {
           await new Promise(resolve => setTimeout(resolve, 1));
         }
-        assert.equal(body(await callFromWorker('host-bg-child-after-exit', 'after surviving host child exit')).ok, true);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        assert.equal(body(await callFromWorker('host-bg-child-exit-cb-denied', 'from surviving host child-exit callback')).errorCode, 'PERMISSION_DENIED');
+        assert.equal(writes.length, 10);
+        exitHostWorker();
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const freshAfterChild = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_child', params: {} });
+        while (rpcInbox.length < 11) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(body(await callFromWorker('host-bg-child-after-exit', 'after tainted worker exit')).ok, true);
         assert.equal(writes.length, 11);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[10].id, result: { done: true } })}\n`);
+        await freshAfterChild;
 
         const callHostNetwork = async (reqId, request) => {
           const start = controlReplies.length;
@@ -1280,7 +1334,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         });
         await Promise.resolve();
         const streamRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'open_stream', params: {} });
-        while (rpcInbox.length < 5) await new Promise(resolve => setTimeout(resolve, 1));
+        while (rpcInbox.length < 12) await new Promise(resolve => setTimeout(resolve, 1));
         const openedStream = await callHostNetwork('host-stream-open-1', {
           op: 'fetch',
           url: 'https://api.example.test/stream',
@@ -1288,12 +1342,18 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         });
         assert.equal(openedStream.ok, true);
         const hostStreamId = openedStream.connectionId;
-        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[4].id, result: { jobId: hostStreamId } })}\n`);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[11].id, result: { jobId: hostStreamId } })}\n`);
         await streamRpc;
         dispatcher.handleToolResult('tavern', { callId: liveCallIds[6], ok: true, result: { jobId: hostStreamId } });
         await streamParent;
         assert.equal(dispatcher.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        assert.equal(nodeBroker.hasPendingSharedGuestRpcFor('tavern'), true);
+        exitHostWorker();
         assert.equal(nodeBroker.hasPendingSharedGuestRpcFor('tavern'), false);
+        const freshAfterStreamOpen = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_stream_worker', params: {} });
+        while (rpcInbox.length < 13) await new Promise(resolve => setTimeout(resolve, 1));
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[12].id, result: { ready: true } })}\n`);
+        await freshAfterStreamOpen;
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
         hostStreamControllers[0].enqueue(new TextEncoder().encode('data: host stream chunk\n\n'));
         const readHostStream = await callHostNetwork('host-stream-read-1', {
@@ -1306,9 +1366,14 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(body(await callFromWorker('host-stream-denied', 'from live host guest stream')).errorCode, 'PERMISSION_DENIED');
         assert.equal(writes.length, 11);
         assert.equal((await callHostNetwork('host-stream-close-1', { op: 'close', connectionId: hostStreamId })).ok, true);
+        exitHostWorker();
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const freshAfterStreamClose = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_stream_close', params: {} });
+        while (rpcInbox.length < 14) await new Promise(resolve => setTimeout(resolve, 1));
         assert.equal(body(await callFromWorker('host-stream-after-close', 'after host guest stream close')).ok, true);
         assert.equal(writes.length, 12);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[13].id, result: { done: true } })}\n`);
+        await freshAfterStreamClose;
 
         const ownerHostStream = await hostNetwork.handleFetchRequest('tavern', {
           url: 'https://api.example.test/owner-stream',
@@ -1341,7 +1406,12 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(body(await callFromWorker('host-reused-stream-after-read', 'after guest read on reused host stream')).errorCode, 'PERMISSION_DENIED');
         assert.equal(writes.length, 12);
         assert.equal((await hostNetwork.handleNetworkRequest('tavern', { op: 'close', connectionId: ownerHostStreamId })).ok, true);
+        exitHostWorker();
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const freshBeforeTerm = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_before_term', params: {} });
+        while (rpcInbox.length < 15) await new Promise(resolve => setTimeout(resolve, 1));
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[14].id, result: { done: true } })}\n`);
+        await freshBeforeTerm;
 
         const termParent = dispatcher.callGhostTool({
           ghostId: 'tavern',
@@ -1368,8 +1438,13 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(writes.length, 12);
         hostPtys[0].exit(0);
         assert.equal(hostTerminal.hasPendingSharedGuestWorkFor('tavern'), false);
+        exitHostWorker();
+        const freshAfterTerm = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_term', params: {} });
+        while (rpcInbox.length < 16) await new Promise(resolve => setTimeout(resolve, 1));
         assert.equal(body(await callFromWorker('host-terminal-after-exit', 'after host guest terminal exit')).ok, true);
         assert.equal(writes.length, 13);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[15].id, result: { done: true } })}\n`);
+        await freshAfterTerm;
 
         const fsWatchParent = dispatcher.callGhostTool({
           ghostId: 'tavern',
@@ -1400,11 +1475,16 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
           watchId: hostWatch.watchId,
         })).ok, true);
         assert.equal(hostFsSlot.hasPendingSharedGuestWorkFor('tavern'), false);
+        exitHostWorker();
+        const freshAfterWatch = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_watch', params: {} });
+        while (rpcInbox.length < 17) await new Promise(resolve => setTimeout(resolve, 1));
         assert.equal(body(await callFromWorker('host-watch-after-unwatch', 'after host guest unwatch')).ok, true);
         assert.equal(writes.length, 14);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[16].id, result: { done: true } })}\n`);
+        await freshAfterWatch;
 
         const ownerHostChildRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'start_owner_host_child', params: {} });
-        while (rpcInbox.length < 6) await new Promise(resolve => setTimeout(resolve, 1));
+        while (rpcInbox.length < 18) await new Promise(resolve => setTimeout(resolve, 1));
         for (const listener of controlListeners) {
           listener({ type: 'spawn-child', reqId: 'host-spawn-owner-child-1', entry: 'node/child.cjs' });
         }
@@ -1412,7 +1492,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
           await new Promise(resolve => setTimeout(resolve, 1));
         }
         const ownerHostChildId = controlReplies.find(reply => reply.type === 'spawn-child-result' && reply.reqId === 'host-spawn-owner-child-1' && reply.ok === true).childId;
-        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[5].id, result: { jobId: ownerHostChildId } })}\n`);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[17].id, result: { jobId: ownerHostChildId } })}\n`);
         await ownerHostChildRpc;
         assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
 
@@ -1425,11 +1505,11 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         });
         await Promise.resolve();
         const reuseChildRpc = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'feed_owner_host_child', params: {} });
-        while (rpcInbox.length < 7) await new Promise(resolve => setTimeout(resolve, 1));
+        while (rpcInbox.length < 19) await new Promise(resolve => setTimeout(resolve, 1));
         for (const listener of controlListeners) {
           listener({ type: 'child-stdin', childId: ownerHostChildId, b64: Buffer.from('guest input\n').toString('base64') });
         }
-        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[6].id, result: { queued: true } })}\n`);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[18].id, result: { queued: true } })}\n`);
         await reuseChildRpc;
         dispatcher.handleToolResult('tavern', { callId: liveCallIds[10], ok: true, result: { queued: true } });
         await reuseChildParent;
@@ -1438,11 +1518,15 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         assert.equal(body(await callFromWorker('host-reused-child-denied', 'from reused host child')).errorCode, 'PERMISSION_DENIED');
         assert.equal(writes.length, 14);
         spawnedHostChildren[1].emit('exit', 0, null);
-        while (composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive)) {
-          await new Promise(resolve => setTimeout(resolve, 1));
-        }
-        assert.equal(body(await callFromWorker('host-reused-child-after-exit', 'after reused host child exit')).ok, true);
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), true);
+        exitHostWorker();
+        assert.equal(composedLookup.hasPendingSharedGuestCallFor('tavern', isSharedGuestTurnActive), false);
+        const freshAfterReusedChild = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_reused_child', params: {} });
+        while (rpcInbox.length < 20) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(body(await callFromWorker('host-reused-child-after-exit', 'after tainted reused worker exit')).ok, true);
         assert.equal(writes.length, 15);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[19].id, result: { done: true } })}\n`);
+        await freshAfterReusedChild;
 
         const directHostParent = dispatcher.callGhostTool({
           ghostId: 'tavern',
@@ -1468,8 +1552,13 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
         directHostFileResolvers[0]();
         assert.equal(body(await directHostCall).ok, true);
         assert.equal(composedService.hasPendingSharedGuestWorkFor('tavern'), false);
+        exitHostWorker();
+        const freshAfterDirect = nodeBroker.handleRequest('tavern', { type: 'node-request', method: 'fresh_after_direct', params: {} });
+        while (rpcInbox.length < 21) await new Promise(resolve => setTimeout(resolve, 1));
         assert.equal(body(await callFromWorker('host-direct-inflight-settled', 'after direct host tool settled')).ok, true);
         assert.equal(writes.length, 16);
+        worker.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: rpcInbox[20].id, result: { done: true } })}\n`);
+        await freshAfterDirect;
       } finally {
         hostFsSlot.disposeAll();
         await hostNetwork.disposeAll();
@@ -2020,6 +2109,9 @@ test('Node Host retains guest provenance for forwarded Node notifications, downl
     assert.equal(nodeBroker.hasPendingSharedGuestRpcFor('tavern'), true);
     assert.equal(body(await sendGroup('from queued host node-notification')).errorCode, 'PERMISSION_DENIED');
     assert.equal(writes.length, 0);
+    worker.emit('exit', 0, null);
+    worker.stderr.end();
+    await new Promise(resolve => setImmediate(resolve));
     nodeBroker.onRuntimeState('tavern', 'crashed');
     assert.equal(nodeBroker.hasPendingSharedGuestRpcFor('tavern'), false);
     assert.equal(body(await sendGroup('owner after host node-notification cleared')).ok, true);
