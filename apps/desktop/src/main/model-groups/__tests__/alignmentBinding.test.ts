@@ -7,6 +7,7 @@ import * as sessionBindings from '../sessionBindings.js';
 import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler.js';
 import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
+import { recoverScheduledCommittedBinding } from '../scheduledBindingRecovery.js';
 import { createModelGroupAlignmentRuntime } from '../alignmentSessionCore.js';
 import { evaluateModelGroupBeforeSend, type ModelGroupTurnDecision } from '../turnRouting.js';
 import { readModelGroupsConfigForSelected } from '../store.js';
@@ -1850,6 +1851,124 @@ describe('persisted alignment', () => {
     expect(result).toEqual({ switched: false });
     expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBeUndefined();
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(alignment);
+  });
+
+  it('keeps a prepared recovery marker when the switch commits before the post-write guard fails', async () => {
+    const sessionId = 'recover-marker-committed';
+    prepare(sessionId);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    let liveRow = {
+      ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+    };
+    const performCrossSwitch = vi.fn(async () => {
+      liveRow = { ...liveRow, providerId: to.providerId, model: to.model };
+      throw new Error('admission revoked');
+    });
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => liveRow,
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch,
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      usesLocalSubscriptionAccounts: () => true,
+      retireScheduledBaseline: vi.fn(async () => true),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBe(targetKey);
+  });
+
+  it('keeps a prepared recovery marker when cleanup is fenced by an owner change', async () => {
+    const sessionId = 'recover-marker-fenced';
+    prepare(sessionId);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    let guardCalls = 0;
+    const guard = vi.fn(() => {
+      guardCalls += 1;
+      if (guardCalls >= 2) throw new Error('stale owner');
+    });
+    expect(await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(async () => { throw new Error('EACCES'); }),
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      usesLocalSubscriptionAccounts: () => true,
+      retireScheduledBaseline: vi.fn(async () => true),
+      assertRouteCurrent: guard,
+    }, sessionId, { scheduled: true })).toEqual({ switched: false });
+    expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBe(targetKey);
+  });
+
+  it('refuses a recovery marker whose account differs from the live task account', async () => {
+    const sessionId = 'recover-account-mismatch';
+    const fromAccountKey = modelGroupCandidateKey({ ...from, accountId: 'acct-a' });
+    const toAccountKey = modelGroupCandidateKey({ ...from, accountId: 'acct-b' });
+    expect(bindModelGroupSession(sessionId, selection, fromAccountKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, toAccountKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, accountId: 'acct-a', effort: null, fastMode: false,
+    });
+    const retire = vi.fn(async () => true);
+    const bind = vi.fn(bindModelGroupSession);
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: from.providerId, model: from.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      readTaskAccount: () => 'acct-a',
+      retire,
+      bind,
+      captureOwner: () => 'owner-a',
+      ownerMatches: () => true,
+      logWarn: vi.fn(),
+    })).resolves.toBe(false);
+    expect(retire).not.toHaveBeenCalled();
+    expect(bind).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
+      pickedKey: fromAccountKey, recoveryTargetKey: toAccountKey,
+    });
+  });
+
+  it('does not write a recovered binding after the owner changes during retirement', async () => {
+    const sessionId = 'recover-owner-changed';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    let currentOwner = 'owner-a';
+    const bind = vi.fn(bindModelGroupSession);
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      readTaskAccount: () => undefined,
+      retire: async () => { currentOwner = 'owner-b'; return true; },
+      bind,
+      captureOwner: () => currentOwner,
+      ownerMatches: owner => owner === currentOwner,
+      logWarn: vi.fn(),
+    })).rejects.toThrow('Account changed during scheduled model selection');
+    expect(bind).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
+      pickedKey: fromKey, recoveryTargetKey: targetKey,
+    });
   });
 
   it('does not apply the switch or retire the baseline when the recovery marker cannot be saved', async () => {

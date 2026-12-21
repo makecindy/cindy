@@ -719,7 +719,29 @@ export async function runModelGroupBeforeSend(
       };
       const clearPreparedMarker = () => {
         if (!needsRecoveryMarker) return;
+        try {
+          ports.assertRouteCurrent?.();
+        } catch {
+          return;
+        }
         clearModelGroupRecoveryTarget(sessionId);
+      };
+      const retainMarkerAfterFailure = async (): Promise<boolean> => {
+        if (!needsRecoveryMarker || !recoveryMarkerTarget) return false;
+        try {
+          const live = await ports.readSession(sessionId);
+          const liveKind = live ? asModelGroupAgentKind(live.agentKind) : null;
+          if (!live || !liveKind) return true;
+          const liveBase = modelGroupCandidateBaseKey(modelGroupCandidateKey({
+            agentKind: liveKind,
+            providerId: live.providerId ?? '',
+            model: live.model ?? '',
+            agentDeviceId: live.agentDeviceId ?? undefined,
+          }));
+          return liveBase === modelGroupCandidateBaseKey(recoveryMarkerTarget);
+        } catch {
+          return true;
+        }
       };
       const commitRoute = () => {
         if (routeCommitted || modelChoiceCommit) return;
@@ -771,7 +793,7 @@ export async function runModelGroupBeforeSend(
             routeChangeAttribution,
           });
         } catch (error) {
-          clearPreparedMarker();
+          if (!await retainMarkerAfterFailure()) clearPreparedMarker();
           if (!applyingDeferredChoice && isIpcError(error) &&
             (error.code.startsWith('MODEL_WINDOW_') || error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN')) {
             return { switched: false, stopRetry: true };
@@ -813,7 +835,7 @@ export async function runModelGroupBeforeSend(
             ...localRoute,
           });
         } catch (error) {
-          clearPreparedMarker();
+          if (!await retainMarkerAfterFailure()) clearPreparedMarker();
           throw error;
         }
         switched = crossRes.switched;
