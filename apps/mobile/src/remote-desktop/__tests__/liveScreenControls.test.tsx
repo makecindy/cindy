@@ -61,6 +61,7 @@ vi.mock("react-native", async () => {
     View: view("div"),
     Pressable: view("div"),
     StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
+    BackHandler: { addEventListener: () => ({ remove() {} }) },
     useWindowDimensions: () => fixture.size,
     Animated: {
       View: view("div"),
@@ -116,11 +117,25 @@ vi.mock("@/components/AppText", () => ({
     createElement("span", {}, children),
 }));
 vi.mock("lucide-react-native", () => ({
+  Camera: () => null,
   ChevronLeft: () => null,
+  Copy: () => null,
+  House: () => null,
+  Lock: () => null,
+  Menu: () => null,
+  Mic: () => null,
   Monitor: () => null,
+  Play: () => null,
+  Power: () => null,
+  RotateCcw: () => null,
+  RotateCw: () => null,
   SlidersHorizontal: () => null,
   Smartphone: () => null,
   Tablet: () => null,
+  Undo2: () => null,
+  Vibrate: () => null,
+  Volume1: () => null,
+  Volume2: () => null,
 }));
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
@@ -164,6 +179,7 @@ const props = (): LiveScreenControlsProps => ({
   inputDisabled: false,
   onSettings() {},
   onBack() {},
+  focused: true,
   insets: { top: 59, bottom: 34, left: 0, right: 0 },
   labels: {
     menu: "menu",
