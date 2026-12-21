@@ -61,7 +61,7 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
   assert.deepEqual(shards.sort(), full);
 });
 
-test('Host shards use measured weights and assign new files deterministically', t => {
+test('Host shards use measured weights and assign new files deterministically on each platform', t => {
   const cwd = fixture(t);
   const entry = join(cwd, 'test-regressions.mts');
   copyFileSync(runner, entry);
@@ -72,11 +72,46 @@ test('Host shards use measured weights and assign new files deterministically', 
   }
   mkdirSync(join(cwd, 'src/node_modules'));
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
-  for (const [shard, files] of [['1/6', ['src/c.test.ts']], ['2/6', ['src/b.test.mjs']], ['3/6', ['src/a.test.mjs', 'src/g.test.ts']], ['4/6', ['src/d.test.ts']], ['5/6', ['src/e.test.ts']], ['6/6', ['src/f.test.mjs']]]) {
-    const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap').sort();
-    assert.deepEqual(plan(), files);
-    assert.deepEqual(plan(), files);
+  const expected = {
+    linux: [['src/c.test.ts'], ['src/b.test.mjs'], ['src/a.test.mjs', 'src/g.test.ts'], ['src/d.test.ts'], ['src/e.test.ts'], ['src/f.test.mjs']],
+    win32: [['src/c.test.ts'], ['src/a.test.mjs', 'src/f.test.mjs'], ['src/g.test.ts'], ['src/b.test.mjs'], ['src/d.test.ts'], ['src/e.test.ts']],
+  };
+  for (const [platform, shards] of Object.entries(expected)) {
+    const preload = join(cwd, `${platform}.mjs`);
+    writeFileSync(preload, `Object.defineProperty(process, 'platform', { value: '${platform}' });`);
+    shards.forEach((files, index) => {
+      const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' },
+        '--import', pathToFileURL(preload).href, entry, '--test-shard', `${index + 1}/6`, '--test-reporter=tap').sort();
+      assert.deepEqual(plan(), files, `${platform} ${index + 1}/6`);
+      assert.deepEqual(plan(), files, `${platform} ${index + 1}/6`);
+    });
   }
+});
+
+test('the duration plan reports every Windows shard from the Windows assignment', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'host-durations-plan-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'scripts'));
+  mkdirSync(join(cwd, 'src'));
+  const script = join(cwd, 'scripts/regression-durations.ts');
+  copyFileSync(fileURLToPath(new URL('../../apps/host/scripts/regression-durations.ts', import.meta.url)), script);
+  writeFileSync(join(cwd, 'scripts/host-windows-startup-mutex-tests.txt'), 'src/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
+  const minutes = [['src/a.test.mjs', 1], ['src/b.test.mjs', 8], ['src/c.test.ts', 9], ['src/d.test.ts', 2], ['src/e.test.ts', 3], ['src/f.test.mjs', 4], ['src/g.test.ts', 5]];
+  for (const [file] of minutes) writeFileSync(join(cwd, file), '');
+  const tsv = join(cwd, 'durations.tsv');
+  writeFileSync(tsv, minutes.map(([file, value]) => `${file}\t${value * 60_000}`).join('\n') + '\n');
+  const result = spawnSync(process.execPath, ['--experimental-strip-types', script, 'plan', tsv, '6'], { cwd, encoding: 'utf8', env });
+  assert.equal(result.status, 0, result.stderr);
+  const rows = [...result.stdout.matchAll(/^ {2}(\d)\/6\tfiles (\d+)\tsum ([\d.]+)m\twindows: files (\d+)\tsum ([\d.]+)m\twall ([\d.]+)m$/gm)]
+    .map(match => match.slice(1).join(' '));
+  assert.deepEqual(rows, [
+    '1 1 9.0 1 9.0 9.0',
+    '2 1 8.0 1 5.0 5.0',
+    '3 1 5.0 2 3.0 3.0',
+    '4 1 4.0 1 8.0 8.0',
+    '5 1 3.0 1 4.0 4.0',
+    '6 2 3.0 1 3.0 3.0',
+  ]);
 });
 test('Windows isolates both live termination suites and preserves failures from every batch', t => {
   const cwd = fixture(t);

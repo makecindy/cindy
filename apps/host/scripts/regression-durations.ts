@@ -234,8 +234,13 @@ function plan(tsv: string, counts: number[], ciPath?: string) {
     const shards = assign(files, weights, count);
     const windowsShards = assign(files, weights, count, startupMutex);
     const weight = (file: string) => weights.get(file) ?? 1000;
-    const rows = shards.map((shard, index) => `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${(shard.ms / 60000).toFixed(1)}m\t` +
-      `windows ${(makespan(windowsShards[index].files, weight, slowestWorkers, windowsSerial) / 60000).toFixed(1)}m`);
+    const minutes = (ms: number) => `${(ms / 60000).toFixed(1)}m`;
+    const rows = shards.map((shard, index) => {
+      const windowsShard = windowsShards[index];
+      return `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${minutes(shard.ms)}\t` +
+        `windows: files ${windowsShard.files.length}\tsum ${minutes(windowsShard.ms)}\t` +
+        `wall ${minutes(makespan(windowsShard.files, weight, slowestWorkers, windowsSerial))}`;
+    });
     console.log(`${count} shards\n${rows.join('\n')}`);
   }
   if (ciPath) {
