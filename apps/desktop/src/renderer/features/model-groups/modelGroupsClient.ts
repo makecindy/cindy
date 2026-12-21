@@ -12,6 +12,8 @@ import {
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
@@ -414,24 +416,75 @@ export async function getModelGroupSessionBinding(sessionId: string): Promise<Mo
   }
 }
 
+export interface ModelGroupLocationNameOptions {
+  shareName?: (agentDeviceId: string) => string | null;
+  isReceivedShare?: (agentDeviceId: string) => boolean;
+  remoteLocations?: readonly { deviceId: string; name?: string | null }[];
+}
+
+export function deviceLinkNameSources(
+  list: readonly DeviceLinkDeviceView[] | null | undefined,
+): { deviceId: string; name: string }[] {
+  if (!list) return [];
+  return list
+    .filter((device) => !isMobilePlatform(device.platform))
+    .map((device) => ({
+      deviceId: device.deviceId,
+      name: device.isSelf ? device.selfName || device.name : device.name,
+    }));
+}
+
 export function modelGroupLocationNameFrom(
   devices: readonly { deviceId: string; name?: string | null }[],
-  shareName?: (agentDeviceId: string) => string | null,
+  shareNameOrOptions?: ((agentDeviceId: string) => string | null) | ModelGroupLocationNameOptions,
 ): ModelGroupLocationName {
-  return (agentDeviceId) => shareName?.(agentDeviceId) ?? deviceDisplayName(agentDeviceId, undefined, devices);
+  const options: ModelGroupLocationNameOptions = typeof shareNameOrOptions === 'function'
+    ? { shareName: shareNameOrOptions }
+    : (shareNameOrOptions ?? {});
+  return (agentDeviceId) => {
+    const received = options.isReceivedShare?.(agentDeviceId);
+    if (received !== false) {
+      const shared = options.shareName?.(agentDeviceId);
+      if (shared) return shared;
+    }
+    const knownDevice = devices.find((device) => device.deviceId === agentDeviceId);
+    const knownDeviceName = knownDevice?.name?.trim();
+    if (knownDeviceName && knownDeviceName !== agentDeviceId) {
+      return deviceDisplayName(agentDeviceId, knownDeviceName, devices);
+    }
+    const remote = options.remoteLocations?.find((device) => device.deviceId === agentDeviceId);
+    const remoteName = remote?.name?.trim();
+    if (remoteName && remoteName !== agentDeviceId) {
+      return remoteName;
+    }
+    if (received === false) {
+      const fallbackShare = options.shareName?.(agentDeviceId);
+      if (fallbackShare) return fallbackShare;
+    }
+    return deviceDisplayName(agentDeviceId, undefined, []);
+  };
 }
 
 export function useModelGroupLocationName(): ModelGroupLocationName {
-  const { devices } = useSelectableDevices();
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const { devices: selectableDevices } = useSelectableDevices();
   const shares = useRouteReceivedShares();
-  const { nameFor } = useProviderShareAgentDevices(undefined, null, shares);
-  return useMemo(() => modelGroupLocationNameFrom(devices, nameFor), [devices, nameFor]);
+  const { nameFor, isReceived } = useProviderShareAgentDevices(undefined, null, shares);
+  const allDevices = useMemo(
+    () => (deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices),
+    [deviceDirectory, selectableDevices],
+  );
+  return useMemo(
+    () => modelGroupLocationNameFrom(allDevices, { shareName: nameFor, isReceivedShare: isReceived }),
+    [allDevices, nameFor, isReceived],
+  );
 }
 
 type CandidateRef = Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
 
 export interface ModelGroupCandidateNames {
   provider: ProviderView | undefined;
+  remoteCatalog?: { providers: readonly ProviderView[]; retained?: boolean };
   pluginEngine?: PluginEngineChoice;
   modelName: string;
   sourceName: string;
@@ -443,6 +496,7 @@ export interface ModelGroupCandidateNames {
 
 export function useModelGroupCandidateNames(
   candidates: readonly CandidateRef[],
+  { includeRemoteCatalog = false }: { includeRemoteCatalog?: boolean } = {},
 ): (candidate: CandidateRef, fallback?: { modelName?: string; sourceName?: string }) => ModelGroupCandidateNames {
   const { t } = useTranslation();
   const { providers } = useRouteProviders();
@@ -450,7 +504,7 @@ export function useModelGroupCandidateNames(
   const locationName = useModelGroupLocationName();
   const remoteKey = [...new Set(candidates.flatMap((candidate) => (candidate.agentKind !== 'acp' && candidate.agentDeviceId ? [candidate.agentDeviceId] : [])))].sort().join('\n');
   const remoteIds = useMemo(() => (remoteKey ? remoteKey.split('\n') : []), [remoteKey]);
-  const catalogs = useRouteDevicesProviders(remoteIds);
+  const catalogs = useRouteDevicesProviders(remoteIds, { retainDisplaySnapshot: includeRemoteCatalog });
   const hasAcp = candidates.some((candidate) => candidate.agentKind === 'acp');
   const acpRemoteKey = [...new Set(candidates.flatMap((candidate) => (candidate.agentKind === 'acp' && candidate.agentDeviceId ? [candidate.agentDeviceId] : [])))].sort().join('\n');
   const acpRemoteIds = useMemo(() => (acpRemoteKey ? acpRemoteKey.split('\n') : []), [acpRemoteKey]);
@@ -488,7 +542,7 @@ export function useModelGroupCandidateNames(
     }
     const agent = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
     const catalog = candidate.agentDeviceId ? catalogs.get(candidate.agentDeviceId) : undefined;
-    const list = candidate.agentDeviceId ? remoteAgentProviders(catalog?.providers ?? []) : providers;
+    const list = candidate.agentDeviceId ? remoteAgentProviders(catalog && !catalog.retained ? catalog.providers : []) : providers;
     const provider = list.find((item) => item.id === candidate.providerId);
     const model = provider?.models[agent]?.find((item) => item.id === candidate.model);
     const everywhere = [providers, ...[...catalogs.values()].map((item) => item.providers ?? [])];
@@ -502,6 +556,7 @@ export function useModelGroupCandidateNames(
         ? fallback.sourceName : knownProvider?.name ?? fallback?.sourceName ?? candidate.providerId);
     return {
       provider,
+      ...(includeRemoteCatalog && catalog ? { remoteCatalog: catalog } : {}),
       modelName: model?.name ?? (fallback?.modelName && fallback.modelName !== candidate.model
         ? fallback.modelName : knownModel?.name ?? fallback?.modelName ?? candidate.model),
       sourceName,
@@ -510,7 +565,7 @@ export function useModelGroupCandidateNames(
       known: !!provider,
       connected: catalog?.loading === true || (!!provider?.connected && !provider.suspended && !!model),
     };
-  }, [catalogs, locationName, pluginEngines, providers, receivedShares, t]);
+  }, [catalogs, includeRemoteCatalog, locationName, pluginEngines, providers, receivedShares, t]);
 }
 
 export function useModelGroupSwitchOffer(

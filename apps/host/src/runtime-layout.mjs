@@ -26,6 +26,15 @@ export function hostReleaseRegion() {
   return release?.region ?? null;
 }
 
+export function hostPackagedReleaseIdentity() {
+  if (!release || typeof release.version !== 'string' || typeof release.commit !== 'string') return null;
+  return {
+    version: release.version,
+    commit: release.commit,
+    ...(typeof release.region === 'string' ? { region: release.region } : {}),
+  };
+}
+
 export function resolveSourceElectronBinary() {
   try {
     const manifest = createRequire(new URL('../../desktop/package.json', import.meta.url)).resolve('electron/package.json');
@@ -52,6 +61,8 @@ export function hostRuntimeLayout() {
   const vec = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'darwin' ? 'vec0.dylib' : 'vec0.so';
   return {
     packaged: Boolean(release),
+    commit: typeof release?.commit === 'string' ? release.commit : undefined,
+    region: typeof release?.region === 'string' ? release.region : undefined,
     sshManagerBundles: {
       cc: release ? resource('ssh-managers', 'cc-mgr.mjs') : path.join(root, 'packages/maker-cc-manager/dist/cc-mgr.mjs'),
       pi: release ? resource('ssh-managers', 'pi-manager.mjs') : path.join(root, 'packages/maker-pi-manager/dist/pi-manager.mjs'),

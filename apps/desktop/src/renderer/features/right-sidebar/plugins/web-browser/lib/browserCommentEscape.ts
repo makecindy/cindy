@@ -1,6 +1,7 @@
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { isVimHintsActive } from '@/lib/vimModePreference';
+import { takeUnconsumedComposerEscape } from '@/components/new-chat/composerEscape';
 
 const BLOCKING_OVERLAY_SELECTOR = [
   '[data-lightbox-layer]',
@@ -31,10 +32,9 @@ export interface BrowserCommentHostEscapeContext {
   chromeOverlayOpen: boolean;
 }
 
-export function isPlainUnconsumedEscape(event: KeyboardEvent): boolean {
+function isPlainEscape(event: KeyboardEvent): boolean {
   return (
     event.key === 'Escape' &&
-    !event.defaultPrevented &&
     !event.repeat &&
     !event.isComposing &&
     event.keyCode !== 229 &&
@@ -43,6 +43,10 @@ export function isPlainUnconsumedEscape(event: KeyboardEvent): boolean {
     !event.metaKey &&
     !event.shiftKey
   );
+}
+
+export function isPlainUnconsumedEscape(event: KeyboardEvent): boolean {
+  return !event.defaultPrevented && isPlainEscape(event);
 }
 
 export function hasBlockingEscapeOverlay(doc: Document): boolean {
@@ -57,7 +61,9 @@ export function shouldBrowserCommentHandleHostEscape(
   event: KeyboardEvent,
   context: BrowserCommentHostEscapeContext,
 ): boolean {
-  if (!isPlainUnconsumedEscape(event)) return false;
+  if (!isPlainEscape(event)) return false;
+  const unconsumedComposerEscape = takeUnconsumedComposerEscape(event);
+  if (event.defaultPrevented && !unconsumedComposerEscape) return false;
   if (context.chromeOverlayOpen) return false;
   const doc = context.root?.ownerDocument ?? document;
   if (hasBlockingEscapeOverlay(doc)) return false;

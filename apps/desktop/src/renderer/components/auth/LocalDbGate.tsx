@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { LocalDbFatalScreen } from '@/components/error/LocalDbFatalScreen';
+import { BetaRecoveryStartup } from '@/components/beta-recovery/BetaRecoveryHistory';
 import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
@@ -192,5 +193,10 @@ export function LocalDbGate() {
     );
   }
 
-  return <Outlet />;
+  return (
+    <>
+      <Outlet />
+      {!isSecondaryWindow() && !isSidebarWindow() && <BetaRecoveryStartup />}
+    </>
+  );
 }

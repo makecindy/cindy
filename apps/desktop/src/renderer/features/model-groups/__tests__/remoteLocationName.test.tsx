@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderShareReceived } from '@cindy/device-link';
 
 import { providerShareAgentDeviceId } from '../../provider-share/providerShareFormat';
-import { useModelGroupLocationName } from '../modelGroupsClient';
+import { deviceLinkNameSources, modelGroupLocationNameFrom, useModelGroupLocationName } from '../modelGroupsClient';
 import { ModelGroupsTargetContext, type ModelGroupsTarget } from '../modelGroupsTarget';
 
 vi.mock('react-i18next', () => ({
@@ -46,5 +46,25 @@ describe('smart routing location names on another computer', () => {
     const label = result.current(providerShareAgentDeviceId(instanceShare.shareId));
     expect(label).not.toBe('providerShare.picker.unavailable');
     expect(label).toContain('Magi');
+  });
+
+  it('resolves own devices including self, plugin engine shares, and remote host shares without numbered fallback placeholders', () => {
+    const directory = deviceLinkNameSources([
+      { deviceId: 'self-mac', name: 'fallback-mac', selfName: 'Workstation', platform: 'darwin', isSelf: true } as DeviceLinkDeviceView,
+      { deviceId: 'office-pc', name: 'Office PC', platform: 'win32', isSelf: false } as DeviceLinkDeviceView,
+      { deviceId: 'phone-1', name: 'Office PC', platform: 'ios', isSelf: false } as DeviceLinkDeviceView,
+      { deviceId: 'unnamed-a', name: '', platform: 'darwin', isSelf: false } as DeviceLinkDeviceView,
+      { deviceId: 'unnamed-b', name: 'unnamed-b', platform: 'darwin', isSelf: false } as DeviceLinkDeviceView,
+    ]);
+    const locationName = modelGroupLocationNameFrom(directory, {
+      shareName: (id) => (id === 'share:plugin-1' ? '来自 Alice 的分享' : id.startsWith('share:') ? '已失效的分享' : null),
+      isReceivedShare: (id) => id === 'share:plugin-1',
+      remoteLocations: [{ deviceId: 'share:remote-only', name: 'Google Gemini · Bob' }],
+    });
+    expect(locationName('self-mac')).toBe('Workstation');
+    expect(locationName('office-pc')).toBe('Office PC');
+    expect(locationName('share:plugin-1')).toBe('来自 Alice 的分享');
+    expect(locationName('share:remote-only')).toBe('Google Gemini · Bob');
+    expect(locationName('missing-device')).not.toMatch(/\(\d+\)$/);
   });
 });

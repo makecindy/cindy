@@ -45,6 +45,8 @@
     "alwaysAllow": "本任務總是允許",
     "alwaysAllowAccessibility": "本任務總是允許權限請求",
     "alwaysAllowConfirm": "確認本任務允許",
+    "alwaysAllowForgePlugin": "始終允許",
+    "alwaysAllowForgePluginAccessibility": "始終允許此本機開發的插件安裝與更新",
     "allowOnce": "允許一次",
     "allowOnceAccessibility": "允許一次權限請求",
     "allowOnceConfirm": "確認允許一次",

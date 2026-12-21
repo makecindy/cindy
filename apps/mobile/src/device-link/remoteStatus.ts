@@ -128,6 +128,7 @@ export function describeAgentAuthError(error: string | null | undefined): string
 
 function localizedRuntimeErrorCopy(error: unknown): string | null {
   const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
+  if (formatted.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
   if (formatted.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   const agentCode = parseAgentErrorCode(formatted)?.code;
   if (agentCode && i18n.exists(`session.remoteError.${agentCode}`)) return i18n.t(`session.remoteError.${agentCode}`);
@@ -158,6 +159,8 @@ export function describeOutboxEnqueueRefusal(error: unknown): string | undefined
 const RETRYABLE_UPLOAD_AND_LINK_CODES = new Set([
   'SESSION_REFERENCE_OFFLINE',
   'REQUEST_TIMEOUT',
+  'AGENT_NET_REQUEST_TIMEOUT',
+  'AGENT_NET_NETWORK_ERROR',
   'NETWORK_UNAVAILABLE',
   'UPLOAD_RETRYABLE_HTTP',
   'PEER_RESET',

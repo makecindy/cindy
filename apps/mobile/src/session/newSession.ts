@@ -709,6 +709,9 @@ export function resolveRecentModelAndProvider(
     if (defaultSourceId) return { model: recent.model, providerId: defaultSourceId };
   }
   const top = pickPreferredDefaultModelRow(modelRows);
+  if (top && recent.model.trim() && isFallbackOnlyDefaultProvider(top.provider) && top.provider.id !== recent.providerId) {
+    return recent;
+  }
   if (top) return { model: top.model.id, providerId: top.provider.id };
   return { model: '', providerId: null };
 }

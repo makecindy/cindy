@@ -100,10 +100,11 @@ interface PiPendingAssistantError {
   message: string;
   sdkError: string;
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
-  errorStatus?: NonSecretErrorSignals['errorStatus'] | 400;
+  errorStatus?: number;
   usageLimit?: true;
   refusalCategory?: string;
   reason?:
+    | NonSecretErrorSignals['reason']
     | typeof UPSTREAM_OVERLOAD_REASON
     | typeof CONTEXT_OVERFLOW_REASON
     | typeof UPSTREAM_STREAM_INTERRUPTED_REASON
@@ -191,6 +192,7 @@ export interface PiTranslateContext {
   pendingPlans: Map<string, unknown>;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
+  worktreeRequest?: StartSessionOptions['imProjectQuery'];
   activeCompaction: { generation: number; background: boolean; model?: string } | null;
 }
 
@@ -393,6 +395,7 @@ export function pushPiTerminal(queue: AsyncQueue<AgentEvent>, ctx: PiTranslateCo
 function settlePiRun(ctx: PiTranslateContext): void {
   ctx.pendingPlans.clear();
   ctx.turnSettled = true;
+  ctx.worktreeRequest = undefined;
   ctx.isStreaming = false;
   ctx.pendingModelRequest = undefined;
   ctx.pendingPriceVariants = [];
@@ -420,6 +423,7 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   ctx.pendingPlans.clear();
   ctx.pendingWorkerDispatches.clear();
   ctx.workerDispatched = false;
+  ctx.worktreeRequest = undefined;
 }
 
 function samplePiGenerationHeartbeat(ctx: PiTranslateContext, now = Date.now()): void {
@@ -800,12 +804,14 @@ function isPiConcurrencyLimit(message: string): boolean {
     && !matchesDeterministicUsageExhaustionText(message);
 }
 
-function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
+function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
+  const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
+    ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,
@@ -822,7 +828,7 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
           ? { reason: UNSUPPORTED_REQUEST_OPTION_REASON }
           : isStreamInterruptedErrorMessage(redactedError) || isPiAbortedRequest(redactedError)
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
-            : {}),
+            : fallbackReason ? { reason: fallbackReason } : {}),
   };
 }
 
@@ -993,6 +999,7 @@ function translatePiEventInternal(
       ctx.toolNamesByCallId.clear();
       ctx.pendingWorkerDispatches.clear();
       ctx.workerDispatched = false;
+      ctx.worktreeRequest = undefined;
       ctx.streamStopTokenByIndex.clear();
       ctx.streamPhase = null;
       if (!ctx.turnStartPhraseActive) pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
@@ -1092,11 +1099,7 @@ function translatePiEventInternal(
         && isPiTransientAssistantFailure(message);
       if (transientAssistantFailure) {
         const rawError = message.errorMessage?.trim() || fullText.trim() || 'Pi agent request failed';
-        ctx.pendingAssistantError = piAssistantErrorOf(rawError);
-        if (message.api === 'openai-responses' && !ctx.pendingAssistantError.reason
-          && isPiConcurrencyLimit(message.errorMessage ?? '')) {
-          ctx.pendingAssistantError.reason = UPSTREAM_OVERLOAD_REASON;
-        }
+        ctx.pendingAssistantError = piAssistantErrorOf(rawError, message.api);
         if (ctx.pendingAssistantError.reason === UNSUPPORTED_REQUEST_OPTION_REASON) {
           const receipt = ctx.getCacheCompatibility?.();
           if (receipt) ctx.pendingAssistantError.piCacheCompatibility = { ...receipt };
@@ -1335,6 +1338,8 @@ function translatePiEventInternal(
 
     case 'agent_settled': {
       if (ctx.turnSettled) return;
+      const request = ctx.worktreeRequest;
+      const worktreeRequested = request?.requested && request.snapshot && !request.snapshot.activated;
       settlePiRun(ctx);
       const calibratedElapsedMs = ctx.tokenSpeed.snapshot()?.elapsedMs;
       const generationTrace = ctx.tokenSpeed.trace();
@@ -1398,6 +1403,7 @@ function translatePiEventInternal(
       }
       const silentStop = outcome === 'completed'
         && !ctx.workerDispatched
+        && !worktreeRequested
         && !hostAbortRequested
         && !safetyRefusalStopped
         && pendingAssistantError === null
@@ -1490,10 +1496,10 @@ function translatePiEventInternal(
       ctx.terminalAssistantErrorEmitted = true;
       applyRejectedContext(ctx, finalError);
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
-      if (!finalError.reason && isTlsCertificateError(finalError.message)) {
+      if ((!finalError.reason || finalError.reason === 'upstream-http-error') && isTlsCertificateError(finalError.message)) {
         finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
       }
-      const exhaustedReason = !finalError.reason && isNetworkishErrorMessage(finalError.message)
+      const exhaustedReason = (!finalError.reason || finalError.reason === 'upstream-http-error') && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
       queue.push({

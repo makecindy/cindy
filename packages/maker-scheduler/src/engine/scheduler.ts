@@ -2776,6 +2776,23 @@ export class Scheduler extends EventEmitter {
     return updated;
   }
 
+  async settleMovedSchedule(
+    id: string,
+    decide: (current: Schedule | null) => 'delete' | 'pause' | 'keep',
+  ): Promise<'deleted' | 'paused' | 'kept'> {
+    return this.serializeScheduleMutation(id, async () => {
+      const current = await this.storage.get(id);
+      const decision = decide(current && current.source !== 'bot' ? current : null);
+      if (decision === 'keep' || !current) return 'kept';
+      if (decision === 'delete') {
+        await this.deleteUnlocked(id);
+        return 'deleted';
+      }
+      await this.pauseUnlocked(id);
+      return 'paused';
+    });
+  }
+
   async delete(id: string): Promise<void>;
   async delete(id: string, opts: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true } | undefined): Promise<ScheduleClosureFailure | undefined>;
   async delete(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<ScheduleClosureFailure | void> {
@@ -3993,7 +4010,8 @@ export class Scheduler extends EventEmitter {
       attempt.startedAt += gap;
       shifted += 1;
     }
-    const cause = this.didSystemSuspendSince?.(last) === false ? 'event-loop-stall' : 'system-suspend';
+    const suspended = this.didSystemSuspendSince?.(last);
+    const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
     const meta = {
       schedulerInstanceId: this.schedulerInstanceId,
       processId: this.processId,
@@ -4003,8 +4021,10 @@ export class Scheduler extends EventEmitter {
     };
     if (cause === 'event-loop-stall') {
       this.logger?.warn?.('scheduler: absorbed event-loop stall gap into stall accounting', meta);
-    } else {
+    } else if (cause === 'system-suspend') {
       this.logger?.info?.('scheduler: absorbed system-suspend gap into stall accounting', meta);
+    } else {
+      this.logger?.info?.('scheduler: absorbed unobserved gap into stall accounting', meta);
     }
   }
 

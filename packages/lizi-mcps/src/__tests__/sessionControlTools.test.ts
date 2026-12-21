@@ -163,7 +163,17 @@ describe('cindy_helper session control tools', () => {
     });
   });
 
-  it('releases a stop point addressed with the same local:: id used to set it', async () => {
+  it('resumes only the named paused message when a queued message id is given', async () => {
+    const { deps, registry } = setup();
+    expect(parse(await registry.call('release_session_queue_hold', {
+      session_id: 'target', queued_message_id: 'queued-1',
+    }))).toMatchObject({ ok: true, session_id: 'target' });
+    expect(deps.releaseQueueHold).toHaveBeenCalledWith({
+      callerSessionId: 'caller-session', targetSessionId: 'target', queuedMessageId: 'queued-1',
+    });
+  });
+
+  it('releases a paused message addressed with the same local:: id used to pause it', async () => {
     const { deps, registry } = setup();
     expect(parse(await registry.call('release_session_queue_hold', { session_id: 'local::target-local' })))
       .toMatchObject({ ok: true, session_id: 'target-local', held: false });

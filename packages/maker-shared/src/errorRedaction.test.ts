@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   canOfferCodexHistoryRecovery,
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
+  isClaudeSessionOwnerRefusedError,
   isGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
   isResponsesLiteParallelToolCallsError,
@@ -15,12 +17,18 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   redactSensitiveTextDeep,
+  sanitizeAcpActionRequiredText,
   parseAgentErrorCode,
   requiresAgentErrorConfigurationChange,
   parseGeminiInputRateLimit,
   pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
+
+it('preserves word boundaries in multiline ACP guidance and removes bidi controls', () => {
+  expect(sanitizeAcpActionRequiredText('  Run dr\u202Eoid.\r\n\tThen\t  retry.  '))
+    .toBe('Run droid. Then retry.');
+});
 
 describe('MCP automatic review cause presentation', () => {
   const prefix = '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received. ';
@@ -86,6 +94,24 @@ describe('guest resume rejection guidance', () => {
     'this conversation cannot be resumed on this computer',
   ])('preserves the existing fallback for other refusals and network errors: %s', message => {
     expect(requiresAgentErrorConfigurationChange(message)).toBe(false);
+  });
+});
+
+describe('Claude session owner refusal', () => {
+  const refusal = "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with.";
+  it.each([
+    [refusal, undefined],
+    [refusal.replace("can't", 'can’t'), undefined],
+    ['any wording', CLAUDE_SESSION_LOGIN_MISMATCH_REASON],
+  ])('recognizes the refusal from its text or its reason', (message, reason) => {
+    expect(isClaudeSessionOwnerRefusedError(message, reason)).toBe(true);
+  });
+  it.each([
+    'Nothing was sent: the request was empty.',
+    `The assistant quoted: ${refusal}`,
+    'Please sign in again.',
+  ])('leaves other errors alone: %s', message => {
+    expect(isClaudeSessionOwnerRefusedError(message)).toBe(false);
   });
 });
 
@@ -254,6 +280,35 @@ describe('redactSensitiveText', () => {
   ])('preserves an explicit provider access status in %s', (input, errorStatus) => {
     expect(extractNonSecretErrorSignals(input)).toEqual({
       ...(errorStatus === undefined ? {} : { errorStatus }), usageLimit: false,
+    });
+  });
+
+  it.each([
+    [404, '{"code":"model_not_found"}', 'model_unavailable'],
+    [404, '{"error":{"code":"model_not_found"}}', 'model_unavailable'],
+    [404, '{"type":"model_not_found"}', 'model_unavailable'],
+    [404, '{"error":{"type":"model_not_found"}}', 'model_unavailable'],
+    [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', 'model_unavailable'],
+    [400, '400 {"code":"model_not_found"}', 'model_unavailable'],
+    [400, '400 {"type":"model_not_found"}', 'model_unavailable'],
+    [404, '400 {"code":"model_not_found"}', 'upstream-http-error'],
+    [400, '{"code":"model_not_found"}', 'model_unavailable'],
+    [400, '{"error":{"code":"model_not_found","type":"invalid_request_error"}}', 'model_unavailable'],
+    [400, '{"type":"model_not_found"}', 'model_unavailable'],
+    [400, '{"error":{"type":"model_not_found"}}', 'model_unavailable'],
+    [404, '{"code":"route_not_found","type":"model_not_found"}', 'route_not_found'],
+    [404, '{"error":{"type":"item_not_found"}}', 'item_not_found'],
+    [404, '{"error":{"type":"route_not_found"}}', 'route_not_found'],
+    [400, '{"code":"route_not_found","type":"model_not_found"}', 'upstream-http-error'],
+    [400, '{"message":"model_not_found"}', 'upstream-http-error'],
+    [404, '{"code":"item_not_found"}', 'item_not_found'],
+    [404, '{"code":"route_not_found","message":"model_not_found"}', 'route_not_found'],
+    [404, '{"message":"model_not_found"}', 'upstream-http-error'],
+    [404, 'model_not_found', 'upstream-http-error'],
+    [502, '{"code":"model_not_found"}', 'upstream-http-error'],
+  ])('classifies Cindy API status %i with body %s', (status, body, reason) => {
+    expect(extractNonSecretErrorSignals(`cindy API error (${status}): ${body}`)).toEqual({
+      errorStatus: status, reason, usageLimit: false,
     });
   });
 
@@ -643,6 +698,8 @@ describe('isProviderSafetyRefusalError', () => {
       })}`,
       undefined,
     ],
+    ['Cindy API JSON safety code', 'cindy API error (400): {"error":{"code":"content_policy_violation","type":"model_not_found"}}', undefined],
+    ['Cindy API JSON safety type', 'cindy API error (404): {"error":{"code":"model_not_found","type":"content_policy_violation"}}', undefined],
     ['OpenAI JSON code', '{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Blocked"}}', undefined],
     ['Codex stream safety_violation JSON with status suffix', '{"type":"error","error":{"code":"safety_violation","message":"Output blocked"}} (HTTP 400)', undefined],
     ['Codex flattened output stream block', "OpenAI's safety system blocked the output stream (safety_violation).", undefined],

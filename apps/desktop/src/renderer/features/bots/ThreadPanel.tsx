@@ -47,7 +47,7 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
           {actions}
           <Tip text={t('bots.close')}>
             <Button variant="secondary" tone="quiet" size="md"
-              className="w-8 rounded-none px-0 [&::before]:rounded-full"
+              className="w-8 rounded-none px-0 [&.cindy-button::before]:rounded-full enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]"
               aria-label={t('bots.close')} onClick={onClose}><X size={17} aria-hidden /></Button>
           </Tip>
         </div>

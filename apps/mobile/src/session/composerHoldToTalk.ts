@@ -4,6 +4,8 @@ export type HoldToTalkFailureReason = 'micDenied' | 'micUnavailable' | 'unsuppor
 
 export type HoldToTalkExternalActionKind = 'send' | 'edit' | 'cancel' | 'interrupted' | 'limitReached';
 
+export type HoldToTalkOverlayAction = HoldToTalkExternalActionKind | 'minimize';
+
 export type HoldToTalkOutcome =
   | { kind: 'send'; text: string }
   | { kind: 'edit'; text: string }
@@ -90,7 +92,7 @@ export function canHoldToTalk(input: {
     && !input.sending;
 }
 
-export function parseHoldToTalkExternalAction(payload: unknown): HoldToTalkExternalActionKind | null {
+export function parseHoldToTalkExternalAction(payload: unknown): HoldToTalkOverlayAction | null {
   if (!payload || typeof payload !== 'object') return null;
   const kind = (payload as Record<string, unknown>).kind;
   if (
@@ -99,6 +101,7 @@ export function parseHoldToTalkExternalAction(payload: unknown): HoldToTalkExter
     || kind === 'cancel'
     || kind === 'interrupted'
     || kind === 'limitReached'
+    || kind === 'minimize'
   ) {
     return kind;
   }

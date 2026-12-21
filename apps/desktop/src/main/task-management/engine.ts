@@ -5,7 +5,10 @@ import type {
   TaskArchivePreview,
   TaskArchiveSettings,
 } from '../../shared/taskManagement.js';
-import { TASK_ARCHIVE_DAY_MS } from '../../shared/taskManagement.js';
+import {
+  BOT_TASK_ARCHIVE_MAX_DAYS,
+  TASK_ARCHIVE_DAY_MS,
+} from '../../shared/taskManagement.js';
 import {
   taskArchiveKeepReason,
   type ArchiveCandidateRow,
@@ -32,6 +35,8 @@ interface ArchivePorts {
   now(): number;
   warn(error: unknown): void;
   yieldToUser?(): Promise<void>;
+  loadBotCreatedIds(): Promise<ReadonlySet<string>>;
+  isUserTakenOver(id: string): Promise<boolean>;
 }
 
 export function createTaskArchiveEngine(ports: ArchivePorts) {
@@ -75,6 +80,25 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
       busy: ports.busy(row.id),
       waiting: ports.waiting?.(row.id),
     });
+  const emptyBotIds: ReadonlySet<string> = new Set();
+  async function loadBotIds(): Promise<ReadonlySet<string>> {
+    return await ports.loadBotCreatedIds().catch(() => emptyBotIds);
+  }
+  async function effectiveDaysFor(
+    row: ArchiveCandidateRow,
+    days: number,
+    now: number,
+    botCreatedIds: ReadonlySet<string>,
+    restoredAt: number | undefined,
+  ): Promise<number> {
+    const botDays = Math.min(days, BOT_TASK_ARCHIVE_MAX_DAYS);
+    if (botDays >= days || !botCreatedIds.has(row.id)) return days;
+    if (restoredAt && now - restoredAt < days * TASK_ARCHIVE_DAY_MS) return days;
+    const age = now - row.lastActivityAt;
+    if (age < botDays * TASK_ARCHIVE_DAY_MS || age >= days * TASK_ARCHIVE_DAY_MS) return days;
+    const takenOver = await ports.isUserTakenOver(row.id);
+    return takenOver ? days : botDays;
+  }
   async function countPreview(
     scope: string,
     version: number,
@@ -92,6 +116,8 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
     };
     if (!enabled || !protectionReady(ports.protection())) return keptPreview();
     const restored = ports.restoredAt();
+    const botCreatedIds = await loadBotIds();
+    assertScope(scope, version);
     const result: TaskArchivePreview = {
       candidateCount: 0,
       keptCount: 0,
@@ -106,7 +132,15 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
       if (!rows.length) break;
       const now = ports.now();
       for (const row of rows) {
-        if (reason(row, days, restored, protection, now)) result.keptCount++;
+        const effectiveDays = await effectiveDaysFor(
+          row,
+          days,
+          now,
+          botCreatedIds,
+          restored[row.id],
+        );
+        assertScope(scope, version);
+        if (reason(row, effectiveDays, restored, protection, now)) result.keptCount++;
         else result.candidateCount++;
       }
       afterId = rows[rows.length - 1].id;
@@ -141,6 +175,8 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
     if (!force && lastCheck?.scope === scope && ports.now() - lastCheck.at < TASK_ARCHIVE_DAY_MS)
       return;
     const restored = ports.restoredAt();
+    const botCreatedIds = await loadBotIds();
+    assertScope(scope, version);
     const entries = new Map<string, number>();
     let afterId = '';
     let writesSinceYield = 0;
@@ -160,21 +196,38 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
         if (!rows.length) break;
         for (const candidate of rows) {
           assertScope(scope, version);
-          if (reason(candidate, settings.days, restored, protection)) continue;
+          const candidateDays = await effectiveDaysFor(
+            candidate,
+            settings.days,
+            ports.now(),
+            botCreatedIds,
+            restored[candidate.id],
+          );
+          assertScope(scope, version);
+          if (reason(candidate, candidateDays, restored, protection)) continue;
           try {
             await ports.withLock(candidate.id, async () => {
               assertScope(scope, version);
               if (await ports.pending(candidate.id)) return;
               const row = await ports.read(candidate.id);
               assertScope(scope, version);
-              if (!row || reason(row, settings.days, restored)) return;
+              if (!row) return;
+              const lockedDays = await effectiveDaysFor(
+                row,
+                settings.days,
+                ports.now(),
+                botCreatedIds,
+                ports.restoredAt()[row.id],
+              );
+              assertScope(scope, version);
+              if (reason(row, lockedDays, ports.restoredAt())) return;
               const beforeWrite = () => {
                 assertScope(scope, version);
                 const latest = ports.settings();
                 if (
                   !latest.enabled ||
                   latest.days !== settings.days ||
-                  reason(row, settings.days, ports.restoredAt())
+                  reason(row, lockedDays, ports.restoredAt())
                 ) {
                   throw new Error('TASK_ARCHIVE_NO_LONGER_IDLE');
                 }
@@ -182,7 +235,7 @@ export function createTaskArchiveEngine(ports: ArchivePorts) {
               beforeWrite();
               const stamp = await ports.archive(
                 row.id,
-                ports.now() - settings.days * TASK_ARCHIVE_DAY_MS,
+                ports.now() - lockedDays * TASK_ARCHIVE_DAY_MS,
                 beforeWrite,
               );
               entries.set(row.id, stamp);

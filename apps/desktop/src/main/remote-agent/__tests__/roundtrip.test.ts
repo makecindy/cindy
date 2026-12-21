@@ -392,6 +392,102 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it('closes a replacement thread on the executor before publishing a successful strict resume', async () => {
+    const close = vi.fn(async () => {});
+    const host = createHost(undefined, undefined, input => ({ ...fakeHostedAgent(input), id: 'replacement', close }));
+    try {
+      await expect(startRemoteAgentSession('codex', {
+        sessionId: 'history-mismatch', workingDir: project, model: 'm', resumeSessionId: 'original',
+        vendorOptions: { _cindyRequireNativeResume: true },
+      }, makeDeps(host))).rejects.toThrow('REMOTE_AGENT_HISTORY_UNAVAILABLE');
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it.each(['codex', 'pi', 'claude-code'] as const)('restores the original %s history on a linked computer before a history action', async kind => {
+    const compact = vi.fn(async () => ({ tokensBefore: 100 }));
+    const rewind = vi.fn(async () => undefined);
+    const invalidResume = vi.fn(async () => true);
+    const host = createHost(undefined, undefined, async input => {
+      expect(await input.onInvalidResumeSession!('sdk-session-1')).toBe(false);
+      return { ...fakeHostedAgent(input), compactSession: compact, commitRewindFiles: rewind };
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession(kind, {
+        sessionId: 'history-action', workingDir: project, model: 'm', resumeSessionId: 'sdk-session-1',
+        vendorOptions: { _cindyRequireNativeResume: true }, onInvalidResumeSession: invalidResume,
+      }, makeDeps(host));
+      expect(hostedStartOptions(hostInputs[0])).toMatchObject({
+        resumeSessionId: 'sdk-session-1', vendorOptions: { _cindyRequireNativeResume: true },
+      });
+      expect(invalidResume).not.toHaveBeenCalled();
+      if (kind === 'claude-code') {
+        await handle.commitRewindFiles!('', 'previous-assistant');
+        expect(rewind).toHaveBeenCalledOnce();
+      } else {
+        await expect(handle.compactSession!('keep decisions')).resolves.toEqual({ tokensBefore: 100 });
+        expect(compact).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
+  it.runIf(process.platform === 'win32').each(['cmd', 'bash'])('reports the Windows executor shell to the hosted agent: %s', async shell => {
+    const host = createHost();
+    try {
+      const bash = path.join(root, 'bash.exe');
+      if (shell === 'bash') fs.writeFileSync(bash, '');
+      vi.stubEnv('CLAUDE_CODE_GIT_BASH_PATH', bash);
+      for (const key of ['PATH', 'ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA']) vi.stubEnv(key, '');
+      const handle = await startRemoteAgentSession('pi', {
+        sessionId: 'shell-session', workingDir: project, model: 'spark/qwen', providerId: 'spark',
+      }, makeDeps(host));
+      try {
+        expect(hostedStartOptions(hostInputs[0]).deviceHosted?.shell).toBe(shell);
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      host.dispose();
+    }
+  });
+
+  it.each(['account', 'link', 'memory'] as const)('stops before mounting project memory when %s changes during admission', async change => {
+    const previous = getActiveAppSession();
+    const memory = new MakerMemoryManager({
+      basePath: root, logger: historyLogger, agents: {}, initialEnabled: true, sqliteFactory: file => new Database(file),
+    });
+    const remoteInvoke = vi.fn();
+    const prepareMcpBridge = vi.fn();
+    const start = createDeviceAgentStarter({
+      remoteInvoke, rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge, makerMemory: () => memory,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    try {
+      await expect(start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'memory-task', workingDir: project, workspaceKind: 'project', projectDir: project, model: 'm',
+        isNewMakerTask: async () => {
+          if (change === 'account') commitVolatileAppSession('cloud', 'other-user');
+          if (change === 'link') historyCloseEpoch.mockReturnValue(1);
+          if (change === 'memory') await memory.disable();
+          return true;
+        },
+      } })).rejects.toThrow(change === 'account' ? /REMOTE_AGENT_ACCOUNT_CHANGED/ : /memory access changed/);
+      expect(prepareMcpBridge).not.toHaveBeenCalled();
+      expect(remoteInvoke).not.toHaveBeenCalled();
+    } finally {
+      if (change === 'account') commitVolatileAppSession(previous.mode, previous.dataOwnerId);
+      historyCloseEpoch.mockReturnValue(0);
+      memory.dispose();
+    }
+  });
+
   it.each([
     ['controller enabled', true, undefined, true],
     ['fresh project', true, undefined, true],
@@ -399,6 +495,11 @@ describe('remote agent round trip', () => {
     ['controller disabled', false, undefined, false],
     ['missing companion profile', true, undefined, false],
     ['dialogue', true, undefined, false],
+    ['different project', true, undefined, false],
+    ['review', true, undefined, false],
+    ['read only', true, undefined, false],
+    ['companion', true, undefined, false],
+    ['external provider', true, undefined, false],
   ] as const)('resolves project memory on the task computer: %s', async (name, enabled, override, expected) => {
     const host = createHost();
     const invoke = makeDeps(host).invoke;
@@ -413,7 +514,9 @@ describe('remote agent round trip', () => {
     const start = createDeviceAgentStarter({
       remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
       rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
-      canInheritProjectMemory: async () => name !== 'fresh project' && name !== 'missing companion profile',
+      isSharedProviderDevice: () => name === 'external provider',
+      canInheritProjectMemory: async () => name !== 'missing companion profile'
+        && (name !== 'fresh project' || hostInputs.length > 0),
       captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
     });
     let handle: AgentSessionHandle | undefined;
@@ -421,6 +524,10 @@ describe('remote agent round trip', () => {
       handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
         sessionId: 'memory-task', workingDir: project, model: 'm', makerMemoryEnabled: override,
         workspaceKind: name === 'dialogue' ? 'dialogue' : 'project',
+        projectDir: name === 'different project' ? path.join(root, 'victim') : project,
+        ...(name === 'review' ? { reviewMode: true } : {}),
+        ...(name === 'read only' ? { readOnlyTools: true } : {}),
+        ...(name === 'companion' ? { botRuntimeProfile: teammateProfile(false) } : {}),
         ...(name === 'fresh project' ? { isNewMakerTask: async () => true } : {}),
       } });
       expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
@@ -428,7 +535,21 @@ describe('remote agent round trip', () => {
       }));
       expect(hostedStartOptions(hostInputs[0]).makerMemoryEnabled === true).toBe(expected);
       expect(hostInputs[0].mcpServers.includes('cindy_memory')).toBe(expected);
-      if (expected && name === 'controller enabled') {
+      if (name === 'fresh project') {
+        await handle.close();
+        handle = undefined;
+        for (const enabled of [false, true]) {
+          if (enabled) await memory.enable();
+          else await memory.disable();
+          handle = await start({ agentKind: 'claude-code', deviceId: 'second-computer', options: {
+            sessionId: 'memory-task', workingDir: project, projectDir: project, workspaceKind: 'project', model: 'm',
+          } });
+          expect(hostInputs.at(-1)?.mcpServers.includes('cindy_memory')).toBe(enabled);
+          await handle.close();
+          handle = undefined;
+        }
+        expect(hostSends).toHaveLength(0);
+      } else if (expected && name === 'controller enabled') {
         const { url, token } = hostInputs[0].tunnel;
         const client = new Client({ name: 'project-memory-test', version: '1' });
         try {
@@ -455,7 +576,7 @@ describe('remote agent round trip', () => {
             getActiveAppSession, buildCreateOptsWithStderr: opts => opts, resolveSwitchedSessionVendorOptions: () => undefined,
             synthesizeOrcaVendorOptionsFromDb: vi.fn(), readSessionExtraDirsFromDb: async () => [],
             directoryGrantsForRuntime: () => ({}), readSessionWritableDirsFromDb: async () => [],
-            ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
+            prepareWorkingDirForStart: async () => true, ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
             bootstrapSession: async opts => {
               expect(opts.workspaceKind).toBe('project');
               handle = await start({ agentKind: opts.agentKind, deviceId: 'agent-computer',
@@ -3531,7 +3652,7 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
-  it.each(['stream-auth', 'send-unavailable'] as const)(
+  it.each(['stream-auth', 'send-unavailable', 'stream-quota'] as const)(
     'delivers a handoff switch offer for a live shared plugin engine on %s failure',
     async (mode) => {
       const probe = vi.fn(async () => true);
@@ -3546,6 +3667,9 @@ describe('a plugin engine of another computer', () => {
           canUse: () => true,
           isOffered: (providerId) => providerId === ENGINE,
           start: async (input) => {
+            if (mode === 'stream-quota' && input.options.resumeSessionId) {
+              throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The account has reached its usage limit'));
+            }
             await connectStartupTools(input.tunnel);
             const events = queue();
             const base = fakeHostedAgent({ ...input, kind: 'pi' });
@@ -3558,6 +3682,10 @@ describe('a plugin engine of another computer', () => {
               send: async () => {
                 if (mode === 'send-unavailable') {
                   throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+                }
+                if (mode === 'stream-quota') {
+                  events.push({ type: 'error', data: { isTerminal: true, reason: 'usage_limit_reached', message: 'usage_limit_reached' } });
+                  return;
                 }
                 events.push({
                   type: 'error',
@@ -3643,6 +3771,26 @@ describe('a plugin engine of another computer', () => {
         });
         expect(guestSwitch.hasOffer(sessionId)).toBe(true);
         await live.close({ reason: 'navigation' });
+        if (mode === 'stream-quota') {
+          expect(guestSwitch.claim(sessionId)).toBe(true);
+          const original = guestSwitch.takeForOpen(sessionId);
+          expect(original).toBeTruthy();
+          guestSwitch.release(sessionId);
+          const resume = (resumeSessionId: string) => starter({
+            agentKind: 'acp',
+            deviceId: 'share:s-plugin-agy',
+            options: { sessionId, workingDir: project, model: 'deepseek-v4', providerId: ENGINE, permissionMode: 'default', resumeSessionId },
+          });
+          await expect(resume('unrelated-native')).rejects.toThrow(/REMOTE_AGENT_INVALID/);
+          expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+          await expect(resume('acp-live-native-1')).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_LIMITED/);
+          expect(guestSwitch.claim(sessionId)).toBe(true);
+          expect(guestSwitch.takeForOpen(sessionId)).toBe(original);
+          guestSwitch.release(sessionId);
+          await expect(resume('acp-live-native-1')).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_LIMITED/);
+          expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+          expect(probe).toHaveBeenCalledTimes(2);
+        }
       } finally {
         host.dispose();
       }
@@ -5782,6 +5930,42 @@ describe('shared startup lease budget', () => {
     } finally { await handle.close({ reason: 'account-boundary' }); }
   });
 
+  it.each([
+    ['codex', 'handle'], ['codex', 'snapshot'], ['codex', 'early state'], ['codex', 'none'],
+    ['pi', 'handle'], ['pi', 'none'], ['claude-code', 'unconfirmed'], ['claude-code', 'none'],
+  ] as const)('checks strict shared %s resume before rewind (mismatch in %s)', async (kind, mismatch) => {
+    const f = fixture();
+    f.state.agentKind = kind;
+    f.state.duration = 60_000;
+    const opening = f.start({ agentKind: kind, deviceId: f.owner, options: {
+      sessionId: 'historical', workingDir: project, model: 'm', resumeSessionId: 'native-original',
+      vendorOptions: { _cindyRequireNativeResume: true },
+    } });
+    await vi.waitFor(() => expect(f.runs.size).toBe(1), { interval: 1 });
+    const run = [...f.runs.values()][0]!;
+    expect(f.openOptions[0]?.resumeSessionId).toBe('native-original');
+    if (mismatch === 'early state') f.emit(run, { t: 'state', state: { id: 'fresh-thread' } });
+    f.emit(run, { t: 'started', handle: {
+      id: mismatch === 'handle' ? 'fresh-thread' : 'native-original', model: 'm',
+      ...(kind === 'claude-code' && mismatch !== 'unconfirmed' ? { nativeResumeConfirmed: true } : {}),
+      methods: ['commitRewindFiles'], state: { id: mismatch === 'snapshot' ? 'fresh-thread' : 'native-original' },
+    } });
+    if (mismatch !== 'none') {
+      await expect(opening).rejects.toThrow('REMOTE_AGENT_HISTORY_UNAVAILABLE');
+      expect(f.calls.filter(call => call.op === 'close').map(call => call.runId)).toEqual([run.runId]);
+      expect(f.mcpSessionCount()).toBe(0);
+      expect(f.wireCalls).toEqual([]);
+      return;
+    }
+    const handle = await opening;
+    try {
+      const boundary = kind === 'claude-code' ? undefined : { tailTurnsToDrop: 1, lastTurnId: 'prior-turn' };
+      const prior = kind === 'claude-code' ? 'previous-assistant' : '';
+      await handle.commitRewindFiles!('', prior, boundary);
+      expect(f.wireCalls).toEqual([{ method: 'commitRewindFiles', args: ['', prior, boundary ?? null] }]);
+    } finally { await handle.close(); }
+  });
+
   it('reopens native history on its original M during an O outage without renewing the original grant', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
     const first = await f.open('historical');
@@ -5822,6 +6006,38 @@ describe('shared startup lease budget', () => {
       } finally { await replacement?.close({ reason: 'account-boundary' }); }
     },
   );
+
+  it.each(['expired', 'permission', 'completed', 'aborted'] as const)('settles a shared turn once when access ends: %s', async mode => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.open('historical');
+    const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
+      handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    const terminals: AgentEvent[] = [];
+    session.onEvent(event => {
+      if (event.type === 'done' || event.type === 'error') terminals.push(event);
+    });
+    try {
+      expect(await session.send('first')).toMatchObject({ accepted: true });
+      const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'state', state: { turnRunning: true } });
+      if (mode === 'aborted') await session.abort();
+      if (mode === 'completed') f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      if (mode === 'expired') await vi.advanceTimersByTimeAsync(2001);
+      else {
+        guestPermission.epoch++;
+        for (const listener of guestPermission.listeners) listener();
+      }
+      await flush();
+      if (mode === 'completed') expect(terminals.map(event => event.type)).toEqual(['done']);
+      else if (mode === 'aborted') expect(terminals.filter(event => event.type === 'error')).toEqual([]);
+      else expect(terminals).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+        isTerminal: true, reason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+        remoteCloseReason: mode === 'expired' ? 'shared-grant-expired' : 'shared-permission-changed',
+        message: expect.stringContaining('[REMOTE_AGENT_SHARE_UNAVAILABLE]'),
+      }) })]);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(1);
+    } finally { await session.close(); }
+  });
 
   it('does not renew a reused historical grant after its original renewal window', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
@@ -6208,6 +6424,98 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
+  async function resumeBeforeRenewal(online: boolean | undefined) {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+    if (online !== undefined) guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true };
+    const first = await f.open('history-renew');
+    await first.close({ reason: 'navigation' });
+    await vi.advanceTimersByTimeAsync(19 * 60_000);
+    if (online === false) guestPermission.availabilityOwner!.hostOnline = false;
+    const resumed = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
+    expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+    return { f, resumed };
+  }
+
+  it.each(['active', 'idle', 'offline', 'unknown', 'aborted', 'completed'] as const)(
+    'renews a reused history grant only for an active turn with an online owner: %s', async mode => {
+      const { f, resumed } = await resumeBeforeRenewal(mode === 'unknown' ? undefined : mode !== 'offline');
+      try {
+        if (mode !== 'idle') {
+          await resumed.send({ type: 'user', content: 'continue' });
+          const run = [...f.runs.values()].at(-1)!;
+          f.emit(run, { t: 'state', state: { turnRunning: true } });
+          if (mode === 'aborted') await resumed.abort();
+          if (mode === 'completed') f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+        }
+        await vi.advanceTimersByTimeAsync(60_001);
+        const allocations = f.calls.filter(call => call.op === 'allocate');
+        expect(allocations).toHaveLength(mode === 'active' ? 2 : 1);
+        if (mode === 'active') expect(allocations[1]).toMatchObject({
+          device: f.owner, sessionId: 'history-renew', preferredExecutorDeviceId: 'executor-m', model: 'm',
+        });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(mode === 'active' ? f.target : null);
+        expect(f.calls.filter(call => call.method === 'send')).toHaveLength(mode === 'idle' ? 0 : 1);
+      } finally { await resumed.close({ reason: 'account-boundary' }); }
+    },
+  );
+
+  it('requests an overdue renewal as soon as a restored online turn starts', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    try {
+      await vi.advanceTimersByTimeAsync(9 * 60_000 + 1);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+      await resumed.send({ type: 'user', content: 'continue' });
+      await flush();
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+    } finally { await resumed.close({ reason: 'account-boundary' }); }
+  });
+
+  it('does not back off after a history renewal is skipped before allocating', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    try {
+      await vi.advanceTimersByTimeAsync(8 * 60_000 + 1);
+      let online = true;
+      let reads = 0;
+      Object.defineProperty(guestPermission.availabilityOwner!, 'hostOnline', { enumerable: true, get: () => {
+        if (reads++ === 0) queueMicrotask(() => { online = false; });
+        return online;
+      } });
+      await resumed.send({ type: 'user', content: 'continue' });
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: true } });
+      await flush();
+      expect(reads).toBeGreaterThan(0);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+      online = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+    } finally { await resumed.close({ reason: 'account-boundary' }); }
+  });
+
+  it.each(['revoked', 'expired'] as const)('discards a late history renewal after access was %s', async mode => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    f.state.blockAllocation = true;
+    try {
+      await resumed.send({ type: 'user', content: 'continue' });
+      f.emit([...f.runs.values()].at(-1)!, { t: 'state', state: { turnRunning: true } });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      if (mode === 'revoked') {
+        guestPermission.epoch++;
+        for (const listener of guestPermission.listeners) listener();
+      } else await vi.advanceTimersByTimeAsync(10 * 60_000);
+      f.allocation.resolve();
+      await flush();
+      expect(f.calls).toContainEqual(expect.objectContaining({
+        op: 'direct-release', sessionId: 'history-renew', generation: '22222222-2222-4222-8222-222222222222',
+      }));
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBeNull();
+      expect(liveDirectGuestSession('history-renew')).toBeNull();
+    } finally { f.allocation.resolve(); await resumed.close({ reason: 'account-boundary' }); }
+  });
+
   it('does not extend a reused history grant through a send at its old boundary', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
     const first = await f.open('history-send-old'); await first.close({ reason: 'navigation' });
@@ -6416,6 +6724,113 @@ describe('shared startup lease budget', () => {
       await reconnect();
       expect(f.openOptions.at(-1)).not.toHaveProperty('contextWindowBudget');
     } finally { await handle.close(); }
+  });
+
+  it('scopes Codex usage segment IDs per remote run across idle reclaim reconnects', async () => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.open('historical');
+    const seen: AgentEvent[] = [];
+    const draining = (async () => {
+      for await (const event of handle.events()) seen.push(event);
+    })();
+    try {
+      const run1 = [...f.runs.values()].at(-1)!;
+      await handle.send({ type: 'user', content: 'first run turn' });
+      f.emit(run1, {
+        t: 'event',
+        event: {
+          type: 'account_usage',
+          source: 'codex',
+          data: {
+            type: 'codex/usage_receipt',
+            usage: { promptTokens: 100, completionTokens: 10, segments: [{ id: 'codex:0:1', inputTokens: 100, outputTokens: 10 }] },
+          },
+        },
+      });
+      f.emit(run1, {
+        t: 'event',
+        event: {
+          type: 'account_usage',
+          source: 'codex',
+          data: {
+            type: 'codex/usage_receipt',
+            isSubagent: true,
+            usage: { promptTokens: 50, completionTokens: 5, segments: [{ id: 'codex-child:0:1', inputTokens: 50, outputTokens: 5 }] },
+          },
+        },
+      });
+      f.emit(run1, {
+        t: 'event',
+        event: {
+          type: 'done',
+          source: 'codex',
+          data: {
+            usage: {
+              promptTokens: 200,
+              completionTokens: 20,
+              segments: [
+                { id: 'codex:0:1', inputTokens: 100, outputTokens: 10 },
+                { id: 'codex:0:2', inputTokens: 100, outputTokens: 10 },
+              ],
+            },
+          },
+        },
+      });
+      await vi.waitFor(() => expect(seen).toHaveLength(3));
+
+      f.emit(run1, { t: 'closed', reason: 'ended', idleReclaimed: true });
+      await flush();
+
+      await handle.send({ type: 'user', content: 'reconnected run turn' });
+      const run2 = [...f.runs.values()].at(-1)!;
+      expect(run2.runId).not.toBe(run1.runId);
+      f.emit(run2, {
+        t: 'event',
+        event: {
+          type: 'account_usage',
+          source: 'codex',
+          data: {
+            type: 'codex/usage_receipt',
+            isSubagent: true,
+            usage: { promptTokens: 30, completionTokens: 3, segments: [{ id: 'codex-child:0:1', inputTokens: 30, outputTokens: 3 }] },
+          },
+        },
+      });
+      f.emit(run2, {
+        t: 'event',
+        event: {
+          type: 'done',
+          source: 'codex',
+          data: {
+            usage: {
+              promptTokens: 80,
+              completionTokens: 8,
+              segments: [{ id: 'codex:0:1', inputTokens: 80, outputTokens: 8 }],
+            },
+          },
+        },
+      });
+      await vi.waitFor(() => expect(
+        seen.filter((event) => event.type === 'account_usage' || event.type === 'done'),
+      ).toHaveLength(5));
+
+      const usageEvents = seen.filter((event) => event.type === 'account_usage' || event.type === 'done');
+      const segmentIds = (event: AgentEvent) =>
+        (event.data as { usage: { segments: Array<{ id: string }> } }).usage.segments.map((s) => s.id);
+      expect(segmentIds(usageEvents[0]!)).toEqual([`codex:remote-run:${run1.runId}:0:1`]);
+      expect(segmentIds(usageEvents[1]!)).toEqual([`codex-child:remote-run:${run1.runId}:0:1`]);
+      expect(segmentIds(usageEvents[2]!)).toEqual([
+        `codex:remote-run:${run1.runId}:0:1`,
+        `codex:remote-run:${run1.runId}:0:2`,
+      ]);
+      expect(segmentIds(usageEvents[3]!)).toEqual([`codex-child:remote-run:${run2.runId}:0:1`]);
+      expect(segmentIds(usageEvents[4]!)).toEqual([`codex:remote-run:${run2.runId}:0:1`]);
+      expect(segmentIds(usageEvents[4]!)[0]).not.toBe(segmentIds(usageEvents[0]!)[0]);
+      expect(segmentIds(usageEvents[3]!)[0]).not.toBe(segmentIds(usageEvents[1]!)[0]);
+    } finally {
+      await handle.close();
+      await draining;
+    }
   });
 
   it('keeps an old host startup MCP failure unattributed after one retry', async () => {

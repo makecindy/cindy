@@ -1,15 +1,17 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
-import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
+import { AcpActionRequiredError, AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
+  ACP_ACTION_REQUIRED_REASON,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   isProviderSafetyRefusalError,
+  isAcpSourceUnavailableError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
-import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
+import { providerGroupCoolingMessage, readProviderGroupCoolingInfo, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
@@ -33,6 +35,7 @@ export type ProviderGroupFailureDecision =
 
 export type ProviderGroupStayReason =
   | 'no-signal'
+  | 'action-required'
   | 'context'
   | 'invalid-request'
   | 'session-login-mismatch'
@@ -58,6 +61,13 @@ export class ProviderGroupUsageLimitError extends Error {
   }
 }
 
+export class ProviderGroupCoolingError extends Error {
+  constructor(readonly cooling: ProviderGroupCoolingInfo) {
+    super(providerGroupCoolingMessage(cooling));
+    this.name = 'ProviderGroupCoolingError';
+  }
+}
+
 export class ProviderGroupMemberBlockedError extends Error {
   readonly code = 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' as const;
   readonly reason: 'paused' | 'removed';
@@ -77,9 +87,16 @@ export class ProviderGroupMemberBlockedError extends Error {
 export const PROVIDER_GROUP_FULL_ERROR =
   '[REMOTE_AGENT_GROUP_FULL] every computer in the provider group that can run this task has reached its concurrency limit';
 
-export function providerGroupUnavailableError(pick: { usageLimit?: ProviderGroupUsageLimit; full?: true }): Error {
+export function providerGroupUnavailableError(pick: {
+  usageLimit?: ProviderGroupUsageLimit;
+  cooling?: ProviderGroupCoolingInfo;
+  full?: true;
+}): Error {
   if (pick.full) return new Error(PROVIDER_GROUP_FULL_ERROR);
-  return pick.usageLimit ? new ProviderGroupUsageLimitError(pick.usageLimit) : new Error(PROVIDER_GROUP_UNAVAILABLE_ERROR);
+  if (pick.usageLimit) return new ProviderGroupUsageLimitError(pick.usageLimit);
+  const cooling = readProviderGroupCoolingInfo(pick.cooling);
+  if (cooling) return new ProviderGroupCoolingError(cooling);
+  return new Error(PROVIDER_GROUP_UNAVAILABLE_ERROR);
 }
 
 export function readRemoteProviderGroupUsageLimit(error: unknown): ProviderGroupUsageLimitError | undefined {
@@ -191,6 +208,9 @@ function errorCodeOf(message: string): string | null {
 
 export function providerGroupFailureSignals(error: unknown): InterruptedTurnErrorSignals {
   if (error instanceof Error) {
+    if (error instanceof AcpActionRequiredError || error.cause instanceof AcpActionRequiredError) {
+      return { reason: ACP_ACTION_REQUIRED_REASON };
+    }
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');
     const detail = error as Error & InterruptedTurnErrorSignals;
@@ -225,6 +245,7 @@ export function decideProviderGroupFailure(
   phase: ProviderGroupFailurePhase,
 ): ProviderGroupFailureDecision {
   if (!signals) return { action: 'stay', why: 'no-signal' };
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return { action: 'stay', why: 'action-required' };
   const message = typeof signals.message === 'string' ? signals.message : '';
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (!message && !reason && !signals.sdkError && signals.errorStatus === undefined
@@ -237,7 +258,11 @@ export function decideProviderGroupFailure(
   if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return { action: 'stay', why: 'local' };
   const code = errorCodeOf(message);
   if (code === 'REMOTE_AGENT_HISTORY_UNAVAILABLE') return { action: 'stay', why: 'local' };
-  if (code === 'REMOTE_AGENT_GROUP_UNAVAILABLE' || code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT') return { action: 'stay', why: 'group-unavailable' };
+  if (
+    code === 'REMOTE_AGENT_GROUP_UNAVAILABLE'
+    || code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT'
+    || code === 'REMOTE_AGENT_GROUP_COOLING'
+  ) return { action: 'stay', why: 'group-unavailable' };
   if (phase !== 'run' && code && TASK_STATE_CODES.has(code)) return { action: 'stay', why: 'task-state' };
   const subscriptionCause = code ? SUBSCRIPTION_ACCOUNT_COOL_CAUSES.get(code) : undefined;
   if (subscriptionCause) return switchTo(subscriptionCause, null);
@@ -259,7 +284,7 @@ export function decideProviderGroupFailure(
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
   if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
-  if (reason === 'acp-auth-required') return switchTo('auth', null);
+  if (reason === 'acp-auth-required' || isAcpSourceUnavailableError(message, reason)) return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
   if (
@@ -317,13 +342,14 @@ export function describeProviderGroupFailure(
   signals: InterruptedTurnErrorSignals | null | undefined,
   decision: ProviderGroupFailureDecision,
 ): Record<string, unknown> {
-  const message = typeof signals?.message === 'string' ? signals.message : '';
+  const code = signals?.reason !== ACP_ACTION_REQUIRED_REASON && typeof signals?.message === 'string'
+    ? errorCodeOf(signals.message) : null;
   return {
     action: decision.action,
     ...(decision.action === 'switch'
       ? { cause: decision.cause, ...(decision.connection ? { connection: decision.connection } : {}), cool: decision.cool }
       : { why: decision.why }),
-    ...(errorCodeOf(message) ? { code: errorCodeOf(message) } : {}),
+    ...(code ? { code } : {}),
     ...(signals?.reason ? { reason: signals.reason } : {}),
     ...(signals?.sdkError ? { sdkError: signals.sdkError } : {}),
     ...(signals?.errorStatus !== undefined ? { errorStatus: signals.errorStatus } : {}),

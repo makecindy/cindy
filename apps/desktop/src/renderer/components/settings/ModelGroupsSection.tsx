@@ -64,7 +64,7 @@ import {
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
-import { ModelGroupAlignment } from './ModelGroupAlignment';
+import { alignmentSourceDisplay, ModelGroupAlignment } from './ModelGroupAlignment';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
@@ -74,7 +74,8 @@ import {
   SourceRouteRow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
-import type { ProviderTaskRouteIndex } from './providerTaskRows';
+import { describeProviderTaskTarget, recordedProviderTaskSource, type ProviderTaskRouteIndex } from './providerTaskRows';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview, useModelGroupsOverviewData } from './ModelGroupsOverview';
 import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
@@ -616,6 +617,17 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       if (merged) return [merged.modelName, merged.name, t('modelGroups.settings.routeTypeProvider')].join(' · ');
       return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
     };
+    const alignmentSourceLabel = (candidate: ModelGroupCandidate) => {
+      const merged = mergedOf(candidate);
+      if (merged) return merged.name;
+      const fallback = namesOf(candidate).sourceLabel;
+      if (!taskRouteIndex) return fallback;
+      const deviceId = candidate.agentDeviceId ?? null;
+      const target = describeProviderTaskTarget(taskRouteIndex, deviceId, candidate);
+      const source = recordedProviderTaskSource(taskRouteIndex, { ...candidate, deviceId }, target, fallback);
+      return typeof source === 'string' ? source : source ? providerDisplayName(source, t) : fallback;
+    };
+    const alignmentLabels = new Map(route.candidates.map(candidate => [modelGroupCandidateRowKey(candidate), alignmentSourceLabel(candidate)]));
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
       const index = current.candidates.findIndex((item) => modelGroupCandidateKey(item) === key);
       const to = index + delta;
@@ -813,8 +825,9 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   }
                 />
                 <ReservePercentRow
+                  key={route.id}
                   value={route.reservePercent}
-                  onChange={(next) => void updateRoute(route.id, (current) => {
+                  onChange={(next) => updateRoute(route.id, (current) => {
                     const { reservePercent: _was, ...rest } = current;
                     void _was;
                     return next !== undefined ? { ...rest, reservePercent: next } : rest;
@@ -827,7 +840,12 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
               title={t('modelGroups.settings.sources')}
               wrapHeader={modelGroupUsesAlignment(route.strategy)}
               action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
-                sourceLabels={new Map(expandMergedSources(route, config).candidates.map(candidate => [modelGroupCandidateRowKey(candidate), candidateLabel(candidate)]))} />}
+                sourceLabels={alignmentLabels}
+                sourceDisplay={new Map(route.candidates.map(candidate => {
+                  const key = modelGroupCandidateRowKey(candidate);
+                  const deviceName = candidate.agentDeviceId ? taskRouteIndex?.deviceNames?.get(candidate.agentDeviceId) : undefined;
+                  return [key, alignmentSourceDisplay(alignmentLabels.get(key) ?? candidate.providerId, deviceName)];
+                }))} />}
               description={route.strategy === 'weighted'
                 ? t('modelGroups.settings.weightHint')
                 : route.strategy === 'expiring'
@@ -847,9 +865,6 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   const label = candidateLabel(candidate);
                   const key = modelGroupCandidateKey(candidate);
                   const merged = mergedOf(candidate);
-                  const localSource = merged
-                    ? merged.owner && merged.child?.candidates.length && merged.child.candidates.every(member => !member.agentDeviceId)
-                    : !candidate.agentDeviceId;
                   const displayMember = merged?.child?.candidates.find((item) => !item.off)
                     ?? merged?.child?.candidates[0]
                     ?? candidate;
@@ -963,7 +978,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           <span className="flex shrink-0 items-center gap-1">
                             <RowIconButton label={t('modelGroups.settings.remove')}
                               onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
-                            <Tip text={localSource ? alignmentHint : null}>
+                            <Tip text={!merged || merged.owner ? alignmentHint : null}>
                               <span className="inline-flex">
                                 <Switch
                                   data-setting-id={modelGroupsSettings.routes.id}

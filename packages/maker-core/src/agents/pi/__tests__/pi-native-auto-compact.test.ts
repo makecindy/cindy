@@ -10,6 +10,10 @@ const knobs = vi.hoisted(() => ({
   spawnArgs: [] as string[],
   compactCalls: [] as Array<Record<string, unknown>>,
   compactHold: null as null | Promise<void>,
+  compactResult: { success: true, data: {} } as { success: boolean; data?: unknown; error?: string },
+  compactContextTokens: null as number | null,
+  compactClearsUsage: false,
+  outputLimited: undefined as boolean | undefined,
   rpcCalls: [] as Array<Record<string, unknown>>,
   switchSessionSuccess: true,
   bridgeAckSuccess: true,
@@ -70,8 +74,18 @@ vi.mock("../rpc-client.js", () => ({
       knobs.rpcCalls.push(cmd);
       if (cmd.type === 'get_messages') return { success: true, data: { messages: knobs.contextMessages } };
       if (cmd.type === 'get_commands') return { success: true, data: { commands: [
-        { name: 'cindy-native-provider-refresh', source: 'extension' },
+        { name: 'cindy-native-provider-refresh', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
+        ...(knobs.outputLimited !== undefined ? [{ name: 'cindy-retry-history', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } }] : []),
       ] } };
+      if (cmd.type === 'prompt' && typeof cmd.message === 'string' && cmd.message.startsWith('/cindy-retry-history ')) {
+        const { nonce } = JSON.parse(decodeURIComponent(cmd.message.split(' ')[1]!));
+        knobs.onEvent?.({ type: 'extension_ui_request', method: 'notify',
+          message: `cindy:retry-history:${nonce}:${JSON.stringify({ leafId: null, branch: null,
+            outputLimited: knobs.outputLimited, contextUsage: {
+              tokens: knobs.contextTokens, contextWindow: knobs.runtimeContextWindow,
+            } })}` });
+        return { success: true };
+      }
       if (cmd.type === 'prompt' && typeof cmd.message === 'string' && cmd.message.startsWith('/cindy-native-provider-refresh ')) {
         const nonce = cmd.message.split(' ')[1];
         knobs.onEvent?.({ type: 'extension_ui_request', method: 'input',
@@ -109,7 +123,9 @@ vi.mock("../rpc-client.js", () => ({
       if (cmd.type === "compact") {
         knobs.compactCalls.push(cmd);
         if (knobs.compactHold) await knobs.compactHold;
-        return { success: true, data: {} };
+        if (knobs.compactContextTokens !== null) knobs.contextTokens = knobs.compactContextTokens;
+        if (knobs.compactClearsUsage) knobs.contextTokens = null;
+        return knobs.compactResult;
       }
       if (cmd.type === "set_auto_compaction") {
         return knobs.autoCompactionSuccess
@@ -205,6 +221,10 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.spawnArgs = [];
     knobs.compactCalls = [];
     knobs.compactHold = null;
+    knobs.compactResult = { success: true, data: {} };
+    knobs.compactContextTokens = null;
+    knobs.compactClearsUsage = false;
+    knobs.outputLimited = undefined;
     knobs.rpcCalls = [];
     knobs.switchSessionSuccess = true;
     knobs.bridgeAckSuccess = true;
@@ -361,16 +381,132 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
   }
 
-  function settleWithUsage(input: number): void {
+  function settleWithUsage(input: number, stopReason = 'stop'): void {
     knobs.onEvent?.({
       type: "message_end",
       message: {
         role: "assistant",
+        stopReason,
         usage: { input, cacheRead: 0, cacheWrite: 0, output: 8 },
       },
     });
     knobs.onEvent?.({ type: "agent_settled" });
   }
+
+  it('does not inspect retry history on a fresh ordinary send', async () => {
+    knobs.outputLimited = false;
+    const handle = await start();
+    try {
+      knobs.rpcCalls = [];
+      await handle.send({ type: 'user', content: 'Hello' });
+      expect(knobs.rpcCalls.map(call => call.type)).toEqual(['prompt']);
+    } finally { await handle.close(); }
+  });
+
+  it.each([false, true])('compacts a saturated output-limit continuation before dispatch (restored=%s)', async (restored) => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactContextTokens = 30_000;
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'saturated', workingDir: cwd, model: 'm', ...(restored ? { resumeSessionId: '/mock/s.jsonl' } : {}),
+    });
+    try {
+      if (!restored) settleWithUsage(199_000, 'length');
+      knobs.rpcCalls = [];
+      await handle.send({ type: 'user', content: 'Continue the incomplete task' });
+      expect(knobs.compactCalls).toHaveLength(1);
+      const compact = knobs.rpcCalls.findIndex(call => call.type === 'compact');
+      const prompt = knobs.rpcCalls.findIndex(call => call.type === 'prompt' && String(call.message).includes('Continue the incomplete task'));
+      expect(compact).toBeGreaterThan(-1);
+      expect(prompt).toBeGreaterThan(compact);
+      expect(knobs.rpcCalls.slice(compact + 1, prompt).some(call => call.type === 'get_session_stats')).toBe(true);
+      expect(knobs.rpcCalls.some(call => call.type === 'switch_session')).toBe(false);
+    } finally { await handle.close(); }
+  });
+
+  it.each([
+    ['normal output exhaustion', true, 20_000],
+    ['normal full context', false, 199_000],
+  ] as const)('preserves %s without a forced recovery compact', async (_label, limited, tokens) => {
+    knobs.outputLimited = limited;
+    knobs.contextTokens = tokens;
+    const handle = await start();
+    try {
+      settleWithUsage(tokens, limited ? 'length' : 'stop');
+      await handle.send({ type: 'user', content: 'Continue' });
+      expect(knobs.compactCalls).toEqual([]);
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Continue')).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it('uses the native post-compaction estimate until live usage is available', async () => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactResult = { success: true, data: { tokensBefore: 199_000, estimatedTokensAfter: 30_000 } };
+    const handle = await start();
+    try {
+      settleWithUsage(199_000, 'length');
+      knobs.compactClearsUsage = true;
+      await handle.send({ type: 'user', content: 'Continue' });
+      expect(knobs.compactCalls).toHaveLength(1);
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Continue')).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it.each(['noop', 'failed', 'unchanged', 'still-full', 'unknown-before', 'unknown-after'])(
+    'does not resend saturated output-limit context when compaction is %s', async (mode) => {
+      knobs.outputLimited = true;
+      knobs.contextTokens = mode === 'unknown-before' ? null : 199_000;
+      if (mode === 'noop') knobs.compactResult = { success: false, error: 'Nothing to compact' };
+      if (mode === 'failed') knobs.compactResult = { success: false, error: 'compaction provider unavailable' };
+      if (mode === 'still-full') knobs.compactContextTokens = 195_000;
+      const handle = await start();
+      const warn = vi.spyOn(noopLogger, 'warn');
+      try {
+        settleWithUsage(199_000, 'length');
+        if (mode === 'unknown-after') {
+          knobs.compactClearsUsage = true;
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const error = await handle.send({ type: 'user', content: 'Retry' }).then(() => null, cause => cause);
+          expect(error).toMatchObject({
+            diagnostic: 'pi-retry-context-unavailable',
+          });
+          expect(error).not.toHaveProperty('cause');
+          expect(String(error)).not.toContain('compaction provider unavailable');
+        }
+        expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry')).toBe(false);
+        expect(knobs.rpcCalls.some(call => call.type === 'switch_session')).toBe(false);
+        expect(warn.mock.calls).toEqual(mode === 'failed' ? Array.from({ length: 2 }, () => [
+          'pi context retry recovery failed',
+          { operation: 'retry-context', stage: 'compact', diagnostic: 'pi-retry-context-unavailable' },
+        ]) : []);
+      } finally { await handle.close(); }
+    },
+  );
+
+  it.each([false, true])('does not dispatch a cancelled retry after native compaction finishes (failed=%s)', async (failed) => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactContextTokens = 30_000;
+    let release!: () => void;
+    knobs.compactHold = new Promise<void>(resolve => { release = resolve; });
+    const handle = await start();
+    const controller = new AbortController();
+    const warn = vi.spyOn(noopLogger, 'warn');
+    if (failed) knobs.compactResult = { success: false, error: 'private compaction response' };
+    try {
+      settleWithUsage(199_000, 'length');
+      const send = handle.send({ type: 'user', content: 'Retry after compact' }, { signal: controller.signal })
+        .then(() => null, error => error);
+      await vi.waitFor(() => expect(knobs.compactCalls).toHaveLength(1));
+      controller.abort();
+      release();
+      expect(await send).toBeInstanceOf(Error);
+      expect(warn).not.toHaveBeenCalled();
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry after compact')).toBe(false);
+    } finally { release(); await handle.close(); }
+  });
 
   it.each(['ordinary', 'disabled', 'bot-allow', 'bot-deny', 'bot-failed', 'bot-disabled', 'bot-missing', 'bot-user-collision', 'bot-global-disabled'] as const)('loads managed skills through explicit paths: %s', async (mode) => {
     const skill = path.join(agentHome, 'managed', 'learn', 'SKILL.md');

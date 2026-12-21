@@ -371,7 +371,7 @@ it('shows teammate tasks by default without marking filters active, and unhides 
   expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
 });
 
-it('exposes the empty projects toggle under Hide in task list mode only and keeps Filter summary unaffected', async () => {
+it('offers Hide empty projects in grouped tasks, flat tasks with pinned projects and the inbox', async () => {
   const setHideEmptyProjects = vi.fn();
   const filter = makeFilter({ hideEmptyProjects: false, setHideEmptyProjects });
   const { rerender } = render(<Preview filter={filter} />);
@@ -390,11 +390,18 @@ it('exposes the empty projects toggle under Hide in task list mode only and keep
   const flatHidden = await openSubmenu(/^隐藏/);
   expect(within(flatHidden).queryByRole('menuitemcheckbox', { name: '空项目' })).toBeNull();
 
-  rerender(<Preview filter={{ ...filter, groupBy: 'project', hideEmptyProjects: true }} />);
+  rerender(<Preview filter={{ ...filter, groupBy: 'flat', manualPinnedOrder: ['project:local:/demo'] }} />);
+  const pinnedHidden = await openSubmenu(/^隐藏/);
+  expect(within(pinnedHidden).getByRole('menuitemcheckbox', { name: '空项目' }).getAttribute('aria-checked')).toBe('false');
+
+  rerender(<Preview filter={{ ...filter, groupBy: 'flat', hideEmptyProjects: true }} />);
   const root = screen.getAllByRole('menu')[0];
   fireEvent.click(within(root).getByRole('radio', { name: '收件箱' }));
   expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
-  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="空项目"]')).toBeTruthy();
   const inboxHidden = await openSubmenu(/^隐藏/);
-  expect(within(inboxHidden).queryByRole('menuitemcheckbox', { name: '空项目' })).toBeNull();
+  const inboxItem = within(inboxHidden).getByRole('menuitemcheckbox', { name: '空项目' });
+  expect(inboxItem.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(inboxItem);
+  expect(setHideEmptyProjects).toHaveBeenLastCalledWith(false);
 });

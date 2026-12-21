@@ -1069,6 +1069,57 @@ describe('forkSessionAtMessage', () => {
       }
     },
   );
+  it('omits ACP audio bytes from fork recovery handoff text', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      for (const table of [sessions, messages]) {
+        const config = getTableConfig(table);
+        sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
+          `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
+        ).join(', ')})`);
+      }
+      const db = drizzle(sqlite, { schema });
+      db.insert(sessions).values({ id: 'src-session', title: 'Audio', sdkSessionId: 'native-source',
+        agentDeviceId: 'device-b', agentKind: 'acp', model: 'audio-model',
+        providerId: 'acp-plugin:fixture:engine', createdAt: 1, updatedAt: 1 }).run();
+      const audioData = 'UklGRgAAAABXQVZF';
+      db.insert(messages).values([
+        { id: 'q', clientId: 'q', sessionId: 'src-session', role: 'user', content: '"question"', createdAt: 1000 },
+        { id: 't', clientId: 't', sessionId: 'src-session', role: 'tool_result',
+          content: JSON.stringify({ fullText: JSON.stringify({ content: [
+            { type: 'text', text: 'receipt 42' },
+            { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: audioData },
+          ] }) }), createdAt: 1001 },
+        { id: 'a', clientId: 'a', sessionId: 'src-session', role: 'assistant', content: '"answer"',
+          agentMeta: JSON.stringify({ uuid: 'missing-anchor' }), createdAt: 1002 },
+      ]).run();
+      snapshotClient = createDbClientForHandle({ db: sqlite, drizzle: db });
+      commitContextRebuildMock.mockImplementationOnce((sessionId, handoff, meta) => commitContextRebuildWithPorts({
+        now: Date.now, createId: randomUUID, tx: (name, args) => snapshotClient!.tx(name, args),
+      }, sessionId, handoff, meta));
+      createMessageMock.mockImplementationOnce(async (sessionId, body) => {
+        const { row } = await writeMessageRow(snapshotClient!, sessionId, body);
+        return messageToCamel(row);
+      });
+      remoteInvokeMock.mockImplementation(async (_device, _channel, [request]) => request.op === 'caps'
+        ? { ok: true, result: { version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024,
+            maxPayloadBytes: 2048, nativeFork: true } }
+        : { ok: false, error: { code: 'REMOTE_AGENT_FORK_FAILED', message: 'native history unavailable' } });
+      const child = await forkSessionAtMessage('src-session', 'a');
+      const markerRow = sqlite.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'context_rebuild'")
+        .get(child.id) as { content: string };
+      const marker = JSON.parse(markerRow.content);
+      expect(marker.sourceAgentKind).toBe('acp');
+      expect(marker.handoff).not.toContain(audioData);
+      expect(marker.handoff).toContain('[audio omitted]');
+      expect(marker.handoff).toContain('spoken receipt');
+      expect(marker.handoff).toContain('receipt 42');
+    } finally {
+      await snapshotClient?.dispose();
+      snapshotClient = null;
+      sqlite.close();
+    }
+  });
   it.each([
     ['append', 'inproc'], ['rewind', 'inproc'], ['delete', 'inproc'], ['edit', 'inproc'], ['unchanged', 'inproc'],
     ['append', 'file'], ['append', 'inline'], ['remote-append', 'inproc'],
@@ -2411,6 +2462,68 @@ describe('forkSessionAtMessage', () => {
     }
   });
 
+  it.each(['remote', 'local', 'remote-fork-failed', 'remote-moved-twice', 'remote-moved-twice-fork-failed'] as const)(
+    'keeps the earlier conversation when forking from the first user after the history moved between computers: %s', async (mode) => {
+      const agentDeviceId = mode === 'local' ? null : 'device-b';
+      const movedTwice = mode === 'remote-moved-twice' || mode === 'remote-moved-twice-fork-failed';
+      const forkFailed = mode === 'remote-fork-failed' || mode === 'remote-moved-twice-fork-failed';
+      const notice = 'Your native conversation history was restored on another computer.';
+      const question = makeMessageRow({ id: 'question', clientId: 'question-client', role: 'user', createdAt: 1000, rowid: 1,
+        content: 'Remember the code word amber.' });
+      const reply = makeMessageRow({ id: 'reply', clientId: 'reply-client', role: 'assistant', createdAt: 2000, rowid: 2,
+        content: 'Noted.', agentMeta: JSON.stringify({ uuid: 'reply-before-move', sdkSessionId: 'native-before-move' }) });
+      const move = makeMessageRow({ id: 'move', clientId: 'move-client', role: 'agent_switch', createdAt: 2500, rowid: 3,
+        content: JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'cc', fromModel: 'claude-sonnet-4-6',
+          fromSdkSessionId: 'native-before-move', handoff: notice, resumed: true, nativeHistory: 'restored', consumed: true }) });
+      selectQueue.push([makeSourceRow({ agentDeviceId, sdkSessionId: 'native-after-move' })]);
+      selectQueue.push([makeMessageRow({ clientId: 'unsent-client', role: 'user', createdAt: 3000, rowid: 4 })]);
+      const movedAgain = !movedTwice ? [] : [
+        makeMessageRow({ id: 'refused', clientId: 'refused-client', role: 'user', createdAt: 2600, rowid: 4,
+          content: 'Which code word did I give you?' }),
+        makeMessageRow({ id: 'model-card', clientId: 'model-change:refused-client', role: 'assistant', createdAt: 2610, rowid: 4,
+          content: '', agentMeta: JSON.stringify({ modelChange: { toModel: 'claude-sonnet-4-6' } }) }),
+        makeMessageRow({ id: 'refusal', clientId: 'refusal-client', role: 'error', createdAt: 2650, rowid: 4,
+          content: JSON.stringify({ message: 'Nothing was sent', reason: 'claude-session-login-mismatch' }) }),
+        makeMessageRow({ ...move, id: 'move-again', clientId: 'move-again-client', createdAt: 2700, rowid: 5,
+          content: JSON.stringify({ ...JSON.parse(move.content), fromSdkSessionId: 'native-between-moves', fromAgentDeviceId: 'device-c' }) }),
+      ];
+      selectQueue.push([question, reply, move, ...movedAgain]);
+      selectQueue.push([makeSourceRow({ id: 'child', agentDeviceId })]);
+      const child = { newSdkSessionId: 'native-child', uuidMap: [['reply-before-move', 'reply-in-child']] as Array<[string, string]> };
+      forkSdkSessionMock.mockResolvedValue({ ...child, uuidMap: new Map(child.uuidMap) });
+      remoteInvokeMock.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.op === 'caps') return { ok: true, result: {
+          version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 2048, nativeFork: true,
+        } };
+        return forkFailed
+          ? { ok: false, error: { code: 'REMOTE_AGENT_FORK_FAILED', message: 'native fork failed' } }
+          : { ok: true, result: child };
+      });
+
+      await forkSessionAtMessage('src-session', 'unsent-client');
+
+      const anchored = expect.objectContaining({ sourceSdkSessionId: 'native-after-move', upToMessageId: 'reply-before-move' });
+      if (mode === 'local') expect(forkSdkSessionMock).toHaveBeenCalledWith('claude-code', anchored);
+      else expect(remoteInvokeMock).toHaveBeenLastCalledWith('device-b', 'maker:remote-agent:v1', [anchored]);
+      const args = txCalls[0].args as {
+        newSession: Record<string, unknown>; resetHandoffBoundaryClientId: string | null; recoveryMarker?: unknown;
+      };
+      if (forkFailed) {
+        expect(args.newSession).toMatchObject({ agentDeviceId, sdkSessionId: null });
+        expect(args.resetHandoffBoundaryClientId).toBeNull();
+        const { handoff } = forkRecoveryContentFromTx();
+        expect(handoff).toContain('Remember the code word amber.');
+        expect(handoff).toContain('Noted.');
+        expect(handoff).not.toContain(notice);
+        expect(handoff).not.toContain('Which code word did I give you?');
+      } else {
+        expect(args.newSession).toMatchObject({ agentDeviceId, sdkSessionId: 'native-child' });
+        expect(args.resetHandoffBoundaryClientId).toBe(movedTwice ? 'move-again-client' : 'move-client');
+        expect(args.recoveryMarker).toBeUndefined();
+      }
+    },
+  );
+
   it.each(['legacy-null', 'REMOTE_AGENT_INVALID', 'REMOTE_AGENT_PEER_TOO_OLD', 'malformed'])(
     'falls back to O only for an explicit legacy history response: %s', async mode => {
       const owner = 'share:legacy-share';
@@ -2704,6 +2817,10 @@ describe('forkSessionAtMessage', () => {
     },
   ])('forks $name on that engine from Cindy\'s record', async ({ source, exit }) => {
     const priorUser = makeMessageRow({ id: 'u1', clientId: 'u1-client', role: 'user', createdAt: 2000, rowid: 10, agentKind: 'acp' });
+    const result = makeMessageRow({
+      id: 'r1', clientId: 'r1-client', role: 'tool_result', createdAt: 2100, rowid: 11, agentKind: 'acp',
+      content: JSON.stringify({ content: [{ type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: 'UklGRgAAAABXQVZF' }] }),
+    });
     const target = makeMessageRow({
       id: 'a1', clientId: 'a1-client', role: 'assistant', content: '"done"', createdAt: 2500, rowid: 20, agentKind: 'acp',
     });
@@ -2711,7 +2828,7 @@ describe('forkSessionAtMessage', () => {
       [makeSourceRow(source)],
       [target],
       [],
-      [priorUser, target],
+      [priorUser, result, target],
       [makeSourceRow({ id: 'forked-id', agentKind: 'acp', sdkSessionId: null, parentSessionId: 'src-session' })],
     );
     queryOneMock.mockResolvedValueOnce(null);
@@ -2726,7 +2843,11 @@ describe('forkSessionAtMessage', () => {
       agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', sdkSessionId: null,
       parentSessionId: 'src-session', fastMode: false,
     });
-    expect(forkRecoveryContentFromTx()).toMatchObject({
+    const recovery = forkRecoveryContentFromTx();
+    expect(recovery.handoff).toContain('[audio omitted]');
+    expect(recovery.handoff).toContain('spoken receipt');
+    expect(recovery.handoff).not.toContain('UklGRgAAAABXQVZF');
+    expect(recovery).toMatchObject({
       handoff: expect.stringContaining('could not be safely transferred'),
       reason: 'native-session-recovery',
       sourceAgentKind: 'acp',

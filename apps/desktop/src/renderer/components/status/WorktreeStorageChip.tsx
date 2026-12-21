@@ -1580,7 +1580,7 @@ export function WorktreeStorageChip({
     setPendingMainArchive(null);
   }, [currentSessionId]);
 
-  const measuredCurrent = useVisibleCurrentWorktreeSize(
+  const { size: measuredCurrent, measuring: measuringCurrent } = useVisibleCurrentWorktreeSize(
     currentSessionId, enabled && data && isWorktreeSession ? currentWorktreePath : null,
   );
   const model = useMemo(() => {
@@ -1815,7 +1815,7 @@ export function WorktreeStorageChip({
   const showUnmeasured = !hasMeasurement && (!hasSnapshot || isStale || isWorktreeSession || data.items.length > 0 || (data.candidateCount ?? 0) > 0);
   const showStorageTrigger =
     open || isWorktreeSession || data.candidateCount !== undefined || showUnmeasured || showDiskLow || (model.shouldRenderTrigger && (showPrimary || showReclaimable));
-  const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | 'unmeasured' = isCleaning
+  const footerSegment: 'cleaning' | 'disk' | 'reclaimable' | 'current' | 'measuring' | 'unmeasured' = isCleaning
     ? 'cleaning'
     : showDiskLow
       ? 'disk'
@@ -1823,9 +1823,11 @@ export function WorktreeStorageChip({
         ? 'reclaimable'
         : showPrimary
           ? 'current'
-          : 'unmeasured';
+          : measuringCurrent
+            ? 'measuring'
+            : 'unmeasured';
   const footerSegmentTab: 'inUse' | 'reclaimable' =
-    footerSegment === 'current' || (footerSegment === 'unmeasured' && model.inUseItems.length > 0)
+    footerSegment === 'current' || ((footerSegment === 'measuring' || footerSegment === 'unmeasured') && model.inUseItems.length > 0)
       ? 'inUse'
       : 'reclaimable';
 
@@ -1978,7 +1980,8 @@ export function WorktreeStorageChip({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setPendingMainArchive(null);
         }}
-        title={`${t('ccAgent.sidebar.confirmArchive.title')} · ${target.title?.trim() || target.id}`}
+        title={t('ccAgent.sidebar.confirmArchive.title')}
+        subject={target.title?.trim() || target.id}
         description={[baseDescription, scheduleNotice].filter(Boolean).join(' ')}
         confirmText={defaultConfirmText}
         cancelText={t('ccAgent.sidebar.confirmArchive.cancel')}
@@ -2039,7 +2042,8 @@ export function WorktreeStorageChip({
         {showStorageTrigger && (
           <Popover open={open} onOpenChange={handlePopoverOpenChange}>
             <Tip
-              text={tooltipLines.length === 0 ? t('ccAgent.worktreeStorage.notCounted') : tooltipLines.join(' · ')}
+              text={footerSegment === 'measuring' ? t('ccAgent.worktreeStorage.measuringTip')
+                : tooltipLines.length === 0 ? t('ccAgent.worktreeStorage.notCounted') : tooltipLines.join(' · ')}
               side="top"
               controlledOpen={open ? false : undefined}
               resetHoverOnControlChange
@@ -2103,6 +2107,12 @@ export function WorktreeStorageChip({
                           size: formatWorktreeStorageBytes(model.reclaimableBytes),
                         })}
                       </span>
+                    </span>
+                  )}
+                  {footerSegment === 'measuring' && (
+                    <span data-testid="worktree-storage-seg-measuring" className="inline-flex items-center gap-1">
+                      <Spinner size={11.5} data-testid="worktree-storage-trigger-measuring" className="shrink-0" />
+                      <span>{t('ccAgent.worktreeStorage.measuring')}</span>
                     </span>
                   )}
                   {footerSegment === 'unmeasured' && (

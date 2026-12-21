@@ -6,12 +6,22 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorMessageCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/InterruptedTurnBanner.tsx"
+  - "apps/desktop/src/renderer/lib/makerChatStore.ts"
+  - "apps/desktop/src/main/messagePersistBroadcaster.ts"
+  - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
-verified: 2026-12-13
-verifiedRevision: 98610377c3cb85ab938b4eac004d29e155f1ce96
+  - "apps/desktop/src/main/quota-overview/widgetSnapshot.ts"
+  - "apps/mobile/app/usage.tsx"
+  - "apps/mobile/src/widgets/UsageDashboard.tsx"
+  - "apps/mobile/src/widgets/usageWidgetSync.ts"
+verified: 2026-12-18
+verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
 ---
 
 先在 **设置 → 模型供应商** 里分别连接来源，确认每个来源至少有一个可用模型。
@@ -31,3 +41,13 @@ verifiedRevision: 98610377c3cb85ab938b4eac004d29e155f1ce96
 同档有多个来源时，系统会综合剩余额度、并发任务和近期表现。带图片的消息会优先选择能看图的可用来源。自动换来源时也会考虑已有对话的长度。
 
 例如，你想先用订阅，最后才考虑按量付费的来源，可以把订阅设为 **主力**，把按量付费的来源设为 **兜底**。
+
+自动切换到插件来源后，如果后续一轮达到账号用量上限，额度提示以失败那一轮的来源为准。来源无法确认时，提示不点名，并保留已知的恢复时间。
+
+## 在手机上查看模型组余量
+
+打开手机侧栏，点 **用量概览**。Cindy 会自动选一台电脑。看到 **智能路由** 页签时，点它查看各组余量。点带箭头的组名可以继续查看模型和账号，**×6** 表示合并了 6 个账号。
+
+如果有多台电脑，点页面上方的电脑名，可以切换到另一台、查看 **全部电脑** 或切回 **自动**。临时切换不会更改小组件的自动选择。Token 图表上的 **全部设备** 只表示所选电脑的用量统计范围。
+
+小组件通常跟随电脑菜单栏或托盘中选中的余量页签。如果你在小组件里置顶或隐藏了账号，它会按账号显示。

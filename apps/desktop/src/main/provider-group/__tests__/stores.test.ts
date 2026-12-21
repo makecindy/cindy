@@ -9,6 +9,9 @@ const scope = vi.hoisted(() => ({ boundaryPending: false }));
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-group-store-test-'));
 let activeOwner = 'owner-test';
+for (const owner of ['new-owner', 'owner-remote-unreadable', 'owner-local-damaged']) {
+  fs.mkdirSync(path.join(tmpDir, owner));
+}
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpDir } }));
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({ disableShareAvailability: vi.fn() }));
@@ -17,6 +20,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (name: string) => activeOwner === 'owner-test' ? path.join(tmpDir, name) : path.join(tmpDir, activeOwner, name),
+  getActiveAppSession: () => ({ dataOwnerId: activeOwner }),
   activeOwnerScopeKey: () => activeOwner,
   isAppSessionBoundaryPending: () => scope.boundaryPending,
 }));

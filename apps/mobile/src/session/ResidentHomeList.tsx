@@ -10,6 +10,7 @@ import { motionDuration } from '@/theme/tokens';
 import { GestureDetector } from '@/platform/gestureHandler';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { sessionPaneLayout } from './sessionPaneLayout';
+import { isPaneDetailRoute } from './taskListNavigationPolicy';
 import { PaneEdgeInsetProvider, useSessionPaneDivider } from './SessionPaneDivider';
 
 const PaneLayoutContext = createContext<ReturnType<typeof sessionPaneLayout> | null>(null);
@@ -137,11 +138,6 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
   return <View ref={anchor} collapsable={false} pointerEvents="none" onLayout={measure}
     style={{ flex: 1, marginTop: top, marginLeft: -left, marginRight: -right }} />;
 }
-function isPaneDetailRoute(segments: string[]) {
-  if (segments[0] === 'sessions') return segments[1] === '[sessionId]' || segments[1] === 'new';
-  return segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
-}
-
 const styles = StyleSheet.create({
   root: { flex: 1 },
   host: { position: 'absolute', zIndex: 1 },

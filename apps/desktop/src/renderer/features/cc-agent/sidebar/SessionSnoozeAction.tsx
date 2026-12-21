@@ -213,11 +213,13 @@ export function SessionSnoozeCustomDialog({
 export function SessionSnoozeSubmenu({
   session,
   action: { snooze, saving },
+  onEscapeKeyDown,
   onCustom,
   shortcut,
 }: {
   session: TaskInboxState;
   action: SnoozeAction;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
   onCustom: () => void;
   shortcut?: string;
 }) {
@@ -229,7 +231,7 @@ export function SessionSnoozeSubmenu({
         {shortcut && <DropdownMenuShortcut aria-hidden>{shortcut}</DropdownMenuShortcut>}
         <ChevronRight size={14} aria-hidden />
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent
+      <DropdownMenuSubContent onEscapeKeyDown={onEscapeKeyDown}
         sideOffset={4}
         collisionPadding={12}
         className="w-64 max-w-[calc(100vw-24px)]"

@@ -1,3 +1,4 @@
+import { ModelSwitchFailure } from "./ModelSwitchFailure";
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { knownMobileDeviceName } from "@/device-link/deviceName";
@@ -135,6 +136,25 @@ function scopeDeviceId(scope: string): string {
   }
 }
 
+function seedCapsFromCache(
+  deviceId: string,
+  agents: readonly AgentKind[],
+  activeAgentKind: AgentKind,
+  activeCapabilities: MobileAgentCapabilities | null,
+): Partial<Record<AgentKind, MobileAgentCapabilities>> {
+  const seeded: Partial<Record<AgentKind, MobileAgentCapabilities>> = {};
+  if (deviceId) {
+    for (const agent of agents) {
+      const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+      if (cached) seeded[agent] = cached;
+    }
+  }
+  if (activeCapabilities) {
+    seeded[activeAgentKind] = activeCapabilities;
+  }
+  return seeded;
+}
+
 function remoteParameterOverride(
   memory: MobileModelMemoryAccessors | undefined,
   entry: UnifiedModelEntry,
@@ -241,8 +261,9 @@ export interface UnifiedMobilePickerBaseOptions {
     | "selectedFastMode"
   >;
   scope: string;
+  capabilitiesDeviceId?: string | null;
   agents: readonly AgentKind[];
-  loadCapabilities(agent: AgentKind): Promise<MobileAgentCapabilities>;
+  loadCapabilities(agent: AgentKind, isCurrent: () => boolean): Promise<MobileAgentCapabilities>;
   onSelect(
     configuration: MobileModelConfiguration,
     source?: { deviceId: string | null },
@@ -431,6 +452,7 @@ export interface UnifiedMobilePickerViewProps {
   busy: boolean;
   selectingModelKey?: string;
   error: string | null;
+  errorDisclosure?: { label: string; onPress(): void; expanded: boolean };
   loading: boolean;
   emptyHint: string;
   onSelect(row: UnifiedMobileRow): void;
@@ -599,14 +621,18 @@ function UnifiedModelPickerSheetBody(
     original: MobileModelFavorite;
     effort: PluginEngineEffort | null;
   } | null>(null);
+  const capabilityDeviceId = p.unified.capabilitiesDeviceId ?? (p.unified.remote?.hostDeviceId || scopeDeviceId(p.unified.scope));
   const [notice, setNotice] = useState<string | null>(null);
   const [caps, setCaps] = useState<
     Partial<Record<AgentKind, MobileAgentCapabilities>>
-  >({});
+  >(() => seedCapsFromCache(capabilityDeviceId, p.unified.agents, p.agentKind, p.capabilities));
   const [pendingAction, setPendingAction] = useState<{ modelKey?: string } | null>(null);
   const lock = p.lockRef;
   const opening = useRef(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | ModelSwitchFailure | null>(null);
+  const [expandedFailure, setExpandedFailure] = useState<ModelSwitchFailure | null>(null);
+  const failure = error instanceof ModelSwitchFailure ? error : null;
+  const expanded = !!failure && failure === expandedFailure;
   const customModelGroupManaged = !!p.unified.modelGroups?.managedMeta && !p.unified.modelGroups.managedMeta.isSourceRoute;
   const modelGroupActive = customModelGroupManaged
     || (!!p.unified.modelGroups?.rows.some((row) => row.selected) && !p.unified.modelGroups?.managedMeta);
@@ -627,7 +653,6 @@ function UnifiedModelPickerSheetBody(
     pluginEnginesOpenedScopeRef.current = p.unified.scope;
     onPluginEnginesOpenRef.current?.();
   }, [p.visible, p.unified.scope, hasOnPluginEnginesOpen]);
-  const capabilityDeviceId = p.unified.remote?.hostDeviceId || scopeDeviceId(p.unified.scope);
   const hasHostProviders = p.providers.length > 0;
   const agentsKey = p.unified.agents.join(",");
   const loadCapabilitiesRef = useRef(p.unified.loadCapabilities);
@@ -663,20 +688,12 @@ function UnifiedModelPickerSheetBody(
     setPluginFavoriteEdit(null);
     setNotice(null);
     setError(null);
-    const seededCaps: Partial<Record<AgentKind, MobileAgentCapabilities>> = {};
-    if (capabilityDeviceId) {
-      for (const agent of p.unified.agents) {
-        const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(capabilityDeviceId, agent));
-        if (cached) seededCaps[agent] = cached;
-      }
-    }
-    if (p.capabilities) seededCaps[p.agentKind] = p.capabilities;
-    setCaps(seededCaps);
+    setCaps(seedCapsFromCache(capabilityDeviceId, p.unified.agents, p.agentKind, p.capabilities));
     return () => {
       opening.current += 1;
       clearCapabilityRetryTimers();
     };
-  }, [p.visible, p.unified.scope, rememberRemote, clearCapabilityRetryTimers]);
+  }, [p.visible, p.unified.scope, capabilityDeviceId, rememberRemote, clearCapabilityRetryTimers]);
   useEffect(() => {
     if (!p.visible || !capabilityDeviceId) return;
     const openGen = opening.current;
@@ -726,7 +743,7 @@ function UnifiedModelPickerSheetBody(
       }
       loadedCapabilityAgentsRef.current.add(agent);
       void loadCapabilitiesRef
-        .current(agent)
+        .current(agent, () => opening.current === openGen)
         .then((value) => {
           if (opening.current !== openGen) return;
           capabilityRetryAttemptsRef.current.delete(agent);
@@ -2341,12 +2358,15 @@ function UnifiedModelPickerSheetBody(
     const generation = opening.current;
     const isCurrent = () => generation === opening.current;
     setPendingAction({ modelKey: options?.modelKey });
+    setExpandedFailure(null);
     setError(null);
     setNotice(null);
     try {
       await action(isCurrent);
-    } catch {
-      if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
+    } catch (cause) {
+      if (cause instanceof ModelSwitchFailure) {
+        if (isCurrent()) setError(cause);
+      } else if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
     } finally {
       lock.current = false;
       setPendingAction(null);
@@ -3014,7 +3034,17 @@ function UnifiedModelPickerSheetBody(
       const ext = extractedMembers[index];
       const wm = weightedMemberOf(index);
       const resetSoon = overview.members[index].resetSoon;
-      const cycleResetsAt = overviewInputs[index]!.resetsAt;
+      const showCycleCountdown = resetSoon || !weightedPool.shortThrottled;
+      let memberResetsAt = member.resetsAt;
+      let countdownWindowMinutes = member.windowMinutes;
+      if (showCycleCountdown) {
+        memberResetsAt = overviewInputs[index]!.resetsAt;
+        countdownWindowMinutes = ext?.mainWindow?.windowMinutes ?? (member.shortThrottled ? null : member.windowMinutes);
+      } else if (ext?.shortWindow && ext.lockedByShortPercent > 0) {
+        const { resetsAtMs, windowMinutes } = ext.shortWindow;
+        memberResetsAt = resetsAtMs === null ? null : resetsAtMs / 1000;
+        countdownWindowMinutes = windowMinutes;
+      }
       const memberRemaining = overview.members[index].remaining === null ? null : shownRemaining[index]!;
       const memberCycle = !weightedPool.shortThrottled || memberRemaining !== 0
         ? undefined
@@ -3036,9 +3066,9 @@ function UnifiedModelPickerSheetBody(
           memberRemaining === null ? '—' : t('session.menu.usage.remaining', { percent: memberRemaining }),
           memberCycle !== undefined ? t('models.unified.mixed.cycleRemaining', { percent: memberCycle }) : null,
           resetSoon ? t('models.unified.quotaResetSoon') : null,
-          resetSoon && cycleResetsAt
-            ? formatQuotaResetCountdown(cycleResetsAt, now, t)
-            : member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
+          memberResetsAt
+            ? formatQuotaResetCountdown(memberResetsAt, now, t, countdownWindowMinutes)
+            : null,
         ].filter(Boolean).join(' · '),
       };
     });
@@ -3789,7 +3819,14 @@ function UnifiedModelPickerSheetBody(
         : {})}
       busy={!!pendingAction || !!p.disabled}
       selectingModelKey={pendingAction?.modelKey}
-      error={error ?? (
+      errorDisclosure={failure?.detail ? {
+        label: t(expanded ? "session.tail.hideErrorDetails" : "session.tail.showErrorDetails"),
+        onPress: () => setExpandedFailure(expanded ? null : failure),
+        expanded,
+      } : undefined}
+      error={error instanceof ModelSwitchFailure
+        ? expanded && error.detail ? error.message + "\n\n" + error.detail : error.message
+        : error ?? (
         selectedDeviceId === null
         && !modelGroupActive
         && !shownMergedSourceId

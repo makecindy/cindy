@@ -11,7 +11,7 @@ export interface SharedSessionResumeRecoveryDeps {
   assertCurrent(): void;
   readGeneration(sessionId: string): number;
   getSessionRow(sessionId: string): Promise<RecoveryRow | undefined>;
-  listMessages(sessionId: string): Promise<HandoffSourceMessage[]>;
+  listMessages(sessionId: string): Promise<{ messages: HandoffSourceMessage[]; complete: boolean }>;
   resolveHandoffWindow?(sessionId: string, route: {
     agentKind: MakerSessionCreateOpts['agentKind'];
     agentDeviceId: string;
@@ -55,7 +55,8 @@ export async function withSharedSessionResumeRecovery<T>(
       providerId: row.providerId, workingBudget: options.contextWindowBudget,
     });
     assertCurrent();
-    const { handoff, handoffCoverage } = buildHandoff(history, {
+    const { handoff, handoffCoverage } = buildHandoff(history.messages, {
+      sqlTruncated: !history.complete,
       targetContextWindow,
       fromLabel: options.agentKind, toLabel: options.agentKind, sessionId, reason: 'native-session-recovery',
     });

@@ -95,6 +95,7 @@ import type {
 } from '../hooks/useSidebarFilter';
 import {
   BUILTIN_HARNESS_KEYS,
+  canHideEmptyProjects,
   DEFAULT_TASK_INFO_FIELDS,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
@@ -741,7 +742,7 @@ export function SidebarFilterPopover({
       key: 'teammates', Icon: Users, checked: creators === 'none',
       onToggle: () => (creators === 'none' ? setCreatorsAll() : setCreatorsNone()),
     },
-    ...(!inboxMode && groupBy === 'project' && setHideEmptyProjects
+    ...(canHideEmptyProjects(filter, taskListMode) && setHideEmptyProjects
       ? [{
           key: 'emptyProjects', Icon: Folder, checked: hideEmptyProjects,
           onToggle: () => setHideEmptyProjects(!hideEmptyProjects),

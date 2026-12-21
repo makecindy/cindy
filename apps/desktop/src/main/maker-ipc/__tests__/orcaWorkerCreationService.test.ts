@@ -662,6 +662,34 @@ it('boots a Worker with the selected group route and leaves the first dispatch r
   }));
 });
 
+it.each([
+  { modelGroup: 'src:luna', routeTaskEffort: 'low', context: { effort: 'low', taskEffort: true }, resultEffort: 'low' },
+  { modelGroup: 'custom-luna', routeTaskEffort: 'xhigh', context: { effort: 'xhigh', taskEffort: true }, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: 'future-tier', context: undefined, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: undefined, context: undefined, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: null, context: undefined, resultEffort: 'low' },
+  { modelGroup: 'src:luna', routeTaskEffort: null, context: undefined, resultEffort: 'low', withoutFallback: true },
+])('resolves a Worker route once with the expected effort for $routeTaskEffort on $modelGroup', async ({
+  modelGroup, routeTaskEffort, context, resultEffort, withoutFallback,
+}) => {
+  const prepare = vi.fn(async () => ({
+    token: 'group-receipt',
+    route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: resultEffort },
+  }));
+  const { deps } = createDeps({ modelGroupStart: { prepare } });
+  const result = await createOrcaWorkerCreationService(deps).createWorker({
+    leadSessionId: 'lead-1', role: 'developer', label: 'developer-1',
+    ...(withoutFallback ? {} : { agent: 'claude-code' as const, model: 'claude-sonnet-4-6', providerId: 'xd' }),
+    effort: 'medium', modelGroup, routeTaskEffort,
+  });
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(modelGroup, {
+    keptModelName: withoutFallback ? 'gpt-5.5' : 'claude-sonnet-4-6',
+    ...(context ? { context } : {}),
+  });
+  expect(result).toMatchObject({ ok: true, resolved: { effort: resultEffort } });
+  expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ effort: resultEffort, modelGroupStart: 'group-receipt' }));
+});
+
 it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit effort, and fails closed when unavailable', async () => {
   const prepare = vi.fn()
     .mockResolvedValueOnce({

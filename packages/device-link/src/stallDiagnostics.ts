@@ -88,7 +88,7 @@ export class StallDiagnostics {
     this.armFlush();
   }
 
-  record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode' | 'heartbeat' | 'heartbeat-summary', fields: Record<string, unknown>): void {
+  record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode' | 'heartbeat' | 'heartbeat-summary', fields: Record<string, unknown>, details?: () => Record<string, unknown>): void {
     try {
       this.armFlush();
       const key = stage === 'admission' ? `${stage}:${fields.reason}`
@@ -97,7 +97,7 @@ export class StallDiagnostics {
       this.samples.set(key, count + 1);
       if (count >= 4) { this.omitted.set(key, (this.omitted.get(key) ?? 0) + 1); return; }
       const event = ++this.sequence;
-      const entries = Object.entries(fields).flatMap(([key, value]) =>
+      const entries = Object.entries(details ? { ...fields, ...details() } : fields).flatMap(([key, value]) =>
         JSON.stringify(value ?? null).length > 1200 && value && typeof value === 'object' && !Array.isArray(value)
           ? Object.entries(value).map(([child, v]) => [`${key}.${child}`, v] as const) : [[key, value] as const]);
       let data: Record<string, unknown> = {};

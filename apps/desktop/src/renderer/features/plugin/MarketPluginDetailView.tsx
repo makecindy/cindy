@@ -162,6 +162,7 @@ export function MarketPluginDetailView({
           organizationAdopted={isOrganizationAdoptedPlugin(detail)}
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
+          placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
           officialCatalog={officialCatalog}
           onIconLoad={marketIcon.onIconLoad}
           onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}

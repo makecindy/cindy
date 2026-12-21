@@ -3,9 +3,12 @@ export const UPSTREAM_STREAM_INTERRUPTED_REASON = 'upstream-stream-interrupted';
 const STREAM_INTERRUPTED_RE =
   /Response API in-stream error|^\s*(?:stream disconnected before completion:\s*stream closed before response\.completed|The request failed during streaming\.?)\s*$/i;
 
+const CLAUDE_STREAM_INTERRUPTED_RE =
+  /^\s*API Error: (?:Server error|Connection closed) mid-response\.(?: The response above may be incomplete\.)?\s*$/i;
+
 export function isStreamInterruptedErrorMessage(message: string, reason?: string | null): boolean {
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON) return true;
-  return STREAM_INTERRUPTED_RE.test(message);
+  return STREAM_INTERRUPTED_RE.test(message) || CLAUDE_STREAM_INTERRUPTED_RE.test(message);
 }
 
 const OPENAI_API_ERROR_PREFIX = /^(?:Azure )?OpenAI API error \(\d+\):\s*/i;

@@ -6,7 +6,7 @@ export default {
   entry: '../companion-composer/companion-composer-fixture.tsx',
   viewport: { width: 760, height: 480 },
   real: 'ChatInput, RunningStatusBar, GoalIndicator, PlanModeIndicator, PendingQueuePanel, PluginUiProvider, PluginUiSlot, Button, Select, Popover shell and installed-plugin change subscription',
-  notCovered: 'Live plugin process, installation, MCP App iframe and real plugin panel body; the popover uses a labelled sample body. Host IPC and installed metadata use scenario data. Slash/at panels are not rendered; their original sibling anchor is unchanged.',
+  notCovered: 'Live plugin process, installation, Interactive view iframe and real plugin panel body; the popover uses a labelled sample body. Host IPC and installed metadata use scenario data. Slash/at panels are not rendered; their original sibling anchor is unchanged.',
   stubs: { ...companion.stubs,
     'src/renderer/hooks/useAgentCapabilities': { partial: 'export const useAgentCapabilities = () => ({ capabilities: { planMode: { supported: true } }, loading: false });' },
     'src/renderer/cindy-brain/PluginUiView': 'export const PluginUiView = () => <div data-header-view>验收样本，非产品界面</div>;',

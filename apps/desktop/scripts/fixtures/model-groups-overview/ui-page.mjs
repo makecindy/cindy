@@ -5,6 +5,9 @@ export default {
   real: 'Production ModelGroupsSection, ModelSelector, and ModelGroupsOverview: map layout and connectors, quota per cell, the row that unfolds recent choices',
   notCovered: 'Expanding routes from the live catalog, the real quota reads and decision log in the main process',
   stubs: {
+    'src/renderer/features/cc-agent/hooks/useAutomationScheduleSessionIndex': {
+      partial: 'const empty = new Map(); export const usePublishedAutomationScheduleSessionIndex = () => window.recoveredTaskSchedules ?? empty;',
+    },
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ mode: "local", dataOwnerId: null, user: null });' },
     'src/renderer/hooks/useAgentCapabilities': { partial: 'const state = { capabilities: { availableModels: [], effortLevels: [], permissionModes: [] }, loading: false, error: null }; export const useAgentCapabilities = (_kind, deviceId) => { if (deviceId) window.overviewFixture.capabilityReads.push(deviceId); return state; };' },
     'src/renderer/hooks/useModelRouteDevices': { partial: 'export const useModelRouteDevices = () => ({ devices: window.overviewFixture.editDevices });' },
@@ -17,6 +20,9 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
+    'remote-computer-group': { about: 'An expandable remote computer group sharing a login with a local source', data: { remoteGroup: true } },
+    'recovered-source-task': { about: 'A completed retry on a source with an unread previous failure', data: { remoteCredits: true, recoveredTask: true }, viewport: { width: 1080, height: 860 } },
+    'read-failed-source-task': { about: 'A source task with a read scheduled failure and no retry', data: { remoteCredits: true, recoveredTask: true, readFailedTask: true }, viewport: { width: 1080, height: 860 } },
     'remote-credits': { about: 'Credits opt-in for a single same-account remote source and balances on its accounts', data: { remoteCredits: true }, viewport: { width: 1080, height: 860 } },
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
@@ -46,6 +52,84 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.remoteGroup) {
+      const map = page.getByTestId('model-groups-map');
+      const group = map.locator('[data-model-group-node^="source:"]').filter({ hasText: '演示电脑 A' });
+      const fold = group.locator('..').locator('[data-model-group-fold]');
+      const accounts = map.locator('[data-model-group-node^="account:"]');
+      const [shared, second, third] = [0, 1, 2].map(index => accounts.filter({ hasText: `demo-${index}@example.com` }));
+      const connections = map.locator(':scope > [aria-hidden="true"] > svg > path');
+      const groupLeft = group.locator('[data-model-group-node-left]').getByText('65%', { exact: true });
+      await groupLeft.waitFor();
+      const local = await ui.t('providerGroup.member.local');
+      assert.equal(await shared.locator('[data-model-group-node-detail]').textContent(), `${local} · 演示电脑 A`);
+      for (const account of [second, third]) {
+        assert.equal(await account.locator('[data-model-group-node-detail]').textContent(), '演示电脑 B');
+      }
+      assert.equal(await accounts.count(), 3);
+      assert.equal(await connections.count(), 6);
+      await shared.locator('[data-model-group-node-credits]').waitFor();
+      assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+      assert.deepEqual(await page.evaluate(() => [...new Set(window.overviewFixture.calls.remoteReads)].sort()),
+        ['group-host:openai', 'group-member:openai']);
+      await ui.capture('expanded-group');
+      await group.hover();
+      const tip = page.locator('[data-side] > [data-testid="quota-hover-card"]:visible, [data-side] > [data-model-group-tip-rows] > [data-testid="quota-hover-card"]:visible')
+        .filter({ hasText: 'demo-0@example.com' });
+      await tip.waitFor();
+      const windows = tip.getByTestId('quota-window');
+      assert.equal(await windows.count(), 3);
+      for (const [index, share, left] of [[0, 50, 80], [1, 25, 40], [2, 25, 60]]) {
+        const row = windows.filter({ hasText: `demo-${index}@example.com` });
+        await row.getByText(await ui.t('modelGroups.balance.memberShare', { percent: share }), { exact: true }).waitFor();
+        await row.getByText(`${left}%`, { exact: true }).waitFor();
+      }
+      assert.doesNotMatch(await tip.textContent(), /credits/i);
+      for (const account of [shared, second, third]) {
+        assert.equal(await account.getAttribute('data-model-group-related'), '');
+        assert.equal(await account.locator('[data-model-group-node-credits]').count(), 0);
+      }
+      assert.match(await shared.locator('[data-model-group-node-left]').textContent(), /80%/);
+      await ui.capture('group-tooltip');
+      await fold.click();
+      await page.mouse.move(4, 4);
+      assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+      assert.equal((await fold.textContent()).trim(), '+3');
+      assert.equal(await accounts.count(), 1);
+      assert.equal(await connections.count(), 3);
+      await shared.locator('[data-model-group-node-credits]').waitFor();
+      await groupLeft.waitFor();
+      await ui.capture('collapsed-group');
+      const groupId = await group.getAttribute('data-model-group-node');
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('cindy.modelGroups.map.collapsed'))), [groupId]);
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-reopen-overview')));
+      await groupLeft.waitFor();
+      assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+      await shared.waitFor();
+      await group.click();
+      await shared.click();
+      await fold.click();
+      await third.click();
+      assert.deepEqual(await page.evaluate(() => window.overviewFixture.calls.opened),
+        ['provider:group-host:openai', 'provider:local:openai', 'provider:group-member:openai']);
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-routing-privacy')));
+      await group.waitFor({ state: 'hidden' });
+      assert.doesNotMatch(await map.textContent(), /演示电脑 [AB]|demo-[012]@example\.com/);
+      return;
+    }
+    if (ui.data.recoveredTask) {
+      const pill = page.locator('[data-source-route-member="0"] [data-provider-tasks-pill] button');
+      const key = 'settings.providers.tasksInUse';
+      const status = ui.role === 'before' && ui.data.readFailedTask ? 'error' : 'idle';
+      const capture = ui.data.readFailedTask ? 'read-failed-source' : 'recovered-source';
+      await pill.getByText(await ui.t(`${key}.count.${status}`, { count: 1 }), { exact: true }).waitFor();
+      await ui.capture(`${capture}-entry`);
+      await pill.click();
+      const row = page.getByRole('dialog').locator('.provider-task-row');
+      await row.getByText(await ui.t(`${key}.status.${status}`), { exact: true }).waitFor();
+      await ui.capture(`${capture}-list`);
+      return;
+    }
     if (ui.data.remoteCredits) {
       const single = page.locator('[data-model-group-node^="source:"]').filter({ hasText: '测试电脑 A' });
       const pool = page.locator('[data-model-group-node^="source:"]').filter({ hasText: '测试电脑 B' });

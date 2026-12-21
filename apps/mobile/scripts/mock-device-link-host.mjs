@@ -40,11 +40,23 @@ const state = realDbPath
   ? createRealDbState({ dbPath: realDbPath, sessionId, deviceId, deviceName, startedAt, limit: realDbLimit })
   : createMockState({ deviceId, sessionId, deviceName, scenario, startedAt });
 const mockWorktree = createMockWorktreeState(state);
-const byokFixture = scenario === 'mobile-bound-byok' || scenario === 'mobile-bound-byok-legacy';
+const byokFixture = scenario === 'mobile-bound-byok' || scenario === 'mobile-bound-byok-legacy'
+  || scenario === 'acp-action-required';
 const byokCapability = 'mobile-bound-byok-picker-v1';
 const byokProviderId = 'byok-e2e';
 const byokRouteProviderId = 'acp-plugin:fixture-droid:droid@byok-e2e';
 const byokLoginRouteProviderId = 'acp-plugin:fixture-login:droid@byok-e2e';
+if (scenario === 'acp-action-required' && !realDbPath) {
+  const initialSession = state.sessions[0];
+  Object.assign(initialSession, {
+    title: 'Plugin Action Required',
+    agentKind: 'acp',
+    providerId: byokLoginRouteProviderId,
+    model: 'fixture-login',
+    effort: 'high',
+  });
+  state.messages.set(initialSession.id, []);
+}
 const controllerCapabilities = new Map();
 let byokRevoked = false;
 const controllerTopics = new Map();
@@ -1570,16 +1582,32 @@ function discardMockPrecreatedWorktree(raw) {
   return { discarded: true, branchDeleted: true };
 }
 
+function byokFixturePromptError(scenario) {
+  if (scenario === 'acp-action-required') {
+    return {
+      reason: 'acp-action-required',
+      message: 'Link this workspace to your organization in the plugin settings.',
+      providerId: byokLoginRouteProviderId,
+      actionRequired: {
+        action: 'open-plugin-settings',
+        userMessages: { zh: '请在插件设置中关联此工作区所属的组织。' },
+      },
+    };
+  }
+  return {
+    reason: 'acp-auth-required', message: 'Fixture plugin diagnostic should be hidden', providerId: byokLoginRouteProviderId,
+  };
+}
+
 async function enqueueMessage(controllerId, id, queued) {
   applyPendingAgentSwitchIntent(id);
   const text = typeof queued?.text === 'string' ? queued.text : 'mobile message';
   const userMessageId = byokFixture && typeof queued?.clientId === 'string' ? queued.clientId : `mock-user-${Date.now()}`;
   const userMessage = message(id, userMessageId, 'user', text, 0);
   const loginRequired = byokFixture && getSession(id)?.providerId === byokLoginRouteProviderId;
-  const assistantMessage = loginRequired
-    ? message(id, `mock-error-${Date.now()}`, 'error', JSON.stringify({
-        reason: 'acp-auth-required', message: 'Fixture plugin diagnostic should be hidden', providerId: byokLoginRouteProviderId,
-      }), 300)
+  const error = loginRequired ? byokFixturePromptError(scenario) : null;
+  const assistantMessage = error
+    ? message(id, `mock-error-${Date.now()}`, 'error', JSON.stringify(error), 300)
     : message(id, `mock-assistant-${Date.now()}`, 'assistant', `Mock desktop received: ${text}`, 300);
   state.messages.set(id, [...(state.messages.get(id) ?? []), userMessage, assistantMessage]);
   patchAndBroadcast(id, { userSendAt: userMessage.createdAt, updatedAt: assistantMessage.createdAt });
