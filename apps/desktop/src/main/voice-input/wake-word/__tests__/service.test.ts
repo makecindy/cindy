@@ -723,7 +723,7 @@ describe('WakeWordService', () => {
     });
   });
 
-  it('authorizes a resume only from the epoch that produced the detection and drops it on invalidation', async () => {
+  it('keeps authorization across the call handoff pause and drops it on external revocation', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);
     service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
@@ -733,7 +733,8 @@ describe('WakeWordService', () => {
     m.detected?.('wake_bot-1');
     await vi.advanceTimersByTimeAsync(0);
     service.setPaused('voice-call', true);
-    expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
+    expect(service.getStatus().epoch).toBeGreaterThan(epoch);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(true);
 
     service.setPaused('voice-call', false);
     await vi.advanceTimersByTimeAsync(250);
@@ -743,6 +744,9 @@ describe('WakeWordService', () => {
     expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
     expect(service.isWakeResumeAuthorized(reactivated)).toBe(true);
     expect(service.isWakeResumeAuthorized(reactivated)).toBe(true);
+
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: false });
+    expect(service.isWakeResumeAuthorized(reactivated)).toBe(false);
   });
 
   it('excludes cloud-shadowed companions from wake targets', async () => {

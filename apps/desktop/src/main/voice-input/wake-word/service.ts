@@ -140,6 +140,7 @@ export class WakeWordService {
       this.resumeAccountGeneration = null;
       this.clearRefreshTimer();
       this.invalidateDetections();
+      this.revokeWakeResume();
       if (resumePending) this.paused.delete('account');
       this.stopDisabled();
       return;
@@ -198,7 +199,11 @@ export class WakeWordService {
   }
 
   isWakeResumeAuthorized(epoch: number | undefined): boolean {
-    return epoch !== undefined && epoch === this.captureEpoch && epoch === this.wakeResumeEpoch;
+    return (
+      epoch !== undefined &&
+      epoch === this.wakeResumeEpoch &&
+      (epoch === this.captureEpoch || this.paused.has('voice-call'))
+    );
   }
 
   shutdown(): void {
@@ -207,6 +212,7 @@ export class WakeWordService {
     this.generation += 1;
     this.resumeAccountGeneration = null;
     this.invalidateDetections();
+    this.revokeWakeResume();
     this.engine.stop('quit');
     this.detachMainWindowLoadListener();
     if (this.status.listening) this.updateStatus({ listening: false });
@@ -242,6 +248,7 @@ export class WakeWordService {
   private async refresh(generation: number): Promise<void> {
     if (generation !== this.generation) return;
     this.invalidateDetections();
+    this.revokeWakeResume();
     const supported = this.isSupported();
     if (this.status.supported !== supported) this.updateStatus({ supported });
     if (this.settings.wakeWordEnabled !== true) {
@@ -460,8 +467,11 @@ export class WakeWordService {
 
   private invalidateDetections(): void {
     this.captureEpoch += 1;
-    this.wakeResumeEpoch = null;
     this.engine.reset();
+  }
+
+  private revokeWakeResume(): void {
+    this.wakeResumeEpoch = null;
   }
 
   private syncCapture(): void {
@@ -470,7 +480,10 @@ export class WakeWordService {
       return;
     }
     const listening = this.canCapture();
-    if (!listening) this.invalidateDetections();
+    if (!listening) {
+      this.captureEpoch += 1;
+      this.engine.reset();
+    }
     if (this.status.listening === listening && !listening) {
       this.sendCapture(false);
       return;
@@ -550,6 +563,7 @@ export class WakeWordService {
     patch?: Partial<WakeWordStatus>,
   ): void {
     this.invalidateDetections();
+    this.revokeWakeResume();
     this.engine.stop(error ?? 'error');
     this.updateStatus({
       ...patch,
