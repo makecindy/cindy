@@ -43,7 +43,6 @@ function readSelfCgroupRelativePaths(readFile = fs.readFileSync) {
         paths.push(v2[1]);
         continue;
       }
-      // cgroup v1：内存条目形如 "5:memory:/path" 或 "5:cpu,memory:/path"
       const v1 = /^\d+:([^:]*):(.+)$/.exec(line);
       if (v1 && v1[1].split(',').includes('memory')) paths.push(v1[2]);
     }
