@@ -55,14 +55,51 @@ class WidgetDayTest {
     assertEquals(listOf("p:codex", "a:k", "a:g"), shown(hidden = listOf(key("b", "codex", "bob"))))
     assertEquals(listOf("a:k", "a:g"), shown(hidden = listOf(key("a", "codex", "alice"), key("b", "codex", "bob"))))
     assertEquals(listOf("p:codex", "a:k", "a:g"), shown(pinned = listOf(key("gone", "codex", "old"))))
-    assertEquals(true, AccountKey.covers(key("b", "codex", "bob"), group))
-    assertEquals(false, AccountKey.covers(key("k", "claude", "kim"), group))
+    val picker = state.snapshotOrNull!!.pickerSources()
+    assertEquals(true, AccountKey.covers(key("b", "codex", "bob"), group, picker))
+    assertEquals(false, AccountKey.covers(key("k", "claude", "kim"), group, picker))
 
     val legacy = WidgetState.parse(JSONObject("""{"kind":"snapshot","receivedAtMs":1,
       "snapshot":{"usage":{},"sources":[${flat.joinToString(",")}]}}"""))
     assertEquals(listOf("k", "a", "b", "g"),
       legacy.arranged(listOf(key("k", "claude", "kim")), emptyList())!!.first.snapshotOrNull!!.sources.map { it.id })
     assertNull(legacy.arranged(emptyList(), emptyList()))
+  }
+
+  @Test
+  fun resolvesLegacyAccountKeysThroughNestedGroupsSameNameMembersAndTreelessSnapshots() {
+    fun source(id: String, name: String, logo: String, extra: String = "") =
+      """{"id":"$id","kind":"subscription","name":"$name","logo":"$logo"$extra}"""
+    fun member(id: String, name: String, logo: String) = source("m:$id", name, logo, ""","sourceId":"$id"""")
+    fun key(id: String, logo: String, name: String) = AccountKey(id, logo, name).encoded
+    fun state(flat: List<String>, overview: List<String>) = WidgetState.parse(JSONObject("""{"kind":"snapshot","receivedAtMs":1,
+      "snapshot":{"usage":{},"sources":[${flat.joinToString(",")}],
+      "routing":{"defaultScope":"s","scopes":[{"id":"s","sources":[${overview.joinToString(",")}]}]}}}"""))
+    fun WidgetState.shown(pinned: List<String> = emptyList(), hidden: List<String> = emptyList()) =
+      (arranged(pinned, hidden)?.first ?: this).snapshotOrNull!!.sources.map { it.id }
+    val flat = listOf(source("a", "alice", "codex"), source("b", "bob", "codex"), source("g", "Grok", "grok"))
+
+    val provider = source("p:codex", "ChatGPT", "codex",
+      ""","children":[${member("a", "alice", "codex")},${member("b", "bob", "codex")}]""")
+    val nested = state(flat, listOf(member("g", "Grok", "grok"), source("r:smart", "Smart", "route", ""","children":[$provider]""")))
+    assertEquals(listOf("r:smart", "m:g"), nested.shown(pinned = listOf(key("b", "codex", "bob"))))
+    assertEquals(listOf("m:g", "r:smart"), nested.shown(hidden = listOf(key("a", "codex", "alice"))))
+    assertEquals(listOf("m:g"), nested.shown(hidden = listOf(key("a", "codex", "alice"), key("b", "codex", "bob"))))
+
+    val sameName = state(
+      listOf(source("c", "ChatGPT", "codex"), source("b", "bob", "codex"), source("g", "Grok", "grok")),
+      listOf(source("p:codex", "ChatGPT", "codex", ""","children":[${member("c", "ChatGPT", "codex")},${member("b", "bob", "codex")}]"""),
+        member("g", "Grok", "grok")),
+    )
+    assertEquals(listOf("p:codex", "m:g"), sameName.shown(hidden = listOf(key("c", "codex", "ChatGPT"))))
+    assertEquals(listOf("m:g"), sameName.shown(hidden = listOf(key("c", "codex", "ChatGPT"), key("b", "codex", "bob"))))
+    assertEquals(listOf("m:g"), sameName.shown(hidden = listOf(key("p:codex", "codex", "ChatGPT"))))
+
+    val treeless = state(flat, listOf(source("p:codex", "ChatGPT", "codex", ""","accountCount":2"""), member("g", "Grok", "grok")))
+    assertEquals(listOf("a", "b", "g"), treeless.snapshotOrNull!!.pickerSources().map { it.id })
+    assertEquals(listOf("p:codex", "m:g"), treeless.shown())
+    assertEquals(listOf("g"), treeless.shown(hidden = listOf(key("a", "codex", "alice"), key("b", "codex", "bob"))))
+    assertEquals(listOf("b", "a", "g"), treeless.shown(pinned = listOf(key("b", "codex", "bob"))))
   }
 
   @Test

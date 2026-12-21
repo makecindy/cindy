@@ -186,7 +186,8 @@ class ComputerConfigActivity : Activity() {
           })
         })
       }
-      val addable = sources.filter { AccountKey.matching(pinned, listOf(it)).isEmpty() }
+      val pinnedIds = AccountKey.matching(pinned, sources).map { it.id }.toSet()
+      val addable = sources.filter { it.id !in pinnedIds }
       if (pinned.size < MAX_PINNED && addable.isNotEmpty()) {
         accountsBox.addView(TextView(ui).apply {
           text = "+  " + text("configAdd")
@@ -213,7 +214,7 @@ class ComputerConfigActivity : Activity() {
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(withAlpha(pal.plenty, 0.35f), pal.ink4),
           )
           setOnCheckedChangeListener { _, checked ->
-            hidden.removeAll { AccountKey.covers(it, source) }
+            hidden.removeAll { AccountKey.covers(it, source, sources) }
             if (checked) hidden.add(AccountKey(source).encoded)
           }
         }

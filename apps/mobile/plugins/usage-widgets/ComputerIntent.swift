@@ -64,9 +64,9 @@ struct AccountQuery: EntityQuery {
     let sources = currentSources()
     return identifiers.map {
       let key = AccountKey(encoded: $0)
-      let source = key.match(in: sources)
-      return AccountEntity(key: key, sourceLogo: (source ?? key.group(in: sources))?.displayLogo,
-                           subtitle: source?.pickerSubtitle)
+      let found = key.locate(in: sources)
+      return AccountEntity(key: key, sourceLogo: found?.top.displayLogo,
+                           subtitle: found.flatMap { $0.node.id == $0.top.id ? $0.top.pickerSubtitle : nil })
     }
   }
 
@@ -83,7 +83,7 @@ struct AccountQuery: EntityQuery {
     let computer: String? = nil
     #endif
     guard let snapshot = WidgetState.load(computer: computer).snapshot else { return [] }
-    return snapshot.overviewSources ?? snapshot.sources
+    return snapshot.groupedSources ?? snapshot.sources
   }
 }
 

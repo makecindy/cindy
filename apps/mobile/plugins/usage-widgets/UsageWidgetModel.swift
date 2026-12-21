@@ -51,6 +51,26 @@ struct WidgetSource: Decodable, Identifiable {
   }
 }
 
+extension WidgetSource {
+  func firstNode(where matches: (WidgetSource) -> Bool) -> WidgetSource? {
+    if matches(self) { return self }
+    for child in children ?? [] {
+      if let found = child.firstNode(where: matches) { return found }
+    }
+    return nil
+  }
+
+  func pruned(hiding hidden: Set<String>) -> WidgetSource? {
+    guard !hidden.contains(id) else { return nil }
+    guard let children, !children.isEmpty else { return self }
+    let kept = children.compactMap { $0.pruned(hiding: hidden) }
+    guard !kept.isEmpty else { return nil }
+    var copy = self
+    copy.children = kept
+    return copy
+  }
+}
+
 struct WidgetRing: Decodable {
   let fraction: Double
   let color: String
@@ -146,6 +166,13 @@ struct WidgetSnapshot: Decodable {
           !scope.sources.isEmpty else { return nil }
     return scope.sources
   }
+
+  var groupedSources: [WidgetSource]? {
+    guard let overview = overviewSources else { return nil }
+    let accounts = Set(sources.map(\.id))
+    let opaque = overview.contains { $0.sourceId == nil && ($0.children ?? []).isEmpty && !accounts.contains($0.id) }
+    return opaque ? nil : overview
+  }
 }
 
 enum WidgetState: Decodable {
@@ -185,34 +212,26 @@ enum WidgetState: Decodable {
   func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
     let overview = snapshot.overviewSources
-    let sources = overview ?? snapshot.sources
+    let pinnedKeys = (pinned ?? []).map(AccountKey.init(encoded:))
     let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
-    let hiddenMatch = Self.hidden(hiddenKeys, in: sources)
-    var hiddenIDs = hiddenMatch.groups
-    var hiddenChildren = hiddenMatch.children
-    var first = Self.matching(pinned ?? [], in: sources).filter { !hiddenIDs.contains($0.id) }
-    func ordered() -> [WidgetSource] {
-      let firstIDs = Set(first.map(\.id))
-      return first + sources.filter { !hiddenIDs.contains($0.id) && !firstIDs.contains($0.id) }
-    }
-    var shown = ordered()
+    let sources = pinnedKeys.isEmpty && hiddenKeys.isEmpty ? [] : snapshot.groupedSources ?? snapshot.sources
+    var hiddenIDs = Set(hiddenKeys.compactMap { $0.locate(in: sources)?.node.id })
+    var shown = sources.compactMap { $0.pruned(hiding: hiddenIDs) }
     if shown.isEmpty {
       hiddenIDs = []
-      hiddenChildren = []
-      first = Self.matching(pinned ?? [], in: sources)
-      shown = ordered()
+      shown = sources
     }
-    if first.isEmpty && hiddenIDs.isEmpty && hiddenChildren.isEmpty {
+    var pinnedIDs: [String] = []
+    for key in pinnedKeys {
+      if let top = key.locate(in: sources)?.top, !pinnedIDs.contains(top.id) { pinnedIDs.append(top.id) }
+    }
+    let first = pinnedIDs.compactMap { id in shown.first(where: { $0.id == id }) }
+    guard !first.isEmpty || !hiddenIDs.isEmpty else {
       guard let overview else { return nil }
       snapshot.sources = overview
       return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), 0)
     }
-    snapshot.sources = shown.map { source in
-      guard let children = source.children, !hiddenChildren.isEmpty else { return source }
-      var pruned = source
-      pruned.children = children.filter { !hiddenChildren.contains($0.id) }
-      return pruned
-    }
+    snapshot.sources = first + shown.filter { !pinnedIDs.contains($0.id) }
     return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), first.count)
   }
 
@@ -228,33 +247,6 @@ enum WidgetState: Decodable {
     guard let parent else { return nil }
     snapshot.sources = rows
     return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), parent)
-  }
-
-  private static func matching(_ keys: [String], in sources: [WidgetSource]) -> [WidgetSource] {
-    var found: [WidgetSource] = []
-    for key in keys.map(AccountKey.init(encoded:)) {
-      let source = key.match(in: sources) ?? key.group(in: sources)
-      if let source, !found.contains(where: { $0.id == source.id }) { found.append(source) }
-    }
-    return found
-  }
-
-  private static func hidden(_ keys: [AccountKey], in sources: [WidgetSource]) -> (groups: Set<String>, children: Set<String>) {
-    var groups = Set<String>()
-    var children = Set<String>()
-    for key in keys {
-      if let source = key.match(in: sources) {
-        groups.insert(source.id)
-      } else if let group = key.group(in: sources), let child = key.match(in: group.children ?? []) {
-        children.insert(child.id)
-      }
-    }
-    for source in sources {
-      if let members = source.children, !members.isEmpty, members.allSatisfy({ children.contains($0.id) }) {
-        groups.insert(source.id)
-      }
-    }
-    return (groups, children)
   }
 }
 
@@ -280,15 +272,26 @@ struct AccountKey {
 
   var encoded: String { [id, logo ?? "", name].joined(separator: String(Self.separator)) }
 
-  func match(in sources: [WidgetSource]) -> WidgetSource? {
-    let hasStableID = id.hasPrefix("share:")
-    return sources.first(where: { $0.id == id && (hasStableID || ($0.logo == logo && $0.name == name)) })
-      ?? sources.first(where: { $0.sourceId == id })
-      ?? sources.first(where: { $0.logo == logo && $0.name == name })
+  func locate(in sources: [WidgetSource]) -> (top: WidgetSource, node: WidgetSource)? {
+    let passes: [(WidgetSource) -> Bool] = [
+      identifies,
+      { ($0.children ?? []).isEmpty && resembles($0) },
+      resembles,
+    ]
+    for pass in passes {
+      for top in sources {
+        if let node = top.firstNode(where: pass) { return (top, node) }
+      }
+    }
+    return nil
   }
 
-  func group(in sources: [WidgetSource]) -> WidgetSource? {
-    sources.first(where: { $0.children.map { match(in: $0) != nil } ?? false })
+  private func identifies(_ source: WidgetSource) -> Bool {
+    (source.id == id && (id.hasPrefix("share:") || resembles(source))) || source.sourceId == id
+  }
+
+  private func resembles(_ source: WidgetSource) -> Bool {
+    source.logo == logo && source.name == name
   }
 }
 
