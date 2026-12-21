@@ -13,12 +13,14 @@ import { clearAllDeviceProviders, markDeviceProvidersStale } from '@/device-link
 import ProviderShareDetailScreen from '@/provider-share/ProviderShareDetailScreen';
 import ProviderSharePickScreen from '@/provider-share/ProviderSharePickScreen';
 import ProviderSharesScreen from '@/provider-share/ProviderSharesScreen';
+import { invalidateProviderShareOverviewCache } from '@/provider-share/useProviderShareOverview';
 
 type Command = { action: string; providerId?: string; requestId?: string };
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   readDeviceList: vi.fn(),
+  focused: true,
   push: vi.fn(),
   share: vi.fn(async () => undefined),
   alert: vi.fn(),
@@ -28,7 +30,10 @@ const mocks = vi.hoisted(() => ({
   catalog: { providers: [] as unknown[], ready: false, error: null as string | null },
   realCatalog: false,
   maker: { listProviders: vi.fn() },
-  link: { connectionEpoch: 1, status: 'online', recoveringDeviceIds: new Set<string>() },
+  link: {
+    connectionEpoch: 1, status: 'online', recoveringDeviceIds: new Set<string>(),
+    invoke: null as null | ((...args: unknown[]) => Promise<unknown>),
+  },
   appState: { current: 'active', listeners: new Set<(state: string) => void>() },
 }));
 
@@ -58,7 +63,7 @@ vi.mock('react-native-safe-area-context', () => ({
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({}),
-  useIsFocused: () => true,
+  useIsFocused: () => mocks.focused,
   useLocalSearchParams: () => mocks.params,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: Record<string, string>) => {
@@ -83,7 +88,9 @@ vi.mock('@/components/ErrorNotice', () => ({
   ErrorNotice: ({ message, children }: { message: string; children?: ReactNode }) => <div role="alert">{message}{children}</div>,
 }));
 vi.mock('@/platform/chrome/SimpleStackHeader', () => ({
-  SimpleStackHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
+  SimpleStackHeader: ({ syncing, title }: { syncing?: boolean; title: string }) => (
+    <h1 data-syncing={syncing ? 'true' : 'false'}>{title}</h1>
+  ),
   simpleScrollInsetProps: {},
   simpleScrollScreenSafeAreaEdges: () => [],
 }));
@@ -113,7 +120,7 @@ vi.mock('@/session/sessionUsagePresentation', () => ({
 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
-  useDeviceLink: () => ({ invoke: mocks.invoke, readDeviceList: mocks.readDeviceList, ...mocks.link }),
+  useDeviceLink: () => ({ ...mocks.link, invoke: mocks.link.invoke ?? mocks.invoke, readDeviceList: mocks.readDeviceList }),
 }));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => mocks.maker }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
@@ -192,6 +199,7 @@ beforeEach(() => {
   mocks.params = { deviceId: 'studio', deviceName: 'Mac Studio', providerId: 'anthropic', label: 'Anthropic' };
   mocks.catalog = { providers: [anthropic], ready: true, error: null };
   mocks.appState.current = 'active';
+  mocks.focused = true;
 });
 
 afterEach(() => {
@@ -204,6 +212,7 @@ afterEach(() => {
   revokedDevicesStore.clearAll();
   mocks.realCatalog = false;
   mocks.link.status = 'online';
+  mocks.link.invoke = null;
 });
 
 const incomingShare = 'https://relay.example.test/provider-share/join#' + 'A'.repeat(43);
@@ -811,4 +820,178 @@ it('lists the shares it could read per computer and says why the other computers
     pathname: '/provider-shares/detail',
     params: { deviceId: 'studio', deviceName: 'Mac Studio', providerId: 'anthropic', label: 'Anthropic' },
   });
+});
+
+const overviewTtlMs = 5 * 60 * 1000;
+const syncing = () => screen.getByRole('heading', { level: 1 }).dataset.syncing;
+
+function openOverview(devices = [online]) {
+  mocks.params = {};
+  mocks.readDeviceList.mockResolvedValue({ devices });
+  const computer = host({
+    owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], [])] }),
+  });
+  const page = render(<ProviderSharesScreen />);
+  const leave = () => {
+    mocks.focused = false;
+    page.rerender(<ProviderSharesScreen />);
+  };
+  const regain = async () => {
+    mocks.focused = true;
+    page.rerender(<ProviderSharesScreen />);
+    await act(async () => {});
+  };
+  return { computer, leave, page, regain, refocus: async () => { leave(); await regain(); } };
+}
+
+async function overviewRead() {
+  await screen.findByTestId('providerShares.share.share-anthropic');
+  await waitFor(() => expect(syncing()).toBe('false'));
+}
+
+it('does not read the roster or the shares again when the list regains focus with a fresh cached overview', async () => {
+  const { computer, leave, page } = openOverview();
+  await overviewRead();
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(computer.count('owned')).toBe(1);
+
+  leave();
+  mocks.focused = true;
+  page.rerender(<ProviderSharesScreen />);
+
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(syncing()).toBe('false');
+  await act(async () => {});
+  expect(computer.count('owned')).toBe(1);
+  expect(screen.getByTestId('providerShares.share.share-anthropic').textContent).toBe('Anthropic | providerShare.manage.list.membersCount');
+});
+
+it('does not read again when the app returns to the foreground with a fresh cached overview', async () => {
+  const { computer } = openOverview();
+  await overviewRead();
+
+  setAppState('background');
+  await act(async () => {});
+  setAppState('active');
+  await act(async () => {});
+
+  expect(computer.count('owned')).toBe(1);
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+});
+
+it('reads the roster and the shares again when the list regains focus after the cached overview expired', async () => {
+  let now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const { computer, refocus } = openOverview();
+    await overviewRead();
+    now += overviewTtlMs + 1;
+    await refocus();
+    expect(mocks.readDeviceList).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(computer.count('owned')).toBe(2));
+    expect(syncing()).toBe('false');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('reads the roster and the shares again when the list regains focus after a share write on that computer', async () => {
+  const { computer, refocus } = openOverview();
+  await overviewRead();
+  act(() => { invalidateProviderShareOverviewCache('studio'); });
+  await refocus();
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(computer.count('owned')).toBe(2));
+});
+
+it('still reads when the owner pulls to refresh while the cached overview is fresh', async () => {
+  const { computer } = openOverview();
+  await overviewRead();
+  fireEvent.click(screen.getByTestId('pullToRefresh'));
+  await waitFor(() => expect(mocks.readDeviceList).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(computer.count('owned')).toBe(2));
+  expect(syncing()).toBe('false');
+});
+
+it('reads again when the list regains focus after a roster read failed, and keeps the failure visible until a read succeeds', async () => {
+  const { computer, refocus } = openOverview();
+  await overviewRead();
+  mocks.readDeviceList.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
+  fireEvent.click(screen.getByTestId('pullToRefresh'));
+  await screen.findByTestId('providerShares.retry');
+  expect(screen.getByTestId('providerShares.share.share-anthropic')).toBeDefined();
+  expect(computer.count('owned')).toBe(1);
+
+  await refocus();
+
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(3);
+  expect(screen.queryByTestId('providerShares.retry')).toBeNull();
+  await waitFor(() => expect(computer.count('owned')).toBe(2));
+});
+
+it('reads again when the list regains focus after a computer could not list its shares', async () => {
+  const { refocus } = openOverview();
+  await overviewRead();
+  host({ owned: () => { throw new Error('DEVICE_OFFLINE'); } });
+  fireEvent.click(screen.getByTestId('pullToRefresh'));
+  await screen.findByTestId('providerShares.unread');
+
+  const recovered = host({ owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], [])] }) });
+  await refocus();
+
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(3);
+  await waitFor(() => expect(recovered.count('owned')).toBe(1));
+  expect(screen.queryByTestId('providerShares.unread')).toBeNull();
+});
+
+it('reads again when the list regains focus after a read in flight was discarded', async () => {
+  const { computer, leave, page } = openOverview();
+  await overviewRead();
+  const roster = Promise.withResolvers<{ devices: unknown[] }>();
+  mocks.readDeviceList.mockReturnValueOnce(roster.promise);
+  fireEvent.click(screen.getByTestId('pullToRefresh'));
+  await waitFor(() => expect(mocks.readDeviceList).toHaveBeenCalledTimes(2));
+
+  leave();
+  await act(async () => { roster.resolve({ devices: [online] }); });
+  expect(computer.count('owned')).toBe(1);
+  mocks.focused = true;
+  page.rerender(<ProviderSharesScreen />);
+  await act(async () => {});
+
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(3);
+  await waitFor(() => expect(computer.count('owned')).toBe(2));
+});
+
+it('reads again when the app returns to the foreground after a read in flight was discarded', async () => {
+  const { computer } = openOverview();
+  await overviewRead();
+  const roster = Promise.withResolvers<{ devices: unknown[] }>();
+  mocks.readDeviceList.mockReturnValueOnce(roster.promise);
+  fireEvent.click(screen.getByTestId('pullToRefresh'));
+  await waitFor(() => expect(mocks.readDeviceList).toHaveBeenCalledTimes(2));
+
+  setAppState('background');
+  await act(async () => { roster.resolve({ devices: [online] }); });
+  expect(computer.count('owned')).toBe(1);
+  setAppState('active');
+  await act(async () => {});
+
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(3);
+  await waitFor(() => expect(computer.count('owned')).toBe(2));
+});
+
+it('reads again when the device link hands out new actions while the list is open, so computers that came back are listed', async () => {
+  const { computer, page } = openOverview([{ ...online, online: false }]);
+  await screen.findByTestId('providerShares.empty');
+  await waitFor(() => expect(syncing()).toBe('false'));
+  expect(computer.count('owned')).toBe(0);
+
+  mocks.readDeviceList.mockResolvedValue({ devices: [online] });
+  mocks.link.invoke = vi.fn((...args: unknown[]) => mocks.invoke(...args));
+  page.rerender(<ProviderSharesScreen />);
+
+  expect(await screen.findByTestId('providerShares.share.share-anthropic')).toBeDefined();
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(2);
+  expect(computer.count('owned')).toBe(1);
 });
