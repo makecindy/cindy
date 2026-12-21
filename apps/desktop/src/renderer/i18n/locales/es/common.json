@@ -3671,6 +3671,8 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpiar {{size}}",
         "confirmCleanupNoSize": "Limpiar",
+        "cleanupProtectionUnavailable": "Cindy no pudo comprobar qué archivos siguen en uso. Vuelve a intentar la limpieza más tarde.",
+        "cleanupInterrupted": "La limpieza se detuvo porque Cindy no pudo comprobar qué archivos siguen en uso. Espacio liberado: {{size}}. Elementos omitidos: {{skipped}}. Inténtalo más tarde.",
         "cleanupDoneToast": "Liberado {{size}}",
         "cleanupFailed": "Error de limpieza",
         "cleanupResult": "Limpieza finalizada; se liberaron {{size}}. {{skipped}} elementos se omitieron de forma segura porque su estado cambió",

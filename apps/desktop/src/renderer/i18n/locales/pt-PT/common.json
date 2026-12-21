@@ -3671,6 +3671,8 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpar {{size}}",
         "confirmCleanupNoSize": "Limpar",
+        "cleanupProtectionUnavailable": "A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Tente fazer a limpeza mais tarde.",
+        "cleanupInterrupted": "Limpeza interrompida. A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Espaço libertado: {{size}}. Itens ignorados: {{skipped}}. Tente novamente mais tarde.",
         "cleanupDoneToast": "{{size}} libertados",
         "cleanupFailed": "A limpeza falhou",
         "cleanupResult": "Limpeza concluída, {{size}} libertados; {{skipped}} itens foram ignorados em segurança porque o seu estado mudou",
