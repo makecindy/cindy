@@ -36,9 +36,9 @@ vi.mock('../awayGuardShortcut', () => ({
 vi.mock('../awayGuardLockKeys', () => ({ installAwayGuardLockKeys: () => ({ sync: () => {}, stop: () => {} }) }));
 vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
-const logWarn = vi.hoisted(() => vi.fn());
+const { logWarn, logInfo } = vi.hoisted(() => ({ logWarn: vi.fn(), logInfo: vi.fn() }));
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), warn: logWarn, info: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), warn: logWarn, info: logInfo, error: vi.fn() }),
 }));
 vi.mock('../../lifecycle', () => ({
   onQuit: (_key: string, quit: () => void) => { away.quit = quit; },
@@ -1504,6 +1504,42 @@ it('resumes drift on all displays after one mask fails to reload on wake and rec
     await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
     expect(first.webContents.insertCSS).toHaveBeenCalledExactlyOnceWith(privacyScreenDriftCss(1));
     expect(second.webContents.insertCSS).toHaveBeenCalledExactlyOnceWith(privacyScreenDriftCss(1));
+  } finally {
+    f.masks.stop();
+    vi.useRealTimers();
+  }
+});
+
+it('logs unexpected drift injection failures once until a successful tick', async () => {
+  usePlatform('darwin');
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    await f.masks.set(true, () => true);
+    const window = state.windows[0];
+    const unexpected = new Error('internal renderer details');
+    window.webContents.insertCSS
+      .mockRejectedValueOnce(Object.assign(new Error('navigation cancelled'), { code: 'ERR_ABORTED' }))
+      .mockRejectedValueOnce(unexpected)
+      .mockRejectedValueOnce(unexpected)
+      .mockResolvedValueOnce('recovered-css')
+      .mockRejectedValueOnce(unexpected);
+    logWarn.mockClear();
+    logInfo.mockClear();
+
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(logWarn).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS * 2);
+    const diagnostic = ['privacy mask drift CSS insertion failed', { code: 'DRIFT_CSS_INSERT_FAILED' }];
+    expect(logWarn.mock.calls).toEqual([diagnostic]);
+
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(logInfo).toHaveBeenCalledExactlyOnceWith('privacy mask drift CSS insertion recovered');
+
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(logWarn.mock.calls).toEqual([diagnostic, diagnostic]);
+    expect(f.masks.active).toBe(true);
   } finally {
     f.masks.stop();
     vi.useRealTimers();

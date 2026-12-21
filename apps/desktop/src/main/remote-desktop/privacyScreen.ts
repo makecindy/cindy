@@ -43,6 +43,7 @@ export class PrivacyScreen {
   private readonly maskDisplays = new WeakMap<BrowserWindow, number>();
   private readonly retired = new WeakSet<BrowserWindow>();
   private readonly driftCssKeys = new WeakMap<BrowserWindow, string>();
+  private readonly driftInjectionFailures = new WeakSet<BrowserWindow>();
   private generation = 0;
   private stopCount = 0;
   private inputGeneration = 0;
@@ -648,13 +649,24 @@ export class PrivacyScreen {
     let nextKey: string;
     try {
       nextKey = await window.webContents.insertCSS(privacyScreenDriftCss(step));
-    } catch {
+    } catch (error) {
+      if (window.isDestroyed() || driftGeneration !== this.driftGeneration) return;
+      if (error instanceof Error && (
+        error.name === 'AbortError' || ('code' in error && error.code === 'ERR_ABORTED')
+      )) return;
+      if (!this.driftInjectionFailures.has(window)) {
+        this.driftInjectionFailures.add(window);
+        log.warn('privacy mask drift CSS insertion failed', { code: 'DRIFT_CSS_INSERT_FAILED' });
+      }
       return;
     }
     if (window.isDestroyed()) return;
     if (driftGeneration !== this.driftGeneration) {
       void window.webContents.removeInsertedCSS?.(nextKey).catch(() => {});
       return;
+    }
+    if (this.driftInjectionFailures.delete(window)) {
+      log.info('privacy mask drift CSS insertion recovered');
     }
     const previousKey = this.driftCssKeys.get(window);
     this.driftCssKeys.set(window, nextKey);
