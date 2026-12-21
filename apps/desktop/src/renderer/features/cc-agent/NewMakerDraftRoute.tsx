@@ -1202,14 +1202,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   ]);
   const modelGroupLocationName = useMemo(
     () => modelGroupLocationNameFrom(
-      deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices,
+      deviceDirectory ? deviceLinkNameSources(deviceDirectory, effectiveDeviceLinkDeviceId) : selectableDevices,
       {
         shareName: providerShareDeviceName,
         isReceivedShare: isReceivedProviderShare,
         remoteLocations: controlledModelRoute.devices,
       },
     ),
-    [deviceDirectory, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices],
+    [deviceDirectory, effectiveDeviceLinkDeviceId, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices],
   );
   const catalogDeviceId = modelCatalogKey(
     effectiveAgentDeviceId ?? effectiveDeviceLinkDeviceId, controlledModelRoute.catalogHostDeviceId,

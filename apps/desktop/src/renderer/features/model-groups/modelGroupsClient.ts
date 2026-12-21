@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
+import { selfDeviceName } from '@/components/settings/deviceLabels';
 import type { PluginModelRouteNote } from '@/lib/ccAgent.types';
 import {
   getDataOwnerGeneration,
@@ -424,13 +425,16 @@ export interface ModelGroupLocationNameOptions {
 
 export function deviceLinkNameSources(
   list: readonly DeviceLinkDeviceView[] | null | undefined,
+  taskDeviceId?: string | null,
 ): { deviceId: string; name: string }[] {
   if (!list) return [];
   return list
     .filter((device) => !isMobilePlatform(device.platform))
     .map((device) => ({
       deviceId: device.deviceId,
-      name: device.isSelf ? device.selfName || device.name : device.name,
+      name: !device.isSelf ? device.name
+        : taskDeviceId && taskDeviceId !== device.deviceId ? selfDeviceName(device)
+        : device.selfName || device.name,
     }));
 }
 

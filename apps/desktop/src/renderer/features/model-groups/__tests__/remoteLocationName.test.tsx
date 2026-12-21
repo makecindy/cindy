@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderShareReceived } from '@cindy/device-link';
 
 import { providerShareAgentDeviceId } from '../../provider-share/providerShareFormat';
+import { applyDeviceRename } from '../../device-link/useDeviceLinkDeviceList';
 import { deviceLinkNameSources, modelGroupLocationNameFrom, useModelGroupLocationName } from '../modelGroupsClient';
 import { ModelGroupsTargetContext, type ModelGroupsTarget } from '../modelGroupsTarget';
 
@@ -34,6 +35,18 @@ const instanceShare: ProviderShareReceived = {
 afterEach(cleanup);
 
 describe('smart routing location names on another computer', () => {
+  it('uses the renamed source computer for a remote task and keeps the registered name as a fallback', () => {
+    const source = { deviceId: 'studio', name: 'Original', selfName: 'Original', platform: 'win32', isSelf: true } as DeviceLinkDeviceView;
+    const renamed = applyDeviceRename([source], source.deviceId, 'Editing room');
+    const remoteName = modelGroupLocationNameFrom(deviceLinkNameSources(renamed, 'render-pc'));
+    expect(remoteName('studio')).toBe('Editing room');
+    expect(modelGroupLocationNameFrom(deviceLinkNameSources(renamed))('studio')).toBe('Original');
+    for (const name of ['', 'studio']) {
+      const directory = deviceLinkNameSources([{ ...source, name }], 'render-pc');
+      expect(modelGroupLocationNameFrom(directory)('studio')).toBe('Original');
+    }
+  });
+
   it('names a share that only the managed computer received instead of calling it unavailable', () => {
     const target = {
       deviceId: 'cloud-device-1',
