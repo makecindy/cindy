@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pinDirectory } from '../../utils/pinnedDirectory';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -206,6 +207,20 @@ describe('moving only the changes of a repository', () => {
       'origin/cindy/fix-login',
     );
     expect(await git(target, 'for-each-ref', 'refs/cindy')).toBe('');
+  });
+
+  it('clones in a pinned project child without walking the physical anchor parent', async () => {
+    await workInProgress();
+    const snapshot = await snapshotGitMove(source, artifacts, randomUUID());
+    const child = path.join(state.root, 'existing-child');
+    await fs.mkdir(child);
+    const pinned = pinDirectory(state.root, child, { allowChildChanges: true });
+    try {
+      await restoreByCloning(snapshot!, artifacts, pinned.path, { projectDirectory: child });
+    } finally {
+      pinned.close();
+    }
+    await expectSameTask(child);
   });
 
   it('restores an ignored include removed from the index without undoing its staged deletion', async () => {

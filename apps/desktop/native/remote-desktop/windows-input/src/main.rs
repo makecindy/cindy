@@ -11,6 +11,7 @@ mod clipboard;
 mod desktop;
 mod mute;
 mod editable;
+mod scroll;
 mod selection;
 mod privacy;
 mod standby;
@@ -288,6 +289,7 @@ fn main() {
     });
     let mut keys = HashSet::new();
     let mut buttons = HashSet::new();
+    let mut scroll = scroll::ScrollAccumulator::new();
     let report_desktop = std::env::args().nth(1).as_deref() == Some("--editable-input");
     let mut desktop = desktop::InputDesktop::new();
     if let Err(status) = desktop.bind() {
@@ -314,6 +316,9 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
+        if desktop_changed {
+            scroll.reset();
+        }
         let probe_button = report_desktop
             && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0);
         let normal_before = probe_button && selection::require_normal_desktop().is_ok();
@@ -323,11 +328,15 @@ fn main() {
             }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
                 release(&mut keys, &mut buttons);
+                scroll.reset();
                 break;
             }
             let kind = e["kind"].as_str().unwrap_or("");
             match kind {
-                "release" => release(&mut keys, &mut buttons),
+                "release" => {
+                    release(&mut keys, &mut buttons);
+                    scroll.reset();
+                }
                 "move" | "button" => {
                     if let (Some(x), Some(y)) = (e["x"].as_f64(), e["y"].as_f64()) {
                         unsafe {
@@ -380,8 +389,10 @@ fn main() {
                     }
                 }
                 "scroll" => {
-                    let dy = e["dy"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
-                    let dx = e["dx"].as_f64().unwrap_or(0.0).clamp(-2000.0, 2000.0) as i32;
+                    let (dx, dy) = scroll.step(
+                        e["dx"].as_f64().unwrap_or(0.0),
+                        e["dy"].as_f64().unwrap_or(0.0),
+                    );
                     if dy != 0 {
                         mouse(MOUSEEVENTF_WHEEL, 0, 0, (-dy) as u32);
                     }

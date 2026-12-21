@@ -177,6 +177,8 @@ describe('cloud Host update', () => {
         operation: { id: OP_UUID, status: 'exploded' },
       }),
     ).toEqual({ supported: true, available: false, reason: null, latest: null, operation: null });
+    expect(parseCloudHostUpdateStatusResponse({ available: false, reason: 'host_outdated', latest: null, operation: null }))
+      .toEqual({ supported: true, available: false, reason: 'host_outdated', latest: null, operation: null });
     expect(parseCloudHostUpdateStatusResponse({ reason: 'not_running' })).toBeNull();
     expect(parseCloudHostUpdateStatusResponse(null)).toBeNull();
 

@@ -11,6 +11,7 @@ vi.mock('../device-link/peerFileRegistry', () => ({
   tryMobilePeerFileRange: h.peer, peerMediaUri: () => 'file:///temporary-range',
   releasePeerMedia: h.release, recordPeerMediaPlayback: h.receipt,
 }));
+import { peerVideoDownload } from '../device-link/peerVideoDownload';
 import { openPeerMediaStream } from '../device-link/peerMediaStream';
 const metadata = { ossKey: '', size: 2 * 1024 * 1024, mimeType: 'video/mp4', version: 'a'.repeat(64) };
 const destroy = vi.fn(async () => {});
@@ -159,4 +160,42 @@ it('does not start a legacy transfer after a pending fast probe is cancelled', a
     .rejects.toThrow('FILE_PEER_CANCELLED');
   expect(h.peer).not.toHaveBeenCalled();
   expect(h.create).not.toHaveBeenCalled();
+});
+
+it('lets playback finish first, downloads only the hole and shares the completed local video', async () => {
+  const url = 'http://127.0.0.1:3000/clip';
+  const release = vi.fn();
+  h.bridge.mockResolvedValueOnce({ url, size: metadata.size, isOpen: () => true, retain: () => release });
+  const prefix = metadata.size / 2;
+  const hole = prefix + 12;
+  let front = 0;
+  const cache = {
+    snapshot: () => ({
+      bytes: front + 12, start: front, limit: metadata.size - 12,
+      uri: front === metadata.size - 12 ? 'file:///full.part' : undefined,
+    }),
+    write: (start: number, data: Uint8Array) => { expect(start).toBe(front); front += data.length; },
+    read: () => undefined, close: vi.fn(),
+  };
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, undefined, cache);
+  const reader = await h.bridge.mock.calls[0][2]({});
+  const playing = reader.read(prefix, hole - 1, vi.fn());
+  const copy = vi.fn(async () => 'file:///share/video.mp4');
+  const progress = vi.fn();
+  const download = peerVideoDownload(url)!;
+  const pending = download(new AbortController().signal, progress, copy);
+  expect(h.peer).toHaveBeenCalledTimes(2);
+  await playing;
+  expect(await pending).toBe('file:///share/video.mp4');
+  expect(progress).toHaveBeenNthCalledWith(1, prefix + 12, metadata.size);
+  expect(progress).toHaveBeenLastCalledWith(metadata.size, metadata.size);
+  expect(copy).toHaveBeenCalledWith('file:///full.part');
+  expect(release).toHaveBeenCalledOnce();
+  expect(h.peer.mock.calls[2][2].start).toBe(hole);
+  expect(h.peer.mock.calls.at(-1)![2].end).toBe(metadata.size - 13);
+  const count = h.peer.mock.calls.length;
+  await download(new AbortController().signal, progress, copy);
+  expect(h.peer).toHaveBeenCalledTimes(count);
+  await reader.close();
+  expect(peerVideoDownload(url)).toBeUndefined();
 });

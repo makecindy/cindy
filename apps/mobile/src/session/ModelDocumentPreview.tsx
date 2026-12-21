@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { File } from "expo-file-system";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
+import {
+  documentChunkScript,
+  readDocumentPreview,
+  useDocumentPreviewTransfer,
+  type DocumentPreviewData,
+} from "./documentPreviewTransfer";
 import { RotateCcw } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
@@ -22,7 +28,7 @@ export function ModelDocumentPreview({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const web = useRef<WebView>(null);
-  const [data, setData] = useState<string | null>(null);
+  const [data, setData] = useState<DocumentPreviewData | null>(null);
   const [modelJs, setModelJs] = useState<string | null>(() =>
     getCachedModelViewerRuntime(),
   );
@@ -36,9 +42,7 @@ export function ModelDocumentPreview({
     setReady(false);
     void Promise.all([
       Promise.resolve().then(() => {
-        const file = new File(uri);
-        if (file.size > 50 * 1024 * 1024) throw new Error("PREVIEW_TOO_LARGE");
-        return file.base64();
+        return readDocumentPreview(new File(uri), Platform.OS, 50 * 1024 * 1024);
       }),
       loadModelViewerRuntime(),
     ])
@@ -55,17 +59,38 @@ export function ModelDocumentPreview({
       canceled = true;
     };
   }, [uri, retry]);
-  const html = useMemo(
-    () =>
-      data && modelJs !== null
-        ? `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;connect-src data: blob:;worker-src blob:"><style>html,body{height:100%;margin:0;background:${colors.surface}}model-viewer{width:100%;height:100%}</style></head><body><script>${modelJs.replace(/<\/script/gi, "<\\/script")}</script><model-viewer id="model" camera-controls autoplay interaction-prompt="none" shadow-intensity="0.8" src="data:${name.toLowerCase().endsWith(".gltf") ? "model/gltf+json" : "model/gltf-binary"};base64,${data}"></model-viewer><script>const model=document.getElementById('model');model.addEventListener('load',()=>window.ReactNativeWebView.postMessage('ready'));model.addEventListener('error',()=>window.ReactNativeWebView.postMessage('error'));window.__cindyModelReset=()=>{model.cameraOrbit='0deg 75deg auto';model.cameraTarget='auto auto auto';model.fieldOfView='auto';};</script></body></html>`
-        : null,
-    [data, modelJs, name, colors.surface],
-  );
+  const html = useMemo(() => {
+    if (!data || modelJs === null) return null;
+    const mime = name.toLowerCase().endsWith(".gltf") ? "model/gltf+json" : "model/gltf-binary";
+    const source = typeof data === "string" ? ` src="data:${mime};base64,${data}"` : "";
+    const load = typeof data === "string" ? "" : `${documentChunkScript(data.size)}.then(bytes=>{
+      const url=URL.createObjectURL(new Blob([bytes],{type:'${mime}'}));
+      addEventListener('pagehide',()=>URL.revokeObjectURL(url),{once:true});
+      model.src=url;
+    }).catch(modelError);`;
+    return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;connect-src data: blob:;worker-src blob:"><style>html,body{height:100%;margin:0;background:${colors.surface}}model-viewer{width:100%;height:100%}</style></head><body><script>${modelJs.replace(/<\/script/gi, "<\\/script")}</script><model-viewer id="model" camera-controls autoplay interaction-prompt="none" shadow-intensity="0.8"${source}></model-viewer><script>
+const model=document.getElementById('model');
+const modelError=()=>window.ReactNativeWebView.postMessage('error');
+model.addEventListener('load',()=>window.ReactNativeWebView.postMessage('ready'));
+model.addEventListener('error',modelError);
+window.__cindyModelReset=()=>{model.cameraOrbit='0deg 75deg auto';model.cameraTarget='auto auto auto';model.fieldOfView='auto';};
+${load}
+</script></body></html>`;
+  }, [data, modelJs, name, colors.surface]);
+  const webViewKey = Platform.OS === "android"
+    ? JSON.stringify([uri, retry, name, colors.surface])
+    : `${uri}:${retry}`;
+  const renderer = useDocumentPreviewTransfer(data, html, web, webViewKey);
+  const fail = () => {
+    if (!renderer.finish()) return;
+    setFailed(true);
+    setData(null);
+  };
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface }}>
       {html && !failed ? (
         <WebView
+          key={webViewKey}
           ref={web}
           source={{ html }}
           originWhitelist={["about:*"]}
@@ -73,10 +98,12 @@ export function ModelDocumentPreview({
             request.url === "about:blank"
           }
           onMessage={(event) => {
+            if (!renderer.isCurrent() || renderer.handleChunk(event.nativeEvent.data, fail)) return;
             if (event.nativeEvent.data === "ready") setReady(true);
-            if (event.nativeEvent.data === "error") setFailed(true);
+            if (event.nativeEvent.data === "error") fail();
           }}
-          onError={() => setFailed(true)}
+          onError={fail}
+          onRenderProcessGone={fail}
           onContentProcessDidTerminate={() => setFailed(true)}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}

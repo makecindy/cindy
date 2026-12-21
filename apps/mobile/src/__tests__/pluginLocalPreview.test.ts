@@ -101,8 +101,8 @@ describe("computer preview on the existing native resource viewer", () => {
         200,
       ),
     );
-    expect(read.mock.calls[0]).toEqual([source, 0, undefined, { revalidate: true, acceptGzip: true }]);
-    expect(read.mock.calls[1]).toEqual([source, 49152, "revision"]);
+    expect(read.mock.calls[0]).toEqual([source, 0, undefined, { revalidate: true, acceptGzip: true }, expect.any(AbortSignal)]);
+    expect(read.mock.calls[1]).toEqual([source, 49152, "revision", undefined, expect.any(AbortSignal)]);
     const html = disk.files.get("0") as string;
     expect(html).toContain("Content-Security-Policy");
     expect(html).toContain("http://127.0.0.1:8080/course/app.js");

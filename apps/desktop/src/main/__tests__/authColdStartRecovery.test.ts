@@ -56,6 +56,8 @@ const names = new Set([
   'assertNotClientModeLocalAuthWrite',
   'apiFetch',
   'clearAuth',
+  'recoverAccountFreeOwnerAtStartup',
+  'withAccountFreeOwnerCommit',
   'finishColdStartSignedOut',
   'recoverActiveResourceSession',
   'readStoredRefreshTokenCandidates',
@@ -70,6 +72,8 @@ const names = new Set([
   'initialize',
   'receiveHostAuthState',
   'getCurrentUserId',
+  'getDeviceId',
+  'getRetiredDeviceIds',
   'invalidateSession',
   'refresh',
   'scheduleRefresh',
@@ -153,22 +157,15 @@ const snapshotLoggedOutAuthState = (ownerBoundaryPending = false) => ({
 const readPersistedAuthSession = () => saved.session;
 let readStoredRefreshTokenCandidates = () => [saved.session?.refreshToken];
 const assertLoginFlowCurrent = (epoch) => { if (epoch !== loginFlowEpoch) throw new Error('superseded'); };
-const recoverAccountFreeOwnerAtStartup = async (mode, reason, unavailable, options = {}) => {
-  onStartupFallback();
-  // Exercise the real cleanup reached by the production owner transition. Its
-  // timeout flag must preserve uncertainty while the minute-long retry waits.
-  clearAuth({ notify: false, nextMode: mode, preservePersistedRefreshToken: true,
-    credentialStoreUnavailable: unavailable,
-    coldStartTimeoutRecovery: options.coldStartTimeoutRecovery,
-    preserveResourceRefreshUncertainty: options.preserveResourceRefreshUncertainty });
-};
 ${source.statements
   .filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? ''))
   .map((node) => node.getText(source).replace(/^export /, '')
+    .replace('function withAccountFreeOwnerCommit(', 'function productionAccountFreeOwnerCommit(')
     .replace('function refreshPassportSessionSingleFlight(', 'function productionRefreshPassportSessionSingleFlight(')
     .replace('function readStoredRefreshTokenCandidates(', 'function productionReadStoredRefreshTokenCandidates('))
   .join('\n')}
 return {
+  productionAccountFreeOwnerCommit,
   fetch: apiFetch, start: initialize, getLoginState, dispatchLoginAction, enterLocalMode, runtimeRefresh: refresh, reset: () => runLoginAction({ type: 'reset' }),
   manualLogin: () => runLoginAction({ type: 'discover', identifier: 'test@example.invalid' }),
   state: snapshotAuthState,
@@ -181,7 +178,7 @@ return {
   clearRuntimeAuth: () => clearAuth({ preservePersistedRefreshToken: true }),
   renewPassport: (client) => productionRefreshPassportSessionSingleFlight(client, 'global', 'passport-original'),
   hostAuth: (reader) => { authRefreshOverride = reader; },
-  getCurrentUserId, receiveHostAuthState,
+  getCurrentUserId, getDeviceId, getRetiredDeviceIds, receiveHostAuthState,
   seedStalePerAccountState: () => {
     currentUser = { id: 'stale-a' };
     accessToken = 'stale-token-a';
@@ -271,6 +268,7 @@ function setup(random = 0) {
   });
   const reconcileDesktopActiveAuthSession = vi.fn(async () => saved.session);
   const hasPotentiallyPersistedAuthCredentials = vi.fn(() => !!saved.session);
+  const onStartupFallback = vi.fn(async () => {});
   const deps = {
     process: { platform: 'linux', env: {} },
     watchNetworkChanges,
@@ -305,7 +303,28 @@ function setup(random = 0) {
     instanceAuthReady: () => { throw new Error('managed instance path'); },
     authenticateManagedInstance: () => { throw new Error('managed instance path'); },
     assertInstanceAuthMutationAllowed: () => {},
-    onStartupFallback: vi.fn(),
+    onStartupFallback,
+    assertLifecycleWriteCurrent: vi.fn(),
+    isGhostSkillProjectionBoundaryStableForOwner: () => false,
+    withGhostSkillProjectionOwnerCommit: async (hooks: {
+      assertTransitionCurrent(): void;
+      prepareTransition(input: { ownerChanged: boolean }): Promise<void>;
+      prepareCommit(): Promise<void>;
+      commit(): void;
+    }) => {
+      await onStartupFallback();
+      hooks.assertTransitionCurrent();
+      await hooks.prepareTransition({ ownerChanged: false });
+      await hooks.prepareCommit();
+      hooks.commit();
+    },
+    notifyRendererAuthBoundaryPending: vi.fn(),
+    enterOwnerChangeShellPending: vi.fn(),
+    leaveOwnerChangeShellPending: vi.fn(),
+    beginAppSessionBoundary: () => () => {},
+    projectionRepairTeardown: vi.fn(async () => {}),
+    requestStableOwnerPostCommit: vi.fn(),
+    LOCAL_DATA_OWNER_ID: 'test-local',
     transactAuthAccountVault: transaction,
     accountVaultKey,
     passportVaultKey,
@@ -399,6 +418,7 @@ function setup(random = 0) {
     notifyAuthListeners: vi.fn(),
   };
   const main = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+  deps.withAccountFreeOwnerCommit.mockImplementation(main.productionAccountFreeOwnerCommit);
   return {
     ...main,
     saved,
@@ -499,6 +519,65 @@ describe('saved login recovery after startup network failure', () => {
     const options = h.deps.watchCloudGuestReconnect.mock.calls[0][5];
     expect(options.prepare()).toEqual(expect.any(Function));
     await expect(h.getLoginState()).resolves.toEqual({ success: true, state: { step: 'identifier' } });
+  });
+
+  it.each(['before-timeout', 'while-queued'] as const)('keeps a restored login published %s when the startup deadline fires', async timing => {
+    const h = setup();
+    const refresh = Promise.withResolvers<typeof h.ok>();
+    const lock = Promise.withResolvers<void>();
+    const migration = Promise.withResolvers<void>();
+    h.request.mockReturnValueOnce(refresh.promise);
+    h.deps.onStartupFallback.mockReturnValueOnce(lock.promise);
+    h.deps.migrateLocalProviderBindingsAfterCloudCommit.mockReturnValueOnce(migration.promise);
+    const startup = h.start();
+    if (timing === 'before-timeout') refresh.resolve(h.ok);
+    await vi.advanceTimersByTimeAsync(20_000);
+    if (timing === 'before-timeout') {
+      expect(h.deps.onStartupFallback).not.toHaveBeenCalled();
+    } else {
+      expect(h.deps.onStartupFallback).toHaveBeenCalledOnce();
+      refresh.resolve(h.ok);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(h.deps.commitCloudAppSession).toHaveBeenCalledOnce();
+    expect(h.state().isAuthenticated).toBe(true);
+    lock.resolve();
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+    migration.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.deps.projectionRepairTeardown).not.toHaveBeenCalled();
+    expect(h.deps.clearPerAccountIntegrationsInBackground).not.toHaveBeenCalled();
+    expect(h.deps.commitVolatileAppSession).not.toHaveBeenCalled();
+    expect(h.deps.commitActiveAppSession).not.toHaveBeenCalled();
+    expect(h.state().isAuthenticated).toBe(true);
+    expect(h.saved.session.refreshToken).toBe('test-rotated');
+  });
+
+  it('leaves an explicit logout alone when an earlier timeout acquires the owner lock', async () => {
+    const h = setup();
+    const lock = Promise.withResolvers<void>();
+    h.deps.onStartupFallback.mockReturnValueOnce(lock.promise);
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.deps.onStartupFallback).toHaveBeenCalledOnce();
+    h.logoutForTest();
+    lock.resolve();
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: false, recoveringSession: false });
+    expect(h.deps.projectionRepairTeardown).not.toHaveBeenCalled();
+    expect(h.deps.commitVolatileAppSession).not.toHaveBeenCalled();
+    expect(h.deps.commitActiveAppSession).not.toHaveBeenCalled();
+    expect(h.saved.session).toBeNull();
+  });
+
+  it('retains the volatile fallback when the timeout itself fails to commit signed-out mode', async () => {
+    const h = setup();
+    const failure = new Error('synthetic session write failure');
+    h.deps.commitActiveAppSession.mockImplementationOnce(() => { throw failure; });
+    const startup = expect(h.start()).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await startup;
+    expect(h.deps.commitVolatileAppSession).toHaveBeenCalledWith('signed-out');
+    expect(h.saved.session.refreshToken).toBe('test-refresh');
   });
 
   it('keeps slowly retrying beyond three failures and restores the original account after the startup fallback', async () => {
@@ -1275,6 +1354,17 @@ describe('delegated Host owner state', () => {
     expect(h.deps.commitVolatileAppSession).toHaveBeenLastCalledWith('signed-out');
     expect(h.saved).toEqual(original);
   });
+  it('reports the connected Host device without importing the desktop identity into its history', async () => {
+    const h = setup();
+    expect(h.getDeviceId()).toBe('test-device');
+    h.hostAuth(async () => ({ isAuthenticated: true, user: { id: 'host-owner' }, deviceId: 'service-device' }));
+    await h.start();
+    expect(h.getDeviceId()).toBe('service-device');
+    expect(h.getRetiredDeviceIds()).toEqual([]);
+    h.receiveHostAuthState({ isAuthenticated: false, user: null, deviceId: null });
+    expect(h.getDeviceId()).toBe('test-device');
+  });
+
   it('commits the remote owner at startup and clears it on a logout event', async () => {
     const h = setup();
     const state = { isAuthenticated: true, user: { id: 'host-owner' } };

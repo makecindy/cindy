@@ -204,12 +204,47 @@ describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () =
       const button = within(row).getByRole('button', { name: `remoteDesktop.shortcut.open: ${target.label}` });
       expect(document.activeElement).toBe(button);
       await user.keyboard('{Enter}');
-      expect(mocks.openRemoteDesktop).toHaveBeenNthCalledWith(index + 1, expect.objectContaining({ deviceId: target.deviceId }));
+      expect(mocks.openRemoteDesktop).toHaveBeenNthCalledWith(index + 1, {
+        deviceId: target.deviceId,
+        name: target.label,
+      });
       if (index === 0) fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
     }
     expect(mocks.openRemoteDesktop).toHaveBeenCalledTimes(2);
     expect(mocks.select).not.toHaveBeenCalled();
     expect(mocks.toggle).not.toHaveBeenCalled();
+  });
+
+  it('同名同版本双 Dev 实例经鼠标点击快捷按钮打开各自实例标识与完整 ID', async () => {
+    const devA = {
+      ...mocks.directory[0],
+      deviceId: 'dev-instance-a-1111aaaaaa',
+      name: 'Workstation',
+      appVersion: '0.0.0',
+    };
+    const devB = { ...devA, deviceId: 'dev-instance-b-2222bbbbbb' };
+    mocks.directory = [devA, devB];
+    mocks.devices = mocks.directory.map(({ deviceId, name }) => ({
+      deviceId, name, status: 'connected', online: true,
+    }));
+
+    const menu = await openMenu();
+    const row = within(menu).getByRole('menuitemcheckbox', { name: /Workstation.*bbbbbb.*DEV/ });
+    const button = row.querySelector<HTMLButtonElement>('[data-machine-remote-desktop="true"]');
+    const label = 'Workstation · …bbbbbb · DEV';
+    expect(button?.getAttribute('aria-label')).toBe(`remoteDesktop.shortcut.open: ${label}`);
+
+    fireEvent.pointerDown(button!);
+    fireEvent.pointerUp(button!);
+    fireEvent.click(button!);
+
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledExactlyOnceWith({
+      deviceId: devB.deviceId,
+      name: label,
+    });
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).toBeNull();
   });
 
   it('底部不再渲染独立的「远程桌面」子菜单，点击底部入口直接打开设备弹窗面板，且勾选框位于左侧', async () => {

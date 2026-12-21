@@ -1,3 +1,4 @@
+import { UnattendedServiceSetting } from './UnattendedServiceSetting';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
@@ -633,6 +634,9 @@ function MyDevicesPanelBody({
               />
             </ControlRow>
           </div>
+          {variant === 'self' && selfSettings && (
+            <UnattendedServiceSetting enabled={s.enabled} online={s.linkStatus === 'online' && !activeConnectionIssue} />
+          )}
           <LocalNetworkPermission />
           {s.enabled && selfSettings && <div className="mt-3">{selfSettings}</div>}
         </li>

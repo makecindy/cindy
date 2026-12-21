@@ -110,14 +110,14 @@ describe('native handoff into a received shared task', () => {
   const context = { agentKind: 'codex', workingDir: '/source', sessionId: 'local-source', sessionInstanceId: 'instance' };
   const peer = sharedTaskHostPeer('sharedTask', 'desktop');
   const link = buildSessionDeepLink('session', { deviceId: peer });
-  async function setup() {
+  async function setup(reportedKind: unknown = 'cc') {
     await host.open('session');
     let source: SharedTaskCaller = { key: 'guest:source:input', current: true, accountScoped: true, planMode: false };
     let readOnly = false, lostAck = false, loseReads = false, oldHost = false, loseReceiptAfterAck = false;
     let beforeSend: (() => void) | undefined;
     const terminal = new Map<string, 'accepted' | 'removed'>();
     const pendingQueue: AgentInputQueuedMessage[] = [];
-    const task = { agentKind: 'pi' as const, model: 'original-model', workingDir: '/original-workdir', permissionMode: 'ask', providerId: 'owner-provider' };
+    const task = { agentKind: reportedKind === 'acp' ? 'acp' : 'pi', model: 'original-model', workingDir: '/original-workdir', permissionMode: 'ask', providerId: 'owner-provider' } as const;
     const invoke = vi.fn(async (target: string, channel: string, args: unknown[], options: { preSend: () => void }) => {
       expect(target).toBe(peer);
       if (channel === 'maker:input:enqueue') beforeSend?.();
@@ -127,7 +127,7 @@ describe('native handoff into a received shared task', () => {
       const capture = { ...actual, authorize: (op: string) => (!readOnly || op !== 'input.send') && actual.authorize(op) };
       try { assertSharedTaskInvoke(capture, { channel, args }); }
       catch (error) { return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: (error as Error).message } }; }
-      if (channel === 'local-db:sessions:get') return { ok: true as const, result: { id: 'session', status: 'active', agentKind: 'cc', clearedAt: null } };
+      if (channel === 'local-db:sessions:get') return { ok: true as const, result: { id: 'session', status: 'active', agentKind: reportedKind, clearedAt: null } };
       if (channel === 'maker:input:get-projection') {
         if (loseReads) throw new DeviceLinkError('NOT_CONNECTED', 'Lost receipt read before dispatch');
         const ids = (args[1] as { deliveryClientIds: string[] }).deliveryClientIds;
@@ -166,6 +166,31 @@ describe('native handoff into a received shared task', () => {
     h.terminal.set(sent.delivery_id, 'accepted');
     expect(await h.send(sent.delivery_id)).toMatchObject({ ok: true, delivery_state: 'accepted', wake_kind: 'accepted' });
     expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+  });
+
+  it('sends ACP text once and leaves the execution settings to the shared task', async () => {
+    const h = await setup('acp');
+    const sent = await h.send();
+    expect(sent).toMatchObject({ ok: true, delivery_state: 'pending', delivery_id: expect.any(String) });
+    if (!sent.ok) throw new Error('Expected receipt');
+    expect(await h.send(sent.delivery_id)).toMatchObject({ ok: true, delivery_state: 'pending' });
+    const writes = h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue');
+    expect(writes).toHaveLength(1);
+    expect((writes[0][2][1] as AgentInputQueuedMessage).createOpts).toEqual({ agentKind: 'acp', workingDir: '', model: '' });
+    expect(h.pendingQueue).toMatchObject([{ clientId: sent.delivery_id, createOpts: h.task, sharedTaskAuthor: { memberId: 'member-a' } }]);
+  });
+
+  it('still requires send permission for a shared ACP task', async () => {
+    const h = await setup('acp');
+    h.readOnly();
+    expect(await h.send()).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(h.pendingQueue).toHaveLength(0);
+  });
+
+  it.each([{ kind: 'unknown' }, { kind: ['acp'] }])('rejects unsupported engine $kind before reading receipts', async ({ kind }) => {
+    const h = await setup(kind);
+    expect(await h.send()).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['local-db:sessions:get']);
   });
 
   it.each(['enqueue-ack', 'receipt-read'] as const)('reconciles a lost %s and never resends unknown, pending or removed delivery IDs', async lost => {

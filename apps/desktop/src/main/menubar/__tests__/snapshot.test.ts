@@ -14,6 +14,7 @@ import {
   type MenubarSubscriptionInput,
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
+import { sharedSubscription } from '../sharedSubscriptions';
 import { codexSource, pluginEngineSource } from '../collect';
 import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
@@ -1266,6 +1267,32 @@ describe('buildMenubarView routing tree', () => {
     kind: 'merged', id: 'auto:anthropic', name: 'Anthropic', members: [member('anthropic', 'default'), member('anthropic', 'sub2')],
   };
 
+  it('counts all authorized OpenAI accounts once in a merged provider and keeps the standalone share representative', () => {
+    const local = [10, 20, 30, 40].map((remaining, index) =>
+      pooled(index ? `openai:account:${index}` : 'openai', 'openai', 100 - remaining));
+    const account = (remainingPercent: number, resetsAt = NOW + DAY) => ({
+      state: 'ready', updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week', remainingPercent, resetsAt, windowMinutes: 10_080, label: null }],
+    });
+    const shared = sharedSubscription({
+      shareId: 'one', memberId: 'member', providerId: 'openai', providerLabel: 'OpenAI',
+      deviceName: 'Cindy', hostDeviceId: 'remote', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
+      usage: null, quota: { group: true, partial: true, accounts: [
+        ...[95, 96, 97, 98, 99].map(n => account(n)), account(100, NOW), { ...account(100), state: 'offline' },
+      ] },
+    }, NOW)!;
+    const received = member('openai', undefined, { agentDeviceId: shared.id });
+    const view = routed([...local, shared], [{
+      kind: 'merged', id: 'auto:openai', name: 'OpenAI', members: [member('openai'), received, received],
+    }]);
+    expect(view.routing?.nodes['m:auto:openai']?.cell).toMatchObject({ value: '65', accountCount: 9 });
+    expect(view.sources.find(source => source.id === shared.id)?.value).toBe('99');
+    expect(shared.windows).toMatchObject([{ usedPercent: 1 }]);
+  });
+
   it('keeps Qianfan visible without counting it in merged or custom routes', () => {
     const mimo = codex('mixed', 20, { providerId: 'mixed', family: 'mimo-token-plan', brand: 'MiMo' });
     const qianfan = codex('qianfan-personal:mixed', 95, {
@@ -1282,6 +1309,8 @@ describe('buildMenubarView routing tree', () => {
     const view = routed([mimo, qianfan, other], routes);
     expect(view.sources).toContainEqual(expect.objectContaining({ id: qianfan.id, value: '5' }));
     expect(view.routing!.nodes[`a:${qianfan.id}`]?.cell.value).toBe('5');
+    const snapshot = buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', [mimo, qianfan, other]);
+    expect(JSON.stringify(snapshot)).not.toContain(qianfan.id);
     for (const id of ['m:team', 'r:daily', 'r:daily/c:0']) {
       expect(baseline.nodes[id]).toBeDefined();
       expect(view.routing!.nodes[id]).toEqual(baseline.nodes[id]);
@@ -1313,6 +1342,53 @@ describe('buildMenubarView routing tree', () => {
     ]);
     for (const node of accounts) expect(view.details[node.detailId!]).toBeDefined();
     expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic', 'anthropic:account:sub2', 'solo']);
+  });
+
+  it('shares the selected top layer with widgets, island and lowest status without losing flat account readings', () => {
+    const smart: MenubarRouteInput = { kind: 'custom', id: 'smart', name: 'Daily', sources: [
+      { model: fable, name: 'Anthropic', logoSvg: '', members: [member('anthropic', 'sub2')] },
+    ] };
+    const view = (routingScope?: MenubarSettings['routingScope']) =>
+      routed([...anthropicPool, cindyBalance()], [anthropicRoute, smart], { order: ['anthropic', 'anthropic:account:sub2', 'cindy'], routingScope });
+    const providers = view();
+    const mobile = buildUsageWidgetSnapshot(providers, NOW, () => null)!;
+    expect(mobile.sources.map(source => source.value)).toEqual(['0', '92', '$12.00']);
+    expect(mobile.routing).toMatchObject({
+      defaultScope: 'merged', allModelsLabel: 'All models',
+      scopes: [
+        { id: 'merged', label: 'Providers', sources: [
+          { name: 'Anthropic', value: '46', accountCount: 2, children: [
+            { sourceId: 'anthropic', value: '0' }, { sourceId: 'anthropic:account:sub2', value: '92' },
+          ] },
+          { kind: 'balance' },
+        ] },
+        { id: 'routes', sources: [{ name: 'Daily', logo: 'route', value: '92' }, { kind: 'balance' }] },
+      ],
+    });
+    expect(providers.statusTextByMode.lowest).toBe('46%');
+    expect(buildAgentIslandQuota(providers).map(item => [item.text, item.lowest])).toEqual([['46%', true], ['$12.00', false]]);
+    const routes = view('routes');
+    expect(buildAgentIslandQuota(routes).map(item => item.text)).toEqual(['92%', '$12.00']);
+    const mac = buildUsageWidgetSnapshot(routes, NOW, () => null, undefined, 'desktop')!;
+    expect(mac.routing?.scopes.map(scope => scope.id)).toEqual(['routes']);
+    expect(mac.routing?.scopes[0]?.sources[0]).not.toHaveProperty('children');
+    expect(buildUsageWidgetSnapshot(view('all'), NOW, () => null, undefined, 'desktop')!.routing).toBeUndefined();
+    expect(buildAgentIslandQuota(view('all')).map(item => item.text)).toEqual(['0%', '92%', '$12.00']);
+  });
+
+  it('falls back to measured providers when the preferred smart route has no quota', () => {
+    const smart: MenubarRouteInput = { kind: 'custom', id: 'missing', name: 'Daily', sources: [
+      { model: fable, name: 'Unavailable', logoSvg: '', members: [member('missing')] },
+    ] };
+    const view = routed(anthropicPool, [anthropicRoute, smart], { routingScope: 'routes' });
+    expect(view.routing?.defaultScope).toBe('routes');
+    expect(view.statusTextByMode.lowest).toBe('46%');
+    expect(buildAgentIslandQuota(view).map(item => item.text)).toEqual(['46%']);
+    for (const target of ['desktop', 'mobile'] as const) {
+      expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, target)?.routing).toMatchObject({
+        defaultScope: 'merged', scopes: [{ id: 'merged', sources: [{ name: 'Anthropic', value: '46' }] }],
+      });
+    }
   });
 
   it('judges the quota alert on top-level scopes and omits redundant pills on drilled-in layers', () => {
@@ -2193,6 +2269,12 @@ describe('buildMenubarView routing tree', () => {
       whenLevel: 'normal',
     });
     expect(allMerged.cell.unusedAtReset).toBeUndefined();
+    for (const target of ['desktop', 'mobile'] as const) {
+      const snapshot = buildUsageWidgetSnapshot(allView, NOW, () => null, undefined, target);
+      expect(snapshot?.routing?.scopes[0]?.sources).toMatchObject([
+        { value: '0', fill: 0, cycleFill: 0.7, resetsAtMs: NOW + HOUR, accountCount: 2 },
+      ]);
+    }
     expect(allRouting.scopes[0]!.quotaAlert).toBeUndefined();
     expect(allView.quotaVerdict).toEqual({ text: 'anthropic resets in 1 hour', level: 'normal', detail: null, count: '2 accounts' });
     expect(allView.sources.map(({ fill, cycleFill, low }) => [fill, cycleFill, low])).toEqual([[0, 0.8, undefined], [0, 0.6, undefined]]);

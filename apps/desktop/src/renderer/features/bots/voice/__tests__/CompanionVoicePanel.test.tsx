@@ -839,6 +839,22 @@ it('uses explicit assistantLabel (e.g. Cindy) on ordinary task voice transcripts
   expect(screen.getByText('bots.voiceMode.companion')).toBeTruthy();
 });
 
+it('explains an incompatible companion before capture and retries without changing voice settings', async () => {
+  models = [{ id: 'tts', name: 'Speech', defaultVoice: 'alloy' }];
+  start.mockRejectedValueOnce(new Error('[VOICE_MODEL_UNAVAILABLE] Speech calls are unavailable'));
+  render(panel());
+
+  await screen.findByText('bots.voiceMode.errors.companionSpeechUnsupported');
+  expect(screen.getByRole('status').textContent).toBe('bots.voiceMode.status.notStarted');
+  expect(audio.start).not.toHaveBeenCalled();
+  expect(configure).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+  await waitFor(() => expect(audio.start).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(window.electronAPI.voiceConversation.setPreference).not.toHaveBeenCalled();
+});
+
 it('starts a remote desktop voice call without reading local voice settings and shows host errors inline', async () => {
   const onConfigure = vi.fn();
   const effectiveConfig = vi.fn();

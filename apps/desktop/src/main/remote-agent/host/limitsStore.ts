@@ -50,15 +50,18 @@ export function readRemoteAgentLimitsState() {
   return store.readState();
 }
 
-export async function saveRemoteAgentLimits(value: Partial<RemoteAgentLimits> | null): Promise<void> {
+export async function saveRemoteAgentLimits(
+  value: Partial<RemoteAgentLimits> | null,
+  assertWritable?: () => void,
+): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
-  if (value === null) await store.resetAtomic();
+  if (value === null) await store.resetAtomic({ assertWritable });
   else {
     if (!isRemoteAgentLimitsPatch(value)) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
     await store.updateAtomic(current => {
       if (!isRemoteAgentLimits({ ...current.value, ...value })) throwIpcError('INVALID_PARAMS', 'Invalid remote task limits');
       return value;
-    }, { preserveDefaults: true });
+    }, { preserveDefaults: true, assertWritable });
   }
   assertCurrent();
   notifyRemoteAgentLimitsChanged();

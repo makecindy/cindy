@@ -34,14 +34,16 @@ const listeners = new Set<() => void>();
 let owner = getDataOwnerGeneration();
 
 function protectMedia(): void {
+  const files: AttachedFile[] = [];
   const urls: string[] = [];
   for (const { value } of attempts.values()) {
     for (const file of [...value.files, ...(value.prepared ?? [])]) {
+      files.push(file);
       if (file.url) urls.push(file.url);
       if (file.annotationSourceUrl) urls.push(file.annotationSourceUrl);
     }
   }
-  setBotGroupThreadAttachmentUrls(urls);
+  setBotGroupThreadAttachmentUrls(urls, files);
 }
 
 function ensureOwner(): void {

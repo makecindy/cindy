@@ -101,7 +101,7 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
           ok: true,
           items: page.items.map(item => catalogItem(item, {
             exists: item.installState === 'installed' || item.installState === 'update-available',
-            errorCode: item.enabled === false ? 'GHOST_ASLEEP' : null,
+            errorCode: null,
           })),
           has_more: page.nextCursor !== null,
           complete: !page.unavailableReason && !page.organizationAccessError && page.unavailableCustomSourceNames.length === 0,

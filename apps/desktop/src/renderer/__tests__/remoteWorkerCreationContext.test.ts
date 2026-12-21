@@ -16,7 +16,13 @@ describe('remote Orca Worker creation context', () => {
     expect(start).toBeGreaterThan(-1);
     const selection = draft.slice(start, end);
     expect(selection).toContain('providers: localProviders');
-    expect(selection).toContain('agentKind: capabilityAgentKind');
+    const preferenceStart = draft.indexOf('const sshPreference = workdirBuiltinSshModelPreference(');
+    expect(preferenceStart).toBeGreaterThan(-1);
+    expect(preferenceStart).toBeLessThan(start);
+    const preference = draft.slice(preferenceStart, start);
+    expect(preference).toContain('agentKind: capabilityAgentKind');
+    expect(preference).toContain('selectableWorkdirChoice');
+    expect(selection).toContain('...sshPreference,');
     expect(selection).toContain('if (!selection.ok)');
     expect(selection).toContain('target.hostId');
     expect(read('components/settings/RemoteHostDetail.tsx')).toContain('loadSshSessionModelSelection(hostId)');

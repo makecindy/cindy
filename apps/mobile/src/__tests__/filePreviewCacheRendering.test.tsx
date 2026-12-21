@@ -136,6 +136,7 @@ vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
 const entries = ['a.txt', 'b.txt', 'README.md', 's.txt', 't.txt', 'z.txt'].map(name => ({
   name, relPath: name, type: 'file' as const, size: 12200, mtimeMs: 1,
 }));
+const previewLines = Array.from({ length: 3000 }, (_, index) => `line-${String(index).padStart(4, '0')}-${'x'.repeat(40)}`);
 let root: Root;
 let host: HTMLDivElement;
 let resolveListing: (value: unknown) => void;
@@ -229,6 +230,16 @@ describe('cached file preview presentation', () => {
     await act(async () => resolveListing({ entries: entries.map(entry => ({ ...entry, [field]: 99 })) }));
     expect(host.querySelector('[data-source]')).toBeNull();
     expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
+  });
+
+  it('passes the parent-capped lines and full joined text to the text viewer', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    state.readFile.mockResolvedValue({ ok: true, data: { content: previewLines.join('\n'), mtimeMs: 1 } });
+    await open();
+    const viewer = host.querySelector('[data-source]');
+    expect(viewer?.getAttribute('data-lines-count')).toBe('3000');
+    expect(viewer?.textContent).toContain('line-2999-');
   });
 
   it('restarts an interrupted read and ignores a late response from before blur', async () => {
@@ -474,7 +485,17 @@ describe('cached file preview presentation', () => {
 });
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
-vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }: { text: string }) => <span data-source>{text}</span> }));
+vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text, lines }: { text?: string; lines?: readonly string[] }) => <span data-source data-lines-count={lines ? String(lines.length) : undefined}>{text}</span> }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
+
+it('keeps images between documents and videos when browsing from a document', async () => {
+  const mixed = ['a.txt', 'b.png', 'c.mp4'].map(name => ({ ...entries[0], name, relPath: name }));
+  state.params.relPath = 'a.txt';
+  storeCachedListing(state.scope, '/repo', '', mixed);
+  await open(false);
+  expect(state.pager.data.map((item: {name: string}) => item.name)).toEqual(['a.txt', 'b.png', 'c.mp4']);
+  await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 } } }));
+  expect(state.pager.initialScrollIndex).toBe(1);
+});
