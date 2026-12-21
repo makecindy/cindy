@@ -152,7 +152,7 @@ afterEach(() => {
 
 const props = (): LiveScreenControlsProps => ({
   platform: "ios",
-  focused: true,
+  focused: false,
   name: "Test iPhone",
   status: { text: "live", tone: "live" },
   actions: [],

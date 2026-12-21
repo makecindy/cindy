@@ -56,10 +56,12 @@ export async function readTurnDeliveries(db: Db, sessionId: string, start: numbe
 export async function readTurnReplyArtifacts(drizzle: Db, sessionId: string, row: Anchor) {
   let before = row.createdAt;
   let previousAt = 0;
+  let turnStartAt = 0;
   for (let pages = 0; pages < 20; pages += 1) {
     const rows = await drizzle.select(mirrorColumns).from(messages)
       .where(and(visibleRows(sessionId), lt(messages.createdAt, before)))
       .orderBy(desc(messages.createdAt), desc(messages.id)).limit(50);
+    if (!turnStartAt && rows.length) turnStartAt = rows[0]!.createdAt;
     const found = rows.find(candidate => mirrorMessageText(candidate) !== null);
     if (found) { previousAt = found.createdAt; break; }
     if (rows.length < 50) break;
@@ -71,7 +73,7 @@ export async function readTurnReplyArtifacts(drizzle: Db, sessionId: string, row
     .orderBy(asc(messages.createdAt)).limit(50);
   const images = [...new Set(results.flatMap(result => toolResultImageUrls(result.content)))];
   const mayHaveFiles = results.length === 50 || results.some(result => result.content.includes('xdt_delivered_files'));
-  const files = previousAt && mayHaveFiles ? await readTurnDeliveries(drizzle, sessionId, previousAt, row.createdAt) : [];
+  const files = mayHaveFiles ? await readTurnDeliveries(drizzle, sessionId, previousAt || turnStartAt, row.createdAt) : [];
   return { images, files };
 }
 

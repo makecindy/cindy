@@ -44,6 +44,19 @@ describe('readTurnImageUrls', () => {
     expect(turn.files).toEqual([url('plain-parent'), url('ok'), url('string')]);
   });
 
+  it('still finds deliveries when the only earlier input is a direct-room row the mirror excludes', async () => {
+    const add = setup();
+    add('direct', 'user', JSON.stringify({ text: '发给我' }), 100);
+    raw!.prepare('UPDATE messages SET client_id = ? WHERE id = ?').run('chat-direct:1', 'direct');
+    const url = 'xdt-file://local/?path=%2Fwork%2Fdirect.pdf';
+    add('use-direct', 'tool_use', JSON.stringify({ toolName: 'mcp:cindy:deliver_files' }), 110);
+    add('result-direct', 'tool_result', JSON.stringify({ ok: true, xdt_delivered_files: [{ url }] }), 111);
+    raw!.prepare('UPDATE messages SET tool_use_id = ? WHERE id IN (?, ?)').run('direct', 'use-direct', 'result-direct');
+    add('final', 'assistant', JSON.stringify({ text: '好了' }), 120);
+    const turn = await readTurnReplyArtifacts(orm, 's1', { id: 'final', createdAt: 120 });
+    expect(turn.files).toEqual([url]);
+  });
+
   it('starts the turn at the previous row the room also gets, not at a progress note or sub-agent row', async () => {
     const add = setup();
     add('u1', 'user', JSON.stringify({ text: '画一张图' }), 100);
