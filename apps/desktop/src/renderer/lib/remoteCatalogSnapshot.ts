@@ -9,6 +9,7 @@ import {
   getInterestedDeviceCapabilityTargets,
   getMountedControlledDeviceCapabilityTargets,
   getRoutedCapabilityGeneration,
+  hasDeviceCapabilitiesCachedOrInflight,
   prefetchDeviceCapabilities,
 } from '@/hooks/useAgentCapabilities';
 import {
@@ -19,9 +20,18 @@ import {
   getInterestedDeviceProviderTargets,
   getMountedControlledDeviceProviderTargets,
   getRoutedProviderGeneration,
+  hasDeviceProvidersCachedOrInflight,
   isDeviceProvidersGenerationCurrent,
   prefetchDeviceProviders,
 } from '@/hooks/useDeviceProviders';
+import {
+  MODEL_CATALOG_SOURCE_UNAVAILABLE,
+  clearRoutedCatalogNegativeCache,
+  clearRoutedCatalogNegativeCacheForAgentDevice,
+  clearRoutedCatalogNegativeCacheForTaskDevice,
+  isRoutedCatalogBackgroundRefreshSuppressed,
+  resetRoutedCatalogAvailability,
+} from '@/lib/routedCatalogAvailability';
 import {
   CONTROLLED_MODEL_CATALOG_CHANNEL,
   CONTROLLED_MODEL_CATALOG_RETRY_SHARE,
@@ -72,7 +82,9 @@ export function retryProviderShareCatalog(deviceId: string): Promise<void> {
     }
     if (isDataOwnerGenerationCurrent(owner) && endpointsAreCurrent()
       && isDeviceProvidersGenerationCurrent(deviceId, generation)) {
-      const refresh = refreshRemoteCatalogSnapshot(deviceId);
+      if (route) clearRoutedCatalogNegativeCache(deviceId);
+      else clearRoutedCatalogNegativeCacheForAgentDevice(deviceId);
+      const refresh = refreshRemoteCatalogSnapshot(deviceId, undefined, { ignoreRouteSuppression: true });
       if (result?.receivedChangeSequence !== undefined) {
         shareCatalogRecoverySequences.set(deviceId, result.receivedChangeSequence);
       }
@@ -104,12 +116,24 @@ function getCurrentRefresh(deviceId: string) {
     && refresh.endpointsAreCurrent() ? refresh : undefined;
 }
 
+function settleSuppressedRoutedCatalog(routeKey: string, force = false): void {
+  const hadScheduledRefresh = refreshes.delete(routeKey);
+  const settle = force || hadScheduledRefresh;
+  if (settle || hasDeviceProvidersCachedOrInflight(routeKey)) {
+    evictDeviceProviders(routeKey, { keepIdle: true, error: MODEL_CATALOG_SOURCE_UNAVAILABLE });
+  }
+  if (settle || hasDeviceCapabilitiesCachedOrInflight(routeKey)) {
+    evictDeviceCapabilities(routeKey, { keepIdle: true, error: MODEL_CATALOG_SOURCE_UNAVAILABLE });
+  }
+}
+
 async function scheduleRefresh(
   deviceId: string,
   generation: number,
   capabilitiesGeneration: number,
   schedule: ReturnType<typeof createCoalescedRefresh<void>>,
   read: () => Promise<unknown>,
+  options?: { ignoreRouteSuppression?: boolean },
 ): Promise<void> {
   const endpointsAreCurrent = captureRouteEndpoints(deviceId);
   const refresh = { schedule, generation, capabilitiesGeneration, needsRead: false, endpointsAreCurrent };
@@ -119,6 +143,10 @@ async function scheduleRefresh(
       if (!isDeviceProvidersGenerationCurrent(deviceId, generation)
         || getDeviceCapabilitiesGeneration(deviceId) !== capabilitiesGeneration
         || !endpointsAreCurrent() || refreshes.get(deviceId)?.schedule !== schedule) return;
+      if (!options?.ignoreRouteSuppression && isRoutedCatalogBackgroundRefreshSuppressed(deviceId)) {
+        settleSuppressedRoutedCatalog(deviceId, true);
+        return;
+      }
       await read();
     });
   } finally {
@@ -129,6 +157,7 @@ async function scheduleRefresh(
 export function invalidateControlledCatalogRoutes(
   taskDeviceId: string, catalogChanged: boolean, receivedChangeSequence?: number,
 ): ReadonlySet<string> {
+  clearRoutedCatalogNegativeCacheForTaskDevice(taskDeviceId);
   const recovered = new Set<string>();
   for (const [key, sequence] of shareCatalogRecoverySequences) {
     if (parseModelCatalogKey(key)?.taskDeviceId !== taskDeviceId) continue;
@@ -153,11 +182,23 @@ export function invalidateControlledCatalogRoutes(
   return recovered;
 }
 
-export function refreshDiscoveredCatalogRoutes(taskDeviceId: string, recovered?: ReadonlySet<string>): void {
+export function refreshDiscoveredCatalogRoutes(
+  taskDeviceId: string,
+  recovered?: ReadonlySet<string>,
+  availableSourceIds?: ReadonlySet<string>,
+): void {
   const providers = new Set(getMountedControlledDeviceProviderTargets(taskDeviceId));
   const capabilities = new Set(getMountedControlledDeviceCapabilityTargets(taskDeviceId));
   for (const key of new Set([...providers, ...capabilities])) {
     if (recovered?.has(key)) continue;
+    const parsed = parseModelCatalogKey(key);
+    if (
+      (availableSourceIds !== undefined && parsed && !availableSourceIds.has(parsed.agentDeviceId))
+      || isRoutedCatalogBackgroundRefreshSuppressed(key)
+    ) {
+      settleSuppressedRoutedCatalog(key, true);
+      continue;
+    }
     const current = getCurrentRefresh(key);
     if (current && !current.needsRead) continue;
     void scheduleRefresh(
@@ -172,6 +213,7 @@ export function refreshDiscoveredCatalogRoutes(taskDeviceId: string, recovered?:
 }
 
 export function invalidateRemoteCatalogSnapshots(): void {
+  resetRoutedCatalogAvailability();
   evictAllDeviceProviders({ keepIdle: true });
   evictAllRemoteCapabilities({ keepIdle: true });
   refreshes.clear();
@@ -180,19 +222,53 @@ export function invalidateRemoteCatalogSnapshots(): void {
 }
 
 export async function refreshRemoteCatalogSnapshot(deviceId: string, notification?: unknown,
-  options?: { retireOnly?: boolean }): Promise<void> {
-  const retainDisplaySnapshot = !options?.retireOnly
-    && readProviderMetadataContinuity(notification)?.remainingMs !== 0;
-  const retireOnly = options?.retireOnly === true;
+  options?: { retireOnly?: boolean; ignoreRouteSuppression?: boolean; skipRoutedKeys?: ReadonlySet<string> }): Promise<void> {
+  const ignoreRouteSuppression = options?.ignoreRouteSuppression === true;
+  let retireOnly = options?.retireOnly === true;
   shareCatalogRecoverySequences.delete(deviceId);
-  const routedTargets = retireOnly ? [] : [...new Set([
-    ...getInterestedDeviceProviderTargets(deviceId),
-    ...getInterestedDeviceCapabilityTargets(deviceId),
-  ])].filter(key => key !== deviceId).map(key => ({ key, previous: getCurrentRefresh(key) }));
+  if (!retireOnly && !ignoreRouteSuppression && parseModelCatalogKey(deviceId)
+    && isRoutedCatalogBackgroundRefreshSuppressed(deviceId)) {
+    settleSuppressedRoutedCatalog(deviceId);
+    return;
+  }
+  const suppressedRoutedKeys = new Set<string>();
+  const routedTargets: Array<{ key: string; previous: ReturnType<typeof getCurrentRefresh> }> = [];
+  if (!retireOnly) {
+    const allInterested = [
+      ...getInterestedDeviceProviderTargets(deviceId),
+      ...getInterestedDeviceCapabilityTargets(deviceId),
+    ];
+    const hasDirectInterest = allInterested.includes(deviceId);
+    const interested = [...new Set(allInterested)].filter(key => key !== deviceId);
+    for (const key of interested) {
+      if (!ignoreRouteSuppression && isRoutedCatalogBackgroundRefreshSuppressed(key)) {
+        suppressedRoutedKeys.add(key);
+      } else {
+        routedTargets.push({ key, previous: getCurrentRefresh(key) });
+      }
+    }
+    if (!ignoreRouteSuppression && !hasDirectInterest
+      && routedTargets.length === 0 && suppressedRoutedKeys.size > 0) {
+      retireOnly = true;
+    }
+  }
+  const retainDisplaySnapshot = !retireOnly
+    && readProviderMetadataContinuity(notification)?.remainingMs !== 0;
+  const skipRoutedKeys = new Set<string>([
+    ...(options?.skipRoutedKeys ?? []),
+    ...suppressedRoutedKeys,
+  ]);
   const previous = getCurrentRefresh(deviceId);
-  const evictOptions = retireOnly ? { retainDisplaySnapshot, keepIdle: true } : { retainDisplaySnapshot };
+  const evictOptions = {
+    retainDisplaySnapshot,
+    ...(retireOnly ? { keepIdle: true as const } : {}),
+    ...(skipRoutedKeys.size > 0 ? { skipRoutedKeys } : {}),
+  };
   const generation = evictDeviceProviders(deviceId, evictOptions);
   evictDeviceCapabilities(deviceId, evictOptions);
+  for (const key of suppressedRoutedKeys) {
+    settleSuppressedRoutedCatalog(key);
+  }
   if (retireOnly) {
     refreshes.delete(deviceId);
     return;
@@ -206,12 +282,16 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
     const endpointsAreCurrent = captureRouteEndpoints(key);
     const read = () => Promise.all([prefetchDeviceProviders(key), prefetchDeviceCapabilities(key)]);
     if (target.previous) {
-      activeRoutes.push(scheduleRefresh(key, providers, capabilities, target.previous.schedule, read));
+      activeRoutes.push(scheduleRefresh(
+        key, providers, capabilities, target.previous.schedule, read, { ignoreRouteSuppression },
+      ));
     } else {
       idleRoutes.push(async () => {
         if (!isDeviceProvidersGenerationCurrent(key, providers)
           || getDeviceCapabilitiesGeneration(key) !== capabilities || !endpointsAreCurrent()) return;
-        await scheduleRefresh(key, providers, capabilities, createCoalescedRefresh<void>(), read);
+        await scheduleRefresh(
+          key, providers, capabilities, createCoalescedRefresh<void>(), read, { ignoreRouteSuppression },
+        );
       });
     }
   }
@@ -222,6 +302,7 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
       prefetchDeviceProviders(deviceId), prefetchDeviceCapabilities(deviceId),
       ...idleRoutes.map(read => read()),
     ]),
+    { ignoreRouteSuppression },
   );
   await Promise.all([direct, ...activeRoutes]);
 }

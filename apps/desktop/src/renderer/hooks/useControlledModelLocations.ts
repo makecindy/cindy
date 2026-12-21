@@ -26,13 +26,23 @@ import { extractIpcError } from '@/utils/ipcError';
 import {
   evictDeviceProviders,
   getCachedControlledDeviceProviderTargets,
+  getMountedControlledDeviceProviderTargets,
   getRoutedProviderGeneration,
+  hasDeviceProvidersCachedOrInflight,
   subscribeRoutedProviderInvalidation,
 } from './useDeviceProviders';
 import {
   evictDeviceCapabilities,
   getCachedControlledDeviceCapabilityTargets,
+  getMountedControlledDeviceCapabilityTargets,
+  hasDeviceCapabilitiesCachedOrInflight,
 } from './useAgentCapabilities';
+import {
+  MODEL_CATALOG_SOURCE_UNAVAILABLE,
+  clearControlledLocationsAuthority,
+  noteControlledLocationsDiscovered,
+  setControlledLocationsAuthority,
+} from '@/lib/routedCatalogAvailability';
 import {
   DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   evictControlledPluginEngines,
@@ -97,9 +107,10 @@ function isTerminalLocationsError(error: unknown): boolean {
   return isProviderAccessDeniedError(error) || extractIpcError(error)?.code === 'PRECONDITION_FAILED';
 }
 
-function evictRouteKey(route: string): void {
-  evictDeviceProviders(route, { keepIdle: true });
-  evictDeviceCapabilities(route, { keepIdle: true });
+function evictRouteKey(route: string, error?: string): void {
+  const options = error ? { keepIdle: true, error } : { keepIdle: true };
+  evictDeviceProviders(route, options);
+  evictDeviceCapabilities(route, options);
   evictRemotePluginEngines(route);
 }
 
@@ -228,6 +239,7 @@ function createEntry(
 
   const performDetach = (): void => {
     clearDetachTimer();
+    clearControlledLocationsAuthority(owner, deviceId);
     revision += 1;
     queuedRequest = null;
     pendingProbeRequest = null;
@@ -245,6 +257,7 @@ function createEntry(
 
   const resetLocalState = (): void => {
     clearDetachTimer();
+    clearControlledLocationsAuthority(owner, deviceId);
     revision += 1;
     activeRequest = null;
     queuedRequest = null;
@@ -283,6 +296,7 @@ function createEntry(
     receivedChangeSequence?: number,
     refetchAvailableAgents = canInvoke(),
   ): void => {
+    clearControlledLocationsAuthority(owner, deviceId);
     revision += 1;
     recoveredCatalogs = invalidateControlledCatalogRoutes(deviceId, catalogChanged, receivedChangeSequence);
     evictControlledPluginEngines(deviceId);
@@ -425,12 +439,37 @@ function createEntry(
         completeLocations = locations;
       }
       const nextSourceIds = new Set(locations.map((location) => location.agentDeviceId));
+      const previousSourceIds = sourceIds;
+      if (degraded) {
+        noteControlledLocationsDiscovered(owner, deviceId, nextSourceIds);
+      } else {
+        setControlledLocationsAuthority(owner, deviceId, nextSourceIds);
+      }
       if (!destructive && hasResolved) {
-        for (const previousId of sourceIds) {
+        for (const previousId of previousSourceIds) {
           if (nextSourceIds.has(previousId)) continue;
           if (degraded && !isProviderShareAgentDeviceId(previousId)) continue;
           const route = modelCatalogKey(previousId, deviceId);
-          if (route) evictRouteKey(route);
+          if (route) evictRouteKey(route, degraded ? undefined : MODEL_CATALOG_SOURCE_UNAVAILABLE);
+        }
+      }
+      if (!degraded) {
+        const trackedRoutes = new Set([
+          ...getMountedControlledDeviceProviderTargets(deviceId),
+          ...getCachedControlledDeviceProviderTargets(deviceId),
+          ...getMountedControlledDeviceCapabilityTargets(deviceId),
+          ...getCachedControlledDeviceCapabilityTargets(deviceId),
+        ]);
+        for (const route of trackedRoutes) {
+          const parsed = parseModelCatalogKey(route);
+          if (!parsed || nextSourceIds.has(parsed.agentDeviceId)) continue;
+          if (
+            previousSourceIds.has(parsed.agentDeviceId)
+            || hasDeviceProvidersCachedOrInflight(route)
+            || hasDeviceCapabilitiesCachedOrInflight(route)
+          ) {
+            evictRouteKey(route, MODEL_CATALOG_SOURCE_UNAVAILABLE);
+          }
         }
       }
       supported = true;
@@ -441,7 +480,7 @@ function createEntry(
       sourceIds = nextSourceIds;
       setCurrent(locations);
       if (destructive || recoverRoutes || recoveredCatalogs !== undefined) {
-        refreshDiscoveredCatalogRoutes(deviceId, recoveredCatalogs);
+        refreshDiscoveredCatalogRoutes(deviceId, recoveredCatalogs, !degraded ? nextSourceIds : undefined);
         recoveredCatalogs = undefined;
       } else if (refreshCachedRoutes !== 'none') {
         const cachedRoutes = new Set([
