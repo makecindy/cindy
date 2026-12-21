@@ -12,7 +12,7 @@ export function subscriptionPlanModelDetails(provider: ProviderView, agent: Agen
   const candidate = resolveSubscriptionPlanPreset(provider, agent, model);
   if (candidate === undefined) return undefined;
   const routing = provider.routing[agent];
-  const route = model.userModelConfig?.route ?? model.route;
+  const route = model.route ?? model.userModelConfig?.route;
   const miniMaxPlan = candidate?.miniMax && routing && miniMaxPlanModelMetadata(model.id, provider.auth.oauth, route ?? {
     baseUrl: routing.upstream, wireProtocol: routing.wireProtocol ?? defaultWireProtocol(agent), requestPath: routing.requestPath,
   });

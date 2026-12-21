@@ -730,26 +730,36 @@ describe('model advanced editor', () => {
     expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(imageInput);
   });
 
-  it('shows subscription specs for Claude Code with an explicit Messages path', () => {
+  it.each(['explicit Messages path', 'legacy per-model route'] as const)('shows Claude Code subscription specs with a %s', (routeKind) => {
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
     const agent = 'claude-code';
+    const runtime = providerPresetOAuthRuntimes(preset)[agent]!;
+    const legacy = routeKind === 'legacy per-model route';
+    const id = 'MiniMax-M2.7';
     const source = { ...buildUserProvider({
       id: 'minimax', name: 'MiniMax',
       auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
       runtimes: { [agent]: {
-        ...providerPresetOAuthRuntimes(preset)[agent]!,
-        requestPath: '/v1/messages',
-        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+        ...runtime,
+        requestPath: legacy ? undefined : '/v1/messages',
+        models: [{ id, name: id, ...(legacy ? { route: {
+          baseUrl: runtime.baseUrl, wireProtocol: 'openai-chat' as const,
+        } } : {}) }],
       } },
-    }), connected: true };
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }), connected: true };
     const model = source.models[agent]![0];
     expect(source.routing[agent]?.wireProtocol).toBeUndefined();
+    if (legacy) {
+      expect(model.userModelConfig?.route?.wireProtocol).toBe('openai-chat');
+      expect(model.route?.wireProtocol).toBe('anthropic-messages');
+    }
     render(<ModelAdvancedDrawer
       provider={source} row={{ id: model.id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
       open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
       disabled={false} paymentRequired={false}
     />);
     expect(screen.getByText('524,288', { exact: true })).toBeTruthy();
+    expect(screen.getByText('1,000,000', { exact: true })).toBeTruthy();
   });
 
   it('does not display metered model specs or prices for a Kimi Code connection', () => {
