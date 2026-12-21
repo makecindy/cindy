@@ -1,5 +1,6 @@
 import { GithubAppCard } from '@/features/cc-agent/GithubAppCard';
 import { schedulePrTriggers, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
+import { showsExpiredScheduleRetention } from '@cindy/maker-shared/schedule-model';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
 
@@ -549,8 +550,10 @@ export function RunHistoryPane({
             {s.expireAt != null && (
               <p className="text-xs text-[var(--text-secondary)]">
                 {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
-                {isExpired && s.expireAt <= Date.now() && <> · {t('scheduler.deadline.expired')}</>}
               </p>
+            )}
+            {showsExpiredScheduleRetention(s) && (
+              <p className="text-xs text-[var(--text-secondary)]">{t('scheduler.deadline.retention')}</p>
             )}
             <p className="flex items-center gap-1 truncate text-xs text-[var(--cmd-palette-item-meta)]" title={titleText}>
               {showDeviceInSubtitle && isRemote && (
