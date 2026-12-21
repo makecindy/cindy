@@ -93,6 +93,10 @@ describe('Bot candidate recovery', () => {
       [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
       ...[
         { error: { type: 'invalid_request_error', code: 'ECONNRESET', message: 'Provider request failed' } },
+        { type: 'invalid_request_error', error: 'ECONNRESET' },
+        { error: { type: 'invalid_request_error', message: 'Request failed', error: 'ECONNRESET' } },
+        { type: 'invalid_request_error', message: 'Request failed', error: JSON.stringify({ error: 'ETIMEDOUT' }) },
+        { type: 'invalid_request_error', message: 'Request failed', detail: JSON.stringify({ error: { message: 'socket hang up' } }) },
         { type: 'invalid_request_error', code: 503, message: 'Provider request failed' },
         { type: 'invalid_request_error', error: { type: 'ETIMEDOUT', message: 'Provider request failed' } },
         { type: 'invalid_request_error', message: JSON.stringify({ error: { detail: 'socket hang up' } }) },
@@ -110,6 +114,10 @@ describe('Bot candidate recovery', () => {
         error: { param: 'ECONNRESET', request_id: 'req-503', message: 'Invalid field' },
       }) }) }, false, null, null],
       [400, { raw: '400: {"type":"invalid_request_error","code":"ECONNRESET","message":"Invalid field"}' }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","error":"ECONNRESET"}' }, false, null, null],
+      [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', error: JSON.stringify({
+        param: 'ECONNRESET', request_id: 'req-503', message: 'Invalid field',
+      }) }) }, false, null, null],
       [undefined, {
         raw: '400 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"Account unavailable"}}',
         usageLimit: true,
@@ -130,6 +138,8 @@ describe('Bot candidate recovery', () => {
         { type: 'invalid_request_error', message: 'Insufficient funds' },
         { error: { type: 'invalid_request_error', message: 'Credits exhausted' } },
         { error: { type: 'invalid_request_error', message: 'Payment required' } },
+        { type: 'invalid_request_error', error: 'Payment required' },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: 'Invalid API key' }) },
         { type: 'invalid_request_error', message: 'Request failed', detail: 'Credit balance depleted' },
         { type: 'invalid_request_error', message: JSON.stringify({ error: { detail: 'You have run out of credits or need a Grok subscription.' } }) },
         { type: 'invalid_request_error', error: { message: 'Account unavailable', detail: '账户余额不足' } },

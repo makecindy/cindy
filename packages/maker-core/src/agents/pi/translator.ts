@@ -789,11 +789,7 @@ function isPiTransportError(message: string): boolean {
   return isNetworkishErrorMessage(message) || isStreamInterruptedErrorMessage(message) || isPiAbortedRequest(message);
 }
 
-function isPiRecoverySignal(value: unknown): boolean {
-  const text = typeof value === 'number' ? String(value) : value;
-  if (typeof text !== 'string' || text.trimStart().startsWith('{')) return false;
-  return matchesProviderRecoveryText(text) || isPiTransportError(text) || isTlsCertificateError(text);
-}
+const PI_ERROR_MAX_DEPTH = 2;
 
 function piErrorObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -809,32 +805,51 @@ function parsePiErrorObject(text: string): Record<string, unknown> | undefined {
   }
 }
 
+function piErrorFields(body: Record<string, unknown>) {
+  const error = piErrorObject(body.error);
+  const details: unknown[] = [error?.message, body.message, error?.detail, body.detail];
+  return { error, details };
+}
+
+function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean {
+  const { error, details } = piErrorFields(body);
+  const fields = [body.code, body.type, error?.code, error?.type, (error ?? body).error, ...details];
+  return fields.some(value => {
+    const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
+    if (text && !text.startsWith('{')) {
+      return matchesProviderRecoveryText(text) || isPiTransportError(text) || isTlsCertificateError(text);
+    }
+    if (depth === PI_ERROR_MAX_DEPTH) return false;
+    const nested = text ? parsePiErrorObject(text) : piErrorObject(value);
+    return !!nested && hasPiRecoverySignal(nested, depth + 1);
+  });
+}
+
 function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   const prefix = /^\s*400([:\s])/.exec(rawError);
   if (!prefix) return undefined;
-  let body = parsePiErrorObject(rawError.slice(prefix[0].length).trim());
+  const root = parsePiErrorObject(rawError.slice(prefix[0].length).trim());
+  if (!root) return undefined;
   let invalidRequest = false;
-  let preserveRecovery = signals.usageLimit;
+  let body: Record<string, unknown> | undefined = root;
   let code: unknown;
   let type: unknown;
   let detail: string | undefined;
   for (let depth = 0; body; depth++) {
-    const error = piErrorObject(body.error);
+    const { error, details } = piErrorFields(body);
     code = error?.code ?? body.code ?? code;
     type = (error ?? body).type ?? type;
     invalidRequest ||= body.type === 'invalid_request_error' || type === 'invalid_request_error';
 
-    const details = [error?.message, body.message, error?.detail, body.detail];
-    preserveRecovery ||= [body.code, body.type, error?.code, error?.type, ...details].some(isPiRecoverySignal);
     const text = details.find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
     detail = text ?? detail;
-    if (depth === 2 || (!text && !error?.error)) break;
+    if (depth === PI_ERROR_MAX_DEPTH || (!text && !error?.error)) break;
     body = text ? parsePiErrorObject(text) : error;
   }
   const modelUnavailable = (code ?? type) === 'model_not_found';
   if (!invalidRequest && !modelUnavailable) return undefined;
   const whitespaceDelimited = prefix[1] !== ':';
-  if (whitespaceDelimited && !modelUnavailable && preserveRecovery) return undefined;
+  if (whitespaceDelimited && !modelUnavailable && (signals.usageLimit || hasPiRecoverySignal(root))) return undefined;
   return {
     errorStatus: 400,
     modelUnavailable,
