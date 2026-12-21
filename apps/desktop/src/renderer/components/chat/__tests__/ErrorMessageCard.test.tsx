@@ -192,6 +192,19 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText('image input exceeds the request body limit')).toBeTruthy();
   });
 
+  it('keeps the preserved sdkError in raw details and diagnosis', () => {
+    const sdkError = '400 {"error":{"code":"invalid_request_error","message":"image input exceeds the request body limit","request_id":"req_22875"}}';
+    const onDiagnose = vi.fn();
+    render(createElement(ErrorMessageCard, {
+      message: '400: image input exceeds the request body limit',
+      sdkError,
+      onDiagnose,
+    }));
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText((text) => text.includes('req_22875'))).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnose).toHaveBeenCalledWith(expect.objectContaining({ details: expect.stringContaining(sdkError) }));
+  });
   it('falls back to the message when sdkError has no provider explanation', () => {
     render(createElement(ErrorMessageCard, {
       message: 'API Error: 400 {"error":{"type":"invalid_request_error","message":"image input exceeds the request body limit"}}',

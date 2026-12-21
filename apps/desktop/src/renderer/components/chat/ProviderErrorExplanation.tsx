@@ -4,6 +4,12 @@ import { activateMessageUrl } from './messageLinkActions';
 import { findLinkifyMatches } from './userMessageLinkify';
 import { providerErrorExplanation } from '@/utils/streamInterruptError';
 
+export function providerErrorDiagnostics(error: string, sdkError?: string): string {
+  const detail = sdkError?.trim();
+  if (!detail || detail === error.trim()) return error;
+  return `${error}\n${detail}`;
+}
+
 export function renderProviderErrorExplanation(error: string, summary: string, t: TFunction, sdkError?: string) {
   const message = providerErrorExplanation(sdkError ?? error)
     ?? (sdkError === undefined ? null : providerErrorExplanation(error));

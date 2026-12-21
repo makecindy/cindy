@@ -508,6 +508,20 @@ it.each(['thread not found', 'app-server force-retired: auth changed'])(
   },
 );
 
+it('keeps the preserved sdkError in live banner details and diagnosis', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const error = '400: image input exceeds the request body limit';
+  const sdkError = '400 {"error":{"code":"invalid_request_error","message":"image input exceeds the request body limit","request_id":"req_22875"}}';
+  const onDiagnose = vi.fn();
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} sdkError={sdkError} onRetry={vi.fn()} onDiagnose={onDiagnose} />
+  </I18nextProvider>);
+  fireEvent.click(screen.getByText(en.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText((text) => text.includes('req_22875'))).toBeTruthy();
+  fireEvent.click(screen.getByText(en.chat.errorBanner.diagnose));
+  expect(onDiagnose).toHaveBeenCalledWith(expect.objectContaining({ details: expect.stringContaining(sdkError) }));
+});
 it('offers diagnosis after expanding details with a redacted prompt for the failed session', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } }, interpolation: { escapeValue: false } });
