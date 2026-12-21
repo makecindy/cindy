@@ -1877,14 +1877,15 @@ describe('CodexAgent spawn configuration', () => {
 });
 
 describe('CodexAgent oneShot Goal ownership', () => {
-  it('disables native Goals before sending an auxiliary prompt', async () => {
+  it.each([false, true])('disables native Goals before sending an auxiliary prompt (images: %s)', async images => {
     const prompt = 'Generate a title.';
     const agent = new CodexAgent(createDeps());
     MockCodexTransport.onCreate = transport => {
       transport.setMockResponse(Method.TurnStart, { result: { turn: { id: 'one-shot-turn' } } });
     };
     const onUsage = vi.fn();
-    const pending = agent.oneShot(prompt, { timeoutMs: 2_000, onUsage });
+    const parts = images ? [{ type: 'text' as const, text: prompt }, { type: 'image' as const, url: 'data:image/png;base64,AA==' }] : undefined;
+    const pending = agent.oneShot(prompt, { timeoutMs: 2_000, onUsage, parts });
     void pending.catch(() => undefined);
     try {
       await vi.waitFor(() => expect(createdTransports[0]?.lines.some(line =>
@@ -1895,6 +1896,8 @@ describe('CodexAgent oneShot Goal ownership', () => {
         sandbox: 'read-only',
         config: { 'features.goals': false },
       });
+      expect(messages.find(message => message.method === Method.TurnStart)?.params.input)
+        .toEqual(parts ?? [{ type: 'text', text: prompt }]);
       const threadId = messages.find(message => message.method === Method.TurnStart).params.threadId;
       transport.emitMockLine({ method: 'item/completed', params: {
         threadId, turnId: 'one-shot-turn', item: { type: 'agentMessage', id: 'answer', text: 'Bounded result' },

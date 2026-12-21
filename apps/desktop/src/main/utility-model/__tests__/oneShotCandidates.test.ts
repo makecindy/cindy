@@ -239,6 +239,59 @@ describe('utility one-shot candidates', () => {
     ]);
   });
 
+  const url = 'data:image/png;base64,AA==';
+  const parts = [{ type: 'text' as const, text: 'p' }, { type: 'image' as const, url }];
+
+  it('Cindy AI 内置视觉通道按聊天协议发送图文', async () => {
+    readKey.mockReturnValue('test-key');
+    chainState.refs = ['litellm-gpt-5.4-mini'];
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: 'answer' } }],
+    }) } as never);
+    expect(await requestUtilityText(makerMock(false), 'p', { parts })).toMatchObject({ ok: true });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.messages[0].content).toEqual([parts[0], { type: 'image_url', image_url: { url } }]);
+  });
+
+  it('默认链跳过纯文字模型，Codex 接收图文输入', async () => {
+    chainState.refs.reverse();
+    readKey.mockReturnValue('test-key');
+    activeCatalog.mockReturnValue({ providers: ['openai', 'xd'].map(id => ({
+      id, routing: {}, models: { codex: [{ id: 'gpt-5.4-mini', supportsImageInput: id === 'openai' }] },
+    })) } as never);
+    const maker = makerMock(true);
+    expect(await requestUtilityText(maker, 'p', { parts })).toMatchObject({ ok: true });
+    expect(maker.oneShot).toHaveBeenCalledWith('codex', 'p', expect.objectContaining({ parts }));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['openai-chat', 'openai-responses', 'anthropic-messages'] as const)(
+    '图文按 %s 协议编码，固定模型禁用视觉时不转发', async wireProtocol => {
+      const model = { id: 'model', name: 'Model', mode: 'chat', supportsImageInput: false };
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'mixed', name: 'Mixed', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://model.example', authStrategy: 'api-key-header', wireProtocol } },
+        models: { codex: [model] },
+      }] } as never);
+      readCustomKey.mockReturnValue('test-key');
+      const ask = () => requestUtilityText(makerMock(true), 'p', { parts, providerId: 'mixed', agentKind: 'codex', model: 'model' });
+      expect(await ask()).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      model.supportsImageInput = true;
+      fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'answer' } }], content: [{ type: 'text', text: 'answer' }], output_text: 'answer',
+      }) } as never);
+      expect(await ask()).toMatchObject({ ok: true, text: 'answer' });
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      if (wireProtocol === 'openai-responses') {
+        expect(body.input[0].content).toEqual([{ type: 'input_text', text: 'p' }, { type: 'input_image', image_url: url }]);
+      } else {
+        expect(body.messages[0].content).toEqual([parts[0], wireProtocol === 'anthropic-messages'
+          ? { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } }
+          : { type: 'image_url', image_url: { url } }]);
+      }
+    });
+
   describe('custom Auto-review fallback', () => {
     const prompt = 'Review policy\n<review_input>\nuser request and action\n</review_input>';
     const options = {

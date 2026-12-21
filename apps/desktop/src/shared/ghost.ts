@@ -6997,7 +6997,10 @@ export type GhostPipeCindyRequest =
   | {
       type: 'cindy-request';
       kind: 'oneshot_text';
-      prompt: string;
+      prompt: string | Array<
+        | { type: 'text'; text: string }
+        | { type: 'image_url'; image_url: { url: string } }
+      >;
       expectJson?: boolean;
       maxTokens?: number;
       callId?: string;

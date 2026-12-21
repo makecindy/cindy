@@ -1929,6 +1929,50 @@ describe('快问快答(oneshot_text)', () => {
       ...deps,
     });
 
+  const image = { type: 'image_url', image_url: {
+    url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==',
+  } };
+  const question = { type: 'text', text: '描述图片' };
+
+  it('图文交错保序，JSON 约束在最后一张图片之后', async () => {
+    const model = vi.fn(async () => ({ ok: true as const, text: '{}' }));
+    const { slot } = withText({ oneshotText: model });
+    const result = await slot.handleModelRequest('art', {
+      ...ONESHOT, prompt: [image, question, image], expectJson: true, maxTokens: 100,
+    });
+    expect(result).toMatchObject({ ok: true, text: '{}' });
+    const part = { type: 'image', url: image.image_url.url };
+    expect(model).toHaveBeenCalledWith(expect.objectContaining({
+      parts: [part, question, part, { type: 'text', text: expect.stringContaining('只输出 JSON') }],
+      maxTokens: 100,
+    }));
+  });
+
+  it('图片处理期间切换账号会停止请求', async () => {
+    let owner = 'a';
+    const model = vi.fn(async () => ({ ok: true as const, text: 'ok' }));
+    const { slot } = withText({ oneshotText: model, getOwnerScopeKey: () => owner });
+    const result = slot.handleModelRequest('art', { ...ONESHOT, prompt: [question, image] });
+    owner = 'b';
+    expect(await result).toMatchObject({ errorCode: 'CANCELLED' });
+    expect(model).not.toHaveBeenCalled();
+  });
+
+  it('拒绝外部地址、伪造图片、缺少文字和超限图文，不占用后续请求额度', async () => {
+    const model = vi.fn(async () => ({ ok: true as const, text: 'ok' }));
+    const { slot } = withText({ oneshotText: model, getInflightLimit: () => 1 });
+    for (const prompt of [
+      [image], [question], [question, ...Array(17).fill(image)],
+      [question, image, { type: 'text', text: 'x'.repeat(32768) }],
+      ...['https://example.org/x.png', 'file:///x.png', 'data:image/png;base64,SGk='].map(url =>
+        [question, { type: 'image_url', image_url: { url } }]),
+    ]) {
+      expect(await slot.handleModelRequest('art', { ...ONESHOT, prompt })).toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    }
+    expect(model).not.toHaveBeenCalled();
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: true });
+  });
+
   it('propagates tool cancellation to oneshot text and releases the inflight budget', async () => {
     const controller = new AbortController();
     const model = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {

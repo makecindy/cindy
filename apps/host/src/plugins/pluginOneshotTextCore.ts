@@ -167,7 +167,7 @@ export function createHostPluginOneshotText(
     ...(ports.pendingCallSignal
       ? { getPendingCallSignal: (ghostId: string, callId: string) => ports.pendingCallSignal!(ghostId, callId) }
       : {}),
-    oneshotText: async ({ prompt, maxTokens, timeoutMs, route, signal }) => {
+    oneshotText: async ({ prompt, parts, maxTokens, timeoutMs, route, signal }) => {
       signal?.throwIfAborted();
       const scope = captureScope();
       const refused = failClosed(scope.refused);
@@ -186,6 +186,7 @@ export function createHostPluginOneshotText(
       try {
         result = await agent.requestUtilityText(agent.maker, prompt, {
           source: 'plugin-text',
+          ...(parts ? { parts } : {}),
           maxTokens,
           timeoutMs: remainingMs,
           signal: AbortSignal.any([lifetime.signal, ...(signal ? [signal] : []), ...(delivery ? [delivery] : [])]),

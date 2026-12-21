@@ -3757,7 +3757,7 @@ assertRouteCurrent();
       opts?.signal?.addEventListener('abort', onAbort, { once: true });
       const started = await host.request<TurnStartResponse>(Method.TurnStart, {
         threadId,
-        input: [{ type: 'text', text: prompt }],
+        input: opts?.parts ?? [{ type: 'text', text: prompt }],
       } as TurnStartParams, ...admission);
       currentTurnId ??= started?.turn?.id ?? null;
 
