@@ -11,6 +11,7 @@ import {
   UPSTREAM_SERVER_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
+  classifyTurnRequestFailure,
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
   isAcpTransientExecutorStepError,
@@ -143,9 +144,8 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   const transientInvalidArgument =
     !['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag) &&
     isAcpTransientInvalidArgumentError(signals);
-  const explicitModelUnavailable = signals.errorStatus === 400 && reason === 'model_unavailable';
   if (
-    ([400, 413, 422].includes(signals.errorStatus ?? 0) && !explicitModelUnavailable
+    (classifyTurnRequestFailure(signals.errorStatus, reason) === 'invalid-request'
       && !(signals.errorStatus === 400 && transientInvalidArgument)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)
   ) return false;
@@ -255,9 +255,9 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const status = input.errorStatus ?? leadingHttpStatus(message);
   if (startupFailure && tag === 'model_not_found') return 'model';
   const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
-  const explicitModelUnavailable = (status === 400 || status === 404) && reason === 'model_unavailable';
-  if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument && !explicitModelUnavailable) ||
-    isContextOverflowErrorMessage(message) || (!explicitModelUnavailable && MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message)) ||
+  const requestFailure = classifyTurnRequestFailure(status, reason);
+  if ((requestFailure === 'invalid-request' && !transientInvalidArgument) ||
+    isContextOverflowErrorMessage(message) || (requestFailure !== 'model-unavailable' && MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return null;
   const signals = status !== undefined && input.errorStatus === undefined ? { ...input, errorStatus: status } : input;
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, message);

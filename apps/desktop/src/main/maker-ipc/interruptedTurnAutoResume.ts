@@ -38,6 +38,12 @@ export interface InterruptedTurnErrorSignals {
   hasRecoverableSessionContext?: boolean;
 }
 
+export function classifyTurnRequestFailure(status: number | undefined, reason: string | undefined) {
+  if ((status === 400 || status === 404) && reason === 'model_unavailable') return 'model-unavailable';
+  if (status === 400 || status === 413 || status === 422) return 'invalid-request';
+  return undefined;
+}
+
 export function codexReconnectRecoveryNote(signals: Pick<InterruptedTurnErrorSignals, 'pendingToolCount' | 'errorStatus'>): string {
   const status = signals.errorStatus;
   const http = status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599

@@ -16,7 +16,7 @@ import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare
 import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
 import { isContextOverflowErrorData, isOversizedHistoryErrorData } from '../maker-ipc/contextOverflowRollover.js';
-import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume.js';
+import { classifyTurnRequestFailure, type InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume.js';
 
 export type ProviderGroupFailureCause = AutoResumeAgentSwitchCause;
 
@@ -296,12 +296,7 @@ export function decideProviderGroupFailure(
     return switchTo('auth', null);
   }
 
-  if (
-    signals.sdkError === 'invalid_request'
-    || signals.errorStatus === 400
-    || signals.errorStatus === 413
-    || signals.errorStatus === 422
-  ) {
+  if (signals.sdkError === 'invalid_request' || classifyTurnRequestFailure(signals.errorStatus, reason) === 'invalid-request') {
     return { action: 'stay', why: 'invalid-request' };
   }
 
