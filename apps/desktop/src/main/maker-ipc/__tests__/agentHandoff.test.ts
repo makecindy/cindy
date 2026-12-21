@@ -976,6 +976,13 @@ describe('buildHandoffText', () => {
     const repeatedMarkers = buildFailedHandoff(['.test.'.repeat(10_000), 'src/foo.test.spec.ts', 'src/a.test.ts/b.spec.ts'].join('\n'));
     expect(repeatedMarkers).toContain('- src/foo.test.spec.ts');
     expect(repeatedMarkers).toContain('- src/a.test.ts/b.spec.ts');
+
+    const overlappingMarkers = buildFailedHandoff(['src/foo.test.test.ts', 'src/foo.spec.spec.ts'].join('\n'));
+    expect(overlappingMarkers).toContain('- src/foo.test.test.ts');
+    expect(overlappingMarkers).toContain('- src/foo.spec.spec.ts');
+
+    const whitespaceTokens = buildFailedHandoff('x '.repeat(262_144));
+    expect(whitespaceTokens).toContain('Failed attempts:');
   });
   it('framing 包含续接指令与双引擎名,并以结束标记收尾', () => {
     const text = buildHandoffText([msg('user', '第一个问题'), msg('assistant', '第一个回答')], opts);

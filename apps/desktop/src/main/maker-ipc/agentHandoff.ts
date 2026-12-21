@@ -570,14 +570,16 @@ function failedPathHintFromLine(line: string): string | undefined {
   }
 
   let tokenStart = 0;
+  let testAt = line.indexOf('.test.');
+  let specAt = line.indexOf('.spec.');
   while (tokenStart < line.length) {
     while (tokenStart < line.length && isWhitespaceCharacter(line[tokenStart])) tokenStart++;
     if (tokenStart >= line.length) break;
     let tokenEnd = tokenStart;
     while (tokenEnd < line.length && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
 
-    let testAt = line.indexOf('.test.', tokenStart);
-    let specAt = line.indexOf('.spec.', tokenStart);
+    while (testAt >= 0 && testAt < tokenStart) testAt = line.indexOf('.test.', testAt + 5);
+    while (specAt >= 0 && specAt < tokenStart) specAt = line.indexOf('.spec.', specAt + 5);
     let lastPathEnd = -1;
     while (testAt >= 0 || specAt >= 0) {
       const useTest = specAt < 0 || (testAt >= 0 && testAt < specAt);
@@ -589,8 +591,8 @@ function failedPathHintFromLine(line: string): string | undefined {
         while (suffixEnd < tokenEnd && isWordCharacter(line[suffixEnd])) suffixEnd++;
         lastPathEnd = Math.max(lastPathEnd, suffixEnd);
       }
-      if (useTest) testAt = line.indexOf('.test.', markerAt + 6);
-      else specAt = line.indexOf('.spec.', markerAt + 6);
+      if (useTest) testAt = line.indexOf('.test.', markerAt + 5);
+      else specAt = line.indexOf('.spec.', markerAt + 5);
     }
 
     if (lastPathEnd >= 0) return truncate(line.slice(tokenStart, lastPathEnd), 80);
