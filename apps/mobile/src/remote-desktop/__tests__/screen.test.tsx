@@ -5,6 +5,7 @@ import {
   act,
   createElement,
   forwardRef,
+  Profiler,
   useImperativeHandle,
   useState,
 } from "react";
@@ -9780,6 +9781,64 @@ describe("live screen controls", () => {
     expect(sent().at(-1)).toEqual({
       type: "events",
       events: [{ kind: "press", button: "posture-flat" }],
+    });
+  });
+
+  describe("the device shape in a heartbeat", () => {
+    const commits: string[] = [];
+    const page = (
+      <Profiler
+        id="remoteDesktopSession"
+        onRender={(_id, phase) => {
+          commits.push(phase);
+        }}
+      >
+        <RemoteDesktopScreen />
+      </Profiler>
+    );
+    const heartbeats = () =>
+      requests().filter((r) => r.op === "heartbeat").length;
+    const geometry = () =>
+      sent()
+        .filter((m) => m.type === "displayGeometry")
+        .map((m) => `${m.width}x${m.height}`);
+    const settle = async (ms: number) => {
+      const since = commits.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+      return commits.slice(since);
+    };
+    const beat = async () => {
+      const before = heartbeats();
+      const rendered = await settle(3000);
+      expect(heartbeats()).toBe(before + 1);
+      return rendered;
+    };
+
+    it("does not render again while the heartbeat repeats the shape the watch delivered", async () => {
+      await open(page);
+      shape = { width: 390, height: 844 };
+      expect((await settle(2000)).length).toBeGreaterThan(0);
+      expect(geometry().at(-1)).toBe("390x844");
+      expect(await beat()).toEqual([]);
+      expect(await beat()).toEqual([]);
+    });
+
+    it("renders when the heartbeat is the first to report a new shape", async () => {
+      await open(page);
+      const wrapped = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) =>
+        args[2][0].op === "screenShape" ? {} : wrapped(...args),
+      );
+      shape = { width: 390, height: 844 };
+      expect((await beat()).length).toBeGreaterThan(0);
+      expect(geometry().at(-1)).toBe("390x844");
+      expect(await beat()).toEqual([]);
+      expect(await beat()).toEqual([]);
+      shape = { width: 844, height: 390 };
+      expect((await beat()).length).toBeGreaterThan(0);
+      expect(geometry().at(-1)).toBe("844x390");
     });
   });
 
