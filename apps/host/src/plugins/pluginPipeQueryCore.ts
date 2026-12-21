@@ -1,11 +1,10 @@
 import {
-  GHOST_MEDIA_CAPABILITIES,
   ghostDeclaresHiddenTasks,
   ghostInstallApprovalToken,
   type GhostCindyPreferenceResult,
   type GhostControlPointInfo,
-  type GhostMediaCapability,
   type GhostPipeCompanionsChanged,
+  type GhostResourceUsageResult,
   type InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
 import type {
@@ -51,6 +50,7 @@ import {
 import { validPluginTaskRequest } from '../../../desktop/src/main/cindy-brain/taskSlot.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { HostPluginHostRequests } from './pluginHostRequestCore.js';
 
 export const HOST_PLUGIN_TASK_OPERATIONS = [
   'capabilities',
@@ -61,6 +61,11 @@ export const HOST_PLUGIN_TASK_OPERATIONS = [
   'readMessages',
   'setHidden',
 ] as const;
+
+const IM_PROJECT_TASK_KINDS: ReadonlySet<string> = new Set(['imProjects', 'imProjectConfig', 'confirmImPermission', 'followImProject']);
+const IM_LANE_TASK_KINDS: ReadonlySet<string> = new Set([
+  'listBindings', 'setPairingCandidates', 'reportStatus', 'ensureLane', 'listLanes', 'archiveLane', 'resetLane', 'setLaneModel',
+]);
 
 export interface HostPluginPipeQueryContext {
   isLive(): boolean;
@@ -147,6 +152,7 @@ export interface HostPluginPipeQueryPorts {
   availableGhosts(): readonly InstalledGhost[];
   readOrgImLane: typeof readRegisteredOrgImLane;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
+  hostRequests: HostPluginHostRequests;
   observe: HostPluginPipeObservePorts;
   companions: HostPluginPipeCompanionsPorts;
   targets: HostPluginPipeTargetsPorts;
@@ -259,7 +265,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     id: string,
     payload: unknown,
     ctx: HostPluginPipeQueryContext,
-  ): { ok: true; points: GhostControlPointInfo[] } | GhostCindyPreferenceResult | ReturnType<typeof readOrgImStatus> | { ok: false; errorCode: string } {
+  ): { ok: true; points: GhostControlPointInfo[] } | ReturnType<typeof readOrgImStatus> | { ok: false; errorCode: string }
+    | Promise<GhostCindyPreferenceResult | GhostResourceUsageResult> {
     if (ctx.isBoundaryPending() || !ctx.isLive()) throw codedError('PLUGIN_PAGE_UNAVAILABLE');
     const request = payload as { kind?: unknown; capability?: unknown } | null;
     const kind = request?.kind;
@@ -277,23 +284,9 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       if (!ghost?.enabled || ghost.approval.state !== 'approved') return { ok: false, errorCode: 'PERMISSION_DENIED' };
       return { ok: false, errorCode: 'HOST_NOT_READY' };
     }
-    if (kind === 'cindy-preference') {
-      const capability = request?.capability;
-      if (typeof capability !== 'string' || !(GHOST_MEDIA_CAPABILITIES as readonly string[]).includes(capability)) {
-        return { ok: false, errorCode: 'INVALID_REQUEST', message: '未知的 Cindy 媒体能力' };
-      }
-      const [type, action] = (capability as GhostMediaCapability).split('.') as ['image' | 'video', 'generate' | 'edit'];
-      const ghost = ports.getGhost(id);
-      if (!ghost?.enabled) return { ok: false, errorCode: 'NOT_AVAILABLE', message: '插件当前不可用' };
-      const declared = ghost.manifest.cindy?.[type] ?? [];
-      if (!declared.includes(action)) {
-        return { ok: false, errorCode: 'PERMISSION_DENIED', message: `插件未声明 Cindy ${capability} 能力` };
-      }
-      return { ok: false, errorCode: 'NOT_AVAILABLE', message: '媒体模型目录暂不可用' };
-    }
-    if (kind === 'resource-usage') {
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin resource usage requires Desktop window process metrics');
-    }
+    const live = () => !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent();
+    if (kind === 'cindy-preference') return ports.hostRequests.cindyPreference(() => ports.getGhost(id), request?.capability, live);
+    if (kind === 'resource-usage') return ports.hostRequests.resourceUsage(() => ports.getGhost(id), live);
     throwIpcError('INVALID_PARAMS', '未知的宿主请求类型');
   }
 
@@ -627,6 +620,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     }
     try {
       assertAuthorized();
+      if (IM_PROJECT_TASK_KINDS.has(payload.kind)) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Shared IM projects are unavailable on this Host');
+      if (IM_LANE_TASK_KINDS.has(payload.kind)) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'IM task lanes are unavailable on this Host');
       let data: unknown;
       switch (payload.kind) {
         case 'list':

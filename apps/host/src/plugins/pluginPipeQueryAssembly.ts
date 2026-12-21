@@ -46,6 +46,7 @@ import {
 } from './pluginPipeQueryCore.js';
 import { createHostPluginTargetDelivery } from './pluginTargetDeliveryCore.js';
 import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
+import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 
 export interface HostPluginPipeQueryAssemblyDeps {
   taskOrigins?: PluginTaskOrigins;
@@ -62,6 +63,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   readOrgImLane?: typeof readRegisteredOrgImLane;
   interactions?(): HostPluginPipeInteractions | undefined;
   confirmCompanionAllow?(id: string, prompt: HostPluginCompanionConfirmPrompt, isCurrent: () => boolean): Promise<boolean>;
+  hostRequests: HostPluginHostRequestPorts;
 }
 
 export interface HostPluginPipeInteractions {
@@ -608,6 +610,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     availableGhosts: deps.availableGhosts,
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
     sendToPlugin: deps.sendToPlugin,
+    hostRequests: createHostPluginHostRequests(deps.hostRequests),
     observe: {
       async projectTasks(project, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);

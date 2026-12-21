@@ -3672,6 +3672,8 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpar {{size}}",
         "confirmCleanupNoSize": "Limpar",
+        "cleanupProtectionUnavailable": "A Cindy não conseguiu verificar quais arquivos ainda estão em uso. Tente fazer a limpeza mais tarde.",
+        "cleanupInterrupted": "Limpeza interrompida. A Cindy não conseguiu verificar quais arquivos ainda estão em uso. Espaço liberado: {{size}}. Itens ignorados: {{skipped}}. Tente novamente mais tarde.",
         "cleanupDoneToast": "{{size}} liberados",
         "cleanupFailed": "Falha na limpeza",
         "cleanupResult": "Limpeza concluída, {{size}} liberados; {{skipped}} itens foram ignorados com segurança porque seu estado mudou",
@@ -21274,10 +21276,10 @@
       "savedModel": {
         "loading": "Conectando ao modelo selecionado…",
         "checkFailed": "Não foi possível verificar o modelo selecionado",
-        "engine": "O mecanismo selecionado não está disponível. Escolha um modelo para esta tarefa.",
-        "source": "A origem selecionada não está disponível. Escolha um modelo para esta tarefa.",
-        "model": "O modelo selecionado não está disponível. Escolha um modelo para esta tarefa.",
-        "thisTaskOnly": "O modelo selecionado se aplica somente a esta tarefa"
+        "engine": "O mecanismo selecionado não está disponível. Escolha outro modelo.",
+        "source": "A origem selecionada não está disponível. Escolha outro modelo.",
+        "model": "O modelo selecionado não está disponível. Escolha outro modelo.",
+        "recentEffortOnly": "O nível de raciocínio anterior se aplica somente a esta tarefa"
       },
       "deviceStillLoading": "O dispositivo remoto ainda está carregando. Aguarde",
       "remoteDefaultsLoadFailed": "Não foi possível carregar as configurações do dispositivo remoto. Verifique a conexão; o Cindy está tentando novamente.",

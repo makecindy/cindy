@@ -68,7 +68,9 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import {
+  ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type GhostResourceUsageResult, type InstalledGhost,
+} from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { SLOW_FS_MARK } from '../loaders/test-slow-fs.js';
@@ -86,6 +88,7 @@ import { createHostReviewContextResolver, HOST_PLUGIN_DELEGATION_UNAVAILABLE } f
 import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { interactionRef } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
+import { createHostPluginHostRequests } from './pluginHostRequestCore.js';
 
 const HOLD_MESSAGE = 'HOST_PROFILE_IN_USE_BY_DESKTOP: query fixture hold';
 const silentLog = {
@@ -366,7 +369,7 @@ async function createQueryRuntimeFixture(
   };
 }
 
-test('host-request routes control-points and org-im-status and fails closed on unsupported host kinds', async t => {
+test('host-request routes control-points, org-im-status and resource-usage and fails closed on unsupported host kinds', async t => {
   const f = await createQueryRuntimeFixture(t);
   t.after(() => setOrgImLaneSource('wecom', null));
   const page = f.pages.get('query-full')!;
@@ -431,10 +434,15 @@ test('host-request routes control-points and org-im-status and fails closed on u
   assert.equal(mediaInvalid.ok, false);
   assert.equal(mediaInvalid.errorCode, 'INVALID_REQUEST');
 
-  await assert.rejects(
+  const [usage, sameSample] = await Promise.all([
     page.send('send', { type: 'host-request', kind: 'resource-usage' }),
-    /UNSUPPORTED_CAPABILITY/,
-  );
+    page.send('send', { type: 'host-request', kind: 'resource-usage' }),
+  ]) as GhostResourceUsageResult[];
+  assert.equal(usage!.ok, true);
+  assert.ok(usage!.machine.memoryTotalBytes! > 0);
+  assert.ok(usage!.machine.cpuLogicalCores! > 0);
+  assert.deepEqual({ plugin: usage!.plugin, gpu: usage!.gpu }, { plugin: { memoryBytes: null, cpuPercent: null }, gpu: { memoryBytes: null } });
+  assert.equal(sameSample!.capturedAt, usage!.capturedAt);
   await assert.rejects(
     page.send('send', { type: 'host-request', kind: 'unknown-host-kind' }),
     /INVALID_PARAMS/,
@@ -1313,6 +1321,39 @@ test('tasks-request serves own tasks, runs, messages, and single-writer setHidde
   assert.equal(imDenied.ok, false);
   assert.equal(imDenied.error.code, 'PERMISSION_DENIED');
 
+  const imCaps = await pageA.send('send', { type: 'tasks-request', kind: 'capabilities' }) as { data: Record<string, unknown> };
+  assert.deepEqual(
+    ['imProjects', 'imProjectOverrides', 'imProjectRestore', 'companionImLanes'].map(flag => imCaps.data[flag]),
+    [false, false, false, false],
+  );
+  const receiptCount = () => (f.db.prepare('SELECT COUNT(*) AS n FROM plugin_task_requests').get() as { n: number }).n;
+  const receiptsBeforeIm = receiptCount();
+  const projects = 'Shared IM projects are unavailable on this Host';
+  const lanes = 'IM task lanes are unavailable on this Host';
+  const lane = { botId: 'bot-1', routeKey: 'chat-1' };
+  const imRequests: Array<[Record<string, unknown>, string]> = [
+    [{ kind: 'imProjects' }, projects],
+    [{ kind: 'imProjectConfig', imProject: 'chat' }, projects],
+    [{ kind: 'confirmImPermission', imProject: 'chat', permissionMode: 'bypassPermissions', conversation: { label: 'Team', kind: 'group' } }, projects],
+    [{ kind: 'followImProject', taskId: 'ptask-1', expectedRevision: 1, imProject: 'chat' }, projects],
+    [{ kind: 'listBindings' }, lanes],
+    [{ kind: 'setPairingCandidates', candidates: [] }, lanes],
+    [{ kind: 'reportStatus', botId: 'bot-1', status: 'connected' }, lanes],
+    [{ kind: 'ensureLane', ...lane, chatType: 'direct' }, lanes],
+    [{ kind: 'listLanes', botId: 'bot-1' }, lanes],
+    [{ kind: 'archiveLane', ...lane, expectedRevision: 1 }, lanes],
+    [{ kind: 'resetLane', ...lane, expectedRevision: 1 }, lanes],
+    [{ kind: 'setLaneModel', ...lane, expectedRevision: 1, route: 'plugin-default' }, lanes],
+  ];
+  for (const [request, message] of imRequests) {
+    assert.deepEqual(
+      await pageA.send('send', { type: 'tasks-request', ...request }),
+      { ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message, retryable: false } },
+      String(request.kind),
+    );
+  }
+  assert.equal(receiptCount(), receiptsBeforeIm);
+
   const archiveUnsupported = await pageA.send('send', { type: 'tasks-request', kind: 'archive', taskId: 'ptask-1' }) as {
     ok: boolean; error: { code: string };
   };
@@ -1481,6 +1522,7 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
     availableGhosts: () => [ghost()],
     readOrgImLane: () => null,
     sendToPlugin: (_id, payload) => { pushed.push(payload); return true; },
+    hostRequests: createHostPluginHostRequests({ media: () => null, machineStatus: () => Promise.reject(new Error('unused')), warn() {} }),
     observe: {
       async projectTasks(_project, assertAuthorized) {
         observeStarted();
