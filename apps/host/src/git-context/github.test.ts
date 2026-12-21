@@ -302,6 +302,32 @@ test('setup preserves legacy and SSO options and refuses login after an awaited 
   assert.equal(loginCount, 0);
 });
 
+test('setup completion resets cached pull request account selection', deadline, async t => {
+  const artifact = ghArtifact(process.platform, process.arch);
+  assert.ok(artifact);
+  const host = await fixture(t, {
+    async prepareProfile(profile) {
+      const record = toolInstallRecordPath(path.join(profile, 'managed-tools'), artifact);
+      const generation = '00000000-0000-0000-0000-000000000002';
+      const binary = path.join(path.dirname(record), generation, ...artifact.executable.split('/'));
+      await fs.mkdir(path.dirname(binary), { recursive: true });
+      await fs.writeFile(binary, '#!/bin/sh\nexit 0\n');
+      await fs.chmod(binary, 0o755);
+      await fs.writeFile(record, JSON.stringify({ sha256: artifact.sha256, generation }));
+    },
+  });
+  const connected = Promise.withResolvers<void>();
+  const invalidate = t.mock.method(host.github.pulls, 'invalidateStatuses', () => connected.resolve());
+  assert.deepEqual(await host.invoke(channel('setup:start')), {
+    status: 200, ok: true, result: { phase: 'checking' },
+  });
+  await connected.promise;
+  assert.equal(invalidate.mock.callCount(), 1);
+  assert.deepEqual(await host.invoke(channel('setup:status')), {
+    status: 200, ok: true, result: { phase: 'connected' },
+  });
+});
+
 test('app browser callback keeps its grant in the initiating owner store and rejects unsafe install URLs', deadline, async t => {
   const records = new Map<string, string>();
   const requests: string[] = [];
