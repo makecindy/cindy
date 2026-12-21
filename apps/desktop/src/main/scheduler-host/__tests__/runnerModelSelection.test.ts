@@ -298,6 +298,7 @@ function createRunnerHarness(
   const notifier: Notifier = { notify: vi.fn(async () => undefined) };
   const logger = createLogger();
   const runner = new MakerScheduleRunner({
+    readSessionRuntimeProfile: async () => null,
     maker,
     bootstrapSession: opts.bootstrapSession,
     resolveBillingFallback: opts.resolveBillingFallback,

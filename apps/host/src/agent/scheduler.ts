@@ -103,6 +103,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   commitBoundModelGroupDecision: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
+  readSessionRuntimeProfile: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readSessionRuntimeProfile']>;
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
   }): Promise<void>;
@@ -338,6 +339,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return result;
           },
           readAutoReviewHistory: ports.readAutoReviewHistory,
+          readSessionRuntimeProfile: ports.readSessionRuntimeProfile,
           async acquirePendingAgentSwitch(sessionId, signal, selection, scheduledModelOverride) {
             if (selection) {
               throw new Error('Bound scheduled model selection must be rejected before saving');

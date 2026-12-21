@@ -188,6 +188,7 @@ test('Node Host hibernates managed worktree, blocks under profileHold, and auto-
   });
   const enqueuedPrompts: Array<{ sessionId: string; prompt: string }> = [];
   const hostScheduler = createHostScheduler({
+    readSessionRuntimeProfile: async () => null,
     readyWaitMs: 50,
     profileHold: () => (held ? 'desktop-active' : null),
     workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
@@ -615,6 +616,7 @@ test('Node Host reports gone for a missing unowned managed worktree and falls ba
   });
   const enqueuedPrompts: Array<{ sessionId: string; prompt: string }> = [];
   const hostScheduler = createHostScheduler({
+    readSessionRuntimeProfile: async () => null,
     readyWaitMs: 50,
     profileHold: () => null,
     workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),

@@ -177,6 +177,7 @@ function createRunnerHarness(session: Session, extraDeps: Partial<MakerScheduleR
   } as unknown as Maker;
   const actualMaker = extraDeps.maker ?? maker;
   const runner = new MakerScheduleRunner({
+    readSessionRuntimeProfile: async () => null,
     maker,
     getDb: () => ({}) as never,
     notifier,

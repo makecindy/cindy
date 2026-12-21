@@ -78,6 +78,7 @@ async function setupHostFixture(t: test.TestContext, options: {
     const createdSessions: Array<{ id: string; workingDir: string }> = [];
     const queuedPrompts: Array<{ sessionId: string; text: string }> = [];
     const hostScheduler = createHostScheduler({
+      readSessionRuntimeProfile: async () => null,
       profileHold: () => held,
       profileHoldGeneration: () => holdGeneration,
       workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
@@ -347,6 +348,7 @@ test('Host wakes bound session in fallback without mkdir when pre-run hook exits
     recyclePiRuntimeIfResourcesDrifted: async () => false,
   };
   const runtime = createHostScheduler({
+    readSessionRuntimeProfile: async () => null,
     profileHold: () => null,
     profileHoldGeneration: () => 0,
     workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
@@ -480,6 +482,7 @@ test('Host real createInputQueue assembly recovers missing non-managed dir on fr
   t.after(() => inputQueue.dispose());
 
   const hostScheduler = createHostScheduler({
+    readSessionRuntimeProfile: async () => null,
     profileHold: inputQueue.profileHoldReason,
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
@@ -613,6 +616,7 @@ test('Host decouples cwd-independent PR gate hooks from missing bound workdirs w
     recyclePiRuntimeIfResourcesDrifted: async () => false,
   };
   const runtime = createHostScheduler({
+    readSessionRuntimeProfile: async () => null,
     profileHold: () => null,
     profileHoldGeneration: () => 0,
     workingDirectory: hostSchedulerWorkingDirectoryPorts(() => workingDirectory),
