@@ -2957,8 +2957,6 @@ export class PiAgent extends BaseAgent {
       !explicitlyRequestedGateway && !nativeResolveFailed &&
       initialProvider === PI_PROVIDER_ID && !gatewayApiByModel.has(opts.model) &&
       authProviderId === 'openai' &&
-      // A cold resume cannot use an empty gateway. A failed native lookup,
-      // however, does not establish that the saved subscription model is gone.
       (gatewayApiByModel.size === 0 || (!opts.resumeSessionId && await opts.isNewMakerTask?.()))
     ) {
       throw new Error(`Model '${opts.model}' is unavailable in the current Pi catalog. Choose a different model for this task.`);

@@ -369,8 +369,6 @@ describe("Pi provider-aware model routing", () => {
     await restored.close();
   });
 
-  // #13899, unit: cold launches have no live provider to validate the saved
-  // selection. Exercise the catalog check before spawn and actual resume dispatch.
   describe('cold subscription routing', () => {
     const model = 'chatgpt/gpt-6.2-sol';
     function coldAgent(route: 'missing' | 'absent' | 'failed' | 'retained' | 'alias') {
