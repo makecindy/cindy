@@ -4928,10 +4928,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         });
       };
       const localRemoteChoice = !isDeviceLinkDraft && !effectiveRemoteHostId && selection.agentDevice;
-      const keepModelTaskOnly = !localRemoteChoice && !effectiveRemoteHostId && (
-        (localAlternate && localAlternate.recentScope !== 'effort-only') || (!usesDeviceCatalog && localModelIssue)
-      );
-      if (keepModelTaskOnly || selection.fromRecent) {
+      if (selection.fromRecent) {
         if (localAlternate?.agentDevice) {
           setDlSel(null);
           dlSeedKeyRef.current = null;
@@ -4951,9 +4948,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           },
           fast: selection.fast,
           favoriteUid: selection.favoriteUid,
-          ...(selection.fromRecent && { recentScope: keepModelTaskOnly ? 'task-only-model' : 'effort-only' }),
+          recentScope: 'effort-only',
         });
-        if (keepModelTaskOnly) return;
       } else {
         setAlternateModel(null);
       }
@@ -5145,7 +5141,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [
       draft.vendor,
       localAlternate,
-      localModelIssue,
       dataOwnerGeneration,
       setAlternateModel,
       forgetRemoteAlternateDraftModel,
@@ -10340,9 +10335,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       usesDeviceCatalog ? undefined : handleRememberedEffortChange
                     }
                   />
-                  {!newGoalOpen && (localModelIssueText || (localAlternate && !localAlternate.agentDevice)) && (
+                  {!newGoalOpen && (localModelIssueText || (localAlternate?.recentScope && !localAlternate.agentDevice)) && (
                     <p role="status" className="mt-2 px-3 text-12 text-[var(--text-secondary)]">
-                      {localModelIssueText ?? t('ccAgent.draft.savedModel.thisTaskOnly')}
+                      {localModelIssueText ?? t('ccAgent.draft.savedModel.recentEffortOnly')}
                     </p>
                   )}
                   {!newGoalOpen && isRemoteProjectDraft && pendingWorkdirModelRestore && retryAvailableAgents && (

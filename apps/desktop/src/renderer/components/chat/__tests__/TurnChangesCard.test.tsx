@@ -272,6 +272,57 @@ describe('TurnChangesCard file actions', () => {
     expect(screen.queryByRole('button', { name: 'chat.turnChanges.undoAria' })).toBeNull();
   });
 
+  it('renders routine partial notes calmly and reserves warning styling for capture failures', () => {
+    const view = render(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: false,
+          incompleteReasons: ['outside-workspace'],
+        }}
+      />,
+    );
+
+    const routineNote = screen.getByText('chat.turnChanges.outsideWorkingDirectory').parentElement!;
+    expect(routineNote.className).toContain('text-[var(--text-secondary)]');
+    expect(routineNote.className).not.toContain('text-[var(--warning-fg)]');
+    expect(routineNote.querySelector('svg')).toBeNull();
+
+    view.rerender(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: true,
+          incompleteReasons: ['outside-workspace'],
+        }}
+      />,
+    );
+
+    const undoNote = screen.getByText('chat.turnChanges.partialReversible').parentElement!;
+    expect(undoNote.className).toContain('text-[var(--text-secondary)]');
+    expect(undoNote.querySelector('svg')).toBeNull();
+
+    view.rerender(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: false,
+          incompleteReasons: ['turn-failed'],
+        }}
+      />,
+    );
+
+    const failureNote = screen.getByText('chat.turnChanges.partial').parentElement!;
+    expect(failureNote.className).toContain('text-[var(--warning-fg)]');
+    expect(failureNote.querySelector('svg')).toBeTruthy();
+  });
+
   it('explains outside-workspace changes for both zero-file and partial recorded cards', () => {
     const view = render(
       <TurnChangesCard

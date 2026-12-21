@@ -3545,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "未能擇備份目錄，請再試",
         "dbSlimmingScanFailed": "未能掃描資料庫，請再試",
         "dbSlimmingScheduleFailed": "未能安排資料庫清理，請重掃後再試",
+        "dbSlimmingRestartRefused": "此番未能重啟以清理資料庫，資料未易，請稍後再試",
         "dbSlimmingBackupMissing": "未見最近一次清理備份",
         "dbSlimmingBackupOpenFailed": "未能啟清理備份之處，請再試",
         "dbSlimmingReportTasks": "將清軟刪除差事 {{deleted}} 件、封存差事 {{archived}} 件",
@@ -3585,6 +3586,8 @@
         "cancelButton": "罷",
         "confirmCleanup": "清 {{size}}",
         "confirmCleanupNoSize": "清之",
+        "cleanupProtectionUnavailable": "未能查明諸檔所用，暫緩清理。請稍後再試。",
+        "cleanupInterrupted": "未明諸檔所用，清理已止。已騰出 {{size}}，略過 {{skipped}} 項。請稍後再試。",
         "cleanupDoneToast": "已釋 {{size}}",
         "cleanupFailed": "清理未成",
         "cleanupResult": "清理已畢，釋 {{size}}；{{skipped}} 項因狀態有變，已安然略過",
@@ -20938,10 +20941,10 @@
       "savedModel": {
         "loading": "方連所擇模型…",
         "checkFailed": "未能察所擇模型",
-        "engine": "所擇引擎不可用，請為此務另擇模型",
-        "source": "所擇來源不可用，請為此務另擇模型",
-        "model": "所擇模型不可用，請為此務另擇模型",
-        "thisTaskOnly": "所擇模型僅用於此務"
+        "engine": "所擇引擎不可用，請另擇模型",
+        "source": "所擇來源不可用，請另擇模型",
+        "model": "所擇模型不可用，請另擇模型",
+        "recentEffortOnly": "舊思考深度僅用於此務"
       },
       "deviceStillLoading": "遠端裝置猶方載，請稍候",
       "remoteDefaultsLoadFailed": "不能讀遠端裝置之配置。請察連線，Cindy 方再試。",
@@ -23249,6 +23252,7 @@
       }
     },
     "deadline": {
+      "retention": "期滿七日，自動清除此項及執行記錄，所繫任務仍存。若有未閱之敗報，暫緩清理。",
       "label": "截止時刻",
       "clear": "清除",
       "hint": "留空則不限。時依 {{timezone}}；屆期不再自動運行，已啟者仍可完成。",
