@@ -3624,6 +3624,8 @@
         "cancelButton": "Abbrechen",
         "confirmCleanup": "{{size}} bereinigen",
         "confirmCleanupNoSize": "Bereinigen",
+        "cleanupProtectionUnavailable": "Cindy konnte nicht prüfen, welche Dateien noch verwendet werden. Versuche die Bereinigung später erneut.",
+        "cleanupInterrupted": "Bereinigung gestoppt. Cindy konnte nicht prüfen, welche Dateien noch verwendet werden. Freigegeben: {{size}}. Übersprungen: {{skipped}}. Versuche es später erneut.",
         "cleanupDoneToast": "{{size}} freigegeben",
         "cleanupFailed": "Bereinigung fehlgeschlagen",
         "cleanupResult": "Bereinigung abgeschlossen, {{size}} freigegeben; {{skipped}} Elemente wurden sicher übersprungen, da sich ihr Status geändert hat",

@@ -3621,6 +3621,8 @@
         "cancelButton": "Batal",
         "confirmCleanup": "Bersihkan {{size}}",
         "confirmCleanupNoSize": "Bersihkan",
+        "cleanupProtectionUnavailable": "Cindy tidak dapat memeriksa file yang masih digunakan. Coba bersihkan lagi nanti.",
+        "cleanupInterrupted": "Pembersihan dihentikan karena Cindy tidak dapat memeriksa file yang masih digunakan. Ruang yang dikosongkan {{size}}, {{skipped}} item dilewati. Coba lagi nanti.",
         "cleanupDoneToast": "{{size}} dibebaskan",
         "cleanupFailed": "Pembersihan gagal",
         "cleanupResult": "Pembersihan selesai, {{size}} dibebaskan; {{skipped}} item dilewati dengan aman karena statusnya berubah",
