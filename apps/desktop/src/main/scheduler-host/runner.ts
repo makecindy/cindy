@@ -561,7 +561,7 @@ export interface SchedulerRunnerRuntime {
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
   rewindPersistedUserMessageAfterClear: typeof import('../localDb/ipc/messages.js').rewindPersistedUserMessageAfterClear;
   getSessionRowSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionRowSnapshot;
-  getLocalCodexRuntime?(sessionId: string): LocalCodexRuntime;
+  getLocalCodexRuntime(sessionId: string): LocalCodexRuntime;
   getSessionFsSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionFsSnapshot;
   touchUserSendInDb: typeof import('../localDb/ipc/sessions.js').touchUserSendInDb;
   wireSessionToIpc: typeof import('../maker-ipc/register.js').wireSessionToIpc;
@@ -4322,8 +4322,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (!schedule.targetSessionId || target.agentKind !== 'codex' || target.agentDeviceId || target.remoteHostId ||
       hasScheduledModelOverride(schedule) || schedule.modelGroup?.trim() || schedule.modelAgentKind ||
       schedule.modelAgentDeviceId !== undefined) return undefined;
-    const active = this.runtime.getLocalCodexRuntime?.(schedule.targetSessionId);
-    return active?.model && active.providerId === providerId ? active : undefined;
+    const active = this.runtime.getLocalCodexRuntime(schedule.targetSessionId);
+    return active.model && active.providerId === providerId ? active : undefined;
   }
 
   private async applyQueuedHeartbeatRouting(
