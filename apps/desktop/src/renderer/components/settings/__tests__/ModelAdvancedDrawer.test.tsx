@@ -678,6 +678,50 @@ describe('model advanced editor', () => {
     }
   });
 
+  it('uses server interface specs ahead of the bundled MiniMax subscription fallback', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const registry = BUNDLED_CATALOG.modelRegistry!;
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { codex: {
+        ...providerPresetOAuthRuntimes(preset).codex!,
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }, { modelRegistry: { ...registry, interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+      profile.id === 'minimax-cn-openai-responses'
+        ? { ...profile, defaults: { maxOutputTokens: 131_072, supportsImageInput: false } }
+        : profile,
+    ) } }), connected: true };
+    const model = source.models.codex![0];
+    expect(model).toMatchObject({ contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false });
+    render(drawer(model, model.defaultEffort, model.efforts, source));
+    expect(screen.getByText('131,072', { exact: true })).toBeTruthy();
+    expect(screen.queryByText(/modalities\.image/)).toBeNull();
+  });
+
+  it('shows subscription specs for Claude Code with an explicit Messages path', () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const agent = 'claude-code';
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: {
+        ...providerPresetOAuthRuntimes(preset)[agent]!,
+        requestPath: '/v1/messages',
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }), connected: true };
+    const model = source.models[agent]![0];
+    expect(source.routing[agent]?.wireProtocol).toBeUndefined();
+    render(<ModelAdvancedDrawer
+      provider={source} row={{ id: model.id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(screen.getByText('524,288', { exact: true })).toBeTruthy();
+  });
+
   it('does not display metered model specs or prices for a Kimi Code connection', () => {
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
     const endpoint = preset.runtimes.codex!;

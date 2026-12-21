@@ -1,4 +1,4 @@
-import { miniMaxPlanModelMetadata, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
+import { catalogModelMetadata, defaultWireProtocol, miniMaxPlanModelMetadata, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { resolveSubscriptionPlanPreset } from '../../../shared/subscriptionPlanRoute';
 
@@ -12,12 +12,13 @@ export function subscriptionPlanModelDetails(provider: ProviderView, agent: Agen
   if (candidate === undefined) return undefined;
   const routing = provider.routing[agent];
   const route = model.userModelConfig?.route ?? model.route;
+  const miniMaxPlan = candidate?.miniMax && routing && miniMaxPlanModelMetadata(model.id, provider.auth.oauth, route ?? {
+    baseUrl: routing.upstream, wireProtocol: routing.wireProtocol ?? defaultWireProtocol(agent), requestPath: routing.requestPath,
+  });
   const declared = candidate?.miniMax
-    ? routing && miniMaxPlanModelMetadata(model.id, provider.auth.oauth, route ?? {
-      baseUrl: routing.upstream, wireProtocol: routing.wireProtocol, requestPath: routing.requestPath,
-    })
+    ? miniMaxPlan ? catalogModelMetadata(model) : undefined
     : candidate?.runtime.models.find(item => item.id === model.id);
-  const reported = model.userModelConfig?.discoveredMetadata;
+  const reported = miniMaxPlan ? undefined : model.userModelConfig?.discoveredMetadata;
   const isKimiCode = candidate?.preset.id === 'moonshot-kimi-code';
   const kimiProductMax = isKimiCode ? kimiCodeMaxContext.get(model.id) : undefined;
   return {

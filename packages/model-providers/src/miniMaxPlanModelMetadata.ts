@@ -4,11 +4,6 @@ import type { OAuthProviderDescriptor } from './types.js';
 
 const chinaPlanOAuth = providerPresetOAuth('minimax-cn')!;
 
-// The China M Plan and Token Plan keep these IDs as aliases of M3.1 Flash.
-// https://platform.minimaxi.com/docs/faq/models.md
-// https://platform.minimaxi.com/docs/guides/text-models-matrix.md
-// https://platform.minimaxi.com/docs/api-reference/text-chat-anthropic.md
-// https://platform.minimaxi.com/docs/m-plan/codex.md (512K = 524288)
 const m31Flash: Readonly<ModelMetadata> = {
   contextWindow: 1_000_000,
   contextWindowMax: 1_000_000,
