@@ -296,6 +296,12 @@ export class UsageTracker {
     return this.currentTurnSegments.map((segment) => ({ ...segment }));
   }
 
+  settleStreamContext(segmentId: string): void {
+    const index = this.currentTurnSegmentIndex.get(segmentId);
+    if (index === undefined) return;
+    this.updateSegmentContext(index, this.currentTurnSegments[index]!, this.confirmedStreamPrompts.get(segmentId));
+  }
+
   endTurn(turnUsage?: {
     inputTokens: number;
     outputTokens: number;

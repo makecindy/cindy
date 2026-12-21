@@ -202,6 +202,8 @@ function settleMainRequest(ctx: TranslateContext): void {
   if (open.sawAssistant && !mainActiveSegmentHasOutput(ctx)) {
     noteClaudeParentStreamedOutputIncomplete(ctx.rt.generation);
   }
+  const segmentId = ctx.rt.activeUsageSegmentByParent.get(CLAUDE_MAIN_USAGE_PARENT);
+  if (segmentId) ctx.tracker.settleStreamContext(segmentId);
   ctx.rt.activeUsageSegmentByParent.delete(CLAUDE_MAIN_USAGE_PARENT);
   ctx.rt.mainOpenRequest = null;
 }
@@ -247,6 +249,15 @@ function liveParentOutputTokens(
     return Math.max(0, resultOutput);
   }
   return mainOutput;
+}
+
+function shouldUpdateProvisionalContext(
+  ctx: TranslateContext,
+  input: number,
+  cacheRead: number,
+  cacheCreate: number,
+): boolean {
+  return !ctx.rt.mainOpenRequest || cacheRead > 0 || cacheCreate > 0 || input >= ctx.tracker.snapshot().contextTokens;
 }
 
 function ccLiveStatus(
@@ -1636,7 +1647,10 @@ function handleAssistant(
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: hasCompleteUsageSnapshot,
         },
-        { updateContext: !parentToolUseId, streamPrompt: 'provisional' },
+        {
+          updateContext: !parentToolUseId && shouldUpdateProvisionalContext(ctx, dIn, dCacheRead, dCacheCreate),
+          streamPrompt: 'provisional',
+        },
       );
     }
   }
@@ -1954,7 +1968,12 @@ function handleStreamEvent(
         cacheCreateTokens: usage.cache_creation_input_tokens ?? undefined,
         ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
         complete: hasCompleteUsageSnapshot,
-      }, { updateContext: !parentToolUseId, streamPrompt: hasCompleteUsageSnapshot ? 'final' : 'provisional' });
+      }, {
+        updateContext: !parentToolUseId && (
+          hasCompleteUsageSnapshot || shouldUpdateProvisionalContext(ctx, dIn, dCacheRead, dCacheCreate)
+        ),
+        streamPrompt: hasCompleteUsageSnapshot ? 'final' : 'provisional',
+      });
       if (parentToolUseId) noteClaudeSubagent(ctx.rt.generation);
       else {
         if (ctx.tracker.getTurnUsage().output > previousOutput) {
@@ -2047,7 +2066,10 @@ function handleStreamEvent(
           cacheCreateTokens: dCacheCreate,
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: false,
-        }, { updateContext: !parentToolUseId, streamPrompt: 'provisional' });
+        }, {
+          updateContext: !parentToolUseId && shouldUpdateProvisionalContext(ctx, dIn, dCacheRead, dCacheCreate),
+          streamPrompt: 'provisional',
+        });
       }
     }
 
@@ -2247,6 +2269,7 @@ function handleResult(
     ctx.turn.apiCalls > 0 &&
     turnUsageDeltaAllZero;
 
+  settleMainRequest(ctx);
   const resultError = typeof msg.result === 'string' ? msg.result : '';
   const pendingError = ctx.turn.pendingApiError?.message ?? '';
   const isContextOverflowTurn = Boolean(msg.is_error) && !ctx.turn.interruptRequested
@@ -2287,7 +2310,6 @@ function handleResult(
     (knownCacheBaseline && resultUsage?.cacheReadTokens !== undefined && resultUsage.cacheCreateTokens !== undefined));
   const finalTextForLogs = msg.is_error ? redactSensitiveText(finalText) : finalText;
 
-  settleMainRequest(ctx);
   finalizeClaudeGeneration(ctx.rt.generation);
   const liveTurnOutput = liveParentOutputTokens(
     ctx,

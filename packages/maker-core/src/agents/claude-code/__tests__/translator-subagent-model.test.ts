@@ -64,6 +64,52 @@ async function collect(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): 
 
 describe('Claude Code request context at settlement', () => {
   it.each([
+    { input: 398_696, read: 393_728 },
+    { input: 175_000, read: 0 },
+  ])('keeps the previous context until the streamed prompt settles ($read cached)', async ({ input, read }) => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const stream = (event: object) => translateSdkMessage({ type: 'stream_event', event }, queue, ctx);
+    ctx.tracker.setContextWindow(1_048_576);
+    ctx.tracker.ingestApiCallUsage({ inputTokens: 377_476, cacheReadTokens: 376_320, outputTokens: 2 });
+    ctx.tracker.endTurn();
+
+    const message = { id: 'next', usage: { input_tokens: 189_510, cache_read_input_tokens: 0, output_tokens: 0 } };
+    stream({ type: 'message_start', message });
+    translateSdkMessage({ type: 'assistant', message: { ...message, content: [{ type: 'text', text: 'ok' }] } }, queue, ctx);
+    stream({ type: 'message_delta', usage: { output_tokens: 1 } });
+    stream({ type: 'message_delta', usage: { input_tokens: input, cache_read_input_tokens: read, output_tokens: 2 } });
+
+    const events = await collect(queue);
+    const statuses = events.filter(event => event.type === 'status').map(event => event.data);
+    expect(statuses).toMatchObject([
+      { contextTokens: 753_796 },
+      { contextTokens: 753_796 },
+      { contextTokens: input + read },
+    ]);
+    expect(ctx.tracker.getTurnUsage()).toEqual({ input, cacheRead: read, cacheCreate: 0, output: 2 });
+    expect(ctx.tracker.getTurnUsageSegments()).toHaveLength(1);
+  });
+
+  it('uses the last main prompt at stream end when only output deltas arrive', async () => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const stream = (event: object) => translateSdkMessage({ type: 'stream_event', event }, queue, ctx);
+    stream({ type: 'message_start', message: { id: 'first', usage: { input_tokens: 500 } } });
+    stream({ type: 'message_delta', usage: { input_tokens: 500, cache_read_input_tokens: 200, output_tokens: 1 } });
+    stream({ type: 'message_stop' });
+    stream({ type: 'message_start', message: { id: 'next', usage: { input_tokens: 120 } } });
+    stream({ type: 'message_delta', usage: { output_tokens: 2 } });
+    stream({ type: 'message_stop' });
+    translateSdkMessage({ type: 'result', result: 'ok', num_turns: 2, usage: {
+      input_tokens: 620, cache_read_input_tokens: 200, output_tokens: 3,
+    } }, queue, ctx);
+
+    const events = await collect(queue);
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: 120 });
+  });
+
+  it.each([
     { name: 'missing read', fields: {}, expected: 498069 },
     { name: 'null read', fields: { cache_read_input_tokens: null }, expected: 498069 },
     { name: 'known zero', fields: { cache_read_input_tokens: 0 }, expected: 277 },
