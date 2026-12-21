@@ -1382,6 +1382,7 @@
     "readyHandoff": "Prête : {{harness}} prend le relais ; changez à tout moment",
     "cancelled": "Arrêtée avant l’importation",
     "stop": "Arrêter",
+    "stopFailed": "Impossible d’arrêter l’importation. Vérifiez la connexion et réessayez.",
     "queued": "En attente",
     "copy": "Copie de l’historique original",
     "verify": "Vérification de la reprise",

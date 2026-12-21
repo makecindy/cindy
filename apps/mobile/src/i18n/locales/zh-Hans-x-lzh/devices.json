@@ -1374,6 +1374,7 @@
     "progressTitle_other": "方纳差事 {{count}}",
     "background": "可阖此板，纳事于机上续行。",
     "stop": "止",
+    "stopFailed": "此纳未能止，请察连接后再试",
     "done": "毕",
     "queued": "待次",
     "copy": "方录原始记录",

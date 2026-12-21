@@ -136,10 +136,19 @@ interface Candidate {
 interface ScanData { kind: 'scan'; total: number; candidates: Candidate[]; hiddenTotal: number }
 interface JobItem { key: string; source: ImportSourceKey; title: string; status: string; step: string | null; messagesWritten: number; mode: string | null; harness: string | null; harnessLabel?: string | null; issue: string | null; sessionId: string | null }
 interface JobData { kind: 'job'; requestId: string; status: string; items: JobItem[] }
+interface StopState { sentFor: string | null; failedFor: string | null }
 
 function blockData(raw: unknown): unknown {
   const blocks = (raw as { blocks?: Array<{ primitive?: string; data?: unknown }> } | null)?.blocks;
   return blocks?.find(b => b.primitive === PRIMITIVE)?.data;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function cancelRefused(response: unknown): boolean {
+  return isRecord(response) && isRecord(response.result) && response.result.cancelled === false;
 }
 
 export function ImportSourceMarkNative({ source, color, size = iconSize.md }: { source: ImportSourceKey; color: string; size?: number }) {
@@ -170,6 +179,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [stopState, setStopState] = useState<StopState>({ sentFor: null, failedFor: null });
   const alive = useRef(true);
 
   useEffect(() => {
@@ -262,7 +272,21 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     }
   };
 
-  const stop = () => { if (job) void invokeRemoteResourceAction(invoke, { deviceId, deviceName }, { collectionId: COLLECTION, actionId: 'cancel', input: { requestId: job.requestId } }, i18n.language).catch(() => undefined); };
+  const stop = async () => {
+    if (!job) return;
+    const requestId = job.requestId;
+    const fail = () => {
+      if (!alive.current) return;
+      setStopState(current => (current.sentFor === requestId ? { sentFor: null, failedFor: requestId } : current));
+    };
+    setStopState({ sentFor: requestId, failedFor: null });
+    try {
+      const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, { collectionId: COLLECTION, actionId: 'cancel', input: { requestId } }, i18n.language);
+      if (cancelRefused(response)) fail();
+    } catch {
+      fail();
+    }
+  };
   const done = () => {
     invalidateSessionImportDevice(deviceId);
     setJob(undefined);
@@ -284,10 +308,13 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const count = (s: string) => job?.items.filter(it => it.status === s).length ?? 0;
   const order: Record<string, number> = { action: 0, failed: 1, cancelled: 2, ready: 3 };
   const jobItems = job ? (running ? job.items : [...job.items].sort((a, b) => (order[a.status] ?? 4) - (order[b.status] ?? 4))) : [];
+  const stopping = !!job && running && stopState.sentFor === job.requestId;
+  const stopFailed = !!job && running && stopState.failedFor === job.requestId;
 
   const footer = job ? <View style={styles.footer}>
     {running ? <Text style={styles.note}>{tr('background')}</Text> : null}
-    <MainWindowActionButton grow action={running ? { label: tr('stop'), onPress: stop, testID: 'sessionImport.stop' } : { label: tr('done'), tone: 'primary', onPress: done, testID: 'sessionImport.done' }} />
+    <MainWindowActionButton grow action={running ? { label: tr('stop'), busy: stopping, disabled: stopping, onPress: () => void stop(), testID: 'sessionImport.stop' } : { label: tr('done'), tone: 'primary', onPress: done, testID: 'sessionImport.done' }} />
+    {stopFailed ? <Text accessibilityRole="alert" style={styles.note}>{tr('stopFailed')}</Text> : null}
   </View> : scan && scan.candidates.length > 0 ? <View style={styles.footer}>
     {confirming ? <Text style={styles.note}>{tr('confirmBody', { count: picked.length, size: formatSize(pickedBytes) })}</Text> : picked.length > 0 ? <Text style={styles.note}>{tr('selected', { count: picked.length, size: formatSize(pickedBytes) })}</Text> : null}
     <MainWindowActionButton grow action={{ label: picked.length ? tr('importCount', { count: picked.length }) : tr('import'), tone: 'primary', busy, disabled: !online || busy || picked.length === 0, onPress: () => void start(), testID: 'sessionImport.start' }} />

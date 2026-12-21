@@ -1382,6 +1382,7 @@
     "readyHandoff": "Pronta — {{harness}} continua; você pode mudar a qualquer momento",
     "cancelled": "Interrompida antes da importação",
     "stop": "Parar",
+    "stopFailed": "Não foi possível parar a importação. Verifique a conexão e tente novamente.",
     "queued": "Aguardando",
     "copy": "Copiando o histórico original",
     "verify": "Verificando se é possível continuar",

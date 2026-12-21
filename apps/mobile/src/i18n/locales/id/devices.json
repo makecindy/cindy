@@ -1374,6 +1374,7 @@
     "progressTitle_other": "Mengimpor {{count}} tugas",
     "background": "Panel ini bisa ditutup; impor tetap berjalan di komputer.",
     "stop": "Hentikan",
+    "stopFailed": "Impor tidak bisa dihentikan. Periksa koneksi lalu coba lagi.",
     "done": "Selesai",
     "queued": "Menunggu",
     "copy": "Menyalin riwayat asli",

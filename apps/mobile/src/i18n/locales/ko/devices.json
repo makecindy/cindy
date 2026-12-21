@@ -1374,6 +1374,7 @@
     "progressTitle_other": "작업 {{count}}개 가져오는 중",
     "background": "이 패널을 닫아도 가져오기는 컴퓨터에서 계속됩니다.",
     "stop": "중지",
+    "stopFailed": "가져오기를 중지하지 못했습니다. 연결을 확인한 뒤 다시 시도하세요.",
     "done": "완료",
     "queued": "대기 중",
     "copy": "원본 기록 복사 중",

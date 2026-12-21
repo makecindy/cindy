@@ -1374,6 +1374,7 @@
     "progressTitle_other": "Importing {{count}} sessions",
     "background": "You can close this panel. Importing continues on the computer.",
     "stop": "Stop",
+    "stopFailed": "Couldn’t stop the import. Check the connection and try again.",
     "done": "Done",
     "queued": "Waiting",
     "copy": "Copying the original history",

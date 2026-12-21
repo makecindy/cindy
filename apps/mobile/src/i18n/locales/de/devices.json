@@ -1368,6 +1368,7 @@
     "readyHandoff": "Bereit – {{harness}} übernimmt; Wechsel jederzeit möglich",
     "cancelled": "Vor dem Import gestoppt",
     "stop": "Stoppen",
+    "stopFailed": "Der Import konnte nicht gestoppt werden. Prüfe die Verbindung und versuch es erneut.",
     "queued": "Wartet",
     "copy": "Originalverlauf wird kopiert",
     "verify": "Fortsetzung wird geprüft",

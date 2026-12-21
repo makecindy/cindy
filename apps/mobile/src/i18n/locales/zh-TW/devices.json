@@ -1374,6 +1374,7 @@
     "progressTitle_other": "正在匯入 {{count}} 個任務",
     "background": "可以關掉這個面板，匯入會在電腦上繼續。",
     "stop": "停止",
+    "stopFailed": "沒能停下這次匯入，請檢查連線後重試",
     "done": "完成",
     "queued": "等待中",
     "copy": "正在複製原始記錄",
