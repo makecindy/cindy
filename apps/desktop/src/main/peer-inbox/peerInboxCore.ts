@@ -247,10 +247,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   }
 
   const handlesHere = () => Boolean(settings?.enabled && settings.thisDevice && settings.deviceId === settings.thisDevice);
-  const canProcessHere = () => Boolean(settings?.thisDevice);
+  const canProcessHere = () => Boolean(settings?.enabled && settings.thisDevice);
   const handlesMessageHere = (message: PeerInboxMessage): boolean => {
-    if (!settings?.thisDevice) return false;
-    if (message.routeDeviceId) return message.routeDeviceId === settings.thisDevice;
+    if (message.routeDeviceId) return canProcessHere() && message.routeDeviceId === settings?.thisDevice;
     return handlesHere();
   };
 

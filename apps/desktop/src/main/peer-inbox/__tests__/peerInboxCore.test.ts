@@ -567,6 +567,30 @@ describe('Cindy message inbox', () => {
     expect(home.deliveries).toEqual([]);
   });
 
+  it('leaves routed replies pending while receiving is off and delivers them after it is enabled', async () => {
+    const sentId = id(90);
+    const office = harness({
+      enabled: false,
+      thisDevice: 'office',
+      deviceId: 'home',
+      usable: ['bot-session-1'],
+      local: { outbound: { [sentId]: 'bot-session-1' } },
+    });
+    const reply = office.add(LIN, 'reply to office companion', { replyToId: sentId, routeDeviceId: 'office' });
+
+    await office.inbox.sync();
+    expect(office.posted('/claim')).toEqual([]);
+    expect(office.deliveries).toEqual([]);
+    expect(office.inbox.snapshot().messages[0]).toMatchObject({ id: reply.id, state: 'new' });
+
+    await office.inbox.act({ kind: 'enableHere' });
+    expect(office.deliveries).toEqual([expect.objectContaining({
+      messageId: reply.id,
+      sessionId: 'bot-session-1',
+      continuation: true,
+    })]);
+  });
+
   it('queries paginated conversation history filtered to one peer', async () => {
     const h = harness();
     h.add(LIN, 'from lin');
