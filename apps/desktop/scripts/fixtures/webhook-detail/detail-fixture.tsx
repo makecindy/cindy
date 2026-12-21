@@ -2,6 +2,7 @@ import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import { useEffect, useState } from 'react';
 import { ctx, forbid, mountPage } from '../../ui-page/harness';
 import { WebhookSourceFields } from '../../../src/renderer/features/scheduler/components/WebhookSourceFields';
+import { TaskListCell } from '../../../src/renderer/features/scheduler/components/TaskListCell';
 import { RunHistoryPane } from '../../../src/renderer/features/scheduler/components/RunHistoryPane';
 
 const initial = ctx.case === 'initial';
@@ -16,6 +17,16 @@ const schedule: Schedule = {
   webhookTrigger: { endpointId: 'fixture-route', events: ['issues.opened'], source: ctx.case.startsWith('app-')
     ? { preset: 'github-app', repositories: ['makecindy/cindy', 'example/project'] } : { preset: 'github' } },
 };
+if (ctx.case === 'expired') {
+  schedule.status = 'expired';
+  schedule.name = '检查本次构建';
+  schedule.prompt = '检查本次构建的结果。';
+  schedule.webhookTrigger = undefined;
+  schedule.recurring = false;
+  schedule.manual = false;
+  schedule.lastFiredAt = time;
+  schedule.lastFinishedAt = time + 4600;
+}
 const feishu = ctx.case === 'feishu-delivery';
 let feishuAuthorized = false;
 if (feishu) {
@@ -32,6 +43,7 @@ const runs: ScheduleRun[] = initial ? [] : [{
   id: 'run', scheduleId: schedule.id, status: 'success', firedAt: time, finishedAt: time + 4600,
   readAt: time + 5000, triggerSource: ctx.case === 'single-pr' ? 'pr-status' : 'webhook', resultText: '检查完成',
 }];
+if (ctx.case === 'expired') runs[0].triggerSource = 'timer';
 if (feishu) Object.assign(runs[0], { feishuNeedsConfirmation: true, triggerSource: 'timer',
   resultText: '文字没有发到飞书。尚未授权，请在计划详情确认。' });
 Object.assign(window, { __webhookFixtureRuns: runs });
@@ -53,6 +65,10 @@ function Detail() {
     window.addEventListener('webhook-fixture-revisit', revisit);
     return () => window.removeEventListener('webhook-fixture-revisit', revisit);
   }, []);
+  if (ctx.case === 'expired') return <div className="flex h-screen">
+    <aside className="w-56 p-2"><TaskListCell schedule={schedule} selected onSelect={() => {}} /></aside>
+    <RunHistoryPane schedule={schedule} onRunNow={() => {}} onEdit={() => {}} onTogglePause={() => {}} onDelete={() => {}} />
+  </div>;
   return <div className="flex h-screen flex-col">
     <RunHistoryPane key={visit} schedule={schedule} onRunNow={() => {}} onEdit={() => setEditing(true)} connectionSetupVisible={!editing} onTogglePause={() => {}} onDelete={() => {}} />
     {editing && <AppSource />}

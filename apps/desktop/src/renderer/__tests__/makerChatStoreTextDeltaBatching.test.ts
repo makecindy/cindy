@@ -7,6 +7,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { extractIpcError } from '../../shared/ipcError';
 import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../shared/ghost';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
+import { isPlanTurnWorking } from '@/features/cc-agent/lib/planTurnActivity';
 import type { Message, Session } from '@/lib/ccAgent.types';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import { findErrorTailMessage } from '@/lib/errorTailMessage';
@@ -1806,6 +1807,48 @@ describe('makerChatStore text delta batching', () => {
     expect(
       makerChatStore.getRunningSnapshot().get(SESSION_ID)?.hasPendingPluginSetup ?? false,
     ).toBe(false);
+  });
+
+  it('resumes todo motion during plugin setup feedback, but not while another setup still needs input', () => {
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID, status: 'Working', isRunning: true,
+      tokenUsage: 0, costUsd: 0, contextTokens: 0, contextWindow: 0,
+    });
+    const snapshot = () => makerChatStore.getLightSnapshot(SESSION_ID);
+    emitInteractionRequest(pluginSetupRequest(1));
+    expect(isPlanTurnWorking(snapshot())).toBe(false);
+
+    const terminalSetup = {
+      ...pluginSetupRequest(2),
+      terminal: true,
+      steps: pluginSetupRequest(1).steps.map((step) => ({ ...step, phase: 'satisfied' })),
+    };
+    emitInteractionRequest(terminalSetup);
+    expect(snapshot().pendingPluginSetup?.terminal).toBe(true);
+    expect(isPlanTurnWorking(snapshot())).toBe(true);
+
+    emitInteractionRequest({ ...pluginSetupRequest(1), requestId: 'next-setup' });
+    expect(isPlanTurnWorking(snapshot())).toBe(false);
+    emitInteractionRequest({ ...terminalSetup, requestId: 'next-setup' });
+    expect(isPlanTurnWorking(snapshot())).toBe(true);
+  });
+
+  it('resumes todo motion while input handoff still shows terminal feedback', () => {
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID, status: 'Working', isRunning: true,
+      tokenUsage: 0, costUsd: 0, contextTokens: 0, contextWindow: 0,
+    });
+    const snapshot = () => makerChatStore.getLightSnapshot(SESSION_ID);
+    const handoff = {
+      kind: 'input_handoff', requestId: 'handoff', revision: 1, stepNumber: 1,
+      phase: 'ready', purpose: 'Enter the report reference', source: { app: 'Browser' }, controls: [],
+    };
+    emitInteractionRequest(handoff);
+    expect(isPlanTurnWorking(snapshot())).toBe(false);
+
+    emitInteractionRequest({ ...handoff, revision: 2, phase: 'succeeded', terminal: true });
+    expect(snapshot().pendingInputHandoff?.terminal).toBe(true);
+    expect(isPlanTurnWorking(snapshot())).toBe(true);
   });
 
   it('keeps plugin_setup mounted across done and clears only on matching dismissal', () => {
@@ -7465,6 +7508,42 @@ describe('makerChatStore text delta batching', () => {
     await send('next');
     await vi.advanceTimersByTimeAsync(0);
     expect(delivered).toEqual(['first', 'next']);
+  });
+
+  it('backs off offline enqueue retries, then immediately delivers the same message on presence recovery', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    const attempts: string[] = [];
+    let online = false;
+    deviceLinkInvoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'maker:input:enqueue') {
+        const queued = args[1] as AgentInputQueuedMessage;
+        attempts.push(queued.clientId);
+        if (!online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] target offline');
+        return projection(SESSION_ID, { pendingQueue: [queued] });
+      }
+      throw new Error(`unexpected remote channel: ${channel}`);
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'retry offline', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toHaveLength(1);
+    remoteProjectsStore.setDeviceSessions('device-2', 'Unrelated Mac', []);
+    for (const delay of [1500, 3000, 6000, 12000, 24000, 30000, 30000]) {
+      const before = attempts.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(attempts).toHaveLength(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts).toHaveLength(before + 1);
+    }
+
+    online = true;
+    onPresenceChanged?.({ deviceId: 'device-1', online: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toHaveLength(9);
+    expect(new Set(attempts).size).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(attempts).toHaveLength(9);
   });
 
   it('keeps a remote message locally when known offline and pumps it after relay recovery', async () => {

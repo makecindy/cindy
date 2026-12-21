@@ -752,7 +752,7 @@ function isPluginSetupInteractionPending(setup: PendingPluginSetup | null): bool
   return setup !== null && setup.terminal !== true;
 }
 
-function hasPendingPluginSetupInteraction(
+export function hasPendingPluginSetupInteraction(
   current: PendingPluginSetup | null,
   queue: readonly PendingPluginSetup[],
 ): boolean {
@@ -886,6 +886,7 @@ interface RemoteOptimisticSendRecord {
   absentFromHostQueue?: symbol;
   phase: 'preflight' | 'dispatching' | 'waiting-for-connection' | 'accepted';
   dispatching: boolean;
+  nextRetryDelayMs?: number;
   localDelivery?: RemoteQueueDelivery;
   retrySafe?: boolean;
   autoRecheckUntil?: number;
@@ -1006,6 +1007,7 @@ const remoteOptimisticSettlingTimers = new Map<
 const remoteOptimisticSettlingChecks = new Set<string>();
 const REMOTE_OPTIMISTIC_SETTLING_TIMEOUT_MS = 10_000;
 const REMOTE_OUTBOX_RETRY_DELAY_MS = 1_500;
+const REMOTE_OUTBOX_MAX_RETRY_DELAY_MS = 30_000;
 const REMOTE_OUTBOX_RECHECK_WINDOW_MS = 5 * 60_000;
 const remoteOptimisticPumps = new Map<string, Promise<void>>();
 const remoteOptimisticRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1657,7 +1659,7 @@ function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): v
   if (!record || record.accepted) return;
   record.phase = 'waiting-for-connection';
   record.dispatching = false;
-  scheduleRemoteOptimisticRetry(sessionId);
+  scheduleRemoteOptimisticRetry(sessionId, record);
 }
 
 function isDeferredRemoteSendError(error: unknown): boolean {
@@ -1713,12 +1715,14 @@ function clearRemoteOptimisticRetryTimer(sessionId: string): void {
   remoteOptimisticRetryTimers.delete(sessionId);
 }
 
-function scheduleRemoteOptimisticRetry(sessionId: string): void {
+function scheduleRemoteOptimisticRetry(sessionId: string, record?: RemoteOptimisticSendRecord): void {
   if (remoteOptimisticRetryTimers.has(sessionId)) return;
+  const delay = record?.nextRetryDelayMs ?? REMOTE_OUTBOX_RETRY_DELAY_MS;
+  if (record) record.nextRetryDelayMs = Math.min(delay * 2, REMOTE_OUTBOX_MAX_RETRY_DELAY_MS);
   const timer = setTimeout(() => {
     remoteOptimisticRetryTimers.delete(sessionId);
     void pumpRemoteOptimisticSends(sessionId);
-  }, REMOTE_OUTBOX_RETRY_DELAY_MS);
+  }, delay);
   remoteOptimisticRetryTimers.set(sessionId, timer);
 }
 
@@ -2463,6 +2467,7 @@ export type SessionChatLightState = Pick<
   | 'pendingAskUser'
   | 'pendingAskUserQueue'
   | 'pendingPluginSetup'
+  | 'pendingPluginSetupQueue'
   | 'pluginSetupViewerState'
   | 'pluginSetupCommandInFlight'
   | 'pluginSetupCommandError'
@@ -2884,6 +2889,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.protectedAskUser !== next.protectedAskUser ||
     prev.pendingAskUserQueue !== next.pendingAskUserQueue ||
     prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
     prev.pluginSetupViewerState !== next.pluginSetupViewerState ||
     prev.pluginSetupCommandInFlight !== next.pluginSetupCommandInFlight ||
     prev.pluginSetupCommandError !== next.pluginSetupCommandError ||
@@ -7193,6 +7199,7 @@ export function handleStreamEvent(
             content: '',
             isStreaming: false,
             systemCardType: 'compact',
+            isLocalSystemCard: true,
             systemCardData: data as unknown as Record<string, unknown>,
             createdAt: new Date().toISOString(),
           },
@@ -9724,7 +9731,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       for (const sessionId of remoteOutboxSessionIds) {
         clearRemoteInputProjectionProbeFailure(sessionId);
         void retryRemoteClearFence(sessionId);
-        void pumpRemoteOptimisticSends(sessionId);
+        if (!remoteOptimisticRetryTimers.has(sessionId)) void pumpRemoteOptimisticSends(sessionId);
       }
     });
     ipcUnsubscribers.push(typeof unsub === 'function' ? unsub : () => {});
@@ -10311,6 +10318,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     pendingAskUser: visibleAskUser(state),
     pendingAskUserQueue: state.pendingAskUserQueue,
     pendingPluginSetup: state.pendingPluginSetup,
+    pendingPluginSetupQueue: state.pendingPluginSetupQueue,
     pluginSetupViewerState: state.pluginSetupViewerState,
     pluginSetupCommandInFlight: state.pluginSetupCommandInFlight,
     pluginSetupCommandError: state.pluginSetupCommandError,
@@ -10382,6 +10390,7 @@ function lightStateEqualsExceptAgentStatus(
     a.pendingAskUser === b.pendingAskUser &&
     a.pendingAskUserQueue === b.pendingAskUserQueue &&
     a.pendingPluginSetup === b.pendingPluginSetup &&
+    a.pendingPluginSetupQueue === b.pendingPluginSetupQueue &&
     a.pluginSetupViewerState === b.pluginSetupViewerState &&
     a.pluginSetupCommandInFlight === b.pluginSetupCommandInFlight &&
     a.pluginSetupCommandError === b.pluginSetupCommandError &&
@@ -16609,7 +16618,12 @@ function dismissErrorTailMessage(sessionId: string, clientId: string): Promise<b
   );
 }
 
-async function persistLocalHistoryClear(sessionId: string, clearedAt: string, clear: LocalHistoryClear, onConflict: (error: unknown) => boolean): Promise<void> {
+async function persistLocalHistoryClear(
+  sessionId: string,
+  clearedAt: string,
+  clear: LocalHistoryClear,
+  onWriteError: (error: unknown) => boolean,
+): Promise<void> {
   const write = sessionService.update(sessionId, { sdkSessionId: null, clearedAt });
   const notify = () => emitPatch(sessionId, { sdkSessionId: null, clearedAt, updatedAt: clearedAt });
   const result = await awaitClearOperation(write);
@@ -16620,14 +16634,14 @@ async function persistLocalHistoryClear(sessionId: string, clearedAt: string, cl
     localHistoryClears.delete(sessionId);
     notify();
   } else if (result.kind === 'error') {
-    if (onConflict(result.error)) return;
+    if (onWriteError(result.error)) return;
     log.error('clearSession failed:', result.error);
   } else {
     log.warn('local history clear write timed out');
     void write.then(() => {
       if (currentLocalHistoryClear(sessionId) === clear) notify();
     }, err => {
-      if (currentLocalHistoryClear(sessionId) === clear && onConflict(err)) return;
+      if (currentLocalHistoryClear(sessionId) === clear && onWriteError(err)) return;
       log.error('clearSession failed:', err);
     });
   }
@@ -16843,7 +16857,13 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     };
   });
 
-  if (localClear) void persistLocalHistoryClear(sessionId, clearedAt, localClear, onHomeConflict);
+  if (localClear) {
+    void persistLocalHistoryClear(sessionId, clearedAt, localClear, error => {
+      if (onHomeConflict(error)) return true;
+      if (guardResult.kind !== 'projection') toast.warning(i18n.t('ipcError.INTERNAL'));
+      return false;
+    });
+  }
   await closePromise;
 }
 

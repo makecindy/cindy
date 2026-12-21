@@ -263,6 +263,11 @@ function botTaskDispatchHarness(
     limit: async () => [],
   };
   const dbClient = { drizzle: { select: () => dbChain } };
+  type SendLock = (id: string, run: () => Promise<unknown>) => Promise<unknown>;
+  const defaultSendLock: SendLock = (_id, run) => run();
+  const injectedSendLock: SendLock = typeof overrides.withSendToSessionLock === 'function'
+    ? overrides.withSendToSessionLock as SendLock
+    : defaultSendLock;
   const stubs: Record<string, unknown> = {
     INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
     UI_ACTION_TRIGGER_PREFIX,
@@ -358,13 +363,15 @@ function botTaskDispatchHarness(
     modelChoiceStore: { read: async () => null },
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
-    withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
+    withSendToSessionLock: defaultSendLock,
+    withSendToSessionLockAndWake: (id: string, run: () => Promise<unknown>, onReleased: () => void) => injectedSendLock(id, run).finally(onReleased),
     handoffProvisioningHolder: null,
     inputCoordinator: {
       ensureQueueRestored: asyncNoop,
       shouldQueueNewTurn: () => false,
       getInputAbortSignal: () => new AbortController().signal,
       rememberDirectSessionInput: () => noop,
+      wakeSession: noop,
     },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
@@ -407,6 +414,10 @@ function botTaskDispatchHarness(
     handoffSourceResolvers,
   };
   Object.assign(stubs, overrides);
+  const inputCoordinator = stubs.inputCoordinator as Record<string, unknown>;
+  if (typeof inputCoordinator.wakeSession !== 'function') {
+    stubs.inputCoordinator = { ...inputCoordinator, wakeSession: noop };
+  }
   const scope = new Proxy(stubs, {
     has: (target, key) => key in target || !(key in globalThis),
     get: (target, key) => {
@@ -465,7 +476,7 @@ describe('keyed script dispatch', () => {
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
         tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
     `);
     const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
     onTestFinished(() => {

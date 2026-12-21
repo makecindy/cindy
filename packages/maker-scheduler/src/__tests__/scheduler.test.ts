@@ -31,6 +31,7 @@ class InMemoryStorage implements ScheduleStorage {
   runs = new Map<string, ScheduleRun>();
   claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
+  pruneExpiredSchedules?: ScheduleStorage['pruneExpiredSchedules'];
   pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
@@ -10696,6 +10697,101 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
       expect(await h.scheduler.rearmDeferredPrSchedules([url])).toBe(0);
       expect((await h.storage.get(schedule.id))?.nextFireAt).toBe(normalNext);
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it('protects a manual run and an edit while both are still loading expired schedules', async () => {
+    const h = makeHarness();
+    const running = await h.scheduler.create(baseInput);
+    const editing = await h.scheduler.create(baseInput);
+    for (const { id } of [running, editing]) {
+      await h.storage.update(id, { status: 'expired', nextFireAt: undefined });
+    }
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>().mockResolvedValue([]);
+    h.storage.pruneExpiredSchedules = prune;
+    await h.scheduler.start();
+    const hold = Promise.withResolvers<void>();
+    const get = h.storage.get.bind(h.storage);
+    const waitForRead = async (id: string) => { await hold.promise; return get(id); };
+    vi.spyOn(h.storage, 'get').mockImplementationOnce(waitForRead).mockImplementationOnce(waitForRead);
+    const run = h.scheduler.runNow(running.id);
+    const edit = h.scheduler.update(editing.id, { name: 'Edited' });
+    try {
+      await h.scheduler.tick();
+      expect(h.storage.runs.size).toBe(0);
+      expect(prune.mock.calls[0][2]).toEqual(expect.arrayContaining([running.id, editing.id]));
+    } finally {
+      hold.resolve();
+      await Promise.all([run, edit]).finally(() => h.scheduler.stop());
+    }
+  });
+
+  it('holds edits and manual runs admitted after the snapshot until the expired cleanup settles', async () => {
+    const h = makeHarness();
+    const late = await h.scheduler.create(baseInput);
+    await h.storage.update(late.id, { status: 'expired', nextFireAt: undefined });
+    const pending = Promise.withResolvers<string[]>();
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>().mockReturnValue(pending.promise);
+    h.storage.pruneExpiredSchedules = prune;
+    await h.scheduler.start();
+    try {
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(1);
+      const get = vi.spyOn(h.storage, 'get');
+      const edit = h.scheduler.update(late.id, { name: 'Edited' });
+      const run = h.scheduler.runNow(late.id);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(get).not.toHaveBeenCalled();
+      expect(h.storage.runs.size).toBe(0);
+      pending.resolve([]);
+      await Promise.all([edit, run]);
+      expect(get).toHaveBeenCalled();
+    } finally {
+      pending.resolve([]);
+      await h.scheduler.stop();
+    }
+  });
+
+  it('drains expired history in bounded batches without overlapping or publishing after shutdown', async () => {
+    const h = makeHarness();
+    const now = Date.UTC(2026, 11, 21);
+    h.clock.setTo(now);
+    const first = Promise.withResolvers<string[]>();
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>()
+      .mockReturnValueOnce(first.promise)
+      .mockImplementationOnce(async (_, limit) => Array.from({ length: limit }, (__, i) => String(i)))
+      .mockResolvedValue([]);
+    h.storage.pruneExpiredSchedules = prune;
+    const changes: string[] = [];
+    h.scheduler.on('changed', e => changes.push(e.scheduleId));
+    await h.scheduler.start();
+    try {
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledWith(now - 7 * 86_400_000, 16, []);
+      h.clock.setTo(now + 86_400_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(1);
+      await h.scheduler.stop();
+      first.resolve(['stale']);
+      await first.promise;
+      expect(changes).toEqual([]);
+      await h.scheduler.start();
+      await h.scheduler.tick();
+      expect(changes).toEqual(Array.from({ length: 16 }, (_, i) => String(i)));
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(2);
+      h.clock.setTo(now + 86_400_000 + 60_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(3);
+      h.clock.setTo(now + 86_400_000 + 3600_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(3);
+      h.clock.setTo(now + 86_400_000 + 7 * 3600_000);
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(4);
+      expect(h.fireCalls).toEqual([]);
     } finally {
       await h.scheduler.stop();
     }

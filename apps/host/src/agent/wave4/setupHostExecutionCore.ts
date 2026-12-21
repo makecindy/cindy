@@ -1,7 +1,11 @@
 import { parseSetupSnapshot } from '@cindy/device-link';
 import { claimSetupApplyWriter, type SetupWriterBinding } from '../../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
 import type { SetupMigrationService } from '../../../../desktop/src/main/setup-migration/service.js';
-import { SETUP_HOST_EXECUTION_VERSION } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
+export { SETUP_HOST_EXECUTION_CHANNEL } from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
+import {
+  isSetupHostExecutionKey, isSetupHostSettingsKey, isSetupHostSkill, SETUP_HOST_EXECUTION_SELECTION,
+  SETUP_HOST_EXECUTION_VERSION,
+} from '../../../../desktop/src/main/setup-migration/setupWindowHandoffCore.js';
 import type { SetupMigrationApplyResponse, SetupMigrationProgress } from '../../../../desktop/src/shared/setupMigration.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 
@@ -10,10 +14,13 @@ export type SetupWriterRetire = (admission: () => void, summary: () => string | 
 
 export interface SetupHostExecutionPorts {
   root: string;
+  profile: string;
   binding: SetupWriterBinding;
   planId: string;
   senderId: number;
+  source?: string;
   admission(): void;
+  accept?(continues: boolean): void;
   retain?(retire: SetupWriterRetire): void;
   window(op: Record<string, unknown>): Promise<Reply>;
   service(writer: () => void): Pick<SetupMigrationService, 'buildPreview' | 'apply'>;
@@ -30,15 +37,19 @@ function unsupported(): never {
 export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Promise<SetupMigrationApplyResponse> {
   const { planId } = ports;
   ports.admission();
-  const capabilities = await ports.window({ action: 'capabilities' });
-  if (capabilities?.setupHostExecution !== SETUP_HOST_EXECUTION_VERSION) unsupported();
+  const capabilities = await ports.window({ action: 'capabilities', maxVersion: SETUP_HOST_EXECUTION_VERSION });
+  const version = capabilities?.setupHostExecution;
+  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 4 && version !== 3 && version !== 2 && version !== 1) unsupported();
   ports.admission();
-  const offered = await ports.window({ action: 'handoff', planId, version: SETUP_HOST_EXECUTION_VERSION });
-  const { offer, token, deviceId, name, keys } = offered ?? {};
+  const offered = await ports.window({ action: 'handoff', planId, version,
+    selection: SETUP_HOST_EXECUTION_SELECTION, root: ports.root, profile: ports.profile });
+  const { offer, token, deviceId, name, keys, continues = false } = offered ?? {};
   if (typeof offer !== 'string' || typeof token !== 'string' || typeof deviceId !== 'string' || !deviceId ||
-      typeof name !== 'string' || !Array.isArray(keys) || keys.length !== 1 || typeof keys[0] !== 'string' ||
-      !keys[0].startsWith('skill:')) expired();
+      typeof name !== 'string' || !Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length ||
+      keys.some(key => !isSetupHostExecutionKey(key)) || typeof continues !== 'boolean' ||
+      (continues && version === 1) || (ports.source !== undefined && deviceId !== ports.source)) expired();
   const snapshot = parseSetupSnapshot(offered!.snapshot);
+  ports.accept?.(continues);
   const lease = await claimSetupApplyWriter(ports.root, ports.binding, token, ports.admission);
   const current = () => { ports.admission(); lease.assertCurrent(); };
   const window = async (op: Record<string, unknown>) => {
@@ -68,10 +79,19 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
         };
       });
     const local = { planId: plan.planId };
-    const item = plan.skills.find(skill => skill.key === keys[0]);
-    if (!item || item.state !== 'ready' || !item.localTransfer) expired();
-    answer = await service.apply({ planId: plan.planId, keys: [keys[0]], approvedPluginKeys: [] }, ports.senderId,
+    const accepted = (keys as string[]).every(key => {
+      const skill = plan.skills.find(item => item.key === key);
+      if (skill) return isSetupHostSkill(skill, version);
+      return isSetupHostSettingsKey(key, version);
+    });
+    if (!accepted) expired();
+    const planned = (keys as string[]).filter(key => plan.skills.some(item => item.key === key) ||
+      plan.settings.some(item => item.key === key));
+    const applied = await service.apply({ planId: plan.planId, keys: planned, approvedPluginKeys: [] }, ports.senderId,
       async () => false, progress);
+    const idle = (keys as string[]).filter(key => isSetupHostSettingsKey(key, version) &&
+      !applied.results.some(result => result.key === key));
+    answer = { ...applied, results: [...applied.results, ...idle.map(key => ({ key, outcome: 'skipped' as const }))] };
     await delivery;
     if (lost) throw lost;
     await window({ action: 'finished', results: answer.results });

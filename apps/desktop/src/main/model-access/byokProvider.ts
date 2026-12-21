@@ -17,7 +17,7 @@ import {
 import { readByokPluginInstallState } from './byokCredentials.js';
 import type { ByokConnection } from './byokSync.js';
 
-export function byokProviderPresentation(provider: ByokConnection['provider']) {
+export function byokProviderPresentation(provider: ByokConnection['provider'], pluginPaused = false) {
   const invalid = provider.invalidPluginEngine;
   const installState = readByokPluginInstallState(provider);
   const displayBinding = provider.pluginEngine ?? (invalid ? { market: 'organization' as const, pluginId: invalid.pluginId ?? '', ghostId: invalid.ghostId ?? '', name: invalid.name ?? '' } : undefined);
@@ -32,6 +32,7 @@ export function byokProviderPresentation(provider: ByokConnection['provider']) {
         id: model.id,
         name: model.name ?? model.id,
         byokPluginEngine: model.pluginEngine,
+        byokPluginOnly: model.retainedBuiltInRoute ? false : model.agents && model.agents.length === 0,
         mode: 'chat',
         description: model.description,
         group: model.group,
@@ -49,14 +50,14 @@ export function byokProviderPresentation(provider: ByokConnection['provider']) {
         costDiscount: model.costDiscount,
         ...(provider.upstreamAccess ? { availability: 'requires_payment', upstreamAccess: provider.upstreamAccess,
           ...(provider.upstreamGuide ? { upstreamGuide: provider.upstreamGuide } : {}),
-        } : {}),
+        } : pluginPaused ? { disabled: true } : {}),
       }] : []),
     } : {}),
     ...(provider.icon ? { customIcon: provider.icon } : {}),
   };
 }
 
-export function buildByokProvider({ provider, credential }: ByokConnection): Provider {
+export function buildByokProvider({ provider, credential }: ByokConnection, pluginPaused = false): Provider {
   const inferenceBase = credential.endpoint.replace(/\/+$/, '').replace(/\/v1$/, '');
   const models: Provider['models'] = {};
   const routing: Provider['routing'] = {};
@@ -167,7 +168,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       defaultEnabled: model.defaultEnabled ?? true,
     }));
   return {
-    ...byokProviderPresentation(provider),
+    ...byokProviderPresentation(provider, pluginPaused),
     source: 'organization',
     auth: { method: 'managed' },
     access: { kind: 'managed' },

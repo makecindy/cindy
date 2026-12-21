@@ -154,11 +154,12 @@ function parsePrSettingsMeta(value: unknown): PrSettingsMeta | undefined {
     : [];
   return title || lines.length ? { ...(title ? { title } : {}), lines } : undefined;
 }
-function parse(value: unknown): {
+type ParsedCard = {
   pluginId: string;
   revision: string;
   items: Action[];
   form: GhostCardFormField[] | null;
+  formKey: string;
   changeAction?: string;
   mail?: MailCardData | null;
   legacyMail?: boolean;
@@ -169,8 +170,17 @@ function parse(value: unknown): {
   taskArchive?: TaskArchive;
   structured?: StructuredParts;
   pending?: GhostCardPendingView | null;
-} | null {
+};
+const parsedCards = new WeakMap<object, ParsedCard | null>();
+function parse(value: unknown): ParsedCard | null {
   if (!value || typeof value !== "object") return null;
+  const cached = parsedCards.get(value);
+  if (cached !== undefined) return cached;
+  const parsed = parseCard(value);
+  parsedCards.set(value, parsed);
+  return parsed;
+}
+function parseCard(value: unknown): ParsedCard | null {
   const data = value as Record<string, unknown>;
   if (
     typeof data.pluginId !== "string" ||
@@ -222,6 +232,9 @@ function parse(value: unknown): {
     });
   const prSettings = parsePrSettingsMeta(data.prSettings);
   const structured = parseStructuredParts(data.structured);
+  const form = parseGhostCardForm(data.form);
+  const changeAction =
+    typeof data.changeAction === "string" ? data.changeAction : undefined;
   return {
     mail: parseMailCard(data.mail),
     legacyMail: data.legacyMail === true,
@@ -229,9 +242,9 @@ function parse(value: unknown): {
     pluginId: data.pluginId,
     revision: data.revision,
     items,
-    form: parseGhostCardForm(data.form),
-    changeAction:
-      typeof data.changeAction === "string" ? data.changeAction : undefined,
+    form,
+    formKey: changeAction ?? JSON.stringify(form),
+    changeAction,
     live: typeof data.live === "string" && data.live.length <= 64 ? data.live : undefined,
     ...(prSettings ? { prSettings } : {}),
     prStatus: parsePrStatusSlots(data.prStatus),
@@ -283,6 +296,7 @@ export function PluginCardActions({
 function CardControls({
   form,
   changeAction,
+  formKey,
   mail,
   legacyMail,
   mailUpload,
@@ -313,6 +327,7 @@ function CardControls({
   taskArchive?: TaskArchive;
   form: GhostCardFormField[] | null;
   changeAction?: string;
+  formKey: string;
   mail?: MailCardData | null;
   legacyMail?: boolean;
   mailUpload?: boolean;
@@ -423,7 +438,6 @@ function CardControls({
   const archiveHint = autoArchive && autoArchiveState !== "inactive" ? autoArchiveState : undefined;
   const [prompt, setPrompt] = useState<Action>();
   const [draft, setDraft] = useState("");
-  const formKey = changeAction ?? JSON.stringify(form);
   const formRetired = history || ['sent', 'deleted'].includes(mail?.state ?? '');
   useEffect(() => () => releaseGhostCardFormDelivery(JSON.stringify([deviceId, sessionId]), callId),
     [deviceId, sessionId, callId, formKey, formRetired]);

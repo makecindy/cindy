@@ -1,6 +1,6 @@
 import type { GatewayVideoSettlementRecord } from './gatewayVideoSettlementRecord.js';
 import type { GatewayVideoBillingProjection } from './gatewayVideoSettlementHeader.js';
-import { VIDEO_SETTLEMENT_MAX_QUERY_AGE_MS, videoSettlementNextRetryAt } from './gatewayVideoSettlementPoll.js';
+import { VIDEO_SETTLEMENT_MAX_QUERY_AGE_MS, videoSettlementNextRetryAt } from './gatewayVideoSettlementPollCore.js';
 
 export interface VideoSettlementRecoveryPorts {
   now(): number;

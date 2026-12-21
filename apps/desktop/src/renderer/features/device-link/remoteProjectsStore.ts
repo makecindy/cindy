@@ -1,5 +1,5 @@
 import type { SchedulerInflightRunPolicy } from '@cindy/maker-scheduler';
-import type { ScheduleEventRunPatch } from '@cindy/maker-shared/schedule-events';
+import { isScheduleTimingOlderThanRun, type ScheduleEventRunPatch } from '@cindy/maker-shared/schedule-events';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectSessionWithOfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
@@ -26,6 +26,7 @@ import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSi
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
 import { clearCachedMessages } from './mirrorCacheClient';
 import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
+import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import {
   completePendingRemoteCreation,
   retainFailedRemoteCreation,
@@ -45,6 +46,14 @@ interface DeviceShard {
   scheduleBindings?: ReadonlyMap<string, ScheduleBinding[]>;
 }
 
+interface ScheduleTimingPatch {
+  scheduleId: string;
+  nextFireAt: number;
+  lastFiredAt?: number;
+  lastFinishedAt?: number;
+  preRunCheckSucceeded?: boolean;
+}
+
 const EMPTY_SCHEDULE_BINDINGS: readonly ScheduleBinding[] = Object.freeze([]);
 export type CreationPreview = {
   row: Session;
@@ -60,7 +69,7 @@ const shards = new Map<string, DeviceShard>();
 let recentWorkdirsByDevice: ReadonlyMap<string, readonly RecentWorkdirRow[]> = new Map();
 let initialRecentWorkdirsLoads: ReadonlyMap<string, symbol> = new Map();
 const pendingScheduleIndexReads = new Map<string, {
-  timings: Map<string, number>;
+  timings: Map<string, ScheduleTimingPatch>;
   runChanges: Map<string, string | null>;
 }>();
 const inflightRunsByDevice = new Map<string, Map<string, string>>();
@@ -172,20 +181,35 @@ function recomputeScheduleIndex(changedDeviceId?: string): void {
 let removeScheduleReadOwnerSubscription: (() => void) | undefined;
 function applyScheduleTimings(
   index: ReadonlyMap<string, AutomationScheduleSessionInfo>,
-  timings: ReadonlyMap<string, number>,
+  timings: ReadonlyMap<string, ScheduleTimingPatch>,
 ): ReadonlyMap<string, AutomationScheduleSessionInfo> {
   if (timings.size === 0) return index;
   let next: Map<string, AutomationScheduleSessionInfo> | undefined;
   for (const [sessionId, info] of index) {
-    const nextFireAt = timings.get(info.scheduleId);
-    if (nextFireAt === undefined || nextFireAt === info.nextFireAt) continue;
+    const failedScheduleId = info.latestFailedRun?.scheduleId ?? info.scheduleId;
+    const failedRunAt = info.latestFailedRun?.finishedAt ?? info.latestFailedRun?.firedAt;
+    const failedTiming = timings.get(failedScheduleId);
+    const failedTimingIsCurrent = !!failedTiming && !isScheduleTimingOlderThanRun(failedTiming, failedRunAt);
+    const timingNextFireAt = failedScheduleId === info.scheduleId && !failedTimingIsCurrent
+      ? undefined
+      : timings.get(info.scheduleId)?.nextFireAt;
+    const nextFireAt = timingNextFireAt ?? info.nextFireAt;
+    const failedScheduleStatus = info.latestFailedRun?.scheduleStatus ?? info.scheduleStatus;
+    const failedTimingNextFireAt = info.latestFailedRun && failedScheduleStatus === 'active' && failedTimingIsCurrent
+      ? failedTiming.nextFireAt
+      : undefined;
+    const nextFailedRun =
+      info.latestFailedRun
+      && failedTimingNextFireAt !== undefined
+      && info.latestFailedRun.nextFireAt !== failedTimingNextFireAt
+        ? { ...info.latestFailedRun, nextFireAt: failedTimingNextFireAt }
+        : info.latestFailedRun;
+    if (nextFireAt === info.nextFireAt && nextFailedRun === info.latestFailedRun) continue;
     next ??= new Map(index);
     next.set(sessionId, {
       ...info,
       nextFireAt,
-      ...(info.latestFailedRun && info.scheduleStatus === 'active'
-        ? { latestFailedRun: { ...info.latestFailedRun, nextFireAt } }
-        : {}),
+      ...(nextFailedRun !== info.latestFailedRun ? { latestFailedRun: nextFailedRun } : {}),
     });
   }
   return next ?? index;
@@ -912,7 +936,7 @@ const actions = {
     setInflightRuns(deviceId, runs);
   },
   beginDeviceScheduleIndexRead(deviceId: string) {
-    const timings = new Map<string, number>();
+    const timings = new Map<string, ScheduleTimingPatch>();
     const runChanges = new Map<string, string | null>();
     pendingScheduleIndexReads.set(deviceId, { timings, runChanges });
     return {
@@ -959,17 +983,25 @@ const actions = {
   },
   patchDeviceScheduleTiming(
     deviceId: string,
-    patch: { scheduleId: string; nextFireAt: number; preRunCheckSucceeded?: boolean },
+    patch: ScheduleTimingPatch,
   ): boolean {
     const shard = shards.get(deviceId);
     if (!shard?.scheduleIndex) return false;
     for (const info of shard.scheduleIndex.values()) {
-      if (info.scheduleId === patch.scheduleId && patch.preRunCheckSucceeded && info.hasFailedRun) {
+      if (
+        patch.preRunCheckSucceeded
+        && (info.hasFailedRun || !!info.latestFailedRun)
+        && (
+          info.scheduleId === patch.scheduleId
+          || info.latestFailedRun?.scheduleId === patch.scheduleId
+          || info.failedScheduleIds?.includes(patch.scheduleId)
+        )
+      ) {
         return false;
       }
     }
-    pendingScheduleIndexReads.get(deviceId)?.timings.set(patch.scheduleId, patch.nextFireAt);
-    const next = applyScheduleTimings(shard.scheduleIndex, new Map([[patch.scheduleId, patch.nextFireAt]]));
+    pendingScheduleIndexReads.get(deviceId)?.timings.set(patch.scheduleId, patch);
+    const next = applyScheduleTimings(shard.scheduleIndex, new Map([[patch.scheduleId, patch]]));
     if (next !== shard.scheduleIndex) {
       shard.scheduleIndex = next;
       recomputeScheduleIndex(deviceId);
@@ -1237,6 +1269,9 @@ const actions = {
       detailPatchEpoch.set(detailKey, detailPatchEpoch.get(detailKey)! + 1);
     }
     const deleted = patch.status === 'deleted';
+    if (patch.status === 'archived' || deleted) {
+      removeRemoteSessionActivityEntry(sessionId, deviceId);
+    }
     if (deleted) clearCachedMessages(deviceId, sessionId);
     if (deleted) {
       if (creationPreviews.get(sessionId)?.row.deviceLinkDeviceId === deviceId) {

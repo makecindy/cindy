@@ -25,6 +25,7 @@ import {
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
+import { sliceWholeCodePoints } from './contextTextCore.js';
 
 export type DbAgentKind = 'cc' | 'codex' | 'pi';
 
@@ -234,11 +235,6 @@ const COMMAND_TOOL_NAMES_LOWER = new Set([
   'local_shell',
   'run_command',
 ]);
-
-function sliceWholeCodePoints(text: string, start: number, end = text.length): string {
-  const splitsPair = (at: number) => (text.codePointAt(at - 1) ?? 0) > 0xffff;
-  return text.slice(splitsPair(start) ? start + 1 : start, splitsPair(end) ? end - 1 : end);
-}
 
 function truncate(text: string, cap: number): string {
   if (text.length <= cap) return text;
@@ -547,7 +543,7 @@ function toolUseIdOf(message: HandoffSourceMessage, content?: Record<string, unk
 function extractFailedPathHints(text: string): string[] {
   const hints: string[] = [];
   for (const line of text.split('\n')) {
-    const match = line.match(/\bFAIL\s+(\S+)/) ?? line.match(/(\S+\.(?:test|spec)\.\w+)/);
+    const match = line.match(/\bFAIL\s+(\S+)/) ?? line.match(/(?:^|\s)(\S+\.(?:test|spec)\.\w+)/);
     if (!match?.[1]) continue;
     hints.push(truncate(match[1], 80));
     if (hints.length >= 3) break;
@@ -2252,20 +2248,21 @@ export function prependNoteToWireUserMessage(
   message: HandoffWireMessage,
   note: string,
 ): HandoffWireMessage {
+  const prefix = note.toWellFormed();
   if (typeof message === 'string') {
-    return `${note}\n\n${message}`;
+    return `${prefix}\n\n${message}`;
   }
   if (typeof message.content === 'string') {
-    return { ...message, content: `${note}\n\n${message.content}` };
+    return { ...message, content: `${prefix}\n\n${message.content}` };
   }
-  return { ...message, content: [{ type: 'text', text: note }, ...message.content] };
+  return { ...message, content: [{ type: 'text', text: prefix }, ...message.content] };
 }
 
 export function prependHandoffToUserMessage(
   message: HandoffWireMessage,
   handoff: string,
 ): HandoffWireMessage {
-  return prependNoteToWireUserMessage(message, handoff.toWellFormed());
+  return prependNoteToWireUserMessage(message, handoff);
 }
 
 function appendNoteToWireUserMessage(

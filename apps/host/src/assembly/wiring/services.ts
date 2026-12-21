@@ -45,6 +45,7 @@ import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
+import { taskArrival } from '../../agent/wave4/taskArrivalCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSettingsAtomic } from '../../profile-settings.mjs';
@@ -93,6 +94,9 @@ import type { createHostServerApi } from '../../server-api.js';
 import type { createHostSshRuntime } from '../../ssh/runtime.js';
 import { createReleasedSshLaunchFence } from '../../ssh/sshLaunchFenceCore.js';
 import type { HostAssemblySources } from '../context.js';
+import { createSetupHostExecution, hostSetupExecutionSources } from '../setup-host-execution.js';
+import { hostSetupOwnerSettingsGroups } from '../setup-settings-groups.js';
+import type { MakerMemorySettingsDeps } from '../../ipc-bindings/maker-memory-settings.js';
 
 const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseIdentity);
 
@@ -109,13 +113,16 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
+    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
-  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'captureDocuments' | 'captureWindowSet'>> | null;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'canSendToDocument' | 'captureDocuments' | 'captureWindowSet'>> | null;
+  readonly maintenanceBridge?: import('../../agent/wave4/hostMaintenanceBootstrapCore.js').HostMaintenanceBridge;
   readonly ownerConfirmations?: Pick<
     ReturnType<typeof createHostConfirmations>,
     'captureDocument' | 'sendToDocument'
-  > | null;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'canSendToDocument'>> | null;
+  readonly requireRegionalHandover?: () => boolean;
+  readonly databaseMaintenanceSupervision?: import('./database-maintenance.js').DatabaseMaintenanceSupervision;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
@@ -138,8 +145,10 @@ export interface SharedWiringServices extends LivePorts {
   readonly readSessionOwnerStamp: () => HostIpcOwnerStamp | null;
   readonly runtime: HostAssemblySources['runtime'] & { readonly state: string };
   readonly serverApi: ReturnType<typeof createHostServerApi>;
+  readonly skillhubMarketFetch?: (ctx: { signal: AbortSignal }) => import('../../../../desktop/src/main/skillhub/marketService.js').SkillhubMarketFetcher;
   readonly sessionControlAdmission: SessionControlAdmission | undefined;
   readonly taskWriteAdmission: HostAssemblySources['localDbAdmission'];
+  readonly hostMemorySettings?: MakerMemorySettingsDeps['memorySettings'];
 }
 
 type SessionLease = NonNullable<ReturnType<SessionControlAdmission['current']>> & { assertDeliveryCurrent?(): void };
@@ -217,6 +226,7 @@ type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
   captureLocalSshAccess?: DeviceLink['captureLocalSshAccess'];
   captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
 } & Partial<Pick<DeviceLink,
+  'sshController' | 'sshDeviceControlDisabled' | 'invokeRemoteWorker' | 'onRemoteLinkClosed' |
   'canAuthorize' | 'getRemoteLinkCloseEpoch' | 'invokeRemoteAgent' | 'listAccountDevices' | 'invokeGuardedProviderCatalog'>>;
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
 type Store = NonNullable<Awaited<ReturnType<Memory['getStore']>>>;
@@ -312,6 +322,13 @@ export function createLiveRuntimePorts(source: {
   };
   return { retire, beginStartup, ports: {
     captureLocalSshAccess,
+    captureSshController() {
+      const captured = capture(source.device, () => {});
+      if (!captured) return null;
+      const { sshController, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed } = captured.instance;
+      if (!sshController || !sshDeviceControlDisabled || !invokeRemoteWorker || !onRemoteLinkClosed) return null;
+      return { link: sshController, current: captured.deliver, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed };
+    },
     captureOwnerCredentials,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);
@@ -800,7 +817,19 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
-    taskLink: source.taskLink,
+    setupExecution: createSetupHostExecution({ ...hostSetupExecutionSources(s, {
+      maker: () => { check(); return graph?.maker; },
+      managedRoots: () => {
+        check();
+        if (plugins !== s.plugins) missing();
+        return plugins?.manager.managedRootDirs() ?? [];
+      },
+      prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
+    }), ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
+      { memory: s.hostMemorySettings, auxiliary: source.auxiliary }) }),
+    taskLink: source.taskLink, taskVersion: () => s.layout.version,
+    drainTaskHistories() { check(); return queue.drainHistories(); },
+    taskArrival: taskArrival(queue, check, readHostDeviceName),
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },

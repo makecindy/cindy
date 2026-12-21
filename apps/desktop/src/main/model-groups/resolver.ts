@@ -17,6 +17,7 @@ import {
   DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUP_TIERS,
   expandMergedSources,
+  modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
   modelGroupWeight,
@@ -159,6 +160,7 @@ const builtinAgentOf = (kind: Exclude<ModelGroupCandidate['agentKind'], 'acp'>):
   (kind === 'cc' ? 'claude-code' : kind);
 
 export interface ModelGroupResolveLimits {
+  autoSwitchCandidate?: (candidate: ModelGroupCandidate) => boolean;
   readOnlyLocal?: boolean;
   acceptLocalModel?: NonNullable<ModelGroupResolverDeps['localCandidateAvailable']>;
 }
@@ -764,16 +766,22 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const scope = deps.scope();
     const now = deps.now();
     const allViews = await deps.views();
-    const target = modelGroupRouteFor(deps.config(), request.selection, now);
+    const config = deps.config();
+    const target = modelGroupRouteFor(config, request.selection, now);
     if (target.outcome === 'missing') return prepare(request, scope, { outcome: 'missing', groupName: target.groupName, trace: [] });
     const { groupName, via } = target;
     const location = request.sshHostId || limits?.readOnlyLocal ? { agentDeviceId: null } : request.location;
     const acceptLocalModel = limits?.acceptLocalModel;
-    const route = location || acceptLocalModel
+    const autoSwitchCandidate = limits?.autoSwitchCandidate;
+    if (autoSwitchCandidate && !modelGroupAutoSwitchFor(config, request.selection)) {
+      return { outcome: 'unavailable', groupName, trace: [] };
+    }
+    const route = location || acceptLocalModel || autoSwitchCandidate
       ? {
           ...target.route,
           candidates: target.route.candidates.map(candidate => {
-            if ((location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
+            if ((autoSwitchCandidate && !autoSwitchCandidate(candidate))
+              || (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId)
               || (limits?.readOnlyLocal && candidate.agentKind === 'acp')) return { ...candidate, off: true };
             if (!acceptLocalModel || candidate.agentDeviceId || candidate.agentKind === 'acp') return candidate;
             const view = allViews.find(provider => provider.id === candidate.providerId);
@@ -947,5 +955,5 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     weightCounters.clear();
   }
 
-  return { resolve, commit, candidateFacts, pickWithRouteState, dispose };
+  return { resolve, commit, discard: (decisionId: string) => pending.delete(decisionId), candidateFacts, pickWithRouteState, dispose };
 }

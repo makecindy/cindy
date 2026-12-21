@@ -23,6 +23,7 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   createOverrideSettingsFile,
   portableOverrideSettings,
+  type LockedPublication,
   type OverrideSettingsState,
 } from '../maker-host/override-settings-file.js';
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
@@ -409,11 +410,15 @@ function isAuxiliaryModelCustomized(): boolean {
 }
 
 async function writeAuxiliaryModelSettingsPatch(
-  patch: AuxiliaryModelSettingsPatch,
+  input: AuxiliaryModelSettingsPatch | ((current: OverrideSettingsState<AuxiliaryModelSettings>) => AuxiliaryModelSettingsPatch | null),
   beforeWrite?: () => void,
-): Promise<void> {
-  await store.updateAtomic(() => {
+  publishLocked?: LockedPublication,
+): Promise<boolean> {
+  const unchanged = Symbol('unchanged');
+  const written = await store.updateAtomic((current) => {
     beforeWrite?.();
+    const patch = typeof input === 'function' ? input(current) : input;
+    if (patch === null) throw unchanged;
     if (patch.models?.length === 0) {
       const legacyVoice =
         hasLegacyVoiceMigrationMarker() ||
@@ -422,11 +427,16 @@ async function writeAuxiliaryModelSettingsPatch(
       if (legacyVoice) markLegacyVoiceMigrationComplete();
     }
     return patch;
+  }, publishLocked ? { publishLocked } : undefined).then(() => true, (error: unknown) => {
+    if (error === unchanged) return false;
+    throw error;
   });
+  if (!written) return false;
   log.info('auxiliary model settings written', {
     customizedKeys: store.readState().customizedKeys,
     models: store.read().models.length,
   });
+  return true;
 }
 
 async function resetAuxiliaryModelSettings(): Promise<AuxiliaryModelSettings> {

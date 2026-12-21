@@ -85,6 +85,8 @@ export function hostRuntimeLayout() {
     posixScopeLauncher: process.platform === 'win32' ? null : release
       ? resource('posix-scope-launcher', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')
       : path.join(desktop, 'native', 'posix-scope-launcher', 'dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'),
+    dbSlimmingWorker: release ? path.join(root, 'bin', 'db-slimming-worker.mjs')
+      : path.join(root, 'apps', 'host', 'src', 'agent', 'wave4', 'databaseSlimmingWorkerEntry.ts'),
     directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
       : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,
