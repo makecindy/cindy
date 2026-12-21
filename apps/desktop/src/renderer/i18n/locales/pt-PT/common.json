@@ -29679,6 +29679,7 @@
       "request": "Enviar pedido",
       "requested": "Pedido enviado. A aguardar que a pessoa aceite",
       "already": "Já podem trocar mensagens",
+      "incoming": "A pessoa enviou um pedido. Aceite em Mensagens.",
       "self": "Este é o seu próprio código do cartão",
       "notFound": "Ninguém tem este código do cartão",
       "hint": "Envie este código a alguém. Depois do pedido, aceite em Mensagens."

@@ -29279,6 +29279,7 @@
       "request": "Kirim permintaan",
       "requested": "Permintaan terkirim. Menunggu diterima",
       "already": "Anda sudah bisa saling berkirim pesan",
+      "incoming": "Mereka telah mengirim permintaan. Terima di Pesan.",
       "self": "Ini kode kartu Anda sendiri",
       "notFound": "Tidak ada yang memiliki kode kartu ini",
       "hint": "Kirim kode ini ke seseorang. Setelah ia mengirim permintaan, terima di Pesan."

@@ -29680,6 +29680,7 @@
       "request": "Enviar solicitação",
       "requested": "Solicitação enviada. Aguardando a pessoa aceitar",
       "already": "Vocês já podem trocar mensagens",
+      "incoming": "A pessoa enviou uma solicitação. Aceite em Mensagens.",
       "self": "Este é o seu próprio código do cartão",
       "notFound": "Ninguém tem este código do cartão",
       "hint": "Envie este código para alguém. Depois da solicitação, aceite em Mensagens."
