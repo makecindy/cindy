@@ -161,6 +161,12 @@ export function createPluginCards(ports: PluginCardPorts) {
   function updated(id: string, generation: object, call: string, html: string) {
     const affected = [...flights, ...notices].filter(([key, f]) => key === call || f.spawn === call);
     if (!affected.length || !affected.every(([, f]) => matches(f, id, generation))) return;
+    for (const [key] of affected) {
+      const flight = flights.get(key);
+      if (!flight || key === call || flight.spawn !== call) continue;
+      const pending = tracker.view(key);
+      if (pending?.clickId === flight.click && !pending.label && valid(flight.write)) flight.resolve(true);
+    }
     tracker.cardUpdated(call, html);
   }
 

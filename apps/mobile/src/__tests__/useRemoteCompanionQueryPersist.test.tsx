@@ -224,6 +224,84 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     expect(latest.value).toBeNull();
   });
 
+  it('exposes a new settledRevision for an unchanged re-read', async () => {
+    type ThreadResult = { ok: true; thread: { id: string; messages: string[] } };
+    const thread: ThreadResult = { ok: true, thread: { id: 'thread-settle', messages: ['hello'] } };
+    h.invoke.mockImplementation(async () => structuredClone(thread));
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<ThreadResult>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<ThreadResult>('pc-1', 'maker:bot-direct-message-thread:get', ['thread-settle', 'bot-1']);
+      return createElement('div');
+    }
+
+    await act(async () => root.render(createElement(Probe)));
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(1));
+    const firstValue = latest.value;
+    expect(firstValue).toEqual(thread);
+
+    await act(async () => { latest.refresh(); });
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(2));
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(latest.value).toBe(firstValue);
+    expect(latest.error).toBe(false);
+  });
+
+  it('advances settledRevision when a re-read rejects or returns a logical failure', async () => {
+    type ThreadResult = { ok: true; thread: { id: string } } | { ok: false; errorCode: string };
+    h.invoke
+      .mockResolvedValueOnce({ ok: true, thread: { id: 'thread-fail' } })
+      .mockRejectedValueOnce(new Error('link dropped'))
+      .mockResolvedValueOnce({ ok: false, errorCode: 'NOT_FOUND' });
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<ThreadResult>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<ThreadResult>('pc-1', 'maker:bot-direct-message-thread:get', ['thread-fail', 'bot-1']);
+      return createElement('div');
+    }
+
+    await act(async () => root.render(createElement(Probe)));
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(1));
+    expect(latest.error).toBe(false);
+
+    await act(async () => { latest.refresh(); });
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(2));
+    expect(latest.error).toBe(true);
+
+    await act(async () => { latest.refresh(); });
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(3));
+    expect(latest.error).toBe(true);
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not advance settledRevision for a response that belongs to a superseded read', async () => {
+    type ThreadResult = { ok: true; thread: { id: string; messages: string[] } };
+    let resolveFirst!: (value: ThreadResult) => void;
+    let resolveSecond!: (value: ThreadResult) => void;
+    h.invoke
+      .mockImplementationOnce(() => new Promise<ThreadResult>((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<ThreadResult>((resolve) => { resolveSecond = resolve; }));
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<ThreadResult>>;
+    function Probe({ refreshKey }: { refreshKey: number }) {
+      latest = useRemoteCompanionQuery<ThreadResult>('pc-1', 'maker:bot-direct-message-thread:get', ['thread-stale', 'bot-1'], { refreshKey });
+      return createElement('div');
+    }
+
+    await act(async () => root.render(createElement(Probe, { refreshKey: 0 })));
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => root.render(createElement(Probe, { refreshKey: 1 })));
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolveFirst({ ok: true, thread: { id: 'thread-stale', messages: ['stale'] } }); });
+    for (let round = 0; round < 6; round += 1) await act(async () => { await Promise.resolve(); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(latest.value).toBeNull();
+    expect(latest.settledRevision).toBe(0);
+
+    await act(async () => { resolveSecond({ ok: true, thread: { id: 'thread-stale', messages: ['fresh'] } }); });
+    await vi.waitFor(() => expect(latest.settledRevision).toBe(1));
+    expect(latest.value).toEqual({ ok: true, thread: { id: 'thread-stale', messages: ['fresh'] } });
+  });
+
   it('progressively shrinks oversized chat-server and cloud-companion caches to keep newest messages fresh', async () => {
     const makeMsg = (seq: number, body: string): ChatMessage => ({
       id: `m-${seq}`,
