@@ -57,6 +57,12 @@ export function taskArrival(input: Partial<Queue>, current: () => void, name: ()
     const content = UI_ACTION_TRIGGER_PREFIX + text;
     if (hash(content) !== saved.copyProof?.accepting) conflict();
     return runOutsideDeviceLinkInvokeContext(async () => {
+      const authorizeArrival = () => {
+        authorize();
+        if (!sameDirectory(workingDir, copyProof.directory)) conflict();
+      };
+      const validateSession = (stored: SessionRowSnapshot | null) =>
+        accepts(stored, saved) && sameDirectory(workingDir, copyProof.directory);
       const delivery = async () => {
         authorize();
         const [receipt] = await readInputDeliveryReceipts(id, [clientId]);
@@ -67,12 +73,17 @@ export function taskArrival(input: Partial<Queue>, current: () => void, name: ()
       if (state === 'unknown') {
         const row = await getSessionRowSnapshotStrict(id);
         authorize();
-        if (!accepts(row, saved) || !sameDirectory(workingDir, copyProof.directory)) state = 'removed';
+        if (!validateSession(row)) state = 'removed';
         else {
-          const live = await queue.inputStatus(id, clientId);
+          const live = await queue.inputStatus(id, clientId, authorize);
           authorize();
           if (live === 'unknown') {
-            await queue.enqueue(id, { clientId, text, persistedContent: content, chatMessage: { clientId, role: 'user', content } }, undefined, {});
+            await queue.enqueue(
+              id,
+              { clientId, text, persistedContent: content, chatMessage: { clientId, role: 'user', content } },
+              undefined,
+              { assertAuthorized: authorizeArrival, validateSession },
+            );
             authorize();
           }
           state = await delivery();
@@ -80,10 +91,12 @@ export function taskArrival(input: Partial<Queue>, current: () => void, name: ()
       }
       if (state === 'unknown') return saved;
       if (state === 'pending') {
-        const projection = await queue.getProjection(id);
+        await queue.resumeRestoredQueueForStartup(id, {
+          onlyClientId: clientId,
+          assertAuthorized: authorizeArrival,
+          validateSession,
+        });
         authorize();
-        if (projection.pendingQueue.length === 1 && projection.pendingQueue[0].clientId === clientId)
-          queue.resumeRestoredQueueForStartup(id);
       }
       const done = { ...saved, move: { ...move, continued: true as const } };
       authorize();
