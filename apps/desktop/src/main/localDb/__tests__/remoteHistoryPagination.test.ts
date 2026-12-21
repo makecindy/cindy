@@ -164,6 +164,25 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     return projectRemoteSessionResult(channel, result);
   };
 
+  it.each([49, 50, 51])('reports vector pool saturation with %i eligible matches in the tool response', async count => {
+    db.prepare(`
+      UPDATE messages SET session_id = 'ordinary'
+        WHERE rowid IN (SELECT rowid FROM messages WHERE session_id LIKE 'hidden-%' ORDER BY rowid LIMIT ?)
+    `).run(count - 1);
+    const page = await invokeHistory('search_chat_history', {
+      query: 'semantic-only', session_ids: ['ordinary'], limit: 50, context_radius: 0,
+    });
+
+    const expectedSize = Math.min(count, 50);
+    expect(page).toMatchObject({
+      ok: true, vector_used: true, pool_size: undefined, pool_capped: count >= 50,
+      hasMore: false, nextCursor: null,
+    });
+    expect((page as { hits: Array<{ sessionId: string; ftsRank?: number; vectorRank?: number }> }).hits
+      .map(hit => [hit.sessionId, hit.ftsRank, hit.vectorRank]))
+      .toEqual(Array.from({ length: expectedSize }, (_, i) => ['ordinary', undefined, i + 1]));
+  });
+
   it.each(['asc', 'desc'] as const)('pages complete UTF-8 messages without losing rowid ties (%s)', async (order) => {
     const ids = ['budget-z', 'budget-a', 'budget-m', 'budget-b'];
     const texts = ['中'.repeat(18000), '文'.repeat(18000), '大'.repeat(30000), 'last'];

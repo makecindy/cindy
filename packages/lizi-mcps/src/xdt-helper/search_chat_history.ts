@@ -40,7 +40,7 @@ const DESCRIPTION = [
   '',
   '【分页】游标分页, 默认 limit=10(最大 50)。hasMore=true 时用 nextCursor 再调拿下一页。',
   '源设备可按完整命中及其上下文的 64 KiB 软预算提前分页；不截断单个命中，单条超大命中仍完整返回。limit 是上限，结束以 hasMore 为准。',
-  'pool_capped=true 表示候选池已达上限, 更靠后的相关结果可能未进池(可缩小过滤范围再搜)。',
+  'pool_capped=true 表示全文或语义候选池已达上限，或融合后已截断。即使 hasMore=false，也可能有相关结果未进池，可缩小过滤范围再搜。',
 ].join('\n');
 
 export interface SearchChatHistoryToolDeps {
