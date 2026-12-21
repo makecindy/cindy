@@ -15,6 +15,8 @@ import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts'
 import { createProviderShareUsageStore } from '../../../desktop/src/main/device-link/providerShareUsageStore.ts';
 import { PARITY_ENDPOINT } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
 import { hostOutbound } from '../outbound.mjs';
+import { createHostOwnedShareSnapshot, type HostOwnedSharesDeps } from '../agent/provider-share-owned.ts';
+import { createShareLifecycleCore } from '../agent/wave4/providerShareLifecycleCore.ts';
 import { createHostServerApi } from '../server-api.ts';
 import { createHostShareLifecycle, type HostShareLifecycleSources } from './provider-share-lifecycle.ts';
 
@@ -24,8 +26,8 @@ const rejoined = '2026-12-02T00:00:00.000Z';
 const member = { shareId: 'share-a', memberId: 'member-a' };
 const peer = providerShareGuestPeer(member.shareId, member.memberId, 'guest-device');
 const absent = providerShareGuestPeer(member.shareId, 'removed', 'guest-device');
-const person = { displayName: 'Guest', avatarUrl: null, region: 'global' };
-const row = (joinedAt = joined, status = 'active', requests = false) => ({
+const person = { displayName: 'Guest', avatarUrl: null, region: 'global' as const };
+const row = (joinedAt = joined, status: 'active' | 'paused' = 'active', requests = false) => ({
   shareId: member.shareId, providerId: 'anthropic', providerLabel: 'Anthropic', hostDeviceId: deviceId, createdAt: joined,
   members: [{ ...person, memberId: member.memberId, status, joinedAt }],
   requests: requests ? [{ ...person, requestId: 'request-a', pairingCode: '1234', createdAt: joined, expiresAt: rejoined }] : [],
@@ -39,7 +41,7 @@ type Boundary = () => void;
 type Membership = (changed: typeof member) => void;
 type Reply = { shares: ReturnType<typeof row>[]; wait?: () => Promise<void>; status?: number; code?: string };
 let counter = 0;
-function setup(t: TestContext) {
+function setup(t: TestContext, listOwned?: HostOwnedSharesDeps['listOwned']) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'share-lifecycle-'));
   const directory = path.join(root, 'remote-agent');
   const file = path.join(directory, 'provider-share-usage.json');
@@ -108,7 +110,14 @@ function setup(t: TestContext) {
     },
     directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
   };
-  const service = createHostShareLifecycle(sources);
+  const service = listOwned ? createShareLifecycleCore({
+    ...sources,
+    scope: () => ({ key: owner, ownerScope: sources.lists.shareOwnerKey(), deviceId }),
+    openUsage: transactionCheck => createProviderShareUsageStore(file, { transactionCheck }),
+    openSnapshot: lifecycle => createHostOwnedShareSnapshot({
+      ...sources.lists, ...sources.owned, lifecycle, memberReady: lifecycle.events.memberReady, listOwned,
+    }),
+  }) : createHostShareLifecycle(sources);
   service.onMembersChanged(rows => changes.push(rows?.map(item => item.joinedAt + '/' + item.status) ?? null));
   const notify = () => { for (const listener of boundaries) listener(); };
   const changed = () => { for (const listener of membership) listener(member); };
@@ -218,6 +227,52 @@ test('a membership signal during an outstanding read discards the answer and coa
   assert.deepEqual(f.changes, [null, [rejoined + '/active']]);
   assert.equal(f.ledger().memberGenerationReady(f.identity, rejoined), true);
   assert.deepEqual(f.ledger().listPendingMemberCleanup(f.identity.ownerScope, deviceId), []);
+});
+
+for (const change of ['removed', 'rejoined']) {
+  test('incomplete roster aborts the old guest before durable cleanup when ' + change, async t => {
+    const next = change === 'removed' ? { ...row(), members: [] } : row(rejoined);
+    const listings = [[row()], Object.assign([next], { authorityIncomplete: true }), [next]];
+    const f = setup(t, async () => listings.shift()!);
+    await f.service.start();
+    const previous = f.grant();
+    await f.service.refresh();
+    assert.equal(f.service.complete(), null);
+    assert.throws(previous.assertCurrent);
+    assert.deepEqual(f.aborts.filter(list => list.includes(peer)), [[peer]]);
+    assert.equal(f.purges.some(list => list.includes(peer)), false);
+    assert.equal(f.ledger().memberGenerationReady(f.identity, joined), true);
+    await f.service.refresh();
+    assert.deepEqual(f.purges.filter(list => list.includes(peer)), [[peer]]);
+    if (change === 'rejoined') f.grant().assertCurrent();
+    else assert.throws(f.grant);
+  });
+}
+
+test('member writes stay blocked during generation cleanup, including a previously captured guard', async t => {
+  const f = setup(t);
+  const late = gate();
+  const purge = f.effects.purgeControllers;
+  f.effects.purgeControllers = async (match, strict, check) => {
+    if (match(peer)) await late.wait();
+    await purge(match, strict, check);
+  };
+  f.replies.push({ shares: [row(joined, 'paused')] }, { shares: [row(rejoined)] });
+  await f.service.start();
+  const guard = () => f.service.captureMemberWrite(member.memberId, 'anthropic');
+  const previous = guard();
+  const refreshing = f.service.refresh();
+  await late.entered;
+  try {
+    assert.throws(previous);
+    assert.throws(guard);
+    assert.equal(f.service.memberExists('anthropic', member.memberId), false);
+  } finally {
+    late.release();
+    await refreshing;
+  }
+  assert.throws(previous);
+  guard()();
 });
 
 test('member removal is durable, purges only the former guest and accepts a new generation after cleanup', async t => {

@@ -17,7 +17,7 @@ export interface OwnedShareMemberRef {
 export type PrepareOwnedShareSnapshot = (shares: readonly ProviderShareOwned[], evidence: {
   complete: boolean;
   current(): boolean;
-}) => Promise<void>;
+}) => Promise<boolean>;
 
 export interface OwnedShareSnapshotEvents {
   prepareSnapshot?(shares: readonly ProviderShareOwned[]): Promise<void>;
@@ -216,7 +216,8 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       withdrawOwnedShares(ports, rt, unavailable);
       const preparedBlockingRevision = rt.blockingRevision;
       observedBlockingRevision = preparedBlockingRevision;
-      if (ports.prepareSnapshot) await ports.prepareSnapshot(next, {
+      let prepared = !!rt.events.prepareSnapshot;
+      if (ports.prepareSnapshot) prepared = await ports.prepareSnapshot(next, {
         complete: !shares.authorityIncomplete && unavailable.size === 0 && !retained.size,
         current: () => ports.current(rt) && ports.ownerScopeKey() === requestedGeneration && rt.shares === before
           && rt.blockingRevision === preparedBlockingRevision && shares.authorityCurrent?.() !== false
@@ -232,7 +233,7 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       const completenessChanged = rt.complete !== complete;
       rt.complete = complete;
       before = next;
-      ports.apply(rt, next, !!(ports.prepareSnapshot ?? rt.events.prepareSnapshot), completenessChanged);
+      ports.apply(rt, next, prepared, completenessChanged);
       if (complete) { rt.blockedMembers.clear(); rt.authorityRevokedMembers.clear(); }
       else {
         const fresh = new Set(next.filter(share => !retained.has(share.shareId) && !unavailable.has(share.shareId)

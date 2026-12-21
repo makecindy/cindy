@@ -30,6 +30,7 @@ interface Snapshot {
   refresh(reason: string): Promise<void>;
   loaded(): readonly ProviderShareOwned[] | null;
   complete(): readonly ProviderShareOwned[] | null;
+  memberBlocked(shareId: string, memberId: string): boolean;
   guestAccess(controller: string): OwnedShareGuestAccessCheck;
   onChanged(listener: () => void): Unsubscribe;
   revision(): number;
@@ -274,7 +275,9 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
   return {
     start, stop, refresh, guestAccess, captureGuest,
     memberExists(providerId: string, memberId: string) {
-      return !!readable()?.complete()?.some(row => row.providerId === providerId && row.members.some(m => m.memberId === memberId));
+      const snapshot = readable();
+      return !!snapshot?.complete()?.some(row => row.providerId === providerId && !snapshot.memberBlocked(row.shareId, memberId)
+        && row.members.some(m => m.memberId === memberId));
     },
     captureMemberWrite(memberId: string, providerId: string) {
       const runtime = live;
@@ -286,7 +289,8 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
         const row = readable()?.complete()?.find(item => item.shareId === share.shareId);
         const member = row?.members.find(m => m.memberId === memberId);
         if (live !== runtime || revision !== epoch || !row || row.providerId !== providerId || row.hostDeviceId !== share.hostDeviceId ||
-            member?.joinedAt !== original.joinedAt || !runtime.membership.events.memberReady({
+            member?.joinedAt !== original.joinedAt || runtime.snapshot.memberBlocked(share.shareId, memberId) ||
+            !runtime.membership.events.memberReady({
               shareId: share.shareId, memberId, joinedAt: original.joinedAt,
             })) throw new Error('Share membership expired');
       };

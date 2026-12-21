@@ -93,7 +93,7 @@ export function createShareMembership(input: {
 
   const events: ScopedShareSnapshotEvents = {
     async prepareSnapshot(shares, evidence) {
-      if (!evidence.complete) return;
+      if (!evidence.complete) return false;
       await drain();
       checkCurrent();
       if (failed) throw new Error('Share controller revocation failed');
@@ -124,6 +124,7 @@ export function createShareMembership(input: {
         check();
         usage = store;
       });
+      return true;
     },
     memberReady(member: Member) {
       return !!usage && !failed && input.current() && usage.memberGenerationReady({

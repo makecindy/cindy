@@ -136,6 +136,10 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
       return rt && rt.fetchedAt > 0 && rt.complete && rt.unavailable.size === 0 && rt.continuity.unavailable().size === 0
         ? rt.shares : null;
     },
+    memberBlocked(shareId: string, memberId: string) {
+      const rt = live();
+      return !rt || rt.blockedMembers.has(JSON.stringify([shareId, memberId]));
+    },
     guestAccess(controller: string): OwnedShareGuestAccessCheck {
       const rt = snapshot;
       if (!rt || rt.stopped) return { denied: 'host-not-running' };
