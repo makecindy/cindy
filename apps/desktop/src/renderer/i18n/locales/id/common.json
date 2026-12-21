@@ -3621,6 +3621,8 @@
         "cancelButton": "Batal",
         "confirmCleanup": "Bersihkan {{size}}",
         "confirmCleanupNoSize": "Bersihkan",
+        "cleanupProtectionUnavailable": "Cindy tidak dapat memeriksa file yang masih digunakan. Coba bersihkan lagi nanti.",
+        "cleanupInterrupted": "Pembersihan dihentikan karena Cindy tidak dapat memeriksa file yang masih digunakan. Ruang yang dikosongkan {{size}}, {{skipped}} item dilewati. Coba lagi nanti.",
         "cleanupDoneToast": "{{size}} dibebaskan",
         "cleanupFailed": "Pembersihan gagal",
         "cleanupResult": "Pembersihan selesai, {{size}} dibebaskan; {{skipped}} item dilewati dengan aman karena statusnya berubah",
@@ -21032,10 +21034,10 @@
       "savedModel": {
         "loading": "Menghubungkan ke model pilihan…",
         "checkFailed": "Tidak dapat memeriksa model pilihan",
-        "engine": "Mesin pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "source": "Sumber pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "model": "Model pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "thisTaskOnly": "Model dipilih hanya untuk tugas ini"
+        "engine": "Mesin pilihan tidak tersedia. Pilih model lain.",
+        "source": "Sumber pilihan tidak tersedia. Pilih model lain.",
+        "model": "Model pilihan tidak tersedia. Pilih model lain.",
+        "recentEffortOnly": "Tingkat penalaran sebelumnya hanya berlaku untuk tugas ini"
       },
       "deviceStillLoading": "Perangkat jarak jauh masih dimuat. Tunggu sebentar.",
       "remoteDefaultsLoadFailed": "Gagal memuat pengaturan perangkat jarak jauh. Periksa koneksi; Cindy sedang mencoba lagi.",

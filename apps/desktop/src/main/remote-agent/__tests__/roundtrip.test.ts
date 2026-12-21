@@ -5403,9 +5403,10 @@ describe('shared startup lease budget', () => {
     }
   });
 
-  it('coalesces periodic direct task status for an owner that advertises batching', async () => {
+  it('coalesces direct status but staggers renewals within each lease window', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 360_000; f.state.directStatusBatch = true;
     const ids = Array.from({ length: 24 }, (_, index) => 'status-' + index);
+    const startedAt = Date.now();
     const handles = await Promise.all(ids.map(id => f.open(id)));
     try {
       await vi.advanceTimersByTimeAsync(30_100);
@@ -5416,9 +5417,24 @@ describe('shared startup lease budget', () => {
       expect(f.calls.filter(call => call.op === 'call' && call.method === 'send')).toHaveLength(ids.length);
       await Promise.all(handles.map(handle => handle.abort()));
       expect(f.calls.filter(call => call.op === 'call' && call.method === 'abort')).toHaveLength(ids.length);
+      f.state.duration = 115_000;
       await vi.advanceTimersByTimeAsync(270_000);
       expect(f.renewals.size).toBe(ids.length);
-      expect(new Set(f.renewals.values()).size).toBeGreaterThan(1);
+      const first = new Map(f.renewals);
+      const offsets = [...first.values()].map(at => at - startedAt);
+      expect(Math.min(...offsets)).toBeGreaterThanOrEqual(240_000);
+      expect(Math.max(...offsets)).toBeLessThanOrEqual(300_000);
+      expect(new Set(offsets.map(ms => Math.floor(ms / 5_000))).size).toBeGreaterThanOrEqual(10);
+
+      f.state.duration = 360_000;
+      f.renewals.clear();
+      await vi.advanceTimersByTimeAsync(97_000);
+      expect(f.renewals.size).toBe(ids.length);
+      const intervals = ids.map(id => f.renewals.get(id)! - first.get(id)!);
+      expect(Math.min(...intervals)).toBeGreaterThanOrEqual(115_000 * 2 / 3);
+      expect(Math.max(...intervals)).toBeLessThanOrEqual(Math.ceil(115_000 * 5 / 6));
+      expect(new Set(intervals).size).toBeGreaterThan(1);
+      expect(f.disposed).toEqual([]);
     } finally {
       await Promise.all(handles.map(handle => handle.close()));
     }
@@ -5675,6 +5691,26 @@ describe('shared startup lease budget', () => {
       f.state.ownerOffline = false;
       await handle.close({ reason: 'account-boundary' });
       await outcome;
+    }
+  });
+
+  it('renews before a lease deadline when the renewal window falls between ticks', async () => {
+    const f = fixture(); f.state.ready = true; f.state.duration = 180_000;
+    const handle = await f.open();
+    try {
+      f.state.duration = 115_000;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+
+      f.state.duration = 1_800_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(17_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
+      expect(f.disposed).toEqual([]);
+    } finally {
+      await handle.close({ reason: 'account-boundary' });
     }
   });
 

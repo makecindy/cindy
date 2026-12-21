@@ -167,6 +167,30 @@ function readDiskSelfHostedRelayPolicy(
   }
 }
 
+export function ownsPrivateSharingRelay(
+  profileDir: string,
+  ownerId: string,
+  route: Readonly<Pick<AgentNetSharingRoute, 'networkId' | 'rootPublicKey'>>,
+  credentials: () => Pick<SharingVaultCodec, 'decrypt'> | null,
+): boolean {
+  if (!route.networkId.startsWith('private:')) return false;
+  const relayId = route.networkId.slice('private:'.length);
+  if (!RELAY_ID_PATTERN.test(relayId)) return false;
+  const secretsFile = readRegularUtf8File(ownerScopedPath(profileDir, ownerId, 'device-link-relay', 'secrets', `${relayId}.enc`));
+  if (secretsFile.status !== 'ok') return false;
+  const codec = credentials();
+  if (!codec) return false;
+  try {
+    const agentNet = (JSON.parse(codec.decrypt(secretsFile.content)) as { agentNet?: {
+      rootPublicKey?: unknown; certificate?: { networkId?: unknown; subject?: unknown } } } | null)?.agentNet;
+    return agentNet?.rootPublicKey === route.rootPublicKey
+      && agentNet.certificate?.networkId === route.networkId
+      && agentNet.certificate.subject === ownerId;
+  } catch {
+    return false;
+  }
+}
+
 function resolveRelayPolicy(
   profileDir: string,
   ownerId: string | null,
@@ -357,6 +381,10 @@ export function createHostSharedTaskNetworkPorts(ports: SharedTaskNetworkFactory
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Encrypted sharing member client mismatch');
       }
       return resolved;
+    },
+    ownsPrivateRelay(route, subject, guard) {
+      guard();
+      return ownsPrivateSharingRelay(ports.profileDir, subject, route, () => ports.credentials(guard));
     },
     serverApi: ports.serverApi,
     outboundFetch: (input, init, beforeDispatch) => hostOutbound.outboundFetch(input, init, beforeDispatch),
