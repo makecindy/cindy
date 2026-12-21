@@ -1622,6 +1622,8 @@
     "standbyControlPurpose": "Allow remote keyboard and mouse input in Accessibility.",
     "standbyFullControl": "Requires control of the entire Mac. Allowing only selected apps blocks remote input.",
     "standbyDragHint": "Allow {{app}} in System Settings. If it’s missing, drag the outlined app from the floating window into the list, then allow it.",
+    "standbyPickerHint": "Allow {{app}} in System Settings. If missing from Screen Recording, click + below the list, drag the app from the floating window into the file picker and click Open.",
+    "standbyControlHint": "Click + and choose {{app}}. If it’s already listed, click ⓘ next to it to review permissions.",
     "standbyAutoCheck": "Cindy checks for access automatically.",
     "standbySteps": "Show detailed steps",
     "revealCurrentApp": "Show {{app}} in Finder",

@@ -171,11 +171,21 @@ fn register_constrained_high_h264(media_engine: &mut MediaEngine) -> Result<()> 
         .context("register constrained high H.264 codec")
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn mac_h264_profile_for_fmtp(fmtp: Option<&str>) -> crate::mac_capture::MacH264Profile {
+    match fmtp {
+        Some(H264_HIGH_FMTP) => crate::mac_capture::MacH264Profile::High,
+        Some(H264_CONSTRAINED_HIGH_FMTP) => crate::mac_capture::MacH264Profile::ConstrainedHigh,
+        _ => crate::mac_capture::MacH264Profile::Baseline,
+    }
+}
+
 const RTCP_KEYFRAME_MIN_INTERVAL: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 struct RtcpKeyframeGate {
     last_allowed: Option<std::time::Instant>,
+    pending: bool,
 }
 
 impl RtcpKeyframeGate {
@@ -184,16 +194,60 @@ impl RtcpKeyframeGate {
             .last_allowed
             .is_some_and(|last| now.saturating_duration_since(last) < RTCP_KEYFRAME_MIN_INTERVAL)
         {
+            self.pending = true;
             return false;
         }
         self.last_allowed = Some(now);
+        self.pending = false;
         true
+    }
+
+    fn pending_deadline(&self) -> Option<std::time::Instant> {
+        self.pending
+            .then(|| {
+                self.last_allowed
+                    .and_then(|last| last.checked_add(RTCP_KEYFRAME_MIN_INTERVAL))
+            })
+            .flatten()
+    }
+
+    fn take_due(&mut self, now: std::time::Instant) -> bool {
+        if !self.pending {
+            return false;
+        }
+        if self
+            .last_allowed
+            .is_some_and(|last| now.saturating_duration_since(last) < RTCP_KEYFRAME_MIN_INTERVAL)
+        {
+            return false;
+        }
+        self.pending = false;
+        self.last_allowed = Some(now);
+        true
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending = false;
     }
 }
 
 async fn request_video_keyframe(encoder: &Mutex<H264Encoder>, capture_keyframe: &AtomicBool) {
     encoder.lock().await.request_keyframe();
     capture_keyframe.store(true, Ordering::SeqCst);
+}
+
+async fn emit_rtcp_keyframe(
+    encoder: &Mutex<H264Encoder>,
+    capture_keyframe: &AtomicBool,
+    h264_stdin: &Arc<Mutex<Option<ChildStdin>>>,
+    events_tx: &mpsc::UnboundedSender<HostEvent>,
+    lease: &str,
+) {
+    request_video_keyframe(encoder, capture_keyframe).await;
+    send_h264_child_cmd(h264_stdin, b"k").await;
+    let _ = events_tx.send(HostEvent::KeyframeNeeded {
+        lease: lease.to_owned(),
+    });
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -947,44 +1001,91 @@ impl MediaHost {
             let lease_ref = lease.clone();
             tasks.lock().await.push(tokio::spawn(async move {
                 let mut keyframe_gate = RtcpKeyframeGate::default();
+                let mut read_fut = std::pin::pin!(rtp_sender.read_rtcp());
+                let mut trailing_sleep = std::pin::pin!(tokio::time::sleep(Duration::ZERO));
+                let mut armed_deadline: Option<std::time::Instant> = None;
                 while !stopped_ref.load(Ordering::SeqCst) {
-                    match rtp_sender.read_rtcp().await {
-                        Ok((packets, _)) => {
-                            let mut needs_idr = false;
-                            for pkt in packets {
-                                let now = std::time::Instant::now();
-                                let suspended = feedback_bg.load(Ordering::Relaxed)
-                                    || feedback_hidden.load(Ordering::Relaxed);
-                                if let Some(report) = pkt.as_any().downcast_ref::<TransportLayerCc>() {
-                                    let rate = transport.observe(report, now, &confirmed, suspended);
-                                    if let (Some(control), Some(bps)) = (&mut feedback, rate) {
-                                        control.on_queue_growth(bps, now);
+                    let desired_deadline = keyframe_gate.pending_deadline();
+                    if desired_deadline != armed_deadline {
+                        if let Some(deadline) = desired_deadline {
+                            trailing_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::from_std(deadline));
+                        }
+                        armed_deadline = desired_deadline;
+                    }
+                    tokio::select! {
+                        biased;
+                        res = &mut read_fut => {
+                            match res {
+                                Ok((packets, _)) => {
+                                    read_fut.set(rtp_sender.read_rtcp());
+                                    let mut needs_idr = false;
+                                    for pkt in packets {
+                                        let now = std::time::Instant::now();
+                                        let suspended = feedback_bg.load(Ordering::Relaxed)
+                                            || feedback_hidden.load(Ordering::Relaxed);
+                                        if let Some(report) = pkt.as_any().downcast_ref::<TransportLayerCc>() {
+                                            let rate = transport.observe(report, now, &confirmed, suspended);
+                                            if let (Some(control), Some(bps)) = (&mut feedback, rate) {
+                                                control.on_queue_growth(bps, now);
+                                            }
+                                        }
+                                        if let Some(control) = &mut feedback {
+                                            control.observe(pkt.as_ref(), now, suspended);
+                                        }
+                                        if pkt
+                                            .as_any()
+                                            .downcast_ref::<PictureLossIndication>()
+                                            .is_some()
+                                            || pkt.as_any().downcast_ref::<FullIntraRequest>().is_some()
+                                        {
+                                            needs_idr = true;
+                                        }
+                                    }
+                                    if feedback_hidden.load(Ordering::Relaxed) {
+                                        keyframe_gate.clear_pending();
+                                    } else if needs_idr
+                                        && !stopped_ref.load(Ordering::SeqCst)
+                                        && keyframe_gate.allow(std::time::Instant::now())
+                                    {
+                                        emit_rtcp_keyframe(
+                                            &encoder_ref,
+                                            &keyframe_ref,
+                                            &h264_stdin_ref,
+                                            &events_tx,
+                                            &lease_ref,
+                                        )
+                                        .await;
                                     }
                                 }
-                                if let Some(control) = &mut feedback {
-                                    control.observe(pkt.as_ref(), now, suspended);
-                                }
-                                if pkt
-                                    .as_any()
-                                    .downcast_ref::<PictureLossIndication>()
-                                    .is_some()
-                                    || pkt.as_any().downcast_ref::<FullIntraRequest>().is_some()
-                                {
-                                    needs_idr = true;
-                                }
-                            }
-                            if needs_idr
-                                && !feedback_hidden.load(Ordering::Relaxed)
-                                && keyframe_gate.allow(std::time::Instant::now())
-                            {
-                                request_video_keyframe(&encoder_ref, &keyframe_ref).await;
-                                send_h264_child_cmd(&h264_stdin_ref, b"k").await;
-                                let _ = events_tx.send(HostEvent::KeyframeNeeded {
-                                    lease: lease_ref.clone(),
-                                });
+                                Err(_) => break,
                             }
                         }
-                        Err(_) => break,
+                        _ = &mut trailing_sleep, if armed_deadline.is_some() => {
+                            let fired_deadline = armed_deadline.take();
+                            if stopped_ref.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if feedback_hidden.load(Ordering::Relaxed) {
+                                keyframe_gate.clear_pending();
+                                continue;
+                            }
+                            let now = fired_deadline.map_or_else(
+                                std::time::Instant::now,
+                                |deadline| std::time::Instant::now().max(deadline),
+                            );
+                            if keyframe_gate.take_due(now) {
+                                emit_rtcp_keyframe(
+                                    &encoder_ref,
+                                    &keyframe_ref,
+                                    &h264_stdin_ref,
+                                    &events_tx,
+                                    &lease_ref,
+                                )
+                                .await;
+                            }
+                        }
                     }
                 }
             }));
@@ -1494,9 +1595,10 @@ impl MediaHost {
                     let background = Arc::clone(&bg_flag);
                     let mut args = args;
                     #[cfg(target_os = "macos")]
-                    if high_h264_fmtp.is_some() {
-                        crate::mac_capture::enable_high_profile(&mut args);
-                    }
+                    crate::mac_capture::apply_h264_profile(
+                        &mut args,
+                        mac_h264_profile_for_fmtp(high_h264_fmtp),
+                    );
                     tasks.lock().await.push(tokio::spawn(async move {
                         let mut clock = CaptureClock::default();
                         for retry in [false, true] {
@@ -2829,11 +2931,82 @@ mod tests {
         let mut gate = RtcpKeyframeGate::default();
         let start = std::time::Instant::now();
         assert!(gate.allow(start));
+        assert!(gate.pending_deadline().is_none());
         assert!(!gate.allow(start + Duration::from_millis(100)));
+        assert_eq!(
+            gate.pending_deadline(),
+            Some(start + RTCP_KEYFRAME_MIN_INTERVAL)
+        );
         assert!(!gate.allow(start + Duration::from_millis(599)));
+        assert_eq!(
+            gate.pending_deadline(),
+            Some(start + RTCP_KEYFRAME_MIN_INTERVAL)
+        );
         assert!(gate.allow(start + Duration::from_millis(600)));
+        assert!(gate.pending_deadline().is_none());
         assert!(!gate.allow(start + Duration::from_millis(900)));
+        assert_eq!(
+            gate.pending_deadline(),
+            Some(start + Duration::from_millis(1200))
+        );
         assert!(gate.allow(start + Duration::from_millis(1200)));
+        assert!(gate.pending_deadline().is_none());
+    }
+
+    #[test]
+    fn rtcp_keyframe_gate_coalesces_suppressed_requests_into_single_trailing_fire() {
+        let mut gate = RtcpKeyframeGate::default();
+        let start = std::time::Instant::now();
+        assert!(gate.allow(start));
+        assert!(!gate.take_due(start + Duration::from_millis(600)));
+
+        assert!(!gate.allow(start + Duration::from_millis(150)));
+        assert!(!gate.allow(start + Duration::from_millis(450)));
+        assert_eq!(
+            gate.pending_deadline(),
+            Some(start + RTCP_KEYFRAME_MIN_INTERVAL)
+        );
+
+        assert!(!gate.take_due(start + Duration::from_millis(599)));
+        assert_eq!(
+            gate.pending_deadline(),
+            Some(start + RTCP_KEYFRAME_MIN_INTERVAL)
+        );
+
+        assert!(gate.take_due(start + Duration::from_millis(600)));
+        assert!(gate.pending_deadline().is_none());
+        assert!(!gate.take_due(start + Duration::from_millis(600)));
+
+        assert!(!gate.allow(start + Duration::from_millis(610)));
+        assert_eq!(
+            gate.pending_deadline(),
+            Some(start + Duration::from_millis(1200))
+        );
+
+        gate.clear_pending();
+        assert!(gate.pending_deadline().is_none());
+        assert!(!gate.take_due(start + Duration::from_millis(1200)));
+        assert!(!gate.allow(start + Duration::from_millis(700)));
+        assert_eq!(
+            gate.pending_deadline(),
+            Some(start + Duration::from_millis(1200))
+        );
+    }
+
+    #[test]
+    fn mac_h264_profile_matches_negotiated_fmtp() {
+        assert_eq!(
+            mac_h264_profile_for_fmtp(Some(H264_HIGH_FMTP)),
+            crate::mac_capture::MacH264Profile::High
+        );
+        assert_eq!(
+            mac_h264_profile_for_fmtp(Some(H264_CONSTRAINED_HIGH_FMTP)),
+            crate::mac_capture::MacH264Profile::ConstrainedHigh
+        );
+        assert_eq!(
+            mac_h264_profile_for_fmtp(None),
+            crate::mac_capture::MacH264Profile::Baseline
+        );
     }
 
     #[test]
