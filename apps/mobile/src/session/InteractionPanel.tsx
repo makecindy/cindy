@@ -1692,7 +1692,13 @@ function AskUserQuestionForm({
     const answer = choices[matches[0]]?.label ?? (ordinalIndex !== null ? choices[ordinalIndex - 1]?.label : undefined);
     if (answer) {
       onStartAnswer();
-      advance(isMulti ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput) : answer);
+      advance(
+        isMulti
+          ? encodeMultiSelectAnswer(choices, new Set([...selectedLabels, answer]), customInput)
+          : canCombineSingleAnswer
+            ? encodeSingleSelectAnswer(answer, customInput.trim())
+            : answer,
+      );
     }
   };
   useEffect(() => {

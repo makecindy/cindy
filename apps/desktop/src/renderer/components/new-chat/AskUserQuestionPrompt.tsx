@@ -1070,7 +1070,10 @@ function AskUserQuestionForm({
       } else if (result.kind === 'select') {
         if (!isMultiSelect && result.indices.length === 1) {
           markStarted();
-          advance(options[result.indices[0]].label);
+          const label = options[result.indices[0]].label;
+          const trimmed = combinedAnswersEnabled ? answerTextRef.current.trim() : '';
+          const submitAttachments = imageAttachmentsEnabled ? attachedImagesRef.current : undefined;
+          advance(trimmed ? JSON.stringify([label, trimmed]) : label, submitAttachments);
         } else if (isMultiSelect) {
           markStarted();
           setSelectedLabels((previous) => new Set([...previous, ...result.indices.map((index) => options[index].label)]));

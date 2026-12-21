@@ -958,6 +958,32 @@ it('reads recommended options without markers and keeps original labels through 
   }
 });
 
+it('merges prefilled custom supplement when speaking a single-select option during a voice call', async () => {
+  const single = 'Blue (Recommended)';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [
+      { id: 'one', question: 'Color?', options: [{ label: single }, { label: 'Green' }] },
+    ],
+  } }]);
+  mobileVoiceCallStore.setTargetAndSnapshot(
+    { deviceId: 'd1', sessionId: 's1', deviceName: 'Desktop', botId: 'bot', botName: 'Bot' },
+    { ...mobileVoiceCallStore.getState().snapshot, phase: 'listening' },
+  );
+  try {
+    resolveInteraction.mockResolvedValue({ accepted: true });
+    await act(async () => root.render(<Harness />));
+    await click('interaction.ask.showCustomButton');
+    await type('interaction.ask.customInput', '  attach comment link  ');
+    const say = (text: string) => act(async () => { mobileVoiceCallStore.getQuestionTarget('d1', 's1')!.receive(text); });
+    await say('Blue');
+    expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({
+      answers: { one: JSON.stringify([single, 'attach comment link']) },
+    });
+  } finally {
+    await act(async () => mobileVoiceCallStore.reset());
+  }
+});
+
 it('marks only offered answers in history and sends the original follow-up option', async () => {
   const raw = ' Apply（推薦） ';
   const custom = '  Release Notes (Recommended)  ';
