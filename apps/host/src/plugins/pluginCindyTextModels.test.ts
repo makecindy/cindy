@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import type { OwnDecisionModel } from '../../../desktop/src/main/cindy-evaluate/ownModelsCore.js';
 import type { UtilityTextResult } from '../../../desktop/src/shared/utilityTextResult.js';
+import { hostGatewayMediaBilling } from '../agent/gateway-media-billing.js';
 import { createHostPluginEvaluation, HOST_EVALUATION_UNSUPPORTED } from './pluginCindyEvaluateCore.js';
 import { decider, embedModel, reranker, textModelFixture } from './pluginCindyTextModels.fixture.js';
 
@@ -157,6 +158,51 @@ test('a hold that Desktop releases again mid-call still writes no spend from the
   assert.equal(f.a.sessionCost('task-1'), 0);
   assert.equal(f.a.charged(), 0);
 });
+
+test('task billing refreshes the reply turn cost through the captured writer and keeps the caller guard', async t => {
+  const f = await textModelFixture(t);
+  const result = await f.send(decide);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(f.a.sessionCost('task-1'), 0.03);
+  assert.notDeepEqual(f.replyTurnCost(), {}, 'the reply carries the refreshed turn cost');
+
+  const guarded: string[] = [];
+  const sent: Array<() => void> = [];
+  const recorder = await hostGatewayMediaBilling({
+    billingCurrency: async () => 'CNY',
+    assertProfileWritable: () => guarded.push('writer'),
+  })({
+    model: decider,
+    db: { ...f.client, tx: async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      sent.push(preSend!);
+      return f.client.tx(name, args, transferList, preSend);
+    } } as typeof f.client,
+    preSend: () => guarded.push('caller'),
+    estimatedBilling: () => null,
+  });
+  await recorder(new Response('{}', { status: 200, headers: {
+    'X-Nova-AIGateway-Billing': Buffer.from(JSON.stringify({ cost: 0.01, model: decider })).toString('base64url') } }));
+  recorder.finish();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(guarded, ['writer', 'caller', 'writer'],
+    'the durable write entry check stays, and the dispatch guard runs the caller guard and checks the writer again');
+});
+
+for (const release of [false, true]) {
+  test(`a profile ${release ? 'handed to Desktop and released again' : 'handed to Desktop'} while billing reads back the turn leaves the old handle unwritten`, async t => {
+    const f = await textModelFixture(t);
+    f.queries.before = sql => {
+      if (!sql.includes("a.role = 'assistant'")) return;
+      f.queries.before = null;
+      f.holdProfile();
+      if (release) f.releaseProfile();
+    };
+    await f.send(decide);
+    assert.equal(f.queries.before, null, 'the hold landed during the turn read-back');
+    assert.equal(f.a.sessionCost('task-1'), 0.03, 'the spend written before the hand-off stays');
+    assert.deepEqual(f.replyTurnCost(), {}, 'no turn-cost write reaches the database after the hand-off');
+  });
+}
 
 test('a rejected gateway key is reported, redacted from the message and not retried with the same key', async t => {
   const f = await textModelFixture(t);

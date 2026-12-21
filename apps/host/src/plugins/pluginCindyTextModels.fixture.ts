@@ -76,12 +76,15 @@ export async function textModelFixture(context: TestContext, options: TextModelF
 
   const a = await openOwner(root, ownerA);
   const dbs: DbClient[] = [a.client];
-  setCurrentDbClient(a.client, ownerA);
+  const queries = { before: null as null | ((sql: string) => void) };
+  const client: DbClient = { ...a.client, queryOne: (sql, params) => {
+    queries.before?.(sql);
+    return a.client.queryOne(sql, params);
+  } };
+  setCurrentDbClient(client, ownerA);
   t.after(async () => {
-    for (const client of dbs) {
-      clearCurrentDbClient(client);
-      await client.dispose?.();
-    }
+    clearCurrentDbClient(client);
+    for (const opened of dbs) await opened.dispose?.();
   });
 
   const gw = { posts: [] as string[], bodies: [] as Record<string, unknown>[], status: 200, auths: [] as string[],
@@ -178,10 +181,14 @@ export async function textModelFixture(context: TestContext, options: TextModelF
     .run('task-1', 'Task', root, root, now, now);
   a.db.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES(?,?,?,'user',?,?,?)")
     .run('message-1', 'task-1', 'client-1', JSON.stringify('sort these'), '{}', now);
+  a.db.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES(?,?,?,'assistant',?,?,?)")
+    .run('message-2', 'task-1', 'client-2', JSON.stringify('sorted'), '{}', now + 1);
   inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
 
   return {
-    a, gw, hold, state, send, requests, ports,
+    a, gw, hold, state, send, requests, ports, queries, client,
+    replyTurnCost: () => JSON.parse(String(a.db.prepare("SELECT agent_meta FROM messages WHERE id = 'message-2'").pluck().get())) as
+      { turnUsageDetails?: { additionalCosts?: unknown[] } },
     holdGateway() {
       const opened = Promise.withResolvers<void>();
       gw.held = opened.promise;

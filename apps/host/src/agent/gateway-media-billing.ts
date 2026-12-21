@@ -16,19 +16,28 @@ export interface HostGatewayMediaBillingPorts {
 export function hostGatewayMediaBilling(
   ports: HostGatewayMediaBillingPorts,
 ): (input: GatewayMediaBillingInput) => Promise<GatewayMediaBillingRecorder> {
-  return input => prepareGatewayMediaBillingWith({
-    getGatewayMediaBillingCurrency: () => ports.billingCurrency(),
-    enqueueDurableWrite: async (_label, write) => {
-      ports.assertProfileWritable();
-      return write();
-    },
-    rebroadcastTodaySpend: () => {},
-    sessionTurn: {
-      captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
-      refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
-      broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-      broadcastSchedulerChanged: () => {},
-      broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
-    },
-  }, input);
+  return input => {
+    const preSend = input.preSend;
+    return prepareGatewayMediaBillingWith({
+      getGatewayMediaBillingCurrency: () => ports.billingCurrency(),
+      enqueueDurableWrite: async (_label, write) => {
+        ports.assertProfileWritable();
+        return write();
+      },
+      rebroadcastTodaySpend: () => {},
+      sessionTurn: {
+        captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
+        refreshMediaUserTurnCost: (db, sessionId, clientId, guard) => refreshMediaUserTurnCost(db, sessionId, clientId, guard),
+        broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
+        broadcastSchedulerChanged: () => {},
+        broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
+      },
+    }, {
+      ...input,
+      preSend: () => {
+        preSend?.();
+        ports.assertProfileWritable();
+      },
+    });
+  };
 }
