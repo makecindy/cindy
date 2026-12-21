@@ -1014,10 +1014,11 @@ function GhostCardCanvas({
     if (!text.trim()) return;
     const submitted = { ...promptAsk, text, phase: 'submitting' as const };
     setPromptAsk(submitted);
-    void sendCardClick(promptSourceElRef.current, callId, submitted.actionId, text.trim()).then(result => {
+    void sendCardClick(promptSourceElRef.current, callId, submitted.actionId, text.trim()).then(async result => {
+      if (result.retryAfter) await result.retryAfter;
       setPromptAsk(current => {
         if (current !== submitted) return current;
-        if (!result.notSent || !isDataOwnerGenerationCurrent(submitted.owner)) return null;
+        if (!result.retryAfter || !isDataOwnerGenerationCurrent(submitted.owner)) return null;
         return { ...submitted, phase: 'retry' };
       });
     });

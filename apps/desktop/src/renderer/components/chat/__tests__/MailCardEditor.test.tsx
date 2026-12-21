@@ -692,7 +692,8 @@ function renderSharedCard(form: boolean, prompt: boolean) {
   });
   const dispatchCardAction = vi.fn(async (id: string, action: string, prompt?: string, fields?: Record<string, string>) =>
     localCardActionReply(await dispatcher.dispatch(id, action, prompt, undefined, fields)));
-  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, dispatchCardAction, getCardPendingSnapshot: async () => pending.snapshot() } });
+  const getCardPendingSnapshot = vi.fn(async () => pending.snapshot());
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, dispatchCardAction, getCardPendingSnapshot } });
   onTestFinished(() => {
     pending.clear();
     error.mockRestore();
@@ -704,7 +705,7 @@ function renderSharedCard(form: boolean, prompt: boolean) {
   doc.open(); doc.write(frame.srcdoc); doc.close();
   fireEvent.load(frame);
   const button = (id: string) => doc.querySelector<HTMLButtonElement>(`[data-ghost-action="${id}"]`)!;
-  return { host, info, callId, html, rendered, pending, dispatcher, dispatchCardAction, sendToGhost, button, error };
+  return { host, info, callId, html, rendered, pending, dispatcher, dispatchCardAction, getCardPendingSnapshot, sendToGhost, button, error };
 }
 
 it.each(['done', 'rejected', 'unconfirmed', 'disabled-after-refusal'] as const)('handles a second view click with host state %s', async status => {
@@ -783,6 +784,31 @@ it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate f
   expect(sendToGhost).toHaveBeenCalledTimes(locked ? 2 : 1);
   expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: draft.trim() }));
   expect(screen.queryByPlaceholderText('Details')).toBeNull();
+});
+
+it('reports refusal immediately but waits for a missed lock snapshot before allowing a prompt retry', async () => {
+  const { host, callId, info, pending, dispatcher, dispatchCardAction, getCardPendingSnapshot, button, error, sendToGhost } = renderSharedCard(false, true);
+  fireEvent.click(button('other'));
+  const input = screen.getByPlaceholderText('Details');
+  fireEvent.change(input, { target: { value: 'keep me' } });
+  expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+  const snapshot = pending.snapshot();
+  const read = Promise.withResolvers<typeof snapshot>();
+  getCardPendingSnapshot.mockReturnValueOnce(read.promise);
+  host.publish = true;
+  host.enabled = false;
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  host.enabled = true;
+  expect(screen.queryByRole('button', { name: 'chat.mivoAction.promptSend' })).toBeNull();
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'done' }); });
+  await act(async () => { read.resolve(snapshot); });
+  expect(button('save').hasAttribute('aria-busy')).toBe(false);
+  expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Details').value).toBe('keep me');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.mivoAction.promptSend' })); });
+  expect(sendToGhost).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: 'keep me' }));
 });
 
 it.each(['owner', 'card', 'content'] as const)('discards a late prompt refusal across a change of %s', async boundary => {

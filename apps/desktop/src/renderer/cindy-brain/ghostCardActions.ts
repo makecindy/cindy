@@ -38,7 +38,7 @@ export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
   input: GhostCardActionInput = {},
-): Promise<{ ok: boolean; pending?: true; notSent?: true }> {
+): Promise<{ ok: boolean; pending?: true; retryAfter?: Promise<boolean> }> {
   const entry = getGhostCardEntry(callId);
   const owner = getDataOwnerGeneration();
   try {
@@ -58,8 +58,7 @@ export async function dispatchGhostCardAction(
   } catch (error) {
     if (input.recoverPending && !(entry?.status === 'ready' && entry.remote)
         && isDataOwnerGenerationCurrent(owner) && extractIpcError(error)?.code === 'DELIVERY_FAILED') {
-      void refreshGhostCardPending(callId);
-      return { ok: false, notSent: true };
+      return { ok: false, retryAfter: refreshGhostCardPending(callId) };
     }
     return { ok: false };
   }
