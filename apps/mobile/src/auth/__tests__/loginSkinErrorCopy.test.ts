@@ -38,6 +38,7 @@ const LOCALE_TAGS: Record<LoginLocale, string> = {
   "pt-PT": "pt-PT",
   "pt-BR": "pt-BR",
   "id": "id-ID",
+  th: "th-TH",
   "zh-Hant-x-lzh": "zh-Hant-TW",
   "zh-Hans-x-lzh": "zh-Hans-CN",
 };

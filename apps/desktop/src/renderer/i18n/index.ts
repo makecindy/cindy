@@ -68,6 +68,10 @@ const LOCALE_LOADERS: Record<LazyLocale, Record<Namespace, () => Promise<JsonMod
     common: () => import('./locales/id/common.json'),
     aiRename: () => import('./locales/id/aiRename.json'),
   },
+  th: {
+    common: () => import('./locales/th/common.json'),
+    aiRename: () => import('./locales/th/aiRename.json'),
+  },
   'zh-Hant-x-lzh': {
     common: () => import('./locales/zh-Hant-x-lzh/common.json'),
     aiRename: () => import('./locales/zh-Hant-x-lzh/aiRename.json'),

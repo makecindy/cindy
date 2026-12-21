@@ -105,6 +105,23 @@ export const ENDPOINT_MANIFEST_DIALOG_COPY: Record<
     "recoverStableButton": "Pulihkan versi stabil",
     "quitButton": "Keluar dari Cindy"
   },
+  "th": {
+    "networkTitle": "Cindy เชื่อมต่อไม่ได้",
+    "configTitle": "Cindy เริ่มทำงานไม่ได้",
+    "networkBody": "Cindy เชื่อมต่อกับบริการไม่ได้ระหว่างเริ่มทำงาน ตรวจสอบว่าอุปกรณ์นี้ออนไลน์อยู่ แล้วลองเริ่มอีกครั้ง หากใช้พร็อกซีหรือเครือข่ายของบริษัท ให้ลองเปลี่ยนเครือข่าย",
+    "configBody": "ขณะนี้ Cindy ยังเริ่มทำงานไม่เสร็จ โปรดลองอีกครั้งภายหลัง หากยังพบปัญหา โปรดติดต่อฝ่ายสนับสนุน",
+    "errorLine": "ข้อผิดพลาด: {{error}}",
+    "diagnosticsHint": "หากต้องการความช่วยเหลือ ให้คัดลอกข้อมูลวินิจฉัยไปใส่ในข้อความถึงฝ่ายสนับสนุน",
+    "copyDiagnosticsButton": "คัดลอกข้อมูลวินิจฉัย",
+    "copiedHint": "คัดลอกข้อมูลวินิจฉัยแล้ว วางลงในข้อความถึงฝ่ายสนับสนุนได้เลย",
+    "copyFailedHint": "คัดลอกข้อมูลวินิจฉัยไม่ได้ โปรดลองอีกครั้ง",
+    "noSavedConfigurationHint": "อุปกรณ์นี้ยังไม่มีการกำหนดค่าที่บันทึกไว้ Cindy จึงต้องเชื่อมต่อใหม่ก่อนจึงจะเริ่มทำงานได้",
+    "offlineHint": "คุณยังเริ่มแบบออฟไลน์ได้ด้วยการกำหนดค่าที่ Cindy ดึงมาล่าสุด ({{savedAt}}) ฟีเจอร์ที่ต้องใช้เครือข่ายจะใช้งานไม่ได้",
+    "retryButton": "ลองเริ่ม Cindy อีกครั้ง",
+    "offlineButton": "ใช้การกำหนดค่าล่าสุด",
+    "recoverStableButton": "กู้คืนเวอร์ชันเสถียร",
+    "quitButton": "ออกจาก Cindy"
+  },
   ja: {
     networkTitle: 'Cindy に一時的に接続できません',
     configTitle: 'Cindy を一時的に起動できません',

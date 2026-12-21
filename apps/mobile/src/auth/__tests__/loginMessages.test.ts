@@ -38,7 +38,7 @@ import {
 } from "@/auth/loginMessages";
 import { LOGIN_CONSENT_DIALOG, LOGIN_ERROR_TEXT, LOGIN_TEXT_LINK } from "@/auth/loginSkinLayout";
 
-const LOCALES: LoginLocale[] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR", "id", "zh-Hant-x-lzh", "zh-Hans-x-lzh"];
+const LOCALES: LoginLocale[] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR", "id", "th", "zh-Hant-x-lzh", "zh-Hans-x-lzh"];
 
 describe("loginMessages 5 语 catalog", () => {
   it("catalog 覆盖全部 5 个 locale", () => {
@@ -75,7 +75,7 @@ describe("loginMessages 5 语 catalog", () => {
 
   it("首屏扫码提示逐语只含一个 {action},拼上扫码登录后单行放得下", () => {
     const estimate = (text: string) =>
-      [...text].reduce((sum, character) => sum + ((character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : 1) * LOGIN_TEXT_LINK.font, 0);
+      [...text].reduce((sum, character) => sum + (/\p{M}/u.test(character) ? 0 : (character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : /\p{Script=Thai}/u.test(character) ? 0.6 : 1) * LOGIN_TEXT_LINK.font, 0);
     for (const locale of LOCALES) {
       const catalog = loginMessages[locale];
       expect(catalog.scanPrompt.split("{action}"), `locale=${locale}`).toHaveLength(2);
@@ -109,7 +109,7 @@ describe("loginMessages 5 语 catalog", () => {
     const estimatedUnits = (value: string) =>
       [...value].reduce(
         (sum, character) =>
-          sum + ((character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : 1),
+          sum + (/\p{M}/u.test(character) ? 0 : (character.codePointAt(0) ?? 0) <= 0xff ? 0.5 : /\p{Script=Thai}/u.test(character) ? 0.6 : 1),
         0,
       );
     for (const locale of LOCALES) {

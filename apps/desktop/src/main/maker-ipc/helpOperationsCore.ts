@@ -64,6 +64,7 @@ const LOCALE_NAME: Record<HelpLocale, string> = {
   "pt-PT": "European Portuguese",
   "pt-BR": "Brazilian Portuguese",
   "id": "Indonesian",
+  "th": "Thai",
   "zh-Hant-x-lzh": "Classical Chinese (文言) in Traditional characters, keeping UI names exactly as shown in the app",
   "zh-Hans-x-lzh": "Classical Chinese (文言) in Simplified characters, keeping UI names exactly as shown in the app",
 };
@@ -74,7 +75,7 @@ type HelpOneShotTarget = {
 };
 
 export function normalizeLocale(locale: unknown): HelpLocale {
-  return locale === 'zh-CN' || locale === 'zh-TW' || locale === 'en' || locale === 'ja' || locale === 'ko' || locale === 'es' || locale === 'fr' || locale === 'de' || locale === 'pt-PT' || locale === 'pt-BR' || locale === 'zh-Hant-x-lzh' || locale === 'zh-Hans-x-lzh'
+  return locale === 'zh-CN' || locale === 'zh-TW' || locale === 'en' || locale === 'ja' || locale === 'ko' || locale === 'es' || locale === 'fr' || locale === 'de' || locale === 'pt-PT' || locale === 'pt-BR' || locale === 'th' || locale === 'zh-Hant-x-lzh' || locale === 'zh-Hans-x-lzh'
     ? locale
     : 'en';
 }
@@ -337,7 +338,7 @@ export function createHelpAsk(ports: HelpAskPorts) {
   };
 }
 
-const VALID_LOCALES: ReadonlySet<HelpLocale> = new Set<HelpLocale>(['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
+const VALID_LOCALES: ReadonlySet<HelpLocale> = new Set<HelpLocale>(['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'th', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
 
 function isDraftRecord(value: unknown): value is HelpFeedbackDraft {
   if (!value || typeof value !== 'object') return false;

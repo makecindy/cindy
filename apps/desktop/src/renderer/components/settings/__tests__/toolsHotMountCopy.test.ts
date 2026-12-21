@@ -28,7 +28,7 @@ const UNCONDITIONAL_NO_RESTART_PATTERNS: readonly RegExp[] = [
 ];
 
 const SUPPORTED_ENGINE_QUALIFIER =
-  /supported|unterstützte|compatibles|yang didukung|対応|지원|compatíveis|支持|支援/i;
+  /supported|unterstützte|compatibles|yang didukung|対応|지원|compatíveis|支持|支援|รองรับ/i;
 
 function readKey(tree: Record<string, unknown>, dottedKey: string): string {
   const value = dottedKey.split('.').reduce<unknown>(
@@ -57,8 +57,8 @@ describe('Settings Tools and MCP hot-mount copy (#19096)', () => {
     ]),
   );
 
-  it('removes stale restart-only and running-session-unaffected claims across all 13 desktop locales', () => {
-    expect(locales).toHaveLength(13);
+  it('removes stale restart-only and running-session-unaffected claims across all 14 desktop locales', () => {
+    expect(locales).toHaveLength(14);
 
     for (const locale of locales) {
       const bundle = bundles.get(locale)!;

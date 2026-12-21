@@ -377,7 +377,7 @@ const BOT_GROUP_LOCALIZED_BROADCAST_LABELS = [
   '所有人', '所有伙伴', '所有夥伴', '诸人', '诸同伴', '众人', '諸人', '諸同伴', '眾人',
   '全員', 'すべての仲間', '모두', '모든 동반자', 'Everyone', 'All buddies',
   'Alle', 'Alle Freunde', 'Todos', 'Todos los amigos', 'Todos os amigos',
-  'Tout le monde', 'Tous les amis', 'Semua orang', 'Semua Rekan',
+  'Tout le monde', 'Tous les amis', 'Semua orang', 'Semua Rekan', 'ทุกคน', 'บัดดี้ทั้งหมด',
 ] as const;
 
 export const BOT_GROUP_BROADCAST_MENTION_LABELS = [
@@ -388,12 +388,12 @@ export const BOT_GROUP_BOT_BROADCAST_LABELS = [
   '所有伙伴', '所有夥伴', 'すべての仲間', '모든 동반자', 'All buddies',
   'Alle Freunde', 'Tous les amis', 'Todos los amigos', 'Todos os amigos', '诸同伴', '諸同伴',
   'All teammates', '모든 동료', 'Alle Teammitglieder', 'Tous les coéquipiers',
-  'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚', 'bots',
+  'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚', 'บัดดี้ทั้งหมด', 'bots',
 ] as const;
 
 export const BOT_GROUP_HUMAN_BROADCAST_LABELS = [
   '所有人', 'Everyone', '全員', '모두', 'Todos', 'Tout le monde',
-  'Alle', 'Semua orang', '眾人', '众人', '诸人', '諸人', 'all',
+  'Alle', 'Semua orang', 'ทุกคน', '眾人', '众人', '诸人', '諸人', 'all',
 ] as const;
 
 export function matchesBotGroupMentionLabel(text: string, labels: readonly string[]): boolean {

@@ -36,6 +36,10 @@ export function getRemoteOAuthCallbackCopy(lang: OAuthResultPageLang): { title: 
     "title": "Callback otorisasi diterima",
     "body": "Kembali ke Cindy untuk melihat hasil otorisasi di perangkat jarak jauh."
   },
+  "th": {
+    "title": "ได้รับการตอบกลับการอนุญาตแล้ว",
+    "body": "กลับไปที่ Cindy เพื่อดูผลการอนุญาตบนอุปกรณ์ระยะไกล"
+  },
     'zh-Hant-x-lzh': { title: '授權回呼已至', body: '請歸 Cindy，察遠端裝置之授權結果。' },
     'zh-Hans-x-lzh': { title: '授权回调已至', body: '请归 Cindy，察远程设备之授权结果。' },
 }[lang];
@@ -81,6 +85,7 @@ export const OAUTH_RESULT_HTML_LANG: Record<OAuthResultPageLang, string> = {
   "pt-PT": "pt-PT",
   "pt-BR": "pt-BR",
   "id": "id",
+  "th": "th",
   'zh-Hant-x-lzh': 'zh-Hant-x-lzh',
   'zh-Hans-x-lzh': 'zh-Hans-x-lzh',
 };
@@ -124,6 +129,8 @@ function returnLabel(lang: OAuthResultPageLang, brandName: string): string {
       return `Voltar para ${brandName}`;
     case 'id':
       return `Kembali ke ${brandName}`;
+    case 'th':
+      return `กลับไปที่ ${brandName}`;
     case 'zh':
       return `返回 ${brandName}`;
     case 'zh-TW':
@@ -410,6 +417,16 @@ const GHOST_OAUTH_PAGE_STRINGS: Record<OAuthResultPageLang, GhostOAuthResultCopy
       "provider-error": "Server otorisasi mengembalikan error: {detail}",
       "invalid-callback": "Respons otorisasi tidak lengkap atau gagal validasi. Kembali ke {brand} lalu coba lagi.",
       "internal": "Terjadi kesalahan saat memproses respons otorisasi. Kembali ke {brand} lalu coba lagi."
+    }
+  },
+  "th": {
+    "successTitle": "อนุญาตสำเร็จ",
+    "successBody": "คุณปิดหน้านี้แล้วกลับไปที่ {brand} ได้",
+    "errorTitle": "อนุญาตไม่สำเร็จ",
+    "errors": {
+      "provider-error": "เซิร์ฟเวอร์การอนุญาตส่งข้อผิดพลาดกลับมา: {detail}",
+      "invalid-callback": "การตอบกลับการอนุญาตไม่สมบูรณ์หรือตรวจสอบไม่ผ่าน โปรดกลับไปที่ {brand} แล้วลองอีกครั้ง",
+      "internal": "เกิดข้อผิดพลาดขณะประมวลผลการตอบกลับการอนุญาต โปรดกลับไปที่ {brand} แล้วลองอีกครั้ง"
     }
   },
   'zh-Hant-x-lzh': {

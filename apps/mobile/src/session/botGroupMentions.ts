@@ -18,7 +18,7 @@ export const KNOWN_BOT_GROUP_ALL_LABELS = BOT_GROUP_HUMAN_BROADCAST_LABELS;
 export const KNOWN_BOT_GROUP_ALL_BOTS_LABELS = [
   '所有伙伴', '所有夥伴', 'All buddies', 'すべての仲間', '모든 동반자',
   'Todos los amigos', 'Tous les amis', 'Alle Freunde', 'Todos os amigos',
-  'Semua Rekan', '諸同伴', '诸同伴',
+  'Semua Rekan', 'บัดดี้ทั้งหมด', '諸同伴', '诸同伴',
 ] as const;
 
 export function botGroupMentionDisplayName(member: BotGroupMemberView): string {

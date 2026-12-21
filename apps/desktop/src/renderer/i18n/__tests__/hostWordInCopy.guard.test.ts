@@ -126,6 +126,11 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
         'settings.ghosts.perm.hostTools_discovery',
         'settings.ghosts.perm.uiHost',
       ],
+      'th': [
+        'settings.ghosts.perm.codeDetailHostServices',
+        'settings.ghosts.perm.hostTools_computerDetail',
+        'settings.ghosts.perm.hostTools_discovery',
+      ],
     },
   },
   {
@@ -188,6 +193,7 @@ const OTHER_MEANINGS: ReadonlyArray<{ meaning: string; entries: Readonly<Record<
       'ko': ['settings.remote.agentError.defaultUnavailable'],
       'pt-BR': ['settings.remote.agentError.defaultUnavailable'],
       'pt-PT': ['settings.remote.agentError.defaultUnavailable'],
+      'th': ['settings.remote.agentError.defaultUnavailable'],
     },
   },
 ];

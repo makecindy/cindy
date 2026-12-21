@@ -10,6 +10,7 @@ import jaCloud from '../renderer/i18n/locales/ja/cloud.json';
 import koCloud from '../renderer/i18n/locales/ko/cloud.json';
 import ptBRCloud from '../renderer/i18n/locales/pt-BR/cloud.json';
 import ptPTCloud from '../renderer/i18n/locales/pt-PT/cloud.json';
+import thCloud from '../renderer/i18n/locales/th/cloud.json';
 import zhCNCloud from '../renderer/i18n/locales/zh-CN/cloud.json';
 import zhHansLzhCloud from '../renderer/i18n/locales/zh-Hans-x-lzh/cloud.json';
 import zhHantLzhCloud from '../renderer/i18n/locales/zh-Hant-x-lzh/cloud.json';
@@ -27,6 +28,7 @@ const CLOUD: Record<SupportedLocale, Bundle> = {
   ko: koCloud,
   'pt-BR': ptBRCloud,
   'pt-PT': ptPTCloud,
+  th: thCloud,
   'zh-CN': zhCNCloud,
   'zh-Hans-x-lzh': zhHansLzhCloud,
   'zh-Hant-x-lzh': zhHantLzhCloud,
