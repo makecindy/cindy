@@ -43,6 +43,8 @@ const h = vi.hoisted(() => ({
   presence: new Map<string, boolean>(),
 }));
 
+const formSheet = vi.hoisted(() => ({ renders: [] as boolean[], unmounts: 0 }));
+
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   type Props = {
@@ -222,6 +224,22 @@ vi.mock('@/scheduler/AutomationModelPickerSheet', async () => {
   };
 });
 
+vi.mock('@/scheduler/AutomationFormSheet', async (importOriginal) => {
+  const { useEffect } = await import('react');
+  const actual = await importOriginal<typeof import('@/scheduler/AutomationFormSheet')>();
+  const ActualAutomationFormSheet = actual.AutomationFormSheet;
+  return {
+    ...actual,
+    AutomationFormSheet: function CountedAutomationFormSheet(props: Parameters<typeof ActualAutomationFormSheet>[0]) {
+      formSheet.renders.push(props.visible);
+      useEffect(() => () => {
+        formSheet.unmounts += 1;
+      }, []);
+      return ActualAutomationFormSheet(props);
+    },
+  };
+});
+
 vi.mock('@/components/MobilePrimitives', async () => {
   const { createElement } = await import('react');
   return {
@@ -336,10 +354,12 @@ vi.mock('@/session/SheetModal', async () => {
     SheetModal: ({
       visible,
       onRequestClose,
+      onClosed,
       children,
     }: {
       visible: boolean;
       onRequestClose?: () => void;
+      onClosed?: () => void;
       children?: ReactNode;
     }) =>
       visible
@@ -354,7 +374,12 @@ vi.mock('@/session/SheetModal', async () => {
               : null,
             children,
           )
-        : null,
+        : onClosed
+          ? createElement('button', {
+              'data-testid': 'sheetModal.closed',
+              onClick: onClosed,
+            })
+          : null,
   };
 });
 
@@ -518,6 +543,8 @@ describe('AutomationsScreen', () => {
     h.presence.set('win-2', true);
     foreground.state = 'active';
     foreground.listeners.clear();
+    formSheet.renders.length = 0;
+    formSheet.unmounts = 0;
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -815,6 +842,170 @@ describe('AutomationsScreen', () => {
     await act(async () => buttons[1]?.onPress?.());
     await flush();
     expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+  });
+
+  it('does not render the automation form sheet while it is closed, even as the screen re-renders', async () => {
+    vi.useFakeTimers();
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{
+        id: 'tick', name: 'Daily', prompt: 'Check', kind: 'cron', cronExpr: '0 9 * * *',
+        timezone: 'Asia/Shanghai', recurring: true, status: 'active',
+      }];
+      return [];
+    });
+
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    h.presenceVersion = 2;
+    await act(async () => root.render(<AutomationsScreen initialDeviceId="mac-1" />));
+    await flush();
+
+    expect(container.querySelector('[data-testid="automations.row.tick"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+    expect(formSheet.renders).toEqual([]);
+    expect(formSheet.unmounts).toBe(0);
+  });
+
+  it('keeps the closing automation form sheet mounted until its exit finishes, then unmounts it and reopens blank', async () => {
+    vi.useFakeTimers();
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    formSheet.renders.length = 0;
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+    expect(formSheet.renders.slice(0, 2)).toEqual([false, true]);
+    expect(formSheet.renders.slice(1).every((visible) => visible)).toBe(true);
+
+    const nameInput = container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement;
+    await act(async () => {
+      const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      nativeValueSetter.call(nameInput, 'Draft to leave behind');
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    await act(async () => (container.querySelector('[data-testid="automations.form.cancel"]') as HTMLDivElement).click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+    expect(formSheet.renders.slice(1, -1).every((visible) => visible)).toBe(true);
+    expect(formSheet.renders.at(-1)).toBe(false);
+    expect(formSheet.unmounts).toBe(0);
+    const closedBtn = container.querySelector('[data-testid="sheetModal.closed"]') as HTMLButtonElement | null;
+    expect(closedBtn).not.toBeNull();
+
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(formSheet.unmounts).toBe(0);
+
+    await act(async () => closedBtn!.click());
+    await flush();
+    expect(formSheet.unmounts).toBe(1);
+    expect(container.querySelector('[data-testid="sheetModal.closed"]')).toBeNull();
+
+    formSheet.renders.length = 0;
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(formSheet.renders).toEqual([]);
+
+    await act(async () => createBtn.click());
+    await flush();
+    expect(formSheet.renders.slice(0, 2)).toEqual([false, true]);
+    expect(formSheet.renders.slice(1).every((visible) => visible)).toBe(true);
+    const reopenedInput = container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement;
+    expect(reopenedInput.value).toBe('');
+    expect(formSheet.unmounts).toBe(1);
+  });
+
+  it('shows a newly opened form sheet hidden on its first render so the sheet can animate in', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    const summaries: RemoteSchedule[] = [{
+      id: 'sched-1',
+      name: 'Nightly Check',
+      status: 'active',
+      cronExpr: '0 2 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      summaryOnly: true,
+    }];
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') return summaries;
+      if (channel === 'maker:schedule:get') {
+        return {
+          ...summaries[0],
+          summaryOnly: undefined,
+          prompt: 'Inspect nightly build',
+        } satisfies RemoteSchedule;
+      }
+      if (channel === 'maker:schedule:list-runs') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(formSheet.renders).toEqual([]);
+
+    await act(async () => (container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement).click());
+    await flush();
+    expect(formSheet.renders.slice(0, 2)).toEqual([false, true]);
+    expect(formSheet.renders.slice(1).every((visible) => visible)).toBe(true);
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).not.toBeNull();
+
+    await act(async () => (container.querySelector('[data-testid="automations.form.cancel"]') as HTMLDivElement).click());
+    await flush();
+    await act(async () => (container.querySelector('[data-testid="sheetModal.closed"]') as HTMLButtonElement).click());
+    await flush();
+    expect(formSheet.unmounts).toBe(1);
+
+    formSheet.renders.length = 0;
+    await act(async () => (container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement).click());
+    await flush();
+    expect(formSheet.renders).toEqual([]);
+    await act(async () => (container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement).click());
+    await flush();
+    expect(formSheet.renders.slice(0, 2)).toEqual([false, true]);
+    expect(formSheet.renders.slice(1).every((visible) => visible)).toBe(true);
+    const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
+    expect(promptInput?.value).toBe('Inspect nightly build');
+    expect(formSheet.unmounts).toBe(1);
+  });
+
+  it('keeps the automation form mounted when its sheet only steps aside for the model picker', async () => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    await act(async () => (container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement).click());
+    await flush();
+    expect(formSheet.renders.slice(0, 2)).toEqual([false, true]);
+
+    await act(async () => (container.querySelector('[data-testid="automations.form.model"]') as HTMLDivElement).click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+    expect(container.querySelector('[data-testid="automations.form.modelSheet.pickSample"]')).not.toBeNull();
+    expect(formSheet.renders.indexOf(false)).toBe(0);
+
+    const closedBtn = container.querySelector('[data-testid="sheetModal.closed"]') as HTMLButtonElement | null;
+    expect(closedBtn).not.toBeNull();
+    await act(async () => closedBtn!.click());
+    await flush();
+    expect(formSheet.unmounts).toBe(0);
+    expect(container.querySelector('[data-testid="automations.form.modelSheet.pickSample"]')).not.toBeNull();
+
+    await act(async () => (container.querySelector('[data-testid="automations.form.modelSheet.pickSample"]') as HTMLButtonElement).click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).not.toBeNull();
+    expect(formSheet.unmounts).toBe(0);
   });
 
   it('collapses long prompts by default and paginates run history incrementally on demand', async () => {

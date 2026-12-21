@@ -99,6 +99,7 @@ export interface AutomationFormSheetProps {
   targets: readonly AutomationHostTarget[];
   onSubmit(deviceId: string, payload: RemoteScheduleWriteInput): Promise<void>;
   onClose(): void;
+  onClosed?(): void;
 }
 
 interface DropdownOption {
@@ -266,6 +267,7 @@ export function AutomationFormSheet({
   targets,
   onSubmit,
   onClose,
+  onClosed,
 }: AutomationFormSheetProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -493,6 +495,9 @@ export function AutomationFormSheet({
       visible={visible && !modelPickerOpen}
       onRequestClose={requestClose}
       onBackdropPress={saving ? () => undefined : onClose}
+      onClosed={() => {
+        if (!visible) onClosed?.();
+      }}
     >
       <SheetSurface
         title={t(mode === 'edit' ? 'automations.form.editTitle' : 'automations.form.createTitle')}
