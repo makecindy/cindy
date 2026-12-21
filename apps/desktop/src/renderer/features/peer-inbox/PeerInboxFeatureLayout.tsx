@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { PeerInboxArrival, PeerInboxMessage, PeerInboxSnapshot, PeerInboxThread } from '@/../shared/peerInbox';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useIsContentHeaderHidden } from '@/components/layout/ContentHeader';
 import { InvisibleWindowDragStrip, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -244,23 +245,49 @@ function DetailHeader({ entry, trailing }: { entry: PeerInboxEntry; trailing?: R
   );
 }
 
-function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): PeerInboxMessage[] {
-  const [thread, setThread] = useState<PeerInboxMessage[]>([message]);
+function comparePeerInboxMessages(a: PeerInboxMessage, b: PeerInboxMessage): number {
+  const createdAt = a.createdAt.localeCompare(b.createdAt);
+  if (createdAt !== 0) return createdAt;
+  try {
+    const aSeq = BigInt(a.seq);
+    const bSeq = BigInt(b.seq);
+    if (aSeq !== bSeq) return aSeq < bSeq ? -1 : 1;
+  } catch {
+    const seq = a.seq.localeCompare(b.seq);
+    if (seq !== 0) return seq;
+  }
+  return a.id.localeCompare(b.id);
+}
+
+function peerInboxThreadSnapshotKey(snapshot: PeerInboxSnapshot, threadId: string): string {
+  return snapshot.messages
+    .filter(item => item.threadId === threadId)
+    .map(item => [item.id, item.seq, item.fromId, item.toId, item.createdAt, item.recalled, item.text ?? ''].join('\u0000'))
+    .sort()
+    .join('\u0001');
+}
+
+function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): PeerInboxThread {
+  const [thread, setThread] = useState<PeerInboxThread>({ messages: [message], people: {} });
+  const snapshotKey = peerInboxThreadSnapshotKey(snapshot, message.threadId);
   useEffect(() => {
     let active = true;
+    const requestOwner = getDataOwnerGeneration();
     void window.electronAPI.getPeerInboxThread(message.threadId)
       .then((result) => {
-        if (!active || !result.ok) return;
-        const messages = (result.data as PeerInboxThread).messages;
-        if (messages.length > 0) setThread([...messages].sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1)));
+        if (!active || !result.ok || getDataOwnerGeneration() !== requestOwner) return;
+        const data = result.data as PeerInboxThread;
+        if (data.messages.length > 0) {
+          setThread({ messages: [...data.messages].sort(comparePeerInboxMessages), people: data.people ?? {} });
+        }
       })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [message.threadId, snapshot]);
-  if (!thread.some(item => item.id === message.id)) return [message];
+  }, [message.threadId, snapshotKey]);
+  if (!thread.messages.some(item => item.id === message.id)) return { messages: [message], people: thread.people };
   const recalled = new Map(snapshot.messages.filter(item => item.threadId === message.threadId && item.recalled)
     .map(item => [item.id, item]));
-  return thread.map(item => recalled.get(item.id) ?? item);
+  return { messages: thread.messages.map(item => recalled.get(item.id) ?? item), people: thread.people };
 }
 
 function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { kind: 'message' }>; snapshot: PeerInboxSnapshot }) {
@@ -269,7 +296,7 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
   const { act } = usePeerInbox();
   const [busy, setBusy] = useState<'handle' | 'mark' | null>(null);
   const { message, status, person } = entry;
-  const thread = useThread(message, snapshot);
+  const { messages: threadMessages, people: threadPeople } = useThread(message, snapshot);
   const own = snapshot.preferences.people[person.id]?.arrival ?? 'default';
   const taskId = snapshot.handlesHere ? snapshot.sessions[message.id] : undefined;
   const run = async (kind: 'handle' | 'mark', action: Parameters<typeof act>[0]) => {
@@ -299,9 +326,11 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
       />
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <div className="flex max-w-[680px] flex-col gap-5">
-          {thread.map((item) => {
+          {threadMessages.map((item) => {
             const mine = item.fromId !== person.id;
-            const author = mine ? t('peerInbox.detail.mine') : peerInboxDisplayName(peerInboxPerson(snapshot, item.fromId));
+            const author = mine
+              ? t('peerInbox.detail.mine')
+              : peerInboxDisplayName(threadPeople[item.fromId] ?? peerInboxPerson(snapshot, item.fromId));
             return (
               <article key={item.id} className="flex flex-col gap-1">
                 <div className="flex items-baseline gap-2 text-12 text-[var(--text-secondary)]">
