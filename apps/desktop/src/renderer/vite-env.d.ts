@@ -5780,7 +5780,7 @@ interface ElectronAPI {
     ensureReady: (
       userId: string,
       recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
-      guestAdoption?: import('../shared/guestAdoption').GuestAdoptionDecision,
+      guestAdoption?: import('../shared/guestAdoption').GuestAdoptionRequest,
     ) => Promise<
       | { ready: true }
       | {
@@ -5792,7 +5792,8 @@ interface ElectronAPI {
               | 'MIGRATE_FAILED'
               | 'DB_SCHEMA_LOCKED'
               | 'DB_RUNTIME_CORRUPT'
-              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_FAILED;
+              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_FAILED
+              | typeof import('../shared/guestAdoption').GUEST_ADOPTION_DECISION_REQUIRED;
             message: string;
           };
         }

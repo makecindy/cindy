@@ -4,18 +4,24 @@ import { app } from 'electron';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 
 import {
+  GUEST_ADOPTION_DECISION_REQUIRED,
   GUEST_ADOPTION_FAILED,
-  type GuestAdoptionDecision,
+  GUEST_ADOPTION_FAILED_MESSAGE,
+  GUEST_ADOPTION_WAITING_MESSAGE,
   type GuestAdoptionOffer,
   type GuestAdoptionProgress,
+  type GuestAdoptionRequest,
 } from '../shared/guestAdoption.js';
 import { ownerScopedPath } from './dataOwnerPath.js';
 import {
+  GuestAdoptionStepError,
   guestAdoptionDefersNativeTransfer,
+  guestAdoptionFailureCode,
   resolveGuestAdoption,
   type GuestAdoptionCoreDeps,
   type GuestAdoptionResolution,
 } from './guestAdoptionCore.js';
+import { createLogger } from './logger.js';
 import {
   copyGuestOwnerFiles,
   countOwnerMemoryFiles,
@@ -101,28 +107,39 @@ export type GuestAdoptionEnsureOutcome =
 export async function resolveGuestAdoptionBeforeEnsure(
   ownerId: string,
   migrationDeps: LocalProfileDataMigrationDeps,
-  decision: GuestAdoptionDecision | undefined,
+  request: GuestAdoptionRequest | undefined,
   publishProgress: (progress: Pick<GuestAdoptionProgress, 'phase' | 'fraction' | 'resumed'>) => void,
+  core: typeof resolveGuestAdoption = resolveGuestAdoption,
 ): Promise<GuestAdoptionEnsureOutcome> {
   let resolution: GuestAdoptionResolution;
   try {
-    resolution = await resolveGuestAdoption(
+    resolution = await core(
       createProductionGuestAdoptionDeps(migrationDeps),
       ownerId,
-      decision,
+      request,
       (phase, fraction, resumed) => publishProgress({ phase, fraction, resumed }),
     );
   } catch (error) {
+    createLogger('guestAdoption').error('guest content adoption failed; waiting for retry or skip', {
+      step: error instanceof GuestAdoptionStepError ? error.step : 'unexpected',
+      code: guestAdoptionFailureCode(error),
+    });
     return {
       kind: 'blocked',
-      result: {
-        ready: false,
-        error: { code: GUEST_ADOPTION_FAILED, message: error instanceof Error ? error.message : String(error) },
-      },
+      result: { ready: false, error: { code: GUEST_ADOPTION_FAILED, message: GUEST_ADOPTION_FAILED_MESSAGE } },
     };
   }
   if (resolution.kind === 'decision-required') {
     return { kind: 'blocked', result: { ready: false, guestAdoption: resolution.offer } };
+  }
+  if (resolution.kind === 'waiting') {
+    return {
+      kind: 'blocked',
+      result: {
+        ready: false,
+        error: { code: GUEST_ADOPTION_DECISION_REQUIRED, message: GUEST_ADOPTION_WAITING_MESSAGE },
+      },
+    };
   }
   return resolution.kind === 'not-applicable' ? { kind: 'legacy' } : { kind: 'handled' };
 }

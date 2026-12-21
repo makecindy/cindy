@@ -21,10 +21,12 @@ type SnapshotDb = ReturnType<typeof createBetterSqliteDatabase>;
 
 const PRUNE_BATCH_ROWS = 2_000;
 
+const PROJECT_TABLES = ['recent_workdirs', 'project_aliases', 'project_automation_consents'] as const;
+
 const TARGET_CONTENT_TABLES = [
   'sessions',
   'schedules',
-  'recent_workdirs',
+  ...PROJECT_TABLES,
   'custom_providers',
   'custom_mcp_servers',
   'bot_profiles',
@@ -34,7 +36,7 @@ const TARGET_CONTENT_TABLES = [
   'wechat_inbox',
 ] as const;
 
-const PROJECT_TABLES = ['recent_workdirs', 'project_aliases', 'project_automation_consents'] as const;
+const NEVER_ADOPTED_TABLES = ['custom_mcp_servers'] as const;
 
 const TASK_ORIGIN_COLUMNS = [
   ['media_refs', 'origin_session_id'],
@@ -167,6 +169,7 @@ async function deleteInBatches(
 
 function estimatePruneRows(db: SnapshotDb, selection: GuestAdoptionDbSelection): number {
   let total = 0;
+  for (const table of NEVER_ADOPTED_TABLES) total += countTable(db, table);
   if (!selection.tasks) {
     total += countTable(db, 'messages') + countTable(db, 'sessions');
     if (hasTable(db, 'embedding_jobs')) {
@@ -210,7 +213,6 @@ export async function pruneGuestAdoptionSnapshot(
   selection: GuestAdoptionDbSelection,
   onProgress?: GuestAdoptionPruneProgress,
 ): Promise<void> {
-  if (selection.tasks && selection.projects && selection.schedules && selection.customProviders) return;
   const db = createBetterSqliteDatabase(dbFile, { fileMustExist: true });
   try {
     if (db.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') {
@@ -220,6 +222,9 @@ export async function pruneGuestAdoptionSnapshot(
     db.pragma('synchronous = OFF');
     db.pragma('foreign_keys = ON');
     const progress = new PruneProgress(estimatePruneRows(db, selection), onProgress);
+    for (const table of NEVER_ADOPTED_TABLES) {
+      if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
+    }
     if (!selection.schedules && hasTable(db, 'schedules')) {
       await deleteInBatches(db, 'schedules', null, progress);
     }

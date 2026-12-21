@@ -1,5 +1,10 @@
 import { isDataOwnerPushStamp } from '../../../shared/dataOwnerPush';
-import { GUEST_ADOPTION_FAILED, type GuestAdoptionDecision } from '../../../shared/guestAdoption';
+import {
+  GUEST_ADOPTION_DECISION_REQUIRED,
+  GUEST_ADOPTION_FAILED,
+  GUEST_ADOPTION_OBSERVE,
+  type GuestAdoptionDecision,
+} from '../../../shared/guestAdoption';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -114,7 +119,7 @@ export function LocalDbGate() {
      try {
       const recovery = recoveryRequestRef.current;
       recoveryRequestRef.current = undefined;
-      const guestAdoption = guestAdoptionRequestRef.current;
+      const guestAdoption = guestAdoptionRequestRef.current ?? (isDerivedWindow() ? GUEST_ADOPTION_OBSERVE : undefined);
       guestAdoptionRequestRef.current = undefined;
       const ready = await (guestAdoption
         ? window.electronAPI.localDb.ensureReady(ownerId, recovery, guestAdoption)
@@ -123,7 +128,9 @@ export function LocalDbGate() {
           : window.electronAPI.localDb.ensureReady(ownerId));
       if (cancelled || runtimeCorrupted) return;
       if (!ready.ready) {
-        const waitingOnGuestAdoption = 'guestAdoption' in ready || ready.error.code === GUEST_ADOPTION_FAILED;
+        const waitingOnGuestAdoption = 'guestAdoption' in ready
+          || ready.error.code === GUEST_ADOPTION_FAILED
+          || ready.error.code === GUEST_ADOPTION_DECISION_REQUIRED;
         if (waitingOnGuestAdoption && isDerivedWindow()) {
           retryTimer = setTimeout(() => setRetryNonce((n) => n + 1), GUEST_ADOPTION_WAIT_MS);
           return;

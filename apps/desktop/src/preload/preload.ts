@@ -311,9 +311,9 @@ import {
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush';
 import {
   isGuestAdoptionProgress,
-  type GuestAdoptionDecision,
   type GuestAdoptionOffer,
   type GuestAdoptionProgress,
+  type GuestAdoptionRequest,
 } from '../shared/guestAdoption';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import type { UtilityTextFailure } from '../shared/utilityTextResult';
@@ -6154,7 +6154,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ensureReady: (
       userId: string,
       recovery?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
-      guestAdoption?: GuestAdoptionDecision,
+      guestAdoption?: GuestAdoptionRequest,
     ): Promise<
       | { ready: true }
       | { ready: false; error: { code: string; message: string } }

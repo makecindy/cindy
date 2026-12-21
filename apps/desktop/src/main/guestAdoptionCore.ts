@@ -1,10 +1,11 @@
 import {
   GUEST_ADOPTION_ITEMS,
+  isGuestAdoptionObserve,
   parseGuestAdoptionSelection,
   type GuestAdoptionCounts,
-  type GuestAdoptionDecision,
   type GuestAdoptionOffer,
   type GuestAdoptionPhase,
+  type GuestAdoptionRequest,
   type GuestAdoptionSelection,
 } from '../shared/guestAdoption.js';
 import type { GuestAdoptionDbSummary } from './localDb/guestAdoptionSnapshot.js';
@@ -57,11 +58,61 @@ export type GuestAdoptionProgressListener = (
 export type GuestAdoptionResolution =
   | { kind: 'not-applicable' }
   | { kind: 'decision-required'; offer: GuestAdoptionOffer }
+  | { kind: 'waiting' }
   | { kind: 'declined' }
   | { kind: 'adopted' };
 
+export type GuestAdoptionStep = 'inspect' | 'files' | 'database' | 'discard';
+
+export class GuestAdoptionStepError extends Error {
+  constructor(
+    readonly step: GuestAdoptionStep,
+    readonly code: string,
+  ) {
+    super(`guest content adoption failed at ${step} (${code})`);
+    this.name = 'GuestAdoptionStepError';
+  }
+}
+
 const RECORD_STATUSES: readonly GuestAdoptionRecordStatus[] = ['adopting', 'adopted', 'declined'];
 const PROGRESS_STEP = 0.005;
+const SAFE_ERROR_CODE = /^(E[A-Z]{2,15}|SQLITE_[A-Z_]{2,40})$/;
+const KNOWN_ERRNO_CODES = [
+  'EACCES',
+  'EPERM',
+  'ENOSPC',
+  'EDQUOT',
+  'EROFS',
+  'EBUSY',
+  'EEXIST',
+  'ENOENT',
+  'EIO',
+  'EMFILE',
+  'ENFILE',
+  'EXDEV',
+  'ENOTDIR',
+  'EISDIR',
+  'ENAMETOOLONG',
+  'ETIMEDOUT',
+  'EAGAIN',
+] as const;
+
+export function guestAdoptionFailureCode(error: unknown): string {
+  if (error instanceof GuestAdoptionStepError) return error.code;
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) return code;
+  const message = error instanceof Error ? error.message : '';
+  return KNOWN_ERRNO_CODES.find((known) => new RegExp(`\\b${known}\\b`).test(message)) ?? 'UNKNOWN';
+}
+
+async function atStep<T>(step: GuestAdoptionStep, run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof GuestAdoptionStepError) throw error;
+    throw new GuestAdoptionStepError(step, guestAdoptionFailureCode(error));
+  }
+}
 
 export function parseGuestAdoptionRecord(raw: string | null): GuestAdoptionRecord | null {
   if (!raw) return null;
@@ -156,16 +207,11 @@ function normalizeSelection(
   return normalized;
 }
 
-function createProgressReporter(
-  selection: GuestAdoptionSelection,
-  resumed: boolean,
-  listener: GuestAdoptionProgressListener | undefined,
-) {
-  const prunes = !selection.tasks || !selection.projects || !selection.schedules || !selection.customProviders;
+function createProgressReporter(resumed: boolean, listener: GuestAdoptionProgressListener | undefined) {
   const ranges: Record<GuestAdoptionPhase, [number, number]> = {
     files: [0, 0.08],
-    copying: [0.08, prunes ? 0.76 : 0.96],
-    pruning: [0.76, 0.96],
+    copying: [0.08, 0.8],
+    pruning: [0.8, 0.96],
     finishing: [0.96, 1],
   };
   let lastPhase: GuestAdoptionPhase | null = null;
@@ -243,20 +289,24 @@ async function applyAdoption(
   resumed: boolean,
   listener: GuestAdoptionProgressListener | undefined,
 ): Promise<void> {
-  const report = createProgressReporter(selection, resumed, listener);
+  const report = createProgressReporter(resumed, listener);
   if (!resumed || !databaseCommitted(deps, ownerId)) {
     report('files', 0);
     try {
-      await deps.copyOwnerFiles(deps.guestOwnerId, ownerId, {
-        projects: selection.projects,
-        memory: selection.memory,
-      });
-      await adoptDatabase(deps, ownerId, selection, {
-        replaceEmptyTarget: (targetDb) => !deps.isOwnerDbOpen(ownerId) && deps.isDbEmpty(targetDb),
-        onProgress: (phase, fraction) => {
-          if (phase !== 'publishing') report(phase, fraction);
-        },
-      });
+      await atStep('files', () =>
+        deps.copyOwnerFiles(deps.guestOwnerId, ownerId, {
+          projects: selection.projects,
+          memory: selection.memory,
+        }),
+      );
+      await atStep('database', () =>
+        adoptDatabase(deps, ownerId, selection, {
+          replaceEmptyTarget: (targetDb) => !deps.isOwnerDbOpen(ownerId) && deps.isDbEmpty(targetDb),
+          onProgress: (phase, fraction) => {
+            if (phase !== 'publishing') report(phase, fraction);
+          },
+        }),
+      );
     } catch (error) {
       await deps.discardCopiedOwnerFiles(ownerId).catch(() => undefined);
       throw error;
@@ -270,27 +320,33 @@ async function applyAdoption(
 export async function resolveGuestAdoption(
   deps: GuestAdoptionCoreDeps,
   ownerId: string,
-  decision: GuestAdoptionDecision | undefined,
+  request: GuestAdoptionRequest | undefined,
   listener?: GuestAdoptionProgressListener,
 ): Promise<GuestAdoptionResolution> {
   if (!isCloudOwner(deps, ownerId)) return { kind: 'not-applicable' };
+  const observe = isGuestAdoptionObserve(request);
+  const decision = isGuestAdoptionObserve(request) ? undefined : request;
   const record = readRecord(deps, ownerId);
   if (record?.status === 'declined') return { kind: 'declined' };
   if (record?.status === 'adopted' && record.selection) {
-    const settled = await deps.adoptDatabase(ownerId, { selection: databaseSelection(record.selection) });
-    if (settled.status === 'failed') throw new Error(`guest adoption database check failed: ${settled.error}`);
-    if (record.nativeTransferPending && settleNativeSubscriptions(deps, ownerId, record.selection)) {
-      writeRecord(deps, ownerId, 'adopted', record.selection);
+    const selection = record.selection;
+    await atStep('database', async () => {
+      const settled = await deps.adoptDatabase(ownerId, { selection: databaseSelection(selection) });
+      if (settled.status === 'failed') throw new Error(`guest adoption database check failed: ${settled.error}`);
+    });
+    if (record.nativeTransferPending && settleNativeSubscriptions(deps, ownerId, selection)) {
+      writeRecord(deps, ownerId, 'adopted', selection);
     }
     return { kind: 'adopted' };
   }
   if (record?.status === 'adopting' && record.selection) {
+    if (observe) return { kind: 'waiting' };
     if (decision?.accept === false) {
       if (databaseCommitted(deps, ownerId)) {
         await finishAdoption(deps, ownerId, record.selection);
         return { kind: 'adopted' };
       }
-      await deps.discardCopiedOwnerFiles(ownerId);
+      await atStep('discard', () => deps.discardCopiedOwnerFiles(ownerId));
       writeRecord(deps, ownerId, 'declined');
       deps.keepNativeSubscriptionsWithGuest(ownerId);
       return { kind: 'declined' };
@@ -302,7 +358,7 @@ export async function resolveGuestAdoption(
   try {
     offer = inspectGuestAdoptionOffer(deps, ownerId);
   } catch (error) {
-    if (decision) throw error;
+    if (decision) throw new GuestAdoptionStepError('inspect', guestAdoptionFailureCode(error));
     return { kind: 'not-applicable' };
   }
   if (!offer) return { kind: 'not-applicable' };

@@ -19,8 +19,20 @@ export type GuestAdoptionDecision =
   | { accept: false }
   | { accept: true; selection: GuestAdoptionSelection };
 
+export type GuestAdoptionRequest = GuestAdoptionDecision | { observe: true };
+
+export const GUEST_ADOPTION_OBSERVE: GuestAdoptionRequest = { observe: true };
+
+export function isGuestAdoptionObserve(
+  request: GuestAdoptionRequest | undefined,
+): request is { observe: true } {
+  return request !== undefined && 'observe' in request;
+}
+
 export const GUEST_ADOPTION_DECISION_REQUIRED = 'GUEST_ADOPTION_DECISION_REQUIRED';
 export const GUEST_ADOPTION_FAILED = 'GUEST_ADOPTION_FAILED';
+export const GUEST_ADOPTION_FAILED_MESSAGE = 'guest content adoption did not finish';
+export const GUEST_ADOPTION_WAITING_MESSAGE = 'guest content adoption is waiting for the main window';
 
 export const GUEST_ADOPTION_PHASES = ['copying', 'pruning', 'files', 'finishing'] as const;
 export type GuestAdoptionPhase = (typeof GUEST_ADOPTION_PHASES)[number];
@@ -65,6 +77,11 @@ export function parseGuestAdoptionDecision(value: unknown): GuestAdoptionDecisio
   const selection = parseGuestAdoptionSelection(value.selection);
   if (!selection || !GUEST_ADOPTION_ITEMS.some((item) => selection[item])) return null;
   return { accept: true, selection };
+}
+
+export function parseGuestAdoptionRequest(value: unknown): GuestAdoptionRequest | null {
+  if (isRecord(value) && value.observe === true && Object.keys(value).length === 1) return { observe: true };
+  return parseGuestAdoptionDecision(value);
 }
 
 export function parseGuestAdoptionOffer(value: unknown): GuestAdoptionOffer | null {

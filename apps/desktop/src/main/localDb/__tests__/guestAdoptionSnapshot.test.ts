@@ -206,12 +206,32 @@ describe('guest adoption snapshot', () => {
     expect(isGuestAdoptionTargetDbEmpty(file)).toBe(false);
   });
 
-  it('keeps everything when every item is selected', async () => {
+  it('treats saved project names as existing account content', () => {
+    const file = freshDb();
+    const db = createBetterSqliteDatabase(file);
+    try {
+      db.prepare("INSERT INTO project_aliases (project_key, alias, updated_at) VALUES ('device:fixture:/work', 'Work', 1)").run();
+    } finally {
+      db.close();
+    }
+    expect(isGuestAdoptionTargetDbEmpty(file)).toBe(false);
+  });
+
+  it('keeps every offered item when all are selected, but never carries MCP connections', async () => {
     const file = freshDb();
     seed(file);
+    const db = createBetterSqliteDatabase(file);
+    try {
+      db.prepare(
+        "INSERT INTO custom_mcp_servers (id, name, transport, url, headers, created_at, updated_at) VALUES ('mcp-1', 'Fixture', 'http', 'https://mcp.example.test', '{\"Authorization\":\"fixture\"}', 1, 1)",
+      ).run();
+    } finally {
+      db.close();
+    }
     const progress = vi.fn();
     await pruneGuestAdoptionSnapshot(file, ALL, progress);
-    expect(progress).not.toHaveBeenCalled();
+    expect(progress).toHaveBeenLastCalledWith(1);
+    expect(read<number>(file, 'SELECT count(*) FROM custom_mcp_servers')).toBe(0);
     expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
     expect(read<number>(file, 'SELECT count(*) FROM schedules')).toBe(2);
     expect(read<number>(file, 'SELECT count(*) FROM recent_workdirs')).toBe(2);

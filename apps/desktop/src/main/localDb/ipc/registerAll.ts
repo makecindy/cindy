@@ -40,7 +40,7 @@ import { registerBotRemoteResourceProvider } from './botRemoteResourceProvider';
 import { createLogger } from '../../logger';
 import { recordDesktopDevLocalDbStartupResult } from '../../devStartupStatus';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
-import { parseGuestAdoptionDecision } from '../../../shared/guestAdoption.js';
+import { parseGuestAdoptionRequest } from '../../../shared/guestAdoption.js';
 import {
   createOwnerEnsureCoordinator,
   type OwnerEnsureBlock,
@@ -197,14 +197,14 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
         if (recovery != null && (!isDataOwnerPushStamp(recovery) || recovery.dataOwnerId !== id)) {
           return Promise.resolve({ ready: false, error: { code: 'DB_INIT_FAILED', message: 'invalid database recovery request' } });
         }
-        const decision = guestAdoption == null ? undefined : parseGuestAdoptionDecision(guestAdoption);
-        if (decision === null) {
+        const request = guestAdoption == null ? undefined : parseGuestAdoptionRequest(guestAdoption);
+        if (request === null) {
           return Promise.resolve({ ready: false, error: { code: 'DB_INIT_FAILED', message: 'invalid guest adoption decision' } });
         }
         return runEnsureReady(
           id,
           recovery ?? undefined,
-          decision ? { guestAdoption: decision } : undefined,
+          request ? { guestAdoption: request } : undefined,
         ) as Promise<EnsureReadyReply>;
       },
       record: recordDesktopDevLocalDbStartupResult as (result: EnsureReadyReply) => void,

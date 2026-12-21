@@ -1,6 +1,6 @@
 import { isSqliteCorruption } from '../client/sqliteCorruption.js';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
-import type { GuestAdoptionDecision, GuestAdoptionOffer } from '../../../shared/guestAdoption.js';
+import type { GuestAdoptionOffer, GuestAdoptionRequest } from '../../../shared/guestAdoption.js';
 
 export type OwnerEnsureResult =
   | { ready: true }
@@ -13,7 +13,7 @@ export type OwnerEnsureResult =
 export type OwnerEnsureBlock = Exclude<OwnerEnsureResult, { ready: true }>;
 
 export interface OwnerEnsureRequest {
-  guestAdoption?: GuestAdoptionDecision;
+  guestAdoption?: GuestAdoptionRequest;
 }
 
 interface OwnerEnsureCoordinatorDeps {

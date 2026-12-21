@@ -11507,15 +11507,7 @@ async function initializeReadyDesktop(): Promise<void> {
             ...progress,
           }),
       );
-      if (guestAdoption.kind === 'blocked') {
-        if (!('guestAdoption' in guestAdoption.result)) {
-          dbClientLog.error('guest content adoption failed; waiting for the person to retry or skip', {
-            userId,
-            error: guestAdoption.result.error.message,
-          });
-        }
-        return guestAdoption.result;
-      }
+      if (guestAdoption.kind === 'blocked') return guestAdoption.result;
       if (guestAdoption.kind === 'handled') return;
       const localProfileMigration = await adoptLocalProfileDatabase(user.id, localProfileMigrationDeps);
       if (localProfileMigration.status === 'failed') {

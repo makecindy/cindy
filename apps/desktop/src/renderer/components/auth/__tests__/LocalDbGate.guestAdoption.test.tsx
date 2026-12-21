@@ -186,7 +186,31 @@ describe('LocalDbGate guest adoption', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
     await flushAsync();
     expect(api.localDb.ensureReady).toHaveBeenCalledTimes(2);
-    expect(api.localDb.ensureReady).toHaveBeenLastCalledWith('user-1');
+    expect(api.localDb.ensureReady).toHaveBeenLastCalledWith('user-1', undefined, { observe: true });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+  });
+
+  it('lets other windows only watch a failed carry instead of restarting it', async () => {
+    windowKind.secondary = true;
+    const { api } = stubElectronApi();
+    const waiting = { ready: false as const, error: { code: 'GUEST_ADOPTION_DECISION_REQUIRED' as const, message: 'fixture' } };
+    api.localDb.ensureReady
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce({ ready: true });
+    renderGate();
+    await flushAsync();
+    expect(screen.queryByText('localDbGate.guestAdoption.failedTitle')).toBeNull();
+    expect(screen.queryByTestId('main-content')).toBeNull();
+
+    for (let round = 0; round < 2; round += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      await flushAsync();
+    }
+    expect(api.localDb.ensureReady).toHaveBeenCalledTimes(3);
+    for (const call of api.localDb.ensureReady.mock.calls) {
+      expect(call).toEqual(['user-1', undefined, { observe: true }]);
+    }
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
 });

@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { GuestAdoptionSelection } from '../../shared/guestAdoption.js';
 import {
+  GuestAdoptionStepError,
   guestAdoptionDefersNativeTransfer,
+  guestAdoptionFailureCode,
   inspectGuestAdoptionOffer,
   parseGuestAdoptionRecord,
   resolveGuestAdoption,
@@ -162,7 +164,9 @@ describe('resolveGuestAdoption', () => {
       error: 'disk full',
     }));
     const { deps, records } = harness({ adoptDatabase });
-    await expect(resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL })).rejects.toThrow('disk full');
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL })).rejects.toMatchObject({
+      step: 'database',
+    });
     expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('adopting');
 
     adoptDatabase.mockImplementation(async (_ownerId, options) => {
@@ -211,7 +215,7 @@ describe('resolveGuestAdoption', () => {
     });
     await expect(
       resolveGuestAdoption(failedDatabase.deps, OWNER, { accept: true, selection: ALL }),
-    ).rejects.toThrow('disk full');
+    ).rejects.toMatchObject({ step: 'database' });
     expect(failedDatabase.deps.discardCopiedOwnerFiles).toHaveBeenCalledTimes(1);
     expect(failedDatabase.files.has(`/data/${OWNER}.db`)).toBe(false);
     await expect(
@@ -227,7 +231,7 @@ describe('resolveGuestAdoption', () => {
     });
     await expect(
       resolveGuestAdoption(failedFiles.deps, OWNER, { accept: true, selection: ALL }),
-    ).rejects.toThrow('permission denied');
+    ).rejects.toMatchObject({ step: 'files', code: 'EACCES' });
     expect(failedFiles.deps.adoptDatabase).not.toHaveBeenCalled();
     expect(failedFiles.deps.discardCopiedOwnerFiles).toHaveBeenCalledTimes(1);
     await expect(resolveGuestAdoption(failedFiles.deps, OWNER, { accept: false })).resolves.toEqual({
@@ -257,6 +261,39 @@ describe('resolveGuestAdoption', () => {
     expect(resumed.deps.copyOwnerFiles).not.toHaveBeenCalled();
     expect(resumed.deps.adoptDatabase).not.toHaveBeenCalled();
     expect(resumed.deps.transferNativeSubscriptions).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('reports failures by step and safe code without file paths', async () => {
+    const { deps } = harness({
+      adoptDatabase: vi.fn(async () => ({
+        status: 'failed' as const,
+        error: "ENOSPC: no space left on device, write '/Users/fixture-person/Library/guest.db'",
+      })),
+    });
+    const failure = await resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL }).catch(
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(GuestAdoptionStepError);
+    expect(failure).toMatchObject({ step: 'database', code: 'ENOSPC' });
+    expect(String((failure as Error).message)).not.toContain('fixture-person');
+    expect(guestAdoptionFailureCode(new Error('/Volumes/EXTERNAL/guest.db is unreadable'))).toBe('UNKNOWN');
+    expect(guestAdoptionFailureCode(Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' }))).toBe('SQLITE_BUSY');
+  });
+
+  it('lets other windows watch an unfinished carry without restarting it', async () => {
+    const { deps, records } = harness();
+    records.set(OWNER, JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }));
+    await expect(resolveGuestAdoption(deps, OWNER, { observe: true })).resolves.toEqual({ kind: 'waiting' });
+    expect(deps.copyOwnerFiles).not.toHaveBeenCalled();
+    expect(deps.adoptDatabase).not.toHaveBeenCalled();
+    expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('adopting');
+
+    const fresh = harness();
+    await expect(resolveGuestAdoption(fresh.deps, OWNER, { observe: true })).resolves.toMatchObject({
+      kind: 'decision-required',
+    });
+    expect(fresh.records.size).toBe(0);
   });
 
   it('retries a subscription that could not be moved instead of reporting it done', async () => {

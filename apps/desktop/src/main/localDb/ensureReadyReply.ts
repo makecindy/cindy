@@ -2,7 +2,11 @@ import { isSqliteCorruption } from './client/sqliteCorruption.js';
 import { performance } from 'node:perf_hooks';
 
 import { issueLocalDbFatalDetails } from './fatalDetailsClipboard.js';
-import { GUEST_ADOPTION_FAILED, type GuestAdoptionOffer } from '../../shared/guestAdoption.js';
+import {
+  GUEST_ADOPTION_DECISION_REQUIRED,
+  GUEST_ADOPTION_FAILED,
+  type GuestAdoptionOffer,
+} from '../../shared/guestAdoption.js';
 
 export type EnsureReadyReply =
   | { ready: true }
@@ -10,7 +14,12 @@ export type EnsureReadyReply =
   | { ready: false; guestAdoption: GuestAdoptionOffer };
 
 function isGuestAdoptionReply(result: EnsureReadyReply): boolean {
-  return !result.ready && ('guestAdoption' in result || result.error.code === GUEST_ADOPTION_FAILED);
+  return (
+    !result.ready &&
+    ('guestAdoption' in result ||
+      result.error.code === GUEST_ADOPTION_FAILED ||
+      result.error.code === GUEST_ADOPTION_DECISION_REQUIRED)
+  );
 }
 
 interface EnsureReadyReplyDeps {
