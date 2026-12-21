@@ -2,14 +2,25 @@ import { useCallback, useRef, useState, type ComponentRef, type RefObject } from
 import { Image, Platform, StyleSheet, View } from 'react-native';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useTheme } from './ThemeProvider';
+import type { ThemeMode } from './tokens';
 import { defaultWallpaperAppearance, useWallpaper, wallpaperSources, wallpaperVisibility, wallpaperReadingFill, type WallpaperScope, type WallpaperChoice, type WallpaperAppearance } from './wallpaper';
 
 const ANDROID_MAX_STATIC_BLUR_RADIUS = 25;
 const ANDROID_STATIC_BLUR_SCALE = 1.25;
+const ANDROID_BLUR_INTENSITY_STEP = 5;
+const ANDROID_DARK_BLUR_TINT_ALPHA = 0.69;
+const ANDROID_LIGHT_BLUR_TINT_ALPHA = 0.78;
 
 export function androidStaticWallpaperBlurRadius(blur: number): number {
   if (!Number.isFinite(blur) || blur <= 0) return 0;
   return Math.min(ANDROID_MAX_STATIC_BLUR_RADIUS, Math.max(1, Math.round(blur * ANDROID_STATIC_BLUR_SCALE)));
+}
+
+export function androidStaticWallpaperBlurTintOpacity(blur: number, mode: ThemeMode): number {
+  if (!Number.isFinite(blur) || blur <= 0) return 0;
+  const normalizedIntensity = Math.min(1, (blur * ANDROID_BLUR_INTENSITY_STEP) / 100);
+  const maxAlpha = mode === 'dark' ? ANDROID_DARK_BLUR_TINT_ALPHA : ANDROID_LIGHT_BLUR_TINT_ALPHA;
+  return Math.floor(255 * normalizedIntensity * maxAlpha) / 255;
 }
 
 function resolveHorizontalContentPosition(
@@ -62,19 +73,20 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
   const height = width / aspect;
   const left = Math.min(0, Math.max(size.width - width, size.width / 2 - width * focus));
   const Motion = video !== undefined ? (require('./WallpaperMotion') as typeof import('./WallpaperMotion')).WallpaperMotion : null;
-  const useStaticAndroidImage = Platform.OS === 'android' && (!Motion || video === undefined);
-  const ExpoImage = useStaticAndroidImage
+  const staticBlurRadius = androidStaticWallpaperBlurRadius(appearance.blur);
+  const useStaticAndroidBlur = Platform.OS === 'android' && (!Motion || video === undefined) && staticBlurRadius > 0;
+  const ExpoImage = useStaticAndroidBlur
     ? (require('expo-image') as typeof import('expo-image')).Image
     : null;
-  const blurModule = useStaticAndroidImage
+  const blurModule = useStaticAndroidBlur
     ? null
     : (require('expo-blur') as typeof import('expo-blur'));
   const BlurTargetView = blurModule?.BlurTargetView;
   const BlurView = blurModule?.BlurView;
-  const staticBlurRadius = useStaticAndroidImage
-    ? androidStaticWallpaperBlurRadius(appearance.blur)
+  const staticBlurTintOpacity = useStaticAndroidBlur
+    ? androidStaticWallpaperBlurTintOpacity(appearance.blur, mode)
     : 0;
-  const contentPosition = useStaticAndroidImage
+  const contentPosition = useStaticAndroidBlur
     ? { left: resolveHorizontalContentPosition(size.width, width, left, focus), top: '50%' as const }
     : undefined;
   return <View ref={scene} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none"
@@ -83,17 +95,25 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
       previous.width === layout.width && previous.height === layout.height ? previous :
         { width: layout.width, height: layout.height })}>
     {ExpoImage ? (
-      <ExpoImage
-        accessible={false}
-        allowDownscaling
-        blurRadius={staticBlurRadius}
-        cachePolicy="memory-disk"
-        contentFit="cover"
-        contentPosition={contentPosition}
-        source={image}
-        style={StyleSheet.absoluteFill}
-        transition={0}
-      />
+      <>
+        <ExpoImage
+          accessible={false}
+          allowDownscaling
+          blurRadius={staticBlurRadius}
+          cachePolicy="memory-disk"
+          contentFit="cover"
+          contentPosition={contentPosition}
+          source={image}
+          style={StyleSheet.absoluteFill}
+          transition={0}
+        />
+        {staticBlurTintOpacity > 0 && (
+          <View
+            testID="wallpaper.staticBlurTint"
+            style={[StyleSheet.absoluteFill, { backgroundColor: colors.wallpaperBlurTint, opacity: staticBlurTintOpacity }]}
+          />
+        )}
+      </>
     ) : (
       <>
         {BlurTargetView && <BlurTargetView ref={blurTarget} style={StyleSheet.absoluteFill}>

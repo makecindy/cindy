@@ -8,7 +8,7 @@ import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { NewSessionLayout } from '@/session/NewSessionLayout';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { WallpaperBackdrop, androidStaticWallpaperBlurRadius } from '@/theme/WallpaperBackdrop';
+import { WallpaperBackdrop, androidStaticWallpaperBlurRadius, androidStaticWallpaperBlurTintOpacity } from '@/theme/WallpaperBackdrop';
 import { palettes, type ThemeMode } from '@/theme/tokens';
 import { type WallpaperChoice, useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, withReadingWallpaper } from '@/theme/wallpaper';
 import { contrastRatio, compositeColor, compositeFill, hexToRgb } from './wallpaperContrast';
@@ -266,7 +266,7 @@ it.each(['light', 'dark'] as const)('keeps the pressed device selector readable 
   }
 });
 
-it('maps appearance blur to bounded Android static expo-image blurRadius', () => {
+it('maps appearance blur to bounded Android static expo-image blurRadius and expo-blur tint opacity', () => {
   expect(androidStaticWallpaperBlurRadius(0)).toBe(0);
   expect(androidStaticWallpaperBlurRadius(-5)).toBe(0);
   expect(androidStaticWallpaperBlurRadius(Number.NaN)).toBe(0);
@@ -275,13 +275,52 @@ it('maps appearance blur to bounded Android static expo-image blurRadius', () =>
   expect(androidStaticWallpaperBlurRadius(10)).toBe(13);
   expect(androidStaticWallpaperBlurRadius(20)).toBe(25);
   expect(androidStaticWallpaperBlurRadius(40)).toBe(25);
+
+  expect(androidStaticWallpaperBlurTintOpacity(0, 'dark')).toBe(0);
+  expect(androidStaticWallpaperBlurTintOpacity(0, 'light')).toBe(0);
+  expect(androidStaticWallpaperBlurTintOpacity(-5, 'dark')).toBe(0);
+  expect(androidStaticWallpaperBlurTintOpacity(Number.NaN, 'light')).toBe(0);
+  expect(androidStaticWallpaperBlurTintOpacity(1, 'dark')).toBeCloseTo(8 / 255);
+  expect(androidStaticWallpaperBlurTintOpacity(1, 'light')).toBeCloseTo(9 / 255);
+  expect(androidStaticWallpaperBlurTintOpacity(10, 'dark')).toBeCloseTo(87 / 255);
+  expect(androidStaticWallpaperBlurTintOpacity(10, 'light')).toBeCloseTo(99 / 255);
+  expect(androidStaticWallpaperBlurTintOpacity(20, 'dark')).toBeCloseTo(175 / 255);
+  expect(androidStaticWallpaperBlurTintOpacity(20, 'light')).toBeCloseTo(198 / 255);
+  expect(androidStaticWallpaperBlurTintOpacity(40, 'dark')).toBeCloseTo(175 / 255);
+  expect(androidStaticWallpaperBlurTintOpacity(40, 'light')).toBeCloseTo(198 / 255);
 });
 
-it.each([0, 1, 20])('uses downsampled expo-image without BlurView for static Android wallpaper (blur=%s)', blur => {
+it.each(['light', 'dark'] as const)('keeps default blur=0 Android static wallpaper on original image path in %s mode', mode => {
   theme.os = 'android';
-  theme.mode = 'dark';
+  theme.mode = mode;
+  const choice: WallpaperChoice = { selected: 'custom', custom: photo, dynamic: false, appearance: { visibility: 100, blur: 0 } };
+  const view = render(<WallpaperBackdrop choice={choice} />);
+  try {
+    expect(view.container.querySelector('[data-image="rn"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-image="expo"]')).toBeNull();
+    expect(view.container.querySelector('[data-blur-target]')).not.toBeNull();
+    expect(view.container.querySelector('[data-blur]')).toBeNull();
+    expect(view.queryByTestId('wallpaper.staticBlurTint')).toBeNull();
+    const veil = view.container.querySelector<HTMLElement>('[data-opacity]')!;
+    expect(veil.dataset.color).toBe(palettes[mode].surface);
+    expect(Number(veil.dataset.opacity)).toBe(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+it.each([
+  { mode: 'dark' as const, blur: 1 },
+  { mode: 'dark' as const, blur: 10 },
+  { mode: 'dark' as const, blur: 20 },
+  { mode: 'light' as const, blur: 1 },
+  { mode: 'light' as const, blur: 10 },
+  { mode: 'light' as const, blur: 20 },
+])('uses downsampled expo-image plus tint overlay without BlurView for blurred static Android wallpaper ($mode, blur=$blur)', ({ mode, blur }) => {
+  theme.os = 'android';
+  theme.mode = mode;
   theme.localTopInset = 28;
-  const choice: WallpaperChoice = { selected: 'custom', custom: photo, dynamic: false, appearance: { visibility: 75, blur } };
+  const choice: WallpaperChoice = { selected: 'custom', custom: photo, dynamic: false, appearance: { visibility: 100, blur } };
   const view = render(<WallpaperBackdrop choice={choice} />);
   try {
     const root = view.container.firstElementChild as HTMLElement;
@@ -302,9 +341,17 @@ it.each([0, 1, 20])('uses downsampled expo-image without BlurView for static And
     expect(view.container.querySelector('[data-blur-target]')).toBeNull();
     expect(view.container.querySelector('[data-blur]')).toBeNull();
     expect(view.container.querySelector('[data-video]')).toBeNull();
-    const veil = view.container.querySelector<HTMLElement>('[data-opacity]')!;
-    expect(Number(veil.dataset.opacity)).toBeCloseTo(0.25);
-    expect(image!.compareDocumentPosition(veil)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const tint = view.queryByTestId('wallpaper.staticBlurTint') as HTMLElement;
+    expect(tint).not.toBeNull();
+    expect(tint.dataset.color).toBe(palettes[mode].wallpaperBlurTint);
+    expect(Number(tint.dataset.opacity)).toBeCloseTo(androidStaticWallpaperBlurTintOpacity(blur, mode));
+    const veil = Array.from(view.container.querySelectorAll<HTMLElement>('[data-opacity]')).find(
+      node => node.dataset.testid !== 'wallpaper.staticBlurTint',
+    )!;
+    expect(veil.dataset.color).toBe(palettes[mode].surface);
+    expect(Number(veil.dataset.opacity)).toBe(0);
+    expect(image!.compareDocumentPosition(tint)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(tint.compareDocumentPosition(veil)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const bar = view.queryByTestId('wallpaper.statusBar')!;
     expect(bar.dataset.height).toBe('28');
     expect(veil.compareDocumentPosition(bar)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
@@ -314,17 +361,51 @@ it.each([0, 1, 20])('uses downsampled expo-image without BlurView for static And
   }
 });
 
-it('preserves built-in scene focus framing on Android static expo-image', () => {
+it('preserves built-in scene focus framing and handles slider & static/dynamic transitions on Android', () => {
   theme.os = 'android';
-  const choice: WallpaperChoice = { selected: 'cindy-whisper', custom: null, dynamic: false, appearance: { visibility: 50, blur: 10 } };
-  const view = render(<WallpaperBackdrop choice={choice} />);
+  theme.mode = 'dark';
+  const sceneChoice = (blur: number, dynamic: boolean): WallpaperChoice => ({
+    selected: 'cindy-whisper',
+    custom: null,
+    dynamic,
+    appearance: { visibility: 100, blur },
+  });
+  const view = render(<WallpaperBackdrop choice={sceneChoice(0, false)} />);
   try {
-    const image = view.container.querySelector<HTMLElement>('[data-image="expo"]')!;
-    expect(image.dataset.contentLeft).toBe('72.97%');
-    expect(image.dataset.contentTop).toBe('50%');
-    expect(image.dataset.blurRadius).toBe('13');
-    expect(view.container.querySelector('[data-blur-target]')).toBeNull();
+    expect(view.container.querySelector('[data-image="rn"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-image="expo"]')).toBeNull();
+    expect(view.queryByTestId('wallpaper.staticBlurTint')).toBeNull();
+
+    for (const blur of [1, 10, 20]) {
+      view.rerender(<WallpaperBackdrop choice={sceneChoice(blur, false)} />);
+      const image = view.container.querySelector<HTMLElement>('[data-image="expo"]')!;
+      expect(image.dataset.contentLeft).toBe('72.97%');
+      expect(image.dataset.contentTop).toBe('50%');
+      expect(image.dataset.blurRadius).toBe(String(androidStaticWallpaperBlurRadius(blur)));
+      expect(view.container.querySelector('[data-blur-target]')).toBeNull();
+      expect(view.container.querySelector('[data-blur]')).toBeNull();
+      const tint = view.queryByTestId('wallpaper.staticBlurTint') as HTMLElement;
+      expect(Number(tint.dataset.opacity)).toBeCloseTo(androidStaticWallpaperBlurTintOpacity(blur, 'dark'));
+    }
+
+    view.rerender(<WallpaperBackdrop choice={sceneChoice(20, true)} />);
+    expect(view.container.querySelector('[data-image="rn"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-image="expo"]')).toBeNull();
+    expect(view.container.querySelector('[data-video]')).not.toBeNull();
+    expect(view.container.querySelector('[data-blur-target]')).not.toBeNull();
+    expect(view.container.querySelector('[data-blur]')).not.toBeNull();
+    expect(view.queryByTestId('wallpaper.staticBlurTint')).toBeNull();
+
+    view.rerender(<WallpaperBackdrop choice={sceneChoice(20, false)} />);
+    expect(view.container.querySelector('[data-image="expo"]')).not.toBeNull();
     expect(view.container.querySelector('[data-blur]')).toBeNull();
+    expect(view.queryByTestId('wallpaper.staticBlurTint')).not.toBeNull();
+
+    view.rerender(<WallpaperBackdrop choice={sceneChoice(0, false)} />);
+    expect(view.container.querySelector('[data-image="rn"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-image="expo"]')).toBeNull();
+    expect(view.container.querySelector('[data-blur]')).toBeNull();
+    expect(view.queryByTestId('wallpaper.staticBlurTint')).toBeNull();
   } finally {
     view.unmount();
   }
@@ -338,7 +419,9 @@ it.each([false, true])('paints the visibility adjustment after the media and blu
   try {
     const image = view.container.querySelector<HTMLElement>('[data-image]')!;
     const video = view.container.querySelector<HTMLElement>('[data-video]');
-    const veil = view.container.querySelector<HTMLElement>('[data-opacity]')!;
+    const veil = Array.from(view.container.querySelectorAll<HTMLElement>('[data-opacity]')).find(
+      node => node.dataset.testid !== 'wallpaper.staticBlurTint',
+    )!;
     expect(Boolean(video)).toBe(dynamic);
     if (dynamic) {
       expect(image.dataset.image).toBe('rn');
@@ -346,6 +429,7 @@ it.each([false, true])('paints the visibility adjustment after the media and blu
       const blur = view.container.querySelector<HTMLElement>('[data-blur]')!;
       expect(blur.dataset.intensity).toBe('100');
       expect(blur.dataset.blurMethod).toBe('dimezisBlurView');
+      expect(view.queryByTestId('wallpaper.staticBlurTint')).toBeNull();
       expect((video ?? image).compareDocumentPosition(blur)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(blur.compareDocumentPosition(veil)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     } else {
@@ -353,7 +437,10 @@ it.each([false, true])('paints the visibility adjustment after the media and blu
       expect(image.dataset.blurRadius).toBe('25');
       expect(view.container.querySelector('[data-blur-target]')).toBeNull();
       expect(view.container.querySelector('[data-blur]')).toBeNull();
-      expect(image.compareDocumentPosition(veil)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      const tint = view.queryByTestId('wallpaper.staticBlurTint') as HTMLElement;
+      expect(tint).not.toBeNull();
+      expect(image.compareDocumentPosition(tint)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(tint.compareDocumentPosition(veil)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     }
   } finally {
     view.unmount();
@@ -375,6 +462,7 @@ it.each([
     const veil = view.container.querySelector<HTMLElement>('[data-opacity]')!;
     expect(image.dataset.image).toBe('rn');
     expect(view.container.querySelector('[data-image="expo"]')).toBeNull();
+    expect(view.queryByTestId('wallpaper.staticBlurTint')).toBeNull();
     expect(view.container.querySelector('[data-blur-target]')).not.toBeNull();
     expect(Boolean(video)).toBe(dynamic);
     const blurView = view.container.querySelector<HTMLElement>('[data-blur]');

@@ -35,6 +35,7 @@ export interface ThemeColors {
   chatHeaderSurface: string;
   edgeBlurShade: string;
   edgeBlurShadeLayered: string;
+  wallpaperBlurTint: string;
   chatHeaderDivider: string;
   surfaceGlassPanel: string;
   surfaceListRow: string;
@@ -291,6 +292,7 @@ export const lightColors: ThemeColors = {
   chatHeaderSurface: 'rgba(249, 249, 246, 0.90)',
   edgeBlurShade: 'transparent',
   edgeBlurShadeLayered: 'transparent',
+  wallpaperBlurTint: '#F9F9F9',
   chatHeaderDivider: '#CCCCC8',
   surfaceGlassPanel: '#FFFFFC',
   surfaceListRow: '#FFFFFC',
@@ -407,6 +409,7 @@ export const darkColors: ThemeColors = {
   chatHeaderSurface: 'rgba(18, 18, 18, 0.80)',
   edgeBlurShade: 'rgba(0, 0, 0, 0.18)',
   edgeBlurShadeLayered: 'rgba(0, 0, 0, 0.08)',
+  wallpaperBlurTint: '#191919',
   chatHeaderDivider: 'rgba(255, 255, 255, 0.08)',
   surfaceGlassPanel: '#242424',
   surfaceListRow: '#1E1E1E',
