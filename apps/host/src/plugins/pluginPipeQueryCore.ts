@@ -90,6 +90,7 @@ export interface HostPluginPipeCompanionsPorts {
   reply(companionId: string, assertAuthorized: () => void): Promise<PluginCompanionReply | null>;
   history(companionId: string, limit: number, assertAuthorized: () => void): Promise<PluginCompanionHistory | null>;
   interaction?(companionId: string, ref: string, assertAuthorized: () => void): Promise<PluginCompanionInteractionDetail>;
+  open?(companionId: string, ref: string | undefined, assertAuthorized: () => void): Promise<void>;
   answer?(
     ghostId: string,
     companionId: string,
@@ -402,7 +403,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (answering && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
-    const unsupported = request?.kind === 'open' || (answering && !ports.companions.answer);
+    const unsupported = (request?.kind === 'open' && !ports.companions.open) || (answering && !ports.companions.answer);
     if (!unsupported && !await consented(id, ctx, answering ? ['companions', 'tasks', 'targets'] : ['companions'])) {
       return structuredFailure('PERMISSION_DENIED');
     }
@@ -432,9 +433,10 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       avatar: (companionId, guard) => ports.companions.avatar(companionId, guard),
       reply: (companionId, guard) => ports.companions.reply(companionId, guard),
       history: (companionId, limit, guard) => ports.companions.history(companionId, limit, guard),
-      open: async (_companionId, _ref, guard) => {
+      open: async (companionId, ref, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!ports.companions.open) throw codedError('TARGET_UNAVAILABLE');
+        await ports.companions.open(companionId, ref, guard);
       },
       interaction: async (companionId, ref, guard) => {
         guard();

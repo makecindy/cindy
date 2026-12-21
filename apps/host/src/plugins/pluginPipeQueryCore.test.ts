@@ -596,7 +596,7 @@ test('observe-request serves project-tasks and local session-status while enforc
   assertSlowFsObserved(t);
 });
 
-test('companions-request serves local directory, avatar, reply, history, watch/unwatch and fails closed on open and unknown answers', async t => {
+test('companions-request serves local directory, avatar, reply, history, watch/unwatch and fails closed on open without a window and unknown answers', async t => {
   const f = await createQueryRuntimeFixture(t, {
     plugins: [
       {
@@ -757,7 +757,7 @@ test('companions-request serves local directory, avatar, reply, history, watch/u
     ok: boolean; error: { code: string };
   };
   assert.equal(openRes.ok, false);
-  assert.equal(openRes.error.code, 'UNSUPPORTED_CAPABILITY');
+  assert.equal(openRes.error.code, 'HOST_NOT_READY');
   assertSlowFsObserved(t);
 });
 

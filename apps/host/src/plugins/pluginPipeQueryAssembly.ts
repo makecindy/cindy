@@ -56,6 +56,7 @@ import {
 } from './pluginPipeQueryCore.js';
 import { createHostPluginTargetDelivery } from './pluginTargetDeliveryCore.js';
 import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
+import { createHostPluginCompanionOpen } from './pluginCompanionOpenCore.js';
 import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 import { createHostPluginCapabilityConsent, type HostPluginCapabilityConsentPorts } from './pluginCapabilityConsentCore.js';
 
@@ -614,6 +615,22 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
   });
 
+  const companionOpen = createHostPluginCompanionOpen({
+    window: () => deps.taskWindow?.(),
+    view: guard => makeCompanionCore(guard).localView(guard),
+    isHomeHere: companionId => companionHomes.isHomeHere(companionId),
+    async isLocalSession(sessionId, guard) {
+      const { client, check } = captureDb(guard);
+      const [row] = await client.drizzle
+        .select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      check();
+      return !!row && row.remoteHostId === null && row.status !== 'deleted';
+    },
+  });
+
   const queries = createHostPluginPipeQueryCore({
     getGhost: deps.getGhost,
     availableGhosts: deps.availableGhosts,
@@ -692,6 +709,10 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       async answer(ghostId, companionId, ref, answer, assertWritable) {
         const { check } = captureDb(assertWritable);
         return await companionAnswers.answer(ghostId, companionId, ref, answer, check);
+      },
+      async open(companionId, ref, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        await companionOpen.open(companionId, ref, check);
       },
     },
     targets: {

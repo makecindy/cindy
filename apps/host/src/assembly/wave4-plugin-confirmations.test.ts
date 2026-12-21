@@ -794,18 +794,17 @@ test('a plugin page asks the main window before first use of each agent capabili
   const host = await f.sendFrom(id, { type: 'host-request', kind: 'capabilities' }) as { features: Record<string, unknown> };
   assert.equal(host.features['tasks.hiddenTasks'], true);
 
-  const promptsBeforeOpen = prompts(main);
-  assert.equal(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'open', companionId: 'companion' })), 'PERMISSION_DENIED');
-  assert.equal(prompts(main), promptsBeforeOpen);
-  const listing = f.sendFrom(id, { type: 'companions-request', kind: 'list' });
-  const companionsPrompt = await prompt(main, listing);
+  const openCompanion = { type: 'companions-request', kind: 'open', companionId: 'companion' };
+  const opening = f.sendFrom(id, openCompanion);
+  const companionsPrompt = await prompt(main, opening);
   assert.deepEqual(companionsPrompt.added, ['agent:companions']);
   const shown = prompts(main);
   const settingsDuringPrompt = await main.call('ghosts:request-task-approval', id, 'companions');
   assert.deepEqual(settingsDuringPrompt.body.result, { granted: false });
   assert.equal(prompts(main), shown);
   assert.deepEqual((await main.resolveInstallConsent({ requestId: companionsPrompt.requestId, confirmed: false })).body, { handled: true });
-  assert.equal(errorCode(await listing), 'PERMISSION_DENIED');
+  assert.equal(errorCode(await opening), 'PERMISSION_DENIED');
+  assert.equal(errorCode(await f.sendFrom(id, openCompanion)), 'PERMISSION_DENIED');
   assert.equal(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'list' })), 'PERMISSION_DENIED');
   assert.equal(prompts(main), shown);
   assert.equal(ghost()?.companionsCapabilityApproved, undefined);
@@ -815,6 +814,7 @@ test('a plugin page asks the main window before first use of each agent capabili
   assert.deepEqual((await main.resolveInstallConsent({ requestId: settingsPrompt.requestId, confirmed: true })).body, { handled: true });
   assert.deepEqual((await settings).body.result, { granted: true });
   assert.notEqual(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'list' })), 'PERMISSION_DENIED');
+  assert.equal(errorCode(await f.sendFrom(id, openCompanion)), 'HOST_NOT_READY');
   assert.equal(prompts(main), shown + 1);
 });
 
