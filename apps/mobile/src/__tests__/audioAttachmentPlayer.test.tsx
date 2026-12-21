@@ -2,6 +2,8 @@
 import { act, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GeometryContext } from '@/platform/geometryContext';
+import type { WindowGeometry } from '@/platform/windowGeometry';
 import { AudioAttachmentPlayer } from '@/session/AudioAttachmentPlayer';
 import { RemoteAttachmentPreview } from '@/session/RemoteAttachmentPreview';
 import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
@@ -11,6 +13,8 @@ import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 const runtime = vi.hoisted(() => ({
   mode: 'light' as 'light' | 'dark',
   os: 'ios',
+  rtl: false,
+  insets: { top: 0, left: 0, right: 0, bottom: 0 },
   nodes: new Map<string, Record<string, any>>(),
   player: { play: vi.fn(), pause: vi.fn(), seek: vi.fn(), skip: vi.fn(), rate: vi.fn(), mute: vi.fn() },
   status: undefined as ((event: MobileMediaPlayerStatus) => void) | undefined,
@@ -47,10 +51,12 @@ vi.mock('@/platform/chrome/AnchoredPullDownMenu', async () => ({
 vi.mock('react-native', () => {
   const view = (props: Record<string, any>) => {
     if (props.testID) runtime.nodes.set(props.testID, props);
-    return <div>{props.children as ReactNode}</div>;
+    const { width, alignSelf } = Object.assign({}, ...[props.style].flat());
+    return <div data-testid={props.testID} style={{ width, alignSelf }}>{props.children as ReactNode}</div>;
   };
   return { ActivityIndicator: () => null, Pressable: view, ScrollView: view, View: view, Modal: view,
     StatusBar: (props: unknown) => { runtime.statusBar(props); return null; },
+    I18nManager: { get isRTL() { return runtime.rtl; } },
     Platform: { get OS() { return runtime.os; } },
     Alert: { alert: vi.fn() },
     StyleSheet: { create: (styles: unknown) => styles } };
@@ -63,7 +69,7 @@ vi.mock('@/components/AppText', () => ({
 }));
 vi.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: ({ children }: { children: ReactNode }) => children,
-  useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }),
+  useSafeAreaInsets: () => runtime.insets,
 }));
 vi.mock('expo-file-system', () => ({ File: class { exists = false; } }));
 vi.mock('expo-sharing', () => ({ shareAsync: runtime.share }));
@@ -112,6 +118,8 @@ describe('full-screen audio attachment controls', () => {
     vi.clearAllMocks();
     runtime.mode = 'light';
     runtime.os = 'ios';
+    runtime.rtl = false;
+    runtime.insets = { top: 0, left: 0, right: 0, bottom: 0 };
     runtime.nodes.clear();
     container = document.createElement('div');
     root = createRoot(container);
@@ -254,6 +262,37 @@ describe('full-screen audio attachment controls', () => {
     await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
     expect(runtime.shareCopy).toHaveBeenCalledWith(tone.url, tone.mimeType, name, expect.any(AbortSignal));
     expect(runtime.share).toHaveBeenCalledWith('file:///fixture/Remote.wav', { mimeType: tone.mimeType });
+  });
+
+  it.each([false, true])('keeps playing in one visible Android pane as the fold changes (RTL %s)', async (rtl) => {
+    runtime.os = 'android';
+    runtime.rtl = rtl;
+    runtime.insets = { top: 24, left: 24, right: 8, bottom: 16 };
+    const resolve = vi.fn(async () => tone);
+    const preview = <RemoteAttachmentPreview name="Voice.wav" mediaKind="audio" resolve={resolve} onClose={vi.fn()} />;
+    const show = async (regions: WindowGeometry['regions'], width = 1024) => {
+      const geometry: WindowGeometry = { width, height: 720, regularWidth: width >= 600, regularHeight: true,
+        barEdge: 'none', insets: { top: 0, left: 0, right: 0, bottom: 0 }, regions, reservedRegionsSupported: true };
+      await act(async () => root.render(<GeometryContext.Provider value={geometry}>{preview}</GeometryContext.Provider>));
+      const controls = container.querySelector('[data-testid="message.audioToolbar"]')!.parentElement!;
+      expect(controls.contains(container.querySelector('[data-testid="message.audioToggle"]'))).toBe(true);
+      return [controls.style.width, controls.style.alignSelf];
+    };
+    const hinge = { kind: 'division' as const, x: 484, y: 0, width: 72, height: 720 };
+    expect(await show([])).toEqual(['', '']);
+    emit('playing', { currentTime: 46, duration: 91, canSeek: true });
+    expect.soft(await show([hinge])).toEqual(['460px', rtl ? 'flex-start' : 'flex-end']);
+    expect.soft(await show([{ ...hinge, x: 505, width: 24 }])).toEqual(['487px', rtl ? 'flex-start' : 'flex-end']);
+    expect(node('audioElapsed').children).toBe('00:46');
+    expect.soft(await show([{ ...hinge, x: 580, width: 0 }])).toEqual(['556px', rtl ? 'flex-end' : 'flex-start']);
+    expect(await show([{ ...hinge, x: 0, y: 348, width: 1024, height: 24 }])).toEqual(['', '']);
+    expect(await show([], 390)).toEqual(['', '']);
+    expect(node('audioElapsed').children).toBe('00:46');
+    node('audioToggle').onPress();
+    expect(runtime.player.pause).toHaveBeenCalledOnce();
+    expect(resolve).toHaveBeenCalledOnce();
+    runtime.os = 'ios';
+    expect(await show([hinge])).toEqual(['', '']);
   });
 
   it('keeps status bar text legible in both Android audio preview themes', async () => {

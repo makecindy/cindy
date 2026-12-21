@@ -1,15 +1,20 @@
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  I18nManager,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
+  type ViewStyle,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Airplay, AudioLines, Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { GeometryContext } from '@/platform/geometryContext';
+import { windowDivision } from '@/platform/windowGeometry';
 import { AnchoredPullDownMenu } from '@/platform/chrome/AnchoredPullDownMenu';
 import { NativePullDownMenu, usesNativePullDownMenu } from '@/platform/chrome';
 import { fontWeight, iconSize, iconStroke, radius, spacing, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -21,6 +26,19 @@ import { RemoteMediaPlayerWebView, type AudioPlaybackControls } from './mediaPla
 import { AUDIO_PLAYBACK_RATES, type MobileMediaPlayerStatus } from './mediaPlayerWebViewHtml';
 
 const SKIP_SECONDS = 10;
+
+function useAudioPaneStyle(): ViewStyle | undefined {
+  const geometry = useContext(GeometryContext);
+  const insets = useSafeAreaInsets();
+  if (Platform.OS !== 'android' || !geometry?.regions.length) return;
+  const split = windowDivision({ ...geometry, insets });
+  if (split?.axis !== 'vertical') return;
+  const left = split.first.width > split.second.width;
+  return {
+    width: left ? split.first.width : split.second.width,
+    alignSelf: left !== I18nManager.isRTL ? 'flex-start' : 'flex-end',
+  };
+}
 
 export function AudioAttachmentPlayer({
   name,
@@ -40,6 +58,7 @@ export function AudioAttachmentPlayer({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const paneStyle = useAudioPaneStyle();
   const controls = useRef<AudioPlaybackControls>(null);
   const [status, setStatus] = useState<MobileMediaPlayerStatus | null>(null);
   const [dragTime, setDragTime] = useState<number | null>(null);
@@ -75,7 +94,7 @@ export function AudioAttachmentPlayer({
   );
 
   return (
-    <View style={styles.root}>
+    <View style={[styles.root, paneStyle]}>
       <ScrollView style={styles.root} contentContainerStyle={styles.content}>
         <View style={styles.panel}>
           <View style={styles.identity}>
