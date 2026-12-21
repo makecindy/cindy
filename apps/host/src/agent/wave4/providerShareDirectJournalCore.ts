@@ -1,0 +1,365 @@
+import { providerShareGuestPeer, type RemoteAgentRequest } from '@cindy/device-link';
+import type { ProviderShareAccessPort } from '../../../../desktop/src/main/device-link/dispatch.js';
+import type {
+  ProviderShareDirectReceiptRoute as Route, ProviderShareDirectTaskIdentity as Task, ProviderShareUsageStore as Store,
+} from '../../../../desktop/src/main/device-link/providerShareUsageStore.js';
+import type { createShareLifecycleCore } from './providerShareLifecycleCore.js';
+import type { ShareMemberEffects } from './providerShareMembershipCore.js';
+import { createShareDirectQueue, directPairKey, directTaskKey } from './providerShareDirectQueueCore.js';
+
+type Check = () => void;
+type Receipt = Extract<RemoteAgentRequest, { op: 'direct-usage' }>;
+type Forget = Extract<RemoteAgentRequest, { op: 'forget' }>;
+type Guard = { check: Check; signal: AbortSignal };
+type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet'>;
+
+export interface ShareDirectJournalScope {
+  ownerScope: string;
+  ownerDeviceId: string;
+  access: Pick<ProviderShareAccessPort, 'guestAccess' | 'modelAllowed'>;
+  lifecycle: Pick<ReturnType<typeof createShareLifecycleCore>, 'captureExecutionGuest' | 'complete'>;
+  signal: AbortSignal;
+  captureOwner(): Check;
+  captureWritable(): Check;
+  policyRevision(): number;
+  executorAllowed(deviceId: string): boolean;
+  targetAllowed(route: Readonly<Route>): boolean;
+  standbyLimit(route: Readonly<Route>): number | null | undefined;
+  withWriter: ShareMemberEffects['withWriter'];
+  openUsage(transactionCheck: Check): Store;
+  transport: {
+    forget(device: string, request: Forget, guard: Guard): Promise<boolean>;
+    renew(previous: Readonly<Route>, guard: Guard): Promise<Lease>;
+    grant(route: Readonly<Route>, cleanupEpoch: number, guard: Guard): Promise<void>;
+    disarm(route: Readonly<Route>, guard: Guard): Promise<void>;
+    revoke(route: Readonly<Route>, guard: Guard): Promise<void>;
+    revokePair(route: Readonly<Route>, guard: Guard): Promise<void>;
+  };
+}
+
+function requireCurrent(value: unknown): asserts value {
+  if (!value) throw new Error('Direct share scope or permission expired');
+}
+
+const sameTask = (a: Task, b: Task) => directTaskKey(a) === directTaskKey(b);
+const sameExecutor = (a: Route, b: Route) => sameTask(a, b) && a.executorDeviceId === b.executorDeviceId;
+const sameRoute = (a: Route, b: Route) => sameExecutor(a, b) && a.generation === b.generation;
+
+function committed(store: Store, route: Route) {
+  if (route.committedAt === undefined) return false;
+  if (route.standbyOnly) return true;
+  const location = store.findDirectTaskLocation(route);
+  return location?.generation === route.generation && location.providerId === route.providerId &&
+    location.executorDeviceId === route.executorDeviceId && location.executorProviderId === route.executorProviderId &&
+    location.agentKind === route.agentKind && location.model === route.model && location.memberKey === route.memberKey;
+}
+
+export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
+  const { ownerScope, ownerDeviceId, signal, transport, access, lifecycle } = scope;
+  const queue = createShareDirectQueue();
+  const retry = new Map<string, { failures: number; after: number }>();
+  let reconciling: Promise<void> | undefined;
+
+  function capture() {
+    const owner = scope.captureOwner();
+    const writable = scope.captureWritable();
+    const revision = scope.policyRevision();
+    const current = () => {
+      signal.throwIfAborted();
+      owner();
+      requireCurrent(ownerScope && ownerDeviceId && scope.ownerScope === ownerScope && scope.ownerDeviceId === ownerDeviceId &&
+        scope.transport === transport && scope.access === access && scope.lifecycle === lifecycle &&
+        Number.isSafeInteger(revision) && scope.policyRevision() === revision);
+    };
+    const check = () => { current(); writable(); };
+    check();
+    return { check, current, signal };
+  }
+
+  async function transaction<T>(guard: ReturnType<typeof capture>,
+    work: (store: Store, check: Check) => Promise<T>) {
+    let done: { result: T } | undefined;
+    guard.check();
+    await scope.withWriter(async writable => {
+      let active = true;
+      const check = () => {
+        requireCurrent(active);
+        guard.check();
+        writable();
+      };
+      try {
+        check();
+        const store = scope.openUsage(check);
+        await store.preload();
+        check();
+        done = { result: await work(store, check) };
+      } finally {
+        active = false;
+      }
+    });
+    guard.current();
+    requireCurrent(done);
+    return done.result;
+  }
+
+  const rows = (store: Store) => store.listActiveDirectReceiptRoutes(ownerScope)
+    .filter(route => route.ownerDeviceId === ownerDeviceId);
+
+  function allowed(route: Route, store: Store) {
+    if (route.ownerScope !== ownerScope || route.ownerDeviceId !== ownerDeviceId || !route.memberJoinedAt ||
+        route.expiresAt <= Date.now() || !scope.executorAllowed(route.executorDeviceId) ||
+        store.pendingDirectCleanupFor(ownerScope, route) || !store.memberGenerationReady(route, route.memberJoinedAt)) return false;
+    const peer = providerShareGuestPeer(route.shareId, route.memberId, route.guestDeviceId);
+    const guest = access.guestAccess(peer);
+    return guest?.shareId === route.shareId && guest.memberId === route.memberId && guest.providerId === route.providerId &&
+      access.modelAllowed?.(peer, route.providerId, route.model) === true && scope.targetAllowed(route) &&
+      (!route.standbyOnly || (route.standbyLimit !== undefined && route.standbyLimit === scope.standbyLimit(route)));
+  }
+
+  async function usage(controller: string, request: Receipt) {
+    const guard = capture();
+    const receipt = structuredClone(request);
+    const assertExecutor = () => {
+      guard.check();
+      requireCurrent(controller && scope.executorAllowed(controller));
+    };
+    assertExecutor();
+    await transaction({ ...guard, check: assertExecutor }, async (store, check) => {
+      check();
+      if (await store.recordDirectReceipt(ownerScope, ownerDeviceId, controller, receipt)) {
+        check();
+        assertExecutor();
+        await store.flush();
+      }
+    });
+    requireCurrent(scope.executorAllowed(controller));
+  }
+
+  const forgetDirect: ShareMemberEffects['forgetDirect'] = async (target, roster, abort) => {
+    const guard = capture();
+    const row = { ...target };
+    const check = () => {
+      guard.check();
+      roster();
+      abort.throwIfAborted();
+      requireCurrent(row.ownerScope === ownerScope && row.pendingId && row.executorDeviceId);
+    };
+    check();
+    const current = () => transaction(guard, async store => {
+      check();
+      const pending = store.pendingDirectCleanupFor(ownerScope, row);
+      return pending?.pendingId === row.pendingId && pending.cleanupEpoch === row.cleanupEpoch;
+    });
+    return queue.pair({ ...row, ownerDeviceId }, async () => {
+      if (!await current()) return false;
+      check();
+      const ok = await transport.forget(row.executorDeviceId, { op: 'forget', directGuest: {
+        shareId: row.shareId, memberId: row.memberId, guestDeviceId: row.guestDeviceId,
+        forgetId: row.pendingId, cleanupEpoch: row.cleanupEpoch,
+      } }, { check, signal: AbortSignal.any([signal, abort]) });
+      check();
+      return ok === true && current();
+    });
+  };
+
+  async function restore(identity: Task) {
+    const guard = capture();
+    const task = { ...identity };
+    requireCurrent(task.ownerScope === ownerScope && task.ownerDeviceId === ownerDeviceId);
+    const result = await queue.task(task, () => transaction(guard, async store => {
+      const last = rows(store).filter(row => sameTask(row, task)).at(-1);
+      if (!last || !committed(store, last) || !allowed(last, store)) return null;
+      const peer = providerShareGuestPeer(last.shareId, last.memberId, last.guestDeviceId);
+      return { last, peer, guest: lifecycle.captureExecutionGuest(peer) };
+    }));
+    guard.current();
+    if (!result) return null;
+    const { guest, last, peer } = result;
+    guest.assertCurrent();
+    requireCurrent(scope.executorAllowed(last.executorDeviceId) && scope.targetAllowed(last) &&
+      access.modelAllowed?.(peer, last.providerId, last.model));
+    return last;
+  }
+
+  async function revoke(group: Route[], initial: Route, guard: ReturnType<typeof capture>) {
+    const sibling = await transaction(guard, async store => {
+      requireCurrent(lifecycle.complete());
+      return rows(store).some(other => directPairKey(other) === directPairKey(initial) &&
+        !sameTask(other, initial) && committed(store, other) && allowed(other, store));
+    });
+    const results = await Promise.allSettled([
+      (async () => {
+        const failed: unknown[] = [];
+        for (const old of group) {
+          guard.check();
+          try { await transport.revoke(old, guard); }
+          catch (error) { failed.push(error); }
+        }
+        if (failed.length) throw failed[0];
+      })(),
+      (async () => {
+        if (sibling) return;
+        guard.check();
+        await transport.revokePair(initial, guard);
+      })(),
+    ]);
+    const failed = results.find(r => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
+  async function recover(previous: Route, provisional: Route, guard: ReturnType<typeof capture>) {
+    const peer = providerShareGuestPeer(previous.shareId, previous.memberId, previous.guestDeviceId);
+    const guest = lifecycle.captureExecutionGuest(peer);
+    const check = () => {
+      guard.check();
+      guest.assertCurrent();
+      requireCurrent(scope.executorAllowed(previous.executorDeviceId) && scope.targetAllowed(previous) &&
+        access.modelAllowed?.(peer, previous.providerId, previous.model));
+    };
+    const pin = { ...guard, check };
+    check();
+    const lease = await transport.renew(previous, pin);
+    check();
+    requireCurrent(lease.generation && lease.generation !== previous.generation &&
+      lease.generation !== provisional.generation && lease.expiresAt > Date.now());
+    const next: Route = {
+      ...previous, generation: lease.generation, expiresAt: lease.expiresAt,
+      linkedShareAgentNet: lease.linkedShareAgentNet, createdAt: undefined, committedAt: undefined,
+    };
+    if (next.standbyLimit !== scope.standbyLimit(next)) {
+      requireCurrent(!next.standbyOnly);
+      delete next.standbyLimit;
+    }
+    let sent = false;
+    let committing = false;
+    try {
+      const epoch = await transaction(pin, async store => {
+        const task = rows(store).filter(r => sameTask(r, next));
+        requireCurrent(task.at(-1)?.generation === provisional.generation &&
+          task.some(r => sameRoute(r, previous)) && allowed(previous, store));
+        return store.registerDirectReceiptRoute(next);
+      });
+      check();
+      sent = true;
+      await transport.grant(next, epoch, pin);
+      check();
+      committing = true;
+      await transaction(pin, async store => {
+        const task = rows(store).filter(r => sameTask(r, next));
+        requireCurrent(task.at(-1)?.generation === next.generation && allowed(next, store));
+        await store.commitDirectReceiptRoute(next);
+      });
+      check();
+    } catch (error) {
+      guard.check();
+      if (committing && await transaction(guard, async store =>
+        rows(store).some(r => sameRoute(r, next) && r.committedAt !== undefined))) throw error;
+      await revoke(sent ? [next] : [], next, guard);
+      await transaction(guard, async store => store.markDirectReceiptRouteRevoked(next));
+      throw error;
+    }
+    return next;
+  }
+
+  async function reconcileOne(initial: Route, guard: ReturnType<typeof capture>) {
+    const state = await transaction(guard, async store => {
+      requireCurrent(lifecycle.complete());
+      const active = rows(store);
+      const group = active.filter(r => sameExecutor(r, initial));
+      const last = group.at(-1);
+      if (!last || !sameRoute(last, initial)) return null;
+      const latest = active.filter(r => sameTask(r, last)).at(-1);
+      const previous = group.filter(r => committed(store, r) && allowed(r, store)).at(-1);
+      const retained = latest === last || (latest?.committedAt === undefined && !last.standbyOnly);
+      return { group, current: retained && committed(store, last) && allowed(last, store),
+        repair: latest === last && last.committedAt === undefined && previous };
+    });
+    if (!state) return;
+    const { group, repair, current } = state;
+    guard.check();
+    if (repair) {
+      for (const pending of group) {
+        if (pending.committedAt !== undefined) continue;
+        guard.check();
+        await transport.revoke(pending, guard);
+      }
+      await recover(repair, initial, guard);
+    } else if (current) {
+      if (initial.standbyLimit !== undefined && initial.standbyLimit !== scope.standbyLimit(initial)) {
+        await transport.disarm(initial, guard);
+      }
+      group.pop();
+    } else {
+      await revoke(group, initial, guard);
+    }
+    if (group.length) await transaction(guard, async (store, check) => {
+      for (const old of group) {
+        check();
+        await store.markDirectReceiptRouteRevoked(old);
+      }
+    });
+  }
+
+  async function sweep() {
+    const guard = capture();
+    requireCurrent([
+      access?.modelAllowed, access?.guestAccess, lifecycle?.captureExecutionGuest, lifecycle?.complete,
+      transport?.revoke, transport?.revokePair, transport?.grant, transport?.renew, transport?.disarm,
+    ].every(port => typeof port === 'function'));
+    if (!lifecycle.complete()) return;
+    const groups = await transaction(guard, async store => {
+      const byExecutor = new Map<string, Route>();
+      const duplicates = new Set<string>();
+      const previous = new Map<string, Route>();
+      const latest = new Map<string, Route>();
+      for (const route of rows(store)) {
+        const key = JSON.stringify([directTaskKey(route), route.executorDeviceId]);
+        if (byExecutor.has(key)) duplicates.add(key);
+        byExecutor.set(key, route);
+        latest.set(directTaskKey(route), route);
+        if (committed(store, route)) previous.set(key, route);
+      }
+      const work = new Map<string, Route>();
+      for (const [key, route] of byExecutor) {
+        const candidate = previous.get(key);
+        const attempt = candidate && latest.get(directTaskKey(route)) === route && allowed(candidate, store)
+          ? route.committedAt === undefined ? 'restore' : 'keep'
+          : 'retire';
+        if (attempt === 'keep' && !duplicates.has(key) &&
+            (route.standbyLimit === undefined || route.standbyLimit === scope.standbyLimit(route))) continue;
+        work.set(JSON.stringify([key, route.generation, attempt]), route);
+      }
+      return work;
+    });
+    const failures: unknown[] = [];
+    for (const id of retry.keys()) if (!groups.has(id)) retry.delete(id);
+    for (const [id, row] of groups) {
+      guard.check();
+      const last = retry.get(id);
+      if (last && last.after > performance.now()) continue;
+      try {
+        await queue.task(row, () => queue.pair(row, () => reconcileOne(row, guard)));
+        retry.delete(id);
+      } catch (error) {
+        guard.check();
+        const count = Math.min((last?.failures ?? 0) + 1, 6);
+        const retryAt = error && typeof error === 'object' && 'retryAt' in error ? error.retryAt : 0;
+        const delay = Math.min(300_000, 15_000 * 2 ** (count - 1));
+        retry.set(id, { failures: count, after: performance.now() + Math.max(
+          delay + Math.floor(Math.random() * delay * 0.2),
+          typeof retryAt === 'number' && Number.isFinite(retryAt) ? retryAt - Date.now() : 0,
+        ) });
+        failures.push(error);
+      }
+    }
+    guard.current();
+    if (failures.length) throw new AggregateError(failures, 'Direct journal reconciliation incomplete');
+  }
+
+  function reconcile() {
+    if (!reconciling) reconciling = sweep().finally(() => { reconciling = undefined; });
+    return reconciling;
+  }
+
+  return { queue, restore, reconcile, usage, forgetDirect };
+}

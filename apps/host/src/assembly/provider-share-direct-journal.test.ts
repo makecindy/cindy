@@ -1,0 +1,494 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import {
+  createProviderShareUsageStore, type ProviderShareDirectReceiptRoute as Route,
+} from '../../../desktop/src/main/device-link/providerShareUsageStore.js';
+import type { ShareDirectJournalScope } from '../agent/wave4/providerShareDirectJournalCore.js';
+import { createHostShareDirectJournal } from './provider-share-direct-journal.js';
+
+async function fixture(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'usage.json');
+  const route: Route = {
+    ownerScope: 'global:owner-1', ownerDeviceId: 'owner-pc', shareId: 'share-1', memberId: 'guest-1',
+    guestDeviceId: 'guest-pc', sessionId: 'task-1', executorDeviceId: 'member-pc-1',
+    executorProviderId: 'local-openai', agentKind: 'codex', providerId: 'openai',
+    memberKey: 'device:member-1', model: 'gpt', memberJoinedAt: 'first',
+    generation: randomUUID(), expiresAt: Date.now() + 30 * 60_000,
+  };
+  const { ownerScope, ownerDeviceId, shareId, memberId, providerId, guestDeviceId, sessionId, generation } = route;
+  const access = { shareId, memberId, providerId };
+  const receipt = {
+    op: 'direct-usage' as const, shareId, memberId, guestDeviceId, sessionId, generation,
+    usageId: randomUUID(), agentKind: 'codex' as const,
+    samples: [{ model: 'gpt', turns: 1, inputTokens: 7, outputTokens: 3,
+      cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 }],
+  };
+  const state = { owner: 1, writer: 1, policy: 1, guest: 1, allowed: true, complete: true, executor: true };
+  const calls: string[] = [];
+  const controller = new AbortController();
+  const capture = (key: 'owner' | 'writer' | 'guest') => {
+    const current = state[key];
+    return () => { if (current !== state[key]) throw new Error(key + ' changed'); };
+  };
+  const open = (transactionCheck?: () => void) => createProviderShareUsageStore(file, { transactionCheck });
+  const scope: ShareDirectJournalScope = {
+    ownerScope, ownerDeviceId, signal: controller.signal, openUsage: open,
+    captureOwner: () => capture('owner'), captureWritable: () => capture('writer'),
+    policyRevision: () => state.policy, targetAllowed: () => state.allowed, executorAllowed: () => state.executor,
+    standbyLimit: () => 2,
+    lifecycle: {
+      captureExecutionGuest: () => ({ access, assertCurrent: capture('guest') }),
+      complete: () => state.complete ? [] : null,
+    },
+    access: { guestAccess: () => access, modelAllowed: () => true },
+    withWriter: work => work(capture('writer')),
+    transport: {
+      async renew() {
+        calls.push('renew');
+        return { generation: randomUUID(), expiresAt: Date.now() + 60_000 };
+      },
+      async grant(_, epoch) { calls.push('grant-' + epoch); },
+      async revoke(r) { calls.push('revoke-' + r.generation); },
+      async revokePair() { calls.push('pair'); },
+      async disarm() { calls.push('disarm'); },
+      async forget() { calls.push('forget'); return true; },
+    },
+  };
+  await open().reconcileMemberGenerations(ownerScope, ownerDeviceId, [{ shareId, members: [{ memberId, joinedAt: 'first' }] }]);
+  const save = async (r: Route, commit = true) => {
+    const store = open();
+    await store.registerDirectReceiptRoute(r);
+    if (commit) await store.commitDirectReceiptRoute(r);
+  };
+  const active = () => open().listActiveDirectReceiptRoutes(ownerScope);
+  const tokens = () => open().memberTokenSnapshot(new Set([shareId]), providerId, memberId).models;
+  return { scope, route, state, receipt, calls, controller, open, save, active, tokens, ...createHostShareDirectJournal(scope) };
+}
+
+test('journal assembly has no production importers or installed writer', () => {
+  const root = path.join(import.meta.dirname, '..');
+  const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
+    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') &&
+    /provider-share-direct-journal|createHostShareDirectJournal|createShareDirectJournalCore/.test(
+      fs.readFileSync(path.join(root, file), 'utf8')));
+  assert.deepEqual(readers.sort(), ['agent/wave4/providerShareDirectJournalCore.ts',
+    'assembly/provider-share-direct-journal.ts'].map(file => path.normalize(file)));
+});
+
+test('acknowledges historical receipts once after a restart and a route switch', async t => {
+  const f = await fixture(t);
+  const { route, receipt } = f;
+  await f.save(route);
+  await f.save({ ...route, generation: randomUUID(), executorDeviceId: 'other' });
+  await f.journal.reconcile();
+  await assert.rejects(f.direct.usage('other', receipt));
+  await f.direct.usage(route.executorDeviceId, receipt);
+  await createHostShareDirectJournal(f.scope).direct.usage(route.executorDeviceId, receipt);
+  assert.deepEqual(f.tokens(), [{ model: 'gpt', tokens: 10 }]);
+});
+
+test('recovers an interrupted renewal by writing the new lease before grant and committing after delivery', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const provisional = { ...f.route, generation: randomUUID() };
+  await f.save(provisional, false);
+  assert.equal(await f.journal.restore(f.route), null);
+  await assert.rejects(f.direct.usage(f.route.executorDeviceId, { ...f.receipt, generation: f.active()[1]!.generation }));
+  await Promise.all([f.journal.reconcile(), f.journal.reconcile()]);
+  assert.deepEqual(f.calls, ['revoke-' + provisional.generation, 'renew', 'grant-3']);
+  assert.equal(f.active().length, 1);
+  const current = await f.journal.restore(f.route);
+  assert.ok(current?.committedAt);
+  assert.notEqual(current.generation, f.route.generation);
+});
+
+for (const phase of ['owner', 'guest', 'policy', 'writer'] as const) {
+  test('invalidates a pending renewal after a change of ' + phase, async t => {
+    const f = await fixture(t);
+    await f.save(f.route);
+    await f.save({ ...f.route, generation: randomUUID() }, false);
+    f.scope.transport.grant = async () => { f.state[phase]++; };
+    await assert.rejects(f.journal.reconcile());
+    assert.equal(f.active().filter(row => row.committedAt).length, 1);
+    assert.equal(await f.journal.restore(f.route), null);
+  });
+}
+
+test('retains cleanup ownership in membership and pins the pending id before sending', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.open().enqueueDirectCleanup(f.route.ownerScope, () => true);
+  const target = f.open().pendingDirectCleanupFor(f.route.ownerScope, f.route)!;
+  const send = (row: typeof target) => f.membership.forgetDirect(row, () => {}, f.controller.signal);
+  assert.equal(await send({ ...target, pendingId: randomUUID() }), false);
+  assert.equal(await send(target), true);
+  assert.deepEqual(f.calls, ['forget']);
+  assert.deepEqual(f.open().pendingDirectCleanupFor(f.route.ownerScope, target), target);
+});
+
+test('a revoke while the usage ledger is being written prevents the receipt from landing', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.scope.openUsage = check => {
+    const store = f.open(check);
+    const flush = store.flush;
+    store.flush = async () => {
+      f.state.executor = false;
+      await flush();
+    };
+    return store;
+  };
+  await assert.rejects(f.direct.usage(f.route.executorDeviceId, f.receipt));
+  assert.deepEqual(f.tokens(), []);
+});
+
+test('a late removal after opening the route cannot deliver a stale session', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.scope.withWriter = async work => {
+    await work(() => {});
+    f.state.guest++;
+  };
+  await assert.rejects(f.journal.restore(f.route));
+});
+
+test('a lost roster defers retirement without revoking an unknown guest', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.state.complete = false;
+  f.state.allowed = false;
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.active().length, 1);
+});
+
+test('a missing model port does not imply authorization loss and cannot start remote cleanup', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  delete f.scope.access.modelAllowed;
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.active().length, 1);
+});
+
+test('unavailable group member invalidates a lease without revoking a sibling grant', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const sibling = { ...f.route, sessionId: 'task-2', generation: randomUUID() };
+  await f.save(sibling);
+  f.scope.targetAllowed = route => route.sessionId === sibling.sessionId;
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['revoke-' + f.route.generation]);
+  assert.deepEqual(f.active().map(r => r.sessionId), ['task-2']);
+  assert.equal((await f.journal.restore(sibling))?.generation, sibling.generation);
+});
+
+test('only a changed standby limit disarms the standby and leaves the active task intact', async t => {
+  const f = await fixture(t);
+  await f.save({ ...f.route, standbyLimit: 3 });
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['disarm']);
+  assert.equal(f.active().length, 1);
+});
+
+test('an offline executor cannot delay server revocation and its journal remains retryable', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.state.allowed = false;
+  f.scope.transport.revoke = async () => { f.calls.push('attempt'); throw new Error('offline'); };
+  await assert.rejects(f.journal.reconcile());
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['attempt', 'pair']);
+  assert.equal(f.active().length, 1);
+});
+
+test('disallowed models cannot restore a committed lease', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.scope.access.modelAllowed = () => false;
+  assert.equal(await f.journal.restore(f.route), null);
+});
+
+test('old member generation and pending cleanup cannot be restored', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.open().enqueueDirectCleanup(f.route.ownerScope, () => true);
+  assert.equal(await f.journal.restore(f.route), null);
+});
+
+test('an invalid writer cannot acknowledge a request just because the writer adapter returned', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.scope.withWriter = async () => {};
+  await assert.rejects(f.direct.usage(f.route.executorDeviceId, f.receipt));
+  assert.deepEqual(f.tokens(), []);
+});
+
+test('changing only writer permission after receipt commit still acknowledges the durable receipt', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.scope.withWriter = async work => {
+    await work(() => {});
+    f.state.writer++;
+  };
+  await f.direct.usage(f.route.executorDeviceId, f.receipt);
+  assert.deepEqual(f.tokens(), [{ model: 'gpt', tokens: 10 }]);
+});
+
+test('member cleanup cannot acknowledge an old forget after a change in the pending id', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const { ownerScope } = f.route;
+  await f.open().enqueueDirectCleanup(ownerScope, () => true);
+  const target = f.open().pendingDirectCleanupFor(ownerScope, f.route)!;
+  f.scope.transport.forget = async (device, request, guard) => {
+    guard.check();
+    assert.equal(device, target.executorDeviceId);
+    assert.ok('directGuest' in request);
+    assert.equal(request.directGuest.forgetId, target.pendingId);
+    assert.equal(request.directGuest.cleanupEpoch, target.cleanupEpoch);
+    await f.open().acknowledgeDirectCleanup(target);
+    return true;
+  };
+  assert.equal(await f.membership.forgetDirect(target, () => {}, f.controller.signal), false);
+});
+
+test('owner, task and pair queues isolate concurrent sessions and release on failure', async t => {
+  const f = await fixture(t);
+  const { queue } = f.journal;
+  for (const lane of [queue.task, queue.pair]) {
+    const events: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const one = lane(f.route, async () => {
+      events.push('one');
+      await gate.promise;
+      throw new Error('stop');
+    });
+    const two = lane({ ...f.route }, async () => { events.push('two'); });
+    await lane({ ...f.route, ownerScope: 'other' }, async () => { events.push('other'); });
+    assert.deepEqual(events, ['one', 'other']);
+    gate.resolve();
+    await assert.rejects(one, /stop/);
+    await two;
+    assert.equal(events.at(-1), 'two');
+  }
+});
+
+test('a failed handoff to another executor preserves the last committed session', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const next = { ...f.route, generation: randomUUID(), executorDeviceId: 'second' };
+  await f.save(next, false);
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['revoke-' + next.generation, 'pair']);
+  assert.equal((await f.journal.restore(f.route))?.generation, f.route.generation);
+});
+
+test('blocked access during a pending handoff still revokes both executors', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.save({ ...f.route, generation: randomUUID(), executorDeviceId: 'second' }, false);
+  f.state.allowed = false;
+  await f.journal.reconcile();
+  assert.deepEqual(f.active(), []);
+  assert.equal(f.calls.filter(value => value === 'pair').length, 2);
+});
+
+test('cleanup epoch mismatch does not contact a replacement executor', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.open().enqueueDirectCleanup(f.route.ownerScope, () => true);
+  const target = f.open().pendingDirectCleanupFor(f.route.ownerScope, f.route)!;
+  const accepted = await f.membership.forgetDirect({ ...target, cleanupEpoch: target.cleanupEpoch + 1 },
+    () => {}, f.controller.signal);
+  assert.equal(accepted, false);
+  assert.deepEqual(f.calls, []);
+});
+
+for (const kind of ['hold', 'roster', 'stop', 'offline'] as const) {
+  test('forget reply is discarded after ' + kind, async t => {
+    const f = await fixture(t);
+    await f.save(f.route);
+    await f.open().enqueueDirectCleanup(f.route.ownerScope, () => true);
+    const target = f.open().pendingDirectCleanupFor(f.route.ownerScope, f.route)!;
+    let roster = true;
+    const stop = new AbortController();
+    f.scope.transport.forget = async () => {
+      if (kind === 'hold') f.state.writer++;
+      if (kind === 'roster') roster = false;
+      if (kind === 'stop') stop.abort();
+      return kind !== 'offline';
+    };
+    const result = f.membership.forgetDirect(target, () => { assert.ok(roster); }, stop.signal);
+    if (kind === 'offline') assert.equal(await result, false);
+    else await assert.rejects(result);
+    assert.equal(f.open().pendingDirectCleanupFor(f.route.ownerScope, f.route)?.pendingId, target.pendingId);
+  });
+}
+
+test('a returned lease cannot reuse a previous grant generation', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const pending = { ...f.route, generation: randomUUID() };
+  await f.save(pending, false);
+  f.scope.transport.renew = async () => f.route;
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.calls, ['revoke-' + pending.generation]);
+});
+
+test('standby-only routes cannot be recovered with a different concurrency limit', async t => {
+  const f = await fixture(t);
+  await f.save({ ...f.route, standbyOnly: true, standbyLimit: 3 });
+  assert.equal(await f.journal.restore(f.route), null);
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['revoke-' + f.route.generation, 'pair']);
+});
+
+test('a receipt revoked after durable commit cannot be delivered to a new owner', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.scope.withWriter = async work => {
+    await work(() => {});
+    f.state.owner++;
+  };
+  await assert.rejects(f.direct.usage(f.route.executorDeviceId, f.receipt));
+  assert.deepEqual(f.tokens(), [{ model: 'gpt', tokens: 10 }]);
+});
+
+for (const cause of ['write', 'reply', 'after commit'] as const) {
+  test('compensates the exact uncommitted generation after failure of ' + cause, async t => {
+    const f = await fixture(t);
+    await f.save(f.route);
+    const previous = { ...f.route, generation: randomUUID() };
+    await f.save(previous, false);
+    const issued = randomUUID();
+    f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+    f.scope.transport.grant = async () => {
+      if (cause === 'reply') throw new Error('offline');
+    };
+    f.scope.openUsage = check => {
+      const store = f.open(check);
+      const commit = store.commitDirectReceiptRoute;
+      store.commitDirectReceiptRoute = async input => {
+        if (cause === 'after commit') await commit(input);
+        throw new Error('commit failed');
+      };
+      return store;
+    };
+    await assert.rejects(f.journal.reconcile());
+    if (cause === 'after commit') {
+      assert.equal((await f.journal.restore(f.route))?.generation, issued);
+      assert.ok(!f.calls.includes('revoke-' + issued));
+      assert.ok(!f.calls.includes('pair'));
+    } else {
+      assert.ok(f.calls.includes('revoke-' + issued));
+      assert.ok(f.calls.includes('pair'));
+      assert.ok(f.active().every(row => row.generation !== issued));
+    }
+  });
+}
+
+test('failed renewal backoff does not suppress a new withdrawal', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.save({ ...f.route, generation: randomUUID() }, false);
+  f.scope.transport.renew = async () => { throw new Error('renew failed'); };
+  await assert.rejects(f.journal.reconcile());
+  f.state.allowed = false;
+  await f.journal.reconcile();
+  assert.deepEqual(f.active(), []);
+  assert.ok(f.calls.includes('pair'));
+});
+
+test('no second grant is sent before recovering an offline compensation on restart', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const pending = { ...f.route, generation: randomUUID() };
+  await f.save(pending, false);
+  const issued = randomUUID();
+  f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+  f.scope.transport.grant = async () => { throw new Error('response lost'); };
+  f.scope.transport.revoke = async r => {
+    if (r.generation === issued) throw new Error('offline');
+  };
+  await assert.rejects(f.journal.reconcile());
+  assert.ok(f.active().some(r => r.generation === issued && !r.committedAt));
+  const restarted = createHostShareDirectJournal(f.scope);
+  f.scope.transport.renew = async () => ({ generation: randomUUID(), expiresAt: Date.now() + 60_000 });
+  let granted = false;
+  f.scope.transport.grant = async () => { granted = true; };
+  await assert.rejects(restarted.journal.reconcile());
+  assert.equal(granted, false);
+});
+
+test('healthy sessions share a single ledger read per sweep', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.save({ ...f.route, sessionId: 'other', generation: randomUUID() });
+  let opens = 0;
+  f.scope.openUsage = check => {
+    opens++;
+    return f.open(check);
+  };
+  await f.journal.reconcile();
+  assert.equal(opens, 1);
+  assert.deepEqual(f.calls, []);
+});
+
+test('receiver cannot change the destination of a queued receipt', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const gate = Promise.withResolvers<void>();
+  f.scope.withWriter = async work => {
+    await gate.promise;
+    await work(() => {});
+  };
+  const result = f.direct.usage(f.route.executorDeviceId, f.receipt);
+  f.receipt.samples[0]!.inputTokens = 400;
+  gate.resolve();
+  await result;
+  assert.deepEqual(f.tokens(), [{ model: 'gpt', tokens: 10 }]);
+});
+
+test('stopping an owner while a receipt waits for its writer prevents a commit', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.scope.withWriter = async work => {
+    f.controller.abort();
+    await work(() => {});
+  };
+  await assert.rejects(f.direct.usage(f.route.executorDeviceId, f.receipt));
+  assert.deepEqual(f.tokens(), []);
+});
+
+test('a failed pair withdrawal leaves the executor revocation retryable', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  f.state.allowed = false;
+  f.scope.transport.revokePair = async () => { throw new Error('unreachable'); };
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.calls, ['revoke-' + f.route.generation]);
+  assert.equal(f.active().length, 1);
+});
+
+test('pending cleanup cannot be sent after the roster changes before dispatch', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.open().enqueueDirectCleanup(f.route.ownerScope, () => true);
+  const target = f.open().pendingDirectCleanupFor(f.route.ownerScope, f.route)!;
+  let current = true;
+  f.scope.transport.forget = async (_, __, guard) => {
+    current = false;
+    guard.check();
+    f.calls.push('sent');
+    return true;
+  };
+  await assert.rejects(f.membership.forgetDirect(target, () => { assert.ok(current); }, f.controller.signal));
+  assert.deepEqual(f.calls, []);
+});
