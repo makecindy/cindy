@@ -6,8 +6,8 @@ import { EventEmitter } from 'node:events';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { createTransportModeProof, verifyTransportModeProof } from '@cindy/agent-net-relay/client';
-import { agentNetNodeSharingView, createAgentNetNode, type AgentNetNodePorts } from '../agentNetNode';
-import { resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery';
+import { agentNetNodeSharingView, createAgentNetNode, resetAgentNetNodeRelayCacheForTest, type AgentNetNodePorts } from '../agentNetNode';
+import { getCachedPeerOfficialStunServer, resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery';
 import { acceptTransportStatement } from '../agentNetTransportStatement';
 
 const { root, bootstrap } = createPrivateNetwork('Unit official network', generateIdentity('unit-root-owner'));
@@ -462,7 +462,7 @@ describe('sharing reads on the Agent-Net node', () => {
     await expect(node.openScopedSocket(api, guard)).rejects.toThrow('SCOPE_CHANGED');
   });
 
-  it('drops what the old certificate was approving once the primary socket renews its certificate', async () => {
+  it('drops what the old certificate was approving and hands the pending requests to the renewed certificate', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { opened, queue } = opening();
     const fx = ready();
@@ -472,7 +472,7 @@ describe('sharing reads on the Agent-Net node', () => {
     let release!: (allowed: boolean) => void;
     const decided = new Promise<boolean>((resolve) => { release = resolve; });
     const asked: string[] = [];
-    fx.ports.authorizeDelegation = (req) => { asked.push(req.id); return decided; };
+    fx.ports.authorizeDelegation = (req) => { asked.push(req.id); return asked.length === 1 ? decided : Promise.resolve(false); };
     const node = createAgentNetNode(fx.ports);
     const socket = fakeSocket({ replaceClient: vi.fn(async () => undefined) });
     socket.close = vi.fn();
@@ -483,17 +483,68 @@ describe('sharing reads on the Agent-Net node', () => {
     await vi.waitFor(() => expect(asked).toEqual(['00000000-0000-4000-8000-000000000001']));
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => expect(socket.replaceClient).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(asked).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001']));
     release(true);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(writes).toEqual([]);
-    expect(asked).toEqual(['00000000-0000-4000-8000-000000000001']);
+    expect(asked).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001']);
     opened[0].onDelegationRequests!([request(node.currentMember()!.certificate, '00000000-0000-4000-8000-000000000003')]);
-    await vi.waitFor(() => expect(asked).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003']));
+    await vi.waitFor(() => expect(asked).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003']));
     node.close();
     opened[0].onDelegationRequests!([request(before.certificate, '00000000-0000-4000-8000-000000000002')]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(asked).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003']);
+    expect(asked).toEqual(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003']);
     expect(node.currentMember()!.certificate.signature).not.toBe(before.certificate.signature);
+  });
+
+  it('lets a scoped socket reuse the relay mode the primary socket already read instead of probing again', async () => {
+    const { opened, queue } = opening();
+    const fx = ready();
+    fx.ports.base = () => 'https://primary-mode.example.test';
+    const fetched: string[] = [];
+    fx.ports.fetch = async (url) => {
+      fetched.push(String(url));
+      return Response.json({ protocolVersion: 2, mode: 'self-hosted', udpPort: 3479, stunHost: 'primary-stun.example.test', features: [] });
+    };
+    const node = createAgentNetNode(fx.ports);
+    queue.push(fakeSocket(), fakeSocket());
+    await node.openSocket('account-a');
+    await node.openScopedSocket(await node.member(), () => undefined);
+    expect(fetched).toEqual(['https://primary-mode.example.test/api/agent-net/info']);
+    expect(opened[1].stunServers).toEqual(['primary-stun.example.test:3479']);
+  });
+
+  it('never adds the official peer STUN to a scoped socket while the relay mode is unknown or self-hosted', async () => {
+    resetPeerOfficialStunCacheForTest(); resetAgentNetNodeRelayCacheForTest();
+    const { opened, queue } = opening();
+    const fx = ready();
+    const official = 'https://agent-net.cindy.com.cn', peer = 'https://agent-net.cindy.app';
+    fx.ports.base = () => official;
+    let mode: string | null = null;
+    fx.ports.fetch = async (url) => {
+      if (String(url) === peer + '/api/agent-net/info') {
+        return Response.json({ protocolVersion: 2, mode: 'official', udpPort: 3479, stunHost: 'agent-net-stun.cindy.app', features: [] });
+      }
+      if (mode === null) throw new Error('INFO_UNREACHABLE');
+      return Response.json({ protocolVersion: 2, mode, udpPort: 3479, stunHost: 'relay-stun.example.test', features: [] });
+    };
+    const node = createAgentNetNode(fx.ports);
+    queue.push(fakeSocket(), fakeSocket(), fakeSocket(), fakeSocket());
+    try {
+      await node.openSocket('account-a');
+      await vi.waitFor(() => expect(getCachedPeerOfficialStunServer(peer)).toBe('agent-net-stun.cindy.app:3479'));
+      const api = await node.member();
+      await node.openScopedSocket(api, () => undefined);
+      expect(opened[1].stunServers ?? []).toEqual([]);
+      resetAgentNetNodeRelayCacheForTest();
+      mode = 'self-hosted';
+      await node.openScopedSocket(api, () => undefined);
+      expect(opened[2].stunServers).toEqual(['relay-stun.example.test:3479']);
+      resetAgentNetNodeRelayCacheForTest();
+      mode = 'official';
+      await node.openScopedSocket(api, () => undefined);
+      expect(opened[3].stunServers).toEqual(['relay-stun.example.test:3479', 'agent-net-stun.cindy.app:3479']);
+    } finally { resetPeerOfficialStunCacheForTest(); resetAgentNetNodeRelayCacheForTest(); }
   });
 
   it('skips the delegation policy for a delegated client and exposes only reads through the sharing view', async () => {

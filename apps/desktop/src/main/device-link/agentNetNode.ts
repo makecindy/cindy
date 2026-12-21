@@ -54,6 +54,9 @@ const lastRelayMode = new Map<string, unknown>();
 const lastNoUdpInfoAt = new Map<string, number>();
 const scopedInfoInFlight = new Map<string, Promise<void>>();
 const SCOPED_NO_UDP_CACHE_TTL_MS = 60_000;
+export function resetAgentNetNodeRelayCacheForTest(): void {
+  lastUdpServer.clear(); lastRelayMode.clear(); lastNoUdpInfoAt.clear(); scopedInfoInFlight.clear();
+}
 type DelegationApprover = ReturnType<typeof createDelegationApprover>;
 type RelayClosed = AgentNetSocketOptions['onRelayClosed'];
 
@@ -248,6 +251,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const server = response.ok ? agentNetStunServer(api.base, info) : null;
       answered = response.ok;
       if (answered && info && typeof info === 'object') primaryMode = (info as { mode?: unknown }).mode;
+      if (answered) lastRelayMode.set(api.base, primaryMode);
       if (server) { primaryStun = server; relayUdpServer = server; lastUdpServer.set(api.base, server); }
       else if (answered) lastUdpServer.delete(api.base);
     } catch { }
@@ -260,10 +264,11 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     const stunServers = mergeStunServers(primaryStun, initialPeerStun);
     const bindPort = ports.bindPort?.();
     let approver = approverFor(api, assertLatest);
+    let requested: DelegationRequest[] = [];
     let opened: AgentNetAppSocket;
     try { opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent: assertLatest, module, userId, stunServers, relayUdpServer,
       ...(bindPort !== undefined ? { bindPort } : {}),
-      ...(approver ? { scoped: true, onDelegationRequests: (requests: DelegationRequest[]) => approver?.update(requests) } : {}),
+      ...(approver ? { scoped: true, onDelegationRequests: (requests: DelegationRequest[]) => { requested = requests; approver?.update(requests); } } : {}),
       cachedDirectory: cache.devices, directoryExpiresAt: cache.expiresAt, verifyUpgradeRefusal: true,
       ...(members ? { peerRule: members.rule() } : {}),
       onDirectory(directory) {
@@ -299,7 +304,11 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
           assertCurrent(); if (socket !== opened) return;
           if (next.certificate.signature !== client?.certificate.signature) {
             await opened.replaceClient(next); client = next;
-            if (approver) { approver.close(); approver = approverFor(next, assertLatest); if (socket === opened) primaryApprover = approver; }
+            if (approver) {
+              approver.close(); approver = approverFor(next, assertLatest);
+              if (socket === opened) primaryApprover = approver;
+              try { approver?.update(requested); } catch (error) { ports.log.warn(`agent-net delegation handoff skipped: ${String(error)}`); }
+            }
           }
           scheduleRenewal(next.certificate.expiresAt);
         }).catch(() => { if (socket === opened) scheduleRenewal(expiresAt, true); });
@@ -322,7 +331,8 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     let primaryStun: string | null = lastUdpServer.get(api.base) ?? null;
     let mode: unknown = lastRelayMode.get(api.base);
     const lastNoUdpAt = lastNoUdpInfoAt.get(api.base);
-    if (!primaryStun && !(lastNoUdpAt !== undefined && Date.now() - lastNoUdpAt < SCOPED_NO_UDP_CACHE_TTL_MS)) {
+    const known = primaryStun !== null && lastRelayMode.has(api.base);
+    if (!known && !(lastNoUdpAt !== undefined && Date.now() - lastNoUdpAt < SCOPED_NO_UDP_CACHE_TTL_MS)) {
       let probe = scopedInfoInFlight.get(api.base);
       if (!probe) {
         const running: { probe?: Promise<void> } = {};
@@ -350,7 +360,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       mode = lastRelayMode.get(api.base);
     }
     const base = ports.base();
-    const official = !!base && api.base === stripTrailingSlashes(base.trim()) && mode !== 'self-hosted';
+    const official = !!base && api.base === stripTrailingSlashes(base.trim()) && mode !== undefined && mode !== 'self-hosted';
     const peerOfficialBase = official ? getOfficialAgentNetPeerBase(api.base) : null;
     const stunServers = mergeStunServers(primaryStun, peerOfficialBase ? getCachedPeerOfficialStunServer(peerOfficialBase) : null);
     const workerFile = ports.workerFile();
