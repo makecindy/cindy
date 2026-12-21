@@ -4092,6 +4092,54 @@ it('round-trips schedule groupDelivery through SQLite and clears it on update', 
   }
 });
 
+it('prunes only dormant expired user schedules and their runs, retaining the original conversation', async () => {
+  const { sqlite, storage, close } = createStorageHarness();
+  try {
+    const cutoff = 1_800_000_000_000;
+    sqlite.exec("INSERT INTO sessions(id, title) VALUES ('original', 'Original task')");
+    const expired = (id: string, overrides: Partial<Schedule> = {}) => storage.insert(baseSchedule({
+      id, status: 'expired', nextFireAt: undefined, targetSessionId: 'original', ...overrides,
+    }));
+    await expired('expired-once', { recurring: false, lastFinishedAt: cutoff });
+    await expired('passed-deadline', { expireAt: cutoff });
+    await expired('read-failure');
+    await expired('updated', { updatedAt: cutoff + 1 });
+    await expired('recent-deadline', { expireAt: cutoff + 1 });
+    await expired('recent-finish', { lastFinishedAt: cutoff + 1 });
+    await expired('active', { status: 'active' });
+    await expired('paused', { status: 'paused' });
+    await expired('project', { source: 'project' });
+    await expired('bot', { source: 'bot' });
+    await expired('inflight');
+    await expired('failed');
+    await expired('interrupted');
+    await expired('recent-run');
+    await expired('running');
+    const run = sqlite.prepare(`INSERT INTO schedule_runs
+      (id, schedule_id, session_id, fired_at, finished_at, status, read_at)
+      VALUES (?, ?, 'original', ?, ?, ?, ?)`);
+    run.run('one', 'expired-once', cutoff - 1, cutoff, 'success', null);
+    run.run('seen', 'read-failure', cutoff - 1, cutoff, 'failed', cutoff);
+    run.run('error', 'failed', cutoff - 30, cutoff - 20, 'failed', null);
+    run.run('later', 'failed', cutoff - 10, cutoff, 'success', cutoff);
+    run.run('restart', 'interrupted', cutoff - 1, cutoff, 'interrupted', 0);
+    run.run('recent', 'recent-run', cutoff - 1, cutoff + 1, 'success', null);
+    run.run('busy', 'running', cutoff - 1, null, 'running', null);
+    const prune = () => storage.pruneExpiredSchedules(cutoff, 2, ['inflight']);
+    const first = await prune();
+    expect(first).toHaveLength(2);
+    expect([...first, ...await prune()].sort()).toEqual(['expired-once', 'passed-deadline', 'read-failure']);
+    expect(await prune()).toEqual([]);
+    expect(sqlite.prepare('SELECT id FROM schedule_runs ORDER BY id').pluck().all())
+      .toEqual(['busy', 'error', 'later', 'recent', 'restart']);
+    expect(sqlite.prepare('SELECT id FROM sessions').pluck().all()).toEqual(['original']);
+    await storage.update('inflight', { status: 'active' });
+    expect(await storage.pruneExpiredSchedules(cutoff, 2, [])).toEqual([]);
+    sqlite.exec("UPDATE schedule_runs SET read_at = 1 WHERE id = 'error'");
+    expect(await prune()).toEqual(['failed']);
+  } finally { close(); }
+});
+
 it('keeps distinct skipped runs when a retained row moves across the pruning cursor', async () => {
   const h = createStorageHarness();
   try {
@@ -4133,6 +4181,12 @@ it('serves foreground session reads and writes between startup pruning batches o
       const storage = new DrizzleScheduleStorage(() => drizzle(seed, { schema }));
       for (const id of ['a', 'b']) await storage.insert(baseSchedule({ id, status: 'paused' }));
       seed.prepare('INSERT INTO sessions (id, created_at, updated_at) VALUES (?, ?, ?)').run('existing', now, now);
+      await storage.insert(baseSchedule({
+        id: 'expired-worker', status: 'expired', recurring: false, nextFireAt: undefined,
+        createdAt: cutoff - 5, updatedAt: cutoff - 5, lastFinishedAt: cutoff - 3, targetSessionId: 'existing',
+      }));
+      seed.prepare(`INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, finished_at, status)
+        VALUES ('old-run', 'expired-worker', 'existing', ?, ?, 'success')`).run(cutoff - 4, cutoff - 3);
       const insert = seed.prepare('INSERT INTO schedule_runs (id, schedule_id, fired_at, status, pre_run_hook_result) VALUES (?, ?, ?, ?, ?)');
       seed.transaction(() => {
         for (const scheduleId of ['a', 'b']) {
@@ -4161,6 +4215,7 @@ it('serves foreground session reads and writes between startup pruning batches o
     });
     const storage = new DrizzleScheduleStorage(() => db);
     const prune = vi.spyOn(storage, 'pruneOldSkippedRuns');
+    const pruneExpired = vi.spyOn(storage, 'pruneExpiredSchedules');
     scheduler = new Scheduler({ storage, runner: { fire: vi.fn() }, clock: { now: () => now }, tickIntervalMs: 3_600_000 });
     await scheduler.start();
     await scheduler.tick();
@@ -4179,6 +4234,11 @@ it('serves foreground session reads and writes between startup pruning batches o
     const remaining = await db.select({ n: sql<number>`count(*)` }).from(schema.scheduleRuns);
     expect(remaining[0].n).toBeGreaterThan(103);
     expect(await pruning).toBe(2 * 4098 - 103);
+    expect(await pruneExpired.mock.results[0].value).toEqual(['expired-worker']);
+    expect(await storage.get('expired-worker')).toBeNull();
+    expect(await storage.listRuns('expired-worker', 1)).toEqual([]);
+    expect(await db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.id, 'existing')))
+      .toEqual([{ id: 'existing' }]);
     const plan = await transport.send<{ detail: string }[]>('query', { sql: 'EXPLAIN QUERY PLAN ' + statement.sql, params: statement.params });
     expect(plan.map(row => row.detail).join('\n')).not.toMatch(/CORRELATED|SCAN (?:schedule_runs|r)\b/);
     const recoveryQuery = db.select({ recovered: failureRecoveredSql('schedule_runs') })
