@@ -675,6 +675,85 @@ describe('createPeerUsageSync', () => {
     expect(snapshot.devices).toEqual([]);
     expect((await sync.snapshot()).peerRows.size).toBe(0);
   });
+
+  it('skips rewriting the disk cache when a sync leaves persisted peer data unchanged and retries after write failures', async () => {
+    let tokens = 10;
+    let peerName = 'Laptop';
+    let online = true;
+    let listed = true;
+    let failNextWrite = false;
+    const writeCache = vi.fn(async (id: string, contents: string) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw new Error('disk busy');
+      }
+      h.written.set(id, contents);
+    });
+    const h = harness({
+      writeCache,
+      invoke: async (_id, _channel, args) => {
+        const sinceDay = (args[0] as { sinceDay?: string }).sinceDay ?? null;
+        return {
+          ok: true as const,
+          result: await hostResponse(rowsFor(['2026-09-26'], tokens), '2026-09-26', sinceDay),
+        };
+      },
+      listDevices: async () => ({
+        devices: listed
+          ? [device({ deviceId: 'self', isSelf: true }), device({ deviceId: 'laptop', name: peerName, online })]
+          : [device({ deviceId: 'self', isSelf: true })],
+      }),
+    });
+    const sync = createPeerUsageSync(h.deps);
+
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(1);
+
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(1);
+    expect((await sync.snapshot()).devices.find((d) => d.deviceId === 'laptop')?.syncedAt).toBe(1_061_000);
+
+    online = false;
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(1);
+
+    online = true;
+    tokens = 25;
+    failNextWrite = true;
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(2);
+
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(h.written.get('user-a') ?? '{}').peers.laptop.rows.modelRows[0].inputTokens).toBe(25);
+
+    peerName = 'Renamed Laptop';
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(h.written.get('user-a') ?? '{}').peers.laptop.name).toBe('Renamed Laptop');
+
+    listed = false;
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCache).toHaveBeenCalledTimes(5);
+    expect(JSON.parse(h.written.get('user-a') ?? '{}').peers).toEqual({});
+  });
+
+  it('does not write an empty cache file when there are no other computers', async () => {
+    const writeCache = vi.fn(async () => {});
+    const h = harness({
+      writeCache,
+      listDevices: async () => ({ devices: [device({ deviceId: 'self', isSelf: true })] }),
+    });
+    const sync = createPeerUsageSync(h.deps);
+    await sync.sync();
+    expect(writeCache).not.toHaveBeenCalled();
+  });
 });
 
 it('preserves auxiliary receipts and the task token split through the cross-device sanitizer', () => {
