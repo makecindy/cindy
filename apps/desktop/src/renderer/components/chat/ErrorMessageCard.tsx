@@ -48,6 +48,7 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 
 export function ErrorMessageCard({
   message,
+  sdkError,
   reason,
   providerId,
   providerName,
@@ -66,6 +67,7 @@ export function ErrorMessageCard({
   onReselectFailedModel,
 }: {
   message: string;
+  sdkError?: string;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   onRetry?: () => Promise<void>;
   onReselectFailedModel?: () => void;
@@ -305,7 +307,7 @@ export function ErrorMessageCard({
       className="p-2"
       message={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedTitle') : text}
       description={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
-        : kind === 'reply-error' && !pluginManagedSignIn && renderProviderErrorExplanation(message, text, t)}
+        : kind === 'reply-error' && !pluginManagedSignIn && renderProviderErrorExplanation(message, text, t, sdkError)}
       explain={resolvedExplain}
       details={showRawToggle ? message : undefined}
       actions={pluginManagedSignIn ? (

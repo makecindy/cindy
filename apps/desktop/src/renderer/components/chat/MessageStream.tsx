@@ -7958,6 +7958,7 @@ const MessageItem = memo(function MessageItem({
       return (
         <ErrorMessageCard
           message={message.content}
+          sdkError={message.sdkError}
           reason={message.errorReason}
           providerId={message.errorProviderId}
           usageResetAt={message.errorUsageResetAt}

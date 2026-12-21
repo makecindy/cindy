@@ -99,6 +99,7 @@ interface ErrorBannerProps {
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
   error: string;
+  sdkError?: string | null;
   errorReason?: string | null;
   actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
@@ -158,6 +159,7 @@ export function ErrorBanner({
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
   error,
+  sdkError,
   errorReason,
   actionRequired,
   reconnectHandoff,
@@ -1018,7 +1020,7 @@ export function ErrorBanner({
               ? t('chat.errorBanner.queuedSendRecovery')
               : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
                 ? t('chat.errorBanner.readableHistoryRecoveryDescription')
-                : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
+                : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t, sdkError ?? undefined)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
       details={!pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}

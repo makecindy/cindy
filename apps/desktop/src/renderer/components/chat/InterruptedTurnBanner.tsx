@@ -76,6 +76,7 @@ export function ErrorTailErrorBanner({
   modelGroupSwitch,
   providerGroupSwitch,
   errorText,
+  sdkError,
   onContinue,
   onDismiss,
   dismissOnEscape,
@@ -107,6 +108,7 @@ export function ErrorTailErrorBanner({
   style,
 }: {
   errorText: string;
+  sdkError?: string | null;
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
@@ -170,6 +172,7 @@ export function ErrorTailErrorBanner({
       modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
+      sdkError={sdkError}
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
       toolLoop={toolLoop}

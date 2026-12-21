@@ -604,6 +604,7 @@ export interface ChatMessage {
   planReviewFilePath?: string;
   planReviewFeedback?: string;
   errorReason?: string;
+  sdkError?: string;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
@@ -2346,6 +2347,7 @@ export interface SessionChatState {
   agentStatus: AgentStatus;
   autoTitleDisabled?: boolean;
   error: string | null;
+  errorSdkError?: string | null;
   sharedTaskRecoveryAcknowledged?: string;
   usageLimitRecovery?: UsageLimitRecoveryHint | null;
   errorSourceProviderId?: string;
@@ -6674,6 +6676,7 @@ export function handleStreamEvent(
     case 'error': {
       const {
         message: errMsgRaw,
+        sdkError,
         reason,
         errorStatus,
         reconnectHandoff,
@@ -6682,6 +6685,7 @@ export function handleStreamEvent(
         actionRequired,
       } = event.data as {
         message: string;
+        sdkError?: string;
         reason?: string;
         errorStatus?: number | null;
         reconnectHandoff?: unknown;
@@ -6691,6 +6695,7 @@ export function handleStreamEvent(
       };
       const toolLoop = parseToolLoopErrorDetails(toolLoopRaw);
       const outputLimit = parseOutputLimitDetails(outputLimitRaw);
+      const safeSdkError = typeof sdkError === 'string' ? redactSensitiveText(sdkError) : undefined;
       const safeErrMsgRaw = redactSensitiveText(errMsgRaw);
       const safeErrMsg =
         typeof errorStatus === 'number' &&
@@ -6738,6 +6743,7 @@ export function handleStreamEvent(
         return {
           ...state,
           error: null,
+          errorSdkError: null,
           usageLimitRecovery,
           errorReason: omission ? 'claude-image-omitted' : reason ?? null,
           reconnectHandoff: undefined,
@@ -6777,6 +6783,7 @@ export function handleStreamEvent(
               (message) => message.clientId !== AUTO_RESUME_PENDING_CLIENT_ID,
             ),
         error: isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : errMsg,
+        errorSdkError: isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : safeSdkError ?? null,
         usageLimitRecovery:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError
             ? null
@@ -19556,6 +19563,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         unknown
       >;
       const message = typeof c.message === 'string' ? c.message : '';
+      const sdkError = typeof c.sdkError === 'string' ? c.sdkError : undefined;
       const reason = typeof c.reason === 'string' ? c.reason : undefined;
       const reconnectHandoff = parseReconnectHandoff(reason, c.reconnectHandoff);
       const toolLoop = parseToolLoopErrorDetails(c.toolLoop);
@@ -19568,6 +19576,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         role: m.role,
         content: message,
         isStreaming: false,
+        ...(sdkError ? { sdkError } : {}),
         ...replyToFields,
         ...(reason ? { errorReason: reason } : {}),
         ...(reconnectHandoff ? { reconnectHandoff } : {}),
