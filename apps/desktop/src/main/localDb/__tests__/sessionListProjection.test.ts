@@ -287,9 +287,8 @@ describe('session list projection backfill SQL', () => {
     const db = openPreviewDb();
     db.prepare(
       `INSERT INTO sessions (id, cleared_at, list_preview, list_preview_role, list_message_count)
-       VALUES (?, NULL, NULL, NULL, NULL), (?, NULL, 'keep me', 'user', NULL), (?, NULL, NULL, NULL, 7),
-         (?, NULL, 'cached', 'user', 7)`,
-    ).run('s1', 's2', 's3', 's4');
+       VALUES (?, NULL, NULL, NULL, NULL), (?, NULL, 'keep me', 'user', NULL), (?, NULL, NULL, NULL, 7)`,
+    ).run('s1', 's2', 's3');
     db.prepare(
       `INSERT INTO messages (id, session_id, role, content, created_at)
        VALUES (?, 's1', 'assistant', ?, 2), (?, 's1', 'user', ?, 1), (?, 's2', 'assistant', ?, 1)`,
@@ -314,7 +313,6 @@ describe('session list projection backfill SQL', () => {
           hasCount: 1,
         },
         { id: 's3', preview: 'new preview', role: 'user', count: 99, hasPreview: 1, hasCount: 1 },
-        { id: 's4', preview: 'new preview', role: 'user', count: 99, hasPreview: 1, hasCount: 1 },
       ]),
     );
 
@@ -327,35 +325,35 @@ describe('session list projection backfill SQL', () => {
     ).toEqual([
       { id: 's1', list_preview: 'hello', list_preview_role: 'assistant', list_message_count: 2 },
       { id: 's2', list_preview: 'keep me', list_preview_role: 'user', list_message_count: 1 },
-      { id: 's3', list_preview: null, list_preview_role: null, list_message_count: 0 },
-      { id: 's4', list_preview: 'cached', list_preview_role: 'user', list_message_count: 7 },
+      { id: 's3', list_preview: null, list_preview_role: null, list_message_count: 7 },
     ]);
     db.close();
   });
 
-  it('re-derives the exact count whenever it refreshes the preview, so counts skipped by other writers heal', () => {
+  it('refreshes an emptied preview without recounting the history and counts only when the count was dropped', () => {
     const db = openPreviewDb();
     db.prepare(
       `INSERT INTO sessions (id, list_preview, list_preview_role, list_message_count)
-       VALUES ('drifted', NULL, NULL, 5), ('settled', 'latest', 'assistant', 5)`,
+       VALUES ('edited', NULL, NULL, 5), ('dropped', NULL, NULL, NULL)`,
     ).run();
     const insert = db.prepare(
       'INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
     );
-    insert.run('d1', 'drifted', 'user', JSON.stringify({ text: 'question' }), 1);
-    insert.run('d2', 'drifted', 'message_tombstone', 'null', 2);
-    insert.run('d3', 'drifted', 'assistant', JSON.stringify('answer'), 3);
-    insert.run('s1', 'settled', 'assistant', JSON.stringify('latest'), 1);
+    insert.run('e1', 'edited', 'user', JSON.stringify({ text: 'question' }), 1);
+    insert.run('e2', 'edited', 'assistant', JSON.stringify('answer'), 2);
+    insert.run('d1', 'dropped', 'user', JSON.stringify({ text: 'question' }), 1);
+    insert.run('d2', 'dropped', 'message_tombstone', 'null', 2);
+    insert.run('d3', 'dropped', 'assistant', JSON.stringify('answer'), 3);
 
     db.prepare(SESSION_LIST_PROJECTION_BACKFILL_SQL).run(
-      JSON.stringify([{ id: 'drifted' }, { id: 'settled' }]),
+      JSON.stringify([{ id: 'edited' }, { id: 'dropped' }]),
     );
 
     expect(
       db.prepare('SELECT id, list_preview, list_message_count FROM sessions ORDER BY id').all(),
     ).toEqual([
-      { id: 'drifted', list_preview: 'answer', list_message_count: 3 },
-      { id: 'settled', list_preview: 'latest', list_message_count: 5 },
+      { id: 'dropped', list_preview: 'answer', list_message_count: 3 },
+      { id: 'edited', list_preview: 'answer', list_message_count: 5 },
     ]);
     db.close();
   });

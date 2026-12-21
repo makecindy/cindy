@@ -43,7 +43,7 @@ SET
     ELSE sessions.list_preview_role
   END,
   list_message_count = CASE
-    WHEN sessions.list_message_count IS NULL OR NULLIF(sessions.list_preview, '') IS NULL THEN (
+    WHEN sessions.list_message_count IS NULL THEN (
       SELECT count(*) FROM messages m WHERE m.session_id = sessions.id
     )
     ELSE sessions.list_message_count

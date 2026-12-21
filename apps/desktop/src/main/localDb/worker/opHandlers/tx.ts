@@ -2803,7 +2803,7 @@ function messageDelete(
       }
     }
     const sessionResult = db.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+      "UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?",
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
@@ -3631,7 +3631,8 @@ function sessionTreeRehydrate(
     db.prepare(
       `UPDATE sessions
           SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?,
-              list_preview = NULL, list_preview_role = NULL, list_message_count = NULL
+              list_preview = NULL, list_preview_role = NULL, list_message_count = NULL,
+              im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END
         WHERE id = ?`,
     ).run(contextTokens, contextWindow, now, sessionId);
     return hiddenClientIds;

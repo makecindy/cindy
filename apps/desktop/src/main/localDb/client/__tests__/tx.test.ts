@@ -1189,6 +1189,7 @@ describe('db worker tx handlers', () => {
           await expect(readCache()).resolves.toEqual(stale);
 
           await seedCache();
+          await client.exec("UPDATE sessions SET im_channel = '' WHERE id = 's1'");
           await client.tx('session.treeRehydrate', {
             sessionId: 's1',
             now: 4000,
@@ -1208,6 +1209,7 @@ describe('db worker tx handlers', () => {
             ],
           });
           await expect(readCache()).resolves.toEqual(cleared);
+          await expect(client.queryOne('SELECT im_channel FROM sessions WHERE id = ?', ['s1'])).resolves.toEqual({ im_channel: null });
         },
         { useInlineWorker },
       );
@@ -3319,6 +3321,7 @@ describe('db worker tx handlers', () => {
 
       await client.exec(`INSERT INTO subagent_transcript_entries (run_id, event_id, revision, entry)
         SELECT id, 'entry', 1, 'private output' FROM subagent_runs`);
+      await client.exec("UPDATE sessions SET im_channel = '' WHERE id = 's1'");
 
       await expect(
         client.tx('message.delete', {
@@ -3347,6 +3350,7 @@ describe('db worker tx handlers', () => {
       });
       expect(await client.query('SELECT run_id FROM subagent_transcript_entries')).toEqual([{ run_id: 'next-claude' }]);
       expect(await client.query('SELECT message_id FROM mcp_app_view_states')).toEqual([{ message_id: 'after' }]);
+      await expect(client.queryOne('SELECT im_channel FROM sessions WHERE id = ?', ['s1'])).resolves.toEqual({ im_channel: null });
 
       const outputEvidence = (messageId: string, tool: string | null = null) => JSON.stringify({
         deleteEvidence: 1, messageId, head: false, round: 'before', tool,
