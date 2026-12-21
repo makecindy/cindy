@@ -52,7 +52,7 @@ async function fixture(t: TestContext) {
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }), publish() {},
   });
   cleanup.after(() => runtime.close());
-  const state = { current: true, lease: true, prompts: 0, onPrompt() {}, onFetch() {} };
+  const state = { current: true, lease: true, prompts: 0, checks: 0, retireAfter: 0, onCheck() {}, onPrompt() {}, onFetch() {} };
   const domain = createHostPluginLifecycle({ runtime, log, seedRoots: () => [], provisionIdentity: () => null,
     packaged: true, admission: () => ({ profile, assertCurrent() { assert.ok(state.lease, 'lease revoked'); } }) });
   const marketDir = runtime.root('plugin-market');
@@ -73,13 +73,18 @@ async function fixture(t: TestContext) {
   };
   const ports: SetupPluginPorts = {
     sourceNames: async () => sources(),
-    addSource: input => domain.addSource(input),
+    addSource: (input, check) => domain.addSource(input, check),
     detail: async id => ({ releaseId: (await access.api.detail(id)).currentRelease!.id, manifest: manifest as never }),
     install: (id, selection, prompt, check) => domain.installMarket(id, selection, prompt, { ...access, assertWritable: check }),
     roster: () => manager.listReadOnly(),
     setEnabled: (id, enabled, approval, check) => runtime.setEnabled(id, enabled, approval, check),
   };
-  const check = () => { if (!state.current) throwIpcError('PRECONDITION_FAILED', 'Setup execution retired'); };
+  const check = () => {
+    state.checks++;
+    state.onCheck();
+    if (state.retireAfter && state.checks > state.retireAfter) state.current = false;
+    if (!state.current) throwIpcError('PRECONDITION_FAILED', 'Setup execution retired');
+  };
   const prompt: GhostInstallConsentPrompt = async () => { state.prompts++; state.onPrompt(); return true; };
   const writer = createSetupPluginWriter(ports, check);
   const install = () => writer.installPlugin(pluginId, { expectedReleaseId: releaseId }, prompt);
@@ -125,6 +130,23 @@ test('retired execution or a held Host lease adds no marketplace source', async 
   f.state.current = true;
   f.state.lease = false;
   await assert.rejects(f.writer.addMarketSource(source), /lease revoked/);
+  assert.deepEqual(f.sources(), []);
+});
+
+test('execution retiring at the last check before the source is published leaves no marketplace source', async t => {
+  const counted = await fixture(t);
+  await gitSource(t, counted.profile);
+  const published: boolean[] = [];
+  counted.state.checks = 0;
+  counted.state.onCheck = () => { published.push(counted.sources().length > 0); };
+  await counted.writer.addMarketSource(source);
+  const firstPublished = published.indexOf(true) + 1;
+  assert.ok(firstPublished > 3);
+  const f = await fixture(t);
+  await gitSource(t, f.profile);
+  f.state.checks = 0;
+  f.state.retireAfter = firstPublished - 2;
+  await assert.rejects(f.writer.addMarketSource(source), /retired/);
   assert.deepEqual(f.sources(), []);
 });
 

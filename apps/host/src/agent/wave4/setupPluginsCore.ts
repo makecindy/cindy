@@ -14,7 +14,7 @@ export interface SetupPluginMarketSelection {
 
 export interface SetupPluginPorts {
   sourceNames(): Promise<readonly string[]>;
-  addSource(input: { source: string; ref?: string; sparsePaths: string[] }): Promise<unknown>;
+  addSource(input: { source: string; ref?: string; sparsePaths: string[] }, check: () => void): Promise<unknown>;
   detail(pluginId: string): Promise<{ releaseId: string; manifest: GhostManifest }>;
   install(pluginId: string, selection: SetupPluginMarketSelection, prompt: GhostInstallConsentPrompt,
     check: () => void): Promise<{ deferred?: boolean; ghost: InstalledGhost }>;
@@ -63,7 +63,7 @@ export function createSetupPluginWriter(ports: SetupPluginPorts, check: () => vo
     },
     async addMarketSource(source: SetupSnapshotMarketSource) {
       check();
-      await ports.addSource({ source: source.url, ...(source.ref ? { ref: source.ref } : {}), sparsePaths: source.sparsePaths });
+      await ports.addSource({ source: source.url, ...(source.ref ? { ref: source.ref } : {}), sparsePaths: source.sparsePaths }, check);
       check();
     },
     async pluginDetail(pluginId) {

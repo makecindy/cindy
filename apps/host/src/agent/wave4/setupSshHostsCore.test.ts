@@ -23,15 +23,17 @@ async function fixture(t: TestContext) {
   await fs.writeFile(managed, MANAGED_CONFIG_MARKER + '\nHost kept\n    HostName kept.invalid\n    User someuser\n');
   await fs.writeFile(path.join(ssh, 'config'), 'Include cindy.conf\n');
   const state = { current: true, connects: [] as string[], disconnects: [] as string[], connectError: null as Error | null,
-    removeError: null as Error | null, keys: 0 };
+    removeError: null as Error | null, refreshError: false, retireOnConnect: false, lease: true, keys: 0 };
   const check = () => assert.ok(state.current, 'retired');
+  const lease = () => assert.ok(state.lease, 'lease revoked');
   const hosts = new Map<string, { id: string; config: HostConfig; getStatus(): string }>();
-  const pool = { get: (id: string) => hosts.get(id), captureActionTarget: async () => check };
-  const directory = { homeDir, profileDir, accountInfo: () => ({ homedir: homeDir }), captureWriteAdmission: () => check,
-    captureLaunchFence: () => ({ profileDirs: [profileDir], assertCurrent: check }) };
+  const pool = { get: (id: string) => hosts.get(id), captureActionTarget: async () => lease };
+  const directory = { homeDir, profileDir, accountInfo: () => ({ homedir: homeDir }), captureWriteAdmission: () => lease,
+    captureLaunchFence: () => ({ profileDirs: [profileDir], assertCurrent: lease }) };
   const ports = {
     directory, pool, noSessionReferences() {},
     async refreshAfterEdit(id: string, change: string) {
+      if (change !== 'remove' && state.refreshError) throw new Error('pool reload failed');
       const view = await readSshConfigDetailed(path.join(ssh, 'config'), { managedConfigPath: managed });
       const config = view.hosts.find(host => host.id === id);
       if (change === 'remove' || !config) {
@@ -45,9 +47,9 @@ async function fixture(t: TestContext) {
     git: { findProjects: async () => [], isCurrentOwner: () => true },
     accessController: () => null, accessTarget: () => null, loadModel: async () => async () => ({ ok: true, text: '' }),
   };
-  const operations = assembleSshDirectoryOperations(ports as never, { profile: profileDir, assertCurrent: check })(
-    { source: 'local', current: () => state.current } as never, new AbortController().signal);
-  const trust = createProfileHostKeyStore(profileDir, () => check);
+  const operations = assembleSshDirectoryOperations(ports as never, { profile: profileDir, assertCurrent: lease })(
+    { source: 'local', current: () => state.lease } as never, new AbortController().signal);
+  const trust = createProfileHostKeyStore(profileDir, () => lease);
   const writer = createSetupSshHostWriter({
     async hydrate() {
       for (const config of (await readSshConfigDetailed(path.join(ssh, 'config'), { managedConfigPath: managed })).hosts)
@@ -61,6 +63,7 @@ async function fixture(t: TestContext) {
     },
     async connect(id) {
       state.connects.push(id);
+      if (state.retireOnConnect) state.current = false;
       if (state.connectError) throw state.connectError;
     },
     async disconnect(id) {
@@ -107,6 +110,31 @@ test('setup SSH on Host removes the new host again when the connection check fai
       assert.ok(f.state.disconnects.length >= 1);
     });
   }
+});
+
+test('setup SSH on Host undoes a host that reached the config when the pool reload after the write fails', async t => {
+  for (const rollback of ['removed', 'kept'] as const) {
+    await t.test(rollback, async t => {
+      const f = await fixture(t);
+      f.state.refreshError = true;
+      if (rollback === 'kept') f.state.removeError = new Error('directory busy');
+      const answer = await f.writer.addSshHost(box, path.join(f.ssh, 'cindy'));
+      assert.equal(answer.outcome, 'failed');
+      assert.equal(answer.outcome === 'failed' && answer.code, 'SSH_CONFIG_RELOAD_REQUIRED');
+      assert.equal(answer.outcome === 'failed' && answer.addedUnverified, rollback === 'kept' ? true : undefined);
+      assert.deepEqual((await f.managedHosts()).map(host => host[0]), rollback === 'removed' ? ['kept'] : ['kept', 'box']);
+      assert.deepEqual(f.state.connects, []);
+    });
+  }
+});
+
+test('setup SSH on Host leaves a failed host for the user instead of removing it after the execution retired', async t => {
+  const f = await fixture(t);
+  f.state.retireOnConnect = true;
+  f.state.connectError = Object.assign(new Error('auth'), { code: 'SSH_AUTH_FAILED' });
+  assert.deepEqual(await f.writer.addSshHost(box, path.join(f.ssh, 'cindy')),
+    { outcome: 'failed', code: 'SSH_AUTH_FAILED', addedUnverified: true });
+  assert.deepEqual((await f.managedHosts()).map(host => host[0]), ['kept', 'box']);
 });
 
 test('setup SSH on Host reports an existing alias without touching it or dialing', async t => {
