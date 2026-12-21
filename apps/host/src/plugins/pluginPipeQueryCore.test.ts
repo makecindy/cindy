@@ -898,7 +898,7 @@ test('tasks-request serves own tasks, runs, messages, and single-writer setHidde
     data: { operations: string[]; hiddenTasks: boolean };
   };
   assert.equal(capsA.ok, true);
-  assert.deepEqual(capsA.data.operations, [...HOST_PLUGIN_TASK_OPERATIONS]);
+  assert.deepEqual(capsA.data.operations, [...HOST_PLUGIN_TASK_OPERATIONS, 'models']);
   assert.equal(capsA.data.hiddenTasks, true);
 
   const capsB = await pageB.send('send', { type: 'tasks-request', kind: 'capabilities' }) as {
