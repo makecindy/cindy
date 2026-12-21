@@ -3792,6 +3792,43 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(mocks.setSessionProvider).not.toHaveBeenCalled();
   });
 
+  it.each(['low', null] as const)('keeps the preferred settings intact when resuming a cold Codex fallback with effort %s', async effort => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    Object.assign(h.session, { agentKind: 'codex', model: 'runtime-model' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'codex', providerId: 'xd' });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const { runner, maker } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'saved-model', metaEffort: 'xhigh', metaFastMode: true,
+      availableModels: [{ id: 'runtime-model', efforts: ['low', 'medium'] }],
+    });
+    vi.mocked(maker.isSessionAlive).mockReturnValue(false);
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID, source: 'fallback', deferred: false,
+      profile: { agentKind: 'codex', providerId: 'xd', model: 'runtime-model', effort, fastMode: false },
+    });
+    try {
+      const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+      h.emit({ type: 'done', data: {}, source: 'codex', turnOrigin: enqueueLast(queue).origin });
+      await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'runtime-model', providerId: 'xd', effort: effort ?? undefined, fastMode: false,
+      }));
+      expect(h.setEffort).not.toHaveBeenCalled();
+      expect(mocks.backfillSessionMeta).toHaveBeenCalled();
+      for (const [, , patch] of mocks.backfillSessionMeta.mock.calls) {
+        expect(patch.model).toBeUndefined();
+        expect(patch.effort).toBeUndefined();
+        expect(patch.fastMode).toBeUndefined();
+      }
+    } finally {
+      clearSessionRuntimeControlState(SESSION_ID);
+    }
+  });
+
   it.each([true, false])('follows the active Codex fallback across heartbeats without restoring the saved model (busy=%s)', async busy => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy });
