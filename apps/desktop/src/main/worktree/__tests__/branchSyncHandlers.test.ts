@@ -191,3 +191,34 @@ it('validates and forwards explicit rebase strategy on sync requests', async () 
   });
   expect(calls.sync).toHaveBeenCalledWith({ ...req, strategy: 'rebase' });
 });
+
+it('holds a polled error until resultReady settles while preserving timeout and error category', async () => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  const waited = createBranchSyncHandlers({
+    assertTrustedAppRendererEvent: assertSender,
+    isDeviceLinkInvoke: remote,
+    getCallerScope: scope,
+    resultReady: () => ready,
+  });
+  calls.sync.mockRejectedValueOnce(new GitExecError({
+    args: ['fetch'],
+    exitCode: 128,
+    stdout: '',
+    stderr: 'could not resolve host',
+  }));
+  const first = waited.sync({}, { ...req, waitForResult: true });
+  await vi.advanceTimersByTimeAsync(10_000);
+  const pending = await first;
+  if (!('operationId' in pending)) throw new Error('expected continuation');
+
+  const second = waited.sync({}, { ...req, waitForResult: true, operationId: pending.operationId });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await second).toEqual(pending);
+
+  release();
+  await expect(waited.sync({}, { ...req, waitForResult: true, operationId: pending.operationId }))
+    .rejects.toThrow('branch-sync:network');
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+});
