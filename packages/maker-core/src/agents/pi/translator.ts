@@ -800,7 +800,7 @@ function isPiInvalidRequestEnvelope(rawError: string): boolean {
 
 function isOpenCodeGoRegionRejection(error: string): boolean {
   if (error.length > 64 * 1024) return false;
-  const prefix = /^400(?::\s*|\s+)(?=\{)/.exec(error);
+  const prefix = /^(?:400(?::\s*|\s+)|opencode-go API error \(400\):\s*)(?=\{)/.exec(error);
   if (!prefix) return false;
   try {
     const body = JSON.parse(error.slice(prefix[0].length));
