@@ -15589,6 +15589,7 @@
       "generate": "Buat Rekan",
       "modelRequired": "Pilih model yang tersedia di atas untuk melanjutkan.",
       "remoteDefaultModelRequired": "Atur model default yang tersedia untuk rekan di {{device}}, lalu coba lagi.",
+      "remoteModelSyncRequired": "Pengaturan model di {{device}} belum disinkronkan. Hubungkan aplikasi desktop dan coba lagi setelah sinkronisasi selesai.",
       "remoteCreateUnconfirmed": "Pembuatan di {{device}} belum terkonfirmasi. Coba lagi untuk membuka rekan yang sama.",
       "modelFollowsDefault": "Mengikuti model bawaan Rekan.",
       "modelForThisBot": "Pilihan ini hanya berlaku untuk Rekan ini.",
