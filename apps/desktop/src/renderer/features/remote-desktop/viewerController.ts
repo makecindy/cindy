@@ -1758,6 +1758,10 @@ export class DesktopViewerController {
       const transferred = await this.api.files(this.scope.generation, action);
       if (!current() || transferred === 'cancelled' || transferred === 'paused') return;
       if (!transferred && (action === 'copy' || action === 'paste')) {
+        if (action === 'copy' && this.ctrlPasteOnHost && !this.state.caps.clipboardSync) {
+          await this.transferClipboard('copy', false);
+          return;
+        }
         if (action === 'paste' && this.ctrlPasteOnHost) {
           await this.pasteOnHost();
           return;

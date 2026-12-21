@@ -62,12 +62,17 @@ async function fixture(control = true, supported = true, platform: 'win32' | 'da
 }
 
 describe('Mac standby clipboard', () => {
-  it('syncs without a keystroke and uses one Command+V after a verified manual write', async () => {
+  it('only accepts clipboard transfers on demand and pastes once after a verified write', async () => {
     const h = await fixture(true, true, 'darwin');
-    expect(h.caps).toMatchObject({ clipboardSync: true, clipboardContent: true, clipboardText: true });
+    expect(h.caps).toMatchObject({ clipboardContent: true, clipboardText: true });
+    expect(h.caps).not.toHaveProperty('clipboardSync');
+    expect(h.caps).not.toHaveProperty('clipboardInline');
     const data = JSON.stringify({ text: 'test 中文' });
-    await h.sync();
-    await expect(h.content('paste', { data, version: '41', sync: true })).resolves.toEqual({ version: '42' });
+    await expect(h.sync()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    await expect(h.content('paste', { data, version: '41', sync: true })).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    await expect(h.content('copy', { version: '41', sync: true })).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    expect(h.counter.read).not.toHaveBeenCalled();
+    expect(h.transfer).not.toHaveBeenCalled();
     expect(h.input).not.toHaveBeenCalled();
     const { id } = await h.content('begin', { length: data.length }) as { id: string };
     await h.content('write', { id, offset: 0, data });
@@ -78,7 +83,8 @@ describe('Mac standby clipboard', () => {
         { kind: 'key', code: 'KeyV', down: true }, { kind: 'key', code: 'KeyV', down: false },
         { kind: 'key', code: 'MetaLeft', down: false }]],
     ]);
-    expect(h.transfer.mock.calls[1][1].content).toEqual({ text: 'test 中文' });
+    expect(h.transfer).toHaveBeenCalledOnce();
+    expect(h.transfer.mock.calls[0][1].content).toEqual({ text: 'test 中文' });
   });
 
   it('does not paste stale data or advertise a missing Mac helper', async () => {

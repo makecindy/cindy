@@ -721,6 +721,27 @@ it.each([true, false])('uses input when a Mac offers no clipboard service with d
   }
 });
 
+it('copies selected Mac text on demand after ruling out files without enabling background sync', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    const files = vi.fn(async () => false);
+    const clipboard = vi.fn(async () => {});
+    const clipboardSync = vi.fn(async () => idle);
+    await fixture(undefined, false, {
+      caps: { platform: 'darwin', desktopFiles: true, clipboardContent: true, clipboardSync: false },
+      api: { files, clipboard, clipboardSync },
+    });
+    present();
+    runtime.post?.({ type: 'fileIntent', action: 'copy', pasteId: 5, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(files).toHaveBeenCalledExactlyOnceWith(1, 'copy');
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(1, 'copy');
+    expect(clipboardSync).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([true, false])('waits for the Mac to write and paste once with desktopFiles=%s', async desktopFiles => {
   vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
   try {

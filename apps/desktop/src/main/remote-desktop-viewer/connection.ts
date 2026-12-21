@@ -320,6 +320,10 @@ export class RemoteViewerConnection {
             check();
             const caps = result as RemoteDesktopCapabilities;
             if (caps?.platform === 'win32') this.windowsDesktop = true;
+            if (process.platform === 'win32' && caps?.platform === 'darwin' && !target.screen && !target.handoff) {
+              this.caps = { ...caps, clipboardSync: false, clipboardInline: false };
+              return this.caps;
+            }
             this.caps =
               target.handoff && caps?.handoffWindow
                 ? handoffWindowCapabilities(caps)

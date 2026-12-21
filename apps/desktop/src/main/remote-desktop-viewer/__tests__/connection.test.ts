@@ -93,6 +93,30 @@ describe('standalone remote viewer authority', () => {
     expect(await connection.files(generation, 'cancel')).toBe(false);
   });
 
+  it('transfers text on demand from Windows even if a Mac advertises background sync', async () => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    try {
+      const { connection, request, enables, control, clipboard } = syncFixture(() => true);
+      const read = vi.spyOn(clipboard, 'read').mockResolvedValue(JSON.stringify({ text: 'manual' }));
+      const version = vi.spyOn(clipboard, 'version');
+      request.mockResolvedValueOnce({ platform: 'darwin', clipboardSync: true, clipboardContent: true });
+      const generation = await control();
+      await connection.safety(generation);
+      await connection.focusChanged();
+      await connection.syncClipboard(generation);
+      expect(enables()).toEqual([]);
+      expect(version).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      request.mockResolvedValueOnce({ id: 'test' });
+      expect(await connection.clipboard(generation, 'paste')).toMatchObject({ ok: true });
+      expect(read).toHaveBeenCalledOnce();
+      expect(request.mock.calls.map(([, m]) => m).filter(m => m.op === 'clipboardContent')
+        .map(m => m.action)).toEqual(['begin', 'write', 'commit', 'cancel']);
+      connection.deactivate();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('keeps the computer sync on across focus changes: one last pass on blur, an immediate one on focus', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     let focused = true;
