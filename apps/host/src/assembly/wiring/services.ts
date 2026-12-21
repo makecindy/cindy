@@ -45,6 +45,7 @@ import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
+import { taskArrival } from '../../agent/wave4/taskArrivalCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSettingsAtomic } from '../../profile-settings.mjs';
@@ -823,6 +824,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     })),
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
+    taskArrival: taskArrival(queue, check, readHostDeviceName),
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },
