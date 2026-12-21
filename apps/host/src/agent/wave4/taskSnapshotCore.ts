@@ -178,11 +178,15 @@ export async function captureTaskSnapshot(input: Snapshot) {
   }, input.signal, verify);
 }
 
+function referencedMedia(rows: Array<{ content: unknown }>) {
+  return new Set(rows.flatMap(row => typeof row.content === 'string' ? collectMediaUrls(row.content).map(entry => entry.url) : []));
+}
+
 export async function checkSentImages(db: DbClient, sessionId: string, urls: readonly string[] | undefined, check: () => void) {
   check();
   const rows = await db.query<{ content: unknown }>('SELECT content FROM messages WHERE session_id = ?', [sessionId]);
   check();
-  const current = new Set(rows.flatMap(row => typeof row.content === 'string' ? collectMediaUrls(row.content).map(entry => entry.url) : []));
+  const current = referencedMedia(rows);
   if (!urls) {
     if (current.size) conflict();
     return () => undefined;
@@ -196,6 +200,11 @@ export async function checkSentImages(db: DbClient, sessionId: string, urls: rea
     refs.push({ hash });
   }
   const guard = () => {
+    if (!urls.length) return;
+    if (!db.withMemberDatabase) conflict();
+    const referenced = db.withMemberDatabase(member => referencedMedia(member.prepare(
+      "SELECT content FROM messages WHERE session_id = ? AND instr(content, 'cindy-media://') > 0").all(sessionId) as Array<{ content: unknown }>));
+    if (urls.some(url => !referenced.has(url))) conflict();
     for (const pin of pins) pin();
     assertTaskImageGrants(db, sessionId, refs);
   };

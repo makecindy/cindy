@@ -1031,3 +1031,43 @@ for (const image of [true, false]) {
     assert.equal(f.receives(), 1);
   });
 }
+
+function duringImageRead(t: TestContext, profile: string, change: () => void) {
+  const open = fs.open;
+  const image = path.basename(taskImagePath(profile));
+  let reads = 0;
+  t.mock.method(fs, 'open', (...args: Parameters<typeof fs.open>) => {
+    if (typeof args[0] === 'string' && path.basename(args[0]) === image && !reads++) change();
+    return Reflect.apply(open, fs, args);
+  });
+  return () => reads;
+}
+
+for (const move of [false, true]) {
+  const kind = move ? 'move' : 'copy';
+  test('Host never resends the receive of an interrupted ' + kind + ' whose image reference is removed while the resend reads it', async t => {
+    const f = await interruptedImage(t, move);
+    const reads = duringImageRead(t, f.profile, () =>
+      f.raw.prepare("UPDATE messages SET content = ? WHERE session_id = 'task'").run(JSON.stringify('hello')));
+    await assert.rejects(f.act('retry'), /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([reads(), f.receives(), f.remote.received, f.record()], [1, 1, undefined, f.pending]);
+    assert.equal((await f.act('cancel')).stage, 'cancelled');
+    assert.deepEqual([f.receives(), f.remote.cancelled, f.record()!.finalized], [1, true, undefined]);
+  });
+}
+
+for (const [change, code] of [['message', 'WORKSPACE_CHANGED'], ['workspace', 'WORKSPACE_CHANGED'], ['binding', 'TASK_BOUND']] as const) {
+  test('Host never resends the receive of an interrupted move whose source ' + change + ' changes while the resend reads its image', async t => {
+    const f = await interruptedImage(t, true);
+    const reads = duringImageRead(t, f.profile, () => {
+      if (change === 'message') f.raw.prepare('INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(randomUUID(), 'task', randomUUID(), 'user', JSON.stringify('more'), 2);
+      if (change === 'workspace') sync.writeFileSync(path.join(f.project, 'note.md'), 'example changed');
+      if (change === 'binding') f.raw.prepare("INSERT INTO schedules (id, target_session_id, status) VALUES ('schedule', 'task', 'paused')").run();
+    });
+    await assert.rejects(f.act('retry'), new RegExp('MIGRATION_' + code));
+    assert.deepEqual([reads(), f.receives(), f.remote.received, f.record()], [1, 1, undefined, f.pending]);
+    assert.equal((await f.act('cancel')).stage, 'cancelled');
+    assert.deepEqual([f.receives(), f.remote.cancelled, f.record()!.finalized], [1, true, undefined]);
+  });
+}

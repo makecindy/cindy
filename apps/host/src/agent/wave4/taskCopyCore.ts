@@ -558,17 +558,23 @@ export function createTaskCopySource(input: {
               check: pending, publish, finishMove,
               beforeResend: async () => {
                 const member = members[0];
+                const images = await checkSentImages(db.client, id, expected.peerImages, pending);
                 if (expected.move) {
                   if (await moveRevision(db.client, source.profile, member, pending, expected.id,
                     expected.peerGit && { sent: expected.peerGit }) !== expected.peerMove) changed();
                   await recheck();
                   await assertUnbound(db.client, id, pending);
-                  checkMoveSource(member);
-                  if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
                 }
-                const images = await checkSentImages(db.client, id, expected.peerImages, pending);
-                guard();
-                return images;
+                const resending = () => {
+                  guard();
+                  if (expected.move) {
+                    checkMoveSource(member);
+                    if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
+                  }
+                  images();
+                };
+                resending();
+                return resending;
               },
             });
           } catch (error) {
