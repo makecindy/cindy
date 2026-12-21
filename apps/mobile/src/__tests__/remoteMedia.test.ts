@@ -377,8 +377,10 @@ describe("mobile remote media", () => {
 
   it.each([
     ["audio", "audio/mpeg"],
+    ["audio", "audio/webm"],
     ["video", "video/mp4"],
-  ] as const)("turns inline %s bytes into a player-accepted data URL", async (kind, mimeType) => {
+    ["video", "video/webm"],
+  ] as const)("turns inline %s bytes (%s) into a player-accepted data URL", async (kind, mimeType) => {
     const inlineBase64 = "aGVsbG8=";
     const fetchRemoteMedia = vi.fn(async () => ({
       ossKey: "",

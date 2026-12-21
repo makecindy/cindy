@@ -19,7 +19,20 @@ vi.mock('../ingest.js', () => ({ ingestMedia: ingest }));
 vi.mock('../ledger.js', () => ({ hasRef }));
 vi.mock('../refCompensationJournal.desktop.js', () => ({ captureMediaRefCompensationScope: () => ({}) }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: 'captured-db' }) }));
-vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: () => ({ ...owner }), isAppSessionBoundaryPending: () => false }));
+vi.mock('../../appSessionState.js', () => ({
+  getActiveAppSession: () => ({ ...owner }),
+  activeOwnerScopeKey: () => owner.dataOwnerId,
+  isAppSessionBoundaryPending: () => false,
+}));
+vi.mock('../../file-browser/ssh-media.js', () => ({}));
+vi.mock('../../localDb/ipc/sessions.js', () => ({}));
+vi.mock('../../device-link/remoteControlAccess.js', () => ({}));
+vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({
+  uploadLocalFile: async (file: string, options: { contentType: string }) => ({
+    key: 'test-upload', size: (await fs.stat(file)).size, contentType: options.contentType,
+  }),
+}));
+import { fetchLocalMediaToOss } from '../../device-link/mediaFetch.js';
 import { readFile, writeBlob } from '../blobStore.desktop.js';
 import { publishImage } from '../publishImage.js';
 
@@ -95,7 +108,7 @@ describe('publishImage', () => {
     ['track.mp3', 'fffb9064', 'audio/mpeg', 'xdt_audio_urls'],
     ['recording.webm', '1a45dfa3874282847765626d18538067ff1654ae6b8dae8b8381028686415f4f505553', 'audio/webm', 'xdt_audio_urls'],
     ['clip.webm', '1a45dfa3874282847765626d18538067ff1654ae6b92ae8b8381028686415f4f505553ae83838101', 'video/webm', 'xdt_video_urls'],
-  ])('stores %s independently of the original file and pins it to the task', async (name, hex, mimeType, key) => {
+  ])('pins %s to the task and serves its original bytes and MIME after source deletion', async (name, hex, mimeType, key) => {
     const buffer = Buffer.from(hex, 'hex');
     const file = path.join(workdir, name);
     await fs.writeFile(file, buffer);
@@ -110,6 +123,12 @@ describe('publishImage', () => {
     }), 'captured-db');
     await fs.unlink(file);
     expect(await readFile(String(result.url))).toMatchObject({ buffer, mimeType });
+    await expect(fetchLocalMediaToOss({ url: result.url, prepareOnly: true })).resolves.toMatchObject({
+      mimeType, inlineBase64: buffer.toString('base64'),
+    });
+    await expect(fetchLocalMediaToOss({ url: result.url, skipCache: true })).resolves.toMatchObject({
+      mimeType, ossKey: 'test-upload',
+    });
   });
 
   it('rejects mismatched content, oversized media and unapproved sources before ingest', async () => {
