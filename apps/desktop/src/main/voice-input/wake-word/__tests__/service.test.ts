@@ -809,7 +809,9 @@ describe('WakeWordService', () => {
       errno: -54,
     });
     m.ensure = async () => {
-      throw new Error('canonical lookup failed', { cause });
+      throw new Error('canonical lookup failed at /Volumes/ClientName/private-workspace/sessions.db', {
+        cause,
+      });
     };
     service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
     await vi.advanceTimersByTimeAsync(250);
@@ -820,9 +822,11 @@ describe('WakeWordService', () => {
 
     const warning = m.logWarn.mock.calls.find(([message]) => message === 'wake word trigger failed');
     const logged = (warning?.[1] as { error?: string } | undefined)?.error ?? '';
-    expect(logged).toContain('canonical lookup failed <- socket closed');
+    expect(logged).toContain('canonical lookup failed at <path> <- socket closed');
     expect(logged).toContain('(ECONNRESET) (-54)');
     expect(logged).not.toContain('secret-value');
+    expect(logged).not.toContain('/Volumes/ClientName/private-workspace');
+    expect(logged).toContain('<path>');
     expect(m.sent).toContainEqual({
       channel: WAKE_WORD_CHANNELS.triggerError,
       payload: { botId: 'bot-1', reason: 'error' },

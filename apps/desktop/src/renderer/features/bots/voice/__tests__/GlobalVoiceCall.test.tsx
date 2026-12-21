@@ -354,6 +354,26 @@ it('refuses a second call and ends the first only when asked', async () => {
   expect(start).toHaveBeenCalledTimes(2);
 });
 
+it('routes a hotword resume through Main even while the local host owns other commands', async () => {
+  render(<MainWindow />);
+  await begin();
+  const local = window.electronAPI.voiceConversation.callCommand;
+  vi.mocked(local).mockClear();
+
+  await act(async () => {
+    expect(await sendVoiceCallCommand({ type: 'resume', sessionId: 'a' })).toBe(true);
+  });
+  expect(local).not.toHaveBeenCalled();
+
+  vi.mocked(local).mockResolvedValueOnce({ ok: false });
+  await act(async () => {
+    expect(
+      await sendVoiceCallCommand({ type: 'resume', sessionId: 'a', wakeEpoch: 3 }),
+    ).toBe(false);
+  });
+  expect(local).toHaveBeenCalledExactlyOnceWith({ type: 'resume', sessionId: 'a', wakeEpoch: 3 });
+});
+
 it('pauses for a permission prompt of a task that is not on screen', async () => {
   render(<MainWindow />);
   await begin();

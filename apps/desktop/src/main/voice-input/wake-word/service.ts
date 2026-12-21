@@ -88,7 +88,7 @@ export class WakeWordService {
   private readonly engine = new WakeWordEngine(
     (keyword) => {
       void this.handleDetection(keyword).catch((error) => {
-        const summary = redact(describeErrorChain(error));
+        const summary = sanitizeDiagnostic(describeErrorChain(error));
         log.warn('wake word trigger failed', { error: summary });
         const target = this.targets.get(keyword);
         if (target && this.isCaptureActive() && !this.detectionBlocked()) {
