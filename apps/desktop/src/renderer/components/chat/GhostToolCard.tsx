@@ -241,7 +241,7 @@ function GhostCardCanvas({
   const busyRef = useRef<GhostCardBusyState | null>(busy);
   busyRef.current = busy;
   const busyKey = busy ? `${busy.actionId}\n${busy.label ?? ''}` : '';
-  const busyAppliedRef = useRef(false);
+  const appliedBusyActionRef = useRef<string | null>(null);
   const pendingNotice = busy ? null : ghostCardPendingNotice(hostPending);
   const syncSettingsButtonRef = useRef<((doc: Document) => void) | null>(null);
   const attachClickBridgeRef = useRef<(() => void) | null>(null);
@@ -620,7 +620,7 @@ function GhostCardCanvas({
     const doc = iframeRef.current?.contentDocument;
     if (doc) {
       applyGhostCardBusyVisual(doc, { actionId, ...(label ? { label } : {}), slow: false });
-      busyAppliedRef.current = true;
+      appliedBusyActionRef.current = actionId;
     }
     return click;
   }, []);
@@ -641,8 +641,12 @@ function GhostCardCanvas({
       endLocalClick(click);
       toast.error(tRef.current(mailCard ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
     };
-    void dispatchGhostCardAction(targetCallId, actionId, prompt !== undefined ? { prompt } : {})
-      .then(result => { if (result.ok) deliveredLocalClick(click); else fail(); }, fail);
+    void dispatchGhostCardAction(targetCallId, actionId, { prompt, recoverPending: !mailCard })
+      .then(result => {
+        if (result.ok) deliveredLocalClick(click);
+        else if (result.pending) endLocalClick(click);
+        else fail();
+      }, fail);
   }, [beginLocalClick, endLocalClick, deliveredLocalClick]);
 
   const attachClickBridge = useCallback(() => {
@@ -762,14 +766,14 @@ function GhostCardCanvas({
             const values = latest && entry?.status === 'ready' && readGhostCardFormChange(entry.html) === formState.current.key
               ? mergeGhostCardFormValues(formState.current.values, formState.current.base, Object.fromEntries(latest.map(f => [f.name, f.value])))
               : formState.current.values;
-            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values });
+            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values, recoverPending: !mailSubmit });
             if (mailSubmit && result.ok && !ok && formDelivery.current === delivery) {
               formDelivery.current = Promise.resolve(true);
               if (sessionId) releaseGhostCardFormDelivery(sessionId, deliveryKey);
             }
             return result;
           }).then(result => {
-            if (!result.ok) toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
+            if (!result.ok && !result.pending) toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
             finish(result.ok);
           }).catch(() => {
             toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
@@ -916,7 +920,7 @@ function GhostCardCanvas({
     const resync = () => {
       clearGhostCardBusyMarks(doc);
       updateGhostCardDocument(doc, cardSrcDoc);
-      busyAppliedRef.current = false;
+      appliedBusyActionRef.current = null;
     };
     if (fromLoad) {
       doc.documentElement.dataset.xdtDocLoaded = '1';
@@ -932,7 +936,7 @@ function GhostCardCanvas({
     const current = busyRef.current;
     if (current) {
       applyGhostCardBusyVisual(doc, current);
-      busyAppliedRef.current = true;
+      appliedBusyActionRef.current = current.actionId;
     }
   }, [mail, cardSrcDoc, syncSettingsButton, attachClickBridge]);
   useLayoutEffect(() => {
@@ -941,12 +945,12 @@ function GhostCardCanvas({
   useLayoutEffect(() => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.body) return;
-    if (busyRef.current) {
-      applyGhostCardBusyVisual(doc, busyRef.current);
-      busyAppliedRef.current = true;
-      measureHeight();
-    } else if (busyAppliedRef.current) {
+    if (appliedBusyActionRef.current && appliedBusyActionRef.current !== busyRef.current?.actionId) {
       syncCardDocument(false, true);
+      measureHeight();
+    } else if (busyRef.current) {
+      applyGhostCardBusyVisual(doc, busyRef.current);
+      appliedBusyActionRef.current = busyRef.current.actionId;
       measureHeight();
     }
   }, [busyKey, syncCardDocument, measureHeight]);

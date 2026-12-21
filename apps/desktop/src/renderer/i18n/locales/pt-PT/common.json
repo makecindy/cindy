@@ -21292,10 +21292,10 @@
       "savedModel": {
         "loading": "A ligar ao modelo selecionado…",
         "checkFailed": "Não foi possível verificar o modelo selecionado",
-        "engine": "O motor selecionado não está disponível. Escolhe um modelo para esta tarefa.",
-        "source": "A origem selecionada não está disponível. Escolhe um modelo para esta tarefa.",
-        "model": "O modelo selecionado não está disponível. Escolhe um modelo para esta tarefa.",
-        "thisTaskOnly": "O modelo selecionado aplica-se apenas a esta tarefa"
+        "engine": "O motor selecionado não está disponível. Escolhe outro modelo.",
+        "source": "A origem selecionada não está disponível. Escolhe outro modelo.",
+        "model": "O modelo selecionado não está disponível. Escolhe outro modelo.",
+        "recentEffortOnly": "O nível de raciocínio anterior aplica-se apenas a esta tarefa"
       },
       "deviceStillLoading": "O dispositivo remoto ainda está a carregar. Aguarde",
       "remoteDefaultsLoadFailed": "Não foi possível carregar as definições do dispositivo remoto. Verifique a ligação; a Cindy está a tentar novamente.",

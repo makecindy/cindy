@@ -21050,10 +21050,10 @@
       "savedModel": {
         "loading": "Menghubungkan ke model pilihan…",
         "checkFailed": "Tidak dapat memeriksa model pilihan",
-        "engine": "Mesin pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "source": "Sumber pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "model": "Model pilihan tidak tersedia. Pilih model untuk tugas ini.",
-        "thisTaskOnly": "Model dipilih hanya untuk tugas ini"
+        "engine": "Mesin pilihan tidak tersedia. Pilih model lain.",
+        "source": "Sumber pilihan tidak tersedia. Pilih model lain.",
+        "model": "Model pilihan tidak tersedia. Pilih model lain.",
+        "recentEffortOnly": "Tingkat penalaran sebelumnya hanya berlaku untuk tugas ini"
       },
       "deviceStillLoading": "Perangkat jarak jauh masih dimuat. Tunggu sebentar.",
       "remoteDefaultsLoadFailed": "Gagal memuat pengaturan perangkat jarak jauh. Periksa koneksi; Cindy sedang mencoba lagi.",

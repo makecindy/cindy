@@ -1,5 +1,11 @@
 import { admitProviderShareCommand, receivedProviderCatalogs, setReceivedShareNote } from './providerShareCommandsCore.js';
 import {
+  executeProviderShareReshareDecideCommand,
+  parseProviderShareReshareDecideCommand,
+  providerShareReshareControllerMatcher,
+  type ProviderShareReshareDecidePorts,
+} from './providerShareReshareDecideCore.js';
+import {
   executeProviderSharePureNodeCommand,
   isProviderSharePureNodeAction,
   isShareableProviderId,
@@ -42,14 +48,12 @@ import { app, BrowserWindow, ipcMain, Notification } from 'electron';
 import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 
 import {
-  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   REMOTE_AGENT_CHANNEL,
   isProviderAccessDeniedError,
   DeviceLinkError,
   parseProviderSharePeer,
   providerShareGuestPeer,
-  scrubProviderShareLabel,
   type InvokeResultPayload,
   type ProviderShareReceived,
 } from '@cindy/device-link';
@@ -73,6 +77,10 @@ import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { createProviderShareOwnerViews, parseProviderShareOwnerViewCommand, trimProviderUsageHistory } from './providerShareOwnerViewCore.js';
+import {
+  createProviderShareLink, executeProviderShareOwnerWriteCommand, parseProviderShareOwnerWriteCommand,
+  type ProviderShareCreateLinkPorts, type ProviderShareOwnerWritePorts,
+} from './providerShareOwnerWriteCore.js';
 import { executeProviderShareFastPolicyCommand, parseProviderShareFastPolicyCommand, type ProviderShareFastPolicyPorts } from './providerShareFastPolicyCore.js';
 import { createProviderShareInsightsReader } from './providerShareInsights.js';
 import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './providerShareQuota.js';
@@ -90,7 +98,6 @@ import { getReferenceModelPricing, readModelPriceOverridesSnapshot } from '../us
 
 import { rememberIssuedClipboardText } from '../textClipboard.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
-import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
 import { providerShareMemberNotes, providerShareReceivedNotes } from './providerShareMemberNotes.js';
 import { exportProviderShareRoster } from './providerShareRosterExport.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
@@ -122,10 +129,10 @@ import {
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
-  providerShareDirectoryRegion,
   refreshReceivedShares,
   resolveRemoteAgentTargetWhenReady,
   sendProviderShareRequest,
+  setReceivedShareCredentialConsent,
   getProviderShareRequest,
   startProviderShareGuest,
   stopProviderShareGuest,
@@ -140,7 +147,7 @@ import {
   invalidateProviderShareGuestPrefsCache,
   isProviderShareCredentialConsentSkipped,
 } from './providerShareGuestPrefs.js';
-import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
+import { parseProviderShareGuestRequestCommand } from './providerShareGuestRequestCore.js';
 import {
   applyLocalLinkRevocation,
   applyLocalMemberChange,
@@ -167,7 +174,6 @@ import {
   listProviderShareReshares,
   pruneProviderShareReshares,
   setProviderShareReshareEvents,
-  type ProviderShareResharePeer,
   type ProviderShareReshareEvents,
   type ProviderShareReshareRecord,
 } from './providerShareReshare.js';
@@ -304,17 +310,9 @@ function retryDirectForgets(): Promise<void> {
   return work;
 }
 
-function reshareControllerMatcher(record: ProviderShareResharePeer): (controller: string) => boolean {
-  return (controller) => {
-    const peer = parseProviderSharePeer(controller);
-    return peer?.role === 'guest' && peer.shareId === record.shareId && peer.memberId === record.memberId
-      && peer.deviceId === record.deviceId;
-  };
-}
-
 function abortReshares(records: readonly ProviderShareReshareRecord[]): void {
   for (const record of records) {
-    void abortProviderShareReshareRuns(reshareControllerMatcher(record), record.key).catch((error) => {
+    void abortProviderShareReshareRuns(providerShareReshareControllerMatcher(record), record.key).catch((error) => {
       log.warn('provider share reshare abort failed', { error: error instanceof Error ? error.message : String(error) });
     });
   }
@@ -327,6 +325,13 @@ function pruneReshares(match: (record: ProviderShareReshareRecord) => boolean): 
     log.warn('provider share reshare cleanup failed', { error: error instanceof Error ? error.message : String(error) });
   });
 }
+
+const reshareDecidePorts: ProviderShareReshareDecidePorts = {
+  decide: (id, decision, now, check) => decideProviderShareReshare(id, decision, now, check),
+  abort: (records) => abortReshares(records),
+  changed: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
+  now: () => Date.now(),
+};
 
 const reshareEvents: ProviderShareReshareEvents = {
   requested(records) {
@@ -710,31 +715,14 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
     case 'usage-history':
       return parseProviderShareOwnerViewCommand(value);
     case 'create-link':
-      return { action: 'create-link', providerId: text(value.providerId, 'providerId') };
-    case 'revoke-link': {
-      const linkId = text(value.linkId, 'linkId', 64);
-      if (!/^[a-f0-9]{64}$/.test(linkId)) throwIpcError('INVALID_PARAMS', 'Invalid linkId');
-      return { action: 'revoke-link', linkId };
-    }
+    case 'revoke-link':
     case 'approve':
     case 'reject':
-      return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
-    case 'set-member': {
-      const status = value.status;
-      if (status !== 'pause' && status !== 'resume' && status !== 'remove') throwIpcError('INVALID_PARAMS', 'Invalid status');
-      return { action: 'set-member', memberId: text(value.memberId, 'memberId', 128), status };
-    }
-    case 'set-member-note': {
-      if (typeof value.note !== 'string' || value.note.length > PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH) {
-        throwIpcError('INVALID_PARAMS', 'Invalid member note');
-      }
-      return { action: 'set-member-note', memberId: text(value.memberId, 'memberId', 128), note: normalizeProviderShareMemberNote(value.note) };
-    }
-    case 'reshare-decide': {
-      const decision = value.decision;
-      if (decision !== 'approve' && decision !== 'reject') throwIpcError('INVALID_PARAMS', 'Invalid decision');
-      return { action: 'reshare-decide', id: text(value.id, 'id', 64), decision };
-    }
+    case 'set-member':
+    case 'set-member-note':
+      return parseProviderShareOwnerWriteCommand(value);
+    case 'reshare-decide':
+      return parseProviderShareReshareDecideCommand(value);
     case 'retry-model-catalog': {
       const agentDeviceId = text(value.agentDeviceId, 'agentDeviceId', 128);
       if (!parseProviderShareAgentDeviceId(agentDeviceId)) throwIpcError('INVALID_PARAMS', 'Invalid shared provider');
@@ -756,15 +744,11 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
     }
     case 'preview':
     case 'send-request':
-      return { action: value.action, link: text(value.link, 'link', 4096) };
     case 'get-request':
     case 'withdraw':
-      return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
     case 'leave':
-      return { action: 'leave', memberId: text(value.memberId, 'memberId', 128) };
     case 'set-credential-consent':
-      if (typeof value.skip !== 'boolean') throwIpcError('INVALID_PARAMS', 'skip is required');
-      return { action: 'set-credential-consent', shareId: text(value.shareId, 'shareId', 128), skip: value.skip };
+      return parseProviderShareGuestRequestCommand(value);
     default:
       throwIpcError('INVALID_PARAMS', 'Unknown command');
   }
@@ -808,54 +792,46 @@ const fastPolicyPorts: ProviderShareFastPolicyPorts = {
 
 export { trimProviderUsageHistory };
 
-async function createLink(
+const createLinkPorts: ProviderShareCreateLinkPorts = {
+  requireRunning: () => requireRunning(),
+  remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
+  remoteInvocationAllowed: providerId => isRemoteProviderInvocationAllowed(providerId),
+  pluginEngineOffered: providerId => isPluginEngineOfferedToGuests(providerId),
+  pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
+  listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+  deviceId: () => getDeviceId(),
+  createLink: (input, assertCurrent) => providerShareApi.createLink(input, assertCurrent),
+  markActive: () => markProviderShareHostActive(),
+  refresh: reason => refreshProviderShareHost(reason),
+  linkFor: invitation => providerShareLinkFor(invitation),
+};
+
+function createLink(
   providerId: string,
   assertCurrent: () => void = () => undefined,
   requireLinkId = false,
 ): Promise<ProviderShareLinkCreated> {
-  assertCurrent();
-  requireRunning();
-  if (!readDeviceLinkSettings().remoteControlEnabled) throwIpcError('PRECONDITION_FAILED', 'Remote control is off');
-  if (!isRemoteProviderInvocationAllowed(providerId)) throwIpcError('PRECONDITION_FAILED', 'Remote invocation is off for this provider');
-  let providerLabel: string;
-  if (pluginEngineKeyFromProviderId(providerId)) {
-    if (!isPluginEngineOfferedToGuests(providerId)) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin engine is not available for sharing');
-    }
-    const engine = listPluginEngineViews().find((item) => item.providerId === providerId);
-    if (!engine || engine.availability.state === 'unavailable' || engine.remoteUse?.shareSupported !== true) {
-      throwIpcError('PRECONDITION_FAILED', 'Plugin engine is not available for sharing');
-    }
-    providerLabel = scrubProviderShareLabel(engine.name, [], providerId);
-  } else {
-    const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
-    assertCurrent();
-    const provider = providers.find((item) => item.id === providerId);
-    if (!provider || !provider.connected || provider.agents.length === 0) throwIpcError('PRECONDITION_FAILED', 'Provider is not available');
-    providerLabel = scrubProviderShareLabel(provider.name, [provider.subscriptionAccount?.identity, provider.openAiAccount?.identity], provider.id);
-  }
-  if (!getDeviceId()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Device is not registered');
-  assertCurrent();
-  let created: Awaited<ReturnType<typeof providerShareApi.createLink>>;
-  try {
-    created = await providerShareApi.createLink({
-      providerId,
-      providerLabel,
-      deviceName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
-    }, assertCurrent);
-  } catch (error) {
-    assertCurrent();
-    throw error;
-  }
-  assertCurrent();
-  if (requireLinkId && !created.linkId) {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote share links require an update to the provider share server');
-  }
-  markProviderShareHostActive();
-  void refreshProviderShareHost('link');
-  const link = providerShareLinkFor(created.invitation);
-  return { link, expiresAt: created.expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
+  return createProviderShareLink(providerId, createLinkPorts, assertCurrent, requireLinkId);
 }
+
+const ownerWritePorts: ProviderShareOwnerWritePorts = {
+  requireRunning: () => requireRunning(),
+  createLink: (providerId, assertCurrent) => createLink(providerId, assertCurrent),
+  clearRequestQuiet: providerId => clearProviderShareRequestQuiet(providerId),
+  issued: (link, expiresAt) => rememberIssuedClipboardText(link, expiresAt),
+  revokeLink: linkId => providerShareApi.revokeLink(linkId),
+  approve: requestId => providerShareApi.approve(requestId),
+  reject: requestId => providerShareApi.reject(requestId),
+  setMember: (memberId, status) => providerShareApi.setMember(memberId, status),
+  applyLinkRevocation: linkId => applyLocalLinkRevocation(linkId),
+  applyRequestDecision: requestId => applyLocalRequestDecision(requestId),
+  applyMemberChange: (memberId, status, proof) => applyLocalMemberChange(memberId, status, proof),
+  refresh: reason => refreshProviderShareHost(reason),
+  captureOwner: () => captureProviderManagementScope(),
+  captureMemberWrite: memberId => captureProviderShareMemberWrite(memberId),
+  setMemberNote: (memberId, note, assertCurrent) => providerShareMemberNotes.set(memberId, note, assertCurrent),
+  ownedChanged: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
+};
 
 function insightsFailureCode(error: { code: unknown; message?: string }): IpcErrorCode {
   const code = typeof error.code === 'string' ? error.code : '';
@@ -1039,55 +1015,15 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       return ownUsage(command.providerId, command.range);
     case 'usage-history':
       return usageHistory(command.providerId);
-    case 'create-link': {
-      const created = await createLink(command.providerId, assertCurrent);
-      await clearProviderShareRequestQuiet(command.providerId);
-      assertCurrent();
-      rememberIssuedClipboardText(created.link, created.expiresAt);
-      return created;
-    }
+    case 'create-link':
     case 'revoke-link':
-      requireRunning();
-      await providerShareApi.revokeLink(command.linkId);
-      assertCurrent();
-      applyLocalLinkRevocation(command.linkId);
-      void refreshProviderShareHost('revoke-link');
-      return { ok: true };
     case 'approve':
     case 'reject':
-      requireRunning();
-      if (command.action === 'approve') await providerShareApi.approve(command.requestId);
-      else await providerShareApi.reject(command.requestId);
-      assertCurrent();
-      applyLocalRequestDecision(command.requestId);
-      void refreshProviderShareHost(command.action);
-      return { ok: true };
-    case 'set-member': {
-      requireRunning();
-      const result = await providerShareApi.setMember(command.memberId, command.status);
-      assertCurrent();
-      applyLocalMemberChange(command.memberId, result.status, result.authorityCommit);
-      void refreshProviderShareHost('member');
-      return { ok: true };
-    }
-    case 'set-member-note': {
-      const assertOwner = captureProviderManagementScope();
-      requireRunning();
-      await refreshProviderShareHost('management');
-      assertCurrent();
-      assertOwner();
-      const assertMember = captureProviderShareMemberWrite(command.memberId);
-      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); assertMember(); });
-      emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-      return { ok: true };
-    }
+    case 'set-member':
+    case 'set-member-note':
+      return executeProviderShareOwnerWriteCommand(command, ownerWritePorts, assertCurrent);
     case 'reshare-decide': {
-      const decided = await decideProviderShareReshare(command.id, command.decision, Date.now(), assertCurrent);
-      assertCurrent();
-      if (!decided) throwIpcError('NOT_FOUND', 'This request is no longer pending');
-      if (decided.previous === 'approved' && decided.record.state !== 'approved') abortReshares([decided.record]);
-      emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-      return { ok: true };
+      return executeProviderShareReshareDecideCommand(command, reshareDecidePorts, assertCurrent);
     }
     case 'retry-model-catalog': {
       const previousSequence = providerShareReceivedChangeSequence();
@@ -1112,12 +1048,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'leave':
       await leaveProviderShare(command.memberId);
       return { ok: true };
-    case 'set-credential-consent': {
-      const share = findReceivedShare(command.shareId);
-      if (!share) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
-      await setProviderShareCredentialConsentFromIpc(command.shareId, providerShareDirectoryRegion(share), command.skip);
-      return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
-    }
+    case 'set-credential-consent':
+      return setReceivedShareCredentialConsent(command.shareId, command.skip);
   }
 }
 
