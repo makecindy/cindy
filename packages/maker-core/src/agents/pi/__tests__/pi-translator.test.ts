@@ -747,6 +747,43 @@ describe('pi translator', () => {
     ]);
   });
 
+  it.each([
+    [{ error: { type: 'invalid_request_error', code: 'model_not_found', message: 'Unknown model' } }, 'model_unavailable'],
+    [{ type: 'invalid_request_error', code: 'model_not_found', message: 'Unknown model' }, 'model_unavailable'],
+    [{ error: { type: 'model_not_found', message: 'Unknown model' } }, 'model_unavailable'],
+    [{ message: JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found' } }) }, 'model_unavailable'],
+    [{ error: { type: 'invalid_request_error', message: 'model_not_found' } }, undefined],
+    [{ type: 'invalid_request_error', error: { code: 'route_not_found', type: 'model_not_found' } }, undefined],
+    [{ error: { code: 'model_not_found', type: 'content_policy_violation', message: 'Blocked' } }, 'provider-safety-refusal'],
+    [{ error: { code: 'model_not_found', type: 'context_length_exceeded', message: 'Too many input tokens' } }, 'context-overflow'],
+  ] as const)('classifies structured Pi 400 errors before shortening the message: %j', (body, reason) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const sdkError = '400 ' + JSON.stringify(body);
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error', errorMessage: sdkError,
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({ errorStatus: 400, isTerminal: true, sdkError });
+    expect((errors[0]?.data as { reason?: string }).reason).toBe(reason);
+    disposePiTranslateContext(ctx);
+  });
+
+  it('retains model fallback after Pi exhausts retries on a missing model', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const finalError = '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Unknown model"}}';
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'auto_retry_end', success: false, finalError }), queue, ctx);
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      errorStatus: 400, isTerminal: true, sdkError: finalError, message: '400: Unknown model', reason: 'model_unavailable',
+    });
+    disposePiTranslateContext(ctx);
+  });
+
   it('keeps a long non-JSON 400 body on the fallback path', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

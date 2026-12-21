@@ -99,6 +99,8 @@ describe('Bot candidate recovery', () => {
       [404, '{"type":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
       [404, '{"error":{"type":"model_not_found","message":"The model does not exist"}}', true, 'model', 'model'],
       [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', true, 'model', 'model'],
+      [400, { raw: '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Unknown model"}}' }, true, 'model', 'model'],
+      [400, { raw: '400 {"error":{"type":"invalid_request_error","message":"model_not_found"}}' }, false, null, null],
       [400, '400 {"code":"model_not_found"}', true, 'model', 'model'],
       [400, '400 {"type":"model_not_found"}', true, 'model', 'model'],
       [400, '400 {"code":"route_not_found","type":"model_not_found"}', false, null, null],
@@ -134,7 +136,7 @@ describe('Bot candidate recovery', () => {
       const logger: Parameters<typeof createPiTranslateContext>[0] = {
         trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
       };
-      const errorMessage = `cindy API error (${status}): ${body}`;
+      const errorMessage = typeof body === 'string' ? `cindy API error (${status}): ${body}` : body.raw;
       const ctx = createPiTranslateContext(logger);
       const queue = createAsyncQueue<AgentEvent>();
       try {
