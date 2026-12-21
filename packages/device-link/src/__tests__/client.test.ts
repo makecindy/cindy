@@ -10345,6 +10345,27 @@ describe('DeviceLinkClient relay 拥塞断连(close 1013)', () => {
     h.client.stop();
   });
 
+  it('waitUntilOnline: abort detaches only the cancelled waiter and leaves the shared connection running', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness();
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const other = h.client.waitUntilOnline(1_000);
+      const timers = vi.getTimerCount();
+      const controller = new AbortController();
+      const reason = new Error('route changed');
+      const waiting = h.client.waitUntilOnline(1_000, controller.signal);
+      controller.abort(reason);
+      await expect(waiting).rejects.toBe(reason);
+      await expect(h.client.waitUntilOnline(1_000, controller.signal)).rejects.toBe(reason);
+      expect(vi.getTimerCount()).toBe(timers);
+      h.current().ack();
+      await expect(other).resolves.toBeUndefined();
+      expect(h.sockets).toHaveLength(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('waitUntilOnline:timeout and stop settle only their waiters without bypassing backoff', async () => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { reconnectBaseMs: 10_000, reconnectMaxMs: 30_000 } });
