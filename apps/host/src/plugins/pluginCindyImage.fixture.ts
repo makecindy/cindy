@@ -38,6 +38,11 @@ export const gatewayImageHd = 'fixture-image-hd';
 export const ownImage = 'own-image-pro';
 export const gatewayVideo = 'seedance-fast';
 export const gatewayVideoPro = 'seedance-pro';
+export const otherPlugin = 'sketcher';
+export const unapprovedPlugin = 'viewer';
+export const gatewaySpeech = 'fixture-speech';
+export const gatewayTranscribe = 'fixture-transcribe';
+export const SPEECH = Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00, 0x00, 0x00, 0x00]);
 export const MP4 = Buffer.from([0x00, 0x00, 0x00, 0x10, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00]);
 const gatewayKey = 'fixture-gateway-key';
 const accessToken = 'fixture-access-token';
@@ -95,6 +100,10 @@ const videoModels = [gatewayVideo, gatewayVideoPro].map(id => ({
   id, name: id, mode: 'video_generation', availability: 'available' as const, currency: 'CNY' as const,
   agents: [], modalities: { input: ['text', 'image'], output: ['video'] },
 }));
+const audioModels = [
+  { id: gatewaySpeech, mode: 'audio_speech', modalities: { input: ['text'], output: ['audio'] } },
+  { id: gatewayTranscribe, mode: 'audio_transcription', modalities: { input: ['audio'], output: ['text'] } },
+].map(model => ({ ...model, name: model.id, availability: 'available' as const, currency: 'CNY' as const, agents: [] }));
 
 
 async function openOwner(root: string, ownerId: string) {
@@ -125,6 +134,7 @@ export interface ImageFixtureOptions {
   signedIn?: boolean;
   syncing?: boolean;
   video?: readonly string[];
+  mediaRequest?: boolean;
 }
 
 export interface FixtureVideoTask {
@@ -165,7 +175,8 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
       : provider) });
   }
   t.after(() => setActiveCatalog(previousCatalog));
-  const gatewayModels = options.video ? [...imageModels, ...videoModels] : imageModels;
+  const mediaModels = options.video ? [...imageModels, ...videoModels] : imageModels;
+  const gatewayModels = options.mediaRequest ? [...mediaModels, ...audioModels] : mediaModels;
   setXdGatewayModels(options.gatewayDisabled ? [] : gatewayModels, { authoritative: true });
   t.after(() => setXdGatewayModels([]));
 
@@ -183,7 +194,8 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   const gw = { posts: 0, paths: [] as string[], bodies: [] as Record<string, unknown>[], held: null as null | { opened: Promise<void>; open(): void },
     received: Promise.withResolvers<void>(), resultUrl: null as string | null,
     tasks: new Map<string, FixtureVideoTask>(), polls: [] as string[], downloads: 0, settleOnContent: true, contentStatus: 200,
-    pollGate: null as null | { reached(): void; opened: Promise<void> }, onContent: null as null | (() => void) };
+    pollGate: null as null | { reached(): void; opened: Promise<void> }, onContent: null as null | (() => void),
+    audio: [] as Array<{ path: string; contentType: string; raw: Buffer }> };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
     const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
@@ -195,7 +207,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
       return json(200, { schemaVersion: 5, accountTier: 'free', models: gatewayModels });
     }
     if (req.method === 'GET' && url.pathname === '/api/model-access/invocation-guides') {
-      return json(200, { guides: gatewayModels.map(model => guide(model.id)) });
+      return json(200, { guides: mediaModels.map(model => guide(model.id)) });
     }
     if (req.method === 'GET' && url.pathname === '/api/model-access/invocation-guide') {
       const id = url.searchParams.get('modelId') ?? url.searchParams.get('model') ?? gatewayImage;
@@ -240,6 +252,20 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
       if (gw.contentStatus !== 200) return json(gw.contentStatus, { error: 'unavailable' }, headers);
       res.writeHead(200, { 'content-type': 'video/mp4', ...settlementHeaders(task, `ref-${task.id}`) });
       res.end(MP4);
+      return;
+    }
+    if (req.method === 'POST' && (url.pathname === '/v1/audio/speech' || url.pathname === '/v1/audio/transcriptions')) {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(chunk as Buffer));
+      req.on('end', () => {
+        gw.posts += 1;
+        gw.paths.push(url.pathname);
+        gw.audio.push({ path: url.pathname, contentType: String(req.headers['content-type'] ?? ''), raw: Buffer.concat(chunks) });
+        if (req.headers.authorization !== `Bearer ${gatewayKey}`) return json(401, { error: 'bad key' });
+        if (url.pathname === '/v1/audio/transcriptions') return json(200, { text: 'hello' });
+        res.writeHead(200, { 'content-type': 'audio/mpeg' });
+        res.end(SPEECH);
+      });
       return;
     }
     if (req.method === 'POST' && (url.pathname === '/images/generations' || url.pathname === '/images/edits')) {
@@ -288,11 +314,20 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
       ? { gateway: { credential: '', endpoint: '' },
           sync: { getStatus: () => ({ state: 'syncing' as const, source: null, endpoint: null, accountTier: null }) } }
       : null;
-  const ghost = {
-    id: plugin, instanceKey: plugin, dir: path.join(root, 'plugins', plugin), enabled: true,
-    manifest: { id: plugin, name: 'Painter', cindy: { image: [...(options.declared ?? ['generate', 'edit'])],
-      ...(options.video ? { video: [...options.video] } : {}) } },
-  } as unknown as InstalledGhost;
+  const needs = { image: [...(options.declared ?? ['generate', 'edit'])], ...(options.video ? { video: [...options.video] } : {}),
+    ...(options.mediaRequest ? { models: ['media_request'] } : {}) };
+  const installed = (id: string, name: string, approved: boolean) => ({
+    id, instanceKey: id, dir: path.join(root, 'plugins', id), enabled: true,
+    ...(options.mediaRequest
+      ? { approval: { state: approved ? 'approved' : 'pending' }, approvedCindyModelActions: approved ? ['media_request'] : [] }
+      : {}),
+    manifest: { id, name, cindy: needs },
+  } as unknown as InstalledGhost);
+  const ghosts = new Map([[plugin, installed(plugin, 'Painter', true)]]);
+  if (options.mediaRequest) {
+    ghosts.set(otherPlugin, installed(otherPlugin, 'Sketcher', true));
+    ghosts.set(unapprovedPlugin, installed(unapprovedPlugin, 'Viewer', false));
+  }
   const inFlight = new Map<string, { ghostId: string; sessionId: string | null; remoteHostId?: string | null }>();
   const holds: Array<{ callId: string; budgetMs?: number; released?: true }> = [];
   const videoSources = { modelAccess: () => access, holdGeneration: () => hold.generation, assertWritable: writable };
@@ -305,7 +340,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   let live = true;
   let switched = false;
   const requests = createHostPluginCindyRequests({
-    getGhost: id => (id === plugin ? ghost : null),
+    getGhost: id => ghosts.get(id) ?? null,
     owner: () => {
       if (hold.held || switched) return null;
       const db = getCurrentDbClientSnapshot();
@@ -330,10 +365,12 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
       holdCall: (_id: string, callId: string, budgetMs: number) => { holds.push({ callId, budgetMs }); },
       releaseCall: (_id: string, callId: string) => { holds.push({ callId, released: true }); },
     } } : {}),
+    ...(videos?.mediaRequests ? { mediaRequests: videos.mediaRequests } : {}),
   });
   const controller = new AbortController();
-  const send = (payload: Record<string, unknown>) => requests.handle(plugin, { type: 'cindy-request', ...payload }, () => live,
-    controller.signal) as Promise<Record<string, unknown>>;
+  const sendAs = (id: string, payload: Record<string, unknown>) => requests.handle(id, { type: 'cindy-request', ...payload },
+    () => live, controller.signal) as Promise<Record<string, unknown>>;
+  const send = (payload: Record<string, unknown>) => sendAs(plugin, payload);
 
   const now = Date.now();
   a.db.prepare("INSERT INTO sessions(id,title,working_dir,project_dir,status,source,workspace_kind,agent_kind,created_at,updated_at) VALUES(?,?,?,?,'active','desktop','project','cc',?,?)")
@@ -346,7 +383,11 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     pending.then(result => assert.fail(`request ended before reaching the gateway: ${JSON.stringify(result)}`)),
   ]);
   return {
-    root, a, gw, hold, send, requests, inFlight, controller, reachedGateway, videos, holds, writable, access,
+    root, a, gw, hold, send, sendAs, requests, inFlight, controller, reachedGateway, videos, holds, writable, access,
+    revokeApproval(id: string = plugin) {
+      const current = ghosts.get(id);
+      if (current) ghosts.set(id, installed(id, current.manifest.name, false));
+    },
     holdPolls() {
       const reached = Promise.withResolvers<void>();
       const opened = Promise.withResolvers<void>();
@@ -376,6 +417,16 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
       const saved = await hostMediaIngest.ingestMedia({
         buffer, mimeType: 'image/png', isCache: false,
         refs: [{ refKind: 'ghost-gallery', refId: 'another-plugin', originKind: 'ghost', originId: 'another-plugin' }],
+        refCompensationScope: hostMediaJournal.captureMediaRefCompensationScope(`${current.userId}:${current.clientEpoch}`),
+      }, current.client.drizzle);
+      return saved.hash;
+    },
+    async audioOf(owner: string) {
+      const current = getCurrentDbClientSnapshot();
+      assert.ok(current);
+      const saved = await hostMediaIngest.ingestMedia({
+        buffer: Buffer.concat([SPEECH, Buffer.from(owner)]), mimeType: 'audio/mpeg', isCache: false,
+        refs: [{ refKind: 'ghost-deposit', refId: owner, originKind: 'user' }],
         refCompensationScope: hostMediaJournal.captureMediaRefCompensationScope(`${current.userId}:${current.clientEpoch}`),
       }, current.client.drizzle);
       return saved.hash;

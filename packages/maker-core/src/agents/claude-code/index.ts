@@ -5461,10 +5461,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               ...(autoCompactController
                 ? {
                     onUsageUpdate: (used, window) => {
+                      if (usageTracker.contextPredatesCompact) return;
                       autoCompactController.onUsageUpdate(used, window);
                     },
                     onCompactBoundary: () => {
-                      hostAutoCompactInFlight = false;
                       autoCompactController.onCompactBoundary();
                     },
                   }
