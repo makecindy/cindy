@@ -674,6 +674,7 @@ src/plugins/marketServiceOwner.test.ts	20432
 src/plugins/official-model-pages.test.mjs	53104
 src/plugins/plugin-engines.test.mjs	23121
 src/plugins/plugin-storage-lock.test.ts	8237
+src/plugins/pluginDeviceSync.test.ts	22000
 src/plugins/pluginNativeUiCore.test.ts	1306
 src/plugins/pluginPipeCore.test.ts	14617
 src/plugins/pluginPipeQueryCore.test.ts	30973
