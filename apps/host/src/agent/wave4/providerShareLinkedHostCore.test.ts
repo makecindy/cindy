@@ -408,3 +408,31 @@ test('grant withdrawal stops as soon as the write authority is lost while listin
   assert.deepEqual(listed.deleted, []);
   assert.ok(f.warnings.some(message => /withdrawing linked share grants failed/.test(message)));
 });
+
+test('a link answer that arrives after its guest was revoked or its share went pending does not bring the guest back', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  let answer!: () => void;
+  f.responses.push(() => new Promise<void>(resolve => { answer = resolve; }));
+  const relink = f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await new Promise(resolve => setImmediate(resolve));
+  await f.host.revokeGuests(controller => controller === peer('share-1', 'member-a', 'device-a'));
+  answer();
+  assert.deepEqual(await relink, { unavailable: 'link-failed' });
+  assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), false);
+  assert.deepEqual(f.saved().hosted[0]!.guests, []);
+
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  assert.equal(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), true);
+
+  await f.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  f.responses.push(() => new Promise<void>(resolve => { answer = resolve; }));
+  const pending = f.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  await new Promise(resolve => setImmediate(resolve));
+  f.responses.push(() => { throw new AgentNetSharingError(500, 'BOOM'); });
+  await f.host.reconcile(new Map([['share-1', new Set<string>()]]));
+  answer();
+  assert.deepEqual(await pending, { unavailable: 'link-failed' });
+  assert.equal(f.host.admission(request('share-2', 'member-b', 'device-b', guestB)), false);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false, h.guests.length]), [['share-1', false, 1], ['share-2', true, 0]]);
+});

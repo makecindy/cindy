@@ -21,6 +21,7 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   withdraw: '拿到写权就向服务器撤回授权，不看本地是否保存成功；撤回途中核对属主作用域和写权，不要求还是同一份内存状态。',
   concurrent: '落盘前重读密文，与上次读到或写出的不一致（桌面同时写过）就丢弃整份状态并报 AGENT_NET_LINKED_SHARES_CHANGED，不覆盖。',
   invalidate: '来宾重新登记（换钥）、被淘汰、被撤回，以及分享进入待解绑时，都调用执行委托（6c-3）的 invalidate，让之前捕获的授权失效。',
+  superseded: '登记请求发出前记下撤回序号；服务器答复时这个来宾已被撤回、或这个分享已进入待解绑，就丢弃这次答复、不写回来宾，返回 link-failed，来宾需要重新发起登记。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
 } as const;
 
@@ -81,6 +82,9 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
   let state: State | null = null;
   let closed = false;
   const tombstones = new Map<string, { revoked: Map<string, LinkedGuestRef>; unlinked: Set<string> }>();
+  const withdrawnAt = new Map<string, number>();
+  let withdrawals = 0;
+  const shareMark = (shareId: string) => JSON.stringify(['share', shareId]);
 
   function tombstonesFor(id: string) {
     let entry = tombstones.get(id);
@@ -206,6 +210,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     if (!api) return { unavailable: 'agent-net-off' };
     if (!sources.supportsLinked(api.base, api.rootPublicKey)) return { unavailable: 'relay-unsupported' };
     const s = open();
+    const since = withdrawals;
     const grant = sources.authority.capture();
     const route: LinkRoute = { server: api.base, networkId: api.certificate.networkId, rootPublicKey: api.rootPublicKey,
       hostDeviceId: api.identity.deviceId, region: sources.realm() };
@@ -229,6 +234,10 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     }
     guard(s);
     const guest = { shareId: peer.shareId, memberId: peer.memberId, deviceId: peer.deviceId };
+    if ((withdrawnAt.get(hostedGuestKey(peer.shareId, guest)) ?? 0) > since || (withdrawnAt.get(shareMark(peer.shareId)) ?? 0) > since) {
+      sources.log.warn(`linking share ${short(peer.shareId)} superseded by a revocation; dropping`);
+      return { unavailable: 'link-failed' };
+    }
     const merged = withHostedGuest(s.vault, { ...guest, signingKey: request.signingKey, transportKey: request.transportKey }, route, now());
     if (!merged) return { unavailable: 'link-failed' };
     const fitted = fitHostedVaultBudget({ ...s.vault, hosted: merged.hosted }, vault => encode(s, vault), peer.shareId, guest);
@@ -322,7 +331,10 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     const { hosted, removed } = withoutHostedGuests(s.vault, ref => match(providerShareGuestPeer(ref.shareId, ref.memberId, ref.deviceId)));
     if (!removed.length) return;
     const marks = tombstonesFor(s.store.id);
-    for (const ref of removed) marks.revoked.set(hostedGuestKey(ref.shareId, ref), ref);
+    for (const ref of removed) {
+      marks.revoked.set(hostedGuestKey(ref.shareId, ref), ref);
+      withdrawnAt.set(hostedGuestKey(ref.shareId, ref), ++withdrawals);
+    }
     invalidate(removed);
     let grant: Grant | null = null;
     try { grant = sources.authority.capture(); } catch (error) {
@@ -346,7 +358,10 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     try { grant = sources.authority.capture(); } catch { grant = null; }
     const pending = withPendingUnlink(s.vault, owned);
     if (pending) {
-      for (const shareId of pending.marked) tombstonesFor(s.store.id).unlinked.add(shareId);
+      for (const shareId of pending.marked) {
+        tombstonesFor(s.store.id).unlinked.add(shareId);
+        withdrawnAt.set(shareMark(shareId), ++withdrawals);
+      }
       for (const h of s.vault.hosted) if (!owned.has(h.shareId)) sources.executors.invalidate(h.shareId);
       if (!apply(s, { ...s.vault, hosted: pending.hosted }, 'linked share cleanup', grant)) return { nextAt: null };
     }
