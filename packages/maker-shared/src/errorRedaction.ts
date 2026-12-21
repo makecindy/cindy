@@ -519,7 +519,7 @@ export function matchesBotCandidateAccountText(text: string): boolean {
 }
 
 export function matchesProviderRecoveryText(text: string): boolean {
-  return billingCodes.has(text) || /^billing_error$/i.test(text) || matchesProviderAuthenticationText(text)
+  return billingCodes.has(text) || matchesBillingDepletionText(text) || matchesProviderAuthenticationText(text)
     || matchesProviderOverloadText(text) || matchesProviderUsageLimitText(text)
     || matchesDeterministicUsageExhaustionText(text) || matchesBotCandidateAccountText(text);
 }
@@ -560,6 +560,17 @@ const EXPLICIT_PAYMENT_REQUIRED_PATTERN =
 
 export function hasExplicitPaymentRequiredText(input: string): boolean {
   return Boolean(input) && EXPLICIT_PAYMENT_REQUIRED_PATTERN.test(input);
+}
+
+export function matchesGrokBillingDepletionText(text: string): boolean {
+  return /\byou have run out of credits or need a Grok subscription\b/i.test(text);
+}
+
+export function matchesBillingDepletionText(text: string, status?: number): boolean {
+  if (hasExplicitPaymentRequiredText(text)) return true;
+  if ((status === undefined || status === 403 || status === 429) && matchesGrokBillingDepletionText(text)) return true;
+  if (status !== undefined && status !== 429) return false;
+  return /\b(?:insufficient_quota|billing_error|credit(?:s| balance)?\s+(?:depleted|exhausted|too low))\b/i.test(text);
 }
 
 const USAGE_LIMIT_NOT_PERIODIC_PATTERN =

@@ -1,7 +1,8 @@
 import {
-  hasExplicitPaymentRequiredText,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
+  matchesBillingDepletionText,
+  matchesGrokBillingDepletionText,
   readProviderAccountLimitCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
@@ -306,10 +307,6 @@ function parseTextResetAt(
   return parseRelativeResetAt(text, nowMs) ?? parseTimeOfDayResetAt(text, nowMs, opts);
 }
 
-const BILLING_DEPLETION_PATTERN =
-  /\b(?:insufficient_quota|billing_error|credit(?:s| balance)?\s+(?:depleted|exhausted|too low))\b/i;
-const GROK_BILLING_DEPLETION_PATTERN = /\byou have run out of credits or need a Grok subscription\b/i;
-
 export function isGrokBillingRejection(data: unknown): boolean {
   const root = asRecord(data);
   if (!root) return false;
@@ -319,7 +316,7 @@ export function isGrokBillingRejection(data: unknown): boolean {
   const text = collectText(records);
   if (status === null && /\bHTTP(?:\/\d(?:\.\d)?)?\s+(?!403\b)\d{3}\b/i.test(text)) return false;
   const now = Date.now();
-  return GROK_BILLING_DEPLETION_PATTERN.test(text) &&
+  return matchesGrokBillingDepletionText(text) &&
     parseStructuredResetAt(records, now) === null && parseTextResetAt(text, now) === null;
 }
 
@@ -334,11 +331,7 @@ export function isBillingDepletionError(data: unknown): boolean {
     type: typeof fields.type === 'string' ? fields.type : undefined,
   } }) : typeof root.message === 'string' ? root.message : text);
   if (code) return code !== 'rate_limit_exceeded';
-  if (root.sdkError === 'billing_error') return true;
-  if (hasExplicitPaymentRequiredText(text)) return true;
-  if ((status === undefined || status === 403 || status === 429) && GROK_BILLING_DEPLETION_PATTERN.test(text)) return true;
-  if (status !== undefined && status !== 429) return false;
-  return BILLING_DEPLETION_PATTERN.test(text);
+  return root.sdkError === 'billing_error' || matchesBillingDepletionText(text, status);
 }
 
 export function isProviderSpendLimitError(data: unknown): boolean {
