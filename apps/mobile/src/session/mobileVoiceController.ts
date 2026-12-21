@@ -186,7 +186,7 @@ export function createMobileVoiceControllerSession(
     })
     : options.refiner ?? undefined;
   const maybeWarmManagedRefinerPromptCache = (): void => {
-    if (managedRefinerWarmed || !startedSuccessfully) return;
+    if (managedRefinerWarmed || !startedSuccessfully || !voiceInsertion) return;
     if (currentRunPhase() !== 'running') return;
     if (hybridAsr) {
       const status = hybridAsr.getStatus();
@@ -517,6 +517,7 @@ export function createMobileVoiceControllerSession(
       },
       onDraftChanged(text, segment, source: VoiceInputDraftSource) {
         publishText(text, [segment.id], source === 'partial' ? 'deferred' : 'immediate');
+        maybeWarmManagedRefinerPromptCache();
         const trimmed = text.trim();
         const status = hybridAsr?.getStatus();
         const activeSource = status ? status.activeSource : 'cloud';
@@ -759,7 +760,7 @@ export function createMobileVoiceControllerSession(
         ...audioLevels.summary(),
         hasTranscript: Boolean(voiceInsertion),
       });
-      if (runPhase === 'stopping' && stopOptions?.refinementDeadlineMs !== 0) {
+      if (runPhase === 'stopping' && voiceInsertion && stopOptions?.refinementDeadlineMs !== 0) {
         controller.prepareStopRefinement();
       }
       if (!stopAudio && !audioStopping) await audioOpening?.catch(() => undefined);
