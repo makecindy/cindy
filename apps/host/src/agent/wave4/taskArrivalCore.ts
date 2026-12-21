@@ -7,6 +7,7 @@ import { copyDirectory } from '../../../../desktop/src/main/task-migration/copyR
 import { continuationPrompt } from '../../../../desktop/src/main/task-migration/continuationPromptCore.js';
 import type { IncomingMigration } from '../../../../desktop/src/main/task-migration/journal.js';
 import type { createInputQueue } from '../input-queue.mjs';
+import { resumeMovedGoal, type TaskBindingOwners } from './taskBindingsCore.js';
 
 type Queue = Pick<ReturnType<typeof createInputQueue>, 'inputStatus' | 'enqueue' | 'getProjection' | 'resumeRestoredQueueForStartup'>;
 export type TaskArrival = (record: IncomingMigration, check: () => void,
@@ -30,7 +31,8 @@ function sameDirectory(directory: string, expected: string) {
   }
 }
 
-export function taskArrival(input: Partial<Queue>, current: () => void, name: () => string): TaskArrival | undefined {
+export function taskArrival(input: Partial<Queue>, current: () => void, name: () => string,
+  bindings?: () => TaskBindingOwners | null | undefined): TaskArrival | undefined {
   if (typeof input.inputStatus !== 'function' || typeof input.enqueue !== 'function' || typeof input.getProjection !== 'function' ||
       typeof input.resumeRestoredQueueForStartup !== 'function') return;
   const queue = input as Queue;
@@ -84,6 +86,17 @@ export function taskArrival(input: Partial<Queue>, current: () => void, name: ()
         authorize();
         if (projection.pendingQueue.length === 1 && projection.pendingQueue[0].clientId === clientId)
           queue.resumeRestoredQueueForStartup(id);
+      }
+      const owners = move.restored?.goals.length ? bindings?.() : undefined;
+      if (owners) {
+        try {
+          await resumeMovedGoal({
+            bundle: move.bindings, restored: move.restored, sourceSessionId: record.sourceSessionId, sessionId: id, owners,
+            check: authorize,
+          });
+        } catch {
+          authorize();
+        }
       }
       const done = { ...saved, move: { ...move, continued: true as const } };
       authorize();
