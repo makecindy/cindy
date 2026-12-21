@@ -13,13 +13,13 @@ import { ANALYTICS_PREFERENCES_IPC as entries } from '../../../../../packages/ma
 async function start() {
   const config = once(process, 'message');
   process.send!({ pid: process.pid, key: nativeWindowPublicKey.export({ type: 'spki', format: 'pem' }) });
-  const [{ base, owner, token, instanceId, profile, reporting }] = await config as [{
-    base: string; token: string; instanceId: string; profile: string; reporting: boolean; owner: HostIpcOwnerStamp;
+  const [{ base, owner, token, instanceId, profile, standalone }] = await config as [{
+    base: string; token: string; instanceId: string; profile: string; standalone: boolean; owner: HostIpcOwnerStamp;
   }];
   const store = createAnalyticsPreferenceStore(() => join(profile, 'analytics-settings.json'), console);
   let mode = '', apply: object | undefined, sends = 0, armed = 0, published = 0;
   const bridge = createAnalyticsTransfer({
-    account: () => owner.dataOwnerId, eligible: () => reporting,
+    account: () => owner.dataOwnerId, eligible: () => !standalone,
     async drain() {
       armed = 0;
       if (mode === 'failed') throw new Error('Drain failed');
@@ -40,7 +40,7 @@ async function start() {
     },
   });
   const lifetime = new AbortController();
-  interface MockFrame { parent: MockFrame | null; isDestroyed(): boolean; url: string }
+  interface MockFrame { parent: MockFrame | null; isDestroyed(): boolean; url: string; send(): void }
   interface MockWindow { webContents: EventEmitter & { mainFrame: MockFrame; isDestroyed(): boolean }; kind: string; isDestroyed(): boolean }
   const windows = new Map<unknown, MockWindow>();
   const roles = createHostWindowRoles({
@@ -81,8 +81,11 @@ async function start() {
 
     documentPolicy: createHostIpcDocumentPolicy(entries),
   });
+  type TrackNativeWindow = Parameters<NonNullable<Parameters<typeof registerHostIpcProxies>[0]['trackWebContents']>>[1];
+  let trackNativeWindow: TrackNativeWindow | undefined;
   registerHostIpcProxies({
     proxy, entries,
+    trackWebContents(_track, trackNative) { trackNativeWindow = trackNative; },
     invoke(_event, entry, args, document) {
       if (mode === 'raw') return proxy.invoke(entry, args, document);
       return bridge.write({ connection: () => stream, scope: () => owner }, document.signal, entry.channel, args, async body => {
@@ -118,13 +121,14 @@ async function start() {
     let dead = false;
     const isDestroyed = () => dead;
     const frame: MockFrame = {
-      parent: null, isDestroyed,
+      parent: null, isDestroyed, send() { assert.fail('Unexpected window event'); },
       url: kind === 'plugin' ? 'file:///plugin.html'
         : 'file:///index.html' + (kind === 'secondary' || kind === 'pretender' ? '?secondaryWindow=1' : ''),
     };
     const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed });
     windows.set(sender, { webContents: sender, kind: kind === 'plugin' ? 'main' : kind, isDestroyed });
     return {
+      sender, frame,
       send: async <T = Record<string, unknown>>(key: string, args: unknown[] = [], senderFrame: MockFrame = frame): Promise<T> =>
         await handlers.get(key)!({ sender, senderFrame }, ...args) as T,
 
@@ -132,6 +136,17 @@ async function start() {
     };
   }
   const main = openWindow('main'), second = openWindow('secondary');
+  if (standalone) {
+    const document = trackNativeWindow?.(main.sender as unknown as Electron.WebContents);
+    assert.ok(document && proxy.openRegional);
+    await proxy.openRegional(document, {
+      contents: main.sender, frame: main.frame, pageGeneration: () => 1,
+      watchGone(retire) {
+        document.signal.addEventListener('abort', retire, { once: true });
+        return () => document.signal.removeEventListener('abort', retire);
+      },
+    });
+  }
   const [resetEntry, setEntry] = entries;
   const key = setEntry.channel;
   process.on('message', async (op: string) => {

@@ -192,7 +192,7 @@ async function fixture(t: TestContext, standalone = false) {
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const base = 'http://127.0.0.1:' + address.port;
-  child.send({ base, owner, instanceId, token, profile, reporting: !standalone });
+  child.send({ base, owner, instanceId, token, profile, standalone });
   assert.equal(await receive(), 'ready');
   const send = async (op: string): Promise<Reply> => {
     child.send(op);
@@ -212,7 +212,7 @@ async function fixture(t: TestContext, standalone = false) {
     hold() { state.held = true; state.generation++; } };
 }
 
-test('standalone attached desktop saves statistics preferences without profile handover or reporting', async t => {
+test('standalone attached desktop saves statistics preferences after a background request opens the window', async t => {
   const f = await fixture(t, true);
   assert.deepEqual(await f.send('disable'), { ok: true, sends: 0, published: 1, armed: 0 });
   assert.deepEqual([f.read(), f.generation(), f.days(), f.setting().analyticsEnabled], ['{}', undefined, 0, false]);
