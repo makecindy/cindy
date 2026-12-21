@@ -159,13 +159,13 @@ public class XdtMobileRealtimeAudioModule: Module {
       }
     }
 
-    AsyncFunction("playDictationEndCue") { (wav: Data) in
+    AsyncFunction("playDictationEndCue") { (wav: Data) -> Bool in
       self.sessionStateQueue.sync {
         guard self.ownsAudioSession, !self.ownedVoiceProcessing, !self.isCapturing,
               self.sessionMatchesCaptureConfiguration(AVAudioSession.sharedInstance()),
-              let player = try? AVAudioPlayer(data: wav) else { return }
+              let player = try? AVAudioPlayer(data: wav) else { return false }
         self.dictationEndPlayer = player
-        player.play()
+        return player.play()
       }
     }
 

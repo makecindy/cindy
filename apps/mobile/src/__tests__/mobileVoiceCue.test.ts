@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { requestNativeDictationEndCue } from '@/session/mobileRealtimeAudio';
 
-vi.mock('@/session/mobileRealtimeAudio', () => ({ requestNativeDictationEndCue: vi.fn(() => false) }));
+vi.mock('@/session/mobileRealtimeAudio', () => ({
+  requestNativeDictationEndCue: vi.fn((_wav: Uint8Array, _onDeclined: () => void) => false),
+}));
 
 type FakePlayer = {
   uri: string;
@@ -112,8 +114,11 @@ describe('mobile voice cue', () => {
       vi.mocked(requestNativeDictationEndCue).mockReturnValueOnce(true);
       playMobileVoiceInputEndCue();
       expect(players).toHaveLength(count);
-      const [wav] = vi.mocked(requestNativeDictationEndCue).mock.calls.at(-1)!;
+      const [wav, onDeclined] = vi.mocked(requestNativeDictationEndCue).mock.calls.at(-1)!;
       expect(Buffer.from(wav).toString('base64')).toBe(fallback.uri.split(',')[1]);
+      onDeclined();
+      expect(players).toHaveLength(count + 1);
+      expect(players.at(-1)!.uri).toBe(fallback.uri);
     } finally {
       vi.useRealTimers();
     }

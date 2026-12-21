@@ -50,8 +50,9 @@ let endCueDataUri: string | undefined;
 
 export function playMobileVoiceInputEndCue(): void {
   const wav = endCueWav ??= buildCueWav(MOBILE_VOICE_END_CUES);
-  if (requestNativeDictationEndCue(wav)) return;
-  playCue(endCueDataUri ??= `data:audio/wav;base64,${encodeBase64(wav)}`);
+  const playFallback = (): void => playCue(endCueDataUri ??= `data:audio/wav;base64,${encodeBase64(wav)}`);
+  if (requestNativeDictationEndCue(wav, playFallback)) return;
+  playFallback();
 }
 
 const playingCues = new Set<{ release(): void }>();

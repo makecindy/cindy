@@ -58,7 +58,7 @@ type NativeCaptureRouteChange = {
 type NativeRealtimeAudioModule = {
   supportsRouteDiagnostics?(): boolean;
   playDictationStartCue?(captureId: string): Promise<boolean>;
-  playDictationEndCue?(wav: Uint8Array): Promise<void>;
+  playDictationEndCue?(wav: Uint8Array): Promise<boolean>;
   start(options?: {
     sampleRate?: number;
     bufferSize?: number;
@@ -605,11 +605,16 @@ async function startExpoAudioRealtimeAudio(
   };
 }
 
-export function requestNativeDictationEndCue(wav: Uint8Array): boolean {
+export function requestNativeDictationEndCue(wav: Uint8Array, onDeclined: () => void): boolean {
   if (isE2eMockRealtimeAudioEnabled()) return false;
   const native = getNativeBinding()?.module;
   if (!native?.playDictationEndCue) return false;
-  void native.playDictationEndCue(wav).catch(() => undefined);
+  // The native side declines (resolves false) when it does not own a matching audio session;
+  // a declined or failed cue must still be heard through the fallback player.
+  void native.playDictationEndCue(wav).then(
+    (played) => { if (played !== true) onDeclined(); },
+    onDeclined,
+  );
   return true;
 }
 
