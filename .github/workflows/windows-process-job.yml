@@ -124,6 +124,8 @@ jobs:
           node apps/desktop/native/posix-scope-launcher/build.mjs
           python3 apps/desktop/native/posix-scope-launcher/test.py
           pnpm --filter desktop exec tsx --test native/posix-scope-launcher/adapter.integration.test.mjs
+      - name: Verify the POSIX process group addon with child processes
+        run: node --test apps/desktop/native/posix-process-group/runtime.test.cjs
       - name: Run public lifecycle regressions with real Electron
         run: |
           if [ "$(uname -s)" = Linux ]; then

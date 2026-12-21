@@ -20,11 +20,26 @@ export function validateTarget(platform, arch, hostPlatform = process.platform, 
   }
 }
 
-export function nodeHeadersDir(platform, home = os.homedir(), env = process.env, nodeVersion = process.versions.node) {
-  const cacheRoot = platform === 'darwin'
+function nodeGypOption(env, name) {
+  const keys = Object.keys(env);
+  const packageKey = keys.findLast(key => key.toLowerCase() === `npm_package_config_node_gyp_${name}`);
+  const npmKey = keys.findLast(key => key.toLowerCase() === `npm_config_${name}`);
+  return env[packageKey ?? npmKey];
+}
+
+function nodeGypCacheDir(platform, home, env) {
+  const configured = nodeGypOption(env, 'devdir');
+  if (configured) return path.resolve(configured);
+  return platform === 'darwin'
     ? path.join(home, 'Library/Caches/node-gyp')
     : path.join(env.XDG_CACHE_HOME || path.join(home, '.cache'), 'node-gyp');
-  return path.join(cacheRoot, nodeVersion, 'include/node');
+}
+
+export function nodeHeadersDir(platform, home = os.homedir(), env = process.env, nodeVersion = process.versions.node) {
+  const configured = nodeGypOption(env, 'nodedir');
+  if (configured) return path.resolve(configured, 'include/node');
+  const target = (nodeGypOption(env, 'target') || nodeVersion).replace(/^v/, '');
+  return path.join(nodeGypCacheDir(platform, home, env), target, 'include/node');
 }
 
 export function compilerInvocation(platform, arch, input, output, headers) {
@@ -45,9 +60,14 @@ export function compilerInvocation(platform, arch, input, output, headers) {
 function ensureNodeHeaders(platform) {
   const headers = nodeHeadersDir(platform);
   if (fs.existsSync(path.join(headers, 'node_api.h'))) return headers;
+  if (nodeGypOption(process.env, 'nodedir')) throw new Error(`Node headers unavailable at ${headers}`);
   const desktopRequire = createRequire(path.join(source, '../../package.json'));
   const rebuild = createRequire(desktopRequire.resolve('@electron/rebuild'));
-  execFileSync(process.execPath, [rebuild.resolve('node-gyp/bin/node-gyp.js'), 'install', '--ensure'], { stdio: 'inherit' });
+  const cache = nodeGypCacheDir(platform, os.homedir(), process.env);
+  execFileSync(process.execPath, [
+    rebuild.resolve('node-gyp/bin/node-gyp.js'), 'install', '--ensure',
+    '--devdir', cache,
+  ], { stdio: 'inherit' });
   if (!fs.existsSync(path.join(headers, 'node_api.h'))) {
     throw new Error(`Node headers unavailable at ${headers}`);
   }
@@ -75,7 +95,7 @@ function build(platform, arch, output) {
 }
 
 const script = fileURLToPath(import.meta.url);
-if (process.argv[1] && path.resolve(process.argv[1]) === script) {
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
   const [platform = process.platform, arch = process.arch, output = path.join(source, 'dist', `${platform}-${arch}`, 'cindy-posix-process-group.node')] = process.argv.slice(2);
   if (platform === 'win32' && process.argv.length === 2) process.exit(0);
   build(platform, arch, output);
