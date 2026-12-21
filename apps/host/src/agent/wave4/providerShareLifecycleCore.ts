@@ -274,6 +274,10 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
 
   return {
     start, stop, refresh, guestAccess, captureGuest,
+    accessStamp() {
+      const snapshot = readable();
+      return snapshot ? `${revision}:${snapshot.revision()}` : null;
+    },
     memberExists(providerId: string, memberId: string) {
       const snapshot = readable();
       return !!snapshot?.complete()?.some(row => row.providerId === providerId && !snapshot.memberBlocked(row.shareId, memberId)
