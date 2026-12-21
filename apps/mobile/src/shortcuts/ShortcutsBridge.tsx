@@ -45,6 +45,7 @@ import {
 
 const BACKGROUND_BUDGET_MS = 24_000;
 const CATALOG_SYNC_DEBOUNCE_MS = 800;
+const ACTORS_MIN_REFRESH_MS = 60_000;
 
 function parseBackgroundRequest(
   raw: Record<string, unknown> | null | undefined,
@@ -131,6 +132,10 @@ function buildSessionDeepLink(deviceId: string, sessionId: string): string {
   });
 }
 
+export function shouldRefreshShortcutActors(lastAt: number, now: number, forced: boolean): boolean {
+  return forced || lastAt === 0 || now - lastAt >= ACTORS_MIN_REFRESH_MS;
+}
+
 export function ShortcutsRuntimeBridge() {
   const auth = useAuth();
   const deviceLink = useDeviceLink();
@@ -147,6 +152,8 @@ export function ShortcutsRuntimeBridge() {
     actors: [] as readonly ChatActor[],
     cindyPresetIds: [] as readonly string[],
   });
+  const actorsFetchedAtRef = useRef(0);
+  const forceActorsRefreshRef = useRef(false);
   const inFlightRequestsRef = useRef(new Map<string, AbortController>());
 
   useEffect(() => {
@@ -155,6 +162,7 @@ export function ShortcutsRuntimeBridge() {
     catalogData.devices = null;
     catalogData.actors = [];
     catalogData.cindyPresetIds = [];
+    actorsFetchedAtRef.current = 0;
     const hadCatalog = lastSignatureRef.current !== null;
     lastSignatureRef.current = null;
     if (!auth.isAuthenticated || !accountId) {
@@ -187,6 +195,7 @@ export function ShortcutsRuntimeBridge() {
     }
     let active = true;
     let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let actorsGeneration = 0;
     const owner = getMobileAuthOwner();
     const current = () => active && isMobileAuthOwnerCurrent(owner) && AppState.currentState === 'active';
 
@@ -202,16 +211,23 @@ export function ShortcutsRuntimeBridge() {
         data.devices = deviceList?.devices ?? [];
       }
       if (!data.devices) return;
-      if (refreshDirectory && cur.chatApi.enabled) {
+      if (
+        refreshDirectory
+        && cur.chatApi.enabled
+        && shouldRefreshShortcutActors(actorsFetchedAtRef.current, Date.now(), forceActorsRefreshRef.current)
+      ) {
+        const generation = actorsGeneration;
         const actors = await cur.chatApi.client.actors().catch(() => null);
-        if (!current()) return;
+        if (!current() || generation !== actorsGeneration) return;
         if (actors) {
           const presets = await cur.chatApi.client
             .cindyCompanionIds(actors, data.cindyPresetIds, current)
             .catch(() => data.cindyPresetIds);
-          if (!current()) return;
+          if (!current() || generation !== actorsGeneration) return;
           data.actors = actors;
           data.cindyPresetIds = presets;
+          actorsFetchedAtRef.current = Date.now();
+          forceActorsRefreshRef.current = false;
         }
       }
 
@@ -246,7 +262,10 @@ export function ShortcutsRuntimeBridge() {
     void syncCatalog(true).catch(() => undefined);
     const unsubSessions = remoteSessionStore.subscribeHomeStatus(scheduleSync);
     const appStateSub = AppState.addEventListener('change', (next) => {
-      if (next === 'active') void syncCatalog(true).catch(() => undefined);
+      if (next !== 'active') return;
+      actorsGeneration += 1;
+      forceActorsRefreshRef.current = true;
+      void syncCatalog(true).catch(() => undefined);
     });
 
     return () => {
