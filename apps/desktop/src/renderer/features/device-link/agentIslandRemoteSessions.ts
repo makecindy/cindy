@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { resolveTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isSessionProjectNotificationsMuted, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import {
@@ -66,6 +67,8 @@ export function buildAgentIslandRemoteSessionInputs(
     if (!activity) continue;
     const sidebarHidden = isSessionSidebarHidden?.(session) === true;
     const projectMuted = isSessionProjectNotificationsMuted(session, projectAliases);
+    const muteCompletion = projectMuted && activity.phase === 'completed'
+      && resolveTurnInboxPolicy(activity.turnInboxPolicy, session.lastTurnInboxPolicy) !== 'notify';
     inputs.push({
       sessionId: session.id,
       deviceId,
@@ -78,7 +81,7 @@ export function buildAgentIslandRemoteSessionInputs(
       ...(sidebarHidden ? { sidebarHidden: true } : {}),
       ...remoteActivityInput(activity),
       ...(projectMuted && activity.phase === 'running' ? { projectMuted: true } : {}),
-      ...(projectMuted && activity.phase === 'completed' && activity.turnInboxPolicy !== 'notify'
+      ...(muteCompletion
         ? { projectMuted: true, completionNotification: 'silent' as const }
         : {}),
     });
