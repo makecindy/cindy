@@ -244,6 +244,29 @@ test('a profile hold while the gateway accepts the video records nothing on the 
   assert.equal(f.a.gallery(), 0);
 });
 
+test('an owner write drain while the gateway accepts the video records nothing on the Host', async t => {
+  const f = await videoFixture(t);
+  const gateway = f.holdGateway();
+  const pending = f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' });
+  await f.reachedGateway(pending);
+  f.drainOwnerWrites();
+  gateway.open();
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.ok(!f.a.invocationStates().includes('pending'), `ledger moved during the drain: ${f.a.invocationStates()}`);
+  assert.deepEqual(f.a.settlements(), []);
+  assert.equal(f.a.charged(), 0);
+  assert.equal(f.a.gallery(), 0);
+});
+
+test('an owner write drain before the call refuses the video without reaching the gateway', async t => {
+  const f = await videoFixture(t);
+  f.drainOwnerWrites();
+  const result = await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' });
+  assert.equal(result.ok, false);
+  notCharged(f);
+});
+
 test('a profile hold that starts right after the settlement is written keeps the turn cost refresh from writing', async t => {
   const f = await videoFixture(t);
   f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });

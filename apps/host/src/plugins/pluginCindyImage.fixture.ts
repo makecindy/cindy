@@ -106,6 +106,7 @@ async function openOwner(root: string, ownerId: string) {
   return {
     client, db: opened.db,
     invocations: () => count('SELECT COUNT(*) FROM media_invocations'),
+    invocationStates: () => opened.db.prepare('SELECT state FROM media_invocations ORDER BY created_at, id').pluck().all() as string[],
     charged: () => count('SELECT COALESCE(SUM(cost_amount), 0) FROM daily_spend'),
     sessionCost: (id: string) => count('SELECT total_cost_amount FROM sessions WHERE id = ?', id),
     gallery: () => count("SELECT COUNT(*) FROM media_refs WHERE ref_kind = 'ghost-gallery' AND ref_id = ?", plugin),
@@ -265,6 +266,12 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   const serverApi = createHostServerApi({ token: () => accessToken, refresh: async () => false, invalidate: async () => {}, locale: () => 'zh-CN' });
 
   const hold = { held: false, generation: 1 };
+  // The Host write admission (assertHostIpcWritable) refuses while Desktop holds the profile and while owner writes drain.
+  const admission = { draining: false };
+  const writable = () => {
+    if (hold.held) throw new Error('Profile held');
+    if (admission.draining) throw new Error('Owner writes are draining');
+  };
   const signedIn = options.signedIn ?? true;
   installHostMediaInvocationRuntime({
     gateway: () => (signedIn ? { endpoint: gatewayBase, credential: gatewayKey, reportRejected: () => {} } : null),
@@ -272,9 +279,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     serverApi: (route, request) => serverApi(route, { ...request, baseUrl: gatewayBase, redactErrorDetails: true }),
     modelAccessApiBaseUrl: () => modelAccessHost,
     billingCurrency: async () => 'CNY',
-    assertProfileWritable() {
-      if (hold.held) throw new Error('Profile held');
-    },
+    assertProfileWritable: writable,
     holdGeneration: () => hold.generation,
   });
   const access = signedIn
@@ -291,9 +296,6 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   } as unknown as InstalledGhost;
   const inFlight = new Map<string, { ghostId: string; sessionId: string | null; remoteHostId?: string | null }>();
   const holds: Array<{ callId: string; budgetMs?: number; released?: true }> = [];
-  const writable = () => {
-    if (hold.held) throw new Error('Profile held');
-  };
   const videoSources = { modelAccess: () => access, holdGeneration: () => hold.generation, assertWritable: writable };
   const videos: HostPluginCindyVideos | null = options.video ? createHostPluginCindyVideoPorts(videoSources) : null;
   const restarted: HostPluginCindyVideos[] = [];
@@ -314,7 +316,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     compensationScope: ownerKey => hostMediaJournal.captureMediaRefCompensationScope(ownerKey),
     sniff: () => null,
     images: {
-      ...createHostPluginCindyImagePorts({ modelAccess: () => access, holdGeneration: () => hold.generation }),
+      ...createHostPluginCindyImagePorts({ modelAccess: () => access, holdGeneration: () => hold.generation, assertWritable: writable }),
       sessionIdFor: (id, callId) => pluginTaskSourceSessionId(id, callId, {
         pendingSession: (ghostId, pending) => {
           const call = inFlight.get(pending);
@@ -382,6 +384,8 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     setLive(value: boolean) { live = value; },
     holdProfile() { hold.held = true; hold.generation += 1; },
     releaseProfile() { hold.held = false; },
+    drainOwnerWrites() { admission.draining = true; },
+    endOwnerWriteDrain() { admission.draining = false; },
     switchAccount() { switched = true; },
     async switchDatabase() {
       const b = await openOwner(root, ownerB);

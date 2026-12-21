@@ -40,11 +40,12 @@ export interface HostMediaInvocationPorts {
   holdGeneration(): number;
 }
 
-export function captureHostMediaWriter(holdGeneration: () => number): () => void {
+export function captureHostMediaWriter(holdGeneration: () => number, assertWritable?: () => void): () => void {
   const captured = getCurrentDbClientSnapshot();
   if (!captured) throw new MediaDownloadError('CONNECTION_UNAVAILABLE', '当前账号的本地数据尚未就绪');
   const hold = holdGeneration();
   return () => {
+    assertWritable?.();
     if (holdGeneration() !== hold) {
       throw new MediaDownloadError('PROFILE_HELD', '媒体调用期间本机资料曾交给桌面端处理，本次结果不再写入');
     }

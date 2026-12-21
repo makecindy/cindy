@@ -129,7 +129,7 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     invoke: (request, context, sessionId, observeResponse, observer) =>
       callCindyMedia(request, context, sessionId, observeResponse, observer),
     settlementObserver: () => settlement.observer,
-    captureWriter: () => captureHostMediaWriter(() => sources.holdGeneration()),
+    captureWriter: () => captureHostMediaWriter(() => sources.holdGeneration(), () => sources.assertWritable()),
     blobs: hostBlobStore,
     settlement,
   };
