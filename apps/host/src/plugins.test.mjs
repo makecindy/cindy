@@ -93,11 +93,14 @@ const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(as
   return new Function('require', 'module', 'exports', output.outputFiles[0].text);
 }));
 
+const agentRequestsStub = () => ({ invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} });
+
 test('headless plugin capabilities distinguish scheduler support from PR trigger support', async () => {
   const ghost = { enabled: true, manifest: { id: 'test-scheduler', agent: { hostTools: ['scheduler'] } } };
   let send;
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
     createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
     createHostPluginPipeCore, createHostPluginSessionStateReader,
@@ -147,6 +150,7 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
@@ -249,6 +253,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,

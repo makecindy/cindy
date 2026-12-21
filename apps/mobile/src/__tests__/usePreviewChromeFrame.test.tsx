@@ -24,6 +24,18 @@ it('moves document chrome and content together when Duo rotates into its vertica
     documentHeaderHeight: 44, documentContentTop: 60 });
 });
 
+it('keeps both ends of the preview toolbar inside the rounded corners when Duo hides the status bar', () => {
+  state.platform = 'ios';
+  state.window = { width: 669, height: 951, insets: { top: 0, left: 0, right: 0, bottom: 34 },
+    regularWidth: true, regularHeight: true, barEdge: 'none', reservedRegionsSupported: true, regions: [] };
+  const { result, rerender } = renderHook(usePreviewChromeFrame);
+  const clearCorners = { top: 32, left: 32, right: 32, documentHeaderHeight: 44, documentContentTop: 80 };
+  expect(result.current).toMatchObject(clearCorners);
+  state.window = { ...state.window, width: 951, height: 669, barEdge: 'right' };
+  rerender();
+  expect(result.current).toMatchObject(clearCorners);
+});
+
 describe.each(['ios', 'android'])('ordinary %s document chrome', platform => {
   it('retains the 64pt header below the safe area', () => {
     state.platform = platform;
