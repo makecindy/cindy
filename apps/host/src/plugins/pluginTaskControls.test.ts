@@ -135,6 +135,11 @@ async function fixture(t: TestContext, opts: {
     ownerId: OWNER,
     execution: () => execution,
     taskControls: () => controls,
+    hostRequests: {
+      media: () => null,
+      machineStatus: async () => { throw new Error('unexpected machine status request'); },
+      warn() {},
+    },
     taskWindow: () => opts.window,
     modelRouteSources: () => ({ localViews: async () => catalogViews(), localAgents: () => ['claude-code', 'codex'] }),
     ownerRoot: () => profile,

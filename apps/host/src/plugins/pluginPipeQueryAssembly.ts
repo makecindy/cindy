@@ -48,6 +48,7 @@ import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/plu
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import type { PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createHostPluginPipeQueryCore, type HostPluginPipeQueries } from './pluginPipeQueryCore.js';
+import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 
 export interface HostPluginPipeQueryAssemblyDeps {
   taskOrigins?: PluginTaskOrigins;
@@ -64,6 +65,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   setSessionHidden(input: SetSessionHiddenInput): Promise<boolean>;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
+  hostRequests: HostPluginHostRequestPorts;
 }
 
 type StoredPluginTaskRun = PluginTaskRun & {
@@ -503,6 +505,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     availableGhosts: deps.availableGhosts,
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
     sendToPlugin: deps.sendToPlugin,
+    hostRequests: createHostPluginHostRequests(deps.hostRequests),
     observe: {
       async projectTasks(project, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
