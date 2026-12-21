@@ -5130,36 +5130,52 @@ test('canonical rotation handoffs respect committed local and synced clears, inc
   assert.equal(await handoffs.peek(id), null);
 });
 
-for (const cached of ['empty', 'consumed']) {
-  test(`canonical rotation carries history through the first accepted input (cached: ${cached})`, async t => {
+for (const scenario of ['empty', 'consumed', 'post-commit lookup failed']) {
+  test(`canonical rotation carries history through the first accepted input (${scenario})`, async t => {
     const { db, h, handoffs, marker, rows } = await assembledRecovery(t);
     const id = 'bot-main';
     await db.createTask(id);
     db.db.prepare("UPDATE sessions SET source = 'bot', sdk_session_id = 'native' WHERE id = ?").run(id);
     db.db.prepare("INSERT INTO bot_profiles (id, display_name, canonical_session_id, created_at, updated_at) VALUES ('bot', 'Bot', ?, 1, 1)").run(id);
     db.db.prepare("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('link', 'bot', ?, 'canonical', 1)").run(id);
-    if (cached === 'consumed') handoffs.set(id, 'older summary');
+    if (scenario === 'consumed') handoffs.set(id, 'older summary');
     await enqueue(h, id, { clientId: 'before', text: 'remember the blue folder' });
     const finish = async session => {
       session.emit({ type: 'done', data: {}, sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
       await waitFor(() => !h.queue.isTurnRunning(id) && !h.queue.hasPendingQueuedWork(id));
     };
     const previous = h.maker.getSession(id);
-    assert.equal(previous.sent[0], (cached === 'consumed' ? 'older summary\n\n' : '') + 'remember the blue folder');
+    assert.equal(previous.sent[0], (scenario === 'consumed' ? 'older summary\n\n' : '') + 'remember the blue folder');
     await finish(previous);
     assert.equal(await handoffs.peek(id), null);
     const owner = getCurrentDbClientSnapshot();
+    const failLookup = scenario === 'post-commit lookup failed';
+    const clearCache = t.mock.method(handoffs, 'clear');
+    let lookupFailed = false;
+    if (failLookup) {
+      const commit = owner.client.tx;
+      t.mock.method(owner.client, 'tx', async (...args) => {
+        const result = await commit(...args);
+        t.mock.method(owner.client.drizzle, 'select', () => {
+          lookupFailed = true;
+          throw new Error('background read timed out');
+        }, { times: 1 });
+        return result;
+      }, { times: 1 });
+    }
     const rotated = await rotateOversizedBotCanonicalSessions({
       client: owner.client, assertCurrent: () => assert.equal(getCurrentDbClientSnapshot(), owner),
       pendingHandoff: handoffs, closeSession: h.maker.closeSession,
       policy: { ...DEFAULT_BOT_CANONICAL_ROTATION_POLICY, hardMessages: 1 },
     });
+    assert.equal(lookupFailed, failLookup);
     assert.equal(rotated.length, 1);
+    assert.deepEqual(clearCache.mock.calls.map(call => call.arguments), failLookup ? [[id]] : []);
     const { handoff } = marker(id);
     assert.match(handoff, /remember the blue folder/);
     const cold = () => createHostAgentHandoffPending({ getOwner: getCurrentDbClientSnapshot, publish() {}, log: quiet });
     assert.equal(await cold().peek(id), handoff);
-    const text = cached === 'empty' ? 'continue' : 'Use this option';
+    const text = scenario === 'empty' ? 'continue' : 'Use this option';
     const refused = [];
     const create = h.maker.createSession;
     h.maker.createSession = async opts => {

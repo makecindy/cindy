@@ -130,7 +130,7 @@ export interface BotCanonicalRotationPorts {
 }
 
 type NativeRotationPorts = BotCanonicalRotationPorts & {
-  pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set'>;
+  pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set' | 'clear'>;
 };
 
 export interface BotCanonicalRotationOutcome {
@@ -722,10 +722,22 @@ export async function rotateOversizedBotCanonicalSessions(
         );
         ports.assertCurrent();
 
-        const canonical = await resolveBotCanonicalSession(row.botId, ports.client);
+        const canonical = await resolveBotCanonicalSession(row.botId, ports.client).catch((error: unknown) => {
+          ports.log?.warn?.('Canonical lookup failed after rotation, deferring handoff to the next read', {
+            botId: row.botId,
+            sessionId: row.sessionId,
+            code: extractIpcError(error)?.code,
+          });
+          return null;
+        });
         ports.assertCurrent();
-        if (canonical.sessionId !== row.sessionId || !handoffCurrent()) return null;
-        ports.pendingHandoff.set(row.sessionId, built.handoff, generation);
+        if (!handoffCurrent()) return null;
+        if (canonical === null) {
+          ports.pendingHandoff.clear(row.sessionId);
+        } else {
+          if (canonical.sessionId !== row.sessionId) return null;
+          ports.pendingHandoff.set(row.sessionId, built.handoff, generation);
+        }
         ports.onSessionPatched?.(row.sessionId, {
           sdkSessionId: null,
           contextTokens: 0,
