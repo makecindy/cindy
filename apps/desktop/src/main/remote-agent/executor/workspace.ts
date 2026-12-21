@@ -152,6 +152,16 @@ interface AliasPrefixes<T extends ExecutorPathAlias> {
   prefixes: Array<{ alias: T; pattern: RegExp }>;
 }
 
+type AgentAliasSnapshot = readonly Readonly<ExecutorPathAlias>[];
+
+function samePathAliases(left: AgentAliasSnapshot, right: AgentAliasSnapshot): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((alias, index) => {
+    const other = right[index];
+    return other?.from === alias.from && other.to === alias.to;
+  });
+}
+
 function aliasPrefixes<T extends ExecutorPathAlias>(
   aliases: readonly T[], { escapedSeparators = false }: { escapedSeparators?: boolean } = {},
 ): AliasPrefixes<T> {
@@ -644,7 +654,8 @@ export class ExecutorWorkspace {
     aliases: ExecutorPathAlias[];
     toLocal?: ExecutorPathAlias[];
     prefixes?: readonly string[];
-    toAgent?: ExecutorPathAlias[];
+    toAgent?: AgentAliasSnapshot;
+    toAgentCheckedThisBatch?: boolean;
     preparedProjection?: { canonicalKey: string; projection: ExecutorAgentProjection };
     preparingProjection?: Promise<ExecutorAgentProjection>;
   };
@@ -852,13 +863,17 @@ export class ExecutorWorkspace {
     }
   }
 
-  private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): ExecutorPathAlias[] {
+  private agentAliases(aliases: readonly ExecutorPathAlias[] = this.aliases, canonical?: ReadonlyMap<string, readonly string[]>): AgentAliasSnapshot {
     if (canonical || aliases !== this.aliases) return this.buildAgentAliases(aliases, canonical);
     const derived = this.derivedAliases();
-    if (!derived.toAgent) {
-      derived.toAgent = this.buildAgentAliases(aliases, canonical);
-      setImmediate(() => { derived.toAgent = undefined; });
+    if (derived.toAgentCheckedThisBatch && derived.toAgent) return derived.toAgent;
+    const built = this.buildAgentAliases(aliases, canonical);
+    if (!derived.toAgent || !samePathAliases(derived.toAgent, built)) {
+      for (const alias of built) Object.freeze(alias);
+      derived.toAgent = Object.freeze(built);
     }
+    derived.toAgentCheckedThisBatch = true;
+    setImmediate(() => { derived.toAgentCheckedThisBatch = false; });
     return derived.toAgent;
   }
 

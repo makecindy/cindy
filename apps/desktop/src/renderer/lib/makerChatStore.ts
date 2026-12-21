@@ -16618,7 +16618,12 @@ function dismissErrorTailMessage(sessionId: string, clientId: string): Promise<b
   );
 }
 
-async function persistLocalHistoryClear(sessionId: string, clearedAt: string, clear: LocalHistoryClear, onConflict: (error: unknown) => boolean): Promise<void> {
+async function persistLocalHistoryClear(
+  sessionId: string,
+  clearedAt: string,
+  clear: LocalHistoryClear,
+  onWriteError: (error: unknown) => boolean,
+): Promise<void> {
   const write = sessionService.update(sessionId, { sdkSessionId: null, clearedAt });
   const notify = () => emitPatch(sessionId, { sdkSessionId: null, clearedAt, updatedAt: clearedAt });
   const result = await awaitClearOperation(write);
@@ -16629,14 +16634,14 @@ async function persistLocalHistoryClear(sessionId: string, clearedAt: string, cl
     localHistoryClears.delete(sessionId);
     notify();
   } else if (result.kind === 'error') {
-    if (onConflict(result.error)) return;
+    if (onWriteError(result.error)) return;
     log.error('clearSession failed:', result.error);
   } else {
     log.warn('local history clear write timed out');
     void write.then(() => {
       if (currentLocalHistoryClear(sessionId) === clear) notify();
     }, err => {
-      if (currentLocalHistoryClear(sessionId) === clear && onConflict(err)) return;
+      if (currentLocalHistoryClear(sessionId) === clear && onWriteError(err)) return;
       log.error('clearSession failed:', err);
     });
   }
@@ -16852,7 +16857,13 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     };
   });
 
-  if (localClear) void persistLocalHistoryClear(sessionId, clearedAt, localClear, onHomeConflict);
+  if (localClear) {
+    void persistLocalHistoryClear(sessionId, clearedAt, localClear, error => {
+      if (onHomeConflict(error)) return true;
+      if (guardResult.kind !== 'projection') toast.warning(i18n.t('ipcError.INTERNAL'));
+      return false;
+    });
+  }
   await closePromise;
 }
 

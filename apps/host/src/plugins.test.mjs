@@ -82,6 +82,11 @@ test('closing the actual task Session ends its managed child process', async t =
   } finally { terminal.disposeScoped(); await exited; }
 });
 
+const routineEventsStub = () => ({
+  start() {}, close() {}, stateChanged() {}, isSubscribed: () => false,
+  handle: async () => ({ ok: false, message: 'Routine events are not part of this fixture' }),
+});
+
 const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(async name => {
   const output = await build({ entryPoints: [fileURLToPath(new URL(`./plugins/${name}.ts`, import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'silent' });
@@ -101,6 +106,7 @@ test('headless plugin capabilities distinguish scheduler support from PR trigger
     createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: options => {
       send = options.send;
       return { adapter: {}, deliver: noop };
@@ -148,6 +154,7 @@ test('Host assembly injects an existing saved credential and rejects its revoked
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (_url, init) => {
       requests.push(init); return Response.json({ accepted: true });
@@ -249,6 +256,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (url, init) => {
       requests.push(String(url));

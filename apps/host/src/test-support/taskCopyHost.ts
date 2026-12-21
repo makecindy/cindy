@@ -70,7 +70,7 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
     CREATE TABLE orca_workers(id TEXT PRIMARY KEY, session_id TEXT, team_id TEXT);
   `);
   for (const table of [schema.mediaRefs, schema.mediaBlobs, schema.sessions, schema.messages, schema.sessionPrRefs, schema.ghostCards,
-    schema.schedules, schema.sessionGoals, schema.imBindings, schema.sharedTaskEvents, schema.agentInputQueueSnapshots] as SQLiteTable[]) {
+    schema.schedules, schema.sessionGoals, schema.imBindings, schema.sharedTaskEvents, schema.agentInputQueueSnapshots, schema.recentWorkdirs] as SQLiteTable[]) {
     const { name, columns } = getTableConfig(table);
     raw.exec('CREATE TABLE "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() +
       (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');

@@ -11,6 +11,11 @@ const h = vi.hoisted(() => ({
   copies: vi.fn(),
   status: null as any,
   push: null as any,
+  reopen: null as any,
+  reset: null as any,
+  presence: null as any,
+  accessRevoked: null as any,
+  controlTarget: null as any,
 }));
 vi.mock('../companionCloudStore', () => ({
   useCompanionCloud: () => ({ enabled: h.cloudEnabled, actors: h.actors }),
@@ -32,13 +37,14 @@ import { resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncSt
 import { botReadStateFixture } from './botReadStateFixture';
 let reads: ReturnType<typeof botReadStateFixture>;
 let stopReads: () => void;
-const host = (deviceId: string, online = true) => ({
+const host = (deviceId: string, online = true, extra: Record<string, unknown> = {}) => ({
   deviceId,
   name: deviceId,
   online,
   isSelf: false,
   controlEnabled: true,
   remoteControlEnabled: true,
+  ...extra,
 });
 const collection = (name = 'Writer') => ({
   collectionId: 'teammates',
@@ -88,6 +94,26 @@ beforeEach(async () => {
       },
       onRemotePush: (fn: any) => {
         h.push = fn;
+        return () => {};
+      },
+      onPeerLinkReopened: (fn: any) => {
+        h.reopen = fn;
+        return () => {};
+      },
+      onPeerLinkReset: (fn: any) => {
+        h.reset = fn;
+        return () => {};
+      },
+      onPresenceChanged: (fn: any) => {
+        h.presence = fn;
+        return () => {};
+      },
+      onAccessRevoked: (fn: any) => {
+        h.accessRevoked = fn;
+        return () => {};
+      },
+      onControlTargetChanged: (fn: any) => {
+        h.controlTarget = fn;
         return () => {};
       },
     },
@@ -1130,4 +1156,160 @@ it('pins on the hosting computer, refreshes from its result and accepts unpin pu
   act(() => h.push({ deviceId: 'mini', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId: 'teammates' } }));
   await waitFor(() => expect(buddy()?.pinned).toBe(false), { timeout: 2000 });
   expect(buddy()?.pinnedAt).toBeUndefined();
+});
+
+it('reconciles devices incrementally without fanning out to unchanged online hosts, updates deviceName locally on rename, and recovers single-peer path changes', async () => {
+  vi.useFakeTimers();
+  try {
+    const listCallsFor = (deviceId: string) =>
+      h.invoke.mock.calls.filter(([id, channel]) => id === deviceId && channel === REMOTE_RESOURCE_LIST_CHANNEL).length;
+    h.devices = [
+      host('a', true, { appVersion: '0.1.197', remoteDesktopEnabled: false }),
+      host('b', true, { appVersion: '0.1.197' }),
+      host('offline-mac', false, { lastSeenAt: '2026-12-21T01:00:00Z' }),
+    ];
+    h.invoke.mockImplementation(async (_device, channel) =>
+      channel === REMOTE_RESOURCE_LIST_CHANNEL ? collection() : { ok: true, delegations: [] },
+    );
+
+    const { result, rerender } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(listCallsFor('a')).toBe(1);
+    expect(listCallsFor('b')).toBe(1);
+
+    h.devices = [
+      ...h.devices,
+      { deviceId: 'phone', name: 'iPhone', online: true, isSelf: false, controlEnabled: false, remoteControlEnabled: false, platform: 'ios' },
+    ];
+    rerender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    h.devices = h.devices.map((device) =>
+      device.deviceId === 'offline-mac' ? { ...device, lastSeenAt: '2026-12-21T01:10:00Z' } : device,
+    );
+    rerender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    h.devices = h.devices.map((device) =>
+      device.deviceId === 'a'
+        ? { ...device, name: 'Studio A', remoteDesktopEnabled: true, deviceInfo: { modelLabel: 'Mac Studio' } }
+        : device,
+    );
+    rerender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    act(() => revokedDevicesStore.markRevoked('b'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    expect(listCallsFor('a')).toBe(1);
+    expect(result.current.find((bot) => bot.deviceId === 'a')?.deviceName).toBe('Studio A');
+
+    act(() => revokedDevicesStore.clearRevoked('b'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(listCallsFor('a')).toBe(1);
+    expect(listCallsFor('b')).toBe(2);
+
+    act(() => h.presence({ deviceId: 'a', online: true, remoteControlEnabled: true, appVersion: '0.1.198' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(listCallsFor('a')).toBe(2);
+    h.devices = h.devices.map((device) =>
+      device.deviceId === 'a' ? { ...device, appVersion: '0.1.198' } : device,
+    );
+    rerender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(listCallsFor('a')).toBe(2);
+    expect(listCallsFor('b')).toBe(2);
+
+    const held = Promise.withResolvers<unknown>();
+    h.invoke.mockImplementation(async (device, channel) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { ok: true, delegations: [] };
+      if (device === 'a' && listCallsFor('a') === 3) return held.promise;
+      return collection('Recovered A');
+    });
+    act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId: 'teammates' } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(listCallsFor('a')).toBe(3);
+
+    act(() => h.status({ status: 'online', dataPathChangedDeviceId: 'a' }));
+    await act(async () => {
+      held.resolve(collection('Stale A'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listCallsFor('a')).toBe(4);
+    expect(listCallsFor('b')).toBe(2);
+    expect(result.current.find((bot) => bot.deviceId === 'a')?.name).toBe('Recovered A');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('cools down deterministic missing teammates collection errors within TTL, clears on retryRemoteBotRoster/reopen/upgrade/account switch, and ignores late refusals', async () => {
+  vi.useFakeTimers();
+  try {
+    const missingTeammatesError = () =>
+      new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection 'teammates' does not exist");
+    h.devices = [host('a', true, { appVersion: '0.1.190' })];
+    h.invoke.mockRejectedValue(missingTeammatesError());
+
+    const { result, rerender } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(1);
+
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000 - 501); });
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(1);
+
+    await act(async () => retryRemoteBotRoster('a'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(2);
+
+    const stalePending = Promise.withResolvers<unknown>();
+    h.invoke.mockImplementation(async (_device, channel) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { ok: true, delegations: [] };
+      if (rosterReads() === 3) return stalePending.promise;
+      return collection('Upgraded');
+    });
+    act(() => h.reopen({ deviceId: 'a' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(3);
+
+    act(() => h.reopen({ deviceId: 'a' }));
+    await act(async () => {
+      stalePending.reject(missingTeammatesError());
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(rosterReads()).toBe(4);
+    expect(result.current.find((bot) => bot.deviceId === 'a')?.name).toBe('Upgraded');
+
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(5);
+
+    h.invoke
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timed out'))
+      .mockRejectedValueOnce(new Error("[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'maker:remote-resources:list' not allowed remotely"))
+      .mockResolvedValueOnce(collection('New Owner'));
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(6);
+
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(7);
+
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(7);
+
+    h.owner = 'owner-isolated-next';
+    setDataOwnerGeneration(h.owner);
+    rerender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(8);
+    expect(result.current.find((bot) => bot.deviceId === 'a')?.name).toBe('New Owner');
+  } finally {
+    vi.useRealTimers();
+  }
 });
