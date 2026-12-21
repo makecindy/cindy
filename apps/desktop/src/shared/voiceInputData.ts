@@ -119,6 +119,7 @@ export interface VoiceInputSettings {
   defaultOpeningGreetingOverride?: boolean | null;
   companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
   wakeWordEnabled?: boolean;
+  wakeWordContinuousMode?: boolean;
   wakeWordSensitivity?: WakeWordSensitivity;
   wakeWordPhrases?: Record<string, string>;
   conversationSelection?: VoiceConversationSelection | null;
@@ -642,6 +643,7 @@ export function getDefaultVoiceInputSettings(
     offlineAsrEnabled: false,
     offlineAsrAlwaysLocal: false,
     wakeWordEnabled: false,
+    wakeWordContinuousMode: false,
     wakeWordSensitivity: DEFAULT_WAKE_WORD_SENSITIVITY,
     wakeWordPhrases: {},
     dictionaryEntries: [],
@@ -755,6 +757,10 @@ export function normalizeVoiceInputSettings(
       typeof candidate.wakeWordEnabled === 'boolean'
         ? candidate.wakeWordEnabled
         : defaults.wakeWordEnabled,
+    wakeWordContinuousMode:
+      typeof candidate.wakeWordContinuousMode === 'boolean'
+        ? candidate.wakeWordContinuousMode
+        : defaults.wakeWordContinuousMode,
     wakeWordSensitivity: wakeWordSensitivity ?? defaults.wakeWordSensitivity,
     wakeWordPhrases,
     dictionaryEntries: normalizeVoiceInputDictionaryEntries(

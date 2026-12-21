@@ -4,7 +4,7 @@ import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { speechModels, resolveSpeechConnection, type SpeechCatalogDeps } from '../models.js';
 import { VoiceConversationService } from '../service.js';
 import type { SpeechConnection } from '../speech.js';
-import { hasVoiceConversationLease } from '../lease.js';
+import { hasVoiceConversationLease, isVoiceConversationSleeping } from '../lease.js';
 import type { VoiceExitDecision } from '../../../shared/voiceConversation.js';
 import type { VoiceExitClassification } from '../semanticExit.js';
 
@@ -833,4 +833,41 @@ it('triggers opening greeting at most once per conversation call and respects se
   await service.startPlayback(1, selection);
   expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
   await service.end(1);
+});
+
+it('sleeps a speech call in place, drops audio, rejects synthesis, and resumes the same call', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  expect(hasVoiceConversationLease()).toBe(true);
+  expect(isVoiceConversationSleeping()).toBe(false);
+
+  const slept = await service.setCallSleeping(1, selection.callId, true);
+  expect(hasVoiceConversationLease()).toBe(true);
+  expect(isVoiceConversationSleeping()).toBe(true);
+  expect(provider.stop).toHaveBeenCalled();
+  await expect(service.speak(1, selection.callId, 'req-1', 'hello')).rejects.toThrow(
+    'call_sleeping',
+  );
+  expect(await service.readSpeech(1, selection.callId, 'req-1')).toEqual({
+    pcm: expect.any(ArrayBuffer),
+    done: true,
+  });
+  provider.appendAudio.mockClear();
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, slept.inputGeneration);
+  await Promise.resolve();
+  expect(provider.appendAudio).not.toHaveBeenCalled();
+
+  const woke = await service.setCallSleeping(1, selection.callId, false);
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(woke.inputGeneration).toBeGreaterThan(slept.inputGeneration);
+  expect(deps.createProvider).toHaveBeenCalledTimes(2);
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, slept.inputGeneration);
+  await Promise.resolve();
+  expect(provider.appendAudio).not.toHaveBeenCalled();
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, woke.inputGeneration);
+  await vi.waitFor(() => expect(provider.appendAudio).toHaveBeenCalled());
+
+  await service.end(1);
+  expect(hasVoiceConversationLease()).toBe(false);
+  expect(isVoiceConversationSleeping()).toBe(false);
 });

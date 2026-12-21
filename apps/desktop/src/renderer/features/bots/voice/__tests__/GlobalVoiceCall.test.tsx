@@ -20,6 +20,7 @@ const voiceSettings = vi.hoisted(() => ({
 }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
   getVoiceInputSettings: () => voiceSettings,
+  subscribeVoiceInputSettings: () => () => {},
 }));
 vi.mock('../../BotAvatar', () => ({ BotAvatar: () => <span>Avatar</span> }));
 vi.mock('@/voice-input/workletUrl', () => ({ getVoiceInputWorkletUrl: () => 'worklet.js' }));
@@ -149,6 +150,7 @@ beforeEach(() => {
         preference: async () => ({ selection: null, customized: false }),
         start,
         end,
+        setCallSleeping: vi.fn(async () => ({ inputGeneration: 1 })),
         audio: vi.fn(),
         interrupt: vi.fn(async () => {}),
         onEvent: (callback: (event: VoiceConversationEvent) => void) => {
@@ -502,6 +504,56 @@ it('highlights reconnecting and disconnected error states with distinct status, 
   expect(phase()).toBe('bots.voiceMode.status.error');
   expect(screen.getByRole('alert').textContent).toContain('bots.voiceMode.errors.connection');
   fireEvent.click(screen.getByRole('button', { name: /bots.voiceMode.reconnect/ }));
+  expect(window.electronAPI.voiceConversation.callCommand).toHaveBeenCalledWith({
+    type: 'resume',
+    sessionId: 'a',
+  });
+});
+
+it('shows a sleeping call as locally waiting and wakes it from the toolbar', async () => {
+  let receive: (update: unknown) => void = () => {};
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback as typeof receive;
+    return () => {};
+  };
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <RemoteVoiceCallSurface />
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+  await act(async () => {
+    receive({
+      status: {
+        open: true,
+        bot: { id: 'bot-a', name: 'Cindy' },
+        sessionId: 'a',
+        callId: 'call-1',
+        loading: false,
+        blocked: false,
+        configurationError: false,
+        questionPending: false,
+        questionElsewhere: false,
+        state: {
+          phase: 'sleeping',
+          transcript: '',
+          unsent: '',
+          level: 0,
+          error: null,
+          reconnecting: null,
+          muted: false,
+          microphonePending: false,
+          microphoneError: false,
+          speakerFiltered: false,
+          exitCountdown: null,
+        },
+      },
+    });
+  });
+  expect(document.querySelector('.companion-voice-bar')).toBeTruthy();
+  expect(phase()).toBe('bots.voiceMode.status.sleeping');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.wake' }));
   expect(window.electronAPI.voiceConversation.callCommand).toHaveBeenCalledWith({
     type: 'resume',
     sessionId: 'a',

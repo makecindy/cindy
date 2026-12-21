@@ -8,6 +8,7 @@ import {
   GripVertical,
   Mic,
   MicOff,
+  Moon,
   PhoneOff,
   Send,
   Settings2,
@@ -170,6 +171,7 @@ export function CompanionVoiceToolbar(props: Props) {
       ['connecting', 'microphone', 'listening', 'thinking', 'preparing', 'speaking'].includes(
         state.phase,
       ));
+  const sleeping = !props.blocked && !props.loading && state.phase === 'sleeping';
   const speechUnsupported = state.error === 'companionSpeechUnsupported';
   const status = props.blocked
     ? 'confirmation'
@@ -204,15 +206,17 @@ export function CompanionVoiceToolbar(props: Props) {
   const detailsLabel = t(expanded ? 'bots.voiceMode.hideDetails' : 'bots.voiceMode.showDetails');
   const muteLabel = t(state.muted ? 'bots.voiceMode.unmute' : 'bots.voiceMode.mute');
   const hint = t(
-    state.exitCountdown
-      ? state.muted
-        ? 'bots.voiceMode.exit.mutedHint'
-        : 'bots.voiceMode.exit.hint'
-      : state.muted
-        ? 'bots.voiceMode.mutedHint'
-        : 'bots.voiceMode.hint',
+    sleeping
+      ? 'bots.voiceMode.sleepingHint'
+      : state.exitCountdown
+        ? state.muted
+          ? 'bots.voiceMode.exit.mutedHint'
+          : 'bots.voiceMode.exit.hint'
+        : state.muted
+          ? 'bots.voiceMode.mutedHint'
+          : 'bots.voiceMode.hint',
   );
-  const detailsHint = state.exitCountdown || state.muted ? hint : null;
+  const detailsHint = state.exitCountdown || state.muted || sleeping ? hint : null;
   const livePreview = !expanded
     ? resolveLiveSpeechPreview(state, t('bots.voiceMode.you'), assistantLabel)
     : null;
@@ -399,6 +403,8 @@ export function CompanionVoiceToolbar(props: Props) {
                       meterBars(false)
                     ) : active && state.muted ? (
                       <MicOff size={15} />
+                    ) : sleeping ? (
+                      <Moon size={15} />
                     ) : (
                       <AudioLines size={15} />
                     )}
@@ -488,6 +494,10 @@ export function CompanionVoiceToolbar(props: Props) {
                     <p className="mt-0.5 truncate text-12 text-[var(--text-tertiary)]">
                       {t('voiceInputOverlay.speakerFiltered')}
                     </p>
+                  ) : !expanded && sleeping ? (
+                    <p className="mt-0.5 truncate text-12 text-[var(--text-tertiary)]">
+                      {t('bots.voiceMode.sleepingHint')}
+                    </p>
                   ) : !expanded && active ? (
                     <p className="mt-0.5 truncate text-12 text-[var(--text-tertiary)]">
                       {t('bots.voiceMode.tapForMoreHint')}
@@ -510,7 +520,9 @@ export function CompanionVoiceToolbar(props: Props) {
                   disabled={props.loading || props.blocked}
                 >
                   {t(
-                    state.unsent || state.questionDraft
+                    sleeping
+                      ? 'bots.voiceMode.wake'
+                      : state.unsent || state.questionDraft
                       ? 'bots.voiceMode.retrySend'
                       : speechUnsupported
                         ? 'bots.retry'

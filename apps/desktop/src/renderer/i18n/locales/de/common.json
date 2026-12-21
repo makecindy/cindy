@@ -4202,6 +4202,11 @@
           "balanced": "Ausgewogen",
           "high": "Hoch"
         },
+        "continuous": {
+          "label": "Fortlaufendes Gespräch mit automatischem Ruhezustand",
+          "hint": "Nach einem Weckwort kannst du weiterreden. Nach 60 Sekunden Stille auf beiden Seiten wechselt der Anruf in den Ruhezustand und das Weckwort wird weiterhin lokal erkannt; Gespräche in der Nähe werden nicht an den Sprachdienst gesendet.",
+          "ariaLabel": "Fortlaufendes Gespräch mit automatischem Ruhezustand umschalten"
+        },
         "status": {
           "label": "Zuhörer",
           "hint": "Während des Wartens auf ein Weckwort läuft nur die lokale Schlüsselerkennung.",
@@ -16281,8 +16286,10 @@
         "preparing": "Stimme wird vorbereitet…",
         "loading": "Stimmeinstellungen werden geladen…",
         "microphone": "Mikrofon wird eingeschaltet…",
-        "muted": "Mikrofon aus · Du kannst weiter zuhören"
+        "muted": "Mikrofon aus · Du kannst weiter zuhören",
+        "sleeping": "Ruhezustand · Weckwort zum Weiterreden sagen"
       },
+      "sleepingHint": "Wartet lokal auf das Weckwort · sag es oder klicke auf Aufwecken",
       "errors": {
         "busy": "Die Sprachfunktion wird von einem anderen Anruf, Vorlesen, einer Hörprobe oder Diktat verwendet. Beende diese und versuche es erneut.",
         "connection": "Sprachverbindung unterbrochen. Dein ungesendeter Text bleibt unten erhalten.",
@@ -16352,7 +16359,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Aufwecken"
     },
     "dmThread": {
       "clientUnavailable": "Themen in privaten Chats mit Freunden sind im Clientmodus nicht verfügbar.",

@@ -217,6 +217,7 @@ export function useVoiceInputSettings(): {
   setOfflineAsrEnabled: (enabled: boolean) => void;
   setOfflineAsrAlwaysLocal: (enabled: boolean) => void;
   setWakeWordEnabled: (enabled: boolean) => void;
+  setWakeWordContinuousMode: (enabled: boolean) => void;
   setWakeWordSensitivity: (sensitivity: WakeWordSensitivity) => void;
   setWakeWordPhrase: (botId: string, phrase: string | null) => void;
   setSpeakerFilterStrictness: (strictness: SpeakerGateStrictness) => void;
@@ -346,6 +347,11 @@ export function useVoiceInputSettings(): {
 
   const setWakeWordEnabled = useCallback(
     (wakeWordEnabled: boolean) => updateSettings({ wakeWordEnabled }),
+    [updateSettings],
+  );
+
+  const setWakeWordContinuousMode = useCallback(
+    (wakeWordContinuousMode: boolean) => updateSettings({ wakeWordContinuousMode }),
     [updateSettings],
   );
 
@@ -489,6 +495,7 @@ export function useVoiceInputSettings(): {
     setOfflineAsrEnabled,
     setOfflineAsrAlwaysLocal,
     setWakeWordEnabled,
+    setWakeWordContinuousMode,
     setWakeWordSensitivity,
     setWakeWordPhrase,
     setSpeakerFilterStrictness,

@@ -86,6 +86,7 @@ export type VoiceCallSnapshot = {
     | 'thinking'
     | 'preparing'
     | 'speaking'
+    | 'sleeping'
     | 'paused'
     | 'error';
   transcript: string;
@@ -298,6 +299,7 @@ export interface VoiceConversationApi {
     trace?: AudioTrace;
   }): void;
   setInputMuted(callId: string, muted: boolean): Promise<{ inputGeneration: number }>;
+  setCallSleeping(callId: string, sleeping: boolean): Promise<{ inputGeneration: number }>;
   finishUtterance(callId: string): Promise<void>;
   end(callId: string): Promise<void>;
   speak(input: {

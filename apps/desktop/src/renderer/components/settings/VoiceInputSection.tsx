@@ -1113,6 +1113,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     setOfflineAsrEnabled,
     setOfflineAsrAlwaysLocal,
     setWakeWordEnabled,
+    setWakeWordContinuousMode,
     setWakeWordSensitivity,
     setSpeakerFilterStrictness,
     resetSpeakerFilterStrictness,
@@ -2575,8 +2576,10 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
 
       <VoiceWakeWordCard
         enabled={settings.wakeWordEnabled === true}
+        continuousMode={settings.wakeWordContinuousMode === true}
         sensitivity={settings.wakeWordSensitivity}
         onEnabledChange={setWakeWordEnabled}
+        onContinuousModeChange={setWakeWordContinuousMode}
         onSensitivityChange={setWakeWordSensitivity}
       />
 

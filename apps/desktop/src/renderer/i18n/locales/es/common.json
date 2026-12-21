@@ -4250,6 +4250,11 @@
           "balanced": "Equilibrada",
           "high": "Alta"
         },
+        "continuous": {
+          "label": "Conversación continua con reposo automático",
+          "hint": "Tras la palabra de activación puedes seguir hablando. Cuando ambos lados guardan silencio durante 60 segundos, la llamada entra en reposo y la palabra de activación se sigue detectando en este equipo; las conversaciones cercanas no se envían al servicio de voz.",
+          "ariaLabel": "Activar conversación continua con reposo automático"
+        },
         "status": {
           "label": "Escucha",
           "hint": "Mientras espera una palabra de activación, solo se ejecuta la detección local de palabras clave.",
@@ -16421,8 +16426,10 @@
         "preparing": "Preparando voz…",
         "loading": "Cargando configuración de voz…",
         "microphone": "Activando el micrófono…",
-        "muted": "Micrófono desactivado · Puedes seguir escuchando"
+        "muted": "Micrófono desactivado · Puedes seguir escuchando",
+        "sleeping": "En reposo · di la palabra de activación para continuar"
       },
+      "sleepingHint": "Esperando en local la palabra de activación · dila o pulsa Activar",
       "errors": {
         "busy": "La voz está en uso por otra llamada, lectura, muestra o dictado. Termínalo e inténtalo de nuevo.",
         "connection": "Se interrumpió la conexión de voz. Tu texto sin enviar se conserva abajo.",
@@ -16492,7 +16499,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Activar"
     },
     "dmThread": {
       "clientUnavailable": "Los hilos de los chats privados con amigos no están disponibles en el modo cliente.",

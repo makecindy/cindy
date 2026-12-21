@@ -4164,6 +4164,11 @@
           "balanced": "标准",
           "high": "高（更灵敏）"
         },
+        "continuous": {
+          "label": "连续对话，闲置自动休眠",
+          "hint": "唤醒后可以连续对话；双方安静 60 秒后自动休眠，本地继续监听热词，普通闲聊不会送给语音服务。",
+          "ariaLabel": "切换连续对话，闲置自动休眠"
+        },
         "status": {
           "label": "监听状态",
           "hint": "等待热词时只做本机关键词检测。",
@@ -16206,8 +16211,10 @@
         "preparing": "正在准备语音…",
         "loading": "正在读取语音设置…",
         "microphone": "正在开启麦克风…",
-        "muted": "麦克风已关闭 · 可以继续收听"
+        "muted": "麦克风已关闭 · 可以继续收听",
+        "sleeping": "已休眠 · 说出唤醒词继续"
       },
+      "sleepingHint": "已回到本地等待唤醒 · 说热词或点击「唤醒」继续",
       "errors": {
         "busy": "语音正被其他通话、朗读、试听或听写占用，请结束后重试。",
         "connection": "语音连接中断，未发送的文字已保留。",
@@ -16277,7 +16284,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope 语音合成"
-      }
+      },
+      "wake": "唤醒"
     },
     "dmThread": {
       "clientUnavailable": "客户端模式下无法使用伙伴私聊话题。",

@@ -7,6 +7,7 @@ describe('wake word settings', () => {
   it('defaults to off with the balanced sensitivity', () => {
     const settings = getDefaultVoiceInputSettings();
     expect(settings.wakeWordEnabled).toBe(false);
+    expect(settings.wakeWordContinuousMode).toBe(false);
     expect(settings.wakeWordSensitivity).toBe('balanced');
     expect(settings.wakeWordPhrases).toEqual({});
   });
@@ -14,10 +15,12 @@ describe('wake word settings', () => {
   it('normalizes enabled, sensitivity and phrase overrides', () => {
     const settings = normalizeVoiceInputSettings({
       wakeWordEnabled: true,
+      wakeWordContinuousMode: true,
       wakeWordSensitivity: 'high',
       wakeWordPhrases: { 'bot-1': '  hey   小美  ', '': 'x', 'bot-2': '' },
     });
     expect(settings.wakeWordEnabled).toBe(true);
+    expect(settings.wakeWordContinuousMode).toBe(true);
     expect(settings.wakeWordSensitivity).toBe('high');
     expect(settings.wakeWordPhrases).toEqual({ 'bot-1': 'hey 小美' });
   });
@@ -25,6 +28,11 @@ describe('wake word settings', () => {
   it('falls back to balanced for unknown sensitivity values', () => {
     expect(normalizeVoiceInputSettings({ wakeWordSensitivity: 'extreme' }).wakeWordSensitivity)
       .toBe('balanced');
+  });
+
+  it('falls back to the default continuous mode for non-boolean values', () => {
+    expect(normalizeVoiceInputSettings({ wakeWordContinuousMode: 'yes' as unknown as boolean })
+      .wakeWordContinuousMode).toBe(false);
   });
 
   it('builds the default phrase from the companion name', () => {

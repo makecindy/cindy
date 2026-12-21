@@ -4250,6 +4250,11 @@
           "balanced": "Équilibrée",
           "high": "Élevée"
         },
+        "continuous": {
+          "label": "Conversation continue avec veille automatique",
+          "hint": "Après un mot de réveil, vous pouvez continuer à parler. Après 60 secondes de silence des deux côtés, l’appel passe en veille et le mot de réveil reste détecté localement ; les conversations alentour ne sont pas envoyées au service vocal.",
+          "ariaLabel": "Activer ou désactiver la conversation continue avec veille automatique"
+        },
         "status": {
           "label": "Écoute",
           "hint": "Seule la détection locale de mots-clés s’exécute en attendant un mot d’éveil.",
@@ -16421,8 +16426,10 @@
         "preparing": "Préparation de la voix…",
         "loading": "Chargement des paramètres vocaux…",
         "microphone": "Activation du micro…",
-        "muted": "Micro désactivé · Vous pouvez toujours écouter"
+        "muted": "Micro désactivé · Vous pouvez toujours écouter",
+        "sleeping": "En veille · dites le mot de réveil pour continuer"
       },
+      "sleepingHint": "En attente locale du mot de réveil · dites-le ou cliquez sur Réveiller",
       "errors": {
         "busy": "La voix est utilisée par un autre appel, une lecture, un aperçu ou une dictée. Terminez-le et réessayez.",
         "connection": "Connexion vocale interrompue. Votre texte non envoyé est conservé ci-dessous.",
@@ -16492,7 +16499,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Réveiller"
     },
     "dmThread": {
       "clientUnavailable": "Les fils de discussion des conversations privées avec des amis sont indisponibles en mode client.",

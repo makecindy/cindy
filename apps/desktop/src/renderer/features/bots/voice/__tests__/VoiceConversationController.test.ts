@@ -20,7 +20,7 @@ const user = (id = 'user-1'): ChatMessage =>
   ({ clientId: id, role: 'user', content: 'hello' }) as ChatMessage;
 const reply = (id = 'reply-1'): ChatMessage =>
   ({ clientId: id, role: 'assistant', content: 'Hello back', turnCompleted: true }) as ChatMessage;
-function fixture(remoteDeviceId?: string) {
+function fixture(remoteDeviceId?: string, continuous = false) {
   let listener: (event: VoiceConversationEvent) => void = () => {};
   let inputs = 0;
   let calls = 0;
@@ -41,6 +41,9 @@ function fixture(remoteDeviceId?: string) {
     audio: vi.fn(),
     finishUtterance: vi.fn(async () => {}),
     setInputMuted: vi.fn<VoiceConversationApi['setInputMuted']>(async () => ({
+      inputGeneration: ++inputGeneration,
+    })),
+    setCallSleeping: vi.fn<VoiceConversationApi['setCallSleeping']>(async () => ({
       inputGeneration: ++inputGeneration,
     })),
     end: vi.fn(async () => {}),
@@ -107,6 +110,7 @@ function fixture(remoteDeviceId?: string) {
     entryCueEchoGuardMs: 0,
     send,
     isTaskBusy: taskBusy,
+    isContinuousMode: () => continuous,
     isQuestionPending: questionPending,
     getQuestionTarget: questionTarget,
     onAutoEnd,
@@ -1447,6 +1451,88 @@ describe('automatic voice exit', () => {
     );
     for (const text of ['拜拜', '退出语音模式', '我刚刚说的是'])
       expect(JSON.stringify(log.info.mock.calls)).not.toContain(text);
+  });
+});
+
+describe('continuous wake dialogue', () => {
+  const realtime = { mode: 'realtime' as const, providerId: 'byok', agent: 'codex' as const,
+    modelId: 'gpt-realtime-2', voice: 'marin', protocol: 'openai-realtime' as const };
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('sleeps after a quiet minute instead of ending, ignores nearby speech, and wakes the same call', async () => {
+    const f = fixture(undefined, true);
+    await f.controller.start(selection);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(f.api.setCallSleeping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.api.setCallSleeping).toHaveBeenCalledWith('call-1', true);
+    expect(f.microphone.stop).toHaveBeenCalledOnce();
+    expect(f.api.end).not.toHaveBeenCalled();
+    expect(f.onAutoEnd).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'sleeping', exitCountdown: null });
+
+    f.utterance('旁边的人在聊天');
+    f.emit({ type: 'dictation-suspended', suspended: true }, 'call-1', 9);
+    f.emit({ type: 'dictation-suspended', suspended: false }, 'call-1', 9);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.api.classifyExit).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    expect(f.microphone.start).toHaveBeenCalledTimes(1);
+
+    f.controller.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.api.setCallSleeping).toHaveBeenLastCalledWith('call-1', false);
+    expect(f.microphone.start).toHaveBeenCalledTimes(2);
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    expect(f.api.end).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+
+  it('waits for task work to finish before starting the sleep timer', async () => {
+    const f = fixture(undefined, true);
+    f.taskBusy.mockReturnValue(true);
+    await f.controller.start(selection);
+    await vi.advanceTimersByTimeAsync(0);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.api.setCallSleeping).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+
+    f.taskBusy.mockReturnValue(false);
+    f.controller.refreshActivity();
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(f.api.setCallSleeping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.api.setCallSleeping).toHaveBeenCalledWith('call-1', true);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    f.controller.end();
+  });
+
+  it('does not sleep while a realtime reply is still thinking', async () => {
+    const f = fixture(undefined, true);
+    await f.controller.start(realtime);
+    await vi.advanceTimersByTimeAsync(0);
+    f.emit({ type: 'realtime-thinking' });
+    expect(f.controller.getSnapshot().phase).toBe('thinking');
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.api.setCallSleeping).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot().phase).toBe('thinking');
+
+    f.emit({ type: 'realtime-reconnected' });
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(f.api.setCallSleeping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.api.setCallSleeping).toHaveBeenCalledWith('call-1', true);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    f.controller.end();
   });
 });
 

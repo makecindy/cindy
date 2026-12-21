@@ -863,6 +863,13 @@ export function registerVoiceConversationIpc(deps: {
     }
     return service.setInputMuted(event.sender.id, callId, muted);
   });
+  handle('set-call-sleeping', (event, id, sleeping) => {
+    if (typeof sleeping !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid sleep state');
+    if (!sleeping && isAppSessionBoundaryPending()) throw new Error('changing_account');
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) throw new Error('unsupported_host');
+    return service.setCallSleeping(event.sender.id, callId, sleeping);
+  });
   handle('call-status', (event) => {
     observe(event);
     return voiceCallCoordinator.subscribe(event.sender.id);

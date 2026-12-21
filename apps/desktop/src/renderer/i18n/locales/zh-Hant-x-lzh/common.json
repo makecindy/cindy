@@ -4164,6 +4164,11 @@
           "balanced": "標準",
           "high": "高（更靈敏）"
         },
+        "continuous": {
+          "label": "連續對話，閒置自動休眠",
+          "hint": "喚醒後可以連續對話；雙方安靜 60 秒後自動休眠，本機繼續監聽熱詞，一般閒聊不會送給語音服務。",
+          "ariaLabel": "切換連續對話，閒置自動休眠"
+        },
         "status": {
           "label": "監聽狀態",
           "hint": "待熱詞時唯作本機關鍵詞檢測。",
@@ -16206,8 +16211,10 @@
         "preparing": "方備語音…",
         "loading": "方讀語音規制…",
         "microphone": "方啟麥克風…",
-        "muted": "麥克風已闔 · 仍可聆聽"
+        "muted": "麥克風已闔 · 仍可聆聽",
+        "sleeping": "已休眠 · 說出喚醒詞繼續"
       },
+      "sleepingHint": "已回到本機等待喚醒 · 說熱詞或點擊「喚醒」繼續",
       "errors": {
         "busy": "語音正為他處通話、朗讀、試聽或聽寫所占，請畢之再試。",
         "connection": "語音連線中斷，未遣之文已留。",
@@ -16277,7 +16284,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope 語音合成"
-      }
+      },
+      "wake": "喚醒"
     },
     "dmThread": {
       "clientUnavailable": "客端之下，同伴私談話題不可用。",

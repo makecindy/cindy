@@ -4202,6 +4202,11 @@
           "balanced": "Balanced",
           "high": "High"
         },
+        "continuous": {
+          "label": "Continuous chat with auto-sleep",
+          "hint": "Keep chatting after a wake word. After 60 seconds of quiet on both sides, the call sleeps and wake-word listening stays on this computer; nearby conversation is not sent to the voice service.",
+          "ariaLabel": "Toggle continuous chat with auto-sleep"
+        },
         "status": {
           "label": "Listener",
           "hint": "Only local keyword detection runs while waiting for a hotword.",
@@ -16280,8 +16285,10 @@
         "preparing": "Preparing voice…",
         "loading": "Loading voice settings…",
         "microphone": "Turning on the microphone…",
-        "muted": "Microphone off · You can still listen"
+        "muted": "Microphone off · You can still listen",
+        "sleeping": "Sleeping · say the wake word to continue"
       },
+      "sleepingHint": "Waiting locally for a wake word · say it or click Wake to continue",
       "errors": {
         "busy": "Voice is in use by another call, read-aloud, preview or dictation. End it and try again.",
         "connection": "Voice connection interrupted. Your unsent text is kept below.",
@@ -16351,7 +16358,8 @@
         "minimax": "MiniMax",
         "qwen-tts": "Qwen3-TTS",
         "dashscope-tts": "DashScope TTS"
-      }
+      },
+      "wake": "Wake"
     },
     "dmThread": {
       "clientUnavailable": "Threads in buddy chats are unavailable in client mode.",

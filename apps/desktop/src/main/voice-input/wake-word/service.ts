@@ -13,7 +13,10 @@ import { ensureBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionEn
 import { isTrustedAppRendererWindow } from '../../security/trustedAppRenderer.js';
 import { redact } from '../../log-upload/redact.js';
 import { describeErrorChain } from '../../utils/errorChain.js';
-import { hasVoiceConversationLease } from '../../voice-conversation/lease.js';
+import {
+  hasVoiceConversationLease,
+  isVoiceConversationSleeping,
+} from '../../voice-conversation/lease.js';
 import {
   getDefaultVoiceInputSettings,
   type VoiceInputSettings,
@@ -88,7 +91,7 @@ export class WakeWordService {
         const summary = redact(describeErrorChain(error));
         log.warn('wake word trigger failed', { error: summary });
         const target = this.targets.get(keyword);
-        if (target && this.isCaptureActive() && !hasVoiceConversationLease()) {
+        if (target && this.isCaptureActive() && !this.detectionBlocked()) {
           this.notifyTriggerFailure(target, 'error');
         }
       });
@@ -373,7 +376,7 @@ export class WakeWordService {
 
   private async handleDetection(label: string): Promise<void> {
     const target = this.targets.get(label);
-    if (!target || !this.isCaptureActive() || hasVoiceConversationLease()) return;
+    if (!target || !this.isCaptureActive() || this.detectionBlocked()) return;
     const epoch = this.captureEpoch;
     const now = Date.now();
     const previous = this.lastDetectionAt.get(target.bot.id) ?? 0;
@@ -428,12 +431,16 @@ export class WakeWordService {
     return this.status.listening && this.canCapture();
   }
 
+  private detectionBlocked(): boolean {
+    return hasVoiceConversationLease() && !isVoiceConversationSleeping();
+  }
+
   private isDetectionCurrent(label: string, target: WakeWordTarget, epoch: number): boolean {
     return (
       epoch === this.captureEpoch &&
       this.isCaptureActive() &&
       this.targets.get(label) === target &&
-      !hasVoiceConversationLease()
+      !this.detectionBlocked()
     );
   }
 

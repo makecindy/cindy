@@ -10,7 +10,7 @@ import {
 import { createPortal } from 'react-dom';
 import i18n from '@/i18n';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
+import { getVoiceInputSettings, subscribeVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { WebMicAudioEngine } from '@/voice-input/WebMicAudioEngine';
 import { playVoiceCallConnectCue, playVoiceDisconnectCue } from '@/voice-input/startCue';
@@ -95,6 +95,11 @@ export function CompanionVoicePanel(props: Props) {
                 (task) => task.state === 'accepted' || task.state === 'sending',
               )
             : latest.current.taskBusy,
+        isContinuousMode: () => {
+          if (remoteDeviceId) return false;
+          const settings = getVoiceInputSettings();
+          return settings.wakeWordEnabled === true && settings.wakeWordContinuousMode === true;
+        },
         isQuestionPending: () => (latest.current.questionPending ?? false) && ownsQuestion(),
         getQuestionTarget: () =>
           ownsQuestion() ? (latest.current.questionBridge?.current ?? null) : null,
@@ -194,6 +199,10 @@ export function CompanionVoicePanel(props: Props) {
     if (props.open) controller.refreshActivity();
   }, [controller, props.taskBusy, state.callRecord, props.open]);
   useEffect(() => {
+    if (!props.open) return undefined;
+    return subscribeVoiceInputSettings(() => controller.refreshActivity());
+  }, [controller, props.open]);
+  useEffect(() => {
     if (!props.open) return;
     const initialOwner = getDataOwnerGeneration();
     const owner = `${initialOwner.dataOwnerId}:${initialOwner.generation}`;
@@ -238,7 +247,10 @@ export function CompanionVoicePanel(props: Props) {
     return unsubscribe;
   }, [controller, props.open, onLevel]);
   const actions = {
-    resume: () => void start(),
+    resume: () => {
+      if (state.phase === 'sleeping') controller.wake();
+      else void start();
+    },
     mute: () => void controller.toggleMute(),
     interrupt: () => controller.interrupt(),
     send: () => (state.transcript ? controller.finishUtterance() : controller.retryUnsent()),

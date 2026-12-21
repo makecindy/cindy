@@ -32,6 +32,8 @@ const m = vi.hoisted(() => ({
   logWarn: vi.fn(),
   engineStartError: null as Error | null,
   shadowed: new Set<string>(),
+  conversationLease: false,
+  conversationSleeping: false,
   modelSpec: null as null | {
     encoder: string;
     decoder: string;
@@ -81,7 +83,8 @@ vi.mock('../../../maker-ipc/botCanonicalSessionEnsure.js', () => ({
     m.ensure ? m.ensure(botId) : Promise.resolve({ ok: true, sessionId: 'session-1' }),
 }));
 vi.mock('../../../voice-conversation/lease.js', () => ({
-  hasVoiceConversationLease: () => false,
+  hasVoiceConversationLease: () => m.conversationLease,
+  isVoiceConversationSleeping: () => m.conversationSleeping,
 }));
 vi.mock('../../../companion-cloud/homes.js', () => ({
   companionHomes: {
@@ -187,6 +190,8 @@ describe('WakeWordService', () => {
     m.detected = null;
     m.focus.mockClear();
     m.mainWindow = null;
+    m.conversationLease = false;
+    m.conversationSleeping = false;
     m.logInfo.mockClear();
     m.logWarn.mockClear();
     m.engineStartError = null;
@@ -381,6 +386,25 @@ describe('WakeWordService', () => {
 
     expect(m.focus).not.toHaveBeenCalled();
     expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+  });
+
+  it('blocks hotwords during an active call but allows local detection while that call sleeps', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(service.getStatus().listening).toBe(true);
+
+    m.conversationLease = true;
+    m.conversationSleeping = false;
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
+
+    m.conversationSleeping = true;
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(true);
   });
 
   it('cancels the delayed detection retry when capture pauses before the main window is ready', async () => {

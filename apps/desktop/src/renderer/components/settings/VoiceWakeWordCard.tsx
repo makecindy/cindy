@@ -14,15 +14,19 @@ import { voiceInputSettings } from './VoiceInputSection.settings-search';
 
 interface VoiceWakeWordCardProps {
   enabled: boolean;
+  continuousMode?: boolean;
   sensitivity?: WakeWordSensitivity;
   onEnabledChange: (enabled: boolean) => void;
+  onContinuousModeChange: (enabled: boolean) => void;
   onSensitivityChange: (sensitivity: WakeWordSensitivity) => void;
 }
 
 export function VoiceWakeWordCard({
   enabled,
+  continuousMode,
   sensitivity,
   onEnabledChange,
+  onContinuousModeChange,
   onSensitivityChange,
 }: VoiceWakeWordCardProps) {
   const { t } = useTranslation();
@@ -67,6 +71,24 @@ export function VoiceWakeWordCard({
             />
           }
         />
+        {enabled && supported ? (
+          <SettingsRow
+            title={
+              <span id={voiceInputSettings.wakeWordContinuousMode.targetId}>
+                {t(voiceInputSettings.wakeWordContinuousMode.titleKey)}
+              </span>
+            }
+            hint={t(voiceInputSettings.wakeWordContinuousMode.descriptionKey)}
+            trailing={
+              <Switch
+                data-setting-id={voiceInputSettings.wakeWordContinuousMode.id}
+                checked={continuousMode === true}
+                onCheckedChange={(next) => onContinuousModeChange(next)}
+                aria-label={t('settings.voiceInput.wakeWord.continuous.ariaLabel')}
+              />
+            }
+          />
+        ) : null}
         {enabled && supported ? (
           <SettingsRow
             title={t('settings.voiceInput.wakeWord.sensitivity.label')}

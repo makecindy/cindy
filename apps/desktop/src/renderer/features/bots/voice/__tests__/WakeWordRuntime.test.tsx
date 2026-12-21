@@ -7,7 +7,12 @@ import type { VoiceCallStatus } from '../../../../../shared/voiceConversation';
 import type { WakeWordDetection } from '../../../../../shared/wakeWordIpc';
 import { WakeWordRuntime } from '../WakeWordRuntime';
 import { readVoiceCallConfiguration } from '../voiceConfiguration';
-import { sendVoiceCallCommand, useVoiceCallSlot, useVoiceCallStatus } from '../voiceCallStore';
+import {
+  getVoiceCallStatus,
+  sendVoiceCallCommand,
+  useVoiceCallSlot,
+  useVoiceCallStatus,
+} from '../voiceCallStore';
 import { toast } from '@/lib/toast';
 
 const wake = vi.hoisted(() => ({
@@ -31,6 +36,7 @@ const wake = vi.hoisted(() => ({
 }));
 
 vi.mock('../voiceCallStore', () => ({
+  getVoiceCallStatus: vi.fn(() => null),
   sendVoiceCallCommand: vi.fn(async () => true),
   useVoiceCallSlot: vi.fn(() => null),
   useVoiceCallStatus: vi.fn(() => null),
@@ -129,6 +135,7 @@ beforeEach(() => {
   wake.reportTiming.mockClear();
   wake.sendAudio.mockClear();
   vi.mocked(sendVoiceCallCommand).mockClear();
+  vi.mocked(getVoiceCallStatus).mockReturnValue(null);
   vi.mocked(toast.warning).mockClear();
   vi.mocked(useVoiceCallSlot).mockReturnValue(null);
   vi.mocked(useVoiceCallStatus).mockReturnValue(null);
@@ -738,5 +745,87 @@ describe('WakeWordRuntime', () => {
       expect.objectContaining({ sessionId: detection.sessionId, startAccepted: true }),
     );
     expect(wake.reportTiming.mock.calls[0][0].connectedAt).toBeUndefined();
+  });
+
+  it('warns instead of switching when another active call is not sleeping', async () => {
+    vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('listening'));
+    vi.mocked(getVoiceCallStatus).mockReturnValue(makeCallStatus('listening'));
+    renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    expect(toast.warning).toHaveBeenCalledWith('bots.wakeWord.errors.busy');
+    expect(sendVoiceCallCommand).not.toHaveBeenCalled();
+    expect(screen.getByTestId('path').textContent).toBe('/');
+  });
+
+  it('resumes the same companion call when it is sleeping', async () => {
+    const sleeping = makeCallStatus('sleeping');
+    vi.mocked(useVoiceCallStatus).mockReturnValue(sleeping);
+    vi.mocked(getVoiceCallStatus).mockReturnValue(sleeping);
+    const view = renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    expect(screen.getByTestId('path').textContent).toBe('/bots/bot-1/session/session-1');
+    expect(sendVoiceCallCommand).toHaveBeenCalledExactlyOnceWith({
+      type: 'resume',
+      sessionId: 'session-1',
+    });
+    expect(sendVoiceCallCommand).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'start' }),
+    );
+
+    await act(async () => {
+      vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('listening'));
+      rerenderRuntime(view);
+    });
+    expect(wake.reportTiming).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: detection.sessionId,
+        connectedAt: expect.any(Number),
+      }),
+    );
+  });
+
+  it('ends a sleeping call for another companion and starts the detected one after it closes', async () => {
+    const otherSleeping = makeCallStatus('sleeping', {
+      bot: { id: 'bot-2', name: '小红', kind: 'companion' },
+      sessionId: 'session-2',
+      callId: 'call-2',
+    });
+    vi.mocked(useVoiceCallStatus).mockReturnValue(otherSleeping);
+    vi.mocked(getVoiceCallStatus).mockReturnValue(otherSleeping);
+    const view = renderRuntime();
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    expect(sendVoiceCallCommand).toHaveBeenCalledExactlyOnceWith({
+      type: 'end',
+      sessionId: 'session-2',
+    });
+
+    vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());
+    await act(async () => {
+      rerenderRuntime(view);
+    });
+    expect(sendVoiceCallCommand).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'start' }),
+    );
+
+    vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('listening', { open: false }));
+    vi.mocked(getVoiceCallStatus).mockReturnValue(null);
+    await act(async () => {
+      rerenderRuntime(view);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(vi.mocked(sendVoiceCallCommand).mock.calls.map((call) => call[0].type)).toEqual(['end', 'start']);
+    expect(sendVoiceCallCommand).toHaveBeenLastCalledWith({
+      type: 'start',
+      sessionId: 'session-1',
+      bot: { id: 'bot-1', name: '小明', kind: 'companion' },
+    });
   });
 });
