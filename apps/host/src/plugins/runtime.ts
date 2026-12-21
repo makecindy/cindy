@@ -759,6 +759,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       holdCall: (id: string, callId: string, budgetMs: number) => dispatcher.holdCall(id, callId, budgetMs),
       releaseCall: (id: string, callId: string) => dispatcher.releaseCall(id, callId),
     } } : {}),
+    ...(options.cindyVideos?.mediaRequests ? { mediaRequests: options.cindyVideos.mediaRequests } : {}),
     ...(options.cindySearch ? { search: {
       ...options.cindySearch,
       claims: {
