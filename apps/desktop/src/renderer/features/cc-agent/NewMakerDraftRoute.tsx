@@ -372,7 +372,8 @@ import {
   getGhostMediaHandoverFromDataTransfer,
 } from '@/cindy-brain/ghostMediaHandover';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
-import { classifyUnclassifiedDroppedItems, getDroppedFileItems } from '@/lib/fileDrop';
+import { useClassifyDroppedItems } from '@/hooks/useClassifyDroppedItems';
+import { getDroppedFileItems } from '@/lib/fileDrop';
 import { createLogger } from '@/lib/logger';
 import { isDraftRemoteAccessDenied } from './draftRemoteAccessDenied';
 import { getRemoteWorkingDirErrorMessage } from './remoteWorkingDirErrors';
@@ -1122,6 +1123,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const effectiveRemoteHostId = draft.remoteHostId;
   const isRemoteProjectDraft = effectiveWorkingDir != null && effectiveRemoteHostId != null;
   const effectiveDeviceLinkDeviceId = draft.deviceLinkDeviceId ?? undefined;
+  const classifyDrop = useClassifyDroppedItems({
+    draftKey: NEW_MAKER_DRAFT_KEY,
+    deviceId: effectiveDeviceLinkDeviceId,
+    remoteHostId: effectiveRemoteHostId,
+  });
   useEffect(() => {
     if (!effectiveDeviceLinkDeviceId || NEW_MAKER_DRAFT_KEY.startsWith('remote-create-draft-')) return;
     return watchRemoteComposerDraft(effectiveDeviceLinkDeviceId, COMPOSER_DRAFT_NEW_SESSION_KEY);
@@ -9978,11 +9984,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             attachmentState.addFiles(droppedItems.files);
           }
           if (droppedItems.unclassified.length > 0) {
-            void classifyUnclassifiedDroppedItems(droppedItems.unclassified, {
-              getFilePath: (file) => window.electronAPI.getFilePath(file),
-              classifyPath: (path) =>
-                window.electronAPI.localDb.sessionShare.classifyPath({ path }),
-            }).then(({ files }) => {
+            void classifyDrop(droppedItems.unclassified, ({ files }) => {
               if (files.length > 0) attachmentState.addFiles(files);
             });
           }

@@ -129,11 +129,8 @@ import {
   type BrowserCommentDraftItem,
 } from '@/lib/browserComments';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
-import {
-  classifyUnclassifiedDroppedItems,
-  getDroppedFileItems,
-  type DroppedFileItems,
-} from '@/lib/fileDrop';
+import { useClassifyDroppedItems } from '@/hooks/useClassifyDroppedItems';
+import { getDroppedFileItems, type DroppedFileItems } from '@/lib/fileDrop';
 import {
   getDraft as getComposerDraft,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
@@ -1379,6 +1376,13 @@ export function ChatInput({
     restoreFiles,
     clearFiles,
   } = attachmentState;
+  const classifyDrop = useClassifyDroppedItems({
+    draftKey: storageKey,
+    sessionId,
+    deviceId: deviceLinkDeviceId,
+    remoteHostId,
+    queueId: queueEditingClientId,
+  });
   const latestAttachmentsRef = useRef(attachments);
   latestAttachmentsRef.current = attachments;
   const [browserComments, setBrowserComments] = useState<BrowserCommentDraftItem[]>([]);
@@ -8956,11 +8960,7 @@ export function ChatInput({
               const droppedItems = getDroppedFileItems(e.dataTransfer);
               attachDroppedItems(droppedItems);
               if (droppedItems.unclassified.length > 0) {
-                void classifyUnclassifiedDroppedItems(droppedItems.unclassified, {
-                  getFilePath: (file) => window.electronAPI.getFilePath(file),
-                  classifyPath: (path) =>
-                    window.electronAPI.localDb.sessionShare.classifyPath({ path }),
-                }).then(attachDroppedItems);
+                void classifyDrop(droppedItems.unclassified, attachDroppedItems);
               }
             }}
           >

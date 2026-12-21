@@ -509,11 +509,8 @@ import {
   getGhostMediaHandoverFromDataTransfer,
 } from '@/cindy-brain/ghostMediaHandover';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
-import {
-  classifyUnclassifiedDroppedItems,
-  getDroppedFileItems,
-  type DroppedFileItems,
-} from '@/lib/fileDrop';
+import { useClassifyDroppedItems } from '@/hooks/useClassifyDroppedItems';
+import { getDroppedFileItems, type DroppedFileItems } from '@/lib/fileDrop';
 import { getCollaborationStartErrorMessage, hasWorkerProjectFields } from './collaborationErrors';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy, resolveRemoteFirstTeamDevice } from './collabEntryPolicy';
@@ -1663,6 +1660,13 @@ function CCAgentSessionContent({
     return watchRemoteComposerDraft(remoteDeviceId, sessionId);
   }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp, viewVisible, dataOwnerGeneration]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
+  const classifyDrop = useClassifyDroppedItems({
+    draftKey: composerDraftKey,
+    sessionId,
+    deviceId: rightSidebarDeviceLinkDeviceId,
+    remoteHostId: session?.remoteHostId,
+    queueId: activeQueueComposerEdit?.clientId,
+  });
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
   const isCurrentQueueComposerEdit = useCallback(
@@ -7335,11 +7339,7 @@ function CCAgentSessionContent({
           const droppedItems = getDroppedFileItems(e.dataTransfer);
           attachDroppedItems(droppedItems);
           if (droppedItems.unclassified.length > 0) {
-            void classifyUnclassifiedDroppedItems(droppedItems.unclassified, {
-              getFilePath: (file) => window.electronAPI.getFilePath(file),
-              classifyPath: (path) =>
-                window.electronAPI.localDb.sessionShare.classifyPath({ path }),
-            }).then(attachDroppedItems);
+            void classifyDrop(droppedItems.unclassified, attachDroppedItems);
           }
         }}
       >

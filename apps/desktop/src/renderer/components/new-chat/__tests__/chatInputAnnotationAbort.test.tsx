@@ -60,6 +60,7 @@ const h = vi.hoisted(() => ({ t: (key: string) => key, confirm: vi.fn(), editor:
   listAgentSkills: vi.fn(),
   localProviders: [] as ProviderView[],
   uploadChatFolder: vi.fn(),
+  classifyPath: vi.fn(),
   cacheImageFromBuffer: vi.fn(),
   atPanelStandin: false,
   realSlashPalette: false,
@@ -160,6 +161,7 @@ const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
+  if (key === 'classifyPath') return h.classifyPath;
   if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
   if (key === 'getFilePath') return (file: File) => file.name === 'shot.png' ? '' : file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
   if (key === 'listAgentSkills') return h.listAgentSkills;
@@ -191,6 +193,7 @@ const annotatedImage: AttachedFile = {
 
 beforeEach(() => {
   h.uploadChatFolder.mockReset();
+  h.classifyPath.mockReset();
   h.cacheImageFromBuffer.mockReset().mockResolvedValue(undefined);
   h.listAgentSkills.mockReset().mockResolvedValue({ success: true, skills: [] });
   h.localProviders = [];
@@ -425,6 +428,41 @@ it('keeps package, file, mention and task-link drops separate from card resource
   await waitFor(() => expect(target.querySelector('[data-kind="session"]')).not.toBeNull());
   expect(redeemDrag).toHaveBeenCalledTimes(1);
 });
+
+it.each(['unchanged', 'device', 'round-trip', 'queue', 'clear'] as const)(
+  'keeps a delayed native folder drop on its original composer (%s)',
+  async action => {
+    supplyRangeGeometry();
+    const gate = Promise.withResolvers<{ kind: 'directory' }>();
+    h.classifyPath.mockReturnValueOnce(gate.promise);
+    h.uploadChatFolder.mockResolvedValue({ ok: true, path: '/cache/docs.bin', size: 100 });
+    function Composer({ device = 'original', queueId = 'first' }: { device?: string; queueId?: string }) {
+      const attachmentState = useAttachments(undefined, 'composer-regression');
+      return <ChatInput draftKey="composer-regression" deviceLinkDeviceId={device}
+        sessionId="remote-folder-session" queueEditingClientId={queueId}
+        attachmentState={attachmentState} hideRuntimeControls showFolderPicker={false}
+        disableAutofocus onSend={vi.fn()} />;
+    }
+    const view = render(<Composer />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    const target = h.editor!.view.dom.closest('[data-split-group-composer-drop-target]')!;
+    const file = new File([], 'docs');
+    fireEvent.drop(target, { dataTransfer: {
+      types: ['Files'], items: [], files: [file], getData: () => '',
+    } });
+    expect(h.classifyPath).toHaveBeenCalledExactlyOnceWith({ path: '/controller/docs' });
+    if (action === 'queue') view.rerender(<Composer queueId="second" />);
+    if (action === 'device' || action === 'round-trip') view.rerender(<Composer device="other" />);
+    if (action === 'unchanged' || action === 'round-trip') view.rerender(<Composer />);
+    if (action === 'clear') clearDraft('composer-regression');
+    await act(async () => gate.resolve({ kind: 'directory' }));
+    if (action === 'unchanged') {
+      expect(h.uploadChatFolder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'original', file }));
+    } else {
+      expect(h.uploadChatFolder).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it('offers the task directory picker just before project settings in the + menu', async () => {
   const openSettings = vi.fn();
