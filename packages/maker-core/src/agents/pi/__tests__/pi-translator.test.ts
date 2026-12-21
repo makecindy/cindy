@@ -747,6 +747,34 @@ describe('pi translator', () => {
     ]);
   });
 
+  it('extracts the readable provider detail from a whitespace-delimited 400 envelope', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [],
+        stopReason: 'error',
+        errorMessage: '400 {"error":{"type":"invalid_request_error","message":"image input exceeds the request body limit"}}',
+        usage: { input: 0, output: 0 },
+      },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.filter((event) => event.type === 'error')).toEqual([
+      expect.objectContaining({
+        source: 'pi',
+        data: expect.objectContaining({
+          errorStatus: 400,
+          message: '400: image input exceeds the request body limit',
+          sdkError: '400 {"error":{"type":"invalid_request_error","message":"image input exceeds the request body limit"}}',
+        }),
+      }),
+    ]);
+  });
+
   it.each([131064, 1000, undefined])('preserves normalized Pi reasoning usage (%s) without double counting', (reasoning) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

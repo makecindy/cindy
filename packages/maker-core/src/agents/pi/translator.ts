@@ -784,18 +784,58 @@ function isPiAbortedRequest(error: string): boolean {
   return /^Request was aborted[.!]?$/i.test(error.trim());
 }
 
-function isPiInvalidRequestEnvelope(rawError: string): boolean {
-  if (!rawError.startsWith('400:')) return false;
+function piErrorEnvelope(rawError: string): { status: number; body: Record<string, unknown> } | undefined {
+  const match = /^\s*(\d{3})\s*(?::|\s)\s*(\{[\s\S]*\})\s*$/.exec(rawError);
+  if (!match) return undefined;
   try {
-    const body = JSON.parse(rawError.slice(4));
-    if (body?.type === 'invalid_request_error') return true;
-    const upstream = typeof body?.message === 'string' && !body.error
-      ? JSON.parse(body.message)
-      : body;
-    return upstream?.error?.type === 'invalid_request_error';
+    const body = JSON.parse(match[2]);
+    return body && typeof body === 'object' && !Array.isArray(body)
+      ? { status: Number(match[1]), body: body as Record<string, unknown> }
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+function piErrorMessageFromBody(body: unknown, depth = 0): string | undefined {
+  if (depth > 2 || !body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  const row = body as Record<string, unknown>;
+  const error = row.error && typeof row.error === 'object' && !Array.isArray(row.error)
+    ? row.error as Record<string, unknown>
+    : undefined;
+  for (const candidate of [error?.message, row.message, error?.detail, row.detail]) {
+    if (typeof candidate !== 'string') continue;
+    const text = candidate.trim();
+    if (!text) continue;
+    if (text.startsWith('{')) {
+      try {
+        const nested = piErrorMessageFromBody(JSON.parse(text), depth + 1);
+        if (nested) return nested;
+      } catch {
+      }
+    }
+    return text;
+  }
+  return error ? piErrorMessageFromBody(error, depth + 1) : undefined;
+}
+
+function piWhitespace400ErrorDetail(rawError: string): string | undefined {
+  if (!/^\s*400\s+\{/.test(rawError)) return undefined;
+  const envelope = piErrorEnvelope(rawError);
+  const detail = envelope?.status === 400 ? piErrorMessageFromBody(envelope.body) : undefined;
+  return detail ? '400: ' + detail : undefined;
+}
+
+function isPiInvalidRequestEnvelope(rawError: string): boolean {
+  const envelope = piErrorEnvelope(rawError);
+  if (!envelope || envelope.status !== 400) return false;
+  if (envelope.body.type === 'invalid_request_error') return true;
+  const upstream = typeof envelope.body.message === 'string' && !envelope.body.error
+    ? (() => {
+        try { return JSON.parse(envelope.body.message as string); } catch { return undefined; }
+      })()
+    : envelope.body;
+  return upstream?.error?.type === 'invalid_request_error';
 }
 
 function isPiConcurrencyLimit(message: string): boolean {
@@ -808,12 +848,13 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
+  const readableError = redactSensitiveText(piWhitespace400ErrorDetail(rawError) ?? rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
     ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
-    message: redactedError,
+    message: readableError,
     sdkError: redactedError,
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(!isSafetyRefusal && signals.usageLimit ? { usageLimit: true } : {}),
