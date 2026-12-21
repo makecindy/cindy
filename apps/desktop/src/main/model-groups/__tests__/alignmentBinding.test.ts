@@ -10,8 +10,8 @@ import { createModelGroupAlignmentRuntime } from '../alignmentSessionCore.js';
 import { evaluateModelGroupBeforeSend, type ModelGroupTurnDecision } from '../turnRouting.js';
 import { readModelGroupsConfigForSelected } from '../store.js';
 import {
-  bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, projectModelGroupSessionBinding,
-  readModelGroupBindingForDispatch, readModelGroupSessionBinding, setModelGroupAlignment,
+  bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, markModelGroupRecoveryTarget,
+  projectModelGroupSessionBinding, readModelGroupBindingForDispatch, readModelGroupSessionBinding, setModelGroupAlignment,
 } from '../sessionBindings.js';
 
 const owner = vi.hoisted(() => ({ file: '', rows: [] as unknown[] }));
@@ -1759,5 +1759,103 @@ describe('persisted alignment', () => {
     expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(accountAKey);
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(pending);
+  });
+
+  it.each([true, false])('does not recover an accountless alignment while its account-reset switch is unexecuted (baseline=%s)', async withBaseline => {
+    const sessionId = `recover-accountless-unexecuted-${withBaseline}`;
+    const sameBase = { agentKind: 'codex' as const, providerId: to.providerId, model: to.model };
+    const accountAKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-a' });
+    expect(bindModelGroupSession(sessionId, selection, accountAKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const pending = { id: 'e'.repeat(64), routeId: selection.id, targetKey };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        ...(withBaseline ? { scheduledModelBaseline: rawBaseline } : {}), permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-a',
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(accountAKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(pending);
+  });
+
+  it('recovers a marked switch when the old scheduled baseline still exists and the plan is gone', async () => {
+    const sessionId = 'recover-marker-baseline';
+    prepare(sessionId);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    expect(clearModelGroupAlignments(selection.id, alignment.id, sessionId)).toBe(1);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      retireScheduledBaseline,
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(retireScheduledBaseline).toHaveBeenCalledWith(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null,
+    }, expect.any(Function));
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBeUndefined();
+  });
+
+  it('does not apply the switch or retire the baseline when the recovery marker cannot be saved', async () => {
+    const sessionId = 'recover-marker-unsaved';
+    prepare(sessionId);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const retireScheduledBaseline = vi.fn(async () => true);
+    fs.chmodSync(path.dirname(owner.file), 0o555);
+    try {
+      const result = await runModelGroupBeforeSend({
+        readSession: async () => ({
+          ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+        }),
+        evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+        applySameEngineRoute: vi.fn(),
+        performCrossSwitch,
+        commitRoutePick: vi.fn(),
+        writeSwitchNote: vi.fn(async () => {}),
+        describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+        usesLocalSubscriptionAccounts: () => true,
+        retireScheduledBaseline,
+        assertRouteCurrent: vi.fn(),
+      }, sessionId, { scheduled: true });
+      expect(result).toEqual({ switched: false });
+      expect(performCrossSwitch).not.toHaveBeenCalled();
+      expect(retireScheduledBaseline).not.toHaveBeenCalled();
+      expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(fromKey);
+      expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(alignment);
+    } finally {
+      fs.chmodSync(path.dirname(owner.file), 0o755);
+    }
   });
 });

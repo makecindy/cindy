@@ -406,14 +406,41 @@ export async function runModelGroupBeforeSend(
         agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
           ? savedScheduledBaseline.agentDeviceId ?? undefined
           : (row.agentDeviceId ?? undefined),
-        accountId: savedScheduledBaseline.accountId ?? undefined,
+        accountId: baselineAccountId,
       }) : undefined;
       const baselineRetargeted = !savedScheduledBaseline || baselineExactKey !== binding.pickedKey;
+      const markedKey = binding.recoveryTargetKey;
+      const markedMatchesLive = !!liveKey && !!markedKey && (markedKey === liveKey
+        || (modelGroupCandidateAccountId(markedKey) === undefined
+          && modelGroupCandidateBaseKey(liveKey) === markedKey));
+      if (liveKey && markedMatchesLive && !binding.alignment) {
+        if (savedScheduledBaseline && row.scheduledModelBaseline) {
+          if (!ports.retireScheduledBaseline) return { switched: false };
+          ports.assertRouteCurrent?.();
+          const retireTarget = {
+            agentKind: liveAgentKind!,
+            providerId: row.providerId ?? '',
+            model: row.model ?? '',
+            agentDeviceId: row.agentDeviceId ?? null,
+          };
+          const retired = ports.assertRouteCurrent
+            ? await ports.retireScheduledBaseline(sessionId, row.scheduledModelBaseline, retireTarget, ports.assertRouteCurrent)
+            : await ports.retireScheduledBaseline(sessionId, row.scheduledModelBaseline, retireTarget);
+          if (!retired) return { switched: false };
+        }
+        if (options.signal?.aborted) return { switched: false };
+        ports.assertRouteCurrent?.();
+        bindModelGroupSession(sessionId, binding.selection, markedKey!, Date.now(), {
+          ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+        });
+        return { switched: false };
+      }
       if (liveKey && baselineRetargeted) {
         const aligned = binding.alignment;
         const alignedMatchesLive = !!aligned && (aligned.targetKey === liveKey
           || (modelGroupCandidateAccountId(aligned.targetKey) === undefined
-            && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey));
+            && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey
+            && liveKey !== binding.pickedKey));
         const baselineAccountKey = savedScheduledBaseline && baselineKey
           ? configuredBaselineKey(
               savedScheduledBaseline,
@@ -422,10 +449,6 @@ export async function runModelGroupBeforeSend(
               row.agentDeviceId,
             )
           : baselineKey;
-        const markedKey = !savedScheduledBaseline ? binding.recoveryTargetKey : undefined;
-        const markedMatchesLive = !!markedKey && (markedKey === liveKey
-          || (modelGroupCandidateAccountId(markedKey) === undefined
-            && modelGroupCandidateBaseKey(liveKey) === markedKey));
         const recoveredKey = savedScheduledBaseline
           ? (baselineRouteMatchesRow ? (alignedMatchesLive ? aligned!.targetKey : baselineAccountKey) : null)
           : (alignedMatchesLive ? aligned!.targetKey : markedMatchesLive ? markedKey! : null);
@@ -682,6 +705,17 @@ export async function runModelGroupBeforeSend(
         agentDeviceId: switchDecision.target.agentDeviceId || undefined,
         accountId: switchDecision.target.accountId,
       });
+      const needsRecoveryMarker = recoveringScheduledBaseline && !!row.scheduledModelBaseline;
+      const recoveryMarkerTarget = needsRecoveryMarker ? targetRouteKey() : undefined;
+      const ensureRecoveryMarker = (): boolean => {
+        if (!needsRecoveryMarker) return true;
+        ports.assertRouteCurrent?.();
+        if (!markModelGroupRecoveryTarget(sessionId, targetRouteKey())) {
+          log.warn('model group recovery target not saved', { sessionId });
+          return false;
+        }
+        return true;
+      };
       const commitRoute = () => {
         if (routeCommitted || modelChoiceCommit) return;
         ports.assertRouteCurrent?.();
@@ -710,6 +744,7 @@ export async function runModelGroupBeforeSend(
         if (switchDecision.target.agentDeviceId && switchDecision.requiresHandoffForWindow) {
           return { switched: false, stopRetry: true };
         }
+        if (!ensureRecoveryMarker()) return { switched: false };
         if (!switchDecision.target.agentDeviceId && ports.pinLocalSource) {
           await ports.pinLocalSource(sessionId, {
             providerId: switchDecision.target.providerId,
@@ -753,6 +788,7 @@ export async function runModelGroupBeforeSend(
           }
         }
       } else {
+        if (!ensureRecoveryMarker()) return { switched: false };
         const deferBootstrap = options.bootstrapAfterSwitch === true && !!ports.bootstrapSwitchedSession;
         const crossRes = await ports.performCrossSwitch({
           ...choiceOptions,
@@ -783,8 +819,13 @@ export async function runModelGroupBeforeSend(
           model: committedModel,
           agentDeviceId: switchDecision.target.agentDeviceId,
         };
-        ports.assertRouteCurrent?.();
-        markModelGroupRecoveryTarget(sessionId, targetRouteKey());
+        if (targetRouteKey() !== recoveryMarkerTarget) {
+          ports.assertRouteCurrent?.();
+          if (!markModelGroupRecoveryTarget(sessionId, targetRouteKey())) {
+            log.warn('model group recovery target not saved', { sessionId });
+            return { switched: false };
+          }
+        }
         const retire = ports.assertRouteCurrent
           ? ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget, ports.assertRouteCurrent)
           : ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget);

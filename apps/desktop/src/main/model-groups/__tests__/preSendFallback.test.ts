@@ -40,6 +40,7 @@ vi.mock('../sessionBindings.js', async (importOriginal) => {
     }),
     readModelGroupBindingForDispatch: vi.fn(async () => bindingsState.binding),
     readModelGroupSessionBinding: vi.fn(() => bindingsState.binding),
+    markModelGroupRecoveryTarget: vi.fn(() => true),
     isModelGroupSessionDetachedForDispatch: vi.fn(async () => bindingsState.detached),
   };
 });
