@@ -568,7 +568,10 @@ export class RemoteDesktopViewerWindows {
           e.connection.target?.deviceId === deviceId &&
           !e.connection.target.handoff &&
           !e.connection.target.screen &&
-          e.connection.activeDisplayId === displayId,
+          (e.connection.activeDisplayId === displayId ||
+            (e.connection.active &&
+              e.connection.isCurrentOwner() &&
+              this.ownsRequestedDisplay(e, displayId))),
       );
       if (!entry) {
         if (this.activeDesktopEntries(deviceId).length >= MAX_MULTI_DISPLAY_WINDOWS) {
@@ -591,16 +594,17 @@ export class RemoteDesktopViewerWindows {
     };
     const current = entry.connection.target;
     const isLive = entry.connection.active && entry.connection.isCurrentOwner();
+    const matchesRequestedDisplay = !displayId || this.ownsRequestedDisplay(entry, displayId);
     const keepActiveWholeDesktop =
       isLive &&
       current?.deviceId === deviceId &&
       !current.handoff &&
-      (!displayId || entry.connection.activeDisplayId === displayId);
+      matchesRequestedDisplay;
     const sameActiveScope =
       isLive &&
       current?.deviceId === deviceId &&
       current.handoff === normalized.handoff &&
-      (!displayId || entry.connection.activeDisplayId === displayId);
+      matchesRequestedDisplay;
     if (!keepActiveWholeDesktop && !sameActiveScope) {
       this.setInputCaptured(entry, false);
       entry.lastGroupSignature = '';
@@ -613,11 +617,39 @@ export class RemoteDesktopViewerWindows {
         const sibling = this.activeDesktopEntries(deviceId, entry)[0]!;
         entry.pendingPlacement = { sourceWindow: sibling.window };
       }
-    } else if (current && normalized.name.trim() && current.name !== normalized.name) {
-      entry.connection.updateTargetName(normalized.name);
+      entry.controller.open(sender);
+    } else {
+      if (current && normalized.name.trim() && current.name !== normalized.name) {
+        entry.connection.updateTargetName(normalized.name);
+      }
+      if (displayId) {
+        this.activateExistingWindow(entry, deviceId, displayId, sender);
+      } else {
+        entry.controller.open(sender);
+      }
+    }
+    if (this.enableSpareReplenish) this.prewarm();
+  }
+  private ownsRequestedDisplay(entry: Entry, displayId: string): boolean {
+    return (
+      entry.connection.activeDisplayIds.includes(displayId) ||
+      entry.ownedDisplayIds?.has(displayId) === true
+    );
+  }
+  private activateExistingWindow(
+    entry: Entry,
+    deviceId: string,
+    displayId: string,
+    sender: WebContents,
+  ): void {
+    if (
+      entry.connection.activeDisplayId !== displayId ||
+      (entry.pendingActivate !== null && entry.pendingActivate.displayId !== displayId)
+    ) {
+      entry.pendingActivate = { displayId, seq: ++this.activateSeq };
+      this.syncPeerGroup(deviceId);
     }
     entry.controller.open(sender);
-    if (this.enableSpareReplenish) this.prewarm();
   }
   private async transferDisplayToWindow(
     sourceEntry: Entry,
@@ -760,12 +792,10 @@ export class RemoteDesktopViewerWindows {
     }
     const existing = group.find(
       (candidate) =>
-        candidate !== sourceEntry &&
-        (candidate.connection.activeDisplayIds.includes(normalizedDisplayId) ||
-          candidate.ownedDisplayIds?.has(normalizedDisplayId) === true),
+        candidate !== sourceEntry && this.ownsRequestedDisplay(candidate, normalizedDisplayId),
     );
     if (existing) {
-      existing.controller.open(event.sender);
+      this.activateExistingWindow(existing, sourceTarget.deviceId, normalizedDisplayId, event.sender);
       return;
     }
     if (group.length >= MAX_MULTI_DISPLAY_WINDOWS) {
@@ -831,9 +861,7 @@ export class RemoteDesktopViewerWindows {
     }
     const sibling = group.find(
       (candidate) =>
-        candidate !== sourceEntry &&
-        (candidate.connection.activeDisplayIds.includes(normalizedDisplayId) ||
-          candidate.ownedDisplayIds?.has(normalizedDisplayId) === true),
+        candidate !== sourceEntry && this.ownsRequestedDisplay(candidate, normalizedDisplayId),
     );
     if (!sibling) return;
     await this.transferDisplayToWindow(sibling, sourceEntry, normalizedDisplayId, event.sender, true);

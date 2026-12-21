@@ -1408,3 +1408,145 @@ it('pushes synchronized preferences to sibling renderers bidirectionally and syn
   });
   expect(call(REMOTE_VIEWER.STATE, win2).preferences.lockOnExit).toBe(true);
 });
+
+it('activates the requested inactive display when reusing a multi-tab sibling window via openDisplay or open', async () => {
+  const sender: any = { id: 104 };
+  let leaseCount = 0;
+  const displays = [
+    { id: 'd1', name: 'Left', width: 1920, height: 1080 },
+    { id: 'd2', name: 'Center', width: 1920, height: 1080 },
+    { id: 'd3', name: 'Right', width: 1920, height: 1080 },
+  ];
+  vi.mocked(remoteInvoke).mockImplementation(async (device, _channel, [req]: any[]) => {
+    fixture.calls.push([device, _channel, [req]]);
+    if (req.op === 'capabilities') {
+      return {
+        ok: true,
+        result: {
+          version: 1,
+          enabled: true,
+          canControl: true,
+          platform: 'win32',
+          multiDisplay: true,
+          displays,
+        },
+      };
+    }
+    if (req.op === 'start') {
+      leaseCount += 1;
+      const display = displays.find((item) => item.id === req.displayId) ?? displays[0];
+      return {
+        ok: true,
+        result: {
+          lease: `lease-${leaseCount}`,
+          display,
+          controlling: true,
+        },
+      };
+    }
+    if (req.op === 'switchDisplay') {
+      const display = displays.find((item) => item.id === req.displayId) ?? displays[0];
+      return {
+        ok: true,
+        result: {
+          lease: req.lease,
+          display,
+          controlling: true,
+          videoKept: true,
+        },
+      };
+    }
+    return { ok: true, result: { ok: true } };
+  });
+
+  manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+  manager.register();
+  manager.open(sender, { deviceId: 'host-3', name: 'Triple-PC' });
+  const win1 = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win1);
+  call(REMOTE_VIEWER.PRESENTED, win1);
+  const state1 = call(REMOTE_VIEWER.STATE, win1);
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'start', displayId: 'd1', multiDisplay: true });
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2', screenX: 1600, screenY: 200 });
+  const win2 = fixture.windows[1];
+  call(REMOTE_VIEWER.READY, win2);
+  call(REMOTE_VIEWER.PRESENTED, win2);
+  const state2 = call(REMOTE_VIEWER.STATE, win2);
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd3', screenX: 2200, screenY: 200 });
+  const win3 = fixture.windows[2];
+  call(REMOTE_VIEWER.READY, win3);
+  call(REMOTE_VIEWER.PRESENTED, win3);
+  const state3 = call(REMOTE_VIEWER.STATE, win3);
+  await call(REMOTE_VIEWER.REQUEST, win3, state3.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win3, state3.generation, { op: 'start', displayId: 'd3', multiDisplay: true });
+
+  win2.getBounds = () => ({ x: 1400, y: 100, width: 1000, height: 700 });
+  const win2Bounds = win2.getBounds();
+  await call(REMOTE_VIEWER.OPEN, win3, {
+    generation: state3.generation,
+    displayId: 'd3',
+    screenX: win2Bounds.x + 120,
+    screenY: win2Bounds.y + 24,
+  });
+  expect(call(REMOTE_VIEWER.STATE, win2).ownedDisplays).toEqual(['d2', 'd3']);
+
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, {
+    op: 'switchDisplay',
+    lease: 'lease-2',
+    displayId: 'd3',
+  });
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, {
+    op: 'switchDisplay',
+    lease: 'lease-2',
+    displayId: 'd2',
+  });
+
+  const beforeSeq = call(REMOTE_VIEWER.STATE, win2).activateDisplaySeq ?? 0;
+  win2.webContents.send.mockClear();
+  win2.focus.mockClear();
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd3' });
+  expect(fixture.windows).toHaveLength(3);
+  expect(call(REMOTE_VIEWER.STATE, win3).active).toBe(false);
+  const afterOpenDisplay = call(REMOTE_VIEWER.STATE, win2);
+  expect(afterOpenDisplay.activateDisplayId).toBe('d3');
+  expect(afterOpenDisplay.activateDisplaySeq).toBeGreaterThan(beforeSeq);
+  expect(
+    win2.webContents.send.mock.calls.some(
+      ([channel, payload]: [string, any]) =>
+        channel === REMOTE_VIEWER.ACTIVE &&
+        payload.activateDisplayId === 'd3' &&
+        payload.activateDisplaySeq === afterOpenDisplay.activateDisplaySeq,
+    ),
+  ).toBe(true);
+  expect(win2.focus).toHaveBeenCalled();
+
+  win2.webContents.send.mockClear();
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
+  const afterOverride = call(REMOTE_VIEWER.STATE, win2);
+  expect(afterOverride.activateDisplayId).toBe('d2');
+  expect(afterOverride.activateDisplaySeq).toBeGreaterThan(afterOpenDisplay.activateDisplaySeq);
+
+  win2.webContents.send.mockClear();
+  win2.focus.mockClear();
+  manager.open(sender, { deviceId: 'host-3', name: 'Triple-PC', displayId: 'd3' });
+  expect(fixture.windows).toHaveLength(3);
+  expect(call(REMOTE_VIEWER.STATE, win3).active).toBe(false);
+  const afterDirectOpen = call(REMOTE_VIEWER.STATE, win2);
+  expect(afterDirectOpen.activateDisplayId).toBe('d3');
+  expect(afterDirectOpen.activateDisplaySeq).toBeGreaterThan(afterOverride.activateDisplaySeq);
+  expect(
+    win2.webContents.send.mock.calls.some(
+      ([channel, payload]: [string, any]) =>
+        channel === REMOTE_VIEWER.ACTIVE &&
+        payload.activateDisplayId === 'd3' &&
+        payload.activateDisplaySeq === afterDirectOpen.activateDisplaySeq,
+    ),
+  ).toBe(true);
+  expect(win2.focus).toHaveBeenCalled();
+});
