@@ -175,6 +175,7 @@ export interface CleanupWindowsDeps {
   resolveTool?: (name: string) => string | null;
   runTool?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptFile, shell: ExecutorShell, budgetMs = 1_500, deps: CleanupWindowsDeps = {}): Promise<boolean> {
@@ -186,14 +187,26 @@ export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptF
     catch { return ''; }
   };
   const resolveTool = deps.resolveTool ?? ((name: string) => siblingGitTool(shell.file, name));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const remaining = (): number => Math.max(0, deadline - now());
   const childPid = child.pid;
   let pgid: number | undefined;
   let bashWinPid: number | undefined;
-  try {
-    const match = /^(\d+)(?:\s+(\d+))?\s*$/.exec(await (deps.readPgidFile ? deps.readPgidFile() : fsp.readFile(path.join(file.dir, '.cindy-pgid'), 'utf8')));
-    if (match) { pgid = Number(match[1]); bashWinPid = match[2] ? Number(match[2]) : undefined; }
-  } catch {}
+  const readPgid = async (): Promise<void> => {
+    try {
+      const match = /^(\d+)(?:\s+(\d+))?\s*$/.exec(await (deps.readPgidFile ? deps.readPgidFile() : fsp.readFile(path.join(file.dir, '.cindy-pgid'), 'utf8')));
+      if (match) { pgid = Number(match[1]); bashWinPid = match[2] ? Number(match[2]) : undefined; }
+    } catch {}
+  };
+  await readPgid();
+  if ((pgid === undefined || bashWinPid === undefined) && child.exitCode === null && child.signalCode === null && remaining() > 0) {
+    const waitUntil = Math.min(deadline, now() + 300);
+    while (pgid === undefined || bashWinPid === undefined) {
+      if (child.exitCode !== null || child.signalCode !== null || now() >= waitUntil || remaining() <= 0) break;
+      await sleep(Math.min(30, waitUntil - now(), remaining()));
+      await readPgid();
+    }
+  }
   let groupValidated = false;
   const winPids = new Set<number>();
   const ps = resolveTool('ps.exe');
@@ -316,14 +329,11 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       let settled = false;
       let stopping = false;
       let timer: NodeJS.Timeout | undefined;
-      let retryTimer: NodeJS.Timeout | undefined;
       let fallbackTimer: NodeJS.Timeout | undefined;
       let stopCleanup: Promise<boolean | void> | undefined;
-      let firstCleanupValidated = false;
       let onAbort: () => void;
       const clearTimers = (): void => {
         if (timer) clearTimeout(timer);
-        if (retryTimer) clearTimeout(retryTimer);
         if (fallbackTimer) clearTimeout(fallbackTimer);
       };
       const onChunk = (chunk: Buffer) => {
@@ -351,23 +361,13 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
         const windowsBash = process.platform === 'win32' && shell.dialect === 'bash';
         const hardDeadline = Date.now() + KILL_GRACE_MS + 500;
         if (windowsBash) {
-          stopCleanup = cleanupWindowsMsysGroup(child, file, shell, Math.max(0, hardDeadline - Date.now())).then((validated) => {
-            firstCleanupValidated = validated;
-            return validated;
-          }).catch(() => false).finally(() => {
+          stopCleanup = cleanupWindowsMsysGroup(child, file, shell, Math.max(0, hardDeadline - Date.now())).catch(() => false).finally(() => {
             if (!settled) terminate(child);
           });
         } else {
           terminate(child);
           stopCleanup = Promise.resolve();
         }
-        retryTimer = setTimeout(() => {
-          if (!settled && !firstCleanupValidated) {
-            const remaining = Math.max(0, hardDeadline - Date.now());
-            if (remaining > 0) stopCleanup = cleanupWindowsMsysGroup(child, file, shell, remaining).catch(() => false);
-          }
-        }, 300);
-        retryTimer.unref?.();
         fallbackTimer = setTimeout(() => {
           if (settled) return;
           try { killTree(child, 'SIGKILL'); } catch {}

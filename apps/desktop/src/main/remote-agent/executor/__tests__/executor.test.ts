@@ -1196,10 +1196,60 @@ describe('raw operations for Pi', () => {
   });
 
   it.runIf(hasWindowsGitBash)('bounds cold-start timeout cleanup', async () => {
+    const m1 = path.join(project, 'cold-start-parent.txt');
+    const m2 = path.join(project, 'cold-start-grandchild.txt');
     const started = Date.now();
-    const result = await runOnce('sleep 10 | cat', { cwd: project, timeoutMs: 100 });
+    const result = await runOnce(windowsPipeline(m1, m2), { cwd: project, timeoutMs: 100 });
     expect(Date.now() - started).toBeLessThan(7_000);
     expect(result).toMatchObject({ timedOut: true, aborted: false });
+    // real-wait: wait past the 2500ms grandchild write delay to verify no descendant survived.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(fs.existsSync(m1)).toBe(false);
+    expect(fs.existsSync(m2)).toBe(false);
+  });
+
+  it.runIf(process.platform === 'win32')('waits for a cold-start PGID before validating and cleaning the group', async () => {
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const { child, file, shell } = windowsCleanupFixture();
+    let reads = 0;
+    const validated = await cleanupWindowsMsysGroup(child, file, shell, 1_500, {
+      readPgidFile: async () => {
+        reads += 1;
+        if (reads === 1) throw new Error('ENOENT');
+        return '1894 5555';
+      },
+      resolveTool: (name) => name,
+      runTool: async (tool, args) => {
+        calls.push({ file: tool, args });
+        return tool === 'ps.exe' ? '1894 1 1894 5555 leader\n2000 1 1894 77777 unrelated' : '';
+      },
+      sleep: async () => undefined,
+    });
+    expect(validated).toBe(true);
+    expect(reads).toBe(2);
+    expect(calls.map((call) => call.file)).toEqual(['ps.exe', 'taskkill', 'kill.exe']);
+    expect(calls[1].args).toContain('9001');
+    expect(calls[1].args).toContain('5555');
+    expect(calls[1].args).toContain('77777');
+  });
+
+  it.runIf(process.platform === 'win32')('fails closed after the cold-start PGID wait expires', async () => {
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const { child, file, shell } = windowsCleanupFixture();
+    let clock = 0;
+    const validated = await cleanupWindowsMsysGroup(child, file, shell, 1_500, {
+      readPgidFile: async () => { throw new Error('ENOENT'); },
+      resolveTool: (name) => name,
+      runTool: async (tool, args) => {
+        calls.push({ file: tool, args });
+        return '';
+      },
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+    });
+    expect(validated).toBe(false);
+    expect(calls.map((call) => call.file)).toEqual(['taskkill']);
+    expect(calls[0].args).toContain('9001');
   });
 
   it.runIf(process.platform === 'win32')('fails closed when MSYS2 PGID ownership cannot be validated', async () => {
