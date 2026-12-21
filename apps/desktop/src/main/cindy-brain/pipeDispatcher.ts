@@ -111,7 +111,7 @@ export function toolNotFoundMessage(
 
 export class GhostPipeDispatcher {
   private readonly pending = new Map<string, PendingCall>();
-  private readonly wakingSharedGuestCalls = new Map<string, Map<symbol, unknown>>();
+  private readonly wakingSharedGuestCalls = new Map<string, Map<symbol, { ownerScopeSnapshot: unknown; runtimeGen?: number }>>();
   private readonly runtimeGenerations = new Map<string, number>();
   private readonly lastRuntimeStates = new Map<string, GhostRuntimeState>();
   private readonly taintedSharedGuestRuntimes = new Map<string, { ownerScopeSnapshot: unknown; runtimeGen: number }>();
@@ -163,10 +163,16 @@ export class GhostPipeDispatcher {
   }
 
   hasPendingSharedGuestCallFor(ghostId: string, isGuestSession?: (sessionId: string) => boolean): boolean {
+    const currentGen = this.runtimeGenerations.get(ghostId) ?? 0;
     const waking = this.wakingSharedGuestCalls.get(ghostId);
     if (waking) {
-      for (const ownerScopeSnapshot of waking.values()) {
-        if (isGhostOwnerScopeUsable(this.deps.ownerScope, ownerScopeSnapshot)) return true;
+      for (const entry of waking.values()) {
+        if (
+          (entry.runtimeGen === undefined || entry.runtimeGen === currentGen) &&
+          isGhostOwnerScopeUsable(this.deps.ownerScope, entry.ownerScopeSnapshot)
+        ) {
+          return true;
+        }
       }
     }
     for (const entry of this.pending.values()) {
@@ -182,7 +188,6 @@ export class GhostPipeDispatcher {
     }
     const tainted = this.taintedSharedGuestRuntimes.get(ghostId);
     if (tainted) {
-      const currentGen = this.runtimeGenerations.get(ghostId) ?? 0;
       if (tainted.runtimeGen !== currentGen) {
         this.taintedSharedGuestRuntimes.delete(ghostId);
       } else if (isGhostOwnerScopeUsable(this.deps.ownerScope, tainted.ownerScopeSnapshot)) {
@@ -282,6 +287,9 @@ export class GhostPipeDispatcher {
     const initialSharedGuest = request.sharedGuest === true
       || (request.sessionId ? isSharedGuestTurnActive(request.sessionId) : false);
     const wakeToken = initialSharedGuest ? Symbol('waking-shared-guest') : undefined;
+    const wakeEntry = wakeToken
+      ? { ownerScopeSnapshot, runtimeGen: undefined as number | undefined }
+      : undefined;
     const releaseWakeToken = () => {
       if (!wakeToken) return;
       const tokens = this.wakingSharedGuestCalls.get(storagePart);
@@ -289,24 +297,38 @@ export class GhostPipeDispatcher {
         this.wakingSharedGuestCalls.delete(storagePart);
       }
     };
-    if (wakeToken) {
-      const tokens = this.wakingSharedGuestCalls.get(storagePart) ?? new Map<symbol, unknown>();
-      tokens.set(wakeToken, ownerScopeSnapshot);
-      this.wakingSharedGuestCalls.set(storagePart, tokens);
-    }
-    const preserveWakeIfRuntimeAlive = (expectedGen?: number) => {
-      if (!wakeToken) return;
-      const currentGen = this.runtimeGenerations.get(storagePart) ?? 0;
-      if (expectedGen !== undefined && currentGen !== expectedGen) return;
-      this.recordTaintedRuntime(storagePart, ownerScopeSnapshot, currentGen);
+    let awakenedGen: number | undefined;
+    const preserveWakeIfRuntimeAlive = () => {
+      if (!wakeToken || awakenedGen === undefined) return;
+      this.recordTaintedRuntime(storagePart, ownerScopeSnapshot, awakenedGen);
     };
     let handedOffToPending = false;
     try {
-      if (this.deps.runtimeStateOf(storagePart) !== 'running') {
+      const stateBeforeSpawn = this.deps.runtimeStateOf(storagePart);
+      if (stateBeforeSpawn !== 'running') {
         this.deps.log?.info('ghost tool waiting for sandbox readiness', {
-          ghostId: storagePart, tool, callId, state: this.deps.runtimeStateOf(storagePart),
+          ghostId: storagePart, tool, callId, state: stateBeforeSpawn,
         });
-        const spawned = await this.deps.spawn(ghost);
+        const genBeforeSpawn = this.runtimeGenerations.get(storagePart) ?? 0;
+        if (wakeToken && wakeEntry) {
+          const tokens = this.wakingSharedGuestCalls.get(storagePart)
+            ?? new Map<symbol, { ownerScopeSnapshot: unknown; runtimeGen?: number }>();
+          tokens.set(wakeToken, wakeEntry);
+          this.wakingSharedGuestCalls.set(storagePart, tokens);
+        }
+        const spawnPromise = this.deps.spawn(ghost);
+        const stateAfterSpawn = this.deps.runtimeStateOf(storagePart);
+        const genAfterSpawn = this.runtimeGenerations.get(storagePart) ?? 0;
+        if (
+          (stateAfterSpawn === 'starting' || stateAfterSpawn === 'running') &&
+          (stateBeforeSpawn !== 'starting' || genAfterSpawn !== genBeforeSpawn)
+        ) {
+          awakenedGen = genAfterSpawn;
+          if (wakeEntry) wakeEntry.runtimeGen = genAfterSpawn;
+        } else {
+          releaseWakeToken();
+        }
+        const spawned = await spawnPromise;
         if (!spawned.ok) {
           return { ok: false, errorCode: 'GHOST_CRASHED', message: `插件启动失败:${spawned.reason}` };
         }

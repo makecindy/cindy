@@ -148,6 +148,101 @@ describe('tool dispatch while a real sandbox is starting', () => {
       expect(vi.getTimerCount()).toBe(0);
       h.runtime.destroyAll();
     });
+
+  it('does not taint a replacement runtime when a guest cold start is replaced while loading, while still tainting a timed-out same-generation cold start', async () => {
+    const loads: Array<{ resolve(): void; reject(error: Error): void }> = [];
+    const v1 = fakeGhost();
+    const v2 = fakeGhost({ manifest: { ...v1.manifest, version: '2.0.0' } });
+    let currentGhost: InstalledGhost = v1;
+    let dispatcher!: GhostPipeDispatcher;
+    const runtime = new GhostRuntime({
+      adapter: {
+        create: () => ({
+          load: () => new Promise<void>((resolve, reject) => loads.push({ resolve, reject })),
+          destroy() {},
+          crashForTest() {},
+          onGone: () => {},
+        }),
+      },
+      isInstallCurrent: ghost => ghost.manifest.version === currentGhost.manifest.version,
+      onStateChanged: (id, state) => dispatcher.onRuntimeState(id, state),
+    });
+    const sent: GhostPipeToolCall[] = [];
+    dispatcher = new GhostPipeDispatcher({
+      getGhost: () => currentGhost,
+      runtimeStateOf: id => runtime.stateOf(id),
+      spawn: g => runtime.spawnForTool(g),
+      sendToGhost: (_id, payload) => { sent.push(payload); return true; },
+    });
+
+    const replacedGuestCall = dispatcher.callGhostTool({
+      ...CALL,
+      sessionId: 'guest-cold-replace',
+      sharedGuest: true,
+    });
+    expect(runtime.stateOf('art')).toBe('starting');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+
+    currentGhost = v2;
+    const replacement = runtime.spawn(v2);
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    expect(await replacedGuestCall).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    loads[1].resolve();
+    await replacement;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.stateOf('art')).toBe('running');
+    expect(sent).toHaveLength(0);
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    runtime.stop('art');
+
+    const ownerStarting = runtime.spawn(v2);
+    expect(runtime.stateOf('art')).toBe('starting');
+    let getGhostOnce = true;
+    const staleDispatcher = new GhostPipeDispatcher({
+      getGhost: () => {
+        if (getGhostOnce) {
+          getGhostOnce = false;
+          return v1;
+        }
+        return v2;
+      },
+      runtimeStateOf: id => runtime.stateOf(id),
+      spawn: g => runtime.spawnForTool(g),
+      sendToGhost: (_id, payload) => { sent.push(payload); return true; },
+    });
+    const refusedStaleGuest = await staleDispatcher.callGhostTool({
+      ...CALL,
+      sessionId: 'guest-refused-stale-install',
+      sharedGuest: true,
+    });
+    expect(refusedStaleGuest).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    expect(staleDispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    loads[2].resolve();
+    await ownerStarting;
+    expect(runtime.stateOf('art')).toBe('running');
+    expect(sent).toHaveLength(0);
+    expect(staleDispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    runtime.stop('art');
+
+    const timedOutGuestCall = dispatcher.callGhostTool({
+      ...CALL,
+      sessionId: 'guest-cold-timeout',
+      sharedGuest: true,
+    });
+    expect(runtime.stateOf('art')).toBe('starting');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await timedOutGuestCall).toMatchObject({ ok: false, errorCode: 'GHOST_CRASHED' });
+    expect(runtime.stateOf('art')).toBe('starting');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+    loads[3].resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.stateOf('art')).toBe('running');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(true);
+    runtime.stop('art');
+    expect(dispatcher.hasPendingSharedGuestCallFor('art', isSharedGuestTurnActive)).toBe(false);
+    runtime.destroyAll();
+  });
 });
 
 describe('mail reader opening intent', () => {
