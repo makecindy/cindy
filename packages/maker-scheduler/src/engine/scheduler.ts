@@ -365,7 +365,9 @@ export const DEFAULT_MAX_CONCURRENT_PRECHECKS = 24;
 
 export const MAX_NEXT_CHECK_AHEAD_MS = 24 * 60 * 60_000;
 
-const SKIPPED_RUN_PRUNE_INTERVAL_MS = 6 * 60 * 60_000;
+const HISTORY_PRUNE_INTERVAL_MS = 6 * 60 * 60_000;
+const EXPIRED_SCHEDULE_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const EXPIRED_SCHEDULE_BATCH_SIZE = 16;
 const SKIPPED_RUN_RETENTION_MS = 8 * 24 * 60 * 60_000;
 const SKIPPED_RUN_KEEP_PER_SCHEDULE = 50;
 
@@ -585,6 +587,8 @@ export class Scheduler extends EventEmitter {
   private readonly maxConcurrentRuns: number;
   private readonly getMaxConcurrentRuns?: () => number;
   private readonly maxConcurrentPrechecks: number;
+  private nextExpiredPruneAt = 0;
+  private expiredPruneBarrier: Promise<void> | undefined;
   private lastSkippedPruneAt = 0;
   private inFlightSkippedPrune = false;
   private readonly runStallMs: number;
@@ -823,6 +827,7 @@ export class Scheduler extends EventEmitter {
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
     this.lifecycleGeneration += 1;
+    this.nextExpiredPruneAt = 0;
     this.pendingExpireWrites.clear();
     this.outstandingRequests.clear();
     this.outstandingOrphans.clear();
@@ -969,6 +974,7 @@ export class Scheduler extends EventEmitter {
     if (this.tickHandle !== tickHandle) return;
     await this.runPreGatePhase('retryPendingReplans', preGateDeadline, () => this.retryPendingReplans(now));
     if (this.tickHandle !== tickHandle) return;
+    this.maybePruneExpiredSchedules(now);
     this.maybePruneOldSkippedRuns(now);
     const due: Schedule[] = [];
     for (const sch of this.activeSchedules.values()) {
@@ -2173,6 +2179,7 @@ export class Scheduler extends EventEmitter {
   private async dispatchRun(id: string, options: RunNowOptions | undefined, automaticRunNow: boolean): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     const runId = this.generateId();
     const manualAdmissionBypass = !automaticRunNow && !options?.deferToCaller;
+    while (this.expiredPruneBarrier) await this.expiredPruneBarrier;
     if (this.stopRequested) {
       if (automaticRunNow) return { runId, deferred: true };
       throw new Error(`scheduler stopped; refusing runNow (scheduleId=${id})`);
@@ -2845,7 +2852,13 @@ export class Scheduler extends EventEmitter {
       ? await this.storage.latestClosureFailure?.(id, ownSession).catch(() => undefined)
       : undefined;
     await this.storage.delete(id);
+    this.forgetDeletedSchedule(id, schedule);
+    return previousFailure;
+  }
+
+  private forgetDeletedSchedule(id: string, schedule?: Schedule): void {
     this.invalidScheduleIds.delete(id);
+    this.schedulesWithKnownCleanCheck.delete(id);
     this.resetPersistentPrecheck(id, { deleteEntry: true });
     const deferralCleared = this.consecutiveDeferrals.delete(id);
     this.consecutivePermissionBlocks.delete(id);
@@ -2855,10 +2868,10 @@ export class Scheduler extends EventEmitter {
     this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
     this.emitScheduleChanged(id, schedule);
-    return previousFailure;
   }
 
   private async serializeScheduleMutation<T>(id: string, mutation: () => Promise<T>): Promise<T> {
+    while (this.expiredPruneBarrier) await this.expiredPruneBarrier;
     const previous = this.scheduleMutationTails.get(id) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -3947,10 +3960,45 @@ export class Scheduler extends EventEmitter {
     return () => this.tryPromotePrecheckToRunning(runId);
   }
 
+  private maybePruneExpiredSchedules(now: number): void {
+    const prune = this.storage.pruneExpiredSchedules;
+    if (!prune || this.passive || !this.started || this.stopRequested || now < this.nextExpiredPruneAt) return;
+    const generation = this.lifecycleGeneration;
+    this.nextExpiredPruneAt = Infinity;
+    const exclude = new Set(this.scheduleMutationTails.keys());
+    for (const attempt of this.inflightAttempts.values()) exclude.add(attempt.scheduleId);
+    const cutoff = now - EXPIRED_SCHEDULE_RETENTION_MS;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    this.expiredPruneBarrier = barrier;
+    void this.runInBackground(async () => {
+      let delay = HISTORY_PRUNE_INTERVAL_MS;
+      try {
+        this.assertMutationAdmitted?.();
+        const ids = await prune.call(this.storage, cutoff, EXPIRED_SCHEDULE_BATCH_SIZE, [...exclude]);
+        if (ids.length >= EXPIRED_SCHEDULE_BATCH_SIZE) delay = 60_000;
+        for (const id of ids) {
+          if (generation !== this.lifecycleGeneration || this.stopRequested) break;
+          this.forgetDeletedSchedule(id);
+        }
+      } catch (error) {
+        this.logger?.warn?.('scheduler: expired schedule cleanup failed', {
+          reason: error instanceof Error ? error.name : 'unknown',
+        });
+      } finally {
+        if (generation === this.lifecycleGeneration) this.nextExpiredPruneAt = this.clock.now() + delay;
+        if (this.expiredPruneBarrier === barrier) this.expiredPruneBarrier = undefined;
+        releaseBarrier();
+      }
+    });
+  }
+
   private maybePruneOldSkippedRuns(now: number): void {
     const prune = this.storage.pruneOldSkippedRuns;
     if (!prune || this.inFlightSkippedPrune) return;
-    if (now - this.lastSkippedPruneAt < SKIPPED_RUN_PRUNE_INTERVAL_MS) return;
+    if (now - this.lastSkippedPruneAt < HISTORY_PRUNE_INTERVAL_MS) return;
     this.lastSkippedPruneAt = now;
     this.inFlightSkippedPrune = true;
     void prune.call(this.storage, now - SKIPPED_RUN_RETENTION_MS, SKIPPED_RUN_KEEP_PER_SCHEDULE)

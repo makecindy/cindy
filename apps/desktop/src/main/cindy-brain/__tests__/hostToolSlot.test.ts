@@ -3556,7 +3556,7 @@ describe('plugin Host tool entry', () => {
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
-      cardDelivery: hostCardDelivery(),
+      cardDelivery: hostCardDelivery(), routineEvents: { stateChanged: noop },
     }).runtime;
     const ghost = fixture().ghost;
     try {

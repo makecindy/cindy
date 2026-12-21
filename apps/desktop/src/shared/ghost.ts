@@ -778,27 +778,32 @@ export interface GhostManualNeeds {
   items: GhostManualItem[];
 }
 
-export function ghostPreviewUrlAllowed(manifest: GhostManifest, rawUrl: string): boolean {
+export function parseGhostPreviewUrl(rawUrl: unknown): URL | null {
   if (
     typeof rawUrl !== 'string' ||
     rawUrl.length === 0 ||
     rawUrl.length > GHOST_PREVIEW_URL_MAX_CHARS
   ) {
-    return false;
+    return null;
   }
-  const hosts = manifest.preview?.hosts ?? [];
-  if (hosts.length === 0) return false;
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
-    return false;
+    return null;
   }
-  if (url.username !== '' || url.password !== '') return false;
+  if (url.username !== '' || url.password !== '') return null;
   const hostname = url.hostname.toLowerCase();
   const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) return false;
-  return hosts.some((pattern) => ghostNetworkHostMatches(pattern, hostname));
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) return null;
+  return url;
+}
+
+export function ghostPreviewUrlAllowed(manifest: GhostManifest, rawUrl: string): boolean {
+  const url = parseGhostPreviewUrl(rawUrl);
+  return url !== null && (manifest.preview?.hosts ?? []).some(
+    (pattern) => ghostNetworkHostMatches(pattern, url.hostname.toLowerCase()),
+  );
 }
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -6499,6 +6504,8 @@ export interface GhostPipePreviewRequest {
   url: string;
   sessionId?: string;
   reuseExisting?: boolean;
+  slot?: string;
+  reload?: boolean;
 }
 
 export type GhostPipePreviewResult =
@@ -7191,6 +7198,7 @@ export type GhostDidEventName =
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
+  | 'did-session-updated'
   | GhostActivityEventName;
 
 export interface GhostEventTurnStartData {
@@ -7240,6 +7248,12 @@ export interface GhostEventSessionData {
   workdir?: string;
 }
 
+export interface GhostEventSessionUpdatedData extends GhostEventSessionData {
+  changes: {
+    title?: string;
+  };
+}
+
 export interface GhostEventThinkingData {
   sessionId: string;
   blockId: string;
@@ -7253,8 +7267,8 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
-  GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventSessionUpdatedData |
+  GhostEventActivityData | GhostTaskEventData | GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
   engine: 'claude-code' | 'codex' | 'pi';

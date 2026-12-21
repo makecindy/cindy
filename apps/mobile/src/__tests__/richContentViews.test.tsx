@@ -124,6 +124,23 @@ it('preserves one video renderer retry after resuming an interrupted load and re
   expect(onStatusChange).toHaveBeenCalledTimes(1);
 });
 
+it('uses the loopback HTTP origin as baseUrl for local audio streams to avoid Android mixed-content blocking', () => {
+  const loopbackUrl = `http://127.0.0.1:41234/${'a'.repeat(43)}`;
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio',
+    mimeType: 'audio/mpeg',
+    url: loopbackUrl,
+  })));
+  expect(state.props.source.baseUrl).toBe('http://127.0.0.1:41234/');
+
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio',
+    mimeType: 'audio/mpeg',
+    url: 'https://fixture.invalid/recording.mp3',
+  })));
+  expect(state.props.source.baseUrl).toBe('https://xdt-maker-mobile.local');
+});
+
 it.each([true, false])('returns to the poster after Android renderer loss (didCrash=%s) until playback is requested', didCrash => {
   act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
   act(() => state.play());
@@ -248,7 +265,7 @@ it('reflows the same formula when reading size changes and restores its measured
   }
 });
 
-it('ignores stale snapshots and invalidates content, theme and width independently', () => {
+it('ignores stale snapshots, invalidates content and theme, and keeps the preview across width changes', () => {
   render('mermaid', 'graph TD; A-->B'); tick(); const old = state.props;
   render('mermaid', 'graph TD; A-->C'); tick();
   message(old, { type: 'mermaid-export', id: 'inline-preview', ok: true, base64: png });
@@ -257,8 +274,12 @@ it('ignores stale snapshots and invalidates content, theme and width independent
   expect(state.live).toBe(0);
   state.dark = true; render('mermaid', 'graph TD; A-->C'); tick(); expect(state.live).toBe(1);
   message(state.props, { type: 'mermaid-export', id: 'inline-preview', ok: true, base64: png });
+  const darkUri = state.image.source.uri;
   act(() => state.layout({ nativeEvent: { layout: { width: 480 } } }));
-  tick(); expect(state.live).toBe(1);
+  tick();
+  expect(state.live).toBe(0);
+  expect(state.imageLive).toBe(1);
+  expect(state.image.source.uri).toBe(darkUri);
 });
 
 it('keeps the live view when snapshots fail or exceed the cache budget, and falls back on image decode failure', () => {

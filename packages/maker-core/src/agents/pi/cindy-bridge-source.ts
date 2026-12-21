@@ -1957,9 +1957,25 @@ function installRuntimeModelControl(pi: any) {
   let dispatched: any;
   let requestFast: boolean | undefined;
   let registered = false;
+  let registeredContextWindow: unknown;
+  let registeredMaxTokens: unknown;
+  const restoreBaseline = (ctx: any): any => {
+    const branch = ctx.sessionManager?.getBranch?.();
+    if (!Array.isArray(branch)) return undefined;
+    for (let index = branch.length - 1; index >= 0; index -= 1) {
+      const entry = branch[index];
+      if (entry?.type !== 'model_change' || typeof entry.provider !== 'string'
+          || entry.provider === provider || typeof entry.modelId !== 'string') continue;
+      const restored = ctx.modelRegistry?.find?.(entry.provider, entry.modelId);
+      if (restored) return restored;
+    }
+    return undefined;
+  };
   const prepare = (ctx: any): Promise<void> | undefined => {
     if (ctx.model?.provider !== provider) {
       baseline = ctx.model;
+    } else if (!baseline) {
+      baseline = restoreBaseline(ctx);
     }
     baselineThinking = ctx.thinkingLevel;
     dispatched = undefined;
@@ -1973,11 +1989,13 @@ function installRuntimeModelControl(pi: any) {
       }
       return;
     }
-    if (!registered) {
+    if (!registered || (baseline && (baseline.contextWindow !== registeredContextWindow
+        || baseline.maxTokens !== registeredMaxTokens))) {
       pi.registerVirtualModel({ provider, id, name: 'Selected task routing',
         thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
         contextWindow: baseline?.contextWindow, maxTokens: baseline?.maxTokens,
         route: async (request: any, routeCtx: any) => {
+          if (!baseline) throw new Error('Selected model is unavailable');
           const response = await runtimeModelControl(routeCtx, {
             phase: 'select', provider: baseline.provider, model: baseline.id,
             thinkingLevel: request.thinkingLevel,
@@ -1991,6 +2009,8 @@ function installRuntimeModelControl(pi: any) {
         },
       });
       registered = true;
+      registeredContextWindow = baseline?.contextWindow;
+      registeredMaxTokens = baseline?.maxTokens;
     }
     const router = ctx.modelRegistry.find(provider, id);
     if (!router) throw new Error('Model request routing is unavailable');
@@ -3576,7 +3596,13 @@ class CindyMcpGateway {
     }
   }
 
+  private disposed = false;
+
   add(serverName: string, client: McpHttpClient, tools: any[], displayName?: string): void {
+    if (this.disposed) {
+      try { void client.close(); } catch { }
+      return;
+    }
     const previous = this.clients.get(serverName);
     const resolvedDisplayName = mcpServerDisplayName(serverName, displayName, client.serverInfoName);
     this.serverDisplayNames.set(serverName, resolvedDisplayName);
@@ -3621,10 +3647,12 @@ class CindyMcpGateway {
   }
 
   registerReconnect(serverName: string, connect: () => Promise<{ client: McpHttpClient; tools: any[]; displayName?: string }>): void {
+    if (this.disposed) return;
     this.reconnectors.set(serverName, connect);
   }
 
   remove(serverName: string): void {
+    if (this.disposed) return;
     const previous = this.clients.get(serverName);
     this.clients.delete(serverName);
     if (previous) void previous.close();
@@ -3636,6 +3664,20 @@ class CindyMcpGateway {
     this.unavailableServers.delete(serverName);
     this.innerListingCache.delete(serverName);
     this.serverDisplayNames.delete(serverName);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const client of this.clients.values()) {
+      try { void client.close(); } catch { }
+    }
+    this.clients.clear();
+    this.tools.clear();
+    this.reconnectors.clear();
+    this.reconnecting.clear();
+    this.unavailableServers.clear();
+    this.innerListingCache.clear();
+    this.serverDisplayNames.clear();
   }
 
   private needsRecovery(serverName: string): boolean {
@@ -5223,7 +5265,7 @@ export default async function cindyBridge(piApi: any) {
         const raw = await ctx.ui.input('cindy:provider-refresh', JSON.stringify({ nonce }));
         let inspect = false;
         let toolRequest;
-        let mcpSync: { token?: string; servers?: McpServerRef[] } | undefined;
+        let mcpSync: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean } | undefined;
         let mcpSyncEnv: Record<string, string> | undefined;
         try {
           const request = JSON.parse(raw);
@@ -5267,6 +5309,12 @@ export default async function cindyBridge(piApi: any) {
           code ? { nonce, ok: false, code } : { nonce, ok: true, runtimeSettings },
         ));
       } catch { /* A missing receipt forces the host to retire this process. */ }
+    },
+  });
+  pi.registerCommand('cindy-runtime-settings-reload', {
+    description: 'Cindy internal native compaction settings reload',
+    handler: async (_args: string, ctx: any) => {
+      await ctx.reload();
     },
   });
   const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
@@ -5611,7 +5659,7 @@ export default async function cindyBridge(piApi: any) {
     googleMergeRejectedRecovery = filtered.googleMerge;
     return { messages: filtered.messages };
   });
-  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
+  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
   const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
@@ -6390,6 +6438,7 @@ export default async function cindyBridge(piApi: any) {
           delete process.env[oldKey];
           mcpRemoteSecretEnvNames.delete(oldKey);
         }
+        process.env.CINDY_PI_SECRET_ENV_NAMES = JSON.stringify([...SECRET_ENV_NAMES]);
         const nextToken = typeof nextCfg.token === 'string' ? nextCfg.token : '';
         const rawServers = Array.isArray(nextCfg.servers) ? nextCfg.servers : [];
         const deduped: McpServerRef[] = [];
@@ -6405,6 +6454,13 @@ export default async function cindyBridge(piApi: any) {
           mcpServerFingerprints.delete(existingName);
           mcpTrackedServerNames.delete(existingName);
         }
+        const nextBotMemoryFacade = typeof nextCfg.botMemoryFacade === 'boolean'
+          ? nextCfg.botMemoryFacade : cfg.botMemoryFacade === true;
+        process.env.CINDY_PI_MCP_BRIDGE = JSON.stringify({
+          token: nextToken,
+          servers: deduped,
+          ...(nextBotMemoryFacade ? { botMemoryFacade: true } : {}),
+        });
         const failedServers: string[] = [];
         await Promise.all(deduped.map(async (server) => {
           const fp = serverDescriptorFingerprint(server, nextToken);
@@ -6414,6 +6470,9 @@ export default async function cindyBridge(piApi: any) {
         }));
         return { failedServers };
       };
+      pi.on('session_shutdown', () => {
+        mcpGateway.dispose();
+      });
       console.error('[cindy-bridge] MCP gateway ready (' + mcpGateway.size + ' tools; companion facade=' + (cfg.botMemoryFacade === true) + ')');
     } catch (err) {
       console.error('[cindy-bridge] MCP gateway registration failed: ' + String(err));

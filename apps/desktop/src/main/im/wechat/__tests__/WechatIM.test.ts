@@ -170,6 +170,146 @@ describe('WechatIM host boundary', () => {
     }
   });
 
+  it('keeps a re-authorization attempt alive while the old binding keeps receiving inbound batches', async () => {
+    const { transport, db, testHost } = restoredConnection(() => 0);
+    let batches = 0;
+    vi.mocked(transport.poll).mockImplementation(async (_cursor, signal) => {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 5);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        }, { once: true });
+      });
+      batches += 1;
+      return {
+        cursor: `inbound-${batches}`,
+        messages: [{ messageId: `m-${batches}`, senderId: 'peer', contextToken: `ctx-${batches}`, text: `hi ${batches}`, media: [] }],
+      };
+    });
+    vi.mocked(db.tx).mockImplementation((async (name: string) => name === 'wechatCommitPollBatch'
+      ? { committed: true, insertedTaskIds: [], duplicateTaskIds: [], rejectedTaskIds: [] }
+      : null) as DbClient['tx']);
+    const confirmed = Promise.withResolvers<void>();
+    const authTransport = {
+      beginAuthorization: vi.fn(async () => ({ id: 'challenge', qrCodeUrl: 'https://ilinkai.weixin.qq.com/qr/first', createdAt: 1 })),
+      waitAuthorization: vi.fn(async (_challenge: unknown, signal: AbortSignal) => {
+        await Promise.race([confirmed.promise, new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))]);
+        throw new WechatIlinkError('ABORTED', 'cancelled', false);
+      }),
+    } as unknown as WechatTransport;
+    const im = new WechatIM(deps({
+      host: testHost,
+      getDbClient: () => db,
+      createTransport: ({ credentials }) => (credentials ? transport : authTransport),
+    }));
+    im.attachTurnRuntime({
+      runner: { companionBotIdFor: () => undefined, stopActiveTurn: vi.fn() },
+      repo: { findActiveSession: async () => ({ id: 'session-peer' }) },
+    } as never);
+    const phases: string[] = [];
+    vi.mocked(testHost.ipc.broadcast).mockImplementation((channel, payload) => {
+      if (channel === 'wechatBot:state-changed') phases.push((payload as { phase: string }).phase);
+    });
+    try {
+      await im.init();
+      await vi.waitFor(() => expect(batches).toBeGreaterThanOrEqual(2));
+      expect(im.getState().phase).toBe('connected');
+      phases.length = 0;
+      expect(await im.authorize()).toEqual({ started: true });
+      await vi.waitFor(() => expect(authTransport.waitAuthorization).toHaveBeenCalled());
+      const before = batches;
+      await vi.waitFor(() => expect(batches).toBeGreaterThanOrEqual(before + 4));
+      expect(im.getState().phase).toBe('waiting_confirmation');
+      expect(phases[0]).toBe('authorizing');
+      expect(phases).not.toContain('connected');
+      im.cancelAuthorization();
+      expect(im.getState().phase).toBe('connected');
+      const after = batches;
+      await vi.waitFor(() => expect(batches).toBeGreaterThan(after));
+      expect(phases.at(-1)).toBe('connected');
+    } finally {
+      confirmed.resolve();
+      await im.dispose();
+    }
+  });
+
+  it('does not restore an old binding needs_reauth onto the replacement binding after a later authorization is cancelled', async () => {
+    let active = 'epoch';
+    const credentials = { bindingEpoch: 'epoch', botToken: 'test-token', ilinkBotId: 'wechat-bot',
+      userId: 'owner', baseUrl: 'https://ilinkai.weixin.qq.com', boundAt: 1 };
+    const testHost = host({ secretRead: (name) => name === 'wechat_data_key_v1'
+      ? Buffer.alloc(32, 3).toString('base64') : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null });
+    const db = fakeDb({
+      query: vi.fn(async () => []),
+      queryOne: vi.fn(async (sql: string) => sql.includes('FROM wechat_sync_state')
+        ? { bindingEpoch: active, cursor: '' } : sql.includes('COUNT(*)') ? { count: 0 } : undefined) as DbClient['queryOne'],
+      tx: vi.fn(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'wechatActivateBindingEpoch') {
+          const previousActiveEpoch = active;
+          active = String(args.bindingEpoch);
+          return { activated: true, previousActiveEpoch, activeBindingEpoch: active };
+        }
+        if (name === 'wechatCloseBindingEpoch') return { closed: true };
+        if (name === 'wechatUnbindCleanup') return { deletedTasks: 0, deletedMediaRefs: 0, filePaths: [] };
+        return null;
+      }) as DbClient['tx'],
+    });
+    const expire = Promise.withResolvers<void>();
+    const oldLive = blockingLiveTransport();
+    vi.mocked(oldLive.poll).mockImplementationOnce(async () => {
+      await expire.promise;
+      throw new WechatIlinkError('AUTH_EXPIRED', 'expired', false);
+    });
+    const newLive = blockingLiveTransport();
+    const confirm = Promise.withResolvers<WechatCredentials>();
+    const firstAuth = {
+      beginAuthorization: vi.fn(async () => ({ id: 'first', qrCodeUrl: 'https://ilinkai.weixin.qq.com/qr/first', createdAt: 1 })),
+      waitAuthorization: vi.fn(async () => confirm.promise),
+    } as unknown as WechatTransport;
+    const secondAuth = {
+      beginAuthorization: vi.fn(async () => ({ id: 'second', qrCodeUrl: 'https://ilinkai.weixin.qq.com/qr/second', createdAt: 2 })),
+      waitAuthorization: vi.fn(async (_challenge: unknown, signal: AbortSignal) => {
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        throw new WechatIlinkError('ABORTED', 'cancelled', false);
+      }),
+    } as unknown as WechatTransport;
+    const live = [oldLive, newLive];
+    const auth = [firstAuth, secondAuth];
+    const im = new WechatIM(deps({
+      host: testHost,
+      getDbClient: () => db,
+      createTransport: ({ credentials: bound }) => (bound ? live.shift()! : auth.shift()!),
+    }));
+    let broadcasts = 0;
+    vi.mocked(testHost.ipc.broadcast).mockImplementation((channel) => {
+      if (channel === 'wechatBot:state-changed') broadcasts += 1;
+    });
+    try {
+      await im.init();
+      expect(im.getState().phase).toBe('connected');
+      expect(await im.authorize()).toEqual({ started: true });
+      await vi.waitFor(() => expect(firstAuth.waitAuthorization).toHaveBeenCalled());
+      const beforeExpiry = broadcasts;
+      expire.resolve();
+      await vi.waitFor(() => expect(broadcasts).toBeGreaterThan(beforeExpiry));
+      expect(im.getState().phase).toBe('waiting_confirmation');
+
+      confirm.resolve({ token: 'new-token', botId: 'new-bot', userId: 'new-user', baseUrl: 'https://ilinkai.weixin.qq.com' });
+      await vi.waitFor(() => expect(im.getState().phase).toBe('connected'));
+      await vi.waitFor(() => expect(newLive.poll).toHaveBeenCalled());
+      expect(active).not.toBe('epoch');
+
+      expect(await im.authorize()).toEqual({ started: true });
+      await vi.waitFor(() => expect(secondAuth.waitAuthorization).toHaveBeenCalled());
+      im.cancelAuthorization();
+      expect(im.getState().phase).toBe('connected');
+      expect(im.getState().errorCode).toBeUndefined();
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it('settles a plugin engine refusal and continues pumping the inbox', async () => {
     const { im, db, transport } = restoredConnection(() => 0);
     const pending = ['unsupported', 'next'];

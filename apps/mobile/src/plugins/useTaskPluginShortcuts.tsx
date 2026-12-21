@@ -1,14 +1,39 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState, Keyboard } from 'react-native';
 import { useIsFocused } from 'expo-router';
-import type { RemoteResourceBlock } from '@cindy/device-link';
-import { normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut } from '@cindy/maker-shared/ghost-card-action';
+import { REMOTE_RESOURCE_GET_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
+import {
+  createTaskShortcutPeerCooldown,
+  isTaskShortcutUnavailableError,
+  normalizeGhostCardTaskShortcut,
+  type GhostCardTaskShortcut,
+} from '@cindy/maker-shared/ghost-card-action';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
+import { useDeviceLinkPeerDetail } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { getRemoteResource } from '@/device-link/remoteResources';
 import { PluginCardActions } from './PluginCardActions';
+
+const taskShortcutCooldown = createTaskShortcutPeerCooldown(REMOTE_RESOURCE_GET_CHANNEL);
+
+subscribeMobileAuthOwner(() => {
+  taskShortcutCooldown.clear();
+});
+
+function readAuthOwnerSnapshot(): string {
+  const owner = getMobileAuthOwner();
+  return `${owner?.accountKey ?? ''}\u0000${owner?.generation ?? 0}\u0000${owner?.switching ? '1' : '0'}`;
+}
+
+export function __resetTaskPluginShortcutsForTest(): void {
+  taskShortcutCooldown.clear();
+}
 
 type Entry = {
   id: string;
@@ -45,40 +70,80 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
   deviceId?: string; sessionId?: string; enabled: boolean;
 }) {
   const { accountGeneration } = useAuth();
-  const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId);
-  const { invoke, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLinkActions();
+  const authSnapshot = useSyncExternalStore(
+    subscribeMobileAuthOwner,
+    readAuthOwnerSnapshot,
+    readAuthOwnerSnapshot,
+  );
+  const authSwitching = authSnapshot.endsWith('\u00001');
+  const { status, connectionEpoch, presenceAvailable, devicePresenceEpoch } = useDeviceLinkPeerDetail(deviceId);
+  const {
+    invoke,
+    onRemoteResourceChanged,
+    subscribe,
+    unsubscribe,
+    getConnectionEpoch,
+    getDevicePresenceEpoch,
+  } = useDeviceLinkActions();
   const focused = useIsFocused();
   const owner = useId();
-  const binding = JSON.stringify([accountGeneration, deviceId, sessionId]);
-  const active = enabled && focused && !!deviceId && !!sessionId;
+  const ownerScope = JSON.stringify([authSnapshot, accountGeneration ?? 0]);
+  const binding = JSON.stringify([ownerScope, deviceId, sessionId]);
+  const active = enabled && focused && !authSwitching && !!deviceId && !!sessionId;
+  const peerOnline = status === 'online' && presenceAvailable !== false;
   const [snapshot, setSnapshot] = useState<{ binding: string; items: Entry[] }>();
   const [opened, setOpened] = useState<{ binding: string; entry: Entry }>();
   const current = useRef(binding);
   current.current = binding;
+  const epochReaders = useRef({ getConnectionEpoch, getDevicePresenceEpoch });
+  epochReaders.current = { getConnectionEpoch, getDevicePresenceEpoch };
   useEffect(() => {
     if (!active || opened?.binding !== binding) setOpened(undefined);
   }, [active, binding, opened]);
   useEffect(() => {
-    if (!active || !deviceId || !sessionId || status !== 'online') return;
+    if (!active || !deviceId || !sessionId || !peerOnline) return;
     let disposed = false, reading = false, dirty = false, failures = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const readLiveEpoch = () => ({
+      epoch: epochReaders.current.getConnectionEpoch?.(deviceId) ?? connectionEpoch,
+      peerEpoch: epochReaders.current.getDevicePresenceEpoch?.(deviceId) ?? devicePresenceEpoch,
+    });
+    const isCurrentEpoch = () => {
+      const live = readLiveEpoch();
+      return live.epoch === connectionEpoch && live.peerEpoch === devicePresenceEpoch;
+    };
+    const cooldownScope = { ownerScope, deviceId, epoch: connectionEpoch, peerEpoch: devicePresenceEpoch };
     const schedule = () => {
-      if (disposed || AppState.currentState !== 'active') return;
+      if (disposed || AppState.currentState !== 'active' || !isCurrentEpoch() ||
+          taskShortcutCooldown.active(cooldownScope)) return;
       if (reading) { dirty = true; return; }
       if (!timer) timer = setTimeout(() => { timer = undefined; void read(); }, 200);
     };
     const read = async () => {
-      if (disposed || AppState.currentState !== 'active') return;
+      const authOwner = getMobileAuthOwner();
+      if (disposed || AppState.currentState !== 'active' ||
+          !isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch() ||
+          taskShortcutCooldown.active(cooldownScope)) return;
       reading = true;
+      const cooldownSince = taskShortcutCooldown.begin();
       try {
         const result = await getRemoteResource(invoke, { deviceId, deviceName: deviceId },
           { collectionId: 'plugin-results', kind: 'card', id: sessionId },
           undefined, ['plugin-card-actions'], 'task-shortcuts');
+        if (disposed || !isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch()) return;
+        taskShortcutCooldown.clearScope(cooldownScope);
         failures = 0;
-        if (!disposed) setSnapshot({ binding, items: entries(result.blocks ?? []) });
-      } catch {
+        setSnapshot({ binding, items: entries(result.blocks ?? []) });
+      } catch (error) {
+        if (!isMobileAuthOwnerCurrent(authOwner) || !isCurrentEpoch()) return;
+        if (isTaskShortcutUnavailableError(error, REMOTE_RESOURCE_GET_CHANNEL)) {
+          const missed = taskShortcutCooldown.recordMiss(cooldownScope, error, Date.now(), cooldownSince);
+          if (!disposed && missed) setSnapshot(undefined);
+          return;
+        }
+        if (disposed) return;
         failures += 1;
-        if (!disposed && failures <= 3 && !timer) {
+        if (failures <= 3 && !timer) {
           timer = setTimeout(() => { timer = undefined; void read(); }, 2000 * failures);
         }
       } finally {
@@ -102,7 +167,7 @@ export function useTaskPluginShortcuts({ deviceId, sessionId, enabled }: {
     const listener = AppState.addEventListener('change', state => { if (state === 'active') schedule(); });
     void read();
     return () => { disposed = true; off(); stop(); listener.remove(); if (timer) clearTimeout(timer); };
-  }, [active, binding, deviceId, sessionId, status, connectionEpoch, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner]);
+  }, [active, binding, ownerScope, deviceId, sessionId, peerOnline, connectionEpoch, devicePresenceEpoch, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner]);
 
   const available = active && status === 'online' && snapshot?.binding === binding ? snapshot.items : [];
   const entry = active && opened?.binding === binding ? opened.entry : undefined;

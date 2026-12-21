@@ -3148,6 +3148,23 @@ test('failed snapshot rejects acceptance and blocks dispatch until persistence r
   await h.queue.dispose();
 });
 
+test('media protection sees a failed save and the unsaved item that still holds its media', async () => {
+  let fail = true;
+  const h = createHarness({ persistQueueSnapshot: async () => { if (fail) throw new Error('disk full'); } });
+  const media = 'cindy-media://blob/' + 'a'.repeat(64) + '.png';
+  await assert.rejects(h.queue.enqueue('s', { clientId: 'unsaved-media', text: media }), /disk full/);
+  const failed = h.queue.mediaProtection();
+  assert.equal(failed.failed, true);
+  assert.ok(failed.texts.some(text => text.includes(media)));
+  fail = false;
+  await h.queue.resume('s');
+  await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
+  const recovered = h.queue.mediaProtection();
+  assert.equal(recovered.failed, false);
+  assert.ok(recovered.revision > failed.revision);
+  await h.queue.dispose();
+});
+
 test('a rejected queue mutation does not strand the queue', async () => {
   const h = createHarness();
   await enqueue(h, 'hold-reject', { clientId: 'a', text: 'first' });
@@ -3415,6 +3432,29 @@ test('steering a queued row takes it out of the queue, as the desktop does', asy
   assert.equal(steered[0].options[AUTO_REVIEW_SOURCE_CONTENT], 'queued follow-up');
   assert.deepEqual(h.queue.projection('steer-row').pendingQueue, []);
   await h.queue.dispose();
+});
+
+test('ordinary queued input settles a lost Host terminal without a steer or another wake', async t => {
+  const h = createHarness();
+  const id = 'queued-before-host-idle';
+  t.after(async () => { t.mock.timers.reset(); await h.queue.dispose(); });
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  const generation = session.getTurnGeneration();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' });
+  await settle();
+  t.mock.timers.tick(2_000);
+  await settle();
+  assert.deepEqual(session.sent, ['first']);
+  session.getObservedCurrentTurnTerminal = () => session.getTurnGeneration() === generation
+    ? { kind: 'done', generation } : { kind: 'none' };
+  session.running = false;
+  for (let i = 0; i < 20; i++) { t.mock.timers.tick(250); await settle(); }
+  assert.deepEqual(session.sent, ['first', 'second']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.equal(session.aborted, 0);
+  assert.deepEqual(session.steerMessages, []);
 });
 
 test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO', async t => {
@@ -4948,6 +4988,61 @@ test('context recovery: a recovery whose replay was accepted is neither awaited 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   await r.h.queue.dispose();
   assert.equal(r.errorRows('recovery-rebuilt').length, 0, 'no error row for a recovery that succeeded');
+});
+
+test('companion context rebuild refuses a running or stopped task with queued input and rebuilds an idle task once', { timeout: 10_000 }, async t => {
+  const rebuilt = [];
+  const h = createHarness({ createContextRecoveryRollover: () => ({
+    claim: () => 'idle', tryRecover: async () => false, prepareUnhealthySession: async () => false, cancelRecovery() {},
+    async prepareNativeSessionRecovery(id, target, check) { check(); rebuilt.push([id, target]); },
+  }) });
+  t.after(() => h.queue.dispose());
+  const id = 'companion-restart';
+  await enqueue(h, id, { clientId: 'running', text: 'work' });
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}), 'busy');
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'later' });
+  await h.queue.stop(id);
+  assert.equal(h.queue.isTurnRunning(id), false);
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(h.queue.hasPendingQueuedWork(id), true, 'the queued message is kept');
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['queued']);
+  assert.deepEqual(rebuilt, []);
+  assert.equal(await h.queue.rebuildCompanionContext('companion-idle', () => {}), 'rebuilt');
+  assert.deepEqual(rebuilt, [['companion-idle', null]]);
+  h.queue.holdForDesktop('profile is held');
+  await assert.rejects(h.queue.rebuildCompanionContext('companion-idle', () => {}), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(rebuilt, [['companion-idle', null]]);
+});
+
+test('companion context rebuild refuses a task while its context recovery rebuilds and replays, and leaves the recovery to finish on its own', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
+  const r = await assembledRecovery(t);
+  const { maker, queue } = r.h;
+  const id = 'restart-recovery';
+  const recovery = Promise.withResolvers();
+  t.after(() => recovery.resolve());
+  const close = maker.closeSession.bind(maker);
+  const closing = Promise.withResolvers();
+  maker.closeSession = async sessionId => { closing.resolve(); await recovery.promise; return close(sessionId); };
+  const first = await r.overflow(id);
+  await closing.promise;
+  await waitFor(() => !queue.isTurnRunning(id));
+  assert.equal(queue.isTurnRecovering(id), true);
+  assert.equal(queue.hasPendingQueuedWork(id), false);
+  const rebuilds = r.rows(id, 'context_rebuild').length;
+  assert.equal(await queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(queue.isTurnRecovering(id), true);
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds);
+  maker.closeSession = close;
+  recovery.resolve();
+  await waitFor(() => { const next = maker.sessions.get(id); return next && next !== first && next.sent.length === 1; });
+  const replayed = maker.sessions.get(id);
+  assert.equal(await queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds + 1);
+  replayed.emit({ type: 'done', data: {}, sessionTurnGeneration: replayed.generation, sessionInstanceId: replayed.instanceId });
+  await waitFor(() => !queue.isTurnRecovering(id) && !queue.isTurnRunning(id) && !queue.hasPendingQueuedWork(id));
+  assert.equal(r.rows(id, 'context_rebuild').length, rebuilds + 1);
+  assert.equal(r.rows(id, 'error').length, 0);
 });
 
 test('context recovery: two tasks recovering at shutdown share one wait limit', { timeout: 10_000 }, async t => {
@@ -12849,7 +12944,7 @@ test('session writer clear cannot commit during a home change and succeeds after
   const writer = { profile: 'test', assertCurrent() {} };
   const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => writer } });
   t.after(() => h.queue.dispose());
-  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at,list_message_count) VALUES (?,'desktop','active',1,1,4)", [id]);
   const at = new Date(500).toISOString();
   const release = tryBeginSessionWrite(id, 'handover');
   try {
@@ -12857,7 +12952,8 @@ test('session writer clear cannot commit during a home change and succeeds after
     assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
   } finally { release(); }
   await h.queue.sessionControls().clearSession(id, at);
-  assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, 500);
+  assert.deepEqual(await unitDatabase.queryOne('SELECT cleared_at, list_message_count FROM sessions WHERE id = ?', [id]),
+    { cleared_at: 500, list_message_count: null });
 });
 
 test('session writer clear survives a new queue reading the SQLite boundary', async t => {

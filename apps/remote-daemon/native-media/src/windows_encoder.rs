@@ -248,6 +248,32 @@ struct Transform {
     header: Vec<u8>,
 }
 
+const INFINITE_GOP_SIZES: [u32; 3] = [u32::MAX, i32::MAX as u32, u16::MAX as u32];
+
+fn set_mean_bitrate(codec: &ICodecAPI, bitrate: u32) -> windows::core::Result<()> {
+    unsafe { codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate)) }
+}
+
+fn mean_bitrate(codec: &ICodecAPI) -> Option<u32> {
+    let value = unsafe { codec.GetValue(&CODECAPI_AVEncCommonMeanBitRate) }.ok()?;
+    u32::try_from(&value).ok()
+}
+
+fn gop_size(codec: &ICodecAPI) -> Option<u32> {
+    let value = unsafe { codec.GetValue(&CODECAPI_AVEncMPVGOPSize) }.ok()?;
+    u32::try_from(&value).ok()
+}
+
+fn set_infinite_gop(codec: &ICodecAPI) {
+    for gop in INFINITE_GOP_SIZES {
+        if unsafe { codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(gop)) }.is_ok()
+            && gop_size(codec).is_none_or(|actual| actual >= u16::MAX as u32)
+        {
+            break;
+        }
+    }
+}
+
 impl Transform {
     fn open(
         platform: &Platform,
@@ -273,13 +299,14 @@ impl Transform {
             );
             let _ = codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
             let _ = codec.SetValue(&CODECAPI_AVEncVideoMinQP, &VARIANT::from(10u32));
-            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(config.fps * 2));
+            set_infinite_gop(&codec);
             mft.SetOutputType(0, &platform.format(MFVideoFormat_H264, config)?, 0)
                 .context("MF_H264_TYPE")?;
             mft.SetInputType(0, &platform.format(MFVideoFormat_NV12, config)?, 0)
                 .context("MF_NV12_TYPE")?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            let _ = set_mean_bitrate(&codec, config.bitrate);
             Ok(Self {
                 mft,
                 events,
@@ -303,13 +330,7 @@ impl Transform {
         {
             return;
         }
-        let changed = unsafe {
-            self.codec.SetValue(
-                &CODECAPI_AVEncCommonMeanBitRate,
-                &VARIANT::from(next.bitrate),
-            )
-        };
-        if changed.is_ok() {
+        if set_mean_bitrate(&self.codec, next.bitrate).is_ok() {
             self.config = next;
         }
     }
@@ -417,6 +438,9 @@ impl Transform {
         self.wait(true).context("MF_WAIT_OUTPUT")?;
         let bytes = self.output(platform).context("MF_OUTPUT")?;
         let first = self.timestamp == 0;
+        if first && mean_bitrate(&self.codec).is_some_and(|rate| rate != self.config.bitrate) {
+            let _ = set_mean_bitrate(&self.codec, self.config.bitrate);
+        }
         self.timestamp += duration;
         if self.header.is_empty() {
             unsafe {
@@ -442,6 +466,7 @@ impl Drop for Transform {
 
 #[derive(Default)]
 pub struct HardwareEncoder {
+    nvenc: crate::windows_nvenc::NvencEncoder,
     active: Option<Transform>,
     platform: Option<Platform>,
     disabled: bool,
@@ -449,6 +474,13 @@ pub struct HardwareEncoder {
 }
 
 impl HardwareEncoder {
+    pub fn with_high_profile(high_profile: bool) -> Self {
+        Self {
+            nvenc: crate::windows_nvenc::NvencEncoder::with_high_profile(high_profile),
+            ..Self::default()
+        }
+    }
+
     pub fn available(&self) -> bool {
         !self.disabled
     }
@@ -462,6 +494,15 @@ impl HardwareEncoder {
     ) -> Option<Vec<u8>> {
         if self.disabled || (matches!(input, Input::Surface(_)) && self.surface_failed) {
             return None;
+        }
+        match input {
+            Input::Surface(surface) => {
+                if let Some(bytes) = self.nvenc.encode(surface, bitrate, fps, force) {
+                    self.active = None;
+                    return Some(bytes);
+                }
+            }
+            Input::Pixels(_) => self.nvenc.reset_session(),
         }
         match self.try_encode(input, bitrate, fps, force) {
             Ok(bytes) => Some(bytes),
@@ -587,14 +628,41 @@ mod tests {
         }
     }
 
+    fn sps_profile_idc(bytes: &[u8]) -> Option<u8> {
+        let mut i = 0;
+        while i + 4 < bytes.len() {
+            let start = if bytes[i..].starts_with(&[0, 0, 0, 1]) {
+                Some(i + 4)
+            } else if bytes[i..].starts_with(&[0, 0, 1]) {
+                Some(i + 3)
+            } else {
+                None
+            };
+            if let Some(nal) = start {
+                if nal + 1 < bytes.len() && (bytes[nal] & 0x1f) == 7 {
+                    return Some(bytes[nal + 1]);
+                }
+                i = nal;
+            } else {
+                i += 1;
+            }
+        }
+        None
+    }
+
     #[test]
     fn windows_video_recovers_on_keyframe_and_rate_change() {
-        let mut hardware = HardwareEncoder::default();
+        let require_nvenc =
+            std::env::var("CINDY_TEST_REQUIRE_WINDOWS_NVENC").as_deref() == Ok("1");
+        let mut hardware = HardwareEncoder::with_high_profile(require_nvenc);
         let mut software = H264Encoder::new(4_000_000, 60);
         let mut decoder = Decoder::new().unwrap();
-        let require_surface =
-            std::env::var("CINDY_TEST_REQUIRE_WINDOWS_TEXTURE").as_deref() == Ok("1");
+        let require_surface = require_nvenc
+            || std::env::var("CINDY_TEST_REQUIRE_WINDOWS_TEXTURE").as_deref() == Ok("1");
+        let require_bitrate =
+            std::env::var("CINDY_TEST_REQUIRE_WINDOWS_BITRATE").as_deref() == Ok("1");
         let require_hardware = require_surface
+            || require_bitrate
             || std::env::var("CINDY_TEST_REQUIRE_WINDOWS_H264").as_deref() == Ok("1");
         let (width, height) = if require_hardware {
             (2560, 1440)
@@ -639,6 +707,45 @@ mod tests {
                 !require_hardware || encoded.is_some(),
                 "hardware failed at frame {n}"
             );
+            if require_nvenc {
+                let (actual_rate, actual_gop, actual_vbv, reconfigures) = hardware
+                    .nvenc
+                    .active_state()
+                    .expect("NVENC active on NVIDIA GPU");
+                assert_eq!(actual_rate, bitrate, "NVENC bitrate at frame {n}");
+                assert_eq!(actual_gop, u32::MAX, "NVENC GOP at frame {n}");
+                assert_eq!(
+                    actual_vbv,
+                    crate::windows_nvenc::vbv_buffer_bits(bitrate, fps),
+                    "NVENC VBV at frame {n}"
+                );
+                if n == 7 {
+                    assert_eq!(reconfigures, 3, "NVENC should reconfigure in place");
+                }
+            } else if require_bitrate {
+                if let Some((actual_rate, actual_gop, actual_vbv, _)) =
+                    hardware.nvenc.active_state()
+                {
+                    assert_eq!(actual_rate, bitrate, "NVENC bitrate at frame {n}");
+                    assert_eq!(actual_gop, u32::MAX, "NVENC GOP at frame {n}");
+                    assert_eq!(
+                        actual_vbv,
+                        crate::windows_nvenc::vbv_buffer_bits(bitrate, fps),
+                        "NVENC VBV at frame {n}"
+                    );
+                } else {
+                    let active = hardware.active.as_ref().unwrap();
+                    assert_eq!(
+                        mean_bitrate(&active.codec),
+                        Some(bitrate),
+                        "driver bitrate at frame {n} ({fps} fps)"
+                    );
+                    assert!(
+                        gop_size(&active.codec).is_none_or(|actual| actual >= u16::MAX as u32),
+                        "driver GOP size at frame {n} ({fps} fps)"
+                    );
+                }
+            }
             let bytes = encoded.unwrap_or_else(|| {
                 software.reconfigure(bitrate, fps);
                 if keyframe {
@@ -647,6 +754,9 @@ mod tests {
                 software.encode_yuv(&image).unwrap()
             });
             if keyframe {
+                if require_nvenc {
+                    assert_eq!(sps_profile_idc(&bytes), Some(100), "NVENC High SPS at frame {n}");
+                }
                 decoder = Decoder::new().unwrap();
             }
             let decoded = decoder.decode(&bytes).unwrap().unwrap();
@@ -654,6 +764,26 @@ mod tests {
             let stride = decoded.strides().0;
             assert!(decoded.y()[(n * 12 + 6) * stride + width / 2] < 80);
             assert!(decoded.y()[(n * 12 + 18) * stride + width / 2] > 80);
+        }
+        if let (true, Some((device, texture))) = (require_nvenc, &gpu) {
+            let mut baseline = HardwareEncoder::with_high_profile(false);
+            let bytes = baseline
+                .encode(
+                    Input::Surface(Surface {
+                        device,
+                        texture,
+                        width: width as u32,
+                        height: height as u32,
+                    }),
+                    4_000_000,
+                    60,
+                    true,
+                )
+                .expect("NVENC Baseline fallback frame");
+            assert_eq!(sps_profile_idc(&bytes), Some(66), "NVENC Baseline SPS");
+            let mut baseline_decoder = Decoder::new().unwrap();
+            let decoded = baseline_decoder.decode(&bytes).unwrap().unwrap();
+            assert_eq!(decoded.dimensions(), (width, height));
         }
     }
 }

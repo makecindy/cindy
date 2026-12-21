@@ -245,17 +245,27 @@ export class WorktreeRecycleMaintenance {
 
   private async ensureWatcher(): Promise<void> {
     if (this.stopWatching || this.watchFailures >= MAX_ATTEMPTS || this.watchRetryAt > Date.now()) return;
+    let close: (() => void) | null = null;
+    let closed = false;
+    let watcherFailed = false;
+    const closeWatcher = () => {
+      if (closed || !close) return;
+      closed = true;
+      close();
+    };
     const failed = (error: unknown) => {
-      this.stopWatching?.();
+      if (watcherFailed) return;
+      watcherFailed = true;
+      closeWatcher();
       this.stopWatching = null;
       log.warn('worktree journal watch postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
       this.watchRetryAt = Date.now() + retryDelay(++this.watchFailures);
       if (this.watchFailures < MAX_ATTEMPTS) this.schedule(this.watchRetryAt);
     };
     try {
-      const close = await watchRecycleJournal(() => this.changed(), failed);
-      if (this.stopped) close();
-      else { this.stopWatching = close; this.watchFailures = 0; this.watchRetryAt = 0; }
+      close = await watchRecycleJournal(() => this.changed(), failed);
+      if (this.stopped || watcherFailed) closeWatcher();
+      else { this.stopWatching = closeWatcher; this.watchFailures = 0; this.watchRetryAt = 0; }
     } catch (error) { failed(error); }
   }
 

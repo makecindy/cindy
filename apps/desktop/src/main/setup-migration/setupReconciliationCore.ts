@@ -3,6 +3,11 @@ import type { SetupApplyDeps, SetupApplyInput } from './apply.js';
 import type { SetupRecordedWrites } from './setupExecutionCore.js';
 import { splitSettingsValues } from './plan.js';
 
+function codeOf(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code ? code : 'PRECONDITION_FAILED';
+}
+
 export async function reconcileSetupSelection(input: SetupApplyInput, deps: SetupApplyDeps) {
   const { plan, snapshot } = input;
   const keys = new Set(input.keys);
@@ -14,7 +19,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   const handled = new Set<string>();
   const resume = new Set<string>();
   async function reconcile(key: string, target: string,
-    matches: (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean>) {
+    matches: (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean>, finish?: () => Promise<void> | undefined) {
     targets.set(key, target);
     targets.set('disable:' + key, target);
     if (!execution?.pending(key) || handled.has(key)) return;
@@ -31,6 +36,16 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       keys.add(key);
       return;
     }
+    const completing = confirmed ? finish?.() : undefined;
+    if (completing) {
+      try {
+        await completing;
+        results.push({ key, outcome: 'done' });
+      } catch (error) {
+        results.push({ key, outcome: 'failed', code: codeOf(error) });
+      }
+      return;
+    }
     results.push(confirmed ? { key, outcome: 'skipped' }
       : { key, outcome: 'failed', code: 'PRECONDITION_FAILED' });
   }
@@ -38,10 +53,34 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   for (const item of plan.skills) {
     if (!keys.has(item.key) && item.state !== 'present') continue;
     const target = JSON.stringify([item.catalogScope, item.version, item.enabledOnSource]);
+    if (keys.has(item.key) && item.state === 'ready' && item.localTransfer && execution.pending(item.key)) {
+      let resumed = false;
+      try {
+        resumed = await execution.resume(item.key, async () => !await deps.findSkill(item.name));
+      } catch {
+        await execution.check();
+      }
+      if (resumed) {
+        targets.set(item.key, target);
+        targets.set('disable:' + item.key, target);
+        continue;
+      }
+    }
+    let disable: string | null = null;
+    const finishDisable = !item.enabledOnSource && input.keys.has(item.key) && execution.importedAwaitingDisable(item.key);
     await reconcile(item.key, target, async () => {
       const skill = await deps.findSkill(item.name);
-      return !!skill && skill.enabled === item.enabledOnSource && skill.version === item.version &&
-        skill.catalogScope === item.catalogScope;
+      const unversionedLocal = item.catalogScope === null && item.version === null;
+      if (!skill || skill.catalogScope !== item.catalogScope || !(skill.version === item.version || unversionedLocal)) return false;
+      if (skill.enabled === item.enabledOnSource) return true;
+      if (!finishDisable) return false;
+      disable = skill.absolutePath;
+      return true;
+    }, () => {
+      const absolutePath = disable;
+      if (!absolutePath) return undefined;
+      return execution.effect('disable:' + item.key,
+        writer => deps.setSkillEnabled(absolutePath, false, writer), target);
     });
   }
   for (const item of plan.plugins) {

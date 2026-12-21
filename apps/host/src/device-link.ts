@@ -1,3 +1,4 @@
+import { captureTaskCopyReceiver } from './assembly/task-copy-receiver.js';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
@@ -75,12 +76,14 @@ import { MAKER_MEMORY_REMOTE_ACTION } from '@cindy/maker-shared/maker-memory-rem
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { registerDeviceGitReview } from './assembly/device-git-review.js';
+import { liveDevicePublication } from './assembly/wave4-contribution-live.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
 import { captureMemberWrite, settlePublishedMemberPolicy } from '../../desktop/src/main/device-link/memberWriteFence.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
 import { createDesktopOwnedSettings, refuseDesktopOwnedSetting, type HostDeviceLinkSettingsAuthority } from './device-link/desktop-owned-settings.ts';
+import { guardHostSettingWrites, type SettingsOwnership } from './device-link/settingsOwnershipCore.ts';
 import {
   createAcceptedLinks, createGuardedReadFlights, guardedReadFlightPartition, sameAccountReadFlightKey, type GuardedDeviceRead,
 } from './device-link/guarded-read.ts';
@@ -99,7 +102,7 @@ import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerS
 import { providerCatalogLinkOpen, type PeerCatalog } from '../../desktop/src/main/device-link/providerShareGuestCore.js';
 import {
   DeviceLinkRevocationError, deviceLinkRevocationKey, recordAuthenticatedSharePeerClose, shareHostRevocationTarget,
-  type DeviceLinkCloseEpochs, type DeviceLinkRevocationEvidence,
+  type DeviceLinkCloseEpochs, type DeviceLinkReadTarget, type DeviceLinkRevocationCapture, type DeviceLinkRevocationEvidence,
 } from '@cindy/maker-shared/device-link-revocation';
 import {
   createWolService,
@@ -220,6 +223,41 @@ import {
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
 import { createModelGroupsChannel } from '../../desktop/src/main/instance-runtime/modelGroupsChannel.js';
 import { createDeviceLinkWorkerCollaboration } from './agent/wave4/workerCollaborationCore.js';
+import {
+  createTaskMigrationInboundHandler,
+  createTaskMigrationOutboundInvoker,
+  type InvokeTaskMigration,
+  type TaskMigrationInboundAdmission,
+  type TaskMigrationInboundHandler,
+  type TaskMigrationOutboundOptions,
+  type TaskMigrationTimeoutResolver,
+} from './device-link/taskCopyTransportCore.ts';
+import {
+  TaskCopyPeerDiscardError,
+  TaskCopyPeerUploadError,
+  createHostTaskCopyPeerAttachmentTransport,
+  selectTaskCopyFilePeerRequest,
+  type TaskCopyPeerAttachmentPolicySnapshot,
+  type TaskCopyPeerDiscardReceipt,
+  type TaskMigrationDiscardOptions,
+  type TaskMigrationUploadOptions,
+} from './device-link/taskCopyPeerAttachmentCore.ts';
+
+export {
+  TaskCopyPeerDiscardError,
+  TaskCopyPeerUploadError,
+};
+export type {
+  InvokeTaskMigration,
+  TaskCopyPeerAttachmentPolicySnapshot,
+  TaskCopyPeerDiscardReceipt,
+  TaskMigrationDiscardOptions,
+  TaskMigrationInboundAdmission,
+  TaskMigrationInboundHandler,
+  TaskMigrationOutboundOptions,
+  TaskMigrationTimeoutResolver,
+  TaskMigrationUploadOptions,
+};
 
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMemberNotification: 'unbound',
@@ -239,7 +277,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   TASK_TAG_CHANNEL: 'read',
   requestFilePeer: 'refused-at-entry',
   stopFilePeers: 'read',
-  requestTaskMigration: 'unbound',
+  requestTaskMigration: 'service-gate',
   delegatedProviderShareGuestAccess: 'unbound',
   locallyProvenProviderShareDelegation: 'unbound',
   delegatedProviderShareLeases: 'unbound',
@@ -316,6 +354,11 @@ export interface HostDeviceLinkPorts {
   dispatchHistoryQuery?: DispatchHistoryQuery;
   settingsAuthority?: HostDeviceLinkSettingsAuthority;
   revocationEvidence?(): DeviceLinkRevocationEvidence | undefined;
+  desktopSettings?(store: ReturnType<typeof createDeviceLinkSettingsStore>, closeEpochs: () => DeviceLinkCloseEpochs): {
+    store: ReturnType<typeof createDeviceLinkSettingsStore>;
+    settings: Pick<ReturnType<typeof createDesktopOwnedSettings>, 'capture' | 'assertCurrent'>;
+    ownership?: Pick<SettingsOwnership, 'state' | 'assertHostWritable' | 'hostWrite'>;
+  };
   receivedShareHost?(shareId: string): string | null;
   getOrca?(): HostOrca | null;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
@@ -384,6 +427,7 @@ export interface HostDeviceLinkPorts {
   remotePlugins?: {
     runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>;
     transfer?: Pick<Parameters<typeof createHostPackageFilePeer>[0], 'executablePath' | 'iceServers'>;
+    publication?: Parameters<typeof createHostRemotePluginManagement>[0]['publication'];
   };
   subscribe(listener: (event: any) => void): () => void;
   availabilityPolicy?: ReturnType<typeof createAvailabilityPolicy>;
@@ -438,6 +482,8 @@ export interface HostDeviceLinkPorts {
   groupBotSettings?: BotGroupSettingsOpsDeps & {
     isBotVisible(botId: string): Promise<boolean>;
   };
+  requestTaskMigration?: TaskMigrationInboundHandler;
+  taskMigrationTimeoutMs?: TaskMigrationTimeoutResolver;
 }
 
 export interface RemotePushChange {
@@ -467,14 +513,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const desktopOwnsSettings = deps.settingsAuthority === 'desktop';
   const settingsStore = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy, preserveUnreadable: desktopOwnsSettings });
   let sharePeerCloseEpochs: DeviceLinkCloseEpochs = new Map();
-  const committedSettings = desktopOwnsSettings
-    ? createDesktopOwnedSettings(settingsStore, {
-      profileDir: deps.profileDir, ownerId: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
-      evidence: () => deps.revocationEvidence?.(), closeEpochs: () => sharePeerCloseEpochs,
-    })
-    : null;
-  const settings = committedSettings?.store ?? settingsStore;
-  const refuseHostSettingWrite = () => { if (desktopOwnsSettings) refuseDesktopOwnedSetting(); };
+  const observedSettings = deps.desktopSettings?.(settingsStore, () => sharePeerCloseEpochs);
+  const ownership = desktopOwnsSettings ? undefined : observedSettings?.ownership;
+  const observedCommitted = observedSettings && { store: observedSettings.store, ...observedSettings.settings };
+  const fixedSettings = !desktopOwnsSettings ? null : observedCommitted ?? createDesktopOwnedSettings(settingsStore, {
+    profileDir: deps.profileDir, ownerId: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
+    evidence: () => deps.revocationEvidence?.(), closeEpochs: () => sharePeerCloseEpochs,
+  });
+  const hostOwnsSettings = () => !desktopOwnsSettings && (!ownership || ownership.state() === 'host');
+  const committedSettings = () => fixedSettings ?? (hostOwnsSettings() ? null : observedCommitted ?? null);
+  const settings = fixedSettings?.store ?? (ownership ? guardHostSettingWrites(settingsStore, ownership) : settingsStore);
+  const refuseHostSettingWrite = () => {
+    if (desktopOwnsSettings) refuseDesktopOwnedSetting();
+    ownership?.assertHostWritable();
+  };
   const access = createRemoteControlAccess(settings);
   const registry = createInvokeRegistry();
   const resources = new RemoteResourceRegistry();
@@ -490,7 +542,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   function releaseAppsInBackground(ids?: Iterable<string>) {
     const targets = [...(ids ?? appCallers)];
     if (!targets.length) return;
-    const work = releaseApps(targets).catch(() => { log.warn('MCP App controller cleanup failed'); });
+    const work = releaseApps(targets).catch(() => { log.warn('Interactive view controller cleanup failed'); });
     pending.add(work); void work.finally(() => pending.delete(work));
   }
   let closed = false;
@@ -1128,10 +1180,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return result;
   }
   function sameAccountRevocation(peer: string): { stamp: string; assert(): void } {
-    if (!committedSettings) return { stamp: '', assert() {} };
-    const capture = committedSettings.capture(['device', peer]);
+    const committed = committedSettings();
+    if (!committed) {
+      if (!ownership) return { stamp: '', assert() {} };
+      return { stamp: '', assert() { if (committedSettings()) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' }); } };
+    }
+    const capture = committed.capture(['device', peer]);
     if (capture.state !== 'current') throw new DeviceLinkRevocationError(capture);
-    return { stamp: capture.stamp, assert: () => committedSettings.assertCurrent(capture) };
+    return { stamp: capture.stamp, assert: () => committed.assertCurrent(capture) };
   }
   async function invokeSameAccountRead(peer: string, channel: string, args: unknown[], guard: DeviceDirectoryReadGuard, requireLink?: () => void) {
     const revocation = sameAccountRevocation(peer);
@@ -1281,7 +1337,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ...guardedGroupOps,
       },
     });
-    const collection = createTeammatesCollection({ settings: true });
+    const collection = createTeammatesCollection({ settings: true,
+      create: deps.companionEntry?.collection.actions?.some(action => action.id === 'open-create') === true });
     resources.register({
       collection,
       list: (context, request) => deps.companionEntry?.list(context, request)
@@ -1954,6 +2011,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const remotePlugins = deps.remotePlugins;
   let pluginManagement: ReturnType<typeof createHostRemotePluginManagement> | undefined;
   let packagePeer: ReturnType<typeof createHostPackageFilePeer> | undefined;
+  let taskCopyPeerAttachments: ReturnType<typeof createHostTaskCopyPeerAttachmentTransport> | null = null;
+  let taskCopyInbound: ReturnType<typeof createTaskMigrationInboundHandler> | null = null;
+  const taskMigrationActivity = new Set<object>();
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
     allowBotGroupViewTopics: !!groupEntry,
     supportsOwnedWorkerWorktree: false,
@@ -2045,15 +2105,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       refuseWhileHeld();
       const action = request && typeof request === 'object' ? (request as { action?: unknown }).action : undefined;
       if (action !== 'close') deps.maintenance?.assertAccepting();
-      if (!packagePeer) throw new Error('FILE_PEER_UNAVAILABLE');
-      const work = packagePeer.request(peer, request);
+      const taskRequest = taskCopyPeerAttachments
+        ? selectTaskCopyFilePeerRequest(request, connection => taskCopyPeerAttachments?.ownsConnection(connection) === true)
+        : null;
+      if (!taskRequest && !packagePeer) throw new Error('FILE_PEER_UNAVAILABLE');
+      const work = taskRequest ? taskCopyPeerAttachments!.request(peer, taskRequest) : packagePeer!.request(peer, request);
       pending.add(work);
       void work.then(() => pending.delete(work), () => pending.delete(work));
       return work;
     },
     stopFilePeers: peer => {
       packagePeer?.stop(peer);
+      taskCopyPeerAttachments?.stop(peer);
       if (pluginManagement) queueMicrotask(() => pluginManagement?.invalidate());
+    },
+    requestTaskMigration: (raw, check) => {
+      if (!taskCopyInbound) throw new Error('MIGRATION_HOST_NOT_READY');
+      return taskCopyInbound.handle(raw, check);
     },
     sanitizeBotAuthorizationMetaForRemote: interactions.sanitizeBotAuthorizationMetaForRemote,
     projectInteractionRequestForRemote: interactions.projectInteractionRequestForRemote,
@@ -2122,6 +2190,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       captureLink: capturePluginLink,
       captureReceipt: capturePluginReceipt,
       takePackage: packagePeer?.take,
+      publication: remotePlugins.publication ?? liveDevicePublication,
     });
     resources.register(pluginManagement.provider);
   }
@@ -2840,6 +2909,140 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       noteControllerOffline(value.deviceId);
     }
   });
+  const subscribeTaskCopyPeerOffline = (listener: (peer: string) => void) => {
+    const offRoute = client.onPeerRouteStateChanged(change => {
+      if (change.state === 'offline') listener(change.deviceId);
+    });
+    const offPeerPresence = client.onPresenceChanged(value => {
+      if (!value.online) listener(value.deviceId);
+    });
+    return () => { offRoute(); offPeerPresence(); };
+  };
+  const subscribeTaskCopyRemoteLinkClosed = (listener: (peer: string) => void) => {
+    remoteLinkCloseListeners.add(listener);
+    return () => { remoteLinkCloseListeners.delete(listener); };
+  };
+  const subscribeTaskCopyClientOffline = (listener: () => void) => client.onStatusChange(status => {
+    if (status !== 'online') listener();
+  });
+  const taskCopySettingsReady = () => settings.inspectDeviceLinkSettings().status === 'ready';
+  const captureTaskCopyRevocation = fixedSettings || ownership
+    ? (peer: string) => {
+      const check = sameAccountRevocation(peer);
+      return check.assert;
+    }
+    : undefined;
+  taskCopyInbound = createTaskMigrationInboundHandler({
+    handler: () => deps.requestTaskMigration ?? captureTaskCopyReceiver(runtime),
+    current,
+    canRegister: () => deps.canRegister(),
+    selfDeviceId: () => client.getSelfDeviceId() ?? null,
+    controllerAllowed,
+    settingsReady: taskCopySettingsReady,
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+    deviceAccessGeneration: peer => access.deviceAccessGeneration(peer),
+    ...(captureTaskCopyRevocation ? { captureRevocation: captureTaskCopyRevocation } : {}),
+    businessWriteHold: () => businessWriteHold?.() ?? null,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    isOffline: peer => offlineControllers.has(peer),
+    isConnectionOnline: peer => (delegatedToDaemon
+      ? daemonEdgeStatus?.connected === true
+      : (client.getStatus() === 'online' || client.hasOfflineDirectPath(peer))),
+    captureInboundController: peer => dispatch.captureInboundController(peer),
+    connectionIdentity: peer => {
+      const connection = client.connectionFor(peer);
+      return {
+        connection,
+        connectionEpoch: connection.getConnectionEpoch(),
+        peerLinkGeneration: client.getPeerLinkGeneration(peer),
+        inboundLinkEpoch: dispatch.remoteInvokeEpoch(peer),
+        closeEpoch: remoteLinkCloseEpochs.get(peer) ?? 0,
+      };
+    },
+    onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+    onSettingsChanged: listener => settings.onDeviceLinkSettingChanged(listener),
+    onInboundPeerReleased: listener => client.onInboundPeerReleased(listener),
+    onPeerOffline: subscribeTaskCopyPeerOffline,
+    onRemoteLinkClosed: subscribeTaskCopyRemoteLinkClosed,
+    onClientOffline: subscribeTaskCopyClientOffline,
+    ...(deps.taskMigrationTimeoutMs ? { resolveTimeoutMs: deps.taskMigrationTimeoutMs } : {}),
+  });
+  const taskCopyOutbound = createTaskMigrationOutboundInvoker({
+    current,
+    canRegister: () => deps.canRegister(),
+    selfDeviceId: () => client.getSelfDeviceId() ?? null,
+    settingsReady: taskCopySettingsReady,
+    isTargetDisabled: deviceId => settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
+    isControllerAllowed: deviceId => access.isControllerAccessAllowed(deviceId),
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+    deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
+    ...(captureTaskCopyRevocation ? { captureRevocation: captureTaskCopyRevocation } : {}),
+    businessWriteHold: () => businessWriteHold?.() ?? null,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    isConnectionOnline: deviceId => !delegatedToDaemon && (client.getStatus() === 'online' || client.hasOfflineDirectPath(deviceId)),
+    isLinkReady: deviceId => client.isLinkReady(deviceId),
+    needsLinkRecovery: deviceId => client.needsLinkRecovery(deviceId),
+    isOutboundExplicitlyClosed: deviceId => client.isOutboundExplicitlyClosed(deviceId),
+    connectionIdentity: deviceId => {
+      const connection = client.connectionFor(deviceId);
+      return {
+        connection,
+        connectionEpoch: connection.getConnectionEpoch(),
+        peerLinkGeneration: client.getPeerLinkGeneration(deviceId),
+        closeEpoch: remoteLinkCloseEpochs.get(deviceId) ?? 0,
+      };
+    },
+    openLink: (deviceId, preSend) => openBackgroundLink(deviceId, preSend),
+    invokeRaw: (deviceId, payload, timeoutMs, invokeOptions) => client.invoke(deviceId, payload, timeoutMs, invokeOptions),
+    onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+    onSettingsChanged: listener => settings.onDeviceLinkSettingChanged(listener),
+    onPeerOffline: subscribeTaskCopyPeerOffline,
+    onRemoteLinkClosed: subscribeTaskCopyRemoteLinkClosed,
+    onClientOffline: subscribeTaskCopyClientOffline,
+    ...(deps.taskMigrationTimeoutMs ? { resolveTimeoutMs: deps.taskMigrationTimeoutMs } : {}),
+  });
+  taskCopyPeerAttachments = createHostTaskCopyPeerAttachmentTransport({
+    current,
+    canRegister: () => deps.canRegister(),
+    profileDir: deps.profileDir,
+    selfDeviceId: () => client.getSelfDeviceId() ?? null,
+    settingsReady: taskCopySettingsReady,
+    readSettings: () => settings.readDeviceLinkSettings(),
+    isControllerAllowed: peer => access.isControllerAccessAllowed(peer),
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+    deviceAccessGeneration: peer => access.deviceAccessGeneration(peer),
+    ...(captureTaskCopyRevocation ? { captureRevocation: captureTaskCopyRevocation } : {}),
+    businessWriteHold: () => businessWriteHold?.() ?? null,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    isEncryptedPeerTransport: peer =>
+      agentNetActive() && agentNet?.agentNetPeer(peer) === 'online' && !agentNet.shouldUseLegacyPeer(peer),
+    isDirectPeerTransport: peer =>
+      agentNetActive() && agentNet?.agentNetPeer(peer) === 'online' && agentNet.route(peer).path === 'direct',
+    isPeerOffline: peer => offlineControllers.has(peer),
+    isConnectionOnline: peer => !delegatedToDaemon && (client.getStatus() === 'online' || client.hasOfflineDirectPath(peer)),
+    isLinkReady: peer => client.isLinkReady(peer),
+    needsLinkRecovery: peer => client.needsLinkRecovery(peer),
+    isOutboundExplicitlyClosed: peer => client.isOutboundExplicitlyClosed(peer),
+    captureInboundController: peer => dispatch.captureInboundController(peer),
+    connectionIdentity: (peer, inbound) => {
+      const connection = client.connectionFor(peer);
+      return {
+        connection,
+        connectionEpoch: connection.getConnectionEpoch(),
+        peerLinkGeneration: client.getPeerLinkGeneration(peer),
+        ...(inbound ? { inboundLinkEpoch: dispatch.remoteInvokeEpoch(peer) } : {}),
+        closeEpoch: remoteLinkCloseEpochs.get(peer) ?? 0,
+      };
+    },
+    openLink: (peer, preSend) => openBackgroundLink(peer, preSend),
+    invokeRaw: (deviceId, payload, timeoutMs, invokeOptions) => client.invoke(deviceId, payload, timeoutMs, invokeOptions),
+    onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+    onSettingsChanged: listener => settings.onDeviceLinkSettingChanged(listener),
+    onInboundPeerReleased: listener => client.onInboundPeerReleased(listener),
+    onPeerOffline: subscribeTaskCopyPeerOffline,
+    onRemoteLinkClosed: subscribeTaskCopyRemoteLinkClosed,
+    onClientOffline: subscribeTaskCopyClientOffline,
+  });
   const offEvents = deps.subscribe(event => {
     if (!current()) return;
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
@@ -3110,14 +3313,58 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       bindSharedTaskHandler,
     };
   }
+  const sshControllerLife = new AbortController();
+  const sshControllerDrains = new Set<() => Promise<void>>();
   void sshAccess?.activate();
-  return {
+  const settingsRevocation = fixedSettings ? { capture: fixedSettings.capture, assertCurrent: fixedSettings.assertCurrent } : ownership ? {
+    capture(target: DeviceLinkReadTarget): DeviceLinkRevocationCapture {
+      return committedSettings()?.capture(target) ?? { state: 'unknown', target, reason: 'evidence-unavailable' };
+    },
+    assertCurrent(capture: DeviceLinkRevocationCapture) {
+      const committed = committedSettings();
+      if (!committed) throw new DeviceLinkRevocationError({ state: 'unknown', target: capture.target, reason: 'evidence-unavailable' });
+      committed.assertCurrent(capture);
+    },
+  } : null;
+  const runtime = {
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
-      !desktopOwnsSettings && current() && deps.canRegister()),
+      hostOwnsSettings() && current() && deps.canRegister()),
     captureSharedTaskTransport,
     bindSharedTaskHandler,
+    sshController: {
+      signal: sshControllerLife.signal,
+      onPeerChange(refresh: () => Promise<void>) {
+        const presence = client.onPresenceChanged(() => { void refresh(); });
+        const configuration = settings.onDeviceLinkSettingChanged(() => { void refresh(); });
+        return () => { presence(); configuration(); };
+      },
+      self: () => current() && deps.canRegister() ? client.getSelfDeviceId() : null,
+      changed: (listener: () => void) => client.onStatusChange(listener),
+      onDrain(close: () => Promise<void>) {
+        assertCurrent();
+        sshControllerDrains.add(close);
+        return () => { sshControllerDrains.delete(close); };
+      },
+      peer(id: string) {
+        if (!current() || !deps.canRegister() || !id || isScopedPeer(id) || id === client.getSelfDeviceId() ||
+            !isDesktopPlatform(onlinePeers.get(id)) || presenceDisabledPeers.has(id) || client.isOutboundExplicitlyClosed(id)) return null;
+        return { desktop: true, name: dispatch.getControllerDisplayName(id) ?? undefined };
+      },
+      guard(id: string) {
+        const check = captureSameAccountDeviceAccess(id, true);
+        const closedAt = remoteLinkCloseEpochs.get(id) ?? 0;
+        const control = access.remoteControlAccessGeneration();
+        return () => {
+          check();
+          if ((remoteLinkCloseEpochs.get(id) ?? 0) !== closedAt || access.remoteControlAccessGeneration() !== control)
+            throwIpcError('PERMISSION_DENIED', 'Device SSH authorization retired');
+        };
+      },
+    },
     sshDeviceControlDisabled: (id: string) => !current() || settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(id),
-    settingsRevocation: committedSettings && { capture: committedSettings.capture, assertCurrent: committedSettings.assertCurrent },
+    get settingsRevocation() {
+      return ownership && hostOwnsSettings() ? null : settingsRevocation;
+    },
     readRelaySettings() {
       if (!current()) return null;
       const { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved } = settings.readDeviceLinkSettings();
@@ -3212,6 +3459,48 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) {
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
     },
+    invokeTaskMigration(deviceId: string, channel: string, args: unknown[], options?: TaskMigrationOutboundOptions) {
+      const work = taskCopyOutbound.invoke(deviceId, channel, args, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    uploadTaskMigrationFile(deviceId: string, body: Buffer, options: TaskMigrationUploadOptions) {
+      if (!taskCopyPeerAttachments) return Promise.reject(new Error('MIGRATION_HOST_NOT_READY'));
+      const work = taskCopyPeerAttachments.uploadTaskMigrationFile(deviceId, body, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    discardTaskMigrationFile(deviceId: string, ref: string, options: TaskMigrationDiscardOptions) {
+      if (!taskCopyPeerAttachments) return Promise.reject(new Error('MIGRATION_HOST_NOT_READY'));
+      const work = taskCopyPeerAttachments.discardTaskMigrationFile(deviceId, ref, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    discardTaskMigrationFileVerified(deviceId: string, ref: string, options: TaskMigrationDiscardOptions) {
+      if (!taskCopyPeerAttachments) return Promise.reject(new Error('MIGRATION_HOST_NOT_READY'));
+      const work = taskCopyPeerAttachments.discardTaskMigrationFileVerified(deviceId, ref, options);
+      pending.add(work);
+      void work.then(() => pending.delete(work), () => pending.delete(work));
+      return work;
+    },
+    inspectTaskCopyPeerAttachmentPolicy(peerDeviceId: string | null): TaskCopyPeerAttachmentPolicySnapshot {
+      if (!taskCopyPeerAttachments) {
+        return {
+          allowed: false,
+          blockedReason: 'settings-unavailable',
+          selfHostedRelay: { state: 'unreadable' },
+          agentNetEnabled: false,
+          agentNetOnlyEncrypted: false,
+          encryptedTransportActive: false,
+          directTransportActive: false,
+          peerPathPreference: null,
+        };
+      }
+      return taskCopyPeerAttachments.inspectPolicy(peerDeviceId);
+    },
     getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
     onRemoteLinkClosed(listener: (deviceId: string) => void): () => void {
       remoteLinkCloseListeners.add(listener);
@@ -3230,7 +3519,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return invokeSameAccountRead(peer, 'maker:provider:list', args, guard);
     },
     async invokeGuardedAgentStatus(peer: string, agentKind: string, guard: DeviceDirectoryReadGuard) {
-      if (!committedSettings) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' });
+      if (!committedSettings()) throw new DeviceLinkRevocationError({ state: 'unknown', target: ['device', peer], reason: 'evidence-unavailable' });
       return invokeSameAccountRead(peer, 'maker:agent:status', [agentKind, { binaryOnly: true }], guard, () => {
         if (!acceptedLinks.declares(peer, DEVICE_LINK_CAPABILITY_AGENT_STATUS_BINARY_ONLY_V1))
           throwIpcError('UNSUPPORTED_CAPABILITY', 'Read-only agent status is unknown for this link');
@@ -3260,7 +3549,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         },
         readCloseEpoch,
         captureShareRevocation: (shareId, hostDeviceId, wirePeer) => captureHostShareRevocation({
-          committedSettings,
+          committedSettings: committedSettings(),
           readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
           remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
           deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
@@ -3525,10 +3814,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!sshAccess) throw new Error('SSH access is not available on this Host');
       return runSshAccessCommand(sshAccess, action, body);
     },
+    trackTaskMigrationActivity(admit: boolean): () => void {
+      if (admit) {
+        try {
+          if (closed) throw new Error('closed');
+          deps.maintenance?.assertAccepting();
+        } catch {
+          throw new Error('MIGRATION_HOST_NOT_READY');
+        }
+      }
+      const token = {};
+      taskMigrationActivity.add(token);
+      return () => { taskMigrationActivity.delete(token); };
+    },
     maintenanceActivity(): { ownerStamp: HostIpcOwnerStamp; count: number | null; settled: boolean } {
       if (closed) {
         return stopSettled
-          ? { ownerStamp: runtimeOwner, count: 0, settled: true }
+          ? { ownerStamp: runtimeOwner, count: taskMigrationActivity.size, settled: !taskMigrationActivity.size }
           : { ownerStamp: runtimeOwner, count: null, settled: false };
       }
       if (
@@ -3557,6 +3859,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       const count = dispatch.maintenanceActiveCount()
         + pending.size
+        + taskMigrationActivity.size
         + outboundInvokesInFlight
         + receiptLinks.size
         + guardedReads.works().length
@@ -3573,6 +3876,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true;
+      sshControllerLife.abort();
+      await Promise.allSettled([...sshControllerDrains].map(close => close()));
       companionLive?.dispose();
       sharedTaskHandlerToken = null;
       sharedTaskCapabilityActive = false;
@@ -3600,6 +3905,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       offWolAccess();
       dispatch.setWolRemoteHandler(null);
       hostWolService.dispose();
+      taskCopyInbound?.dispose();
+      taskCopyOutbound.dispose();
+      taskCopyPeerAttachments?.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
       clearInterval(poll); offSettings(); offComposerDrafts(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
@@ -3610,10 +3918,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       remoteAgentHost = null;
       await Promise.allSettled([
         ...pending, ...guardedReads.works(),
-        dispatch.drainInboundExecutions(), packagePeer?.drain(), pluginManagement?.drain(),
+        dispatch.drainInboundExecutions(), packagePeer?.drain(), taskCopyPeerAttachments?.drain(), pluginManagement?.drain(),
       ]);
       botBoundary.setRemoteBotSessionLookup(null);
       stopSettled = true;
     },
   };
+  return runtime;
 }

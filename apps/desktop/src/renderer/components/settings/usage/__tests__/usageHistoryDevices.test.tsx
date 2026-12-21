@@ -2,7 +2,7 @@
 import React from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UsageHistoryDevice, UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { UsageHistorySection } from '../UsageHistorySection';
@@ -117,19 +117,23 @@ describe('usage device options', () => {
 
 describe('Usage history device scope', () => {
   it('reopens the festive year from history in early January, falling back to the newest available year', async () => {
+    await import('../RecapStudio');
     state.history = {
       ...history(),
       todayKey: '2027-01-03',
       days: [...history().days, { day: '2027-01-03', money, tokens: 555 }],
     };
     const view = render(<UsageHistorySection />);
-    fireEvent.click(view.getByText('usageHistory.recap.watch'));
+    const openRecap = () => act(async () => {
+      fireEvent.click(view.getByText('usageHistory.recap.watch'));
+    });
+    await openRecap();
     fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
     expect(view.getByRole('dialog').textContent).toContain('100 tokens');
     fireEvent.click(view.getByRole('button', { name: 'titleBar.close' }));
     state.history = { ...state.history, days: [{ day: '2027-01-03', money, tokens: 555 }] };
     view.rerender(<UsageHistorySection />);
-    fireEvent.click(view.getByText('usageHistory.recap.watch'));
+    await openRecap();
     fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
     expect(view.getByRole('dialog').textContent).toContain('555 tokens');
   });

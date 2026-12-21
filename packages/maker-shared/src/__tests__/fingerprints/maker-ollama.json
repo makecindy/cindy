@@ -1,0 +1,12 @@
+{
+  "maker:local-model:abort": "94c8263bafa0c280",
+  "maker:local-model:delete": "4263379ddd32b361",
+  "maker:local-model:discard-paused": "a2e14cb968d52af9",
+  "maker:local-model:ensure": "1c9d89d3dacef05b",
+  "maker:local-model:install": "e7a9c527394b84e6",
+  "maker:local-model:install-abort": "dcb6775b1b1fbb0d",
+  "maker:local-model:list": "2f4a4629ab3faf0d",
+  "maker:local-model:pull": "6764441bdd1aefed",
+  "maker:local-model:start": "998241e549d1c821",
+  "maker:local-model:status": "2d82864f8f3669b3"
+}
