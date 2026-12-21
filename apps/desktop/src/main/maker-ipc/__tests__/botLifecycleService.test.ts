@@ -52,7 +52,7 @@ import { ownerScopedUserDataPath } from '../../appSessionState.js';
 import * as projectCreation from '../../projectCreation.js';
 import { getDbClient } from '../../localDb/client/current.js';
 import { normalizeRecentWorkdirPath } from '../../localDb/ipc/recentWorkdirsCore.js';
-import { WIN32_TRANSIENT_RETRY_DELAYS_MS } from '../../utils/renameWithTransientRetry.js';
+import * as transientRetry from '../../utils/renameWithTransientRetry.js';
 import { tx as runWorkerTx } from '../../localDb/worker/opHandlers/tx.js';
 import { createHostCompanionRemoval } from '../../../../../host/src/agent/companion-removal.js';
 
@@ -503,9 +503,17 @@ describe('Bot lifecycle coordinator', () => {
       expect(onDeleted).not.toHaveBeenCalled();
       expect(closeSession).toHaveBeenCalledWith('project-task');
     } else {
-      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      onTestFinished(() => { vi.useRealTimers(); });
+      const { withWin32TransientRetry, WIN32_TRANSIENT_RETRY_DELAYS_MS } = transientRetry;
+      vi.spyOn(transientRetry, 'withWin32TransientRetry').mockImplementation(async (operation, options) => {
+        const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          return await withWin32TransientRetry(operation, options);
+        } finally {
+          vi.useRealTimers();
+          platform.mockRestore();
+        }
+      });
       const rename = fs.rename;
       let locked = true;
       vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
