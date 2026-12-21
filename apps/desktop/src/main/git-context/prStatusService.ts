@@ -710,6 +710,7 @@ export class PrStatusService {
             for (const idx of indexes) mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
           }
         }));
+        signal.throwIfAborted();
         await Promise.all([...recoverable].map(async ([, { token, entries }]) => {
           const { q } = items[entries[0]!.idx]!;
           const alt = await this.deps.recoverToken?.(q, token).catch(() => null);

@@ -2605,6 +2605,36 @@ describe('PR follow watch', () => {
     expect(singleSpy).not.toHaveBeenCalled();
   });
 
+  it('stops batched 404 recovery after every caller cancels', async () => {
+    let releaseBatch!: () => void;
+    const batchGate = new Promise<void>((resolve) => { releaseBatch = resolve; });
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) => {
+      await batchGate;
+      return qs.map(() => ({
+        ok: false as const,
+        error: Object.assign(new Error('Not Found'), { status: 404 }),
+      }));
+    });
+    const recoverToken = vi.fn(async () => ({ ok: true as const, token: 'ghp_other' }));
+    const svc = new PrStatusService({
+      readToken: async () => ({ ok: true, token: 'ghp_active', source: 'gh-cli' }),
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+      recoverToken,
+    });
+    const controller = new AbortController();
+    const pending = svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 7 },
+      { owner: 'makecindy', repo: 'cindy', prNumber: 8 },
+    ] as never, { signal: controller.signal });
+    await vi.waitFor(() => expect(batchSpy).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    releaseBatch();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(recoverToken).not.toHaveBeenCalled();
+  });
+
   it('keeps other repositories when one credential read throws', async () => {
     const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
       qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
