@@ -28,8 +28,8 @@ export interface BackgroundCatalogCheckOutcome {
 
 export interface ProviderModelAutoRefreshDeps {
   listProviders(options: { allowSideEffects: true }): Promise<ProviderView[]>;
-  refreshProvider(providerId: string): Promise<void>;
-  isCodexAccountProvider?: (providerId: string) => boolean;
+  refreshProvider(providerId: BuiltinRefreshableProviderId): Promise<void>;
+  refreshStandaloneCodex?(providerId: string, assertCurrent: () => void): Promise<boolean>;
   refreshCatalog?: () => Promise<CatalogRefreshOutcome>;
   getScopeKey?: () => string | number;
   now(): number;
@@ -189,6 +189,7 @@ export function createProviderModelRefreshCoordinator(
     catalogRefresh?: Promise<boolean>,
     execution?: ProviderModelRefreshExecution,
   ): Promise<void> {
+    const generation = scopeGeneration;
     let providers: ProviderView[];
     try {
       providers = await (execution ?? deps).listProviders({ allowSideEffects: true });
@@ -205,25 +206,28 @@ export function createProviderModelRefreshCoordinator(
     const catalogChanged = catalogRefresh ? await catalogRefresh : false;
     execution?.assertCurrent();
     syncScope();
-    const connectedIds = new Set<string>();
+    if (generation !== scopeGeneration) return;
+    const connectedIds = new Set<BuiltinRefreshableProviderId>();
+    const standaloneIds = new Set<string>();
     for (const provider of providers) {
+      if (!provider.connected) continue;
       const subscription = provider.subscriptionAccountPool ?? provider.subscriptionPool;
       const refreshId = subscription ?? provider.id;
-      const isStandaloneCodex = provider.source === 'user' && deps.isCodexAccountProvider?.(provider.id) === true;
       if (
-        (provider.source === 'builtin' || subscription === 'anthropic' || subscription === 'openai' || isStandaloneCodex) &&
-        provider.connected &&
-        (isBuiltinRefreshableProviderId(refreshId) || isStandaloneCodex)
+        (provider.source === 'builtin' || subscription === 'anthropic' || subscription === 'openai') &&
+        isBuiltinRefreshableProviderId(refreshId)
       ) {
         connectedIds.add(refreshId);
+      } else if (
+        deps.refreshStandaloneCodex && !execution && !providerIds && !subscription &&
+        provider.source === 'user' && provider.auth?.native === 'codex' && !isBuiltinRefreshableProviderId(provider.id)
+      ) {
+        standaloneIds.add(provider.id);
       }
     }
 
-    const requestedIds: readonly string[] = providerIds ?? [
-      ...BUILTIN_REFRESHABLE_PROVIDER_IDS,
-      ...[...connectedIds].filter((id) => !isBuiltinRefreshableProviderId(id)),
-    ];
-    const ids = requestedIds.filter((id) => connectedIds.has(id));
+    const ids: string[] = (providerIds ?? BUILTIN_REFRESHABLE_PROVIDER_IDS).filter((id) => connectedIds.has(id));
+    ids.push(...standaloneIds);
     const force = isForcedProviderModelAutoRefreshTrigger(trigger) || catalogChanged;
     const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
     const results = await Promise.allSettled(
@@ -252,6 +256,13 @@ export function createProviderModelRefreshCoordinator(
   ): Promise<void> {
     execution?.assertCurrent();
     syncScope();
+    const generation = scopeGeneration;
+    const assertCurrent = () => {
+      execution?.assertCurrent();
+      if (generation !== scopeGeneration || deps.getScopeKey?.() !== scopeKey) {
+        throw new Error('Account changed during model discovery');
+      }
+    };
     const providerGeneration = providerGenerations.get(providerId) ?? 0;
     const existing = inFlight.get(providerId);
     if (
@@ -264,14 +275,16 @@ export function createProviderModelRefreshCoordinator(
       if (pendingFollowUp) return pendingFollowUp;
       const followUp = existing.promise
         .catch(() => undefined)
-        .then(() => refresh(providerId, true, true, false, execution))
+        .then(() => {
+          assertCurrent();
+          return refresh(providerId, true, true, false, execution);
+        })
         .finally(() => {
           if (forcedFollowUp.get(providerId) === followUp) forcedFollowUp.delete(providerId);
         });
       forcedFollowUp.set(providerId, followUp);
       return followUp;
     }
-    const generation = scopeGeneration;
 
     const now = deps.now();
     const previousAttempt = lastAttemptAt.get(providerId);
@@ -294,7 +307,14 @@ export function createProviderModelRefreshCoordinator(
 
     lastAttemptAt.set(providerId, now);
     const flight = Promise.resolve()
-      .then(() => { execution?.assertCurrent(); return (execution ?? deps).refreshProvider(providerId); })
+      .then(async () => {
+        assertCurrent();
+        if (isBuiltinRefreshableProviderId(providerId)) return (execution ?? deps).refreshProvider(providerId);
+        if (execution || !deps.refreshStandaloneCodex) throw new Error('Unsupported provider model refresh');
+        const applied = await deps.refreshStandaloneCodex(providerId, assertCurrent);
+        assertCurrent();
+        if (!applied) throw new Error('Codex model discovery did not produce a current snapshot');
+      })
       .then(
         () => {
           if (

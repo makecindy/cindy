@@ -1796,7 +1796,6 @@ import {
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
 import { createSubscriptionModelRediscovery } from './providerModelRefreshCore.js';
-import { isBuiltinRefreshableProviderId } from '../../shared/providerModelRefresh.js';
 import { refreshBuiltinProviderModels, refreshModelsWithCatalog } from '../maker-host/provider-model-refresh.js';
 import {
   configureProviderModelAutoRefresh,
@@ -9768,15 +9767,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     listProviders: (opts) => getDesktopProviderService().listProviders(opts),
     getScopeKey: () => getActiveAppSession().generation,
     refreshCatalog: () => refreshActiveCatalogFromSourceWithChange(),
-    isCodexAccountProvider: (providerId) =>
-      isCodexAccountProvider(providerId) && codexAccountState(providerId).authenticated,
-    refreshProvider: async (providerId) => {
-      if (isCodexAccountProvider(providerId)) {
-        await maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId });
-        return;
-      }
-      if (!isBuiltinRefreshableProviderId(providerId)) throw new Error('Unsupported provider model refresh');
-      await refreshBuiltinProviderModels(providerId, {
+    refreshStandaloneCodex: async (providerId, assertCurrent) => {
+      if (!codexAccountState(providerId).authenticated) return false;
+      return maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId, assertCurrent });
+    },
+    refreshProvider: (providerId) =>
+      refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,
         refreshAnthropic: refreshAnthropicModelsFromProbe,
         refreshOpenAi: () =>
@@ -9784,8 +9780,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         refreshOpenAiMedia: refreshOpenAiMediaModels,
         refreshXai: refreshXaiModelsFromHttp,
         refreshXaiMedia: refreshXaiMediaModels,
-      });
-    },
+      }),
   });
   options.onProviderModelAutoRefreshConfigured();
   startProviderModelBackgroundCatalogChecks();
