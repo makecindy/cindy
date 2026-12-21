@@ -192,12 +192,11 @@ export function normalizeConversationContentPreview(
   agentMeta?: string | null,
 ): NormalizedConversationContentPreview {
   const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta);
-  const ranges = keywordRanges(visibleText, query);
-  const snippet = ranges.length > 0 ? visibleSnippet(visibleText, ranges[0], max) : null;
+  const firstRange = firstKeywordRange(visibleText, query);
   return {
     preview: textPreview(visibleText, max),
-    snippet,
-    keywordMatchedVisibleText: ranges.length > 0,
+    snippet: firstRange ? visibleSnippet(visibleText, firstRange, max) : null,
+    keywordMatchedVisibleText: firstRange !== null,
   };
 }
 
@@ -311,32 +310,30 @@ function preferredObjectText(obj: Record<string, unknown>): string {
     .join(' ');
 }
 
-function keywordRanges(text: string, query: string): Array<{ start: number; end: number }> {
+function firstKeywordRange(text: string, query: string): { start: number; end: number } | null {
   const tokens = [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])]
     .map((token) => token.trim())
     .filter((token) => token.length > 0)
     .sort((a, b) => b.length - a.length);
-  if (tokens.length === 0 || !text) return [];
+  if (tokens.length === 0 || !text) return null;
 
-  const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
-  const ranges: Array<{ start: number; end: number }> = [];
+  const { lowerText, foldOffsetToOrig16 } = /^[\x20-\x7e]*$/.test(text)
+    ? { lowerText: text.toLowerCase(), foldOffsetToOrig16: null }
+    : foldWithOrigMap(text);
+  let firstRange: { start: number; end: number } | null = null;
   for (const token of tokens) {
     const lowerToken = token.toLowerCase();
-    let index = lowerText.indexOf(lowerToken);
-    while (index >= 0) {
-      const endUnit = index + lowerToken.length - 1;
-      if (index >= foldOffsetToOrig16.length || endUnit >= foldOffsetToOrig16.length) break;
-      const next = {
-        start: foldOffsetToOrig16[index]!,
-        end: foldOffsetToOrig16[endUnit]! + codePointLenAt(text, foldOffsetToOrig16[endUnit]!),
-      };
-      if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
-        ranges.push(next);
-      }
-      index = lowerText.indexOf(lowerToken, index + lowerToken.length);
-    }
+    const index = lowerText.indexOf(lowerToken);
+    if (index < 0) continue;
+    const lastIndex = index + lowerToken.length - 1;
+    const endStart = foldOffsetToOrig16?.[lastIndex] ?? lastIndex;
+    const end = endStart + codePointLenAt(text, endStart);
+    if (firstRange && end > firstRange.start) continue;
+    const start = foldOffsetToOrig16?.[index] ?? index;
+    firstRange = { start, end };
+    if (start === 0) break;
   }
-  return ranges.sort((a, b) => a.start - b.start);
+  return firstRange;
 }
 
 function codePointLenAt(text: string, pos: number): number {
@@ -366,7 +363,7 @@ function visibleSnippet(text: string, range: { start: number; end: number }, max
   const hitLength = Math.max(1, hitEndCp - hitStartCp);
   const side = Math.max(0, Math.floor((max - hitLength) / 2));
   let start = Math.max(0, hitStartCp - side);
-  let end = Math.min(chars.length, start + max);
+  const end = Math.min(chars.length, start + max);
   start = Math.max(0, end - max);
   const prefix = start > 0 ? '...' : '';
   const suffix = end < chars.length ? '...' : '';
@@ -382,10 +379,6 @@ function utf16ToCodePointIndex(text: string, utf16: number): number {
     cp += 1;
   }
   return cp;
-}
-
-function rangesOverlap(a: { start: number; end: number }, b: { start: number; end: number }): boolean {
-  return a.start < b.end && b.start < a.end;
 }
 
 function extractText(value: unknown): string {
