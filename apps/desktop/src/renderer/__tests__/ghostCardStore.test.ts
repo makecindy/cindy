@@ -54,7 +54,6 @@ const push = (callId: string, over: Partial<Parameters<typeof ingestCardPush>[0]
 describe('ghostCardStore', () => {
   it.each(['done', 'rejected', 'account-change'] as const)('does not restore a late lock after %s', async outcome => {
     const read = Promise.withResolvers<Record<string, GhostCardPendingView>>();
-    const click = { actionId: 'save', startedAt: 0, revision: '' };
     const view = { actionId: 'save', clickId: 'saveclick1', label: 'Saving', phase: 'slow' } as const;
     let publish!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
     (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
@@ -62,7 +61,7 @@ describe('ghostCardStore', () => {
       getCardPendingSnapshot: vi.fn().mockResolvedValue({}).mockReturnValueOnce(Promise.resolve({})).mockReturnValueOnce(read.promise),
     } };
     subscribeGhostCards(vi.fn());
-    const refresh = refreshGhostCardPending({ callId: 'card', click });
+    const refresh = refreshGhostCardPending('card');
     const newer = outcome === 'rejected' ? { ...view, phase: 'rejected' as const, note: 'Declined' } : null;
     if (outcome === 'account-change') setDataOwnerGeneration('next', 1);
     else publish({ callId: 'card', pending: newer });
@@ -72,15 +71,15 @@ describe('ghostCardStore', () => {
     expect(getGhostCardPending('unrelated')).toBeNull();
   });
 
-  it('does not treat a legacy lock or a previous refusal as feedback for a failed retry', async () => {
-    const click = { actionId: 'save', startedAt: 0, revision: '', seenClickId: 'previous1' };
-    const view = { actionId: 'save', clickId: 'previous1', label: 'Saving', phase: 'rejected' } as const;
+  it.each(['rejected', 'unconfirmed'] as const)('ignores legacy locks and old %s records on a failed retry', async phase => {
+    const view = { actionId: 'save', clickId: 'previous1', label: 'Saving', phase };
     (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
       onCardPending: vi.fn(),
       getCardPendingSnapshot: async () => ({ card: view, legacy: { actionId: 'save', clickId: 'legacy123', phase: 'pending' } }),
     } };
-    expect(await refreshGhostCardPending({ callId: 'card', click })).toBe(false);
-    expect(await refreshGhostCardPending({ callId: 'legacy', click })).toBe(false);
+    expect(await refreshGhostCardPending('card')).toBe(false);
+    expect(await refreshGhostCardPending('legacy')).toBe(false);
+    expect(getGhostCardPending('card')).toBeNull();
     expect(getGhostCardPending('legacy')).toBeNull();
   });
 

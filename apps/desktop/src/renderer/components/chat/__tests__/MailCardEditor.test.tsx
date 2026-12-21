@@ -666,7 +666,7 @@ it.each(['done', 'rejected', 'unconfirmed'] as const)(
   },
 );
 
-it.each(['done', 'rejected', 'unconfirmed'] as const)('recovers a missed host lock on a second view until %s', async status => {
+it.each(['done', 'rejected', 'unconfirmed', 'disabled-after-refusal'] as const)('handles a second view click with host state %s', async status => {
   vi.useFakeTimers();
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   const error = vi.spyOn(toast, 'error').mockReturnValue('');
@@ -677,6 +677,7 @@ it.each(['done', 'rejected', 'unconfirmed'] as const)('recovers a missed host lo
     `<button data-ghost-action="save" data-ghost-pending-label="Saving…"${form ? ' data-ghost-submit="true"' : ''}>Save</button>` +
     '<button data-ghost-action="other" data-ghost-pending-label="Starting…">Start</button>';
   const sendToGhost = vi.fn();
+  let enabled = true;
   let publish = false;
   const pending = new CardActionPendingTracker({
     now: Date.now, newClickId: () => 'sharedclick1',
@@ -685,7 +686,7 @@ it.each(['done', 'rejected', 'unconfirmed'] as const)('recovers a missed host lo
   });
   const dispatcher = new GhostCardActionDispatcher({
     resolveLiveInfo: () => info, resolvePersistedCard: async () => ({ ...info, html }),
-    reopenForAction: vi.fn(), getGhost: () => ({ enabled: true, manifest: { card: {} } } as InstalledGhost),
+    reopenForAction: vi.fn(), getGhost: () => ({ enabled, manifest: { card: {} } } as InstalledGhost),
     isRunning: () => true, wake: async () => {}, sendToGhost, pending,
   });
   const dispatchCardAction = vi.fn(async (id: string, action: string, prompt?: string, fields?: Record<string, string>) =>
@@ -699,6 +700,16 @@ it.each(['done', 'rejected', 'unconfirmed'] as const)('recovers a missed host lo
     fireEvent.load(frame);
     const button = (id: string) => doc.querySelector<HTMLButtonElement>(`[data-ghost-action="${id}"]`)!;
     expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+    if (status === 'disabled-after-refusal') {
+      pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'rejected', note: 'Previous refusal' });
+      enabled = false;
+      await act(async () => { fireEvent.click(button('save')); });
+      expect(sendToGhost).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+      return;
+    }
     if (form) vi.advanceTimersByTime(4_000);
     publish = true;
     await act(async () => { fireEvent.click(button(status === 'rejected' ? 'other' : 'save')); });

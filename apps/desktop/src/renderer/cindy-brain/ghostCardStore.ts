@@ -2,7 +2,7 @@ import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } fr
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
-import { isGhostCardPendingLocking, type GhostCardLocalClick, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
+import { isGhostCardPendingLocking, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 
 export type GhostCardEntry =
   | {
@@ -271,21 +271,19 @@ function ensureSubscribed(): void {
   void refreshGhostCardPending();
 }
 
-export async function refreshGhostCardPending(target?: { callId: string; click: GhostCardLocalClick }): Promise<boolean> {
+export async function refreshGhostCardPending(targetCallId?: string): Promise<boolean> {
   const ghosts = window.electronAPI?.ghosts;
-  if (!ghosts?.getCardPendingSnapshot || (target && !ghosts.onCardPending)) return false;
+  if (!ghosts?.getCardPendingSnapshot || (targetCallId !== undefined && !ghosts.onCardPending)) return false;
   const owner = getDataOwnerGeneration();
   const pushed = new Set<string>();
   pendingSnapshotPushes.add(pushed);
   try {
     const views = await ghosts.getCardPendingSnapshot();
     if (!isDataOwnerGenerationCurrent(owner) || !views) return false;
-    if (target) {
-      const { callId, click } = target;
-      const view = views[callId];
-      if (!view?.label || view.clickId === click.seenClickId ||
-        (!isGhostCardPendingLocking(view) && view.actionId !== click.actionId)) return false;
-      if (!pushed.has(callId)) ingestCardPending(callId, view);
+    if (targetCallId !== undefined) {
+      const view = views[targetCallId];
+      if (!view?.label || !isGhostCardPendingLocking(view)) return false;
+      if (!pushed.has(targetCallId)) ingestCardPending(targetCallId, view);
       return true;
     }
     let changed = false;

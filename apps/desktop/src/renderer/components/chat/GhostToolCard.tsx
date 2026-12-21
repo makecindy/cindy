@@ -641,10 +641,10 @@ function GhostCardCanvas({
       endLocalClick(click);
       toast.error(tRef.current(mailCard ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
     };
-    void dispatchGhostCardAction(targetCallId, actionId, prompt !== undefined ? { prompt } : {}, mailCard ? undefined : click)
+    void dispatchGhostCardAction(targetCallId, actionId, { prompt, recoverPending: !mailCard })
       .then(result => {
         if (result.ok) deliveredLocalClick(click);
-        else if (result.hostFeedback) endLocalClick(click);
+        else if (result.pending) endLocalClick(click);
         else fail();
       }, fail);
   }, [beginLocalClick, endLocalClick, deliveredLocalClick]);
@@ -766,14 +766,14 @@ function GhostCardCanvas({
             const values = latest && entry?.status === 'ready' && readGhostCardFormChange(entry.html) === formState.current.key
               ? mergeGhostCardFormValues(formState.current.values, formState.current.base, Object.fromEntries(latest.map(f => [f.name, f.value])))
               : formState.current.values;
-            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values }, mailSubmit ? undefined : click);
+            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values, recoverPending: !mailSubmit });
             if (mailSubmit && result.ok && !ok && formDelivery.current === delivery) {
               formDelivery.current = Promise.resolve(true);
               if (sessionId) releaseGhostCardFormDelivery(sessionId, deliveryKey);
             }
             return result;
           }).then(result => {
-            if (!result.ok && !result.hostFeedback) toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
+            if (!result.ok && !result.pending) toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
             finish(result.ok);
           }).catch(() => {
             toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));

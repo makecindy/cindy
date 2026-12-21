@@ -9,7 +9,6 @@ import {
   type PluginPagePoll,
 } from '@cindy/device-link';
 import { readGhostCardFormChange } from '@cindy/maker-shared/ghost-card-form';
-import type { GhostCardLocalClick } from '@cindy/maker-shared/ghost-card-action';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { openPluginPreviewInSidebar } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { i18n } from '@/i18n';
@@ -26,6 +25,7 @@ import {
 } from './useRemoteCardIdentity';
 
 export interface GhostCardActionInput {
+  recoverPending?: boolean;
   prompt?: string;
   formValues?: Record<string, string>;
   formChange?: boolean;
@@ -37,8 +37,7 @@ export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
   input: GhostCardActionInput = {},
-  click?: GhostCardLocalClick,
-): Promise<{ ok: boolean; hostFeedback?: true }> {
+): Promise<{ ok: boolean; pending?: true }> {
   const entry = getGhostCardEntry(callId);
   try {
     if (entry?.status === 'ready' && entry.remote) {
@@ -52,8 +51,8 @@ export async function dispatchGhostCardAction(
     while (args.length && args[args.length - 1] === undefined) args.pop();
     const owner = getDataOwnerGeneration();
     const result = await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
-    if (result.ok === false && click && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending({ callId, click }))
-      return { ok: false, hostFeedback: true };
+    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending(callId))
+      return { ok: false, pending: true };
     return result;
   } catch {
     return { ok: false };
