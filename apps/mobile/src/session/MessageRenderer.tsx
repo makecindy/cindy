@@ -340,6 +340,7 @@ import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActi
 import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
 import { AgentMessageView } from '@/session/AgentMessageView';
 import { MailLinkSpan } from '@/session/MailLinkSpan';
+import { GroupExternalLinkSpan } from '@/session/GroupExternalLinkSpan';
 import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
 import { useMarkdownSessionLink } from '@/session/useMarkdownSessionLink';
 import { TableMessageDocument, TableDocumentListContext, TableDocumentRow, useTableDocumentList } from '@/session/TableMessageDocument';
@@ -8196,9 +8197,13 @@ function renderInline(
       if (ctx.groupExternalLinks && /^https?:\/\//i.test(inline.url)) {
         const display = groupExternalLinkDisplay(inline);
         const onPress = ctx.groupExternalLinks === 'interactive' ? openExternalUrl : undefined;
-        return (
-          <SpanText key={spanKey(`link:${index}:${inline.url}`)} onPress={onPress}
-            style={clickableInlineStyle(styles, onPress, ctx.baseStyle, display.github ? styles.sessionLinkChipText : undefined)}>
+        const style = clickableInlineStyle(styles, onPress, ctx.baseStyle, display.github ? styles.sessionLinkChipText : undefined);
+        return onPress ? (
+          <GroupExternalLinkSpan key={spanKey(`link:${index}:${inline.url}`)} url={inline.url} SpanText={SpanText} style={style}>
+            {display.text}
+          </GroupExternalLinkSpan>
+        ) : (
+          <SpanText key={spanKey(`link:${index}:${inline.url}`)} onPress={onPress} style={style}>
             {display.text}
           </SpanText>
         );
