@@ -98,6 +98,20 @@ describe('mobileRealtimeAudio', () => {
     expect(native.stopAndDrain).toHaveBeenCalledOnce();
   });
 
+  it('uses the recorder for end cues only when the native package supports it', async () => {
+    const playDictationEndCue = vi.fn(async () => undefined);
+    const native: { playDictationEndCue?: typeof playDictationEndCue } = {};
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { requestNativeDictationEndCue } = await import('@/session/mobileRealtimeAudio');
+    const wav = new Uint8Array([1, 2, 3]);
+    expect(requestNativeDictationEndCue(wav)).toBe(false);
+    native.playDictationEndCue = playDictationEndCue;
+    expect(requestNativeDictationEndCue(wav)).toBe(true);
+    expect(playDictationEndCue).toHaveBeenCalledExactlyOnceWith(wav);
+    playDictationEndCue.mockRejectedValueOnce(new Error('recording session expired'));
+    expect(requestNativeDictationEndCue(wav)).toBe(true);
+  });
+
   it('coalesces concurrent native prewarm calls and allows a later prewarm', async () => {
     let finish!: () => void;
     const native = { prewarm: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })) };

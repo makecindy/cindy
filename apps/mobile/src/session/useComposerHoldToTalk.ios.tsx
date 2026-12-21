@@ -463,6 +463,7 @@ export function useComposerHoldToTalk({
 
   const handleExternalAction = useCallback((event: NativeEvent<NativeOverlayActionEvent>) => {
     if (activeRunKindRef.current !== 'hold' || event.nativeEvent?.sessionId !== activeNativeSessionIdRef.current) return;
+    if (finishingSeqRef.current === externalRunSeqRef.current) return;
     const kind = parseHoldToTalkExternalAction(event.nativeEvent);
     logMobileVoice(kind === 'interrupted' ? 'warn' : 'info', 'hold-to-talk overlay action', {
       kind: kind ?? 'unknown',
@@ -474,12 +475,22 @@ export function useComposerHoldToTalk({
     const cleanupHold = () => cleanupNativeHold(seq);
     if (kind === 'minimize') return;
     if (!kind) {
+      activeDriverRef.current?.cancel();
       cleanupHold();
       endHold();
       return;
     }
     finishHybridDriverRun(seq, kind, cleanupHold);
   }, [cleanupNativeHold, endHold, finishHybridDriverRun]);
+
+  useLayoutEffect(() => {
+    if (!useExternalHybrid || !nativeModule?.addListener) return;
+    const subscription = nativeModule.addListener('onOverlayAction', (event) => {
+      if (!event.sessionId || event.kind === 'limitReached' || event.kind === 'minimize') return;
+      handleExternalAction({ nativeEvent: event });
+    });
+    return () => subscription.remove();
+  }, [handleExternalAction, useExternalHybrid]);
 
   const tapOverlayAvailable = Boolean(
     tapEnabled

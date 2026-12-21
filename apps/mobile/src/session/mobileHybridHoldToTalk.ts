@@ -194,10 +194,7 @@ export function createMobileHybridHoldToTalkDriver(
             signal: abortSignal,
           }),
         });
-        if (runSeq !== seq || abortSignal.aborted) {
-          discardPendingPrewarm();
-          return null;
-        }
+        if (runSeq !== seq || abortSignal.aborted) return null;
         if (permissionResult === 'cancelled') {
           discardPendingPrewarm();
           resetRunState();
@@ -393,7 +390,8 @@ export function createMobileHybridHoldToTalkDriver(
       }
       finishPendingKind = kind;
 
-      if (kind === 'cancel') {
+      const interruptedBeforeCapture = kind === 'interrupted' && !activeSession && !limitPausePromise && startPromise !== null;
+      if (kind === 'cancel' || interruptedBeforeCapture) {
         runSeq += 1;
         permissionAbort?.abort();
         permissionAbort = null;

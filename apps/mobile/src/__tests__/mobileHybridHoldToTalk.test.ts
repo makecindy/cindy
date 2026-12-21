@@ -29,6 +29,15 @@ vi.mock('@/session/mobileOnDeviceAsrProvider', () => ({
   warmOnDeviceSpeechAssets: vi.fn(),
 }));
 
+function createDriver() {
+  return createMobileHybridHoldToTalkDriver({
+    getDeviceId: () => 'host',
+    getAccessToken: async () => null,
+    refreshAccessToken: async () => null,
+    apiFetch: async () => { throw new Error('Unexpected network request'); },
+  });
+}
+
 async function recording(currentDraft = 'draft', pending = 'preview') {
   const stop = vi.fn<() => Promise<string>>();
   vi.mocked(createMobileVoiceControllerSession).mockImplementationOnce((options) => ({
@@ -37,17 +46,21 @@ async function recording(currentDraft = 'draft', pending = 'preview') {
     stop,
     cancel: async () => undefined,
   }));
-  const driver = createMobileHybridHoldToTalkDriver({
-    getDeviceId: () => 'host',
-    getAccessToken: async () => null,
-    refreshAccessToken: async () => null,
-    apiFetch: async () => { throw new Error('Unexpected network request'); },
-  });
+  const driver = createDriver();
   expect(await driver.start({ update: vi.fn(), dismiss: vi.fn() })).toBeNull();
   return { driver, stop };
 }
 
 describe('mobile hybrid hold to talk', () => {
+  it('does not open the microphone when interrupted while awaiting permission', async () => {
+    const driver = createDriver();
+    const before = vi.mocked(createMobileVoiceControllerSession).mock.calls.length;
+    const starting = driver.start({ update: vi.fn(), dismiss: vi.fn() });
+    expect(await driver.finish('interrupted')).toEqual({ kind: 'cancelled' });
+    await starting;
+    expect(createMobileVoiceControllerSession).toHaveBeenCalledTimes(before);
+  });
+
   describe.each([false, true])('paused at limit: %s', (atLimit) => {
     it('keeps recoverable text editable when stopping fails', async () => {
       const { driver, stop } = await recording();

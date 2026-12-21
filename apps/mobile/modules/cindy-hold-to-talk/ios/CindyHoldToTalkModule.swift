@@ -315,6 +315,7 @@ final class CindyHoldToTalkTarget: ExpoView {
       guard #available(iOS 18.0, *) else { return false }
       let limit = limitSeconds > 0 ? limitSeconds : HoldToTalkLimit.configured
       let sessionId = UUID().uuidString
+      let module = appContext?.moduleRegistry.get(moduleWithName: "CindyHoldToTalk") as? CindyHoldToTalkModule
       let started = HoldToTalkDriver.shared.beginExternal(
         owner: self,
         window: window,
@@ -323,8 +324,10 @@ final class CindyHoldToTalkTarget: ExpoView {
         strings: strings,
         palette: palette,
         sessionId: sessionId
-      ) { [weak self] action in
-        self?.onExternalAction(action.payload(sessionId: sessionId))
+      ) { [weak self, weak module] action in
+        let payload = action.payload(sessionId: sessionId)
+        module?.sendEvent("onOverlayAction", payload)
+        self?.onExternalAction(payload)
       }
       if started {
         onHoldStart([
