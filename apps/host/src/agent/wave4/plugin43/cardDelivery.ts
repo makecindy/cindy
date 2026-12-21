@@ -26,7 +26,12 @@ interface Host {
   spawn(ghost: InstalledGhost): Promise<boolean>;
   accept(id: string, payload: GhostPipeEventPush): boolean;
   publish(channel: string, payload: unknown): void;
+  userActionIssued?(id: string, session: string): void;
 }
+
+export type CardUserActionPeek =
+  | { ok: true; sessionId: string }
+  | { ok: false; errorCode: 'TOKEN_EXPIRED' | 'PERMISSION_DENIED'; message: string };
 
 export interface CardDeliveryPorts extends Pick<Host, 'cards' | 'current' | 'getGhostReadOnly'> {
   generation(id: string): object | null;
@@ -142,6 +147,7 @@ export function createCardDelivery(host: Host) {
         if (grants.size >= 256) grants.delete(grants.keys().next().value!);
         const token = randomUUID();
         grants.set(token, { id, session, generation: run, expires: now + 120_000 });
+        try { host.userActionIssued?.(id, session); } catch {}
         return token;
       },
       consumeUserActionToken(token, id, session) {
@@ -190,7 +196,27 @@ export function createCardDelivery(host: Host) {
     unmount?.();
     unmount = undefined;
   }
+  function peekUserAction(token: string, id: string): CardUserActionPeek {
+    const grant = grants.get(token);
+    if (!grant) return { ok: false, errorCode: 'TOKEN_EXPIRED', message: 'The user action token is missing, used or expired.' };
+    if (grant.expires <= Date.now()) {
+      grants.delete(token);
+      return { ok: false, errorCode: 'TOKEN_EXPIRED', message: 'The user action token expired. Ask the user to click again.' };
+    }
+    if (grant.id !== id) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The user action token belongs to another plugin.' };
+    if (!receiver || !writable() || host.signal().aborted || grant.generation !== live(id)) {
+      return { ok: false, errorCode: 'TOKEN_EXPIRED', message: 'The plugin restarted or the Host changed. Ask the user to click again.' };
+    }
+    return { ok: true, sessionId: grant.session };
+  }
   return {
+    userActions: {
+      peek: peekUserAction,
+      consume(token: string, id: string, session: string) {
+        const peeked = peekUserAction(token, id);
+        return peeked.ok && peeked.sessionId === session && grants.delete(token);
+      },
+    },
     starting,
     stateChanged,
     receive,
