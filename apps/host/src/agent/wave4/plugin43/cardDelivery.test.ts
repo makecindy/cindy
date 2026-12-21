@@ -342,6 +342,10 @@ test('agent user actions are one-shot and stay bound to the card session, live p
   delivery.stateChanged(id, 'running');
   assert.equal(userActions.peek(replaced, id).ok, false);
   assert.equal(userActions.consume(replaced, id, session), false);
+  const rerun = ports.issueUserActionToken(id, session)!;
+  delivery.stateChanged(id, 'running');
+  assert.equal(userActions.peek(rerun, id).ok, false);
+  assert.equal(userActions.consume(rerun, id, session), false);
   const aborted = ports.issueUserActionToken(id, session)!;
   controller.abort();
   assert.equal(userActions.consume(aborted, id, session), false);
