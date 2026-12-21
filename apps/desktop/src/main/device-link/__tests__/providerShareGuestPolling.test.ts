@@ -408,12 +408,15 @@ describe('provider share guest polling (characterization of the received-list po
       await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'pending' });
       await expect(guest.receiveRemoteProviderShare(input, 'second-phone')).resolves.toEqual({ status: 'pending' });
       expect(state.requestReads).toEqual([]);
-      state.requests.set('legacy-request', [status]);
+      state.requests.set('legacy-request', ['pending', status]);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'pending' });
+      expect(state.requestReads).toEqual(['legacy-request']);
       await vi.advanceTimersByTimeAsync(4_000);
       await settle();
       await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status });
       await expect(guest.receiveRemoteProviderShare(input, 'second-phone')).resolves.toEqual({ status });
-      expect(state.requestReads).toEqual(['legacy-request']);
+      expect(state.requestReads).toEqual(['legacy-request', 'legacy-request']);
       expect(settled).toHaveBeenCalledOnce();
       guest.stopProviderShareGuest();
       guest.startProviderShareGuest({ changed: vi.fn(), settled });

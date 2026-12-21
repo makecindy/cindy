@@ -1287,7 +1287,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   const staleCache = new Promise(resolve => { releaseCache = resolve; });
   const lists = [];
   app.cache = { read: async key => key[1] === 'b' && key[3] === 'tasks' ? staleCache : saved.get(JSON.stringify(key)),
-    forget: async (owner, host) => saved.delete(JSON.stringify([owner,host,'','tasks'])), write: async (key, value) => saved.set(JSON.stringify(key), value) };
+    forget: async (owner, host) => saved.delete(JSON.stringify([owner,host,'','tasks-v2'])), write: async (key, value) => saved.set(JSON.stringify(key), value) };
   app.client = { openLink: async () => {}, closeLink() {}, async invoke(host, { channel, args }, _, options) {
     options.beforeDispatch();
     const rows = peers.get(host);
@@ -1349,7 +1349,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   await archive(true);
   await app.changeHomeTask('a', 'same', 'restore');
   await app.changeHomeTask('a', 'same', 'rename', 'Changed');
-  const result = saved.get(JSON.stringify(['owner', 'a', '', 'tasks'])).find(row => row.id === 'same');
+  const result = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])).find(row => row.id === 'same');
   assert.deepEqual([result.title, result.status, result.pinnedAt], ['Changed', 'active', '']);
   assert.deepEqual(peers.get('b')[0], { id: 'same', title: 'b', workingDir: '/work', status: 'active' });
   assert.deepEqual(writes, ['a', 'a', 'a', 'a']);
@@ -1391,7 +1391,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   releaseList();
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(app.state.homeIndex.every(row => row.host !== 'b'));
-  assert.ok(!saved.has(JSON.stringify(['owner','b','','tasks'])));
+  assert.ok(!saved.has(JSON.stringify(['owner','b','','tasks-v2'])));
   delete globalThis.harmonyPorts;
 });
 
@@ -1438,7 +1438,15 @@ test('home resumes just the affected computer and never opens a peer from presen
             if (frame.dst === 'c' && firstRead) return reply('invoke-result', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'test timeout' } });
           }
           const result = channel === 'local-db:sessions:list'
-            ? [{ id: 'task', title: titles[frame.dst], status: 'active' }] : [];
+            ? [
+              { id: 'remote-worker', title: 'Worker entity', status: 'active', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer' } },
+              { id: 'released-worker', title: 'Worker released', status: 'active', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer', releasedAt: 1 } },
+              { id: 'archived-worker', title: 'Worker archived', status: 'archived', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer' } },
+              { id: 'task', title: titles[frame.dst], status: 'active' },
+            ] : [];
           reply('invoke-result', { ok: true, result });
         });
       };
@@ -1457,6 +1465,13 @@ test('home resumes just the affected computer and never opens a peer from presen
   t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
   const title = host => app.state.homeIndex?.find(row => row.host === host)?.title;
   await until(() => title('a') === titles.a && app.state.linked);
+  assert.ok(app.home.peers.get('a').rows.has('remote-worker'));
+  assert.ok(!app.state.homeIndex.some(row => row.id.endsWith('-worker')));
+  assert.deepEqual(app.historicalWorkerRows('all', '', 'a'), []);
+  assert.deepEqual(app.historicalWorkerRows('active', 'worker', 'a'), []);
+  assert.deepEqual(app.historicalWorkerRows('all', 'worker', 'a').map(row => row.id).sort(),
+    ['archived-worker', 'released-worker']);
+
   directory.push({ ...directory[0], deviceId: 'b', name: 'B' });
   presence('unlisted');
   presence('b');
@@ -1491,8 +1506,103 @@ test('home resumes just the affected computer and never opens a peer from presen
   receive('push', { channel: 'local-db:sessions:patched', payload: { sessionId: 'task', patch: { title: 'Before sleep' } } }, 'a');
   receive('presence-changed', { deviceId: 'a', platform: 'darwin', online: false, remoteControlEnabled: true });
   await until(() => app.state.devices.find(row => row.id === 'a')?.offline &&
-    saved.get(JSON.stringify(['owner', 'a', '', 'tasks']))?.[0]?.title === 'Before sleep');
+    saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2']))?.[0]?.title === 'Before sleep');
   assert.equal(title('a'), 'Before sleep');
+});
+
+test('keeps pending Harmony remote Workers reachable while their Lead is unavailable', async t => {
+  const directory = [
+    { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
+    { deviceId: 'b', name: 'B', platform: 'darwin', online: false, remoteControlEnabled: true },
+  ];
+  let socket;
+  function receive(kind, payload, src, id) {
+    socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  }
+  const presence = (deviceId, online) => receive('presence-changed', { deviceId, platform: 'darwin', online, remoteControlEnabled: true });
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices',
+    relayUrl: 'ws://fixture.invalid',
+    request: async url => (url === '/devices' ? { devices: directory.map(row => ({ ...row })) } : []),
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel } = frame.payload;
+          let result = [];
+          if (channel === 'local-db:sessions:list') {
+            result = frame.dst === 'a'
+              ? [
+                { id: 'remote-worker', title: 'Worker on A', status: 'active', agentKind: 'claude-code', orcaRole: null,
+                  orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead-b', workerLabel: 'developer' } },
+                { id: 'task-a', title: 'Task A', status: 'active' },
+              ]
+              : [
+                { id: 'lead-b', title: 'Lead on B', status: 'active', agentKind: 'codex', orcaRole: 'lead' },
+              ];
+          }
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#orphan-harmony-worker');
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  const hasWorker = () => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'remote-worker');
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'));
+  assert.equal(hasWorker(), false);
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'needs-interaction', attention: true } }, 'a');
+  await until(hasWorker);
+  const workerRow = app.state.homeIndex.find(row => row.host === 'a' && row.id === 'remote-worker');
+  assert.equal(workerRow.pendingInteractionCount, 1);
+
+  directory[1].online = true;
+  presence('b', true);
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b') && !hasWorker());
+
+  app.setHomeScope('a');
+  await until(hasWorker);
+
+  app.setHomeScope('');
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b') && !hasWorker());
+
+  app.homePreferences = { getSync: (_, fallback) => fallback, putSync() {}, flush: async () => {} };
+  app.changeHomeDisplay({ ...app.state.homeDisplay, engines: ['cc'] });
+  await until(hasWorker);
+  app.changeHomeDisplay({ ...app.state.homeDisplay, engines: [] });
+  await until(() => !hasWorker());
+
+  directory[1].online = false;
+  presence('b', false);
+  await until(() => app.state.devices.find(row => row.id === 'b')?.offline && hasWorker());
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'running', attention: false } }, 'a');
+  await until(() => !hasWorker());
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: true } }, 'a');
+  await until(hasWorker);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: false } }, 'a');
+  await until(() => !hasWorker());
+
+  const cachedA = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])) || [];
+  assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
 });
 
 test('recover creation, reconcile pages and decisions, isolate offline drafts and revoke access', async () => {

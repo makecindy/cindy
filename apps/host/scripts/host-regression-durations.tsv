@@ -199,6 +199,8 @@ src/agent/wave4/cloudSshRuntime.test.ts	5376
 src/agent/wave4/companionAvatarCore.test.ts	11480
 src/agent/wave4/credentialsSshBridge.test.ts	18906
 src/agent/wave4/databaseScanGrants.test.ts	28566
+src/agent/wave4/databaseSlimmingStartupCore.test.ts	14198
+src/agent/wave4/dbSlimmingStartupHandoverCore.test.ts	10584
 src/agent/wave4/deviceLocalRuntime.test.ts	7184
 src/agent/wave4/deviceOpsBridge.test.ts	68811
 src/agent/wave4/deviceTrafficCore.test.ts	7875
@@ -226,6 +228,7 @@ src/agent/wave4/localAgentAccess.test.ts	973
 src/agent/wave4/localAgentReadOwner.test.ts	10201
 src/agent/wave4/localGroupRoomsRuntime.test.ts	44940
 src/agent/wave4/lspWriteOwner.test.ts	24087
+src/agent/wave4/maintenanceReceiptKindsCore.test.ts	591
 src/agent/wave4/maintenanceRuntime.test.ts	28960
 src/agent/wave4/maintenanceSupervisorProcessCore.test.ts	40291
 src/agent/wave4/maintenanceTreeObserverCore.test.ts	3475
@@ -340,6 +343,7 @@ src/assembly/composer-draft-push.test.ts	25469
 src/assembly/composer-drafts-stage5.test.mjs	13756
 src/assembly/context.test.mjs	23294
 src/assembly/credentials-preferences-stage5.test.ts	830
+src/assembly/database-maintenance-executor.test.ts	35542
 src/assembly/database-maintenance.test.ts	21924
 src/assembly/device-command-executor.test.ts	1582
 src/assembly/device-file-actions-stage5.test.ts	1836

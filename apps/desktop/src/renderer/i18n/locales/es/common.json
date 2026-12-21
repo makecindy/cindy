@@ -3631,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "No se pudo elegir una carpeta de respaldo. Inténtalo de nuevo.",
         "dbSlimmingScanFailed": "No se pudo escanear la base de datos. Inténtalo de nuevo.",
         "dbSlimmingScheduleFailed": "No se pudo programar la limpieza de la base de datos. Vuelve a escanear e inténtalo de nuevo.",
+        "dbSlimmingRestartRefused": "Cindy no pudo reiniciarse para limpiar la base de datos. No se cambió nada. Vuelve a intentarlo más tarde",
         "dbSlimmingBackupMissing": "No se pudo encontrar la última copia de seguridad de limpieza.",
         "dbSlimmingBackupOpenFailed": "No se pudo abrir la ubicación de la copia de seguridad de limpieza. Inténtalo de nuevo.",
         "dbSlimmingReportTasks": "Se limpiarán {{deleted}} tareas eliminadas temporalmente y {{archived}} tareas archivadas",
@@ -3671,6 +3672,8 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpiar {{size}}",
         "confirmCleanupNoSize": "Limpiar",
+        "cleanupProtectionUnavailable": "Cindy no pudo comprobar qué archivos siguen en uso. Vuelve a intentar la limpieza más tarde.",
+        "cleanupInterrupted": "La limpieza se detuvo porque Cindy no pudo comprobar qué archivos siguen en uso. Espacio liberado: {{size}}. Elementos omitidos: {{skipped}}. Inténtalo más tarde.",
         "cleanupDoneToast": "Liberado {{size}}",
         "cleanupFailed": "Error de limpieza",
         "cleanupResult": "Limpieza finalizada; se liberaron {{size}}. {{skipped}} elementos se omitieron de forma segura porque su estado cambió",
@@ -21273,10 +21276,10 @@
       "savedModel": {
         "loading": "Conectando con el modelo seleccionado…",
         "checkFailed": "No se pudo comprobar el modelo seleccionado",
-        "engine": "El motor seleccionado no está disponible. Elige un modelo para esta tarea.",
-        "source": "La fuente seleccionada no está disponible. Elige un modelo para esta tarea.",
-        "model": "El modelo seleccionado no está disponible. Elige un modelo para esta tarea.",
-        "thisTaskOnly": "El modelo seleccionado solo se aplica a esta tarea"
+        "engine": "El motor seleccionado no está disponible. Elige otro modelo.",
+        "source": "La fuente seleccionada no está disponible. Elige otro modelo.",
+        "model": "El modelo seleccionado no está disponible. Elige otro modelo.",
+        "recentEffortOnly": "La intensidad de razonamiento anterior solo se aplica a esta tarea"
       },
       "deviceStillLoading": "El dispositivo remoto aún se está cargando. Espera",
       "remoteDefaultsLoadFailed": "No se pudo cargar la configuración del dispositivo remoto. Revisa la conexión; Cindy lo está reintentando.",

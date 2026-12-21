@@ -993,6 +993,7 @@ export async function clearSessionContextInDb(sessionId: string, atMs?: number):
       updatedAt: sql<number>`MAX(COALESCE(${sessions.updatedAt}, 0), ${ts})`,
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
   const [updated] = await db
@@ -1566,6 +1567,7 @@ export async function updateSessionInDb(
       setObj.summary = null;
       setObj.listPreview = null;
       setObj.listPreviewRole = null;
+      setObj.listMessageCount = null;
     }
     await relocateClaudeTranscriptsForMove({ sid, p, beforeMove, moveGuard, dbClient, setObj });
     assertNotBusyForArchive();
@@ -2482,7 +2484,15 @@ function scheduleSessionListProjectionBackfill(rows: readonly SessionListRow[]):
     if (row.session.listMessageCount == null) {
       item.count = row.messageCount;
     }
-    if (item.preview !== undefined || item.count !== undefined) {
+    if (
+      row.session.imChannel === null &&
+      row.imChannel == null &&
+      row.messageCount > 0 &&
+      (row.session.source === 'desktop' || row.session.source === 'plugin')
+    ) {
+      item.verifyImChannel = true;
+    }
+    if (item.preview !== undefined || item.count !== undefined || item.verifyImChannel) {
       pendingSessionListProjectionBackfill.set(sessionId, item);
     }
   }
