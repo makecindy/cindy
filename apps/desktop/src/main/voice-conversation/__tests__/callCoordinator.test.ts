@@ -31,6 +31,7 @@ const status = (open = true): VoiceCallStatus => ({
 const send = vi.fn();
 let leaseHeld = false;
 const onActiveChange = vi.fn();
+const onWakeWordBlockedChange = vi.fn();
 let coordinator: VoiceCallCoordinator;
 beforeEach(() => {
   vi.clearAllMocks();
@@ -40,6 +41,7 @@ beforeEach(() => {
     hostSender: () => HOST,
     send,
     onActiveChange,
+    onWakeWordBlockedChange,
     leaseHeld: () => leaseHeld,
   });
   coordinator.publish(HOST, { ready: true });
@@ -153,4 +155,17 @@ it('clears a call whose main window is gone but not when another window closes',
   expect(send).toHaveBeenLastCalledWith(OTHER, 'voice-conversation:call-status-changed', {
     status: null,
   });
+});
+
+it('keeps wake word listening during a sleeping call and pauses it again after waking', () => {
+  coordinator.publish(HOST, { status: status() });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(true);
+  coordinator.publish(HOST, {
+    status: { ...status(), state: { ...status().state, phase: 'sleeping' } },
+  });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(false);
+  coordinator.publish(HOST, { status: status() });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(true);
+  coordinator.publish(HOST, { status: null });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(false);
 });

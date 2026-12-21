@@ -14,6 +14,7 @@ type Deps = {
   hostSender(): number | null;
   send(sender: number, channel: string, payload: unknown): void;
   onActiveChange(active: boolean): void;
+  onWakeWordBlockedChange?(blocked: boolean): void;
   leaseHeld(): boolean;
 };
 
@@ -24,6 +25,7 @@ export class VoiceCallCoordinator {
   private reaction: ReturnType<typeof setTimeout> | null = null;
   private lastHost: number | null = null;
   private hostReady = false;
+  private wakeWordBlocked = false;
   private readonly subscribers = new Set<number>();
 
   configure(deps: Deps): void {
@@ -107,6 +109,11 @@ export class VoiceCallCoordinator {
       if (subscriber !== sender) this.deps?.send(subscriber, STATUS_CHANNEL, update);
     const active = this.status?.open ?? false;
     if (active !== wasActive) this.deps?.onActiveChange(active);
+    const wakeWordBlocked = active && this.status?.state.phase !== 'sleeping';
+    if (wakeWordBlocked !== this.wakeWordBlocked) {
+      this.wakeWordBlocked = wakeWordBlocked;
+      this.deps?.onWakeWordBlockedChange?.(wakeWordBlocked);
+    }
   }
 }
 

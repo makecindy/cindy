@@ -3402,7 +3402,9 @@ voiceCallCoordinator.configure({
   },
   onActiveChange: (active) => {
     setMainWindowBackgroundThrottlingForVoiceCall(active);
-    getWakeWordService().setPaused('voice-call', active);
+  },
+  onWakeWordBlockedChange: (blocked) => {
+    getWakeWordService().setPaused('voice-call', blocked);
   },
   leaseHeld: hasVoiceConversationLease,
 });
