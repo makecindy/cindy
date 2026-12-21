@@ -7,6 +7,7 @@ import {
   type SupervisedHostMaintenanceSession,
 } from '../agent/wave4/hostMaintenanceBootstrapCore.js';
 import { createDbMaintenanceStartup } from '../agent/wave4/dbMaintenanceStartupCore.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import type { MaintenanceDrain } from '../maintenance-drain.js';
 
 export interface HostMaintenanceBootstrapState {
@@ -45,6 +46,7 @@ export function assembleHostMaintenanceRuntime(options: {
   const databaseStartup = createDbMaintenanceStartup({
     handover: () => bridge.dbStartupHandover(),
     readOwnerStamp: options.readOwnerStamp,
+    log: createLogger('db-maintenance-startup'),
   });
   const windowKeyFeed = options.bootstrap.supervised?.windowKeyFeed;
   return {

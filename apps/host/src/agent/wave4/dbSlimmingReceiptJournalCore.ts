@@ -22,6 +22,7 @@ export interface DbSlimmingReceiptRecord {
   readonly requestDigest: string;
   readonly databaseIdentity: string;
   readonly phase: DbSlimmingReceiptPhase;
+  readonly targetsDigest?: string;
   readonly originalDatabaseRestored?: boolean;
 }
 
@@ -51,18 +52,39 @@ export function dbSlimmingRequestDigest(request: DbSlimmingRequestRecord): strin
     request.archivedBeforeMs,
     request.archiveAgeMonths,
     request.includeActiveTasks ?? null,
-    request.activeTaskCount ?? null,
-    request.activeTaskIds ?? null,
-    request.deletedTaskCount,
-    request.archivedTaskCount,
-    request.messageCount,
     request.estimatedMessageBytes ?? null,
-    request.beforeBytes,
     request.backupEnabled,
     request.backupDirectory ?? null,
     request.backupDirectoryIdentity ?? null,
   ];
   return createHash('sha256').update(JSON.stringify(bound)).digest('hex');
+}
+
+export function dbSlimmingTargetsDigest(request: DbSlimmingRequestRecord): string {
+  const bound = [
+    request.id,
+    request.activeTaskCount ?? null,
+    request.activeTaskIds ?? null,
+    request.deletedTaskCount,
+    request.archivedTaskCount,
+    request.messageCount,
+    request.beforeBytes,
+  ];
+  return createHash('sha256').update(JSON.stringify(bound)).digest('hex');
+}
+
+function targetsConsistent(request: DbSlimmingRequestRecord): boolean {
+  const ids = request.activeTaskIds;
+  if (!Array.isArray(ids) || ids.length !== request.activeTaskCount) return false;
+  if (request.includeActiveTasks !== true && ids.length > 0) return false;
+  return ids.every((id) => typeof id === 'string' && id.length > 0) && new Set(ids).size === ids.length;
+}
+
+export function dbSlimmingRequestMatchesReceipt(request: DbSlimmingRequestRecord, record: DbSlimmingReceiptRecord): boolean {
+  if (request.id !== record.id || request.ownerId !== record.ownerId || dbSlimmingRequestDigest(request) !== record.requestDigest) {
+    return false;
+  }
+  return request.phase === 'scheduled' || record.targetsDigest === dbSlimmingTargetsDigest(request);
 }
 
 export function readDatabaseFileIdentity(databasePath: string): string {
@@ -95,6 +117,7 @@ function isRecord(value: unknown): value is DbSlimmingReceiptRecord {
     record.databaseIdentity.length > 0 &&
     typeof record.phase === 'string' &&
     PHASES.has(record.phase) &&
+    (record.targetsDigest === undefined || (typeof record.targetsDigest === 'string' && /^[0-9a-f]{64}$/.test(record.targetsDigest))) &&
     (record.originalDatabaseRestored === undefined || typeof record.originalDatabaseRestored === 'boolean')
   );
 }
@@ -168,6 +191,30 @@ export function advanceDbSlimmingReceipt(
     phase,
     ...(phase === 'failed' ? { originalDatabaseRestored: originalDatabaseRestored === true } : {}),
   };
+  write(profileDir, next);
+  return next;
+}
+
+export function bindDbSlimmingReceiptTargets(
+  profileDir: string,
+  expected: DbSlimmingReceiptRecord,
+  request: DbSlimmingRequestRecord,
+): DbSlimmingReceiptRecord {
+  const live = readDbSlimmingReceipt(profileDir, expected.id);
+  if (live.state !== 'present' || JSON.stringify(live.record) !== JSON.stringify(expected)) {
+    throw new Error('DB_SLIMMING_RECEIPT_CHANGED');
+  }
+  if (
+    live.record.phase !== 'running' ||
+    request.phase !== 'scheduled' ||
+    !dbSlimmingRequestMatchesReceipt(request, live.record) ||
+    !targetsConsistent(request)
+  ) {
+    throw new Error('DB_SLIMMING_RECEIPT_TARGETS_REFUSED');
+  }
+  const targetsDigest = dbSlimmingTargetsDigest(request);
+  if (live.record.targetsDigest === targetsDigest) return live.record;
+  const next: DbSlimmingReceiptRecord = { ...live.record, targetsDigest };
   write(profileDir, next);
   return next;
 }

@@ -15,8 +15,9 @@ import type { BoundReceipt } from '../../maintenance-launch.js';
 import { classifyHostDbSlimmingStartupStage } from './databaseSlimmingStartupCore.js';
 import {
   advanceDbSlimmingReceipt,
+  bindDbSlimmingReceiptTargets,
   dbSlimmingReceiptProvablyAbsent,
-  dbSlimmingRequestDigest,
+  dbSlimmingRequestMatchesReceipt,
   isTerminalDbSlimmingReceiptPhase,
   listActiveDbSlimmingReceipts,
   readDatabaseFileIdentity,
@@ -39,8 +40,12 @@ export interface DbSlimmingStartupHandoverOptions {
   readonly resolveSuccessor: (ownerId: string, receiptId: string) => Promise<BoundReceipt | undefined>;
   readonly writerCheck: (resolve: (receiptId: string) => BoundReceipt | undefined) => WorkspaceMaintenanceCheck;
   readonly discardUnclaimedRequests?: boolean;
+  readonly log?: { warn(message: string, meta?: Record<string, unknown>): void };
   readonly run: (
-    args: StartupArgs & { readonly beforeDiscardCancelled: (request: DbSlimmingRequestRecord) => void },
+    args: StartupArgs & {
+      readonly beforeDiscardCancelled: (request: DbSlimmingRequestRecord) => void;
+      readonly beforeCommit: (request: DbSlimmingRequestRecord) => void;
+    },
   ) => Promise<StartupOutcome>;
 }
 
@@ -78,17 +83,27 @@ function settleOrphans(profileDir: string, ownerId: string, liveRequestId: strin
   }
 }
 
-function readOrDiscardRequest(args: StartupArgs, discard: boolean): DbSlimmingRequestRecord | null | undefined {
+function readOrDiscardRequest(
+  options: DbSlimmingStartupHandoverOptions,
+  args: StartupArgs,
+  discard: boolean,
+): DbSlimmingRequestRecord | null | undefined {
   try {
     return readDbSlimmingRequest(args.userDataDir, false);
   } catch (error) {
     if (!discard || args.leaseKind !== 'writer' || !(error instanceof InvalidDbSlimmingRequestMarkerError)) return undefined;
     args.assertAdmission?.();
-    return clearDbSlimmingRequest(args.userDataDir) ? null : undefined;
+    const cleared = clearDbSlimmingRequest(args.userDataDir);
+    options.log?.warn('supervised database cleanup start discarded an unreadable request marker', { cleared });
+    return cleared ? null : undefined;
   }
 }
 
-function discardUnclaimedRequest(args: StartupArgs, request: DbSlimmingRequestRecord): void {
+function discardUnclaimedRequest(
+  options: DbSlimmingStartupHandoverOptions,
+  args: StartupArgs,
+  request: DbSlimmingRequestRecord,
+): void {
   if (
     args.leaseKind !== 'writer' ||
     !dbSlimmingReceiptProvablyAbsent(args.userDataDir, request.id) ||
@@ -97,7 +112,12 @@ function discardUnclaimedRequest(args: StartupArgs, request: DbSlimmingRequestRe
     return;
   }
   args.assertAdmission?.();
-  if (clearDbSlimmingRequest(args.userDataDir)) settleOrphans(args.userDataDir, args.ownerId, undefined);
+  const cleared = clearDbSlimmingRequest(args.userDataDir);
+  options.log?.warn('supervised database cleanup start discarded a request that was never registered', {
+    requestId: request.id,
+    cleared,
+  });
+  if (cleared) settleOrphans(args.userDataDir, args.ownerId, undefined);
 }
 
 async function verifyHandover(
@@ -111,7 +131,7 @@ async function verifyHandover(
     isTerminalDbSlimmingReceiptPhase(record.phase) ||
     record.ownerId !== args.ownerId ||
     record.botId !== DB_SLIMMING_MAINTENANCE_BOT_ID ||
-    record.requestDigest !== dbSlimmingRequestDigest(request)
+    !dbSlimmingRequestMatchesReceipt(request, record)
   ) {
     return false;
   }
@@ -142,14 +162,14 @@ export function createDbSlimmingStartupHandoverGate(options: DbSlimmingStartupHa
   return async (args) => {
     const profileDir = args.userDataDir;
     const discard = options.discardUnclaimedRequests === true;
-    const request = readOrDiscardRequest(args, discard);
+    const request = readOrDiscardRequest(options, args, discard);
     if (!request || request.ownerId !== args.ownerId) {
       if (args.leaseKind === 'writer' && request === null) settleOrphans(profileDir, args.ownerId, undefined);
       return UNHANDLED;
     }
     const journal = readDbSlimmingReceipt(profileDir, request.id);
     if (journal.state === 'absent') {
-      if (discard) discardUnclaimedRequest(args, request);
+      if (discard) discardUnclaimedRequest(options, args, request);
       return UNHANDLED;
     }
     const fresh = classifyHostDbSlimmingStartupStage(args.dbFilePath, request) === 'fresh';
@@ -177,6 +197,10 @@ export function createDbSlimmingStartupHandoverGate(options: DbSlimmingStartupHa
       beforeDiscardCancelled: (durable) => {
         if (durable.id !== record.id) unverified();
         record = advanceDbSlimmingReceipt(profileDir, record, 'cancel-requested');
+      },
+      beforeCommit: (durable) => {
+        if (durable.id !== record.id || durable.ownerId !== args.ownerId) unverified();
+        record = bindDbSlimmingReceiptTargets(profileDir, record, durable);
       },
     });
     const remaining = readRequestQuietly(profileDir);

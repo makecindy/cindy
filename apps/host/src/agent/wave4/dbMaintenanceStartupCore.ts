@@ -17,6 +17,7 @@ export interface DbMaintenanceStartupOptions {
   readonly handover: () => DbMaintenanceStartupHandover | null;
   readonly readOwnerStamp: () => HostIpcOwnerStamp | null;
   readonly runMaintenance?: Parameters<typeof createHostDbSlimmingStartupController>[0]['runMaintenance'];
+  readonly log?: DbSlimmingStartupHandoverOptions['log'];
 }
 
 function unavailable(): never {
@@ -56,6 +57,7 @@ export function createDbMaintenanceStartup(options: DbMaintenanceStartupOptions)
           resolveSuccessor: handover.resolveSuccessor,
           writerCheck: handover.writerCheck,
           discardUnclaimedRequests: supervised !== null,
+          ...(options.log ? { log: options.log } : {}),
           run: (args) => controller.runStartupSlimming(args),
         }),
       };

@@ -492,7 +492,7 @@ export function runHostDbSlimmingInWorker(
       }
       if (typed.type === 'commit-ready') {
         if (cancelRequested || commitSent) return;
-        Promise.resolve(options.onCommitReady?.()).then(
+        Promise.resolve().then(() => options.onCommitReady?.()).then(
           () => {
             if (settled || terminationRequested || cancelRequested || commitSent) return;
             try {
@@ -622,6 +622,7 @@ export interface HostDbSlimmingStartupOptions {
   onJobLifecycle?: (jobId: string | null) => void;
   onStageChange?: (stage: HostDbSlimmingStartupStage | null) => void;
   beforeDiscardCancelled?: (request: DbSlimmingRequestRecord) => void;
+  beforeCommit?: (request: DbSlimmingRequestRecord) => void;
 }
 
 export type HostDbSlimmingStartupOutcome =
@@ -730,6 +731,15 @@ export async function runHostPendingDbSlimmingAtStartup(
   const loadVectorExtension =
     options.loadVectorExtension ?? defaultLoadVectorExtension(options.sqliteVecExtPath);
   const runMaintenance = options.runMaintenance ?? runHostDbSlimmingInWorker;
+  const scheduled = request;
+  const checkpointBeforeCommit = (): void => {
+    if (!options.beforeCommit) return;
+    const durable = readDbSlimmingRequest(options.userDataDir, false);
+    if (!durable || durable.id !== scheduled.id || durable.ownerId !== scheduled.ownerId) {
+      throw new Error('DB_SLIMMING_REQUEST_CHANGED_BEFORE_COMMIT');
+    }
+    options.beforeCommit(durable);
+  };
   const cancellableAtStart =
     initialStage === 'fresh' && canCancelDbSlimmingMaintenance(options.dbFilePath, request);
   const progressJob = beginDbSlimmingStartupProgress(request, now, cancellableAtStart);
@@ -751,8 +761,13 @@ export async function runHostPendingDbSlimmingAtStartup(
         assertAuthority,
         authoritySignal: options.authoritySignal,
         onStageChange: (stage) => options.onStageChange?.(stage),
+        onCommitReady: async () => {
+          assertAuthority();
+          checkpointBeforeCommit();
+        },
         beforeReplacement: async () => {
           assertAuthority();
+          checkpointBeforeCommit();
           options.onStageChange?.('non-cancellable-commit');
         },
       });
@@ -925,6 +940,7 @@ export function createHostDbSlimmingStartupController(
       sqliteVecExtPath?: string;
       assertAdmission?: () => void;
       beforeDiscardCancelled?: (request: DbSlimmingRequestRecord) => void;
+      beforeCommit?: (request: DbSlimmingRequestRecord) => void;
     }) => {
       const expectedRun = ++runSequence;
       const expectedProfile = fs.realpathSync.native(args.userDataDir);

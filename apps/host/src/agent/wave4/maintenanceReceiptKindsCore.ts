@@ -10,7 +10,7 @@ import {
 import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import {
   dbSlimmingReceiptProvablyAbsent,
-  dbSlimmingRequestDigest,
+  dbSlimmingRequestMatchesReceipt,
   isTerminalDbSlimmingReceiptPhase,
   readDbSlimmingReceipt,
   type DbSlimmingReceiptRecord,
@@ -337,7 +337,7 @@ function classifyDbSlimmingReceiptOnDisk(
   if (!request || !requestIsThisReceipt) {
     return { state: 'unknown', reason: 'DB slimming receipt outcome unrecorded' };
   }
-  if (request.ownerId !== ownerId || dbSlimmingRequestDigest(request) !== journal.record.requestDigest) {
+  if (request.ownerId !== ownerId || !dbSlimmingRequestMatchesReceipt(request, journal.record)) {
     return { state: 'unknown', reason: 'DB slimming request marker identity mismatch' };
   }
   return { state: 'pending' };
@@ -379,7 +379,7 @@ function lookupDbSlimmingLeftover(query: ReceiptRecordQuery): ColdStartLeftoverL
     !request ||
     !requestIsThisReceipt ||
     request.ownerId !== query.ownerId ||
-    dbSlimmingRequestDigest(request) !== record.requestDigest
+    !dbSlimmingRequestMatchesReceipt(request, record)
   ) {
     return LEFTOVER_UNKNOWN;
   }
@@ -402,7 +402,7 @@ export const dbSlimmingMaintenanceReceiptKind: MaintenanceReceiptKind = {
         request.id === target.receipt.receiptId &&
         request.ownerId === target.receipt.ownerId &&
         request.phase === 'scheduled' &&
-        dbSlimmingRequestDigest(request) === journal.record.requestDigest,
+        dbSlimmingRequestMatchesReceipt(request, journal.record),
     );
   },
   classifyOnDisk({ profileDir, target, registrarToken }) {

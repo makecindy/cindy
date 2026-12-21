@@ -17,6 +17,7 @@ import {
 import type { MaintenanceTarget } from '../../maintenance-restart.js';
 import {
   advanceDbSlimmingReceipt,
+  bindDbSlimmingReceiptTargets,
   createDbSlimmingReceipt,
   dbSlimmingRequestDigest,
   type DbSlimmingReceiptRecord,
@@ -245,7 +246,7 @@ test('a database receipt without its journal, with a foreign or changed marker, 
 
   const profileDir = tempProfile(t);
   const receiptId = randomUUID();
-  const { request } = scheduleDb(profileDir, receiptId);
+  const { request, record } = scheduleDb(profileDir, receiptId);
   clearDbSlimmingRequest(profileDir);
   const unrecorded = { state: 'unknown', reason: 'DB slimming receipt outcome unrecorded' };
   assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
@@ -267,9 +268,21 @@ test('a database receipt without its journal, with a foreign or changed marker, 
   assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
     kind: 'db-slimming',
     pending: false,
+    disk: { state: 'unknown', reason: 'DB slimming request marker identity mismatch' },
+    absent: false,
+  });
+  const checkpointed: DbSlimmingRequestRecord = { ...request, activeTaskCount: 0, activeTaskIds: [], beforeBytes: 16 };
+  writeDbSlimmingRequest(profileDir, checkpointed);
+  bindDbSlimmingReceiptTargets(profileDir, advanceDbSlimmingReceipt(profileDir, record, 'running'), checkpointed);
+  writeDbSlimmingRequest(profileDir, { ...checkpointed, phase: 'swap-prepared' });
+  assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
+    kind: 'db-slimming',
+    pending: false,
     disk: { state: 'pending' },
     absent: false,
   });
+  writeDbSlimmingRequest(profileDir, { ...checkpointed, phase: 'swap-prepared', messageCount: 3 });
+  assert.equal((await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId)).disk.state, 'unknown');
   const foreignToken = tempProfile(t);
   const foreignId = randomUUID();
   const foreign = dbRequest(foreignId);

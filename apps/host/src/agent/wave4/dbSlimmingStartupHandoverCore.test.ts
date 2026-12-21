@@ -20,14 +20,18 @@ import type { MaintenanceGeneration } from '../../maintenance-exit-proof.js';
 import type { MaintenanceTarget } from '../../maintenance-restart.js';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
+import { turnChangeSetSessionDirectory } from '../../../../desktop/src/main/turn-change-set/storagePaths.js';
 import {
   createHostDbSlimmingStartupController,
+  HostDbSlimmingAuthorityError,
   runHostDbSlimmingInWorker,
 } from './databaseSlimmingStartupCore.js';
 import {
   advanceDbSlimmingReceipt,
+  bindDbSlimmingReceiptTargets,
   createDbSlimmingReceipt,
   dbSlimmingRequestDigest,
+  dbSlimmingTargetsDigest,
   readDatabaseFileIdentity,
   readDbSlimmingReceipt,
   type DbSlimmingReceiptRecord,
@@ -45,7 +49,7 @@ const layout = hostRuntimeLayout();
 const REGISTRAR = { pid: 4242, startedAtMs: 1_700_000_000_000, executablePath: '/synthetic/cindy-host' };
 const dbKind = resolveMaintenanceReceiptKind(DEFAULT_MAINTENANCE_RECEIPT_KINDS, DB_SLIMMING_MAINTENANCE_BOT_ID)!;
 
-async function seededProfile(t: ReturnType<typeof lifoCleanup>, ownerId: string) {
+async function seededProfile(t: ReturnType<typeof lifoCleanup>, ownerId: string, options: { oldActive?: boolean } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-db-handover-')));
   const profile = path.join(root, 'profile');
   fs.mkdirSync(profile, { recursive: true });
@@ -67,6 +71,10 @@ async function seededProfile(t: ReturnType<typeof lifoCleanup>, ownerId: string)
   );
   for (let i = 0; i < 4; i += 1) message.run(`msg-old-${i}`, `cid-old-${i}`, 'sess-old', 'x'.repeat(16_384), oldTs + i);
   message.run('msg-recent', 'cid-recent', 'sess-recent', 'keep-me-intact', recentTs);
+  if (options.oldActive) {
+    session.run('sess-old-active', 'Old active', 'active', oldTs, oldTs);
+    for (let i = 0; i < 2; i += 1) message.run(`msg-active-${i}`, `cid-active-${i}`, 'sess-old-active', 'y'.repeat(8_192), oldTs + i);
+  }
   opened.db.prepare(`UPDATE sessions SET status = 'archived', updated_at = ? WHERE id = ?`).run(oldTs, 'sess-old');
   opened.db.pragma('wal_checkpoint(TRUNCATE)');
   const dbPath = opened.dbPath;
@@ -409,6 +417,8 @@ test('the original window can cancel the startup job before the database is read
 
 function supervisedAndUnsupervised(t: ReturnType<typeof lifoCleanup>, ownerId: string) {
   const live = { dataOwnerId: ownerId, ownerGeneration: 1 };
+  const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+  const log = { warn: (message: string, meta?: Record<string, unknown>) => warnings.push({ message, meta }) };
   const supervised = createDbMaintenanceStartup({
     handover: () => ({
       resolveSuccessor: async () => undefined,
@@ -417,13 +427,14 @@ function supervisedAndUnsupervised(t: ReturnType<typeof lifoCleanup>, ownerId: s
       },
     }),
     readOwnerStamp: () => live,
+    log,
   });
-  const unsupervised = createDbMaintenanceStartup({ handover: () => null, readOwnerStamp: () => live });
+  const unsupervised = createDbMaintenanceStartup({ handover: () => null, readOwnerStamp: () => live, log });
   t.after(() => {
     supervised.dispose();
     unsupervised.dispose();
   });
-  return { supervised, unsupervised };
+  return { supervised, unsupervised, warnings };
 }
 
 async function readerStart(
@@ -441,7 +452,7 @@ async function readerStart(
 test('a request whose schedule failed before writing a receipt is dropped by the supervised writer and nothing else', async (context) => {
   const t = lifoCleanup(context);
   const f = await seededProfile(t, 'owner-unclaimed');
-  const { supervised, unsupervised } = supervisedAndUnsupervised(t, f.ownerId);
+  const { supervised, unsupervised, warnings } = supervisedAndUnsupervised(t, f.ownerId);
   const committed = writeRequest(f, { phase: 'committed' });
 
   assert.equal(await openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
@@ -453,25 +464,204 @@ test('a request whose schedule failed before writing a receipt is dropped by the
   assert.deepEqual(await readerStart(f, supervised), { handled: false, originalDatabaseReady: true });
   assert.deepEqual(readDbSlimmingRequest(f.profile), request);
 
+  assert.deepEqual(warnings, []);
+
   assert.equal(await openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
   assert.equal(readDbSlimmingRequest(f.profile), null);
   assert.equal(readDbSlimmingResult(f.profile), null);
   assert.equal(readDbSlimmingReceipt(f.profile, request.id).state, 'absent');
+  assert.deepEqual(warnings, [
+    {
+      message: 'supervised database cleanup start discarded a request that was never registered',
+      meta: { requestId: request.id, cleared: true },
+    },
+  ]);
 });
 
 test('an unreadable request marker is discarded by the supervised writer instead of blocking every later schedule', async (context) => {
   const t = lifoCleanup(context);
   const f = await seededProfile(t, 'owner-invalid-marker');
-  const { supervised, unsupervised } = supervisedAndUnsupervised(t, f.ownerId);
+  const { supervised, unsupervised, warnings } = supervisedAndUnsupervised(t, f.ownerId);
   const marker = dbSlimmingRequestPath(f.profile);
   fs.writeFileSync(marker, '{"version":1,');
 
   assert.equal(await openWith(f, unsupervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
   assert.deepEqual(await readerStart(f, supervised), { handled: false, originalDatabaseReady: true });
   assert.equal(fs.existsSync(marker), true);
+  assert.deepEqual(warnings, []);
 
   assert.equal(await openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
   assert.equal(fs.existsSync(marker), false);
   assert.equal(readDbSlimmingRequest(f.profile), null);
   assert.equal(readDbSlimmingResult(f.profile), null);
+  assert.deepEqual(warnings, [
+    { message: 'supervised database cleanup start discarded an unreadable request marker', meta: { cleared: true } },
+  ]);
+});
+
+type GateRun = Parameters<typeof createDbSlimmingStartupHandoverGate>[0]['run'];
+
+function gateWithCommitStep(
+  f: Awaited<ReturnType<typeof seededProfile>>,
+  record: DbSlimmingReceiptRecord,
+  beforeCommit: (args: Parameters<GateRun>[0], durable: DbSlimmingRequestRecord) => void,
+) {
+  const controller = createHostDbSlimmingStartupController({ generation: 7, ownerId: f.ownerId });
+  return createDbSlimmingStartupHandoverGate({
+    ...successor(f.ownerId, record),
+    run: (args) =>
+      controller.runStartupSlimming({ ...args, beforeCommit: (durable) => beforeCommit(args, durable) }) as ReturnType<GateRun>,
+  });
+}
+
+function changeSet(f: Awaited<ReturnType<typeof seededProfile>>, sessionId: string) {
+  const dir = turnChangeSetSessionDirectory(f.profile, sessionId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'turn.json'), '{}');
+  return dir;
+}
+
+async function plainMessageCount(f: Awaited<ReturnType<typeof seededProfile>>) {
+  const opened = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: f.ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const messages = (opened.db.prepare('SELECT COUNT(*) AS c FROM messages').get() as { c: number }).c;
+  opened.db.close();
+  return messages;
+}
+
+const OLD_ACTIVE_TARGETS = {
+  activeTaskCount: 1,
+  activeTaskIds: ['sess-old-active'],
+  deletedTaskCount: 0,
+  archivedTaskCount: 1,
+  messageCount: 6,
+} as const;
+
+test('a Host that stops after the worker checkpoints its cleanup targets finishes that cleanup on the next start, exactly once', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-checkpoint', { oldActive: true });
+  const { request, record } = schedule(f, { includeActiveTasks: true, activeTaskCount: 1, messageCount: 6 });
+  const activeChanges = changeSet(f, 'sess-old-active');
+  const recentChanges = changeSet(f, 'sess-recent');
+
+  const stopped = gateWithCommitStep(f, record, () => {
+    throw new HostDbSlimmingAuthorityError('Host stopped at the cleanup checkpoint');
+  });
+  await assert.rejects(openWith(f, stopped));
+  const checkpointed = readDbSlimmingRequest(f.profile);
+  assert.equal(checkpointed?.phase, 'scheduled');
+  assert.deepEqual(checkpointed?.activeTaskIds, ['sess-old-active']);
+  assert.equal(request.activeTaskIds, undefined);
+  const interrupted = readDbSlimmingReceipt(f.profile, request.id);
+  assert.ok(interrupted.state === 'present');
+  assert.deepEqual({ phase: interrupted.record.phase, targets: interrupted.record.targetsDigest }, { phase: 'running', targets: undefined });
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), { state: 'pending' });
+  assert.equal(fs.existsSync(activeChanges), true);
+
+  const { gate, runs } = gateFor(f, record);
+  assert.equal(await openWith(f, gate), 1);
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  assert.equal(readDbSlimmingResult(f.profile)?.status, 'completed');
+  assert.deepEqual({ active: fs.existsSync(activeChanges), recent: fs.existsSync(recentChanges) }, { active: false, recent: true });
+  const finished = readDbSlimmingReceipt(f.profile, request.id);
+  assert.ok(finished.state === 'present');
+  assert.equal(finished.record.phase, 'completed');
+  assert.match(finished.record.targetsDigest ?? '', /^[0-9a-f]{64}$/);
+
+  changeSet(f, 'sess-old-active');
+  assert.equal(await openWith(f, gate), 1);
+  assert.equal(runs(), 1);
+  assert.equal(fs.existsSync(activeChanges), true);
+});
+
+test('after the cleanup targets are bound, a changed target list, changed counts, a changed schedule or another owner is refused before anything runs', async (context) => {
+  const t = lifoCleanup(context);
+  const bindAt = async (label: string) => {
+    const f = await seededProfile(t, `owner-bound-${label.replace(/ /g, '-')}`, { oldActive: true });
+    const { request, record } = schedule(f, { includeActiveTasks: true });
+    const running = advanceDbSlimmingReceipt(f.profile, record, 'running');
+    const checkpointed: DbSlimmingRequestRecord = { ...request, ...OLD_ACTIVE_TARGETS, activeTaskIds: [...OLD_ACTIVE_TARGETS.activeTaskIds] };
+    writeDbSlimmingRequest(f.profile, checkpointed);
+    const bound = bindDbSlimmingReceiptTargets(f.profile, running, checkpointed);
+    const installed: DbSlimmingRequestRecord = { ...checkpointed, phase: 'replacement-installed' };
+    return { f, record, bound, installed, changes: { active: changeSet(f, 'sess-old-active'), recent: changeSet(f, 'sess-recent') } };
+  };
+
+  const control = await bindAt('control');
+  writeDbSlimmingRequest(control.f.profile, control.installed);
+  const controlGate = gateFor(control.f, control.record);
+  assert.equal(await openWith(control.f, controlGate.gate), 7);
+  assert.equal(controlGate.runs(), 1);
+  assert.equal(readDbSlimmingResult(control.f.profile)?.status, 'completed');
+  assert.deepEqual({ active: fs.existsSync(control.changes.active), recent: fs.existsSync(control.changes.recent) }, { active: false, recent: true });
+
+  const refusals: Array<{ label: string; marker: (installed: DbSlimmingRequestRecord) => DbSlimmingRequestRecord; refusedAs: 'unverified' | 'skipped' }> = [
+    {
+      label: 'target list grew',
+      marker: (installed) => ({ ...installed, activeTaskCount: 2, activeTaskIds: ['sess-old-active', 'sess-recent'] }),
+      refusedAs: 'unverified',
+    },
+    { label: 'counts rewritten', marker: (installed) => ({ ...installed, messageCount: 0 }), refusedAs: 'unverified' },
+    { label: 'schedule rewritten', marker: (installed) => ({ ...installed, phase: 'scheduled', archivedBeforeMs: Date.now() }), refusedAs: 'skipped' },
+    { label: 'request moved to another owner', marker: (installed) => ({ ...installed, ownerId: 'owner-intruder' }), refusedAs: 'skipped' },
+  ];
+  for (const scenario of refusals) {
+    const { f, record, bound, installed, changes } = await bindAt(scenario.label);
+    const marker = scenario.marker(installed);
+    writeDbSlimmingRequest(f.profile, marker);
+    const { gate, runs } = gateFor(f, record);
+    if (scenario.refusedAs === 'unverified') await assert.rejects(openWith(f, gate), /DB_SLIMMING_HANDOVER_UNVERIFIED|DB_INIT_FAILED/, scenario.label);
+    else assert.equal(await openWith(f, gate), 7, scenario.label);
+    assert.equal(runs(), 0, scenario.label);
+    assert.deepEqual(readDbSlimmingRequest(f.profile), marker, scenario.label);
+    assert.deepEqual(readDbSlimmingReceipt(f.profile, record.id), { state: 'present', record: bound }, scenario.label);
+    assert.deepEqual({ active: fs.existsSync(changes.active), recent: fs.existsSync(changes.recent) }, { active: true, recent: true }, scenario.label);
+    assert.equal((await classify(f.profile, f.ownerId, record.id, record.processToken)).state, 'unknown', scenario.label);
+    assert.equal(await plainMessageCount(f), 7, scenario.label);
+  }
+
+  const foreign = await seededProfile(t, 'owner-foreign-receipt', { oldActive: true });
+  const request = writeRequest(foreign, { includeActiveTasks: true, ...OLD_ACTIVE_TARGETS, activeTaskIds: ['sess-old-active'], phase: 'replacement-installed' });
+  const foreignRecord = createDbSlimmingReceipt(foreign.profile, {
+    id: request.id,
+    ownerId: 'owner-intruder',
+    botId: DB_SLIMMING_MAINTENANCE_BOT_ID,
+    pid: REGISTRAR.pid,
+    processToken: `${MANAGED_MAINTENANCE_TOKEN_PREFIX}${randomUUID()}`,
+    processIdentity: { startedAtMs: REGISTRAR.startedAtMs, executablePath: REGISTRAR.executablePath },
+    requestDigest: dbSlimmingRequestDigest({ ...request, ownerId: 'owner-intruder' }),
+    targetsDigest: dbSlimmingTargetsDigest(request),
+    databaseIdentity: readDatabaseFileIdentity(foreign.dbPath),
+  });
+  const foreignActive = changeSet(foreign, 'sess-old-active');
+  const foreignGate = gateFor(foreign, foreignRecord);
+  await assert.rejects(openWith(foreign, foreignGate.gate), /DB_SLIMMING_HANDOVER_UNVERIFIED|DB_INIT_FAILED/);
+  assert.equal(foreignGate.runs(), 0);
+  assert.equal(fs.existsSync(foreignActive), true);
+  assert.equal(await plainMessageCount(foreign), 7);
+});
+
+test('a target list that contradicts the schedule when the worker asks to commit is refused and the original database stays', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-forged-targets', { oldActive: true });
+  const { request, record } = schedule(f);
+  const recentChanges = changeSet(f, 'sess-recent');
+  const forging = gateWithCommitStep(f, record, (args, durable) => {
+    const forged: DbSlimmingRequestRecord = { ...durable, activeTaskCount: 1, activeTaskIds: ['sess-recent'] };
+    writeDbSlimmingRequest(f.profile, forged);
+    args.beforeCommit(forged);
+  });
+  await openWith(f, forging).catch(() => undefined);
+  const journal = readDbSlimmingReceipt(f.profile, request.id);
+  assert.ok(journal.state === 'present');
+  assert.notEqual(journal.record.phase, 'completed');
+  assert.equal(journal.record.targetsDigest, undefined);
+  assert.notEqual(readDbSlimmingResult(f.profile)?.status, 'completed');
+  assert.equal(fs.existsSync(recentChanges), true);
+  assert.equal(await plainMessageCount(f), 7);
 });
