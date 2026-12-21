@@ -265,6 +265,73 @@ describe('guest adoption snapshot', () => {
     expect(isGuestAdoptionTargetDbEmpty(created)).toBe(false);
   });
 
+  it('carries only media that belongs to picked content, never plugin galleries or grants', async () => {
+    const insertMedia = (file: string) => {
+      const db = createBetterSqliteDatabase(file);
+      try {
+        const blob = db.prepare(
+          'INSERT INTO media_blobs (hash, ext, mime_type, bytes, is_cache, created_at, last_access_at) VALUES (?, ?, ?, 1, 0, 1, 1)',
+        );
+        const ref = db.prepare(
+          'INSERT INTO media_refs (id, hash, ref_kind, ref_id, origin_session_id, created_at) VALUES (?, ?, ?, ?, ?, 1)',
+        );
+        for (const hash of ['h-gallery', 'h-grant', 'h-attachment', 'h-message', 'h-avatar']) blob.run(hash, 'png', 'image/png');
+        ref.run('r-gallery', 'h-gallery', 'ghost-gallery', 'plugin-fixture', null);
+        ref.run('r-grant', 'h-grant', 'ghost-grant', 'plugin-fixture', null);
+        ref.run('r-attachment', 'h-attachment', 'session-attachment', 's-visible', null);
+        ref.run('r-message', 'h-message', 'message', 'm-fixture', 's-visible');
+        ref.run('r-avatar', 'h-avatar', 'bot-avatar', 'bot-fixture', null);
+      } finally {
+        db.close();
+      }
+    };
+    const kinds = (file: string) => {
+      const db = createBetterSqliteDatabase(file, { readonly: true });
+      try {
+        return db.prepare('SELECT ref_kind FROM media_refs ORDER BY ref_kind').pluck().all();
+      } finally {
+        db.close();
+      }
+    };
+    const blobs = (file: string) => read<number>(file, 'SELECT count(*) FROM media_blobs');
+
+    const memoryOnly = freshDb();
+    seed(memoryOnly);
+    insertMedia(memoryOnly);
+    await pruneGuestAdoptionSnapshot(memoryOnly, { tasks: false, projects: false, schedules: false, customProviders: false });
+    expect(kinds(memoryOnly)).toEqual(['bot-avatar']);
+    expect(blobs(memoryOnly)).toBe(1);
+
+    const everything = freshDb();
+    seed(everything);
+    insertMedia(everything);
+    await pruneGuestAdoptionSnapshot(everything, ALL);
+    expect(kinds(everything)).toEqual(['bot-avatar', 'message', 'message', 'session-attachment']);
+    expect(blobs(everything)).toBe(4);
+  });
+
+  it('treats media the account saved as existing content, but not caches or a profile picture', () => {
+    const add = (kind: string, cache: number) => {
+      const file = freshDb();
+      const db = createBetterSqliteDatabase(file);
+      try {
+        db.prepare(
+          'INSERT INTO media_blobs (hash, ext, mime_type, bytes, is_cache, created_at, last_access_at) VALUES (?, ?, ?, 1, ?, 1, 1)',
+        ).run('h-1', 'png', 'image/png', cache);
+        db.prepare(
+          'INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES (?, ?, ?, ?, 1)',
+        ).run('r-1', 'h-1', kind, 'owner-fixture');
+      } finally {
+        db.close();
+      }
+      return isGuestAdoptionTargetDbEmpty(file);
+    };
+    expect(add('ghost-gallery', 0)).toBe(false);
+    expect(add('ghost-gallery', 1)).toBe(true);
+    expect(add('integration-cache', 0)).toBe(true);
+    expect(add('profile-avatar', 0)).toBe(true);
+  });
+
   it('treats saved project names as existing account content', () => {
     const file = freshDb();
     const db = createBetterSqliteDatabase(file);

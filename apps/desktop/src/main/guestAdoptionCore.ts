@@ -308,7 +308,9 @@ async function applyAdoption(
             if (phase !== 'publishing') report(phase, fraction);
           },
         }),
-      );
+      ).catch(async (error: unknown) => {
+        if (!(await databaseCommitted(deps, ownerId).catch(() => false))) throw error;
+      });
     } catch (error) {
       await deps.discardCopiedOwnerFiles(ownerId).catch(() => undefined);
       throw error;

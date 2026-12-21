@@ -48,6 +48,19 @@ const NEVER_ADOPTED_TABLES = [
   'hook_group_context_cursors',
 ] as const;
 
+const NEVER_ADOPTED_MEDIA_REF_KINDS = [
+  'ghost-gallery',
+  'ghost-grant',
+  'ghost-tool-grant',
+  'ghost-deposit',
+  'bot-group-attachment',
+  'integration-cache',
+] as const;
+
+const TASK_MEDIA_REF_KINDS = ['message', 'session-attachment', 'import'] as const;
+
+const NOT_ACCOUNT_CONTENT_MEDIA_REF_KINDS = ['integration-cache', 'profile-avatar'] as const;
+
 const TASK_ORIGIN_COLUMNS = [
   ['media_refs', 'origin_session_id'],
   ['ghost_cards', 'session_id'],
@@ -137,6 +150,29 @@ function countProjects(db: SnapshotDb): number {
   return keys.size;
 }
 
+function sqlList(values: readonly string[]): string {
+  return values.map((value) => `'${value.replaceAll("'", "''")}'`).join(', ');
+}
+
+function hasMediaTables(db: SnapshotDb): boolean {
+  return hasTable(db, 'media_refs') && hasColumn(db, 'media_refs', 'ref_kind');
+}
+
+function hasAccountMedia(db: SnapshotDb): boolean {
+  if (!hasMediaTables(db)) return false;
+  const cache =
+    hasTable(db, 'media_blobs') && hasColumn(db, 'media_blobs', 'is_cache')
+      ? 'AND NOT EXISTS (SELECT 1 FROM media_blobs b WHERE b.hash = r.hash AND b.is_cache <> 0)'
+      : '';
+  return (
+    db
+      .prepare(
+        `SELECT 1 FROM media_refs r WHERE r.ref_kind NOT IN (${sqlList(NOT_ACCOUNT_CONTENT_MEDIA_REF_KINDS)}) ${cache} LIMIT 1`,
+      )
+      .get() !== undefined
+  );
+}
+
 function hasCustomTaskTags(db: SnapshotDb): boolean {
   if (!hasTable(db, 'task_tags')) return false;
   const edited = [
@@ -170,7 +206,9 @@ export function isGuestAdoptionTargetDbEmpty(dbFile: string): boolean {
         (table) =>
           !hasTable(db, table) ||
           db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get() === undefined,
-      ) && !hasCustomTaskTags(db)
+      ) &&
+      !hasCustomTaskTags(db) &&
+      !hasAccountMedia(db)
     );
   } finally {
     db.close();
@@ -213,9 +251,38 @@ async function deleteInBatches(
   }
 }
 
+function removedMediaRefKinds(selection: GuestAdoptionDbSelection): string[] {
+  return selection.tasks
+    ? [...NEVER_ADOPTED_MEDIA_REF_KINDS]
+    : [...NEVER_ADOPTED_MEDIA_REF_KINDS, ...TASK_MEDIA_REF_KINDS];
+}
+
+async function removeUnofferedMedia(
+  db: SnapshotDb,
+  selection: GuestAdoptionDbSelection,
+  progress: PruneProgress,
+): Promise<void> {
+  if (!hasMediaTables(db)) return;
+  await deleteInBatches(db, 'media_refs', `ref_kind IN (${sqlList(removedMediaRefKinds(selection))})`, progress);
+  if (hasTable(db, 'media_blobs') && hasColumn(db, 'media_refs', 'hash')) {
+    await deleteInBatches(
+      db,
+      'media_blobs',
+      'NOT EXISTS (SELECT 1 FROM media_refs r WHERE r.hash = media_blobs.hash)',
+      new PruneProgress(0, undefined),
+    );
+  }
+}
+
 function estimatePruneRows(db: SnapshotDb, selection: GuestAdoptionDbSelection): number {
   let total = 0;
   for (const table of NEVER_ADOPTED_TABLES) total += countTable(db, table);
+  if (hasMediaTables(db)) {
+    total += countRows(
+      db,
+      `SELECT count(*) AS n FROM media_refs WHERE ref_kind IN (${sqlList(removedMediaRefKinds(selection))})`,
+    );
+  }
   if (!selection.tasks) {
     total += countTable(db, 'messages') + countTable(db, 'sessions');
     if (hasTable(db, 'embedding_jobs')) {
@@ -283,6 +350,7 @@ export async function pruneGuestAdoptionSnapshot(
       await deleteInBatches(db, 'custom_providers', null, progress);
     }
     if (!selection.tasks) await removeTasks(db, progress);
+    await removeUnofferedMedia(db, selection, progress);
     db.pragma('journal_mode = DELETE');
     onProgress?.(1);
   } finally {

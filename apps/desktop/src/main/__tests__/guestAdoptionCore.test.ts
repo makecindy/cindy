@@ -210,6 +210,22 @@ describe('resolveGuestAdoption', () => {
     expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
   });
 
+  it('keeps copied files when only cleanup failed after the database was published', async () => {
+    const { deps, records, files } = harness({ isDbEmpty: () => false });
+    deps.adoptDatabase = vi.fn(async () => {
+      files.add(`/data/${OWNER}.db`);
+      return { status: 'failed' as const, error: 'EPERM: temporary snapshot still open' };
+    });
+
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL })).resolves.toEqual({
+      kind: 'adopted',
+    });
+
+    expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(deps.forgetCopiedOwnerFiles).toHaveBeenCalledWith(OWNER);
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('adopted');
+  });
+
   it('leaves nothing behind when a failed copy is skipped', async () => {
     const failedDatabase = harness({
       adoptDatabase: vi.fn(async () => ({ status: 'failed' as const, error: 'disk full' })),
