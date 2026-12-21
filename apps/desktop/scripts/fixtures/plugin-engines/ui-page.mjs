@@ -6,6 +6,7 @@ export default {
   notCovered:
     'Engine processes, ACP sessions, task creation and sending, and the full composer and sidebar',
   cases: {
+    'byok-droid-upstream': { about: 'A locked BYOK supplier exposes application guidance for pure and mixed models' },
     'byok-droid-effort': { about: 'Plugin-only enterprise BYOK model uses its catalog reasoning levels' },
     'byok-droid-ready': { about: 'Plugin-only BYOK model: direct engine selection, favorites and the engine options' },
     'byok-droid-not-installed': { about: 'Plugin-only BYOK model: missing Droid CLI and plugin settings action' },
@@ -22,6 +23,27 @@ export default {
     'task-engine-gone': { about: 'The plugin providing the task engine was removed: generic engine label and built-in models for switching' },
   },
   async check(page, ui) {
+    if (ui.case === 'byok-droid-upstream') {
+      await page.locator('[data-rail-item="all"]').click();
+      const row = page.getByRole('option', { name: /Sonnet 5.5 · Droid/ });
+      await row.waitFor();
+      await ui.capture('locked-all-models');
+      await page.locator('[data-rail-item="provider:byok-acme"]').click();
+      const list = page.getByRole('listbox');
+      await list.locator('[data-upstream-application-guide="group"]').waitFor();
+      if (await list.locator('[data-upstream-application-guide="row"]').count())
+        throw new Error('The supplier tab already shows the application action');
+      await ui.capture('locked-supplier-tab');
+      await row.click();
+      const dialog = page.getByRole('alertdialog');
+      await dialog.getByText(await ui.t('newChat.modelSelector.upstreamApplication.pluginPreparation')).waitFor();
+      await ui.capture('locked-plugin-only-guide');
+      await dialog.getByRole('button', { name: await ui.t('newChat.modelSelector.upstreamApplication.dismiss') }).click();
+      await page.getByRole('option', { name: /^Sonnet 5.5(?! · Droid)/ }).click();
+      await dialog.getByText(await ui.t('newChat.modelSelector.upstreamApplication.pluginPreparationMixed')).waitFor();
+      await ui.capture('locked-mixed-model-guide');
+      return;
+    }
     if (ui.case.startsWith('byok-droid-')) {
       await page.locator('[data-rail-item="all"]').click();
       const catalog = page.getByRole('group', { name: 'Acme BYOK', exact: true });

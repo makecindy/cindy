@@ -370,4 +370,19 @@ describe('Agent Island activity text stream', () => {
     expect(longCommentStream.rawPreview.isWellFormed()).toBe(true);
     expect(longCommentStream.displayText.isWellFormed()).toBe(true);
   });
+
+  it('normalizes oversized single-paragraph logs and plain text within bounded work', () => {
+    const logLine = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b?k=1 | msg=ok';
+    const oversizedLog = Array.from({ length: 6_000 }, (_, index) => `${logLine}_${index}`).join('\n');
+    expect(oversizedLog.length).toBeGreaterThan(500_000);
+
+    const normalizedLog = normalizeActivityText(oversizedLog);
+    expect(normalizedLog).toBe(
+      `${logLine}_0 ${logLine}_1 ${logLine}_2 ${logLine}_3`.slice(0, AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH).trim(),
+    );
+    expect(normalizedLog.isWellFormed()).toBe(true);
+
+    const oversizedPlain = `${'a'.repeat(279)}😀${'b'.repeat(600_000)}`;
+    expect(normalizeActivityText(oversizedPlain)).toBe(`${'a'.repeat(279)}😀`);
+  });
 });

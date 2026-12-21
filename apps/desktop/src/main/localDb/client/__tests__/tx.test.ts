@@ -796,6 +796,12 @@ describe('db worker tx handlers', () => {
           failedStep: 1, completed: 1, total: 2 } },
         { id: 'refused', text: '<tool_use_error>' + JSON.stringify({ ok: false, errorCode: 'STALE_SNAPSHOT',
           data: { message: 'PRIVATE' } }) + '</tool_use_error>', expected: { ok: false, isError: true, errorCode: 'STALE_SNAPSHOT' } },
+        { id: 'schema-reminder', text: '<tool_use_error>' + JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS',
+          data: { message: 'PRIVATE'.repeat(1800) } })
+          + "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: "
+          + '{"type":"object","properties":{"PRIVATE":{}}}'
+          + '\nIf your input does not match this schema, correct it and call the tool again. If it matches, the error above has another cause. If the corrected call fails the same way, call ToolSearch with query "select:mcp__cindy_computer__call_tool" to load the tool, then call it again.</tool_use_error>',
+          expected: { ok: false, isError: true, errorCode: 'INVALID_ARGS' } },
         { id: 'success', text: JSON.stringify({ ok: true }), expected: { ok: true } },
         { id: 'plain', text: 'PRIVATE session has ended', expected: undefined },
         { id: 'secret-code', text: JSON.stringify({ ok: false, errorCode: 'PRIVATE_KEY_VALUE', password: 'PRIVATE' }), expected: { ok: false } },

@@ -61,7 +61,7 @@ export type DeepLinkPayload =
   | DeepLinkAskPayload
   | { type: 'gift-card'; code: string }
   | { type: 'focus' }
-  | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' }
+  | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
   | { type: 'plugin-engine-settings'; engineKey: string }
   | { type: 'device-management' };
 
@@ -401,13 +401,15 @@ export function sendWindowDeepLink(
 export function openMainWindowSettingsNavigation(
   target: SettingsNavigationTarget,
   owner?: DataOwnerBroadcastScope,
-  options?: { orgImConnect?: 'wecom' },
+  options?: { orgImConnect?: 'wecom' | 'dingtalk' },
 ): void {
   if (!parseSettingsNavigationTarget(target)) throw new Error('Invalid settings target');
   dispatchDeepLink({
     type: 'settings-navigation',
     target,
-    ...(options?.orgImConnect === 'wecom' ? { orgImConnect: 'wecom' as const } : {}),
+    ...(options?.orgImConnect === 'wecom' || options?.orgImConnect === 'dingtalk'
+      ? { orgImConnect: options.orgImConnect }
+      : {}),
   }, true, owner);
 }
 

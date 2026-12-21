@@ -117,6 +117,7 @@ export function mergeIncrementalRows(
     !cached || sinceDay === null
       ? { ...incoming, tasks }
       : {
+          ...(incoming.providerYears ? { providerYears: incoming.providerYears } : {}),
           spendDays: [
             ...cached.spendDays.filter((row) => row.day < sinceDay),
             ...incoming.spendDays,

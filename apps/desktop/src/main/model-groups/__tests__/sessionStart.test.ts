@@ -170,5 +170,10 @@ describe('a mode picks the first source of a new task and is settled when its fi
       locationName,
       t,
     )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Gemini 4 Neon', sourceName: 'Google Gemini', agentDeviceId: 'share:remote-1' },
+      () => 'Google Gemini · Bob',
+      t,
+    )).toBe('Gemini 4 Neon · Google Gemini · Bob');
   });
 });

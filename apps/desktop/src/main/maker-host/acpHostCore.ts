@@ -178,6 +178,8 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
             ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
             ...(options?.accountDir ? { accountDir: options.accountDir } : {}),
+            ...(!options?.remoteWorkspace && !options?.guestWorkspace && !options?.hostToolsOnly && options?.workingDir
+              ? { workingDir: options.workingDir } : {}),
             ...(modelProxy ? {
               hostModelProxy: {
                 url: modelProxy.url,

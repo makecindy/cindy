@@ -71,6 +71,22 @@ const liveCodexUpdate: AgentTaskUpdate = {
   usage: { totalTokens: 143615, toolUses: 25, durationMs: 170_000 },
 };
 
+describe('AgentTaskCard provider attribution', () => {
+  it.each(['Task', 'Agent'])('uses the explicit ACP provider over the Claude %s fallback', (toolName) => {
+    const toolCall = { ...spawnToolCall(), toolName };
+    const result = '<tool_use_error>example</tool_use_error>';
+    const view = render(<AgentTaskCard toolCall={toolCall} result={result} />);
+    expect(view.container.textContent).toContain('chat.agentTask.provider.claude');
+    expect(view.container.textContent).toContain('chat.agentTask.status.failed');
+    const update = { provider: 'acp', taskId: 'child', status: 'running' } as const;
+    view.rerender(<AgentTaskCard toolCall={toolCall} result={result} update={update} />);
+    expect(view.container.textContent).toContain('ACP');
+    expect(view.container.textContent).toContain('chat.agentTask.status.completed');
+    view.rerender(<AgentTaskCard toolCall={{ ...toolCall, toolName: 'acp:subagent' }} />);
+    expect(view.container.textContent).toContain('ACP');
+  });
+});
+
 describe('AgentTaskCard codex subagent live state', () => {
   it('shows the same meta row as a claude subagent card', () => {
     const { container } = render(

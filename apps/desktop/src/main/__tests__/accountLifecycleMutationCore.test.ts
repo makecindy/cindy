@@ -2,6 +2,7 @@ import files, { promises as fs, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
+import { createScopedTtlCache } from '../authSnapshotCache.js';
 import { createBlobStore } from '../cindy-media/blobStore.js';
 import { syncDesktopOrgSplashCache } from '../orgSplashCache.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
@@ -89,6 +90,37 @@ function productionFunction(file: 'authManager' | 'authBoundaryQuarantine', name
   });
   return new Function(...Object.keys(ports), compiled.outputText + '\nreturn ' + name)(...Object.values(ports));
 }
+
+it('bounds disk reads across 1000 auth snapshots and reloads on receipt invalidation or owner change', () => {
+  const receipt = vi.fn(() => null as string | null);
+  const canary = vi.fn(() => false);
+  let generation = 1;
+  const ports: Record<string, unknown> = {
+    delegatedHostAuth: {}, currentUser: { id: 'a' }, accessToken: null, deviceId: 'device',
+    getActiveAppSession: () => ({ generation, mode: 'cloud' }), isOwnerChangeShellPending: () => false,
+    decodeAccessTokenOrgSlug: () => undefined, accountDeletionRestoredNoticePending: false,
+    credentialStoreHealth: { unavailable: false }, app: { getPath: () => 'data' },
+    getActiveAttachedClientData: () => null, resolveBusinessUserDataDir: () => 'profile',
+    SAFE_STORAGE_DIR: () => 'safe', AUTH_REGION: 'cn', canaryFlagStore: { read: canary },
+    readPersistedAccountDeletionReceipt: receipt,
+    accountDeletionReceiptPresenceCache: createScopedTtlCache<boolean>(2000, () => 0),
+    canaryFlagCache: createScopedTtlCache<boolean>(2000, () => 0),
+  };
+  for (const name of ['readCachedCanaryFlag', 'hasCachedAccountDeletionReceipt', 'snapshotAuthState'])
+    ports[name] = productionFunction('authManager', name, ports);
+  const snapshot = productionFunction('authManager', 'getAuthState', ports);
+  for (let i = 0; i < 1000; i++) snapshot();
+  expect(receipt).toHaveBeenCalledOnce();
+  expect(canary).toHaveBeenCalledOnce();
+  receipt.mockReturnValueOnce('present');
+  productionFunction('authManager', 'invalidateAccountDeletionReceiptPresenceCache', ports)();
+  expect(snapshot().hasAccountDeletionReceipt).toBe(true);
+  expect(canary).toHaveBeenCalledOnce();
+  generation++;
+  expect(snapshot().hasAccountDeletionReceipt).toBe(false);
+  expect(receipt).toHaveBeenCalledTimes(3);
+  expect(canary).toHaveBeenCalledTimes(2);
+});
 
 it.each([true, false])('invalidates only the rejected auth session even after caller authority is revoked, current=%s', async current => {
   let lease = true;

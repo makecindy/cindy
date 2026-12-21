@@ -323,6 +323,24 @@ describe('createHostClient', () => {
       await expect(resolve(otherWindow, hostReply)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
       await expect(resolve(ownerWindow, hostReply)).resolves.toEqual({ handled: true });
       expect(client.request).toHaveBeenCalledExactlyOnceWith('/api/ghosts/install-consent/resolve', hostReply);
+
+      const deferReply = { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true };
+      await expect(resolve(ownerWindow, deferReply)).resolves.toEqual({ handled: true });
+      expect(client.request).toHaveBeenLastCalledWith('/api/ghosts/install-consent/resolve', deferReply);
+
+      const confirmResolve = handlers.get('ghosts:confirm:resolve')!;
+      for (const bad of [
+        { requestId: 'host-install', confirmed: false, deferAfterEngineTurns: true },
+        { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: 'yes' },
+        { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true, alwaysAllowForge: true },
+        { requestId: 'host-install', confirmed: true, grantForgeAlwaysAllow: true },
+        { requestId: 'host-install', confirmed: true, permissionUpdates: [] },
+        { requestId: 'host-install', cancel: true },
+      ]) {
+        await expect(resolve(ownerWindow, bad)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      }
+      await expect(confirmResolve(ownerWindow, { requestId: 'host-install', confirmed: true, deferAfterEngineTurns: true }))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     } finally {
       bridge.cancelAll();
     }

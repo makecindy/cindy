@@ -23,6 +23,7 @@ import {
 import { MODEL_IMAGE_PREVIEW_BUDGET } from '../shared/image-compressor.js';
 import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
+import { COMPACTION_STORM_MAX_SKIPPED_USAGE } from './compaction-storm.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
@@ -403,6 +404,82 @@ function createDeps(
 }
 
 describe('Codex managed Skill startup', () => {
+  it.each([
+    'linked', 'private-subscription', 'external-subscription', 'other-account', 'other-target', 'other-thread', 'missing', 'archived',
+  ] as const)(
+    'binds a canonical Windows rollout to its verified runtime home (%s)', async variant => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-linked-sessions-'));
+      const home = path.join(root, 'account');
+      const physical = path.join(root, 'physical');
+      const id = '0199ae4e-d6b0-7755-a755-66754cd7a847';
+      const directory = variant === 'archived' ? 'archived_sessions' : 'sessions';
+      const file = path.join(physical, directory, '2026', '12', '17', `rollout-2026-12-17T10-00-00-${id}.jsonl`);
+      const rolloutPath = path.toNamespacedPath(file);
+      const historyHome = path.toNamespacedPath(physical);
+      const active = variant === 'other-account' ? path.join(root, 'other-account') : home;
+      const subscription: NativeSubscriptionAccount | undefined =
+        variant === 'private-subscription' || variant === 'external-subscription' ? {
+          id: 'owner:openai:default', defaultProfile: true, assertCurrent() {},
+          configDir: variant === 'external-subscription' ? home : path.join(root, 'external'),
+          historyDir: variant === 'private-subscription' ? home : path.join(root, 'private'),
+          readState: async () => ({ authenticated: true, authSource: 'oauth' }),
+          readCodexTokens: async () => ({ accessToken: 'fixture', chatgptAccountId: 'fixture-account' }),
+        } : undefined;
+      const expected = process.platform === 'win32' && (variant === 'linked' || subscription) ? home : historyHome;
+      const prepare = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => ({
+        extraArgs: [], extraEnv: {}, codexProxyActive: true,
+      }));
+      const project = vi.fn(async (target: string) => {
+        if (variant === 'linked' && process.platform === 'win32' && target === historyHome) {
+          throw Object.assign(new Error('junction unavailable'), { code: 'EISDIR' });
+        }
+      });
+      const deps = createDeps({}, {
+        prepareCodexSkills: project, prepareCodexExtraSpawnConfig: prepare,
+        resolveCodexThreadStorage: async () => ({ historyHome, sqliteHome: home, rolloutPath }),
+        prepareCodexResumeSession: async () => variant === 'missing' ? undefined : rolloutPath,
+      });
+      deps.auth.getAuthEnv = async () => ({ CODEX_HOME: active });
+      MockCodexTransport.onCreate = transport => {
+        const codexHome = createdStdioOptions[createdTransports.length].env?.CODEX_HOME;
+        transport.setMockResponse('initialize', { result: { userAgent: 'mock-codex', codexHome } });
+        transport.setMockResponse('config/read', { result: { config: { cli_auth_credentials_store: 'ephemeral' } } });
+        transport.setMockResponse('account/login/start', { result: { type: 'chatgptAuthTokens' } });
+        transport.setMockResponse('thread/read', { result: { thread: { id, path: rolloutPath } } });
+        transport.setMockResponse('thread/resume', { result: { thread: { id, path: rolloutPath }, model: 'gpt-5.4' } });
+      };
+      const agent = new CodexAgent(deps);
+      try {
+        await fs.mkdir(home, { recursive: true });
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const storedId = variant === 'other-thread' ? 'other' : id;
+        if (variant !== 'missing') await fs.writeFile(file, JSON.stringify({ type: 'session_meta', payload: { id: storedId } }) + '\n');
+        const target = variant === 'other-target' ? path.join(root, 'elsewhere') : path.join(physical, directory);
+        await fs.mkdir(target, { recursive: true });
+        await fs.symlink(target, path.join(home, directory), 'junction');
+        const handle = await agent.startSession({
+          sessionId: 'linked-resume', resumeSessionId: id, providerId: subscription ? 'openai' : 'xd',
+          model: 'gpt-5.4', workingDir: root, [NATIVE_SUBSCRIPTION_ACCOUNT]: subscription,
+        });
+        expect(prepare.mock.calls[0][1].runtimeCodexHome).toBe(expected);
+        expect(createdStdioOptions[0].env?.CODEX_HOME).toBe(expected);
+        expect(createdStdioOptions[0].extraArgs).toContain(`sqlite_home=${JSON.stringify(home)}`);
+        expect(createdStdioOptions[0].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+        if (expected === subscription?.configDir) expect(project).not.toHaveBeenCalled();
+        else expect(project).toHaveBeenCalledWith(expected, expected === subscription?.historyDir ? subscription.configDir : undefined);
+        const requests = createdTransports[0].lines.map(line => JSON.parse(line));
+        if (subscription) expect(requests.some(rpc => rpc.method === 'account/login/start')).toBe(true);
+        const resume = requests.find(rpc => rpc.method === 'thread/resume');
+        expect(resume.params.threadId).toBe(id);
+        if (variant !== 'missing') expect(resume.params.path).toBe(rolloutPath);
+        await handle.close();
+      } finally {
+        await agent.dispose();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('does not submit a Bot thread when refreshed discovery has an unscoped error', async () => {
     const agent = new CodexAgent(createDeps({}, { prepareCodexSkills: async () => {} }));
     const host = installFakeHost(agent, method => method === Method.SkillsList
@@ -12841,7 +12918,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       order.push('discovery');
       const result = await run();
       order.push('released');
-      if (!resume) expect(boundInstance).toBe(ctx.sessionInstanceId);
+      expect(boundInstance).toBe(ctx.sessionInstanceId);
       return result;
     };
     const agent = new CodexAgent(deps);
@@ -12862,6 +12939,72 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(order).toEqual(['discovery', 'native', 'released']);
     await handle.close();
   });
+
+  it.each([
+    ['success', null],
+    ['write failure', 'history write failed'],
+    ['wrong thread', 'unexpected thread'],
+    ['replaced host', 'app-server was replaced'],
+  ] as const)(
+    'keeps discovery separate from tool execution while recording a resumed thread (%s)', async (outcome, failure) => {
+      const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const file = path.join('/history', 'sessions', 'rollout.jsonl');
+      const writing = deferred<void>();
+      const finish = deferred<void>();
+      const register = vi.fn();
+      const unregister = vi.fn();
+      const close = vi.fn();
+      let discovering: string | undefined;
+      const agent = new CodexAgent(createDeps({}, {
+        prepareCodexResumeSession: async () => file,
+        recordCodexThreadLocation: async () => {
+          writing.resolve();
+          await finish.promise;
+          if (outcome === 'write failure') throw new Error('history write failed');
+        },
+        withCodexMcpDiscoveryContext: async (ctx, run) => {
+          discovering = ctx.sessionInstanceId;
+          try { return await run(); } finally { discovering = undefined; }
+        },
+        registerCodexMcpThreadContext: register,
+        unregisterCodexMcpThreadContext: unregister,
+        closeCodexMcpSessionInstance: close,
+      }));
+      installFakeHost(agent, method => method === Method.ThreadResume ? {
+        thread: { id: outcome === 'wrong thread' ? 'other-thread' : id, path: file }, model: 'gpt-5.4',
+      } : undefined, { codexHome: '/history' });
+      const start = agent.startSession({
+        sessionId: 'restore', sessionInstanceId: 'restoring-instance', workingDir: '/repo',
+        resumeSessionId: id, model: 'gpt-5.4',
+      });
+      try {
+        if (outcome !== 'wrong thread') {
+          await Promise.race([writing.promise, start]);
+          expect(discovering).toBe('restoring-instance');
+          expect(register).not.toHaveBeenCalled();
+          if (outcome === 'replaced host') (agent as unknown as { hosts: Map<string, unknown> }).hosts.clear();
+        }
+        finish.resolve();
+        if (failure) {
+          await expect(start).rejects.toThrow(failure);
+          expect(register).not.toHaveBeenCalled();
+        } else {
+          const handle = await start;
+          await handle.close();
+          expect(register).toHaveBeenCalledTimes(1);
+          expect(register).toHaveBeenCalledWith(expect.objectContaining({
+            threadId: id, sessionInstanceId: 'restoring-instance', mcpCallerKind: 'root',
+          }));
+          expect(unregister).toHaveBeenCalledWith(id, 'restoring-instance');
+        }
+        expect(discovering).toBeUndefined();
+        expect(close).toHaveBeenCalledWith('restoring-instance');
+      } finally {
+        finish.resolve();
+        await agent.dispose();
+      }
+    },
+  );
 
   it.each([{ bot: true, resume: false }, { bot: true, resume: true }, { bot: false, resume: false }])(
     'enables the remote helper transport only for a Bot (bot=$bot, resume=$resume)', async ({ bot, resume }) => {
@@ -38566,19 +38709,40 @@ describe('CodexAgent compaction storm escalation', () => {
     inputTokens: number,
   ): void {
     usageTotal += inputTokens;
+    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal);
+  }
+
+  function pushUsageSnapshot(
+    handlers: ThreadEventHandlers,
+    turnId: string,
+    inputTokens: number,
+    totalTokens: number,
+  ): void {
     handlers.tokenUsageUpdated?.({
       threadId: 'start-thread-id',
       turnId,
       tokenUsage: {
         total: {
-          totalTokens: usageTotal,
-          inputTokens: usageTotal,
+          totalTokens,
+          inputTokens: totalTokens,
           cachedInputTokens: 0,
           outputTokens: 0,
         },
         last: { inputTokens, cachedInputTokens: 0, outputTokens: 0 },
         modelContextWindow: 258_400,
       },
+    } as never);
+  }
+
+  function pushCompactionBoundary(
+    handlers: ThreadEventHandlers,
+    turnId: string,
+    seq: number,
+  ): void {
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId,
+      item: { id: `compact-${seq}`, type: 'contextCompaction' },
     } as never);
   }
 
@@ -38590,11 +38754,7 @@ describe('CodexAgent compaction storm escalation', () => {
     post: number,
   ): void {
     pushUsageTokens(handlers, turnId, pre);
-    handlers.itemCompleted?.({
-      threadId: 'start-thread-id',
-      turnId,
-      item: { id: `compact-${seq}`, type: 'contextCompaction' },
-    } as never);
+    pushCompactionBoundary(handlers, turnId, seq);
     pushUsageTokens(handlers, turnId, 0);
     pushUsageTokens(handlers, turnId, post);
   }
@@ -38663,7 +38823,7 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
-  it('压缩确实生效时不熔断 —— 正常长会话不被误杀', async () => {
+  it.each(['normal', 'duplicate-after', 'stale-after', 'stale-before'])('压缩确实生效时不熔断 (%s)', async (scenario) => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);
     const handle = await agent.startSession({
@@ -38678,14 +38838,58 @@ describe('CodexAgent compaction storm escalation', () => {
     handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
 
     for (const [i, [pre, post]] of HEALTHY_ROUNDS.entries()) {
-      pushCompactionCycle(handlers, 'turn-1', i, pre, post);
+      if (scenario === 'stale-before') pushUsageTokens(handlers, 'turn-1', post);
+      pushUsageTokens(handlers, 'turn-1', pre);
+      if (scenario === 'stale-before') pushUsageSnapshot(handlers, 'turn-1', post, usageTotal - pre);
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0);
+      if (scenario === 'duplicate-after') pushUsageSnapshot(handlers, 'turn-1', pre, usageTotal);
+      if (scenario === 'stale-after') pushUsageSnapshot(handlers, 'turn-1', pre - 1_000, usageTotal - 1_000);
+      pushUsageTokens(handlers, 'turn-1', post);
     }
 
     await flushEvents();
+    expect(seen.filter(ev => ev.type === 'compact_boundary')).toHaveLength(HEALTHY_ROUNDS.length);
     expect(findStormError(seen)).toBeUndefined();
     expect(
       host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
     ).toBe(false);
+    await handle.close();
+  });
+
+  it('零标记超过上限后放弃该次判断，同样大小的新请求仍可触发熔断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-same-input',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    pushCompactionCycle(handlers, 'turn-1', 1, 200_000, 200_000);
+    pushCompactionCycle(handlers, 'turn-1', 2, 200_000, 200_000);
+    pushCompactionBoundary(handlers, 'turn-1', 3);
+    for (let i = 0; i < COMPACTION_STORM_MAX_SKIPPED_USAGE + 1; i++) {
+      pushUsageTokens(handlers, 'turn-1', 0);
+    }
+    pushUsageTokens(handlers, 'turn-1', 200_000);
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+    expect(interrupts()).toHaveLength(0);
+
+    pushCompactionCycle(handlers, 'turn-1', 4, 200_000, 200_000);
+    await flushEvents();
+    expect(findStormError(seen)?.data).toMatchObject({
+      reason: 'codex_compaction_not_converging',
+      isTerminal: true,
+    });
+    expect(interrupts()).toHaveLength(1);
     await handle.close();
   });
 
