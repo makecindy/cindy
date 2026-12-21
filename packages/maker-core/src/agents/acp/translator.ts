@@ -50,6 +50,8 @@ interface ToolState extends AcpToolCallFields {
   settled: boolean;
 }
 
+type ToolCallSource = 'update' | 'declaration' | 'permission';
+
 interface ThinkingBlock {
   blockId: string;
   startedAt: number;
@@ -331,7 +333,7 @@ export class AcpUpdateTranslator {
       case 'tool_call_update': {
         if (this.shouldIgnoreToolUpdate(update)) return events;
         const fields = normalizeToolCallFields(update);
-        if (fields) this.upsertTool(fields, events, update.sessionUpdate === 'tool_call');
+        if (fields) this.upsertTool(fields, events, update.sessionUpdate === 'tool_call' ? 'declaration' : 'update');
         return events;
       }
       case 'plan':
@@ -380,14 +382,14 @@ export class AcpUpdateTranslator {
 
   noteToolCall(fields: AcpToolCallFields): { events: AgentEvent[]; toolCall: AcpToolCallFields } {
     const events: AgentEvent[] = [];
-    const tool = this.upsertTool(fields, events);
+    const tool = this.upsertTool(fields, events, 'permission');
     return { events, toolCall: { ...tool, ...fields } };
   }
 
   acceptToolCall(fields: AcpToolCallFields, freshPermissionIntroduction = false): void {
     const tool = this.tools.get(fields.toolCallId);
     if (!tool || tool.settled) return;
-    if (typeof fields.mcpInvocationId === 'string' || freshPermissionIntroduction) {
+    if (typeof fields.mcpInvocationId === 'string' || (freshPermissionIntroduction && tool.mcpInvocationId === undefined)) {
       this.bindMcpInvocation(tool, fields.mcpInvocationId, true);
     }
   }
@@ -530,8 +532,8 @@ export class AcpUpdateTranslator {
     return events;
   }
 
-  private upsertTool(fields: AcpToolCallFields, events: AgentEvent[], declaration = false): ToolState {
-    if (!this.tools.has(fields.toolCallId) && this.recentSettledToolCalls.has(fields.toolCallId)) {
+  private upsertTool(fields: AcpToolCallFields, events: AgentEvent[], source: ToolCallSource = 'update'): ToolState {
+    if (source === 'update' && !this.tools.has(fields.toolCallId) && this.recentSettledToolCalls.has(fields.toolCallId)) {
       return { ...fields, settled: true };
     }
     this.flushText(events);
@@ -541,10 +543,10 @@ export class AcpUpdateTranslator {
     if (!tool) {
       tool = { ...fields, mcpInvocationId: undefined, settled: false };
       this.tools.set(fields.toolCallId, tool);
-      this.bindMcpInvocation(tool, fields.mcpInvocationId, declaration);
+      this.bindMcpInvocation(tool, fields.mcpInvocationId, source === 'declaration');
       this.emitToolUse(tool, events);
     } else {
-      if (!tool.settled) this.bindMcpInvocation(tool, fields.mcpInvocationId, declaration);
+      if (!tool.settled) this.bindMcpInvocation(tool, fields.mcpInvocationId, source === 'declaration');
       const namingChanged = !tool.settled && (
         (fields.name !== undefined && fields.name !== tool.name)
         || (fields.title !== undefined && fields.title !== tool.title)

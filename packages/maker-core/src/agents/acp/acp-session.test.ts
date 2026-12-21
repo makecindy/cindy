@@ -9506,6 +9506,45 @@ describe('ACP invocation lifecycle', () => {
     });
   });
 
+  it('keeps a tagged invocation introduced while permission acceptance is pending', () => {
+    const invocationId = 'fc0b661b-6af3-4dca-996f-8fd0f9f8b91c';
+    const translator = new AcpUpdateTranslator({
+      blockIdPrefix: 'acp-permission-pending-invocation',
+      mcpServerNames: ['cindy'],
+      mcpInvocationOwners: new Map(),
+      takeMcpToolResult: () => null,
+    });
+    const fields = {
+      toolCallId: 'permission-race-call',
+      name: 'mcp__cindy__ghost_call',
+      rawInput: { value: 'B' },
+      status: 'in_progress' as const,
+    };
+
+    translator.noteToolCall(fields);
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      ...fields,
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+    translator.acceptToolCall({ ...fields, mcpInvocationId: undefined }, true);
+
+    const result = translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: fields.toolCallId,
+      name: fields.name,
+      rawInput: fields.rawInput,
+      status: 'completed',
+      rawOutput: 'tagged B result',
+      _meta: { 'cindy/acpInvocationId': invocationId },
+    });
+
+    expect(result.find((event) => event.type === 'tool_result_full')?.data).toMatchObject({
+      toolUseId: fields.toolCallId,
+      fullText: 'tagged B result',
+    });
+  });
+
   it('reclaims retired invocation owners before the session owner limit', () => {
     const owners = new Map();
     let receiptText = '';
