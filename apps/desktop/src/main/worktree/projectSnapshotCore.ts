@@ -8,6 +8,7 @@ import { GitExecError, gitExec } from './gitExec.js';
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const maxBytes = 24 * 1024;
 const maxReadItemBytes = 12 * 1024;
+const maxPluginPageBytes = 8192;
 const maxFileBytes = 4 * 1024 * 1024;
 type Item = { path: string; kind: 'file' | 'directory' } | { path: string; line: number; text: string; part?: number };
 
@@ -112,13 +113,13 @@ export async function readPluginResult(root: string, args: Record<string, unknow
     || Object.keys(args).some(key => !['path', 'source', 'offset', 'limit'].includes(key))) {
     throw new Error('Invalid plugin result request');
   }
+  const offset = pageNumber(args.offset, 0, 0);
+  const limit = Math.min(maxPluginPageBytes, pageNumber(args.limit, maxPluginPageBytes, 4));
   const target = path.join(root, file);
   const stat = await fs.lstat(target, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(GHOST_FS_WRITE_MAX_BYTES)
     || await fs.realpath(target) !== target) throw new Error('Invalid plugin result file');
-  const offset = pageNumber(args.offset, 0, 0);
-  const limit = Math.min(8192, pageNumber(args.limit, 8192, 1));
-  const chunk = await readFileChunk(root, file, offset, Math.max(4, limit));
+  const chunk = await readFileChunk(root, file, offset, limit);
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(chunk.data, { stream: !chunk.eof });
   if (text.includes('\0') || (!text && !chunk.eof)) throw new Error('Invalid plugin result text');
   const nextOffset = chunk.eof ? null : offset + Buffer.byteLength(text);
