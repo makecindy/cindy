@@ -6,6 +6,7 @@ export default {
   real: 'Desktop recap dialog, theme rendering, chapter controls and translated labels',
   notCovered: 'Production analytics, peer refresh, native clipboard and video download',
   cases: {
+    consent: { about: 'One confirmation before opening the existing cross-device recap' },
     workbench: {
       about: 'Yearly providers and currently connected accounts including plugin engines',
     },
@@ -20,10 +21,25 @@ export default {
   async ready(page) {
     if (await page.locator('[data-recap-entries]').count()) return;
     await page.locator('button[data-settings-search-action]').click();
-    await page.getByRole('dialog').waitFor();
+    await page.getByRole('alertdialog').or(page.getByRole('dialog')).waitFor();
   },
   async check(page, ui) {
     const dialog = page.getByRole('dialog');
+    if (ui.case === 'consent') {
+      const prompt = page.getByRole('alertdialog');
+      assert.match(await prompt.innerText(), /Notebook/);
+      await page.keyboard.press('Escape');
+      await prompt.waitFor({ state: 'hidden' });
+      assert.equal(await dialog.count(), 0);
+      await page.locator('button[data-settings-search-action]').click();
+      await prompt.getByRole('button', { name: await ui.t('usageHistory.recapConsent.agree'), exact: true }).click();
+      await dialog.waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await page.locator('button[data-settings-search-action]').click();
+      await prompt.waitFor();
+      return;
+    }
     if (ui.case === 'entry') {
       const triggers = page.locator('button[aria-haspopup="dialog"]');
       assert.equal(await triggers.count(), 2);

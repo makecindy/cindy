@@ -12774,6 +12774,10 @@
     }
   },
   "usageHistory": {
+    "recapConsent": {
+      "description": "Cindy uses historical usage dates, models and token counts from {{source}}, plus information about connected model providers and subscription accounts, to create this recap.",
+      "agree": "Agree and view recap"
+    },
     "recap": {
       "oneDay": "A day with Cindy",
       "fewDays": "Days with Cindy",

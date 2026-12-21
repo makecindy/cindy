@@ -1,5 +1,7 @@
 {
   "recap": {
+    "consentDescription": "Cindy uses historical usage dates, models and token counts from {{source}}, plus information about connected model providers and subscription accounts, to create this recap.",
+    "consentAgree": "Agree and view recap",
     "title": "한 해 돌아보기",
     "poster": "포스터",
     "share": "동영상 공유",

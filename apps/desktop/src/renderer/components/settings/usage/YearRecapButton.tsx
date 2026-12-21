@@ -4,6 +4,7 @@ import { Play, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { RecapCat } from '@/assets/RecapCat';
 import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import {
@@ -23,15 +24,18 @@ export function YearRecapButton({
   device,
   devices = history.devices,
   refreshing,
+  loadHistory,
   gift,
 }: {
   history: UsageHistoryPayload;
   device: string;
   devices?: UsageHistoryPayload['devices'];
   refreshing: boolean;
+  loadHistory?: (crossDevice: boolean) => Promise<UsageHistoryPayload>;
   gift?: { year: number; remember: () => void; hide: () => void };
 }) {
   const { t } = useTranslation();
+  const { confirm } = useConfirmDialog();
   const years = useMemo(() => buildYearRecaps(history), [history]);
   const [snapshot, setSnapshot] = useState<{
     years: YearRecap[];
@@ -87,14 +91,37 @@ export function YearRecapButton({
   return (
     <Dialog.Root
       open={!!snapshot}
-      onOpenChange={(open) => {
+      onOpenChange={async (open) => {
         const attempt = ++opening.current;
+        const owner = getDataOwnerGeneration();
+        const live = () => attempt === opening.current && isDataOwnerGenerationCurrent(owner);
+        const crossDevice = deviceKind === 'remote' ||
+          (deviceKind === 'all' && devices?.some((item) => !item.isSelf));
+        if (open && crossDevice) {
+          const accepted = await confirm({
+            title: t('usageHistory.recap.watch', { year: entry.year }),
+            description: t('usageHistory.recapConsent.description', { source: scope }),
+            confirmText: t('usageHistory.recapConsent.agree'),
+          });
+          if (!accepted || !live()) return;
+        }
+        let selectedYears = years;
+        let selectedIndex = initialIndex;
+        let selectedHistory = history;
+        if (open && loadHistory) {
+          const loaded = await loadHistory(!!crossDevice).catch(() => null);
+          if (!loaded || !live()) return;
+          selectedHistory = loaded;
+          selectedYears = buildYearRecaps(loaded);
+          selectedIndex = selectedYears.findIndex(({ year }) => year === entry.year);
+          if (selectedIndex < 0) return;
+        }
         setLoading(open);
         if (open) {
-          const owner = getDataOwnerGeneration();
-          const live = () => attempt === opening.current && isDataOwnerGenerationCurrent(owner);
-          setSnapshot({ years, partial });
-          void readDesktopRecapConnections(device, devices, live).then(
+          setSnapshot({ years: selectedYears, partial });
+          const activeDevices = selectedHistory.devices ?? devices;
+          const activeScope = loadHistory && !crossDevice ? USAGE_DEVICE_LOCAL : device;
+          void readDesktopRecapConnections(activeScope, activeDevices, live).then(
             ({ counts, partial: missing }) => {
               if (attempt !== opening.current) return;
               if (!isDataOwnerGenerationCurrent(owner)) {
@@ -104,8 +131,8 @@ export function YearRecapButton({
                 return;
               }
               setSnapshot({
-                years: years.map((data) =>
-                  prepareYearRecap(data, history, counts, deviceKind !== 'all'),
+                years: selectedYears.map((data) =>
+                  prepareYearRecap(data, selectedHistory, counts, deviceKind !== 'all'),
                 ),
                 partial,
                 connectionsPartial: missing,
@@ -114,7 +141,7 @@ export function YearRecapButton({
             },
           );
         } else setSnapshot(null);
-        setIndex(open ? initialIndex : 0);
+        setIndex(open ? selectedIndex : 0);
         if (open) gift?.remember();
         else {
           setBusy(false);

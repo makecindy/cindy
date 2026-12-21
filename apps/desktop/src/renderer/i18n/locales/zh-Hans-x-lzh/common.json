@@ -12711,6 +12711,10 @@
     }
   },
   "usageHistory": {
+    "recapConsent": {
+      "description": "Cindy 将使用「{{source}}」的历史用量日期、模型和 Token 用量，以及当前连接的模型供应商和订阅账号信息，生成这次回顾。",
+      "agree": "同意并查看"
+    },
     "recap": {
       "oneDay": "与 Cindy 共此日",
       "fewDays": "与 Cindy 共数日",

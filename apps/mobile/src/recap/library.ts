@@ -43,25 +43,30 @@ export function refreshLibrary(
   generation: number,
   route: number,
   availability: DeviceLinkAvailabilityState,
-  reader: Pick<Reader, 'list' | 'request'>,
+  reader: Pick<Reader, 'list' | 'request'> & { device?: string; current?: () => boolean },
 ) {
   const auth = getMobileAuthOwner();
-  const scope = JSON.stringify([key, generation, auth.generation, route, availability]);
+  const scope = JSON.stringify([key, generation, auth.generation, route, availability, reader.device]);
   const inflight = pending.get(scope);
-  if (inflight) return inflight;
+  if (inflight && !reader.current) return inflight;
   const id = ++sequence;
   latest.set(key, id);
   const current = () =>
+    (reader.current?.() ?? true) &&
     isMobileAuthOwnerCurrent(auth) && latest.get(key) === id && getSelfHostedRelayRouteGeneration() === route;
   const task = (async () => {
-    const items = await cached(key);
+    const saved = await cached(key);
+    const target = reader.device ? digest(reader.device) : null;
+    const items = target ? saved.filter((item) => item.id === target) : saved;
     if (!current()) throw new Error('Expired');
     let result: Library;
     const peers = new Set<string>();
     async function list() {
       if (availability.status !== 'online') throw new Error('Offline');
       const roster = await reader.list();
-      const devices = roster.devices.filter((d) => !isScopedPeer(d.deviceId) && !d.deviceId.startsWith('share:'));
+      const devices = roster.devices.filter((d) =>
+        (!reader.device || d.deviceId === reader.device) && !isScopedPeer(d.deviceId) && !d.deviceId.startsWith('share:'),
+      );
       for (const d of devices) if (d.online && isRecapComputer(d)) peers.add(d.deviceId);
       return { ...roster, devices };
     }
@@ -78,9 +83,10 @@ export function refreshLibrary(
     const library = { ...result, online: [...peers] };
     try {
       const file = store(key);
-      if (!result.snapshots.length) {
+      const snapshots = target ? [...saved.filter((item) => item.id !== target), ...result.snapshots] : result.snapshots;
+      if (!snapshots.length) {
         if (file.exists) file.delete();
-      } else file.write(JSON.stringify({ key, items: result.snapshots }));
+      } else file.write(JSON.stringify({ key, items: snapshots }));
     } catch {
       return library;
     }

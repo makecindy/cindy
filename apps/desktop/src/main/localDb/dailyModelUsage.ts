@@ -80,6 +80,21 @@ export async function incrementDailyModelUsage(
   });
 }
 
+export async function getModelUsageActiveDays(year: number): Promise<string[]> {
+  const start = year + '-01-01';
+  const end = year + '-12-31';
+  const rows = await getDbClient().query<{ day: string }>(
+    `SELECT day FROM daily_model_usage WHERE day BETWEEN ? AND ?
+      AND input_tokens + output_tokens + cache_read_tokens + cache_create_tokens > 0
+    UNION
+    SELECT day FROM auxiliary_usage_receipts WHERE day BETWEEN ? AND ?
+      AND COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+        + COALESCE(cache_read_tokens, 0) + COALESCE(cache_create_tokens, 0) > 0`,
+    [start, end, start, end],
+  );
+  return rows.map(({ day }) => day);
+}
+
 export async function getModelUsageSince(sinceDayKey: string): Promise<DailyModelUsageRow[]> {
   const client = getDbClient();
   const rows = await client.drizzle

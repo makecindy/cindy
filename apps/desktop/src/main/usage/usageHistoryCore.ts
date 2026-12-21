@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { RECAP_SUMMARY_SCOPE } from '@cindy/maker-shared/recap-invitation';
 import { BUNDLED_CATALOG, type Catalog } from '@cindy/model-providers';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import { usageEngineKey, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
@@ -150,6 +151,7 @@ export interface UsageHistoryReadOptions {
   modelDays?: number | 'all';
   device?: UsageHistoryDeviceScope;
   includeTasks?: boolean;
+  summaryOnly?: boolean;
   forceRefresh?: boolean;
 }
 
@@ -341,9 +343,25 @@ export async function readUsageHistoryWith(
   opts?: UsageHistoryReadOptions,
 ): Promise<UsageHistoryPayload> {
   const windowDays = normalizeWindowDays(opts?.days, 140);
-  const modelWindowDays = normalizeWindowDays(opts?.modelDays, MODEL_WINDOW_DAYS);
   const todayKey = deps.todayKey();
+  if (opts?.summaryOnly) {
+    const days = new Map<string, number>();
+    const sinceDay = windowDays === 'all' ? '0000-01-01' : shiftDayKey(todayKey, -(windowDays - 1));
+    const rows = await deps.getModelUsageSince(sinceDay);
+    for (const row of rows) {
+      if (row.day > todayKey) continue;
+      const tokens = row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheCreateTokens;
+      days.set(row.day, (days.get(row.day) ?? 0) + tokens);
+    }
+    return {
+      ...emptyUsageHistoryPayload(),
+      todayKey,
+      days: [...days].filter(([, tokens]) => tokens > 0).sort(([a], [b]) => a.localeCompare(b))
+        .map(([day, tokens]) => ({ day, tokens, money: zeroUsageMoney() })),
+    };
+  }
 
+  const modelWindowDays = normalizeWindowDays(opts?.modelDays, MODEL_WINDOW_DAYS);
   const [spendDayRows, , pricing] = await Promise.all([
     deps.getAllSpendDays(),
     deps.getGatewayModelPricing(),
@@ -1212,6 +1230,9 @@ export function createCachedUsageHistoryReader(
 
   return {
     async readUsageHistory(opts?: UsageHistoryReadOptions): Promise<UsageHistoryPayload> {
+      if (opts?.device === RECAP_SUMMARY_SCOPE) {
+        return readScopedUsageHistory({ ...opts, device: 'all', summaryOnly: true });
+      }
       const payload = await withCurrentLocalTasks(await readAggregatedUsageHistory(opts));
       const peerSync = normalizeDeviceScope(opts?.device) === 'local' ? null : config.getPeerUsageSync();
       if (!peerSync) return payload;

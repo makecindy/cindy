@@ -3,7 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { YearRecapGift } from '@/features/cc-agent/YearRecapGift';
-import { recapSeason } from '@cindy/maker-shared/recap-invitation';
+import { RECAP_SUMMARY_SCOPE, recapSeason } from '@cindy/maker-shared/recap-invitation';
 import { useUsageHistory } from '@/hooks/useUsageHistory';
 import { YearRecapButton } from '../YearRecapButton';
 import { recapThemes } from '../recapThemes';
@@ -14,7 +14,9 @@ const state = vi.hoisted(() => ({
   syncing: false,
   refreshing: false,
   offline: false,
+  confirm: vi.fn(async () => true),
   request: vi.fn(),
+  details: vi.fn(),
   released: vi.fn(),
   draw: vi.fn(),
   noGpu: false,
@@ -24,51 +26,55 @@ vi.mock('@/hooks/useWindowVisible', () => ({
   useVisibleNow: () => state.now,
   useWindowShown: () => true,
 }));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useConfirmDialog: () => ({ confirm: state.confirm }),
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, params?: { year?: number; days?: number }) => key + (params?.year ?? params?.days ?? ''),
     i18n: { language: 'en' },
   }),
 }));
+function historyFor(device?: string) {
+  return {
+    devicesSyncing: state.syncing,
+    devices: [
+      { isSelf: true, status: 'ok' },
+      {
+        deviceId: 'other',
+        name: 'Private laptop',
+        status: state.offline ? 'offline' : 'ok',
+        syncedAt: 1,
+      },
+    ],
+    todayKey: '2027-01-02',
+    modelDaily: state.detailed
+      ? [
+          ...Array.from({ length: 10 }, (_, i) => ({
+            day: '2026-12-' + (10 + i),
+            model: 'test-' + i,
+            tokens: 90,
+            agentKind: i % 2 ? 'pi' : 'codex',
+          })),
+          { day: '2027-01-01', model: 'test', tokens: 100, agentKind: 'codex' },
+        ]
+      : undefined,
+    days: state.activeDays === 0
+      ? []
+      : [
+          ...Array.from({ length: state.detailed ? 10 : state.activeDays }, (_, i) => ({
+            day: '2026-12-' + (10 + i),
+            tokens: state.detailed ? 90 : i === 0 && (device === 'all' || device === RECAP_SUMMARY_SCOPE) ? 300 : 100,
+          })),
+          { day: '2027-01-01', tokens: 100 },
+        ],
+  };
+}
+
 vi.mock('@/hooks/useUsageHistory', () => ({
   useUsageHistory: (request: { device?: string }) => {
     state.request(request);
-    return {
-      history: {
-        devicesSyncing: state.syncing,
-        devices: [
-          { isSelf: true, status: 'ok' },
-          {
-            deviceId: 'other',
-            name: 'Private laptop',
-            status: state.offline ? 'offline' : 'ok',
-            syncedAt: 1,
-          },
-        ],
-        todayKey: '2027-01-02',
-        modelDaily: state.detailed
-          ? [
-              ...Array.from({ length: 10 }, (_, i) => ({
-                day: '2026-12-' + (10 + i),
-                model: 'test-' + i,
-                tokens: 90,
-                agentKind: i % 2 ? 'pi' : 'codex',
-              })),
-              { day: '2027-01-01', model: 'test', tokens: 100, agentKind: 'codex' },
-            ]
-          : undefined,
-        days: state.activeDays === 0
-          ? []
-          : [
-              ...Array.from({ length: state.detailed ? 10 : state.activeDays }, (_, i) => ({
-                day: '2026-12-' + (10 + i),
-                tokens: state.detailed ? 90 : i === 0 && request.device === 'all' ? 300 : 100,
-              })),
-              { day: '2027-01-01', tokens: 100 },
-            ],
-      },
-      refreshing: state.refreshing,
-    };
+    return { history: historyFor(request.device), refreshing: state.refreshing };
   },
 }));
 vi.mock('../recapMovie', () => ({
@@ -96,6 +102,8 @@ function waitForPreview() {
 }
 
 beforeEach(() => {
+  state.details.mockImplementation(async ({ device }) => historyFor(device));
+  vi.stubGlobal('electronAPI', { maker: { usage: { getHistory: state.details } } });
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 });
 
@@ -106,6 +114,9 @@ afterEach(() => {
   state.activeDays = 7;
   state.syncing = state.refreshing = state.offline = false;
   state.request.mockClear();
+  state.details.mockReset();
+  state.confirm.mockReset();
+  state.confirm.mockResolvedValue(true);
   state.released.mockClear();
   state.draw.mockClear();
   state.noGpu = false;
@@ -156,12 +167,31 @@ it('waits for seven active dates in the invited year, excluding January usage', 
   expect(await screen.findByText(invitation)).toBeTruthy();
 });
 
+it('keeps the original invitation available after declining and opens the recap after agreeing', async () => {
+  state.now = new Date(2026, 11, 21).getTime();
+  state.confirm.mockResolvedValueOnce(false);
+  render(<YearRecapGift owner="consent" />);
+  const ticket = await screen.findByText(invitation);
+  expect(state.details).not.toHaveBeenCalled();
+  fireEvent.click(ticket);
+  expect(state.confirm).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(localStorage.length).toBe(0);
+  expect(state.details).not.toHaveBeenCalled();
+  fireEvent.click(ticket);
+  await waitForPreview();
+  expect(state.confirm).toHaveBeenCalledTimes(2);
+  expect(state.details).toHaveBeenCalledExactlyOnceWith({
+    device: 'all', days: 'all', modelDays: 'all', forceRefresh: true,
+  });
+});
+
 it('opens the invited year even after a January session, and remembers opening for that owner', async () => {
   state.now = new Date(2027, 0, 2).getTime();
   const view = render(<YearRecapGift owner="alpha" />);
   expect(await screen.findByText('usageHistory.recap.daysTogether7')).toBeTruthy();
   fireEvent.click(await screen.findByText(invitation));
-  expect(screen.getByRole('heading').textContent).toBe('usageHistory.recap.watch2026');
+  expect((await screen.findByRole('heading')).textContent).toBe('usageHistory.recap.watch2026');
   await waitForPreview();
   fireEvent.click(screen.getByLabelText('3 · usageHistory.recap.fewDays'));
   expect(screen.getByRole('dialog').textContent).toContain('900 tokens');
@@ -253,9 +283,8 @@ it('waits for peer sync before offering the same all-device scope as usage histo
     expect(state.request).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'merged',
-        device: 'all',
+        device: RECAP_SUMMARY_SCOPE,
         days: 'all',
-        modelDays: 'all',
       }),
     ),
   );
@@ -281,7 +310,7 @@ it('marks an offline peer in both the preview and the frozen export without nami
   encoder.encodeRecap.mockResolvedValue({ name: 'preview.mp4' });
   const view = render(<YearRecapGift owner="pending" />);
   fireEvent.click(await screen.findByText(invitation));
-  expect(screen.getByText('usageHistory.device.partial')).toBeTruthy();
+  expect(await screen.findByText('usageHistory.device.partial')).toBeTruthy();
   state.offline = false;
   view.rerender(<YearRecapGift owner="pending" />);
   await waitForPreview();

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RECAP_SUMMARY_SCOPE } from '@cindy/maker-shared/recap-invitation';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1375,6 +1376,10 @@ todayKey: () => TODAY,
     const invokeGate = new Promise<void>((resolve) => {
       resolveInvoke = resolve;
     });
+    const invoke = vi.fn(async () => {
+      await invokeGate;
+      return { ok: true as const, result: response };
+    });
     const deps: PeerUsageSyncDeps = {
       userId: () => 'user-a',
       selfDeviceId: () => 'device-a',
@@ -1390,15 +1395,16 @@ todayKey: () => TODAY,
           },
         ],
       }),
-      invoke: async () => {
-        await invokeGate;
-        return { ok: true, result: response };
-      },
+      invoke,
       readCache: async () => null,
       writeCache: async () => true,
       now: () => Date.now(),
     };
     configurePeerUsageSync(deps);
+
+    const initialSummary = await readUsageHistory({ days: 'all', device: RECAP_SUMMARY_SCOPE });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(initialSummary.modelDaily).toEqual([]);
 
     const first = await readUsageHistory({ days: 'all', modelDays: 'all', device: 'all' });
     expect(first.stale).toBe(true);
@@ -1415,6 +1421,12 @@ todayKey: () => TODAY,
         ['Laptop', false, 'ok'],
       ]);
     });
+
+    invoke.mockClear();
+    const summary = await readUsageHistory({ days: 'all', device: RECAP_SUMMARY_SCOPE });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(summary.days).toEqual(expect.arrayContaining([expect.objectContaining({ day: TODAY, tokens: 100 })]));
+    expect(summary.modelDaily).toEqual([]);
 
     const local = await readUsageHistory({ days: 'all', modelDays: 'all' });
     expect(local.totals.today).toEqual(actual(2));

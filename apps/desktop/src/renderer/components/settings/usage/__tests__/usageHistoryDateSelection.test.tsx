@@ -2,8 +2,13 @@
 import React from 'react';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { UsageHistorySection } from '../UsageHistorySection';
+
+function renderUsageHistory() {
+  return render(<UsageHistorySection />, { wrapper: ConfirmDialogProvider });
+}
 
 const state = vi.hoisted(() => ({ history: null as UsageHistoryPayload | null, taskRange: '' }));
 vi.mock('react-i18next', () => ({
@@ -85,7 +90,7 @@ function history(): UsageHistoryPayload {
 describe('Usage history selection behavior', () => {
   it('waits for the history date anchor before accepting a day, then rejects future dates', () => {
     state.history = null;
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     const date = view.getByLabelText('usageHistory.range.date') as HTMLInputElement;
     expect(date.disabled).toBe(true);
     fireEvent.change(date, { target: { value: '2099-12-31' } });
@@ -119,7 +124,7 @@ describe('Usage history selection behavior', () => {
       tokens: 35,
       inputTokens: 35,
     });
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     const colors = () => JSON.parse(view.getByTestId('models').textContent!).colorOrder;
     const before = colors();
     expect(before).toHaveLength(36);
@@ -131,7 +136,7 @@ describe('Usage history selection behavior', () => {
 
   it('keeps both chart filters equivalent and preserves default, repeated and outside clicks', () => {
     state.history = history();
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     const marks = () =>
       [...view.container.querySelectorAll('[data-usage-mark]')].map((e) => e.outerHTML);
     const initialMarks = marks();

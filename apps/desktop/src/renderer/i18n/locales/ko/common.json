@@ -12711,6 +12711,10 @@
     }
   },
   "usageHistory": {
+    "recapConsent": {
+      "description": "Cindy uses historical usage dates, models and token counts from {{source}}, plus information about connected model providers and subscription accounts, to create this recap.",
+      "agree": "Agree and view recap"
+    },
     "recap": {
       "oneDay": "Cindy와 함께한 하루",
       "fewDays": "Cindy와 함께한 날들",

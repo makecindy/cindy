@@ -113,6 +113,10 @@ void mountPage({
         />
         <YearRecapButton history={sample('first-day')} device={USAGE_DEVICE_ALL} refreshing={false} />
       </div>
+    ) : ctx.case === 'consent' ? (
+      <YearRecapButton history={sample('default')} device="notebook" refreshing={false} devices={[
+        { deviceId: 'notebook', name: 'Notebook', isSelf: false, platform: 'darwin', syncedAt: 1, status: 'offline' },
+      ]} />
     ) : (
       <YearRecapButton history={sample(ctx.case)} device={USAGE_DEVICE_ALL} refreshing={false} />
     ),

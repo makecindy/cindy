@@ -1,4 +1,5 @@
 import { installNativeQuotas } from '../host-window-adapters/providerQuota.desktop.js';
+import { recapSeason } from '@cindy/maker-shared/recap-invitation';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import { PLUGIN_USAGE_READ_INTERVAL_MS, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type {
@@ -32,6 +33,7 @@ import { providerShareReceivedNotes } from '../device-link/providerShareMemberNo
 import { readReceivedProviderShareQuota } from '../device-link/providerShareRuntime.js';
 import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
+import { getModelUsageActiveDays } from '../localDb/dailyModelUsage.js';
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
@@ -1103,14 +1105,24 @@ export function getQuotaOverviewService(): QuotaOverviewService {
 }
 
 export async function readUsageWidgetSnapshot(): Promise<MobileUsageWidgetSnapshotResult> {
+  if (isAppSessionBoundaryPending()) return { ok: false, reason: 'unavailable' };
+  const generation = getActiveAppSession().generation;
   const overview = getQuotaOverviewService();
   overview.lease(WIDGET_LEASE_MS);
   const build = await overview.fresh(WIDGET_WAIT_MS);
-  if (!build) return { ok: false, reason: 'unavailable' };
+  const current = () => !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
+  if (!build || !current()) return { ok: false, reason: 'unavailable' };
   const locale = getResolvedMainLocale();
   const series = build.usage.scopes[build.view.settings.scope]?.modelSeries;
   const snapshot = buildUsageWidgetSnapshot(build.view, Date.now(), key => rawMainString(key, locale), series, 'mobile', build.input.sources);
-  return snapshot ? { ok: true, snapshot } : { ok: false, reason: 'unavailable' };
+  if (!snapshot) return { ok: false, reason: 'unavailable' };
+  const year = recapSeason(new Date());
+  if (year !== null) {
+    const activeDays = await getModelUsageActiveDays(year).catch(() => undefined);
+    if (!current()) return { ok: false, reason: 'unavailable' };
+    if (activeDays) snapshot.usage.recapActiveDays = activeDays;
+  }
+  return { ok: true, snapshot };
 }
 
 function sharedQuotaScope(): string | null {
