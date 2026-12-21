@@ -240,6 +240,7 @@ const { buildPlainFile, sealPayload } = await import('../xdtshareCrypto.js');
 const OLD_SESSION_ID = 'old-session-id';
 const SID = 'aaaaaaaa-1111-2222-3333-444444444444';
 const PI_SID = 'pi-0123456789abcdef0123456789abcdef.jsonl';
+const PI_HEADER = { type: 'session', version: 3, id: SID, cwd: path.join(tmpRoot, 'source-project') };
 const IMAGE_URL = `xdt-image://${OLD_SESSION_ID}/img-1.png`;
 
 function blobUrlOf(bytes: Buffer, ext = '.png'): string {
@@ -262,7 +263,7 @@ interface BundleOverrides {
   looseAudio?: { bytes: Buffer };
   omitMessageAgentKind?: boolean;
   orcaWorker?: {
-    agentKind: 'cc' | 'codex' | 'acp';
+    agentKind: 'cc' | 'codex' | 'pi' | 'acp';
     providerId?: string | null;
     status?: 'idle' | 'running' | 'done' | 'error';
     snapshot?: Record<string, unknown>;
@@ -335,7 +336,9 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
       : agentKind === 'pi'
         ? `transcripts/pi/${PI_SID}`
         : `transcripts/codex/rollout-x-${SID}.jsonl`;
-  if (agentKind !== 'acp' && !overrides.omitTranscript) zip.file(transcriptPath, '{"line":1}\n');
+  if (agentKind !== 'acp' && !overrides.omitTranscript) {
+    zip.file(transcriptPath, agentKind === 'pi' ? `${JSON.stringify(PI_HEADER)}\n` : '{"line":1}\n');
+  }
   if (agentKind === 'codex') {
     zip.file('codex-state/thread.json', JSON.stringify({ threads: [{ id: SID }], threadDynamicTools: [], threadSpawnEdges: [] }));
   }
@@ -382,10 +385,13 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
   let orcaSection: Record<string, unknown> | null = null;
   if (overrides.orcaWorker) {
     const workerAgent = overrides.orcaWorker.agentKind;
+    const workerSdkId = workerAgent === 'pi' ? PI_SID : WORKER_SID;
     const workerTranscriptPath =
       workerAgent === 'cc'
         ? `orca/workers/0/transcripts/claude/${WORKER_SID}.jsonl`
-        : `orca/workers/0/transcripts/codex/rollout-w-${WORKER_SID}.jsonl`;
+        : workerAgent === 'pi'
+          ? `orca/workers/0/transcripts/pi/${PI_SID}`
+          : `orca/workers/0/transcripts/codex/rollout-w-${WORKER_SID}.jsonl`;
     zip.file(
       'orca/workers/0/session.json',
       JSON.stringify({
@@ -412,14 +418,14 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
         role: 'user',
         content: JSON.stringify([{ type: 'text', text: `派活,同图 ${IMAGE_URL}` }]),
         toolUseId: null,
-        agentMeta: null,
+        agentMeta: workerAgent === 'pi' ? JSON.stringify({ sdkSessionId: PI_SID }) : null,
         agentKind: workerAgent,
         createdAt: 1700000001200,
         rewindAt: null,
       }),
     );
     if (workerAgent !== 'acp') {
-      zip.file(workerTranscriptPath, '{"worker-line":1}\n');
+      zip.file(workerTranscriptPath, workerAgent === 'pi' ? `${JSON.stringify(PI_HEADER)}\n` : '{"worker-line":1}\n');
     }
     if (workerAgent === 'codex') {
       zip.file(
@@ -441,10 +447,10 @@ async function buildBundle(overrides: BundleOverrides = {}): Promise<Buffer> {
           label: 'dev-1',
           status: overrides.orcaWorker.status ?? 'running',
           focused: true,
-          sdkSessionIds: workerAgent === 'acp' ? [] : [WORKER_SID],
-          activeSdkSessionId: workerAgent === 'acp' ? null : WORKER_SID,
+          sdkSessionIds: workerAgent === 'acp' ? [] : [workerSdkId],
+          activeSdkSessionId: workerAgent === 'acp' ? null : workerSdkId,
           counts: { messages: 1 },
-          transcripts: workerAgent === 'acp' ? [] : [{ sdkSessionId: WORKER_SID, path: workerTranscriptPath }],
+          transcripts: workerAgent === 'acp' ? [] : [{ sdkSessionId: workerSdkId, path: workerTranscriptPath }],
         },
       ],
     };
@@ -762,6 +768,11 @@ describe('sessionShareImport', () => {
     expect(args.session.sdkSessionId).not.toBe(dbMock.conflictForResumeId);
     expect(args.messages[1].agentMeta).toContain(args.session.sdkSessionId.replace(/\\/g, '\\\\'));
     expect(closeSharedTaskForTask).not.toHaveBeenCalled();
+    if (agentKind === 'pi') {
+      const header = JSON.parse(await fsp.readFile(args.session.sdkSessionId, 'utf8'));
+      const id = migrationNativeContext(migrationId, [PI_SID]).id(PI_SID);
+      expect(header).toEqual({ ...PI_HEADER, id, cwd: newWorkdir });
+    }
     if (agentKind === 'codex') {
       const call = codexMock.importCalls[0] as { threadId: string; stateRows: { threads: Array<{ id: string }> }; rolloutFilename: string };
       expect(call.threadId).toBe(args.session.sdkSessionId);
@@ -817,22 +828,23 @@ describe('sessionShareImport', () => {
       return { draftId: inspect.draftId, file };
     };
     const commit = (draftId: string, externalTranscripts: Map<string, string>) =>
-      commitShareImport({ draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot,
+      commitShareImport({ draftId, workingDir: tmpRoot, projectsRootOverride: projectsRoot,
         piSessionsRootOverride: piSessionsRoot, sharedMediaRootOverride: sharedMediaRoot },
       { sessionId: migrationId, workingDir: newWorkdir, externalTranscripts });
 
     it.each(['cc', 'codex', 'pi'] as const)('restores a %s transcript from the delivered file', async agentKind => {
       const header = agentKind === 'cc' ? { sessionId: SID } : agentKind === 'codex'
-        ? { type: 'session_meta', payload: { id: SID } } : { type: 'session' };
+        ? { type: 'session_meta', payload: { id: SID } } : PI_HEADER;
       const content = `${JSON.stringify(header)}\n${'{"type":"event"}\n'.repeat(3)}`;
       const { draftId, file } = await external(agentKind, content);
       codexMock.importResult.rolloutPath = path.join(tmpRoot, 'external-rollout.jsonl');
       const result = await commit(draftId, new Map([[transcriptPathOf(agentKind), file]]));
       expect(result.fidelity).toBe('full');
       const nativeId = migrationNativeContext(migrationId, [SID]).id(SID);
-      const rewritten = agentKind === 'pi' ? content
-        : content.replace(JSON.stringify(header), JSON.stringify(
-          agentKind === 'cc' ? { sessionId: nativeId } : { type: 'session_meta', payload: { id: nativeId } }));
+      const expectedHeader = agentKind === 'pi'
+        ? { ...PI_HEADER, id: migrationNativeContext(migrationId, [PI_SID]).id(PI_SID), cwd: newWorkdir }
+        : agentKind === 'cc' ? { sessionId: nativeId } : { type: 'session_meta', payload: { id: nativeId } };
+      const rewritten = content.replace(JSON.stringify(header), JSON.stringify(expectedHeader));
       let restored: string;
       if (agentKind === 'cc') {
         restored = await fsp.readFile(path.join(projectsRoot, sanitizeClaudeProjectKey(newWorkdir), `${nativeId}.jsonl`), 'utf8');
@@ -1500,7 +1512,7 @@ describe('sessionShareImport', () => {
 
     const expectedSessionFile = path.join(piSessionsRoot, `${sharedId(PI_SID)}.jsonl`);
     expect(result.fidelity).toBe('full');
-    expect(await fsp.readFile(expectedSessionFile, 'utf8')).toBe('{"line":1}\n');
+    expect(await fsp.readFile(expectedSessionFile, 'utf8')).toBe(`${JSON.stringify(PI_HEADER)}\n`);
     const txArgs = dbMock.txCalls[0].args as {
       session: Record<string, unknown>;
       messages: Array<{ agentMeta: string | null }>;
@@ -1742,7 +1754,7 @@ describe('sessionShareImport', () => {
       workers: Array<{
         record: Record<string, unknown>;
         session: Record<string, unknown>;
-        messages: Array<{ content: string }>;
+        messages: Array<{ content: string; agentMeta: string | null }>;
       }>;
     };
   }
@@ -1820,7 +1832,7 @@ describe('sessionShareImport', () => {
     expect(worker.messages[0].content).not.toContain('xdt-image://');
   });
 
-  it.each(['cc', 'codex'] as const)(
+  it.each(['cc', 'codex', 'pi'] as const)(
     'migrates %s workers with independent identities, directories and target model routes',
     async (agentKind) => {
       const workerDir = path.join(tmpRoot, `migrated-${agentKind}-worker`);
@@ -1876,7 +1888,15 @@ describe('sessionShareImport', () => {
         permissionMode: agentKind === 'cc' ? 'default' : 'ask',
       });
       expect(worker.sdkSessionId).not.toBe(WORKER_SID);
-      if (agentKind === 'cc')
+      if (agentKind === 'pi') {
+        expect(worker.sdkSessionId).not.toBe(args.session.sdkSessionId);
+        const leadHeader = JSON.parse(await fsp.readFile(String(args.session.sdkSessionId), 'utf8'));
+        const workerHeader = JSON.parse(await fsp.readFile(String(worker.sdkSessionId), 'utf8'));
+        expect(leadHeader.cwd).toBe(newWorkdir);
+        expect(workerHeader.cwd).toBe(workerDir);
+        expect(workerHeader.id).not.toBe(leadHeader.id);
+        expect(JSON.parse(args.orca!.workers[0].messages[0].agentMeta ?? '{}').sdkSessionId).toBe(worker.sdkSessionId);
+      } else if (agentKind === 'cc')
         expect(
           fs.existsSync(
             path.join(
