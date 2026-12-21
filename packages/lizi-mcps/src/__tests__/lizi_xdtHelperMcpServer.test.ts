@@ -2907,38 +2907,95 @@ describe('cindy_helper groups progressive tools', () => {
       };
       expect(groupSettings.items[0]?.key).toBe('groups.settings');
 
-      for (const query of [
-        '最新助手回复',
-        '待回答的问题',
-        '已知本机任务编号，怎样一次取得当前动作和排队数？',
-        '按任务 id 看当前动作和排队数',
-        '查这件任务现在在做什么、有几条排队',
-        '有几条排队',
-        '还有几条排队',
-        '排队多少',
-      ]) {
+      for (const query of ['最新助手回复', '待回答的问题']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
         expect(res.items[0]?.key, `query=${query}`).toBe('native.get_task_digest');
-      }
-
-      const exactNegativeTargets: Array<[string, string]> = [
-        ['查历史聊天记录', 'tasks.history'],
-        ['待处理收件箱', 'tasks.inbox'],
-        ['插件当前状态', 'tools.plugins'],
-      ];
-      for (const [query, expectedKey] of exactNegativeTargets) {
-        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
-          items: Array<{ key: string }>;
-        };
-        expect(res.items[0]?.key, `query=${query}`).toBe(expectedKey);
       }
       for (const query of ['查询群历史对话', '群历史', '引用回复', '回复话题', '生成话题', 'thread', '群聊消息搜索', '搜群', '群消息']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
         expect(res.items[0]?.key, `query=${query}`).toBe('groups.messages');
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('ranks get_task_digest and list_session_queue aliases without stealing cross-domain queries', async () => {
+    const server = createXdtHelperMcpServer(
+      {
+        groupChat: makeGroupCallbacks(),
+        history: {
+          listWorkdirs: vi.fn(),
+          listSessions: vi.fn(),
+          getMessages: vi.fn(),
+          searchChatHistory: vi.fn(),
+          taskDigest: vi.fn(),
+        },
+        sessionQueue: {
+          listSessionQueue: vi.fn(),
+          listSessionQueuedCounts: vi.fn(),
+        },
+        sessionControl: {
+          updateQueuedMessage: vi.fn(),
+          cancelQueuedMessage: vi.fn(),
+          steerQueuedMessage: vi.fn(),
+          moveQueuedMessage: vi.fn(),
+          holdQueuedMessage: vi.fn(),
+          releaseQueueHold: vi.fn(),
+          steerSession: vi.fn(),
+          stopSessionTurn: vi.fn(),
+          getSessionRuntime: vi.fn(),
+          setSessionRuntime: vi.fn(),
+        },
+        hostDiagnostics: {
+          getPluginRuntimeStatus: vi.fn(),
+          readHostLogs: vi.fn(),
+        },
+        setSessionsStatus: vi.fn(),
+        completeSessions: vi.fn(),
+        openSession: vi.fn(),
+        sendToSession: vi.fn(),
+        resolveSurface: async () => 'default',
+      },
+      { agentKind: 'claude-code', workingDir: '/workspace', sessionId: 'combined-discovery' },
+    );
+    const client = new Client({ name: 'combined-discovery-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const expectedTopKey: Array<[string, string]> = [
+        ['最新助手回复', 'native.get_task_digest'],
+        ['待回答的问题', 'native.get_task_digest'],
+        ['任务摘要', 'native.get_task_digest'],
+        ['已知本机任务编号，怎样一次取得当前动作和排队数？', 'native.get_task_digest'],
+        ['按任务 id 看当前动作和排队数', 'native.get_task_digest'],
+        ['查这件任务现在在做什么、有几条排队', 'native.get_task_digest'],
+        ['有几条排队', 'native.get_task_digest'],
+        ['还有几条排队', 'native.get_task_digest'],
+        ['还有多少条排队', 'native.get_task_digest'],
+        ['排队多少', 'native.get_task_digest'],
+        ['查看排队消息明细', 'native.list_session_queue'],
+        ['有哪些排队消息', 'native.list_session_queue'],
+        ['列出这几条排队消息的内容', 'native.list_session_queue'],
+        ['查看队列明细', 'native.list_session_queue'],
+        ['插件现在在做什么', 'tools.plugins'],
+        ['插件当前状态', 'tools.plugins'],
+        ['收件箱有哪些待答问题', 'tasks.inbox'],
+        ['待处理收件箱', 'tasks.inbox'],
+        ['查聊天记录中的最新回复', 'tasks.history'],
+        ['查历史聊天记录', 'tasks.history'],
+        ['current model', 'tasks.runtime'],
+      ];
+      for (const [query, expectedKey] of expectedTopKey) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe(expectedKey);
       }
     } finally {
       await client.close();

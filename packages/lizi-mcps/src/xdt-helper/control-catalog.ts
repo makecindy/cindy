@@ -49,14 +49,12 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
     'dispatched tasks', 'tasks I created', 'delegated tasks status',
   ],
 };
-const nativeAliases: Record<string, readonly string[]> = {
+const nativeAliases: Record<string, readonly string[] | undefined> = {
   get_task_digest: [
-    '任务摘要', '当前动作', '在做什么',
-    '排队数', '队列数', '几条排队', '排队多少', '最新回复', '待答问题',
-    'task digest', 'queued count', 'current action', 'session digest',
+    '任务摘要', '当前动作', '排队数', '队列数', '有几条排队', '多少条排队', '排队多少',
   ],
   list_session_queue: [
-    '排队消息', '队列明细', '待发送消息', 'queued messages', 'queue details',
+    '排队消息', '队列明细', '待发送消息',
   ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
