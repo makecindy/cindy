@@ -6,6 +6,7 @@ import {
   findServiceUrl,
   isBackgroundCommandStalled,
   parseBackgroundCommandExitCode,
+  resolveBackgroundCommandStartedAtMs,
 } from '@/lib/backgroundCommands';
 import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
 
@@ -22,6 +23,19 @@ function bashCall(toolUseId: string, input: Record<string, unknown>, createdAt: 
 }
 
 describe('buildBackgroundCommandEntries', () => {
+  it('excludes the approval wait from live and terminal background command durations', () => {
+    const requested = '2026-12-07T02:00:00.000Z';
+    const started = '2026-12-07T02:01:20.000Z';
+    const call = bashCall('tu-1', { command: 'check', run_in_background: true }, requested);
+    const update: AgentTaskUpdate = {
+      provider: 'claude-code', taskId: 't1', parentToolUseId: 'tu-1',
+      status: 'running', taskType: 'local_bash', createdAt: started,
+    };
+    expect(resolveBackgroundCommandStartedAtMs(call, update, false)).toBe(Date.parse(started));
+    expect(resolveBackgroundCommandStartedAtMs(call, { ...update, status: 'failed' }, false)).toBe(Date.parse(started));
+    expect(resolveBackgroundCommandStartedAtMs(call, { ...update, createdAt: 'invalid' }, false)).toBe(Date.parse(requested));
+  });
+
   it('takes the command and start time from the launching Bash call, and the title from the task', () => {
     const messages = [
       bashCall('tu-1', { command: 'pnpm test\n  --reporter=dot', description: '运行单测' }, '2026-12-07T02:00:00.000Z'),

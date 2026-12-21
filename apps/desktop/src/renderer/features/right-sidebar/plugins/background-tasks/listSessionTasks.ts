@@ -244,6 +244,8 @@ export function listSessionTasks(input: {
       }
     }
 
+    if (isBackgroundBash && isSessionStreaming && !update && !settled && !msg.agentMeta?.agentTaskStatus) continue;
+
     const derivedTaskId =
       isWorkflowTool && !update?.taskId ? extractWorkflowTaskId(resultContent) : undefined;
 

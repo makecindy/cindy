@@ -72,7 +72,8 @@ export function resolveBackgroundCommandStartedAtMs(
 ): number | undefined {
   const fromToolCall = parseTimestamp(toolCall?.createdAt);
   const fromUpdate = parseTimestamp(update?.createdAt);
-  return remote ? fromUpdate ?? fromToolCall : fromToolCall ?? fromUpdate;
+  const requestedInBackground = isRecord(toolCall?.toolInput) && toolCall.toolInput.run_in_background === true;
+  return remote || requestedInBackground ? fromUpdate ?? fromToolCall : fromToolCall ?? fromUpdate;
 }
 
 export function buildBackgroundCommandEntries(input: {
