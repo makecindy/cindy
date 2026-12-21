@@ -131,6 +131,8 @@ import { createHostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginOneshotTextPorts } from './pluginOneshotTextCore.js';
 import { pluginTaskSourceSessionId, type HostPluginCindyImagePorts } from './pluginCindyImageCore.js';
+import type { HostPluginCindyEmbedPorts } from './pluginCindyEmbedCore.js';
+import type { HostPluginEvaluation } from './pluginCindyEvaluateCore.js';
 import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 import type { HostPluginCindyVideoService } from './pluginCindyVideoCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
@@ -186,6 +188,7 @@ interface PluginRuntimeOptions {
   scheduleDeferredRestartCheck?(check: () => void): () => void;
   oneshotText?: Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'>;
   cindyImages?: HostPluginCindyImagePorts;
+  cindyTextModels?: { embed: HostPluginCindyEmbedPorts; evaluation: HostPluginEvaluation };
   cindyVideos?: HostPluginCindyVideoService;
   cindySearch?: Omit<HostPluginCindySearchPorts, 'claims'>;
 }
@@ -754,6 +757,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         callInfo: pendingCallId => cards.inFlightCallInfoOf(pendingCallId),
       }),
     } } : {}),
+    ...(options.cindyTextModels ? {
+      embed: options.cindyTextModels.embed,
+      evaluation: {
+        service: options.cindyTextModels.evaluation,
+        inflightLimit: options.cindyTextModels.embed.inflightLimit,
+        sessionIdFor: (id: string, callId: string) => pluginTaskSourceSessionId(id, callId, {
+          pendingSession: (ghostId, pendingCallId) => dispatcher.pendingCallSessionIdFor(ghostId, pendingCallId),
+          callInfo: pendingCallId => cards.inFlightCallInfoOf(pendingCallId),
+        }),
+      },
+    } : {}),
     ...(options.cindyVideos ? { videos: {
       ...options.cindyVideos,
       holdCall: (id: string, callId: string, budgetMs: number) => dispatcher.holdCall(id, callId, budgetMs),
@@ -2052,6 +2066,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     readPluginLastActivityAt: (id: string) => (closed ? null : (lastInteractiveActivityAt.get(id) ?? null)),
     readPluginLastAutonomousActivityAt: (id: string) => (closed ? null : (lastAutonomousActivityAt.get(id) ?? null)),
     cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
+    evaluation: options.cindyTextModels?.evaluation ?? null,
     archiveServices: { bindingStore, handoff, taskPlugins },
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
