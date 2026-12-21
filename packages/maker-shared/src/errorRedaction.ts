@@ -509,20 +509,16 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
     code = /(?:^|[\s,{])"code"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
     type = /(?:^|[\s,{])"type"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
   }
-  return providerAccountLimitCodeFromFields(code, type);
-}
-
-function providerAccountLimitCodeFromFields(code: unknown, type: unknown): ProviderAccountLimitCode | undefined {
   if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
   if (code === 'rate_limit_exceeded') return code;
   return type === 'insufficient_quota' ? 'insufficient_quota' : undefined;
 }
 
-export function hasProviderRecoveryCode(code: unknown, type: unknown): boolean {
-  if ((code ?? type) === 'billing_error' || providerAccountLimitCodeFromFields(code, type)) return true;
-  return [code, type].some(value => typeof value === 'string' && (
-    matchesProviderAuthenticationText(value) || matchesProviderOverloadText(value) || matchesProviderUsageLimitText(value)
-  ));
+export function isProviderRecoveryCode(value: unknown): boolean {
+  return typeof value === 'string' && (
+    billingCodes.has(value) || /^billing_error$/i.test(value) || matchesProviderAuthenticationText(value)
+    || matchesProviderOverloadText(value) || matchesProviderUsageLimitText(value)
+  );
 }
 
 export function readProviderBillingCode(status: number | undefined, body: string): ProviderBillingCode | undefined {

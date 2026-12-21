@@ -15,7 +15,7 @@ import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResu
 import {
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
-  hasProviderRecoveryCode,
+  isProviderRecoveryCode,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
   isTlsCertificateError,
@@ -804,11 +804,13 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   if (!prefix) return undefined;
   let body = parsePiErrorObject(rawError.slice(prefix[0].length).trim());
   let invalidRequest = false;
+  let preserveRecovery = signals.usageLimit;
   let code: unknown;
   let type: unknown;
   let detail: string | undefined;
   for (let depth = 0; body; depth++) {
     const error = piErrorObject(body.error);
+    preserveRecovery ||= [body.code, body.type, error?.code, error?.type].some(isProviderRecoveryCode);
     code = error?.code ?? body.code ?? code;
     type = (error ?? body).type ?? type;
     invalidRequest ||= body.type === 'invalid_request_error' || type === 'invalid_request_error';
@@ -822,7 +824,7 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   const modelUnavailable = (code ?? type) === 'model_not_found';
   if (!invalidRequest && !modelUnavailable) return undefined;
   const whitespaceDelimited = prefix[1] !== ':';
-  if (whitespaceDelimited && !modelUnavailable && (signals.usageLimit || hasProviderRecoveryCode(code, type))) return undefined;
+  if (whitespaceDelimited && !modelUnavailable && preserveRecovery) return undefined;
   return {
     errorStatus: 400,
     modelUnavailable,
