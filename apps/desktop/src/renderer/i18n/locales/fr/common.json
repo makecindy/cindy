@@ -19757,9 +19757,9 @@
       "dismissTitle": "Fermer l'avis d'échec passé"
     },
     "worktreeRestoreBanner": {
-      "temporaryMessage": "L’arbre de travail a été supprimé. Continuer relance l’envoi du message en attente dans un dossier temporaire sans restaurer les fichiers ni les modifications.",
+      "temporaryMessage": "Le worktree a été supprimé. Continuer relance l’envoi du message en attente dans un dossier temporaire sans restaurer les fichiers ni les modifications.",
       "temporaryAction": "Continuer dans un dossier temporaire",
-      "temporaryFailed": "Impossible de continuer. Vérifiez l’arbre de travail et la file d’attente.",
+      "temporaryFailed": "Impossible de continuer. Vérifiez le worktree et la file d’attente.",
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
       "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
       "textPendingSnapshot": "Le worktree « {{name}} » de cette tâche contient un instantané de modifications non appliqué.",

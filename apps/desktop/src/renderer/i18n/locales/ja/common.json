@@ -19492,9 +19492,9 @@
       "dismissTitle": "過去の失敗通知を閉じる"
     },
     "worktreeRestoreBanner": {
-      "temporaryMessage": "ワークツリーは削除されました。続けると、一時フォルダーで待機中のメッセージの送信を再試行します。元のファイルや変更は復元されません。",
+      "temporaryMessage": "worktreeは削除されました。続けると、一時フォルダーで待機中のメッセージの送信を再試行します。元のファイルや変更は復元されません。",
       "temporaryAction": "一時フォルダーで続ける",
-      "temporaryFailed": "続行できません。ワークツリーと送信待ちのメッセージを確認してください。",
+      "temporaryFailed": "続行できません。worktreeと送信待ちのメッセージを確認してください。",
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
       "textPendingSnapshot": "このタスクの worktree「{{name}}」には未適用の変更スナップショットがあります。",
