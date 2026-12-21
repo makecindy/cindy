@@ -224,6 +224,28 @@ test('a Desktop hold that ends before the gateway answers still writes neither t
   assert.equal(f.a.sessionCost('task-1'), 0);
 });
 
+test('a Desktop hold that starts right after the charge is written keeps the turn cost refresh from writing', async t => {
+  const f = await imageFixture(t);
+  f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
+  f.a.db.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES(?,?,?,'assistant',?,?,?)")
+    .run('message-2', 'task-1', 'client-2', JSON.stringify('done'), '{}', Date.now() + 1);
+  const turnMeta = () => String(f.a.db.prepare("SELECT agent_meta FROM messages WHERE id = 'message-2'").pluck().get());
+  assert.equal((await f.send({ kind: 'gen_image', prompt: 'p', callId: 'call-1' })).ok, true);
+  const first = turnMeta();
+  assert.notEqual(first, '{}');
+  const tx = f.a.client.tx.bind(f.a.client) as (...args: unknown[]) => Promise<unknown>;
+  f.a.client.tx = (async (...args: unknown[]) => {
+    const result = await tx(...args);
+    if (args[0] === 'usage.recordMediaSpend') f.holdProfile();
+    return result;
+  }) as typeof f.a.client.tx;
+  t.after(() => { f.a.client.tx = tx as typeof f.a.client.tx; });
+  const held = await f.send({ kind: 'gen_image', prompt: 'p', callId: 'call-1' });
+  assert.equal(held.ok, false);
+  assert.equal(f.a.sessionCost('task-1'), 0.5);
+  assert.equal(turnMeta(), first);
+});
+
 test('closing the plugin page mid-generation discards the image but keeps the real charge on the task', async t => {
   const f = await imageFixture(t);
   f.inFlight.set('c1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
