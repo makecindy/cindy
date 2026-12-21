@@ -15,7 +15,7 @@ export function refuseDesktopOwnedSetting(): never {
   return throwIpcError('PRECONDITION_FAILED', '请在 Desktop 处理此设置');
 }
 
-function profileKey(profileDir: string): string | null {
+export function desktopProfileKey(profileDir: string): string | null {
   const identity = captureDirIdentity(profileDir, { followSymlink: true });
   if (identity.kind !== 'directory') return null;
   const { dev, ino, birthtimeNs } = identity.identity;
@@ -27,15 +27,17 @@ export function createDesktopOwnedSettings(store: DeviceLinkSettingsStore, ports
   ownerId: () => string | null;
   evidence?: () => DeviceLinkRevocationEvidence | undefined;
   closeEpochs?: () => DeviceLinkCloseEpochs;
+  profileKey?: () => string | null;
 }) {
+  const profileKey = ports.profileKey ?? (() => desktopProfileKey(ports.profileDir));
   const scope: DeviceLinkRevocationScope | null = (() => {
     const ownerId = ports.ownerId();
-    const key = profileKey(ports.profileDir);
+    const key = profileKey();
     return ownerId && key ? { ownerId, profileKey: key } : null;
   })();
   function committed(): DeviceLinkCommittedSettings {
     const ownerId = ports.ownerId();
-    const key = profileKey(ports.profileDir);
+    const key = profileKey();
     const inspected = store.inspectDeviceLinkSettings();
     if (!ownerId || !key || inspected.status !== 'ready' || Object.values(inspected.sources).every(source => source === 'default')) {
       return { status: 'unavailable' };

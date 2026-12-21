@@ -1609,6 +1609,8 @@
     "standbyControlPurpose": "于「辅助功能」中许遥控键鼠。",
     "standbyFullControl": "须许控整机。若仅许数款应用，则键鼠皆不可遥控。",
     "standbyDragHint": "于系统设置中寻「{{app}}」而授权。未列者，按住浮窗中有框之应用，拖入其列再授权。",
+    "standbyPickerHint": "请于系统设置中许「{{app}}」录屏。若未列，点列下「＋」，拖浮窗中 App 至选档窗，再点「打开」。",
+    "standbyControlHint": "点「＋」选「{{app}}」。若已在列，点右侧 ⓘ 查其权限。",
     "standbyAutoCheck": "授权毕，自验之。",
     "standbySteps": "详阅步骤",
     "revealCurrentApp": "于访达中显示 {{app}}",
@@ -14056,6 +14058,7 @@
         "cancel": "罢之",
         "dismissFailed": "阖旧录",
         "scheduledToast": "已登迁徙之约，俟下次重启 Cindy 行之",
+        "restartRefused": "此番未能重启 Cindy，迁移仍存，可稍后再试",
         "cancelledToast": "已罢工坊迁徙",
         "previewTitle": "工坊迁徙已备",
         "previewSummary": "文件大小：{{size}}",
@@ -16169,6 +16172,7 @@
         "thinking": "容吾思之…",
         "speaking": "方朗读…",
         "paused": "已暂停 · 麦克风已阖",
+        "notStarted": "通话未启",
         "error": "语音连接已断 · 麦克风已阖",
         "question": "待择 · 可言选项编号或名",
         "confirmation": "待君确认 · 麦克风已阖",
@@ -16186,6 +16190,7 @@
         "speech": "回复朗读未成，文字回复仍留言谈中。",
         "guideOutdated": "模型之语音设置已变，请开启语音设置再试。",
         "speechTimeout": "声应逾时",
+        "companionSpeechUnsupported": "此同伴之引擎不支持语音合成通话。请于声语设置选实时声，或更换同伴引擎再试。",
         "modelUnavailable": "彼机尚未设可用语音模型，请赴彼机「设置 → 声语」查之。",
         "unsupportedHost": "彼机暂不支远程声谈，请升级彼机应用后再试。",
         "hostOffline": "彼机已离网或断连，俟复连再启。"
@@ -17834,7 +17839,10 @@
         "customTitle": "用前须知",
         "customHint": "欲用先请，点此阅详",
         "provider": "供应商：{{provider}}",
-        "destination": "将往 {{domain}}"
+        "destination": "将往 {{domain}}",
+        "pluginPreparation": "资格既定，Cindy 自备所需法器。初用或须下载工具并登录。",
+        "pluginPreparationMixed": "资格既定，若用配套法器，Cindy 自备之。初用或须下载工具并登录。",
+        "pluginSettingsLocked": "先获访问资格，方可配置配套法器。"
       },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {
@@ -24838,6 +24846,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "自定",
+        "roleName": "自定角色之名",
+        "customRoleRequired": "请输入自定角色之名",
+        "identityConflict": "此项已于他处更改。舍弃此改，即可用新值。",
+        "saveChanges": "存改",
+        "saving": "存改中…",
+        "saved": "已存",
+        "saveAndContinue": "存改而后继续",
+        "editingMember": "正修 {{name}}",
+        "remainingChanges": "部分已存，请再试余项。",
+        "deferred-engine": "引擎已换，请核权限模式后再存。",
+        "clearPendingMembers": "清除待增成员",
         "contextConfirmationRequired": "新模型之上下文窗口较小。请入此成员差事更换模型，所改已留。",
         "runtime": "运行之设",
         "saveRuntime": "存运行之设",
@@ -27927,6 +27947,8 @@
     "pluginLoginBusy": "方登录，请俟其毕。",
     "pluginLoginUnsupported": "法器不支持此登录之法。",
     "pluginLoginInvalidSecret": "法器不能用此密钥，请核而重试。",
+    "pluginLoginFailed": "法器登录未成，请重试。",
+    "pluginLoginUnconfirmed": "法器报登录已成，然账号状态未明。请重试。",
     "existing": {
       "menu": "更多添加方式",
       "connect": "连接已有登录…",

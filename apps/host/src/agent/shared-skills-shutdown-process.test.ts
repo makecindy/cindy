@@ -36,10 +36,39 @@ interface HostProfile {
 function hostLogs(profile: string): string {
   const dir = path.join(profile, 'logs');
   if (!fs.existsSync(dir)) return '';
-  return fs.readdirSync(dir).map(file => path.join(dir, file))
+  return readHostLogs(dir, fs.readdirSync(dir));
+}
+
+function readHostLogs(dir: string, names: string[]): string {
+  return names
+    .filter(name => !/^\.current\.log\.\d+\.tmp$/.test(name))
+    .map(file => path.join(dir, file))
     .filter(file => !fs.lstatSync(file).isSymbolicLink())
     .map(file => fs.readFileSync(file, 'utf8')).join('\n');
 }
+
+test('Host logs tolerate a published rotation pointer but still surface missing log files', async context => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-log-rotation-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'logs');
+  await mkdir(dir);
+  const log = path.join(dir, 'host.log');
+  const temporary = path.join(dir, `.current.log.${process.pid}.tmp`);
+  await writeFile(log, 'prepare shared global skills failed');
+  if (process.platform === 'win32') {
+    const target = path.join(root, 'target');
+    await mkdir(target);
+    fs.symlinkSync(target, temporary, 'junction');
+  } else {
+    fs.symlinkSync(log, temporary);
+  }
+  const snapshot = fs.readdirSync(dir);
+  fs.renameSync(temporary, path.join(dir, 'current.log'));
+  assert.equal(readHostLogs(dir, snapshot), 'prepare shared global skills failed');
+  assert.equal(hostLogs(root), 'prepare shared global skills failed');
+  await rm(log);
+  assert.throws(() => readHostLogs(dir, ['host.log']), { code: 'ENOENT' });
+});
 
 function excerpt(profile: string): string {
   return hostLogs(profile)
@@ -141,9 +170,14 @@ async function spawnHost(context: TestContext, env: HostProfile, label: string, 
     lines.close();
     stdout.resume();
   }
-  assert.equal(readHostEndpoint(profile)?.pid, child.pid, `Host (${label}) did not publish its endpoint\n${output()}${excerpt(profile)}`);
+  const publishedPid = readHostEndpoint(profile)?.pid;
+  if (publishedPid !== child.pid) {
+    assert.equal(publishedPid, child.pid, `Host (${label}) did not publish its endpoint\n${output()}${excerpt(profile)}`);
+  }
   while (true) {
-    assert.ok(child.exitCode === null && child.signalCode === null, `Host (${label}) exited early\n${output()}${excerpt(profile)}`);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      assert.fail(`Host (${label}) exited early\n${output()}${excerpt(profile)}`);
+    }
     const status = await readHostProcessStatus(profile);
     const runtime = 'runtime' in status ? status.runtime : undefined;
     if (runtime?.state === 'ready') break;
@@ -164,7 +198,7 @@ async function spawnHost(context: TestContext, env: HostProfile, label: string, 
       const [code, signal] = await exited;
       const done = performance.now();
       const timing = { stopAckMs: Math.round(acked - requested), exitMs: Math.round(done - requested) };
-      assert.equal(code, 0, `Host (${stopLabel}) exited with code=${code} signal=${signal} ${JSON.stringify(timing)}\n${output()}${excerpt(profile)}`);
+      if (code !== 0) assert.equal(code, 0, `Host (${stopLabel}) exited with code=${code} signal=${signal} ${JSON.stringify(timing)}\n${output()}${excerpt(profile)}`);
       return timing;
     },
   };
@@ -232,7 +266,7 @@ async function waitFor(context: TestContext, host: SpawnedHost, profile: string,
   const deadline = performance.now() + 90_000;
   while (!ready()) {
     assert.ok(host.child.exitCode === null, host.output());
-    assert.ok(performance.now() < deadline, `${label} never happened\n${host.output()}${excerpt(profile)}`);
+    if (performance.now() >= deadline) assert.fail(`${label} never happened\n${host.output()}${excerpt(profile)}`);
     // real-wait: wait for the real Host child to reach an observable shared Skill preparation state.
     await delay(20, undefined, { signal: context.signal });
   }

@@ -30,9 +30,10 @@ sources:
   - "apps/desktop/src/renderer/assets/recapCharts.ts"
   - "apps/desktop/src/main/usage/recapProviderYears.ts"
   - "packages/maker-shared/src/recapConnections.ts"
+  - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-19
-verifiedRevision: 14dce39eaa70c544e024bb0e24d5134e47c372df
+verified: 2026-12-20
+verifiedRevision: 628cfa60bea96ac339f72b43854ecc84acc8d5e7
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -43,6 +44,12 @@ verifiedRevision: 14dce39eaa70c544e024bb0e24d5134e47c372df
 - **本机或自托管服务**：先启动模型服务并加载模型。在向导里选择检测到的服务，或点 **没找到？添加自定义**，填写服务实际提供的接口地址和模型 ID。
 
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
+
+## 为什么没看到年度回顾卡片？
+
+每年 12 月 15 日至次年 1 月 7 日，桌面端新任务页和手机首页会向当年累计使用满 7 天的用户显示邀请。只统计回顾年度内产生过 Token 用量的日期，无需连续，同一天使用多台电脑只算一天。
+
+只用过一天也能在 **设置 → 用量历史** 手动查看年度回顾。看过回顾或关掉卡片后，仍可从这里打开。
 
 ## 年度回顾里的订阅账号为什么比预期少？
 

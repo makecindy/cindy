@@ -151,9 +151,3 @@ export async function synchronize(reader: Reader, saved: Snapshot[]): Promise<Li
   if (!reader.current()) throw new Error('Stale account');
   return { snapshots: [...next.values()], partial };
 }
-
-export function festiveYear(date: Date) {
-  if (date.getMonth() === 11 && date.getDate() >= 15) return date.getFullYear();
-  if (date.getMonth() === 0 && date.getDate() <= 7) return date.getFullYear() - 1;
-  return null;
-}

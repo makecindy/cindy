@@ -7,6 +7,7 @@ import { GhostConfirmSlot } from '../../../../desktop/src/main/cindy-brain/confi
 import { GhostFormSlot } from '../../../../desktop/src/main/cindy-brain/formSlot.js';
 import { GhostFormDialogBridge } from '../../../../desktop/src/main/cindy-brain/ghostFormDialogBridge.js';
 import { GhostModelPicker, isGhostCardModelRouteAvailable } from '../../../../desktop/src/main/cindy-brain/ghostModelPicker.js';
+import { createPluginLiveScreens } from './pluginLiveScreensCore.js';
 import type { PluginOperation } from '../../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { createPluginWindowReplies, resolvePluginWindowReply, type WindowReplyTarget } from '../../../../desktop/src/main/cindy-brain/pluginWindowRepliesCore.js';
 import type { RuntimePluginHostPorts } from '../../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
@@ -49,7 +50,7 @@ export interface HostPluginWindowPromptsPorts {
   confirmations: Pick<
     HostConfirmationsHandle,
     'captureDocument' | 'confirmDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
-  >;
+  > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'selectMainPromptDocument'>>;
   admission: HostTaskWriteAdmissionDeps;
   lease(): AdmissionLease | null;
   readOwnerStamp?: () => HostIpcOwnerStamp | null;
@@ -65,6 +66,8 @@ export interface HostPluginWindowPromptsPorts {
 }
 
 export interface HostPluginWindowPrompts {
+  liveScreens?: ReturnType<typeof createPluginLiveScreens>;
+  resolveLiveScreen?(caller: HostIpcHandlerContext, raw: unknown): boolean;
   bindRuntime(binding: PluginWindowPromptsRuntimeBinding): () => void;
   handleFormRequest(id: string, payload: unknown): Promise<GhostPipeFormResult>;
   handleModelPickerRequest(
@@ -150,7 +153,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
     readonly release: () => void;
   }
 
-  function captureOriginalPrompt(guard?: { isCurrent?: () => boolean; signal?: AbortSignal }): OriginalPrompt | null {
+  function captureOriginalPrompt(guard?: { isCurrent?: () => boolean; signal?: AbortSignal }, mainOnly = false): OriginalPrompt | null {
     const readOwner = ports.readOwnerStamp ?? ports.admission.readOwnerStamp;
     const bound = runtimeBinding;
     const owner = readOwner();
@@ -181,7 +184,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
     } catch {
       return null;
     }
-    const target = ports.confirmations.selectPromptDocument();
+    const target = mainOnly ? ports.confirmations.selectMainPromptDocument?.() : ports.confirmations.selectPromptDocument();
     if (!target || !matchesHostIpcOwnerStamp(target.registration.owner, owner)) return null;
     const { registration, id: connectionId } = target;
     const isReplyCurrent = () => {
@@ -487,7 +490,14 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
     return { registration, target, write, original };
   }
 
+  const liveScreens = createPluginLiveScreens(isCurrent => captureOriginalPrompt({ isCurrent }, true));
   return {
+    liveScreens,
+    resolveLiveScreen(caller, raw) {
+      const { registration, write } = captureReply(caller);
+      write();
+      return liveScreens.resolve(registration, raw);
+    },
     bindRuntime(binding) {
       if (closed) {
         return () => {};
@@ -496,6 +506,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
       return () => {
         if (runtimeBinding === binding) {
           runtimeBinding = null;
+          liveScreens.invalidate();
           formBridge.cancelAll();
           picker.cancel();
           cancelAllForgePending(true);
@@ -633,12 +644,14 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
       return { handled };
     },
     invalidatePlugin(id) {
+      liveScreens.invalidate(id);
       formBridge.invalidate(id);
       picker.cancel(id);
       cancelForgePendingForPlugin(id);
       cancelConfirms(id);
     },
     invalidateAll() {
+      liveScreens.invalidate();
       formBridge.cancelAll();
       picker.cancel();
       cancelAllForgePending(true);
@@ -646,6 +659,7 @@ export function createHostPluginWindowPrompts(ports: HostPluginWindowPromptsPort
     },
     close() {
       closed = true;
+      liveScreens.invalidate();
       runtimeBinding = null;
       formBridge.cancelAll();
       picker.cancel();
@@ -690,6 +704,9 @@ export function createWave4PluginConfirmationsCore(ports: Wave4PluginConfirmatio
   }
 
   return {
+    resolveLiveScreen(caller: HostIpcHandlerContext, raw: unknown) {
+      return ports.windowPrompts()?.resolveLiveScreen?.(caller, raw) ?? false;
+    },
     async requestTaskApproval(caller: HostIpcHandlerContext, id: unknown, capability?: unknown): Promise<{ granted: boolean }> {
       if (
         capability !== undefined
