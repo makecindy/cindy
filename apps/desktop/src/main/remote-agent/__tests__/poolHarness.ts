@@ -1,5 +1,5 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
-import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
+import { withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -174,8 +174,12 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   const noop = () => {};
   const none = async () => undefined;
   const query = { from: () => query, where: () => query, limit: async () => [] };
+  const dbClient = { drizzle: { select: () => query } };
+  const owner = { client: dbClient, userId: 'fixture', clientEpoch: 1 };
   const bindings = {
-    getDbClient: () => ({ drizzle: { select: () => query } }),
+    getDbClient: () => dbClient,
+    getCurrentDbClientSnapshot: () => owner,
+    assertBotDmThreadInputAllowed: none,
     botSessionLinks: {}, eq: noop, isShadowedCompanionSession: () => false, isCompanionShadowed: noop,
     assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false, readTaskActionDispatchReceipt: () => undefined,
     captureDataOwnerBroadcastScope: noop, isDataOwnerBroadcastScopeCurrent: () => true,
@@ -192,6 +196,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     handoffProvisioningHolder: null,
     withSendToSessionLock,
+    withSendToSessionLockAndWake,
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,
@@ -341,6 +346,8 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
     probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
+    readReplayHistoryPage: async (id: string) => ({ messages: await (ports.listMessagesForAgentHandoff as
+      ((...args: unknown[]) => Promise<unknown[]>) | undefined)?.(id, 2000, undefined, 'replay') ?? [], complete: true }),
     readAgentHandoffHistoryPage: async (
       id: string,
       opts?: { limit?: number | null; after?: unknown; role?: string },

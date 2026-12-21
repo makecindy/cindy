@@ -1,0 +1,149 @@
+import { SETUP_TRANSFER_CHANNEL } from '@cindy/device-link';
+import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { builtInSkillDescriptors } from '../../../desktop/src/main/maker-host/built-in-skills.js';
+import { runWithManagedSkillsRequestScope } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
+import { importLocalSkill, inspectLocalSkill } from '../../../desktop/src/main/skillhub/importLocalSkill.js';
+import { setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.js';
+import { getSkillInstallLockOwner, tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
+import { scanAllSkills, type Skill } from '../../../desktop/src/main/skillhub/scanner.js';
+import { joinSharedSkillPreparation } from '../../../desktop/src/main/skillhub/sharedSkillPreparation.js';
+import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
+import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
+import {
+  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+} from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
+import { runSetupHostExecution } from '../agent/wave4/setupHostExecutionCore.js';
+import { createSetupMarketSkillInstall, type SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
+import { hostSetupProfileSettingsGroups, hostSetupSettingsGroups, type SetupOwnerExecution } from './setup-settings-groups.js';
+import { hostSetupSkillNetwork } from './setup-skill-network.js';
+import type { SetupHostExecutor, SetupLink } from '../agent/wave4/setupMigrationCore.js';
+import type { SharedWiringServices } from './wiring/services.js';
+
+type HostSkillSources = Pick<SharedWiringServices, 'account' | 'accountUser' | 'eventHub' | 'skillhubMarketFetch' | 'profileDir' | 'hostLog'> & {
+  readonly taskWriteAdmission: { readOwnerStamp(): HostIpcOwnerStamp };
+};
+
+export function hostSetupExecutionSources(s: HostSkillSources, skills: {
+  maker(): Parameters<typeof scanAllSkills>[1] | null | undefined;
+  managedRoots(): readonly string[];
+  prepare?(): Promise<void> | undefined;
+}, network: SetupSkillNetwork = hostSetupSkillNetwork(s.skillhubMarketFetch)): SetupHostExecutionSources {
+  return {
+    platform: process.platform,
+    network,
+    settingsGroups: [...hostSetupSettingsGroups(), ...hostSetupProfileSettingsGroups(s.profileDir, s.hostLog)],
+    userDataDir: getUserDataDir,
+    setSkillEnabled: setCindySkillEnabled,
+    async scanSkills() {
+      const maker = skills.maker() ?? unsupported();
+      await joinSharedSkillPreparation(skills.prepare && (async () => { await skills.prepare?.(); }), 'setup-migration');
+      const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [] }, maker, skills.managedRoots(),
+        builtInSkillDescriptors(getUserDataDir(), getAppDataDir())), { passiveListing: true });
+      return scanned.skills;
+    },
+    identity: () => ({
+      userId: s.account.authenticated ? s.accountUser?.id ?? null : null,
+      dataOwnerId: s.taskWriteAdmission.readOwnerStamp().dataOwnerId,
+    }),
+    changed() {
+      s.eventHub.publish({ type: 'plugin_push', channel: SKILLHUB_LOCAL_STATE_CHANGED, payload: {},
+        ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
+    },
+  };
+}
+
+export interface SetupHostExecutionSources {
+  platform: string;
+  userDataDir(): string;
+  scanSkills(): Promise<readonly Skill[]>;
+  network?: SetupSkillNetwork;
+  settingsGroups?: readonly SetupSettingsGroup[];
+  ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];
+  setSkillEnabled: typeof setCindySkillEnabled;
+  identity(): { userId: string | null; dataOwnerId: string | null };
+  changed(): void;
+}
+
+function unsupported(): never {
+  return throwIpcError('PRECONDITION_FAILED', 'Only a single local Skill can move to this service');
+}
+
+function transferCall(link: SetupLink, peer: string, admission: () => void) {
+  return async (target: string, request: unknown) => {
+    if (target !== peer) unsupported();
+    admission();
+    let sent: ReturnType<SetupLink['captureRemoteAgentAccess']> | undefined;
+    const reply = await link.invokeRemoteWorker(peer, SETUP_TRANSFER_CHANNEL, [request], () => {
+      admission();
+      sent = link.captureRemoteAgentAccess(peer, true);
+    }, true);
+    admission();
+    (sent ?? unsupported()).assertDeliveryCurrent();
+    return reply;
+  };
+}
+
+export function createSetupHostExecution(sources: SetupHostExecutionSources): SetupHostExecutor {
+  const list = async (requireUnique?: string) => setupGlobalSkills(await sources.scanSkills(), requireUnique);
+  const setSkillEnabled = setupSkillEnabledSetter({
+    acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
+    setEnabled: sources.setSkillEnabled,
+    changed: sources.changed,
+  });
+  return (ports, { link, peer, owner }) => runSetupHostExecution({
+    ...ports,
+    service(writer) {
+      const store = setupMigrationStateStore(ports.root);
+      const ownerKey = () => {
+        ports.admission();
+        return owner;
+      };
+      return createSetupMigrationService({
+        platform: sources.platform, now: Date.now, ownerKey, executionRoot: () => ports.root, executionWriter: writer,
+        listDevices: unsupported, invokeRemote: unsupported, targetGhosts: () => [], catalog: async () => new Map(),
+        marketNames: async () => new Set(), localSkills: setupLocalSkillState(() => list()),
+        mcpIds: async () => new Set(), providerIds: async () => new Set(), builtinTools: async () => new Map(),
+        access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: () => new Set(),
+        sshHostIds: async () => new Set(), settingsGroups: [...sources.settingsGroups ?? [],
+          ...sources.ownerSettingsGroups?.({ root: ports.root, owner, admission: ports.admission, writer }) ?? []],
+        readState: () => store.readStrict(), writeState: unsupported,
+        updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value), {
+          assertWritable: () => { ports.admission(); writer(); check(); }, preserveDefaults: true, publishLocked,
+        }),
+        checklistItemDone: () => null, looksNew: unsupported, legacyMigrated: () => false,
+        source: {
+          platform: sources.platform, now: Date.now, settingsGroups: [], readRendererPrefs: unsupported,
+          readPlugins: unsupported, pluginSetupReady: unsupported, readMarketSources: unsupported, readSkills: unsupported,
+          readMcpServers: unsupported, readProviders: unsupported, isUserProvider: unsupported,
+          readBuiltinToolOverrides: unsupported, readAccess: unsupported, readHints: unsupported, readSshHosts: unsupported,
+        },
+        transfer: deviceId => ({
+          transfer: setupTransferClient(deviceId, transferCall(link, peer, ports.admission)),
+          importLocalSkill: setupLocalSkillImporter({
+            identity: sources.identity, inspect: inspectLocalSkill, changed: sources.changed,
+            install: params => importLocalSkill({ userDataDir: sources.userDataDir,
+              getCurrentDataOwnerId: () => sources.identity().dataOwnerId,
+              getCurrentUserId: () => sources.identity().userId }, params),
+          }),
+          setSkillEnabled,
+          createProvider: unsupported, createMcpServer: unsupported, hasBuiltinKey: unsupported,
+          storeBuiltinKey: unsupported, pluginInstanceKey: unsupported, storePluginSecrets: unsupported,
+          generateSshKey: unsupported, addSshHost: unsupported,
+        }),
+        apply: {
+          marketNames: unsupported, addMarketSource: unsupported, pluginDetail: unsupported, installPlugin: unsupported,
+          findGhost: () => null, setPluginEnabled: unsupported, setSkillEnabled,
+          installSkill: sources.network ? createSetupMarketSkillInstall({
+            network: sources.network, userDataDir: sources.userDataDir, identity: sources.identity,
+            admission: ports.admission, changed: sources.changed,
+          }) : unsupported,
+          pluginSetupMissing: unsupported, findSkill: setupSkillLookup(list, getSkillInstallLockOwner),
+        },
+      });
+    },
+  });
+}

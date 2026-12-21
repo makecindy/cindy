@@ -40,6 +40,7 @@ import {
   memberStatusText,
   providerGroupAccountName,
   providerGroupDeviceVersion,
+  useProviderGroupQuotaExpansion,
 } from './providerGroupPresentation';
 import { useProviderGroup } from './useProviderGroup';
 import { providerManagementErrorKey } from './providerManagement';
@@ -49,7 +50,7 @@ export { memberStatusText };
 const MEMBER_MORE_BUTTON =
   'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
 
-export function ProviderGroupSection({ providerId, providerName, deviceId, deviceName, initialConfig, remoteProvider, fastPolicySupported, onConfigChange }: {
+interface ProviderGroupSectionProps {
   providerId: string;
   providerName: string;
   deviceId?: string;
@@ -58,7 +59,16 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
   remoteProvider?: ProviderView;
   fastPolicySupported?: boolean;
   onConfigChange?: (config: ProviderGroupConfig | null) => void;
-}) {
+}
+
+export function ProviderGroupSection(props: ProviderGroupSectionProps) {
+  const scopeKey = JSON.stringify([props.deviceId, props.providerId]);
+  return <ProviderGroupSectionContent key={scopeKey} {...props} />;
+}
+
+function ProviderGroupSectionContent({
+  providerId, providerName, deviceId, deviceName, initialConfig, remoteProvider, fastPolicySupported, onConfigChange,
+}: ProviderGroupSectionProps) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const group = useProviderGroup(providerId, { live: true, deviceId, initialConfig });
@@ -66,6 +76,7 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
   const [addOpen, setAddOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const config = group.view?.config ?? null;
+  const quota = useProviderGroupQuotaExpansion(config, providerId, deviceId ?? null);
   const blocked = saving || group.loading || group.failed;
   useEffect(() => {
     if (group.view) onConfigChange?.(group.view.config);
@@ -207,6 +218,8 @@ export function ProviderGroupSection({ providerId, providerName, deviceId, devic
                   <MemberRow
                     key={member.key}
                     member={member}
+                    quotaOpen={quota.isOpen(member.key)}
+                    onToggleQuota={() => quota.toggle(member.key)}
                     status={statuses.get(member.key)}
                     strategy={config.strategy}
                     first={index === 0}
@@ -380,6 +393,8 @@ function MemberDeviceHeader({
 
 function MemberRow({
   member,
+  quotaOpen,
+  onToggleQuota,
   status,
   strategy,
   first,
@@ -393,6 +408,8 @@ function MemberRow({
   onRemove,
 }: {
   member: ProviderGroupMember;
+  quotaOpen: boolean;
+  onToggleQuota: () => void;
   status: ProviderGroupMemberStatus | undefined;
   strategy: RouteStrategy;
   first: boolean;
@@ -416,7 +433,6 @@ function MemberRow({
   const running = status?.running ?? 0;
   const appendRunning = running > 0 && status != null && status.state !== 'available' && status.state !== 'full';
   const reshare = member.kind === 'share' ? status?.reshare : undefined;
-  const [quotaOpen, setQuotaOpen] = useState(false);
   const quotaId = useId();
   const selfDeviceId = useOptionalAuthDeviceId();
   return (
@@ -442,7 +458,7 @@ function MemberRow({
             type="button"
             aria-expanded={quotaOpen}
             aria-controls={quotaOpen ? quotaId : undefined}
-            onClick={() => setQuotaOpen((open) => !open)}
+            onClick={onToggleQuota}
             className="group -m-1 flex min-w-[200px] flex-1 items-center gap-3 rounded-lg p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             {accountName === null && (

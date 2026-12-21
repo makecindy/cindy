@@ -1050,12 +1050,13 @@ describe('chat interaction controls', () => {
     expect(fireEvent.mouseDown(sendButton)).toBe(true);
   });
 
-  it('closes from the square button surface outside the icon and retains the standard focus treatment', () => {
+  it('closes from the square hit area and uses the rounded chrome hover treatment', () => {
     const onClose = vi.fn();
     render(<ChatThreadPanel group={group} rootId="root" onClose={onClose} />);
     const close = screen.getByRole('button', { name: 'bots.close' });
     expect(close.className).toContain('w-8 rounded-none px-0');
-    expect(close.className).toContain('[&::before]:rounded-full');
+    expect(close.classList.contains('[&.cindy-button::before]:rounded-full')).toBe(true);
+    expect(close.classList.contains('enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]')).toBe(true);
     expect(close.className).toContain('focus-visible:ring-2');
     expect(close.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     fireEvent.click(close, { clientX: 1, clientY: 1 });

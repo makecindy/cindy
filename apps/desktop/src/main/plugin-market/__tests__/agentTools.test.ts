@@ -20,10 +20,10 @@ function harness(ghostId = 'mail-suite', name = 'Google Gmail') {
   };
   const previous = {
     manifest: { ...detail.manifest, version: '0.9.0' },
-    namespace: null, namespaceState: 'confirmed', enabled: true,
+    namespace: null, namespaceState: 'confirmed',
     approval: { state: 'approved', revision: '12345678-1234-4234-8234-123456789012' },
   } as const;
-  const state = { installed: false, errorCode: null as string | null, current: true };
+  const state = { installed: false, enabled: true, errorCode: null as string | null, current: true };
   const assertCurrent = vi.fn(() => {
     if (!state.current) throwIpcError('PERMISSION_DENIED', 'scope changed');
   });
@@ -40,7 +40,7 @@ function harness(ghostId = 'mail-suite', name = 'Google Gmail') {
   };
   const tools = createPluginMarketAgentTools({
     market, installedState: () => ({ exists: state.installed, errorCode: state.errorCode,
-      ...(state.installed ? { ghost: previous } : {}) }),
+      ...(state.installed ? { ghost: { ...previous, enabled: state.enabled } } : {}) }),
     loadedVersion: () => null,
     captureRead: () => assertCurrent,
     captureInstall: () => { assertCurrent(); return { assertCurrent, release, ownerGeneration: 1, consentPrompt: () => consentPrompt }; },
@@ -75,6 +75,42 @@ describe('Agent plugin discovery and installation', () => {
     expect('namespace' in item).toBe(namespace !== undefined);
     expect(item.namespace).toBe(namespace);
   });
+
+  it('passes through publisher and capability signals and omits absent optional metadata', async () => {
+    const h = harness();
+    const [legacy] = (await h.tools.search('calendar events')).items as Record<string, unknown>[];
+    expect(legacy).toMatchObject({
+      publisher_kind: null, enabled: null, availability: 'not-installed',
+    });
+    expect(legacy).not.toHaveProperty('organization_adopted');
+    expect(legacy).not.toHaveProperty('market_category');
+    expect(legacy).not.toHaveProperty('when_to_use');
+    const whenToUse = '读'.repeat(300);
+    Object.assign(h.detail, { publisherKind: 'personal', organizationAdopted: true, marketCategory: 'productivity', whenToUse });
+    expect(await h.tools.search('calendar events')).toMatchObject({ items: [{
+      publisher_kind: 'personal', organization_adopted: true,
+      market_category: 'productivity', when_to_use: whenToUse,
+    }] });
+  });
+
+  it('prefers live enabled state and does not reinstall a disabled plugin', async () => {
+    const h = harness();
+    h.detail.enabled = true;
+    h.state.installed = true;
+    h.state.enabled = false;
+    expect(await h.tools.search('calendar events')).toMatchObject({ items: [{
+      installed: true, enabled: false, availability: 'disabled',
+    }] });
+    expect(await h.tools.install({ pluginId: 'catalog-id', releaseId: 'release-1' })).toMatchObject({
+      status: 'already-installed', plugin: { enabled: false, availability: 'disabled' },
+    });
+    expect(h.market.install).not.toHaveBeenCalled();
+    h.state.errorCode = 'GHOST_DISABLED_IN_WORKDIR';
+    expect(await h.tools.search('calendar events')).toMatchObject({ items: [{
+      enabled: false, availability: 'GHOST_DISABLED_IN_WORKDIR',
+    }] });
+  });
+
   it.each([['mail-suite', 'Google Gmail', 'gmail'], ['image-studio', 'Image creation', 'image']])(
     'discovers and installs %s through the same catalog contract', async (id, name, query) => {
       const h = harness(id, name);

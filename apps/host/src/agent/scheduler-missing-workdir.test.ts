@@ -19,6 +19,7 @@ import {
   sessions,
 } from '../../../desktop/src/main/localDb/schema.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { worktreeConversationFallbackDir } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.ts';
 import {
   externalWorktreeMarkerPath,
@@ -302,7 +303,7 @@ test('Host defers recovery without writing fallback directory when profileHold a
   assert.equal(workingDirectory.isWorkingDirectoryFallback(sessionId, missingExternalDir), false);
 });
 
-test('Host wakes bound session in fallback without mkdir when pre-run hook exits 0', async (t) => {
+async function verifyBoundSessionWake(t: test.TestContext, runtimeModel?: string) {
   const sessionId = 'host-missing-wake-1';
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-wake-dir-'));
   t.after(async () => {
@@ -339,6 +340,7 @@ test('Host wakes bound session in fallback without mkdir when pre-run hook exits
     close: async () => {},
   };
   let liveSession: typeof fakeSession | undefined;
+  let bootstrapModel: string | undefined;
   const maker = {
     getSession: () => liveSession,
     getSessionMeta: async () => ({ workDir: missingExternalDir, agentKind: 'codex', model: 'gpt-6-astra' }),
@@ -354,7 +356,8 @@ test('Host wakes bound session in fallback without mkdir when pre-run hook exits
     agents: () => ['codex'],
     bootstrapSession: async (opts) => {
       createdSessions.push({ id: opts.id ?? '', workingDir: opts.workingDir });
-      liveSession = { ...fakeSession, workDir: opts.workingDir };
+      bootstrapModel = opts.model;
+      liveSession = { ...fakeSession, model: opts.model ?? fakeSession.model, workDir: opts.workingDir };
       return liveSession as never;
     },
     onSessionCreated: () => {},
@@ -427,15 +430,28 @@ test('Host wakes bound session in fallback without mkdir when pre-run hook exits
     notify: { desktop: false, feishu: false },
   } as Parameters<typeof engine.create>[0]);
 
+  if (runtimeModel) {
+    acceptSessionRuntimeMutation({
+      sessionId, source: 'fallback', deferred: false,
+      profile: { agentKind: 'codex', providerId: null, model: runtimeModel, effort: null, fastMode: false },
+    });
+    t.after(() => clearSessionRuntimeControlState(sessionId));
+  }
   const fire = await engine.runNow(created.id);
   const run = (await engine.listRuns(created.id)).find(entry => entry.id === fire.runId);
   assert.equal(run?.status, 'success', run?.errorMsg);
+  assert.equal(bootstrapModel, runtimeModel ?? fakeSession.model);
   assert.equal(createdSessions.length, 1);
   assert.equal(createdSessions[0]?.workingDir, expectedFallback);
   assert.equal(queuedPrompts.length, 1);
   assert.match(workingDirectory.peekWorkingDirectoryRecoveryNote(sessionId, expectedFallback) ?? '', /does not exist on disk/);
   await assert.rejects(fs.stat(missingExternalDir), { code: 'ENOENT' });
-});
+}
+
+test('Host wakes bound session in fallback without mkdir when pre-run hook exits 0', (t) => verifyBoundSessionWake(t));
+
+test('Host wakes a bound Codex session using the fallback selected after schedule creation', (t) =>
+  verifyBoundSessionWake(t, 'gpt-5.4'));
 
 test('Host real createInputQueue assembly recovers missing non-managed dir on fresh runtime, after hold release, and rejects owner change', async (t) => {
   const sessionId = 'host-input-queue-assembly-1';

@@ -20,6 +20,7 @@ import { requestCreateOrcaMember, type OrcaMemberCreationResult } from './orcaMe
 import type { OrcaMemberCreationQueueInput } from './orcaMemberCreationQueue';
 import { isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
+import { restoreRunningOrcaTeam, useOrcaTeamSettingsRestore } from './orcaTeamSettingsReturn';
 import { composerDocPlainText } from './provisionalDraftTask';
 import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamDraft } from './workerTeamDraft';
@@ -35,7 +36,12 @@ export function useOrcaTeamEnableRun(sessionId: string | undefined, viewId: stri
     : [];
   const blockingRun = matching.find(isTeamEnableRunBlocking);
   const viewedRun = viewing?.viewId === viewId && matching.includes(viewing.run) ? viewing.run : undefined;
-  return { run: viewedRun ?? blockingRun ?? matching.at(-1), blockingRun, viewing: viewedRun !== undefined };
+  return {
+    run: viewedRun ?? blockingRun ?? matching.at(-1),
+    blockingRun,
+    viewing: viewedRun !== undefined,
+    suppressPassiveReveal: matching.some(orcaTeamEnableRuns.suppressesPassiveReveal),
+  };
 }
 
 export type OrcaTeamFirstRequest = NonNullable<OrcaMemberCreationQueueInput['enableFirst']>;
@@ -88,8 +94,15 @@ export function OrcaTeamEnableDialog({
     currentTeamRoute.current = visibleTeamRoute;
     return () => { currentTeamRoute.current = null; };
   }, [visibleTeamRoute]);
+  const canPlan = !!leadSessionId && eligible && isOrcaTeamModeEnabled() && !blockingRun;
+  const [restored, setRestored] = useState<{ route: string | null; owner: DataOwnerGeneration } | null>(null);
+  const restoredOpen = Boolean(restored && restored.route === visibleTeamRoute && canPlan
+    && isDataOwnerGenerationCurrent(restored.owner));
+  useEffect(() => {
+    if (restored && restored.route !== visibleTeamRoute) setRestored(null);
+  }, [restored, visibleTeamRoute]);
   const singleCardAllowed = eligible && !popover.deviceId && isOrcaTeamModeEnabled() && !popover.companionLaunchContext;
-  const singleLeadId = viewVisible && open && singleCardAllowed && !viewing ? leadSessionId : undefined;
+  const singleLeadId = viewVisible && (open || restoredOpen) && singleCardAllowed && !viewing ? leadSessionId : undefined;
   const singleScope = useMemo(() => singleLeadId ? { leadSessionId: singleLeadId } : undefined, [singleLeadId]);
   const currentSingleScope = useRef(singleScope);
   useLayoutEffect(() => {
@@ -101,20 +114,35 @@ export function OrcaTeamEnableDialog({
     if (!viewVisible || !viewing) orcaTeamEnableRuns.background(viewId);
   }, [viewId, viewVisible, viewing]);
   const [edit, setEdit] = useState<{ leadSessionId: string; deviceId: string | undefined; owner: DataOwnerGeneration; draft: WorkerTeamDraft } | null>(null);
-  const canPlan = !!leadSessionId && eligible && isOrcaTeamModeEnabled() && !blockingRun;
   const editDraft = edit && edit.leadSessionId === leadSessionId && edit.deviceId === remoteTeamDeviceId && isDataOwnerGenerationCurrent(edit.owner) ? edit.draft : undefined;
   const favoriteHostCapabilities = useCachedLocalWorkerHostCapabilities(
-    Boolean(favoritesContext?.leadIsOnCurrentComputer && canPlan && (open || editDraft)),
+    Boolean(favoritesContext?.leadIsOnCurrentComputer && canPlan && (open || restoredOpen || editDraft)),
+  );
+  const leadStatus = leadSessionId ? sessionsStore.findById(leadSessionId)?.status : undefined;
+  const inactiveLead = leadStatus !== undefined && leadStatus !== 'active';
+  useOrcaTeamSettingsRestore(
+    target => viewVisible && !popover.deviceId && 'leadSessionId' in target && target.leadSessionId === leadSessionId
+      && ((target.kind === 'enable-team' && (canPlan || inactiveLead)) || (target.kind === 'progress' && !target.teamId)),
+    target => {
+      if (inactiveLead) return;
+      if (target.kind === 'progress') restoreRunningOrcaTeam(target, viewId);
+      else if (canPlan) setRestored({ route: visibleTeamRoute, owner: getDataOwnerGeneration() });
+    },
   );
   const closeDialog = () => {
+    setRestored(null);
     setEdit(null);
     onClose();
   };
   const background = () => orcaTeamEnableRuns.background(viewId);
+  const continueInBackground = () => {
+    if (run) orcaTeamEnableRuns.continueInBackground(run, viewId);
+    else background();
+  };
   const teamProgress = useOrcaTeamCanvasProgress(viewVisible && viewing ? run : undefined, {
     leadTitle: taskTitle,
     appending: !!run?.appendTeam,
-    onBackground: background,
+    onBackground: continueInBackground,
     onSwitchToSingle: () => {
       if (!run) return;
       const current = run.queue.getSnapshot();
@@ -124,9 +152,9 @@ export function OrcaTeamEnableDialog({
       background();
       onSwitchToSingle?.(hasTeam ? current.leadSessionId : null);
     },
-    onClose: background,
-    onEscape: background,
-    onDone: async () => { if (run) await orcaTeamEnableRuns.complete(run, viewId); },
+    onClose: continueInBackground,
+    onEscape: continueInBackground,
+    onDone: async () => run ? orcaTeamEnableRuns.complete(run, viewId) : false,
     onOpenVerifiedTeam: run && onOpenVerifiedTeam && run.leadDeviceId ? async () => {
       const { leadDeviceId, sourceSessionId } = run;
       const owner = getDataOwnerGeneration();
@@ -148,7 +176,8 @@ export function OrcaTeamEnableDialog({
     <CreateWorkerPopover
       {...popover}
       favoritesContext={remoteTeamDeviceId ? undefined : favoritesContext ? { ...favoritesContext, capabilities: favoriteHostCapabilities } : undefined}
-      open={(open && !viewing) || Boolean(canPlan && editDraft)}
+      open={((open || restoredOpen) && !viewing) || Boolean(canPlan && editDraft)}
+      forceInitialTeamMode={restoredOpen || popover.forceInitialTeamMode}
       onClose={closeDialog}
       onSingleSubmit={singleCardAllowed ? (member, draft) => {
         if (!singleScope || currentSingleScope.current !== singleScope) return false;

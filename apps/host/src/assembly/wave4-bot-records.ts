@@ -1,8 +1,12 @@
 import { realpathSync } from 'node:fs';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { HOOK_CONTROL_EVENT } from '../../../desktop/src/shared/hookControlIpc.js';
+import { createHostBotLifecycleResources } from '../agent/m8/botLifecycleResources.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
+import { BOT_PROFILES_RESULT_FIELDS } from '../ipc-bindings/bot-profiles.js';
 import { BOT_RESOURCES_RESULT_FIELDS } from '../ipc-bindings/bot-resources.js';
 import { COMPANION_CLOUD_RESULT_FIELDS } from '../ipc-bindings/companion-cloud.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
@@ -23,7 +27,45 @@ const fields = makerCollaborationSettingsFamily.resultFields['maker:collaboratio
 const memoryChannels = ['local-db:bots:memory:delete', 'local-db:bots:memory:list', 'local-db:bots:memory:read', 'local-db:bots:memory:update'] as const;
 const commonFields = { filename: 'required', type: 'required', title: 'required', updatedAt: 'required' } as const;
 const detail = { result: { ...commonFields, body: 'required' } } as const;
-const records = ['local-db:bots:projects:set', 'maker:companion-cloud:set-sync'] as const;
+const records = [
+  'local-db:bots:dm-thread:ensure',
+  'local-db:bots:dm-thread:list',
+  'local-db:bots:projects:set',
+  'local-db:bots:update',
+  'maker:bot-read-state',
+  'maker:companion-cloud:set-sync',
+  'maker:group-bot-settings:get',
+  'maker:group-bot-settings:resume-guests',
+  'maker:group-bot-settings:set',
+] as const;
+const lifecycle = 'maker:bot-lifecycle:action';
+const lifecycleChanged = 'maker:bot-lifecycle:changed';
+const affected = Object.fromEntries(
+  ['sessions', 'routes', 'automations', 'delegations', 'deliveries', 'worktrees'].map(key => [key, 'required' as const]));
+
+const groupBotSettingsFields = {
+  result: {
+    settings: 'required', runtime: 'required', effectiveProjectDir: 'required',
+    availableProjects: 'required', botProfile: 'optional',
+  },
+  'result.settings': {
+    projectMode: 'required', projectDir: 'required', modelRoute: 'required', systemPrompt: 'required',
+    allowGuestMemory: 'required', whoCanAsk: 'required', trustedMemberIds: 'required',
+    guestPermission: 'required', idleGuestLimitEnabled: 'required', idleGuestLimitMax: 'required',
+  },
+  'result.settings.modelRoute': {
+    agentKind: 'required', model: 'required', providerId: 'optional', effort: 'optional',
+    fastMode: 'optional', modelGroup: 'optional', agentDeviceId: 'optional',
+  },
+  'result.runtime': {
+    consecutiveGuestReplies: 'required', guestPaused: 'required', lastOwnerSeq: 'required',
+  },
+  'result.availableProjects[]': { path: 'required', name: 'required' },
+  'result.botProfile': {
+    agentKind: 'required', model: 'required', providerId: 'optional',
+    agentDeviceId: 'optional', effort: 'optional',
+  },
+} as const;
 
 function captureBindings(ctx: HostAssemblyContext) {
   const writer = ctx.botRecordsWriter;
@@ -54,15 +96,72 @@ function captureBindings(ctx: HostAssemblyContext) {
   return { current, bindings };
 }
 
+function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
+  return (args, request) => {
+    const input = args[0];
+    const action = input && typeof input === 'object' ? (input as { action?: unknown }).action : undefined;
+    if (action === 'delete')
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Deleting a companion is not available on this computer yet');
+    const writer = ctx.botRecordsWriter;
+    const unavailable = (): never => throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion lifecycle step unavailable');
+    const ownerStamp = { ...request.owner };
+    return createHostBotLifecycleResources({
+      ...ctx.localDbAdmission, profileDir: ctx.profileDir, admission: () => writer.lease(),
+      documentRole: document => document === request.callerDocument ? 'other' : null,
+      stopTask: (id, check) => writer.lifecycle.stopTask(id, check),
+      closeTask: (id, check) => { check(); return writer.lifecycle.closeTask(id); },
+      withTaskInputSuspended: (ids, work) => writer.lifecycle.withTaskInputSuspended(ids, work),
+      restartRuntime: (id, check) => writer.lifecycle.restart(id, check),
+      tasksChanged: unavailable,
+      captureAssignments: () => writer.lifecycle.captureAssignments(payload =>
+        ctx.publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload, ownerStamp })),
+      prepareImportDeletion: unavailable, retireCompanion: unavailable,
+      captureSchedules: () => writer.lifecycle.captureSchedules(),
+      finishEnvironmentRemoval: unavailable, removeRecentProject: unavailable, removeWallpaper: unavailable,
+      broadcastBotLifecycleChanged: payload => ctx.publish({ type: 'plugin_push', channel: lifecycleChanged, payload, ownerStamp }),
+      broadcastBotRemoteResourceChanged: () => ctx.publish({ type: 'companion_roster_changed', ownerStamp }),
+      log: writer.log,
+    })[lifecycle]!(args, request);
+  };
+}
+
 export const wave4BotRecordsFamily = {
   family: 'wave4-bot-records',
   ports: { botRecordsWriter: 'lazy' },
-  resultFields: { [channels[0]]: fields, [channels[1]]: fields,
+  nativeOwnerPushChannels: [MAKER_PUSH.BOT_READ_STATE_CHANGED, { channel: lifecycleChanged, stampedOnly: true }],
+  resultFields: {
+    [channels[0]]: fields,
+    [channels[1]]: fields,
     [memoryChannels[1]]: { 'result[]': { ...commonFields, preview: 'required' } },
-    [memoryChannels[2]]: detail, [memoryChannels[3]]: detail,
-    [records[0]]: BOT_RESOURCES_RESULT_FIELDS['local-db:bots:projects:list'],
-    [records[1]]: COMPANION_CLOUD_RESULT_FIELDS['maker:companion-cloud:delete'] },
-  replyChannels: [...memoryChannels, ...channels, ...records],
+    [memoryChannels[2]]: detail,
+    [memoryChannels[3]]: detail,
+    'local-db:bots:dm-thread:ensure': {
+      'result|0': { ok: 'required', sessionId: 'required', created: 'required' },
+      'result|1': { ok: 'required', errorCode: 'required', message: 'required' },
+    },
+    'local-db:bots:dm-thread:list': {
+      'result[]': {
+        sessionId: 'required', rootSessionId: 'required', rootClientId: 'required',
+        replyCount: 'required', lastReplyAt: 'required', lastAssistantAt: 'required', createdAt: 'required',
+      },
+    },
+    'local-db:bots:projects:set': BOT_RESOURCES_RESULT_FIELDS['local-db:bots:projects:list'],
+    'local-db:bots:update': BOT_PROFILES_RESULT_FIELDS['local-db:bots:get'],
+    'maker:bot-read-state': {
+      result: { owner: 'required', instanceId: 'required', revision: 'required', positions: 'required', nextCursor: 'optional' },
+      'result.owner': { dataOwnerId: 'required', generation: 'required' },
+      'result.positions[]': { identity: 'required', initialAt: 'optional', ackAt: 'optional', legacyFloor: 'optional' },
+      'result.positions[].identity|0': { kind: 'required', id: 'required' },
+      'result.positions[].identity|1': { kind: 'required', deviceId: 'required', botId: 'required' },
+    },
+    'maker:companion-cloud:set-sync': COMPANION_CLOUD_RESULT_FIELDS['maker:companion-cloud:delete'],
+    'maker:group-bot-settings:get': groupBotSettingsFields,
+    'maker:group-bot-settings:resume-guests': groupBotSettingsFields,
+    'maker:group-bot-settings:set': groupBotSettingsFields,
+    [lifecycle]: { result: { botId: 'required', action: 'required', status: 'required', affected: 'required', warnings: 'optional' },
+      'result.affected': affected },
+  },
+  replyChannels: [lifecycle, ...memoryChannels, ...channels, ...records],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   bind(ctx) {
     let scope: ReturnType<typeof captureBindings> | undefined;
@@ -76,6 +175,6 @@ export const wave4BotRecordsFamily = {
       return run(args);
     };
     return { ...Object.fromEntries([...memoryChannels, ...channels].map(channel => [channel, bind(channel)])),
-      ...Object.fromEntries(records.map(channel => [channel, operation(channel)])) };
+      ...Object.fromEntries(records.map(channel => [channel, operation(channel)])), [lifecycle]: lifecycleBinding(ctx) };
   },
 } satisfies HostFamilyAssembly;

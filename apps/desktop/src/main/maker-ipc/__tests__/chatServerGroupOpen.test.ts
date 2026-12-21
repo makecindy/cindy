@@ -1249,6 +1249,50 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     const { value } = await timed(() => service.chatServer!.manage({ groupId: rooms[1], action: { type: 'archive', archived: true, expectedRevision: 1 } }));
     expect(value).toEqual({ ok: true });
   });
+
+  it('schedules bounded chat cache pruning after registration, protects open rooms, and cancels on dispose', async () => {
+    service.dispose();
+    const prune = vi.fn(async (_input: import('../chatHistoryStore.js').PruneChatHistoryCacheInput) => ({
+      evictedRooms: 0,
+      deletedMessages: 0,
+      batches: 1,
+      completed: true,
+    }));
+    const memory = new Map<string, unknown>();
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      ensureLane: vi.fn(),
+      taskName: vi.fn(),
+      dispatch: vi.fn(),
+      abortLane: vi.fn(),
+      chatHistoryStore: () => ({
+        read: async room => memory.get(room) as never,
+        write: async (room, state) => { if (state) memory.set(room, state); else memory.delete(room); },
+      }),
+      pruneChatHistoryCache: prune,
+    });
+    await timed(() => service.getGroup(rooms[0]));
+    expect(prune).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(prune).toHaveBeenCalledTimes(1);
+    const call = prune.mock.calls[0]?.[0];
+    expect(call?.humanActorId).toBe(selfId);
+    expect(call?.activeReaderIds).toContain(selfId);
+    expect(call?.protectedRooms).toEqual(expect.arrayContaining([{ readerActorId: selfId, roomId: rooms[0] }]));
+
+    service.dispose();
+    const cancelledPrune = vi.fn(async () => ({ evictedRooms: 0, deletedMessages: 0, batches: 1, completed: true }));
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      ensureLane: vi.fn(),
+      taskName: vi.fn(),
+      dispatch: vi.fn(),
+      abortLane: vi.fn(),
+      pruneChatHistoryCache: cancelledPrune,
+    });
+    await timed(() => service.getGroup(rooms[0]));
+    service.dispose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cancelledPrune).not.toHaveBeenCalled();
+  });
 });
 
 describe('Chat Server realtime cursor against a server model', () => {

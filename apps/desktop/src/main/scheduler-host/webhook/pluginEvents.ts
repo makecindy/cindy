@@ -108,6 +108,10 @@ export function setPluginEventSink(next: Sink): () => void {
   };
 }
 
+export function pluginEventSinkReady(): boolean {
+  return sink !== null;
+}
+
 export async function publishPluginEvent(plugin: string, event: PluginPublishedEvent): Promise<PluginEventPublishResult> {
   if (!sink) return { accepted: 0, duplicate: false };
   const result = await sink(plugin, event);

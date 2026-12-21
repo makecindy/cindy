@@ -68,7 +68,8 @@ export class UsageTracker {
   private confirmedStreamPrompts = new Map<string, ConfirmedPrompt>();
   private lastContextSegmentIndex = -1;
 
-  private lastApi = { input: 0, cacheRead: 0, cacheCreate: 0 };
+  private lastApi: { input: number; cacheRead: number; cacheCreate: number; beforeCompact?: true } =
+    { input: 0, cacheRead: 0, cacheCreate: 0 };
 
   private contextWindow = 0;
 
@@ -244,10 +245,14 @@ export class UsageTracker {
   }
 
   setContextTokensAfterCompact(postTokens: number): void {
-    if (postTokens > 0) {
-      this.lastContextSegmentIndex = this.currentTurnSegments.length;
-      this.lastApi = { input: postTokens, cacheRead: 0, cacheCreate: 0 };
-    }
+    this.lastContextSegmentIndex = this.currentTurnSegments.length;
+    this.lastApi = Number.isFinite(postTokens) && postTokens > 0
+      ? { input: postTokens, cacheRead: 0, cacheCreate: 0 }
+      : { ...this.lastApi, beforeCompact: true };
+  }
+
+  get contextPredatesCompact(): boolean {
+    return this.lastApi.beforeCompact === true;
   }
 
   setContextWindow(window: number): void {
@@ -301,11 +306,11 @@ export class UsageTracker {
       }
       if (
         turnUsage.replaceLastApi ??
-        (this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)
+        (this.contextPredatesCompact
+          ? turnUsage.inputTokens + cacheRead + cacheCreate > 0
+          : this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)
       ) {
-        this.lastApi.input = turnUsage.inputTokens;
-        this.lastApi.cacheRead = cacheRead;
-        this.lastApi.cacheCreate = cacheCreate;
+        this.lastApi = { input: turnUsage.inputTokens, cacheRead, cacheCreate };
       }
       if (turnUsage.lastApiCacheCompletion) {
         this.lastApi = {

@@ -57,13 +57,16 @@ export function verifyKotlinCompiler(archive, { sha256 } = kotlinCompiler) {
   if (actual !== sha256) throw new Error(`Kotlin compiler checksum mismatch: ${actual}`);
 }
 
-function pinnedKotlinc(run) {
-  const home = mkdtempSync(join(tmpdir(), 'codeql-kotlinc-'));
-  const archive = join(home, 'kotlin-compiler.zip');
-  run('curl', ['-fsSL', '--retry', '3', '-o', archive, kotlinCompilerUrl()]);
+export function compileKotlinFixtures({ fixtures, androidJar, output, run }) {
+  const archive = join(output, 'kotlin-compiler.zip');
+  run('curl', ['--disable', '--fail', '--silent', '--show-error', '--location', '--proto', '=https',
+    '--retry', '3', '--max-time', '180', '--output', archive, kotlinCompilerUrl()]);
   verifyKotlinCompiler(readFileSync(archive));
-  run('unzip', ['-q', archive, '-d', home]);
-  return join(home, 'kotlinc', 'bin', 'kotlinc');
+  run('unzip', ['-q', archive, '-d', output]);
+  const compiler = join(output, 'kotlinc', 'bin', 'kotlinc');
+  for (const [name, files] of fixtures) {
+    run(compiler, [...files, '-cp', androidJar, '-d', join(output, name)]);
+  }
 }
 
 function build() {
@@ -82,10 +85,7 @@ function build() {
   const env = { ...process.env, EXPO_NO_DOTENV: '1', EXPO_NO_TELEMETRY: '1', NODE_ENV: 'development' };
   const run = (command, args, cwd = root) => execFileSync(command, args, { cwd, env, stdio: 'inherit' });
   run('javac', ['-d', output, ...java]);
-  const kotlinc = pinnedKotlinc(run);
-  for (const [name, files] of fixtures) {
-    run(kotlinc, [...files, '-cp', join(platforms, platform, 'android.jar'), '-d', join(output, name)]);
-  }
+  compileKotlinFixtures({ fixtures, androidJar: join(platforms, platform, 'android.jar'), output, run });
   const { packageManager } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const pnpm = ['exec', '--yes', '--package=' + packageManager.split('+')[0], '--', 'pnpm'];
   run('npm', [...pnpm, '--filter', 'mobile...', 'install', '--frozen-lockfile', '--ignore-scripts']);

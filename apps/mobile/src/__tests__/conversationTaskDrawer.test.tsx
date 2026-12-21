@@ -10,9 +10,11 @@ import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from
 import {
   NATIVE_SHEET_DISMISS_FALLBACK_MS,
   hasActiveNativeModal,
+  presentNativeActionMenu,
   useNativeSheetPresentation,
   type NativeSheetPresentationHandle,
 } from '@/session/nativeModalPresentation';
+import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { useConversationTaskDrawer } from '@/session/useConversationTaskDrawer';
 const state = vi.hoisted(() => ({ focused: true, gesture: null as any, pane: null as any, persistent: false, instances: 0 }));
 vi.mock('react-native', () => ({ View: ({ children }: any) => <div>{children}</div>, StyleSheet: { create: (s: any) => s }, Platform: { OS: 'ios' }, BackHandler: { addEventListener: () => ({ remove() {} }) } }));
@@ -20,10 +22,49 @@ vi.mock('@/session/SessionListDrawer', () => ({ SessionListDrawer: (props: any) 
   useSessionListDrawerOpenGesture: (props: any) => { state.gesture = props; return props; } }));
 let root: ReturnType<typeof createRoot>, node: HTMLDivElement, drawer: ReturnType<typeof useConversationTaskDrawer>;
 function Probe({ persistent = false, enabled = true, onSwipeBack }: { persistent?: boolean; enabled?: boolean; onSwipeBack?: () => void }) {
-  drawer = useConversationTaskDrawer({ enabled, persistent, width: 400, onSwipeBack }); return null;
+  drawer = useConversationTaskDrawer({ enabled, persistent, width: 400, onSwipeBack });
+  return <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}><div /></ConversationTaskDrawerGesture>;
 }
 beforeEach(() => { state.focused = true; haptic.mockClear(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; node = document.createElement('div'); root = createRoot(node); });
 afterEach(() => act(() => root.unmount()));
+it('updates the gesture without rendering the conversation on menu changes or pull release', () => {
+  const renderConversation = vi.fn();
+  function Conversation() {
+    renderConversation();
+    drawer = useConversationTaskDrawer({ enabled: true, persistent: false, width: 400 });
+    return <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}><div /></ConversationTaskDrawerGesture>;
+  }
+  act(() => root.render(<Conversation />));
+  renderConversation.mockClear();
+  let dismiss!: () => void;
+  try {
+    act(() => presentNativeActionMenu(close => { dismiss = close; }));
+    expect(state.gesture.enabled).toBe(false);
+  } finally {
+    act(() => dismiss());
+  }
+  expect(state.gesture.enabled).toBe(true);
+  expect(renderConversation).not.toHaveBeenCalled();
+  act(() => state.gesture.onOpen());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(state.gesture.enabled).toBe(true);
+  renderConversation.mockClear();
+  act(() => state.gesture.onSettle(true));
+  expect(state.gesture.enabled).toBe(false);
+  expect(renderConversation).not.toHaveBeenCalled();
+});
+it('clears an interrupted pull before the next button opening', () => {
+  act(() => root.render(<Probe />));
+  act(() => state.gesture.onOpen());
+  state.focused = false;
+  act(() => root.render(<Probe />));
+  state.focused = true;
+  act(() => root.render(<Probe />));
+  expect(state.gesture.enabled).toBe(true);
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(state.gesture.enabled).toBe(false);
+});
 it('returns from linked tasks by swipe but still opens the list by button', () => {
   act(() => root.render(<Probe onSwipeBack={vi.fn()} />));
   expect(drawer.stackGestureEnabled).toBe(true);
@@ -137,7 +178,14 @@ it('does not intercept narrow phones and navigates directly from a docked sideba
   act(() => drawer.queueDrawerNavigation(next)); expect(next).toHaveBeenCalledTimes(1);
 });
 
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => ({}) }));
+vi.mock('expo-router', () => ({
+  Stack: { Screen: () => null },
+  useLocalSearchParams: () => ({}),
+  useNavigation: () => ({
+    getState: () => ({ index: 1, routes: [{ name: 'index' }, { name: 'companions/groups/[groupId]' }] }),
+  }),
+  useRouter: () => ({}),
+}));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ PaneViewportProvider: ({ children }: any) => children,

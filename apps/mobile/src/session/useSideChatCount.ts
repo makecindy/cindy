@@ -6,6 +6,7 @@ import { remoteSessionStore } from './remoteSessionStore';
 import {
   captureSideChatsCacheScope,
   getCachedSideChats,
+  isSideChatsCacheScopeCurrent,
   putCachedSideChats,
 } from './sideChatsCache';
 
@@ -45,16 +46,18 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     let request = 0;
     const refresh = () => {
       const epoch = ++request;
-      const cacheScope = captureSideChatsCacheScope();
+      const cacheScope = captureSideChatsCacheScope(deviceId);
+      const isCurrent = () => active && request === epoch && isMobileAuthOwnerCurrent(owner)
+        && (!owner.accountKey || isSideChatsCacheScopeCurrent(cacheScope));
       const readHostIds = remoteAvailable
         ? maker.listSideChats(sessionId).then(rows => new Set(rows.map(row => row.id))).catch(() => undefined)
         : Promise.resolve(undefined);
       void readHostIds.then(async hostIds => {
-        if (!active || request !== epoch || !isMobileAuthOwnerCurrent(owner)) return;
+        if (!isCurrent()) return;
         const savedIds = readPendingIds
           ? await readPendingIds(hostIds).catch((): readonly string[] => [])
           : [];
-        if (active && request === epoch && isMobileAuthOwnerCurrent(owner)) {
+        if (isCurrent()) {
           const localIds = new Set(savedIds);
           for (const row of remoteSessionStore.getSessions()) {
             if (row.pendingLocalCreation && row.source === 'side-chat' && row.parentSessionId === sessionId

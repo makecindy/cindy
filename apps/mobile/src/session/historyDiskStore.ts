@@ -1,3 +1,4 @@
+import { observeHistoryPending } from '../debug/androidCrashWork';
 import { utf8ByteLength } from './utf8ByteLength';
 
 export const HISTORY_DISK_BUDGET_BYTES = Infinity;
@@ -288,6 +289,7 @@ export class HistoryDiskStore {
     const guard = this.enterKey(key);
     const authorized = () => guard.isCurrent() && current();
     const previousWrite = this.pendingWrites.get(key);
+    const observed = observeHistoryPending();
     const result = (async () => {
       await previousWrite;
       if (!authorized()) return null;
@@ -300,6 +302,7 @@ export class HistoryDiskStore {
     })().catch(() => null).finally(() => {
       guard.leave();
       if (this.pendingWrites.get(key) === result) this.pendingWrites.delete(key);
+      observed?.();
     });
     this.pendingWrites.set(key, result);
     return result;

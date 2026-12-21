@@ -6,7 +6,7 @@ import { assertHtmlSnapshotActive } from '@/session/htmlDirectorySnapshot';
 import { base64ToUint8Array } from '@/utils/gzipBase64';
 
 export type PreviewReader = (
-  url: string, offset: number, revision?: string, options?: PluginPreviewReadOptions,
+  url: string, offset: number, revision?: string, options?: PluginPreviewReadOptions, signal?: AbortSignal,
 ) => Promise<PluginPageFetchResult>;
 
 const maxBytes = 8 * 1024 * 1024;
@@ -66,8 +66,8 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
     const request = (offset: number, revision?: string) => queue(String(nextLane++ % 3), async () => {
       const part = await withTransientRemoteRetry(() => {
         check();
-        return revision ? read(url, offset, revision)
-          : read(url, 0, undefined, { revalidate: true, acceptGzip: true, ...(hit && { ifSha256: hit.sha256 }) });
+        return revision ? read(url, offset, revision, undefined, signal)
+          : read(url, 0, undefined, { revalidate: true, acceptGzip: true, ...(hit && { ifSha256: hit.sha256 }) }, signal);
       }, { maxAttempts: 2, shouldRetry: () => !signal.aborted });
       check();
       if (!part || typeof part.revision !== 'string' || !part.revision || typeof part.base64 !== 'string' ||

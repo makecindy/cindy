@@ -183,6 +183,7 @@ export function usePendingSendActions(options: {
   reconnectComputer?: () => void;
   beginQueueEdit(item: QueuedRemoteMessage): void;
   moveQueueItem: PendingSendBubbleActions['onMove'];
+  setQueueHold?: PendingSendBubbleActions['onSetHold'];
   queueBusy: boolean;
   queueSelectedClientId: string | null;
   removeQueueItem: PendingSendBubbleActions['onRemove'];
@@ -198,6 +199,7 @@ export function usePendingSendActions(options: {
   const { waitingComputerName, queueBusy, queueSelectedClientId } = options;
   const canReconnect = !!options.reconnectComputer;
   const canMutateUnsent = !!options.mutateUnsent;
+  const canSetHold = !!options.setQueueHold;
   return useMemo<PendingSendBubbleActions>(() => {
     const queued = (clientId: string) => remoteSessionStore.getInputProjection(latest.current.sessionId).pendingQueue
       .find((entry) => entry.clientId === clientId);
@@ -222,6 +224,10 @@ export function usePendingSendActions(options: {
         latest.current.steerQueueItem(target);
       },
       onMove: (clientId, direction) => latest.current.moveQueueItem(clientId, direction),
+      onSetHold: canSetHold ? (clientId, held) => {
+        latest.current.setQueueSelectedClientId(null);
+        latest.current.setQueueHold?.(clientId, held);
+      } : undefined,
       async onSaveMaintenanceDraft(record, text) {
         if (record.deviceId !== latest.current.deviceId || record.item.sessionId !== latest.current.sessionId
           || !getCurrentMobileOutboxRecords().includes(record)) return false;
@@ -237,5 +243,5 @@ export function usePendingSendActions(options: {
       onRemoveOutbox: (clientId) => latest.current.removeOutboxItem(clientId),
       onMutateUnsent: canMutateUnsent ? (mutation) => latest.current.mutateUnsent?.(mutation) : undefined,
     };
-  }, [waitingComputerName, canReconnect, queueBusy, queueSelectedClientId, canMutateUnsent]);
+  }, [waitingComputerName, canReconnect, queueBusy, queueSelectedClientId, canMutateUnsent, canSetHold]);
 }

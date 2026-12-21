@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { pendingTurnEndSnapshot, trackTurnEndSnapshot } from '../../../desktop/src/main/git-snapshot/turnEndSnapshot.ts';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { setSessionRuntimeCleanup } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.ts';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.ts';
 
@@ -154,17 +154,70 @@ test('createHostQuietRunArchive skips archiving while a scheduled run is in-flig
   }
 });
 
+test('Host archive rechecks manual activity just before the queued database write', async () => {
+  const writeQueued = Promise.withResolvers();
+  const sendWrite = Promise.withResolvers();
+  const base = makeFakeDb({
+    row: { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null },
+    onTx: () => assert.fail('An intervening manual operation must fence the archive write'),
+  });
+  const db = {
+    ...base,
+    async tx(name, args, _transfer, beforeSend) {
+      writeQueued.resolve();
+      await sendWrite.promise;
+      beforeSend?.();
+      return base.tx(name, args);
+    },
+  };
+  setCurrentDbClient(db, 'test-owner');
+  let sequence = 0;
+  const owner = getCurrentDbClientSnapshot();
+  const archive = createHostQuietRunArchive({
+    assertOwner: () => assert.ok(getCurrentDbClientSnapshot() === owner, 'database ownership changed'),
+    getLiveSession: () => undefined,
+    lastUserActionAt: () => 1000,
+    isBusy: () => false,
+    hasPendingInput: () => false,
+    hasInflightScheduledRun: () => false,
+    publish: () => assert.fail('No archive should be published'),
+  });
+  let archived = false;
+  const running = archive.archiveIfUntouched('host-task', 1000, null, undefined, {
+    afterCollaboration: true,
+    isCurrent: () => true,
+    userActionsUnchanged: () => sequence === 0,
+    finish: result => { archived = result === 'archived'; },
+  });
+  try {
+    const stage = await Promise.race([writeQueued.promise.then(() => 'queued'), running.then(() => 'settled')]);
+    assert.equal(stage, 'queued');
+    sequence += 1;
+    sendWrite.resolve();
+    await running;
+    assert.equal(archived, false);
+  } finally {
+    sendWrite.resolve();
+    clearCurrentDbClient(db);
+  }
+});
+
 async function settleTurnEndWork() {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-for (const interrupt of ['none', 'action', 'profile-held', 'owner']) {
-  test(`createHostQuietRunArchive drains the quiet round turn-end savepoint before archiving closes the runtime (${interrupt})`, async () => {
+for (const [interrupt, trusted] of [
+  ['none', false], ['action', false], ['profile-held', false], ['owner', false],
+  ['none', true], ['action', true],
+]) {
+  const scenario = trusted ? `trusted continuation, ${interrupt}` : interrupt;
+  test(`createHostQuietRunArchive drains the quiet round turn-end savepoint before archiving closes the runtime (${scenario})`, async () => {
     const events = [];
     const session = { id: 'host-task' };
     const snapshot = new AbortController();
     const release = trackTurnEndSnapshot(session, 1, snapshot.signal);
-    let lastUserActionAt = 0;
+    let lastUserActionAt = trusted ? 1001 : 0;
+    let userActionSequence = 0;
     let profileHeld = false;
     let ownerCurrent = true;
     const db = makeFakeDb({
@@ -189,11 +242,20 @@ for (const interrupt of ['none', 'action', 'profile-held', 'owner']) {
         hasInflightScheduledRun: () => false,
         publish: (id) => events.push(['publish', id]),
       });
-      const archiving = archive.archiveIfUntouched('host-task', 1000, null, 'run-quiet');
+      const attempt = trusted ? {
+        afterCollaboration: true,
+        isCurrent: () => true,
+        userActionsUnchanged: () => userActionSequence === 0,
+        finish: result => events.push(['finish', result]),
+      } : undefined;
+      const archiving = archive.archiveIfUntouched('host-task', 1000, null, 'run-quiet', attempt);
       await settleTurnEndWork();
       assert.deepEqual(events, []);
 
-      if (interrupt === 'action') lastUserActionAt = 1001;
+      if (interrupt === 'action') {
+        lastUserActionAt = 1002;
+        userActionSequence += 1;
+      }
       if (interrupt === 'profile-held') profileHeld = true;
       if (interrupt === 'owner') ownerCurrent = false;
       events.push(['savepoint']);
@@ -201,9 +263,12 @@ for (const interrupt of ['none', 'action', 'profile-held', 'owner']) {
       if (interrupt === 'owner') await assert.rejects(archiving, /not ready/);
       else await archiving;
 
-      assert.deepEqual(events, interrupt === 'none'
-        ? [['savepoint'], ['tx', 'archived'], ['close', 'host-task'], ['publish', 'host-task']]
-        : [['savepoint']]);
+      const expected = [['savepoint']];
+      if (interrupt === 'none') {
+        expected.push(['tx', 'archived'], ['close', 'host-task'], ['publish', 'host-task']);
+        if (trusted) expected.push(['finish', 'archived']);
+      }
+      assert.deepEqual(events, expected);
       assert.equal(pendingTurnEndSnapshot(session), undefined);
     } finally {
       release();

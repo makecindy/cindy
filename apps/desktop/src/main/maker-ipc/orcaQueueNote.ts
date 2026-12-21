@@ -25,11 +25,9 @@ export function buildOrcaQueueDispatchNote(
 ): string | null {
   if (!isOrcaCollaborationMessage(item)) return null;
   const headSenderSessionId = item.origin.senderSessionId;
-  const holdIndex = pendingQueue.findIndex((queued) => queued.held === true);
-  const untilHold = holdIndex === -1 ? pendingQueue : pendingQueue.slice(0, holdIndex);
   return buildOrcaQueueNote(
-    untilHold.flatMap((queued) =>
-      isOrcaCollaborationMessage(queued)
+    pendingQueue.flatMap((queued) =>
+      queued.held !== true && isOrcaCollaborationMessage(queued)
         ? [
             {
               queuedMessageId: queued.clientId,

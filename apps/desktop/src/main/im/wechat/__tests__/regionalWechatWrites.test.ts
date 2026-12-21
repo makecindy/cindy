@@ -19,6 +19,7 @@ import {
 import { createDomesticWechatOperations, WechatIM } from '../WechatIMCore.js';
 import { createWechatMediaStaging } from '../mediaStagingCore.js';
 import { WechatTaskStore } from '../taskStore.js';
+import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir.js';
 import { blockingLiveTransport, deps, host } from './wechatFixtures.js';
 
 let root: string;
@@ -158,7 +159,7 @@ it('does not publish or clean a successor when the physical owner directory chan
   expect(fs.readFileSync(path.join(owner, 'wechat-channel.json.lock'), 'utf8')).toBe('successor');
 });
 
-function fixture() {
+function fixture(ownerRoot = root) {
   const sql = new Database(path.join(root, 'wechat.sqlite'));
   sql.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER,
     list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
@@ -193,12 +194,36 @@ function fixture() {
     blobStore: { resolveSafe() { throw Error('unexpected media'); } }, ingestMedia() { throw Error('unexpected ingest'); } }));
   const changed = vi.fn();
   const locks: string[][] = [];
-  const ops = createDomesticWechatOperations(im, { ownerRoot: () => root,
+  const ops = createDomesticWechatOperations(im, { ownerRoot: () => ownerRoot,
     withLocks(ids, run) { locks.push(ids); return withBotProfileLocks(ids, run); }, botActive: async () => true, changed });
   const store = new WechatTaskStore(db, Buffer.alloc(32, 1), instanceScope.assertCurrent);
   const activate = () => store.activateBindingEpoch({ bindingEpoch: 'epoch', expectedActiveEpoch: null, now: 1 });
   return { sql, state, activate, live, store, im, ops, changed, request, document, locks, instanceScope };
 }
+
+it.each(['root', 'ancestor'])('binds and reassigns a buddy under an approved userData %s link', async mode => {
+  const previous = getUserDataDir();
+  const target = path.join(root, 'target');
+  const link = path.join(root, 'link');
+  const suffix = mode === 'root' ? '' : 'CindyGlobal';
+  const profile = path.join(link, suffix);
+  const physicalOwner = path.join(target, suffix, 'owners', 'A');
+  fs.mkdirSync(path.join(target, suffix), { recursive: true });
+  fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const f = fixture(path.join(profile, 'owners', 'A'));
+  try {
+    configureUserDataDir(profile);
+    await f.ops.setCompanion('first', false, f.request);
+    expect(readWechatChannelSettings(physicalOwner).companionBotId).toBe('first');
+    await f.ops.setCompanion('second', true, f.request);
+    expect(readWechatChannelSettings(physicalOwner).companionBotId).toBe('second');
+    expect(f.locks).toEqual([['first'], ['first', 'second']]);
+    expect(fs.readdirSync(physicalOwner)).toEqual(['wechat-channel.json']);
+  } finally {
+    configureUserDataDir(previous);
+    f.sql.close();
+  }
+});
 
 it.each(['hold', 'account', 'database', 'document'])('settles a published change under %s without a second write', async mode => {
   const f = fixture();
@@ -230,13 +255,30 @@ it.each(['hold', 'account', 'database', 'document'])('settles a published change
   } finally { f.sql.close(); }
 });
 
-it.each(['reset', 'detach'])('locks the prior teammate and stops %s immediately before publication', async op => {
+it('writes a chosen working directory under the prior teammate lock', async () => {
+  const f = fixture();
+  const chosen = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-chosen-')));
+  const stored = normalizeWorkingDirForStorage(chosen);
+  try {
+    await expect(f.ops.setWorkingDirectory(chosen, f.request))
+      .resolves.toMatchObject({ workingDir: stored, workingDirAvailable: true, companionBotId: 'old' });
+    expect(f.locks).toEqual([['old']]);
+    expect(f.changed).toHaveBeenCalledTimes(1);
+    expect(readWechatChannelSettings(root).workingDir).toBe(stored);
+  } finally {
+    f.sql.close();
+    fs.rmSync(chosen, { recursive: true, force: true });
+  }
+});
+
+it.each(['reset', 'set', 'detach'])('locks the prior teammate and stops %s immediately before publication', async op => {
   const f = fixture();
   const before = fs.readFileSync(file);
   f.state.check = () => { if (fs.readdirSync(root).some(name => name.endsWith('.tmp'))) f.state.hold++; };
   try {
     await expect(op === 'reset' ? f.ops.resetWorkingDirectory(f.request)
-      : f.ops.setCompanion(null, false, f.request)).rejects.toThrow();
+      : op === 'set' ? f.ops.setWorkingDirectory(os.tmpdir(), f.request)
+        : f.ops.setCompanion(null, false, f.request)).rejects.toThrow();
     expect(f.locks).toEqual([['old']]);
     expect(fs.readFileSync(file)).toEqual(before);
     expect(fs.readdirSync(root).filter(v => /\.(tmp|lock)$/.test(v))).toEqual([]);

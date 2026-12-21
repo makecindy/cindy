@@ -21,6 +21,7 @@ const lifecycle = vi.hoisted(() => ({
   followWindow: vi.fn(async () => {}),
   restoreDisplay: vi.fn(async () => {}),
   resolution: vi.fn(async () => {}),
+  selectDisplay: vi.fn(),
   settings: vi.fn(),
   connectionRoute: vi.fn(),
   preference: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     followWindow = lifecycle.followWindow;
     restoreDisplay = lifecycle.restoreDisplay;
     resolution = lifecycle.resolution;
+    selectDisplay = lifecycle.selectDisplay;
     settings = lifecycle.settings;
     connectionRoute = lifecycle.connectionRoute;
     preference = lifecycle.preference;
@@ -381,6 +383,7 @@ it('hides view-only controls and enables desktop actions only after control is c
     controlling: true,
     caps: {
       ...state.caps!,
+      autoControl: true,
       privacyScreen: true,
       hostMute: true,
       clipboardSync: true,
@@ -418,19 +421,35 @@ it('hides view-only controls and enables desktop actions only after control is c
   panel = openPanel('安全');
   expect(screen.queryByRole('dialog', { name: '剪贴板' })).toBeNull();
   expect(panel.queryByRole('switch', { name: i18n.t('remoteDesktop.clipboardSync') })).toBeNull();
-  expect(
-    (
-      panel.getByRole('switch', {
-        name: i18n.t('remoteDesktop.privacyScreen'),
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(false);
+  const privacySwitch = () => panel.getByRole('switch', {
+    name: i18n.t('remoteDesktop.privacyScreen'),
+  }) as HTMLButtonElement;
+  expect(privacySwitch().disabled).toBe(true);
   expect(panel.queryByText(i18n.t('remoteDesktop.privacyScreenHint'))).toBeNull();
   const privacyRow = panel.getByRole('switch', { name: i18n.t('remoteDesktop.privacyScreen') })
     .closest('.remote-viewer-preference')!;
   expect(privacyRow.textContent).toContain(i18n.t('remoteDesktop.settingUnsupported'));
   await act(async () => lifecycle.update?.({
+    ...supported, preferences: { ...supported.preferences, privacyScreen: true },
+  }));
+  expect(privacySwitch().disabled).toBe(false);
+  await act(async () => lifecycle.update?.({
+    ...supported, caps: { ...supported.caps, autoControl: false, privacyScreenOnStart: true },
+  }));
+  expect(privacySwitch().disabled).toBe(true);
+  await act(async () => lifecycle.update?.({
     ...supported, caps: { ...supported.caps, privacyScreenOnStart: true },
+  }));
+  expect(privacySwitch().disabled).toBe(false);
+  expect(panel.getByText(i18n.t('remoteDesktop.windowsPrivacyScreenHint'))).toBeDefined();
+  await act(async () => lifecycle.update?.({
+    ...supported, caps: { ...supported.caps, privacyScreenOnStart: true },
+    safety: { ...supported.safety, privacyActive: true },
+  }));
+  expect(panel.getByText(i18n.t('remoteDesktop.windowsPrivacyActive'))).toBeDefined();
+  expect(screen.getByText(i18n.t('remoteDesktop.windowsPrivacyActive'), { selector: '[role="status"]' })).toBeDefined();
+  await act(async () => lifecycle.update?.({
+    ...supported, caps: { ...supported.caps, platform: 'darwin' },
   }));
   expect(panel.getByText(i18n.t('remoteDesktop.privacyScreenHint'))).toBeDefined();
   expect(lifecycle.releaseInput).toHaveBeenCalled();
@@ -1200,4 +1219,264 @@ it('explains Windows pre-connect privacy unsupported reason and on-site visibili
   const timeoutPanel = document.querySelector('.remote-viewer-connection')!;
   expect(timeoutPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartTimeout'));
   expect(timeoutPanel.textContent).toContain(i18n.t('remoteDesktop.privacyConnectWithoutHint'));
+});
+
+it('shows a quick display switcher in the toolbar for multi-display desktop sessions and hides it otherwise', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const prevScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = () => {};
+  onTestFinished(() => {
+    Element.prototype.scrollIntoView = prevScrollIntoView;
+  });
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  const multi: ViewerSnapshot = {
+    target: { deviceId: 'host', name: 'Office PC' },
+    ready: true,
+    controlling: true,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'd1',
+    transport: 'direct',
+    latency: 12,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    caps: {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'win32',
+      displays: [
+        { id: 'd1', name: 'Main 4K', width: 3840, height: 2160 },
+        { id: 'd2', name: '', width: 1920, height: 1080 },
+      ],
+    },
+    preferences: {
+      audio: false,
+      idleTimeoutMinutes: 5,
+      privacyScreen: false,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+  };
+  act(() => lifecycle.update?.(multi));
+  const toolbar = document.querySelector('.remote-viewer-toolbar')!;
+  const group = within(toolbar as HTMLElement).getByRole('group', {
+    name: i18n.t('remoteDesktop.display'),
+  });
+  const trigger = within(group).getByRole('combobox', {
+    name: i18n.t('remoteDesktop.display'),
+  }) as HTMLButtonElement;
+  expect(trigger.textContent).toContain('Main 4K');
+  expect(trigger.disabled).toBe(false);
+  fireEvent.click(trigger);
+  expect(lifecycle.releaseInput).toHaveBeenCalled();
+  expect(toolbar.getAttribute('data-select-open')).toBe('true');
+  const second = await screen.findByRole('option', {
+    name: i18n.t('remoteDesktop.displayNumber', { number: 2 }),
+  });
+  expect(second.textContent).toBe('显示器 2');
+  fireEvent.click(second);
+  expect(lifecycle.selectDisplay).toHaveBeenCalledExactlyOnceWith('d2');
+
+  act(() => lifecycle.update?.({ ...multi, controlPending: true }));
+  expect(
+    (
+      within(group).getByRole('combobox', {
+        name: i18n.t('remoteDesktop.display'),
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+
+  act(() =>
+    lifecycle.update?.({
+      ...multi,
+      caps: { ...multi.caps!, displays: [multi.caps!.displays[0]] },
+    }),
+  );
+  expect(
+    within(toolbar as HTMLElement).queryByRole('group', {
+      name: i18n.t('remoteDesktop.display'),
+    }),
+  ).toBeNull();
+
+  act(() => lifecycle.update?.({ ...multi, status: 'stopped', ready: false }));
+  expect(
+    within(toolbar as HTMLElement).queryByRole('group', {
+      name: i18n.t('remoteDesktop.display'),
+    }),
+  ).toBeNull();
+
+  act(() =>
+    lifecycle.update?.({
+      ...multi,
+      target: { deviceId: 'host', name: 'Office PC', handoff: 'req1' },
+    }),
+  );
+  expect(
+    within(toolbar as HTMLElement).queryByRole('group', {
+      name: i18n.t('remoteDesktop.display'),
+    }),
+  ).toBeNull();
+
+  act(() =>
+    lifecycle.update?.({
+      ...multi,
+      target: { deviceId: 'host', name: 'Office PC', screen: { plugin: 'p', id: 's' } },
+    }),
+  );
+  expect(
+    within(toolbar as HTMLElement).queryByRole('group', {
+      name: i18n.t('remoteDesktop.display'),
+    }),
+  ).toBeNull();
+});
+
+it('clears data-select-open when the quick display switcher unmounts while open without disturbing panel selects', async () => {
+  fullscreen.value = true;
+  await i18n.changeLanguage('zh-CN');
+  const prevScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = () => {};
+  onTestFinished(() => {
+    Element.prototype.scrollIntoView = prevScrollIntoView;
+  });
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  const multi: ViewerSnapshot = {
+    target: { deviceId: 'host', name: 'Office PC' },
+    ready: true,
+    controlling: true,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'd1',
+    transport: 'direct',
+    latency: 12,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    caps: {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'win32',
+      idleLock: true,
+      displays: [
+        { id: 'd1', name: 'Main 4K', width: 3840, height: 2160 },
+        { id: 'd2', name: 'Side HD', width: 1920, height: 1080 },
+      ],
+    },
+    preferences: {
+      audio: false,
+      idleTimeoutMinutes: 5,
+      privacyScreen: false,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+  };
+  const single: ViewerSnapshot = {
+    ...multi,
+    caps: { ...multi.caps!, displays: [multi.caps!.displays[0]] },
+  };
+  act(() => lifecycle.update?.(multi));
+
+  const toolbar = document.querySelector('.remote-viewer-toolbar')!;
+  fireEvent.pointerMove(window, { clientY: 0 });
+  expect(toolbar.getAttribute('data-revealed')).toBe('true');
+
+  const quickGroup = within(toolbar as HTMLElement).getByRole('group', {
+    name: i18n.t('remoteDesktop.display'),
+  });
+  fireEvent.click(
+    within(quickGroup).getByRole('combobox', {
+      name: i18n.t('remoteDesktop.display'),
+    }),
+  );
+  expect(toolbar.getAttribute('data-select-open')).toBe('true');
+  fireEvent.pointerMove(window, { clientY: 200 });
+  expect(toolbar.getAttribute('data-revealed')).toBeNull();
+
+  act(() => lifecycle.update?.(single));
+  expect(
+    within(toolbar as HTMLElement).queryByRole('group', {
+      name: i18n.t('remoteDesktop.display'),
+    }),
+  ).toBeNull();
+  expect(toolbar.getAttribute('data-select-open')).toBeNull();
+  expect(toolbar.contains(document.activeElement)).toBe(false);
+
+  act(() => lifecycle.update?.(multi));
+  expect(toolbar.getAttribute('data-select-open')).toBeNull();
+
+  fireEvent.click(
+    within(toolbar as HTMLElement).getByRole('button', {
+      name: i18n.t('remoteDesktop.viewer.securityPanel'),
+    }),
+  );
+  fireEvent.click(
+    await screen.findByRole('combobox', {
+      name: i18n.t('remoteDesktop.idleLock'),
+    }),
+  );
+  expect(toolbar.getAttribute('data-select-open')).toBe('true');
+
+  act(() => lifecycle.update?.(single));
+  expect(
+    within(toolbar as HTMLElement).queryByRole('group', {
+      name: i18n.t('remoteDesktop.display'),
+    }),
+  ).toBeNull();
+  expect(toolbar.getAttribute('data-select-open')).toBe('true');
+
+  act(() =>
+    lifecycle.update?.({
+      ...single,
+      caps: { ...single.caps!, hostIdle: true },
+    }),
+  );
+  expect(toolbar.getAttribute('data-select-open')).toBeNull();
 });

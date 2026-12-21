@@ -162,7 +162,7 @@ function computePlainPreview(text: string, role: string | null | undefined): str
   let next = text;
   if (isSyntheticTriggerText(next)) return null;
   if (role === 'assistant') next = stripInternalWebCitations(next);
-  const collapsed = markdownPreviewText(next);
+  const collapsed = markdownPreviewText(next, { maxChars: PREVIEW_MAX_CHARS });
   if (!collapsed) return null;
   return collapsed.length > PREVIEW_MAX_CHARS ? collapsed.slice(0, PREVIEW_MAX_CHARS) : collapsed;
 }

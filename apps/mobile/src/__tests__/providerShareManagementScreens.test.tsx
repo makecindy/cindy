@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   readDeviceList: vi.fn(),
   push: vi.fn(),
   share: vi.fn(async () => undefined),
+  alert: vi.fn(),
   clipboard: vi.fn(async () => undefined),
   params: {} as Record<string, string>,
   catalog: { providers: [] as unknown[], ready: false, error: null as string | null },
@@ -33,6 +34,7 @@ vi.mock('react-native', () => {
       <div data-testid={testID}>{refreshControl}{children}</div>
     ),
     ActivityIndicator: () => null,
+    Alert: { alert: mocks.alert },
     RefreshControl: ({ onRefresh }: { onRefresh?: () => void }) => <button data-testid="pullToRefresh" onClick={onRefresh} />,
     Share: { share: mocks.share },
     StyleSheet: { create: (value: unknown) => value },
@@ -307,14 +309,14 @@ it('drops a request that was already handled elsewhere instead of reporting a fa
   await waitFor(() => expect(screen.queryByTestId('providerShareDetail.request.req-1')).toBeNull());
 });
 
-it('creates a link, then checks for its request every five seconds until it arrives', async () => {
+it('creates a 24h link without a waiting-for-approval spinner, and handles legacy pending requests on refresh', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let requested = false;
   const computer = host({
     owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], requested ? [pending('req-9', LINK_ID)] : [])] }),
     view: noGroup,
     'quota-account': weekQuota,
-    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 295_000).toISOString() }),
+    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() }),
   });
   render(<ProviderShareDetailScreen />);
   const create = await screen.findByTestId('providerShareDetail.createLink');
@@ -325,8 +327,8 @@ it('creates a link, then checks for its request every five seconds until it arri
 
   fireEvent.click(create);
   expect((await screen.findByTestId('providerShareDetail.linkText')).textContent).toBe(LINK);
-  expect(screen.getByTestId('providerShareDetail.countdown').textContent).toContain('providerShare.manage.link.expiresIn');
-  expect(screen.getByText('providerShare.manage.link.waiting')).toBeDefined();
+  expect(screen.getByTestId('providerShareDetail.countdown').textContent).toContain('providerShare.manage.link.expiresInHours');
+  expect(screen.queryByText('providerShare.manage.link.waiting')).toBeNull();
   expect(computer.received.filter((entry) => entry.command.action === 'create-link')).toEqual([
     { deviceId: 'studio', command: { action: 'create-link', providerId: 'anthropic' } },
   ]);
@@ -334,18 +336,17 @@ it('creates a link, then checks for its request every five seconds until it arri
   expect(mocks.share).toHaveBeenCalledWith({ message: LINK });
 
   await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(idle));
-  const watching = computer.count('owned');
+  const afterCreate = computer.count('owned');
   requested = true;
-  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-  expect(computer.count('owned')).toBe(watching + 1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(computer.count('owned')).toBe(afterCreate + 1);
   expect((await screen.findByTestId('providerShareDetail.pairingCode.req-9')).textContent).toBe('4821');
   expect(screen.queryByTestId('providerShareDetail.linkText')).toBeNull();
-  expect(screen.queryByText('providerShare.manage.link.waiting')).toBeNull();
   expect(screen.queryByTestId('providerShareDetail.linkExpired')).toBeNull();
   expect(screen.getByTestId('providerShareDetail.createLink').textContent).toBe('providerShare.manage.link.create');
 });
 
-it('keeps checking for the link request every five seconds while the group status is still on its way', async () => {
+it('keeps refreshing shares on the normal interval while the group status is still on its way', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let requested = false;
   let answerView: (value: unknown) => void = () => undefined;
@@ -353,23 +354,66 @@ it('keeps checking for the link request every five seconds while the group statu
     owned: () => ({ ready: true, shares: [ownedShare('anthropic', [member], requested ? [pending('req-9', LINK_ID)] : [])] }),
     view: () => new Promise((resolve) => { answerView = resolve; }),
     'quota-account': weekQuota,
-    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 295_000).toISOString() }),
+    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() }),
   });
   render(<ProviderShareDetailScreen />);
   fireEvent.click(await screen.findByTestId('providerShareDetail.createLink'));
   await screen.findByTestId('providerShareDetail.linkText');
 
   await waitFor(() => expect(computer.count('owned')).toBeGreaterThan(1));
-  const watching = computer.count('owned');
+  const afterCreate = computer.count('owned');
   requested = true;
-  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-  expect(computer.count('owned')).toBe(watching + 1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(computer.count('owned')).toBe(afterCreate + 1);
   expect((await screen.findByTestId('providerShareDetail.pairingCode.req-9')).textContent).toBe('4821');
   expect(computer.count('view')).toBe(1);
   expect(computer.count('quota-account')).toBe(0);
 
   await act(async () => { answerView(groupOf(['a'])); });
   await waitFor(() => expect(computer.count('quota-account')).toBe(1));
+});
+
+it('revokes unused links and pauses or removes members directly from the phone', async () => {
+  let links = [{ linkId: LINK_ID, createdAt: new Date(Date.now() - 60_000).toISOString(), expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString() }];
+  let members = [{ ...member }];
+  mocks.alert.mockReset();
+  const computer = host({
+    owned: () => ({
+      ready: true,
+      shares: [{
+        ...ownedShare('anthropic', members, []),
+        links,
+      }],
+    }),
+    view: noGroup,
+    'quota-account': weekQuota,
+    'revoke-link': (command) => {
+      links = links.filter((entry) => entry.linkId !== (command as { linkId?: string }).linkId);
+      return { ok: true };
+    },
+    'set-member': (command) => {
+      const cmd = command as { memberId?: string; status?: 'pause' | 'resume' | 'remove' };
+      if (cmd.status === 'remove') members = members.filter((entry) => entry.memberId !== cmd.memberId);
+      else members = members.map((entry) => entry.memberId === cmd.memberId ? { ...entry, status: cmd.status === 'pause' ? 'paused' : 'active' } : entry);
+      return { ok: true };
+    },
+  });
+  render(<ProviderShareDetailScreen />);
+  const revokeBtn = await screen.findByTestId(`providerShareDetail.revokeLink.${LINK_ID}`);
+  fireEvent.click(revokeBtn);
+  await waitFor(() => expect(screen.queryByTestId(`providerShareDetail.unusedLink.${LINK_ID}`)).toBeNull());
+  expect((await screen.findByTestId('providerShareDetail.notice')).textContent).toBe('providerShare.manage.link.revoked');
+
+  const toggleBtn = await screen.findByTestId('providerShareDetail.toggleMember.m-1');
+  fireEvent.click(toggleBtn);
+  await waitFor(() => expect(screen.getByTestId('providerShareDetail.toggleMember.m-1').textContent).toBe('providerShare.manage.members.resume'));
+
+  fireEvent.click(screen.getByTestId('providerShareDetail.removeMember.m-1'));
+  expect(mocks.alert).toHaveBeenCalledTimes(1);
+  const buttons = mocks.alert.mock.calls[0][2] as Array<{ style?: string; onPress?: () => void }>;
+  await act(async () => { buttons.find((btn) => btn.style === 'destructive')?.onPress?.(); });
+  await waitFor(() => expect(screen.queryByTestId('providerShareDetail.member.m-1')).toBeNull());
+  expect(computer.received.some((entry) => entry.command.action === 'set-member')).toBe(true);
 });
 
 it('shows a link that expired while the app was in the background as expired, and lets the owner create a new one', async () => {
