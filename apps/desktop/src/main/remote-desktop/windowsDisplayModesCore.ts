@@ -266,6 +266,18 @@ export class WindowsDisplayModesManager {
     return parsed.modes;
   }
 
+  private async execChange(binary: string, args: string[]): Promise<void> {
+    try {
+      await this.run(binary, args, {
+        timeout: 5_000,
+        maxBuffer: 1024,
+        windowsHide: true,
+      });
+    } catch {
+      throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+    }
+  }
+
   async set(
     displayId: string,
     rect: WindowsDisplayRect | null,
@@ -284,26 +296,18 @@ export class WindowsDisplayModesManager {
       if (options.restoringOriginal) {
         if (saved && encodeWindowsModeId(saved.width, saved.height) === modeId) {
           beforeChange();
-          await this.run(binary, restoreArgs(saved), {
-            timeout: 5_000,
-            maxBuffer: 1024,
-            windowsHide: true,
-          });
+          await this.execChange(binary, restoreArgs(saved));
           this.savedRestore.delete(displayId);
           return;
         }
-        this.savedRestore.delete(displayId);
         if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
         const parsed = await this.readParsed(rect);
         if (!parsed.modes.some((mode) => mode.id === modeId)) {
           throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
         }
         beforeChange();
-        await this.run(binary, ['--display-mode', parsed.device, modeId], {
-          timeout: 5_000,
-          maxBuffer: 1024,
-          windowsHide: true,
-        });
+        await this.execChange(binary, ['--display-mode', parsed.device, modeId]);
+        this.savedRestore.delete(displayId);
         return;
       }
 
@@ -320,30 +324,23 @@ export class WindowsDisplayModesManager {
 
       if (options.temporary && !saved) {
         this.savedRestore.set(displayId, parsed.restore);
-      } else if (!options.temporary) {
-        this.savedRestore.delete(displayId);
       }
 
       try {
         beforeChange();
         if (matchingSavedOriginal && saved) {
-          await this.run(binary, restoreArgs(saved), {
-            timeout: 5_000,
-            maxBuffer: 1024,
-            windowsHide: true,
-          });
+          await this.execChange(binary, restoreArgs(saved));
         } else {
-          await this.run(binary, ['--display-mode', parsed.device, modeId], {
-            timeout: 5_000,
-            maxBuffer: 1024,
-            windowsHide: true,
-          });
+          await this.execChange(binary, ['--display-mode', parsed.device, modeId]);
         }
       } catch (error) {
         if (options.temporary && !saved) {
           this.savedRestore.delete(displayId);
         }
         throw error;
+      }
+      if (!options.temporary) {
+        this.savedRestore.delete(displayId);
       }
     } finally {
       this.changing = false;
@@ -355,7 +352,7 @@ export async function waitForWindowsDisplayRect(
   readRect: () => Promise<WindowsDisplayRect | null> | WindowsDisplayRect | null,
   expected: { width: number; height: number } | undefined,
   requireCurrent: () => void,
-  options: { attempts?: number; intervalMs?: number } = {},
+  options: { requirePresent?: boolean; attempts?: number; intervalMs?: number } = {},
 ): Promise<void> {
   const attempts = options.attempts ?? WAIT_ATTEMPTS;
   const intervalMs = options.intervalMs ?? WAIT_INTERVAL_MS;
@@ -363,8 +360,9 @@ export async function waitForWindowsDisplayRect(
     requireCurrent();
     const rect = await readRect();
     requireCurrent();
-    if (
-      !rect ||
+    if (!rect) {
+      if (!options.requirePresent) return;
+    } else if (
       !expected ||
       (Math.abs(rect.width - expected.width) <= WINDOWS_DISPLAY_RECT_TOLERANCE &&
         Math.abs(rect.height - expected.height) <= WINDOWS_DISPLAY_RECT_TOLERANCE)

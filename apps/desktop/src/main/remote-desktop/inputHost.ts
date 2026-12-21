@@ -948,8 +948,14 @@ export async function waitForWindowsDisplay(
   displayId: string,
   expected: { width: number; height: number } | undefined,
   beforeChange: () => void,
+  options: { requirePresent?: boolean } = {},
 ): Promise<void> {
-  await waitForWindowsDisplayRect(() => windowsPhysicalRect(displayId), expected, beforeChange);
+  await waitForWindowsDisplayRect(
+    () => windowsPhysicalRect(displayId),
+    expected,
+    beforeChange,
+    options,
+  );
 }
 
 export async function readDesktopDisplayModes(

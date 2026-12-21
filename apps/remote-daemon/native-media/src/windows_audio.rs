@@ -325,7 +325,10 @@ mod imp {
         let mut active: Option<ActiveLoopback> = None;
         let mut raw_f32 = Vec::<f32>::with_capacity(4096);
         let mut stereo_48k = Vec::<f32>::with_capacity(4096);
-        let mut last_packet_at = Instant::now();
+        const IDLE_SILENCE_THRESHOLD: Duration = Duration::from_millis(60);
+        let mut last_real_audio_at = Instant::now();
+        let mut next_silence_at = Instant::now() + IDLE_SILENCE_THRESHOLD;
+        let mut in_idle_silence = false;
         let mut last_device_check = Instant::now();
         let mut next_reopen_at = Instant::now();
 
@@ -425,12 +428,13 @@ mod imp {
                     }
 
                     if frames > 0 {
+                        last_real_audio_at = Instant::now();
+                        in_idle_silence = false;
                         if let Ok(packets) = framer.push_interleaved_f32(&stereo_48k) {
                             for packet in packets {
                                 if packet_tx.try_send(packet).is_err() && packet_tx.is_closed() {
                                     return;
                                 }
-                                last_packet_at = Instant::now();
                             }
                         }
                     }
@@ -439,6 +443,7 @@ mod imp {
 
             if invalidated {
                 active = None;
+                framer.clear_pending();
                 next_reopen_at = Instant::now() + REOPEN_BACKOFF;
             } else if !received_any {
                 if let Some(loopback) = active.as_ref() {
@@ -447,6 +452,7 @@ mod imp {
                         if let Ok(current_id) = unsafe { default_render_device_id(&enumerator) } {
                             if !current_id.is_empty() && current_id != loopback.device_id {
                                 active = None;
+                                framer.clear_pending();
                                 next_reopen_at = Instant::now();
                                 continue;
                             }
@@ -455,15 +461,26 @@ mod imp {
                 }
 
                 let now = Instant::now();
-                if now.saturating_duration_since(last_packet_at) >= AUDIO_FRAME_DURATION {
-                    if let Ok(silence) = framer.encode_silence_frame() {
-                        if packet_tx.try_send(silence).is_err() && packet_tx.is_closed() {
-                            return;
-                        }
+                if now.saturating_duration_since(last_real_audio_at) >= IDLE_SILENCE_THRESHOLD {
+                    if !in_idle_silence {
+                        framer.clear_pending();
+                        in_idle_silence = true;
+                        next_silence_at = now;
                     }
-                    last_packet_at = (last_packet_at + AUDIO_FRAME_DURATION).max(
-                        now.checked_sub(AUDIO_FRAME_DURATION).unwrap_or(now),
-                    );
+                    if now >= next_silence_at {
+                        if let Ok(silence) = framer.encode_silence_frame() {
+                            if packet_tx.try_send(silence).is_err() && packet_tx.is_closed() {
+                                return;
+                            }
+                        }
+                        next_silence_at = if now.saturating_duration_since(next_silence_at)
+                            >= AUDIO_FRAME_DURATION
+                        {
+                            now + AUDIO_FRAME_DURATION
+                        } else {
+                            next_silence_at + AUDIO_FRAME_DURATION
+                        };
+                    }
                 }
                 std::thread::sleep(POLL_SLEEP);
             }

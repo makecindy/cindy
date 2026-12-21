@@ -153,18 +153,31 @@ describe('windowsDisplayModesCore', () => {
     const manager = new WindowsDisplayModesManager(() => 'C:\\win-input.exe', run);
 
     run.mockResolvedValueOnce({ stdout: modesJson(3840, 2160, 120) });
-    run.mockRejectedValueOnce(new Error('CDS_TEST failed'));
+    run.mockRejectedValueOnce(new Error('CDS_TEST failed: C:\\Users\\secret\\win-input.exe'));
     await expect(
       manager.set('disp-1', { x: 0, y: 0, width: 3840, height: 2160 }, '192001080', vi.fn(), {
         temporary: true,
       }),
-    ).rejects.toThrow('CDS_TEST failed');
+    ).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
 
     run.mockResolvedValueOnce({ stdout: modesJson(3840, 2160, 120) });
     run.mockResolvedValueOnce({ stdout: 'ready\n' });
     await manager.set('disp-1', { x: 0, y: 0, width: 3840, height: 2160 }, '192001080', vi.fn(), {
       temporary: true,
     });
+
+    run.mockResolvedValueOnce({ stdout: modesJson(1920, 1080, 60) });
+    await expect(
+      manager.set(
+        'disp-1',
+        { x: 0, y: 0, width: 1920, height: 1080 },
+        '256001440',
+        () => {
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        },
+        { temporary: false },
+      ),
+    ).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
 
     run.mockResolvedValueOnce({ stdout: modesJson(1920, 1080, 60) });
     run.mockResolvedValueOnce({ stdout: 'ready\n' });
@@ -200,6 +213,21 @@ describe('windowsDisplayModesCore', () => {
     await expect(
       waitForWindowsDisplayRect(() => null, { width: 1920, height: 1080 }, () => {}),
     ).resolves.toBeUndefined();
+
+    let transientRect: WindowsDisplayRect | null = null;
+    const switchSettled = vi.fn();
+    const switchPending = waitForWindowsDisplayRect(
+      () => transientRect,
+      { width: 1920, height: 1080 },
+      () => {},
+      { requirePresent: true, attempts: 5, intervalMs: 50 },
+    ).then(switchSettled);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(switchSettled).not.toHaveBeenCalled();
+    transientRect = { x: 0, y: 0, width: 1920, height: 1080 };
+    await vi.advanceTimersByTimeAsync(50);
+    await switchPending;
+    expect(switchSettled).toHaveBeenCalledOnce();
 
     await expect(
       waitForWindowsDisplayRect(

@@ -4138,7 +4138,9 @@ it.each([true, false])(
       const guard = vi.fn();
       const expected = { width: 1920, height: 1080 };
       await h.deps.resolution('1', '192001080', guard, expected);
-      expect(waitForWindowsDisplay).toHaveBeenCalledWith('1', expected, guard);
+      expect(waitForWindowsDisplay).toHaveBeenCalledWith('1', expected, guard, {
+        requirePresent: true,
+      });
 
       await h.deps.restoreResolution('1', '384002160', guard, { width: 3840, height: 2160 });
       expect(waitForWindowsDisplay).toHaveBeenLastCalledWith('1', { width: 3840, height: 2160 }, guard);

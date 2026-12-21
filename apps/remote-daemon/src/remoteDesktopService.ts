@@ -430,12 +430,13 @@ export class RemoteDesktopService {
             requireCurrentLease();
             if (this.mediaOffer !== offer) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           };
+          const offerSettings = settings ? { ...settings, audio: systemAudio } : settings;
           const answer = await this.media.offer({
             lease: offer.lease,
             attemptId,
             sdp,
             ...transport,
-            settings,
+            settings: offerSettings,
             cursorOverlay: cursorOverlay === true,
             videoSource,
           }, requireCurrentMedia);

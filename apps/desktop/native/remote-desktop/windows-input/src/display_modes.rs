@@ -18,6 +18,14 @@ const MIN_HEIGHT: u32 = 240;
 const MAX_DIMENSION: u32 = 16_384;
 const MODE_ID_STRIDE: u64 = 100_000;
 const MAX_MODES: usize = 256;
+const DISPLAY_DEVICE_MIRRORING_DRIVER_FLAG: u32 = 0x0000_0008;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModeRead {
+    End,
+    Unsupported,
+    Mode(ModeInfo),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModeInfo {
@@ -157,6 +165,16 @@ fn read_mode(device: &Device, index: u32) -> Option<ModeInfo> {
     decode_devmode(&dm)
 }
 
+fn read_mode_entry(device: &Device, index: u32) -> ModeRead {
+    let Some(dm) = read_raw_devmode(device, index) else {
+        return ModeRead::End;
+    };
+    match decode_devmode(&dm) {
+        Some(mode) => ModeRead::Mode(mode),
+        None => ModeRead::Unsupported,
+    }
+}
+
 fn snapshot_displays(
     device_at_fn: impl Fn(u32) -> Option<DISPLAY_DEVICEW>,
     read_fn: &mut impl FnMut(&Device, u32) -> Option<ModeInfo>,
@@ -169,7 +187,9 @@ fn snapshot_displays(
             }
             return Ok(displays);
         };
-        if entry.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0 {
+        if entry.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0
+            || entry.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER_FLAG != 0
+        {
             continue;
         }
         let device = entry.DeviceName;
@@ -192,17 +212,20 @@ fn snapshot_displays(
 
 fn enumerate_standard_modes(
     device: &Device,
-    mut read_fn: impl FnMut(&Device, u32) -> Option<ModeInfo>,
+    mut read_fn: impl FnMut(&Device, u32) -> ModeRead,
 ) -> Result<Vec<ModeInfo>, &'static str> {
     let mut modes = Vec::new();
     for index in 0..4096 {
-        let Some(mode) = read_fn(device, index) else {
-            if index == 0 {
-                return Err("empty display mode list");
+        match read_fn(device, index) {
+            ModeRead::End => {
+                if modes.is_empty() {
+                    return Err("empty display mode list");
+                }
+                return Ok(modes);
             }
-            return Ok(modes);
-        };
-        modes.push(mode);
+            ModeRead::Unsupported => continue,
+            ModeRead::Mode(mode) => modes.push(mode),
+        }
     }
     Err("unbounded display mode list")
 }
@@ -218,7 +241,11 @@ fn compatible_with_current(current: ModeInfo, candidate: ModeInfo) -> bool {
         }
     }
     if let Some(orientation) = current.orientation {
-        if candidate.orientation != Some(orientation) {
+        let matches = match candidate.orientation {
+            Some(cand) => cand == orientation,
+            None => orientation == 0,
+        };
+        if !matches {
             return false;
         }
     }
@@ -473,7 +500,7 @@ fn enumerate_raw_modes(device: &Device) -> Result<Vec<(DEVMODEW, ModeInfo)>, &'s
     let mut modes = Vec::new();
     for index in 0..4096 {
         let Some(dm) = read_raw_devmode(device, index) else {
-            if index == 0 {
+            if modes.is_empty() {
                 return Err("empty display mode list");
             }
             return Ok(modes);
@@ -533,7 +560,7 @@ pub fn check_available() -> bool {
         return false;
     };
     for display in &before {
-        let Ok(standard) = enumerate_standard_modes(&display.device, read_mode) else {
+        let Ok(standard) = enumerate_standard_modes(&display.device, read_mode_entry) else {
             continue;
         };
         let Ok(modes) = select_modes(display.current, display.registry, &standard) else {
@@ -566,7 +593,7 @@ pub fn list_modes_for_rect(args: &[String]) -> Result<String, &'static str> {
     let before = snapshot_displays(device_at, &mut read_mode)?;
     let display = match_display_by_rect(&before, x, y, width, height)
         .ok_or("display not found")?;
-    let standard = enumerate_standard_modes(&display.device, read_mode)?;
+    let standard = enumerate_standard_modes(&display.device, read_mode_entry)?;
     let after = snapshot_displays(device_at, &mut read_mode)?;
     if before != after {
         return Err("display configuration changed");
@@ -792,5 +819,59 @@ mod tests {
         assert_eq!(prepared.dmFields & DM_POSITION, 0);
         assert_ne!(prepared.dmFields & DM_PELSWIDTH, 0);
         assert_ne!(prepared.dmFields & DM_DISPLAYFREQUENCY, 0);
+    }
+
+    #[test]
+    fn enumerate_standard_modes_skips_unsupported_entries_without_truncating() {
+        let dev = device_named(r"\\.\DISPLAY1");
+        let entries = [
+            ModeRead::Unsupported,
+            ModeRead::Mode(mode(1920, 1080, 60)),
+            ModeRead::Unsupported,
+            ModeRead::Mode(mode(3840, 2160, 60)),
+        ];
+        let modes = enumerate_standard_modes(&dev, |_, idx| {
+            entries.get(idx as usize).copied().unwrap_or(ModeRead::End)
+        })
+        .unwrap();
+        assert_eq!(modes.len(), 2);
+        assert_eq!(modes[0].width, 1920);
+        assert_eq!(modes[1].width, 3840);
+    }
+
+    #[test]
+    fn snapshot_displays_skips_mirroring_driver_entries() {
+        let mut mirror: DISPLAY_DEVICEW = unsafe { mem::zeroed() };
+        mirror.StateFlags =
+            DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_MIRRORING_DRIVER_FLAG;
+        mirror.DeviceName = device_named(r"\\.\DISPLAYV1");
+
+        let mut physical: DISPLAY_DEVICEW = unsafe { mem::zeroed() };
+        physical.StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+        physical.DeviceName = device_named(r"\\.\DISPLAY1");
+
+        let mut reader = |_: &Device, idx: u32| {
+            (idx == ENUM_CURRENT_SETTINGS).then_some(mode(2560, 1440, 60))
+        };
+        let list = snapshot_displays(
+            |idx| match idx {
+                0 => Some(mirror),
+                1 => Some(physical),
+                _ => None,
+            },
+            &mut reader,
+        )
+        .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, r"\\.\DISPLAY1");
+    }
+
+    #[test]
+    fn compatible_with_current_allows_unspecified_orientation_for_landscape_only() {
+        let landscape = mode(2560, 1440, 60);
+        let portrait = ModeInfo { orientation: Some(1), ..mode(1440, 2560, 60) };
+        let unspecified = ModeInfo { orientation: None, ..mode(1920, 1080, 60) };
+        assert!(compatible_with_current(landscape, unspecified));
+        assert!(!compatible_with_current(portrait, unspecified));
     }
 }

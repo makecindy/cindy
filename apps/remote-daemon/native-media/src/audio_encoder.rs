@@ -73,6 +73,10 @@ impl OpusAudioFramer {
         self.push_interleaved_f32(&samples)
     }
 
+    pub fn clear_pending(&mut self) {
+        self.pending.clear();
+    }
+
     pub fn encode_silence_frame(&mut self) -> Result<Bytes> {
         let silence = [0.0_f32; AUDIO_FRAME_FLOATS];
         let written = self
@@ -120,6 +124,7 @@ pub fn convert_to_stereo_48k_f32(
         let (left, right) = match src_channels {
             1 => (frame[0], frame[0]),
             2 => (frame[0], frame[1]),
+            4 => (frame[0] + frame[2] * 0.5, frame[1] + frame[3] * 0.5),
             ch => {
                 let mut l = frame[0];
                 let mut r = frame[1];
@@ -263,9 +268,25 @@ mod tests {
         assert!((out[0] - 0.5).abs() < 1e-4);
         assert!((out[1] - 0.5).abs() < 1e-4);
 
+        let quad = [0.2_f32, 0.4, 0.3, 0.5];
+        convert_to_stereo_48k_f32(&quad, 48_000, 4, &mut out);
+        assert_eq!(out.len(), 2);
+        assert!((out[0] - 0.35).abs() < 1e-5);
+        assert!((out[1] - 0.65).abs() < 1e-5);
+
         let surround = [0.2_f32, 0.4, 0.2, 0.0, 0.1, 0.1];
         convert_to_stereo_48k_f32(&surround, 48_000, 6, &mut out);
         assert_eq!(out.len(), 2);
         assert!(out[0] > 0.3 && out[1] > 0.5);
+    }
+
+    #[test]
+    fn clear_pending_discards_partial_audio_samples() {
+        let mut framer = OpusAudioFramer::new().expect("init opus framer");
+        let half = vec![0.25_f32; AUDIO_FRAME_FLOATS / 2];
+        assert!(framer.push_interleaved_f32(&half).unwrap().is_empty());
+        framer.clear_pending();
+        assert!(framer.push_interleaved_f32(&half).unwrap().is_empty());
+        assert_eq!(framer.push_interleaved_f32(&half).unwrap().len(), 1);
     }
 }

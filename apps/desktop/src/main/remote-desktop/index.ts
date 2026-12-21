@@ -2093,7 +2093,9 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     else if (gnomeWayland()) {
       if (expected) await waitForGnomeDisplay(displayId, expected, beforeChange);
     } else if (process.platform === 'win32') {
-      if (expected) await waitForWindowsDisplay(displayId, expected, beforeChange);
+      if (expected) {
+        await waitForWindowsDisplay(displayId, expected, beforeChange, { requirePresent: true });
+      }
     } else if (expected)
       await waitForDisplayRestore(displayId, expected, beforeChange, (displays) =>
         displays.some((display) => String(display.id) === displayId),

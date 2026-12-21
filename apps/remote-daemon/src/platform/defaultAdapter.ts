@@ -114,6 +114,21 @@ async function probeNativeMediaSystemAudio(mediaBinaryPath: string | null): Prom
   }
 }
 
+async function probeWindowsMediaSystemAudio(mediaBinaryPath: string | null): Promise<boolean> {
+  if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
+  try {
+    const { stdout } = await execFileAsync(mediaBinaryPath, ['--check-audio'], {
+      timeout: 3000,
+      maxBuffer: 4096,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(stdout) as { available?: unknown };
+    return parsed?.available === true;
+  } catch {
+    return false;
+  }
+}
+
 async function probeMacCaptureSystemAudio(captureBinaryPath: string | null): Promise<boolean> {
   if (!captureBinaryPath || !fs.existsSync(captureBinaryPath)) return false;
   try {
@@ -389,10 +404,10 @@ export function createDefaultPlatformAdapter(
     });
     return verifiedMacViewerDisplay;
   };
-  let verifiedSystemAudio: Promise<boolean> | undefined;
-  const resolveSystemAudioAvailable = (): Promise<boolean> => {
-    if (verifiedSystemAudio) return verifiedSystemAudio;
-    verifiedSystemAudio = (async () => {
+  let verifiedStaticSystemAudio: Promise<boolean> | undefined;
+  const resolveStaticSystemAudio = (): Promise<boolean> => {
+    if (verifiedStaticSystemAudio) return verifiedStaticSystemAudio;
+    verifiedStaticSystemAudio = (async () => {
       if (platform !== 'darwin' && platform !== 'win32') return false;
       const mediaReady = await probeNativeMediaSystemAudio(mediaBinaryPath);
       if (!mediaReady) return false;
@@ -401,10 +416,17 @@ export function createDefaultPlatformAdapter(
       }
       return true;
     })().then((available) => {
-      if (!available) verifiedSystemAudio = undefined;
+      if (!available) verifiedStaticSystemAudio = undefined;
       return available;
     });
-    return verifiedSystemAudio;
+    return verifiedStaticSystemAudio;
+  };
+  const resolveSystemAudioAvailable = async (): Promise<boolean> => {
+    if (!(await resolveStaticSystemAudio())) return false;
+    if (platform === 'win32') {
+      return probeWindowsMediaSystemAudio(mediaBinaryPath);
+    }
+    return true;
   };
   const windowsModes =
     platform === 'win32' && !options.onInput
@@ -476,6 +498,7 @@ export function createDefaultPlatformAdapter(
                 () => findWindowsDisplay(displayId),
                 expected,
                 beforeChange,
+                { requirePresent: true },
               );
             }
           },

@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -7,11 +10,16 @@ import {
   MacDisplayModesManager,
   waitForMacDisplaySize,
 } from '../../../desktop/src/main/remote-desktop/macDisplayModesCore.js';
-import { createMacViewerDisplayCore } from '../../../desktop/src/main/remote-desktop/macViewerDisplayCore.js';
+import {
+  createMacViewerDisplayCore,
+  waitForMacViewerDisplayRestoreCore,
+} from '../../../desktop/src/main/remote-desktop/macViewerDisplayCore.js';
 import {
   buildMacOsH264CaptureArgs,
 } from '../platform/defaultAdapter.js';
+import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import { RemoteDesktopService, type PlatformDesktopAdapter } from '../remoteDesktopService.js';
+import type { NativeMediaClient } from '../media/nativeMediaClient.js';
 
 function fakeViewerDisplayProcess() {
   const proc = new EventEmitter() as unknown as ChildProcessWithoutNullStreams & {
@@ -313,5 +321,182 @@ describe('macOS remote-daemon displayModes, viewerDisplay, and systemAudio', () 
     expect(
       buildMacOsH264CaptureArgs('12', { fps: 60, quality: 'hd', audio: false }, { systemAudio: true }),
     ).toEqual(['12', '60', '8000000', '3840']);
+  });
+
+  it('refuses headless fallback onto another display on multi-display hosts and counts released attempts after release', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeViewerDisplayProcess();
+      let displays: RemoteDesktopDisplay[] = [
+        { id: '1', name: 'Built-in', width: 1440, height: 900 },
+        { id: '2', name: 'External', width: 1920, height: 1080 },
+      ];
+      fake.stdin.on('end', () => {
+        displays = [{ id: '1', name: 'Built-in', width: 1440, height: 900 }];
+        queueMicrotask(() => fake.proc.emit('exit', 0, null));
+      });
+      const handle = await createMacViewerDisplayCore({
+        executable: '/tools/cindy-viewer-display',
+        sourceDisplayId: '2',
+        listDisplays: async () => displays,
+        isCurrent: () => true,
+        onFailure: vi.fn(),
+        spawnProcess: () => fake.proc,
+        resizePollAttempts: 10,
+        resizePollDelayMs: 50,
+      });
+
+      const resizing = handle.resize(1600, 900, () => true);
+      await vi.waitFor(() => expect(fake.written.length).toBeGreaterThan(0));
+      displays = [
+        { id: '1', name: 'Built-in', width: 1440, height: 900 },
+        { id: '77', name: 'Cindy Remote Desktop', width: 1600, height: 900 },
+      ];
+      fake.stdout.write(
+        `${JSON.stringify({ id: 77, width: 1600, height: 900, logicalWidth: 1600, logicalHeight: 900, headless: true })}\n`,
+      );
+      await expect(resizing).resolves.toMatchObject({ id: '77' });
+
+      const restored = handle.restore!(() => true);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(restored).resolves.toMatchObject({ id: '2' });
+
+      let polls = 0;
+      const waitPending = waitForMacViewerDisplayRestoreCore({
+        displayId: '50',
+        expected: { width: 1920, height: 1080 },
+        listDisplays: async () => {
+          polls++;
+          if (polls <= 12) return [{ id: '51', name: 'Virtual', width: 1600, height: 900 }];
+          if (polls <= 15) return [{ id: '52', name: 'Display 1', width: 1024, height: 768 }];
+          return [{ id: '52', name: 'Display 1', width: 1920, height: 1080 }];
+        },
+        requireCurrent: () => {},
+        released: (list) => !list.some((d) => d.id === '51'),
+        headlessReplacement: true,
+        attempts: 30,
+        delayMs: 50,
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(waitPending).resolves.toEqual({
+        id: '52',
+        name: 'Display 1',
+        width: 1920,
+        height: 1080,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects oversized or empty macOS display mode lists', async () => {
+    const emptyExec = vi.fn(async () => ({ stdout: '[]' }));
+    const emptyManager = new MacDisplayModesManager(() => '/tools/input', emptyExec);
+    await expect(emptyManager.read('10')).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+
+    const huge = Array.from({ length: 257 }, (_, i) => ({
+      id: String(i),
+      width: 1920,
+      height: 1080,
+      current: i === 0,
+    }));
+    const hugeExec = vi.fn(async () => ({ stdout: JSON.stringify(huge) }));
+    const hugeManager = new MacDisplayModesManager(() => '/tools/input', hugeExec);
+    await expect(hugeManager.read('10')).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+  });
+
+  it('gates media.offer settings.audio by systemAudioAvailable and restores display on RemoteDaemonServer.close()', async () => {
+    const mediaOffer = vi.fn(async () => 'v=0\r\nanswer');
+    const fakeMedia = {
+      on: vi.fn(),
+      off: vi.fn(),
+      offer: mediaOffer,
+      ping: vi.fn(async () => 'pong' as const),
+      stop: vi.fn(async () => {}),
+      dispose: vi.fn(),
+      sendCursor: vi.fn(),
+      setVideoSettings: vi.fn(async () => {}),
+      setBackground: vi.fn(async () => {}),
+      setViewerHidden: vi.fn(async () => {}),
+      addIceCandidates: vi.fn(async () => {}),
+      canAcceptVideoUpdate: vi.fn(() => true),
+      onVideoDrain: vi.fn(() => () => {}),
+      pushJpegFrame: vi.fn(() => true),
+      pushH264Frame: vi.fn(),
+      updateCursor: vi.fn(() => true),
+    } as unknown as NativeMediaClient;
+
+    let currentDisplay: RemoteDesktopDisplay = { id: '10', name: 'Display 1', width: 2560, height: 1440 };
+    const restoreDisplayMode = vi.fn(async (_id: string, _modeId: string, beforeChange: () => void) => {
+      beforeChange();
+      currentDisplay = { id: '10', name: 'Display 1', width: 2560, height: 1440 };
+    });
+    const adapter: PlatformDesktopAdapter = {
+      platform: 'win32',
+      listDisplays: async () => [currentDisplay],
+      canControl: async () => true,
+      displayModesAvailable: async () => true,
+      displayModes: async () => [
+        { id: '1', width: 1920, height: 1080, current: currentDisplay.width === 1920 },
+        { id: '2', width: 2560, height: 1440, current: currentDisplay.width === 2560 },
+      ],
+      displayPresent: async () => true,
+      setDisplayMode: async (_id, modeId, beforeChange) => {
+        beforeChange();
+        if (modeId === '1') currentDisplay = { id: '10', name: 'Display 1', width: 1920, height: 1080 };
+      },
+      restoreDisplayMode,
+      systemAudioAvailable: async () => false,
+      startInput: async () => {},
+      injectInput: async () => true,
+      stopInput: () => {},
+    };
+
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rd-close-test-'));
+    const server = new RemoteDaemonServer({
+      rootDir,
+      adapter,
+      mediaClient: fakeMedia,
+      initialSettings: {
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      },
+    });
+    try {
+      const started = (await server.remoteDesktop.handleRequest('viewer', {
+        op: 'start',
+        displayId: '10',
+        control: true,
+      })) as { lease: string };
+
+      await server.remoteDesktop.handleRequest('viewer', {
+        op: 'offer',
+        lease: started.lease,
+        sdp: 'v=0\r\noffer',
+        settings: { fps: 30, quality: 'auto', audio: true },
+      });
+      expect(mediaOffer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          settings: expect.objectContaining({ audio: false }),
+        }),
+        expect.any(Function),
+      );
+
+      await server.remoteDesktop.handleRequest('viewer', {
+        op: 'resolution',
+        lease: started.lease,
+        modeId: '1',
+        temporary: true,
+        control: true,
+      });
+      expect(currentDisplay.width).toBe(1920);
+
+      await server.close();
+      expect(restoreDisplayMode).toHaveBeenCalledOnce();
+      expect(currentDisplay.width).toBe(2560);
+    } finally {
+      await fs.rm(rootDir, { recursive: true, force: true });
+    }
   });
 });

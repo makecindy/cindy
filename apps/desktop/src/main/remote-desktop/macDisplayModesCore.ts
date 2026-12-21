@@ -12,6 +12,8 @@ export type MacDisplayModesExec = (
 
 const VALID_MAC_DISPLAY_ID = /^[0-9]{1,10}$/;
 const VALID_MAC_MODE_ID = /^[0-9]{1,10}$/;
+const MAX_MAC_MODES = 256;
+const MAX_MAC_DIMENSION = 16_384;
 
 function isValidMacDisplayId(displayId: string): boolean {
   if (!VALID_MAC_DISPLAY_ID.test(displayId)) return false;
@@ -32,7 +34,9 @@ export function parseMacDisplayModesJson(stdout: string): RemoteDesktopDisplayMo
   } catch {
     throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
   }
-  if (!Array.isArray(parsed)) throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_MAC_MODES) {
+    throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
+  }
   const modes = parsed as RemoteDesktopDisplayMode[];
   if (
     !modes.every(
@@ -41,8 +45,10 @@ export function parseMacDisplayModesJson(stdout: string): RemoteDesktopDisplayMo
         isValidMacModeId(mode.id) &&
         Number.isSafeInteger(mode.width) &&
         mode.width > 0 &&
+        mode.width <= MAX_MAC_DIMENSION &&
         Number.isSafeInteger(mode.height) &&
         mode.height > 0 &&
+        mode.height <= MAX_MAC_DIMENSION &&
         typeof mode.current === 'boolean' &&
         (mode.native === undefined || typeof mode.native === 'boolean'),
     )

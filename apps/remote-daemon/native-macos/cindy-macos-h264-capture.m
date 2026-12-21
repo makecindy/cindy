@@ -848,7 +848,10 @@ static NSData *extractAudioPcm48kStereo(CMSampleBufferRef sampleBuffer) {
   if (numSamples <= 0 || numSamples > 48000) return nil;
   CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
   const AudioStreamBasicDescription *asbd = fmt ? CMAudioFormatDescriptionGetStreamBasicDescription(fmt) : NULL;
-  if (!asbd || asbd->mFormatID != kAudioFormatLinearPCM || asbd->mChannelsPerFrame == 0 || asbd->mSampleRate <= 0.0) {
+  if (!asbd || asbd->mFormatID != kAudioFormatLinearPCM ||
+      asbd->mChannelsPerFrame == 0 || asbd->mChannelsPerFrame > 64 ||
+      !isfinite(asbd->mSampleRate) || asbd->mSampleRate < 8000.0 || asbd->mSampleRate > 384000.0 ||
+      (asbd->mFormatFlags & kAudioFormatFlagIsBigEndian) != 0) {
     return nil;
   }
 
@@ -934,8 +937,10 @@ static NSData *extractAudioPcm48kStereo(CMSampleBufferRef sampleBuffer) {
     return stereoData;
   }
 
-  size_t dstFrames = (size_t)llround(((double)srcFrames * 48000.0) / asbd->mSampleRate);
-  if (dstFrames == 0) dstFrames = 1;
+  long long roundedFrames = llround(((double)srcFrames * 48000.0) / asbd->mSampleRate);
+  if (roundedFrames <= 0) roundedFrames = 1;
+  if (roundedFrames > 96000) return nil;
+  size_t dstFrames = (size_t)roundedFrames;
   NSMutableData *resampled = [NSMutableData dataWithLength:dstFrames * 2 * sizeof(float)];
   const float *src = (const float *)stereoData.bytes;
   float *out = (float *)resampled.mutableBytes;
@@ -962,8 +967,8 @@ static NSData *extractAudioPcm48kStereo(CMSampleBufferRef sampleBuffer) {
       @autoreleasepool {
         NSData *pcm = extractAudioPcm48kStereo(sampleBuffer);
         if (pcm.length >= 8) {
-          uint32_t frames = (uint32_t)(pcm.length / 8);
-          uint32_t durationMs = MAX(1u, (frames * 1000u + 24000u) / 48000u);
+          uint64_t frames = (uint64_t)(pcm.length / 8);
+          uint32_t durationMs = (uint32_t)MAX((uint64_t)1, (frames * 1000ULL + 24000ULL) / 48000ULL);
           audioCallback(pcm, durationMs);
         }
       }
