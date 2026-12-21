@@ -1,5 +1,5 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
-import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
+import { withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -196,6 +196,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     handoffProvisioningHolder: null,
     withSendToSessionLock,
+    withSendToSessionLockAndWake,
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,

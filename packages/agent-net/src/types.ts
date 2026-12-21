@@ -226,6 +226,7 @@ export interface TransportOptions {
   relayIdOf?(remoteId: string): string | undefined;
   admittedPeers?(): { id: string; relayId: string }[];
   admissionVersion?(): number;
+  onFatal?(): void;
   onLocalPortChanged?(port: number, reason: UdpRebindReason): void;
   udpRebindCooldownMs?: number;
   udpBlackholeTimeoutMs?: number;

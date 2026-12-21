@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,6 +16,7 @@ installImportRuntime(desktopRuntime);
 
 import * as codexSessions from '../../maker-host/codex-local-sessions';
 import { defaultClassifyEnv, groupFor } from '../classify';
+import { peerEditionUserDataDirs } from '../peerEditions';
 import { mergeScannedSessions, readExistingKeysFromDb, sdkKeysFor, type HistoricalSdkCacheState } from '../scan';
 import { ampAdapter } from '../sources/amp';
 import { antigravityAdapter } from '../sources/antigravity';
@@ -777,6 +778,236 @@ describe('foreign source adapters', () => {
       if (prevT3 === undefined) delete process.env.T3CODE_HOME; else process.env.T3CODE_HOME = prevT3;
       if (prevOrca === undefined) delete process.env.ORCA_DATA_DIR; else process.env.ORCA_DATA_DIR = prevOrca;
       if (prevPaseo === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = prevPaseo;
+    }
+  });
+});
+
+const appSupport = () => path.join(home, 'Library', 'Application Support');
+const ownUserData = () => path.join(appSupport(), 'Cindy');
+const peerUserData = () => path.join(appSupport(), 'CindyGlobal');
+const injected = (request: string) => `[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。\n\n${request}`;
+const scanContext = () => ({
+  homeDir: home,
+  cindyUserDataDir: ownUserData(),
+  peerEditionUserDataDirs: peerEditionUserDataDirs(ownUserData()),
+});
+const piTask = (id: string, cwd: string, request: string) => [
+  { type: 'session', version: 3, id, cwd, timestamp: '2026-12-01T10:00:00Z' },
+  { type: 'message', id: 'u', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: request } },
+  { type: 'message', id: 'a', parentId: 'u', timestamp: '2026-12-01T10:00:02Z', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
+];
+
+describe('tasks run by the other Cindy edition on this computer', () => {
+  it('resolves the sibling edition profiles and never the running one', () => {
+    expect(peerEditionUserDataDirs(ownUserData())).toEqual([peerUserData()]);
+    expect(peerEditionUserDataDirs(peerUserData())).toEqual([ownUserData()]);
+    expect(peerEditionUserDataDirs(path.join(appSupport(), 'CindyDev'))).toEqual([peerUserData(), ownUserData()]);
+    expect(peerEditionUserDataDirs(path.join(home, 'CindyHost', 'cn'))).toEqual([path.join(home, 'CindyHost', 'global')]);
+    expect(peerEditionUserDataDirs(null)).toEqual([]);
+  });
+
+  it('offers Pi tasks and dialogues from the other edition while its internal workspaces stay hidden', async () => {
+    const dialogueDir = path.join(peerUserData(), 'owners', 'u1', 'dialogues', '2026-12', 'chat-1');
+    const peerSessions = 'Library/Application Support/CindyGlobal/pi-agent-home/sessions';
+    await put(`${peerSessions}/project.jsonl`, piTask('peer-project', project(), injected('ship the release')));
+    await put(`${peerSessions}/dialogue.jsonl`, piTask('peer-dialogue', dialogueDir, injected('plan my week')));
+    await put('Library/Application Support/Cindy/pi-agent-home/sessions/imported/local-copy.jsonl', piTask('local-copy', dialogueDir, injected('local copy')));
+    await put(`${peerSessions}/bot.jsonl`, piTask('peer-bot', path.join(peerUserData(), 'owners', 'u1', 'bots', 'bot-1'), injected('heartbeat')));
+
+    const listed = await piAdapter.list(scanContext());
+    const peer = listed.sessions.filter((s) => s.peerEdition);
+    const localCopy = listed.sessions.find((s) => s.sourceSessionId === 'local-copy')!;
+    expect(localCopy.ranByCindy).toBe(true);
+    expect(peer.map((s) => s.sourceSessionId).sort()).toEqual(['peer-bot', 'peer-dialogue', 'peer-project']);
+    expect(peer.every((s) => s.ranByCindy === undefined)).toBe(true);
+    const task = peer.find((s) => s.sourceSessionId === 'peer-project')!;
+    expect(task.title).toBe('ship the release');
+    const messages: NormalizedMessage[] = [];
+    for await (const message of piAdapter.read(task, { cindySessionId: 'x' })) messages.push(message);
+    expect(brief(messages)).toEqual(['user:ship the release', 'assistant:done']);
+
+    const claudeTask = (sourceSessionId: string, cwd: string): SourceSession => ({
+      source: 'claude', sourceSessionId, title: 'Claude task', cwd, createdAt: 1000, updatedAt: 2000,
+      archived: false, sizeBytes: 100, locator: `${sourceSessionId}.jsonl`, ranByCindy: true,
+    });
+    const env = {
+      ...defaultClassifyEnv({
+        appDataDir: appSupport(),
+        dialogueRoots: [path.join(ownUserData(), 'owners', 'u1', 'dialogues')],
+        peerEditionDirs: scanContext().peerEditionUserDataDirs,
+      }),
+      homeDir: home,
+      tempRoots: [],
+    };
+    const merged = mergeScannedSessions({
+      settled: [
+        { adapter: { id: 'pi', label: 'Pi' }, result: { sessions: [...peer, localCopy], internalCount: 0 }, error: null },
+        { adapter: { id: 'claude', label: 'Claude Code' }, result: {
+          sessions: [
+            claudeTask('cc-peer-dialogue', path.join(peerUserData(), 'dialogues', 'chat-2')),
+            claudeTask('cc-unattributed', project()),
+          ],
+          internalCount: 0,
+        }, error: null },
+      ],
+      existing: { imported: new Set(), nativeDeleted: new Set() },
+      env,
+    });
+    const candidates = new Map(merged.result.candidates.map((c) => [c.key, c]));
+    expect(candidates.get('pi:peer-project')).toMatchObject({ hidden: null, dialogue: false });
+    expect(candidates.get('pi:peer-dialogue')).toMatchObject({ hidden: null, dialogue: true, groupKey: 'dialogue' });
+    expect(candidates.get('pi:local-copy')).toMatchObject({ hidden: 'cindy', dialogue: true });
+    expect(merged.sessions.get('pi:peer-dialogue')?.dialogue).toBe(true);
+    expect(candidates.get('pi:peer-bot')?.hidden).toBe('cindy');
+    expect(candidates.get('claude:cc-peer-dialogue')).toMatchObject({ hidden: null, dialogue: true });
+    expect(candidates.get('claude:cc-unattributed')?.hidden).toBe('cindy');
+    expect(merged.result.hiddenCounts.cindy).toBe(3);
+  });
+
+  it('lists Codex tasks from the other edition and replaces its provider tag on import', async () => {
+    const threadId = '019dcd5a-6e54-7960-95e0-0000000000aa';
+    const peerHome = path.join(peerUserData(), 'codex-home');
+    const ownHome = path.join(ownUserData(), 'codex-home');
+    const peerRollout = await put(`Library/Application Support/CindyGlobal/codex-home/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode', model_provider: 'cindy_custom_peer' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: injected('fix the login bug') }] } },
+    ]);
+    const peerDb = new Database(path.join(peerHome, 'state_5.sqlite'));
+    peerDb.exec('CREATE TABLE threads (id TEXT, cwd TEXT, thread_source TEXT, source TEXT, title TEXT, rollout_path TEXT, updated_at INTEGER)');
+    peerDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?)').run(threadId, project(), null, 'vscode', injected('fix the login bug'), peerRollout, 1000);
+    peerDb.close();
+    const ownRollout = await put(`Library/Application Support/Cindy/codex-home/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode', model_provider: 'cindy_custom_peer' } },
+    ]);
+    const ownDb = new Database(path.join(ownHome, 'state_5.sqlite'));
+    ownDb.exec('CREATE TABLE threads (id TEXT, rollout_path TEXT, model_provider TEXT)');
+    ownDb.prepare('INSERT INTO threads VALUES (?,?,?)').run(threadId, ownRollout, 'cindy_custom_peer');
+    const providerTag = () => (ownDb.prepare('SELECT model_provider AS tag FROM threads WHERE id = ?').get(threadId) as { tag: string }).tag;
+    const spies = [
+      vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([]),
+      vi.spyOn(codexSessions, 'getDesktopCodexHome').mockReturnValue(ownHome),
+      vi.spyOn(desktopRuntime, 'modelProvider').mockResolvedValue('cindy_gateway'),
+    ];
+    try {
+      const listed = await codexAdapter.list(scanContext());
+      const found = listed.sessions.find((s) => s.sourceSessionId === threadId)!;
+      expect(found).toMatchObject({ peerEdition: true, cwd: project(), title: 'fix the login bug' });
+      expect(found.ranByCindy).toBeUndefined();
+      expect(found.conversationOnly).toBe(true);
+      const locator = JSON.parse(found.locator) as Record<string, unknown>;
+      expect(locator).toMatchObject({ peerEdition: true, home: await realpath(peerHome) });
+
+      const stale = { ...found, conversationOnly: undefined };
+      expect(await codexAdapter.materialize!(stale, { cindySessionId: 'x' })).toBeNull();
+      expect(providerTag()).toBe('cindy_custom_peer');
+      ownDb.exec('DELETE FROM threads');
+      const fileOnly = await codexAdapter.list(scanContext());
+      expect(fileOnly.sessions.find((s) => s.sourceSessionId === threadId)?.conversationOnly).toBe(true);
+      await rm(ownRollout);
+      const fresh = (await codexAdapter.list(scanContext())).sessions.find((s) => s.sourceSessionId === threadId)!;
+      expect(fresh.conversationOnly).toBeUndefined();
+      const place = vi.spyOn(codexSessions, 'importSharedCodexThread').mockImplementation(async () => {
+        ownDb.prepare('INSERT INTO threads VALUES (?,?,?)').run(threadId, ownRollout, 'cindy_custom_peer');
+        return { rolloutPath: ownRollout, rolloutWritten: true, stateWritten: true, previousState: null, statePresent: true };
+      });
+      onTestFinished(() => place.mockRestore());
+      const sameEdition = { ...fresh, locator: JSON.stringify({ ...locator, peerEdition: undefined }) };
+      await codexAdapter.materialize!(sameEdition, { cindySessionId: 'x' });
+      expect(providerTag()).toBe('cindy_custom_peer');
+      ownDb.exec('DELETE FROM threads');
+      await codexAdapter.materialize!(fresh, { cindySessionId: 'x' });
+      expect(providerTag()).toBe('cindy_gateway');
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      ownDb.close();
+    }
+  });
+});
+
+describe('tasks another identity ran in this Cindy edition', () => {
+  const profile = () => path.join(home, 'SharedProfile', 'Cindy');
+  const profileScan = () => ({ homeDir: home, cindyUserDataDir: profile(), peerEditionUserDataDirs: [] });
+
+  it('keeps their Pi tasks behind the Cindy-run filter and treats tasks of the active identity as already present', async () => {
+    const ownSessions = 'SharedProfile/Cindy/pi-agent-home/sessions';
+    const otherDialogue = path.join(profile(), 'owners', 'other', 'dialogues', '2026-12', 'chat-9');
+    await put(`${ownSessions}/mine.jsonl`, piTask('active-identity-task', project(), 'already mine'));
+    await put(`${ownSessions}/theirs.jsonl`, piTask('other-identity-task', project(), 'draft the offer letter'));
+    await put(`${ownSessions}/theirs-chat.jsonl`, piTask('other-identity-chat', otherDialogue, 'summarise the meeting'));
+
+    const listed = await piAdapter.list(profileScan());
+    const own = listed.sessions.filter((s) => ['active-identity-task', 'other-identity-task', 'other-identity-chat'].includes(s.sourceSessionId));
+    expect(own).toHaveLength(3);
+    expect(own.every((s) => s.ranByCindy === true && s.peerEdition === undefined)).toBe(true);
+
+    const merged = mergeScannedSessions({
+      settled: [{ adapter: { id: 'pi', label: 'Pi' }, result: { sessions: own, internalCount: 0 }, error: null }],
+      existing: { imported: new Set(['pi:active-identity-task']), nativeDeleted: new Set() },
+      env: {
+        ...defaultClassifyEnv({
+          appDataDir: path.dirname(profile()),
+          dialogueRoots: [path.join(profile(), 'owners', 'active', 'dialogues')],
+          ownEditionDir: profile(),
+        }),
+        homeDir: home,
+        tempRoots: [],
+      },
+    });
+    const candidates = new Map(merged.result.candidates.map((c) => [c.key, c]));
+    expect([...candidates.keys()].sort()).toEqual(['pi:other-identity-chat', 'pi:other-identity-task']);
+    expect(candidates.get('pi:other-identity-task')).toMatchObject({ hidden: 'cindy', dialogue: false, title: 'draft the offer letter' });
+    expect(candidates.get('pi:other-identity-chat')).toMatchObject({ hidden: 'cindy', dialogue: true, groupKey: 'dialogue' });
+    expect(merged.result.hiddenCounts).toMatchObject({ cindy: 2, imported: 1 });
+  });
+
+  it('lists their Codex tasks as Cindy-run and marks them to import the conversation without the shared thread', async () => {
+    const sharedThread = '019dcd5a-6e54-7960-95e0-0000000000bb';
+    const alsoExternal = '019dcd5a-6e54-7960-95e0-0000000000cc';
+    const ownHome = path.join(profile(), 'codex-home');
+    const externalHome = path.join(home, 'terminal-codex');
+    const rollout = (threadId: string, request: string) => [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode', model_provider: 'cindy_gateway' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: request }] } },
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'on it' }] } },
+    ];
+    const rolloutName = (threadId: string) => `rollout-2026-11-12T10-00-00-${threadId}.jsonl`;
+    const ownShared = await put(`SharedProfile/Cindy/codex-home/sessions/2026/11/12/${rolloutName(sharedThread)}`, rollout(sharedThread, 'review the contract'));
+    const ownCopy = await put(`SharedProfile/Cindy/codex-home/sessions/${rolloutName(alsoExternal)}`, rollout(alsoExternal, 'continued inside Cindy'));
+    const external = await put(`terminal-codex/sessions/2026/11/12/${rolloutName(alsoExternal)}`, rollout(alsoExternal, 'started in the terminal'));
+    const threadTable = 'CREATE TABLE threads (id TEXT, cwd TEXT, thread_source TEXT, source TEXT, title TEXT, rollout_path TEXT, updated_at INTEGER, model_provider TEXT)';
+    const ownDb = new Database(path.join(ownHome, 'state_5.sqlite'));
+    ownDb.exec(threadTable);
+    ownDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?)').run(sharedThread, project(), null, 'vscode', 'review the contract', ownShared, 1000, 'cindy_gateway');
+    ownDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?)').run(alsoExternal, project(), null, 'vscode', 'continued inside Cindy', ownCopy, 9000, 'cindy_gateway');
+    const externalDb = new Database(path.join(externalHome, 'state_5.sqlite'));
+    externalDb.exec(threadTable);
+    externalDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?)').run(alsoExternal, project(), null, 'vscode', 'started in the terminal', external, 2000, 'openai');
+    externalDb.close();
+    const ownRows = () => ownDb.prepare('SELECT id, cwd, rollout_path, model_provider FROM threads ORDER BY id').all();
+    const before = ownRows();
+    const spies = [
+      vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([externalHome]),
+      vi.spyOn(codexSessions, 'getDesktopCodexHome').mockReturnValue(ownHome),
+      vi.spyOn(desktopRuntime, 'modelProvider').mockResolvedValue('cindy_openai'),
+    ];
+    try {
+      const listed = await codexAdapter.list(profileScan());
+      const shared = listed.sessions.find((s) => s.sourceSessionId === sharedThread)!;
+      expect(shared).toMatchObject({ ranByCindy: true, conversationOnly: true, cwd: project(), title: 'review the contract' });
+      expect(JSON.parse(shared.locator)).toMatchObject({ home: ownHome });
+      const terminal = listed.sessions.find((s) => s.sourceSessionId === alsoExternal)!;
+      expect(terminal).toMatchObject({ title: 'started in the terminal' });
+      expect(terminal.ranByCindy).toBeUndefined();
+      expect(terminal.conversationOnly).toBe(true);
+      expect(JSON.parse(terminal.locator)).toMatchObject({ home: externalHome });
+
+      const texts: unknown[] = [];
+      for await (const message of codexAdapter.read(shared, { cindySessionId: 'x' })) texts.push(message.content);
+      expect(texts).toEqual(['review the contract', 'on it']);
+      expect(ownRows()).toEqual(before);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      ownDb.close();
     }
   });
 });

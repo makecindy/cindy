@@ -1,6 +1,7 @@
 import http from 'node:http';
 
 import { classifyOllamaPullError, OLLAMA_LOOPBACK_ORIGIN } from '../../shared/localModelRuntime.js';
+import { createLogger } from '../logger.js';
 
 export const OLLAMA_PROBE_TIMEOUT_MS = 1_500;
 
@@ -264,6 +265,25 @@ function readPullFailure(response: http.IncomingMessage, finish: (error: Error) 
   });
 }
 
+const MAX_PULL_EVENT_BYTES = 64 * 1024;
+const log = createLogger('local-model-runtime');
+const OLLAMA_PULL_STREAM_DIAGNOSTIC_CODES = new Set([
+  'ECONNABORTED',
+  'ECONNRESET',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_PREMATURE_CLOSE',
+]);
+
+function getOllamaPullStreamDiagnosticCode(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  return typeof code === 'string' && OLLAMA_PULL_STREAM_DIAGNOSTIC_CODES.has(code)
+    ? code
+    : 'unknown';
+}
+
 export function streamOllamaPull(
   name: string,
   onEvent: (event: OllamaPullEvent) => void,
@@ -274,11 +294,12 @@ export function streamOllamaPull(
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', onAbort);
       if (error) reject(error);
       else resolve();
     };
     if (signal?.aborted) {
-      finish(new OllamaHttpError('invalid', 'aborted'));
+      reject(new OllamaHttpError('invalid', 'aborted'));
       return;
     }
     const req = http.request(
@@ -290,15 +311,18 @@ export function streamOllamaPull(
         headers: { 'content-type': 'application/json' },
       },
       (response) => {
+        if (settled) return response.destroy();
         if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
           readPullFailure(response, finish);
           return;
         }
         response.setEncoding('utf8');
         let buffer = '';
+        let bytes = 0;
         let sawSuccess = false;
         const consume = (parsed: OllamaPullEvent) => {
           onEvent(parsed);
+          if (settled) return false;
           if (parsed.error) {
             req.destroy();
             finish(new OllamaHttpError('invalid', parsed.error));
@@ -308,16 +332,28 @@ export function streamOllamaPull(
           return true;
         };
         response.on('data', (chunk: string) => {
-          buffer += chunk;
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-          for (const line of lines) {
-            const parsed = parseOllamaPullLine(line);
-            if (!parsed) continue;
-            if (!consume(parsed)) return;
+          let start = 0;
+          while (!settled && start < chunk.length) {
+            const newline = chunk.indexOf('\n', start);
+            const fragment = chunk.slice(start, newline < 0 ? chunk.length : newline);
+            bytes += Buffer.byteLength(fragment);
+            if (bytes > MAX_PULL_EVENT_BYTES) {
+              finish(new OllamaHttpError('invalid', 'ollama pull event too large'));
+              response.destroy();
+              req.destroy();
+              return;
+            }
+            buffer += fragment;
+            if (newline < 0) return;
+            const parsed = parseOllamaPullLine(buffer);
+            buffer = '';
+            bytes = 0;
+            if (parsed && !consume(parsed)) return;
+            start = newline + 1;
           }
         });
         response.on('end', () => {
+          if (settled) return;
           const parsed = parseOllamaPullLine(buffer);
           if (parsed && !consume(parsed)) return;
           if (signal?.aborted) {
@@ -330,13 +366,20 @@ export function streamOllamaPull(
           }
           finish();
         });
-        response.on('error', (error) => {
-          finish(
-            signal?.aborted
-              ? new OllamaHttpError('invalid', 'aborted')
-              : new OllamaHttpError('refused', error.message),
-          );
-        });
+        const interrupted = (event: 'aborted' | 'error' | 'close', error?: unknown) => {
+          if (settled) return;
+          log.warn('ollama pull progress stream interrupted', {
+            operation: 'pull',
+            stage: 'progress-stream',
+            event,
+            code: getOllamaPullStreamDiagnosticCode(error),
+          });
+          finish(new OllamaHttpError('refused', 'ollama pull interrupted'));
+          req.destroy();
+        };
+        response.on('aborted', (error) => interrupted('aborted', error));
+        response.on('error', (error) => interrupted('error', error));
+        response.on('close', (error) => interrupted('close', error));
       },
     );
     req.on('error', (error) => {
@@ -353,8 +396,8 @@ export function streamOllamaPull(
       );
     });
     const onAbort = () => {
-      req.destroy();
       finish(new OllamaHttpError('invalid', 'aborted'));
+      req.destroy();
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     req.write(JSON.stringify({ name, stream: true }));

@@ -76,9 +76,9 @@ function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryDelivery
       <div className="flex flex-wrap items-center justify-end gap-1">
         <span>{t(unconfirmed ? 'newChat.remoteOutbox.deliveryUnconfirmed' : 'newChat.remoteOutbox.notSent')}</span>
         {!hideRetryDelivery && (
-          <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onRetryDelivery} aria-busy={delivery.checking}
+          <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onRetryDelivery} loading={delivery.checking}
             onClick={() => onRetryDelivery?.(entry.clientId)}>
-            {t(unconfirmed ? 'newChat.remoteOutbox.recheckDelivery' : 'newChat.remoteOutbox.retry')}
+            {t('newChat.remoteOutbox.retry')}
           </Button>
         )}
         <Button size="xs" variant="secondary" tone="quiet" disabled={disabled || !onDiscardDelivery} onClick={() => void remove()}>
