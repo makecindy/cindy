@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { scheduleItemKey, type ScopedSchedule } from '../../lib/schedulerTransport';
+import { __resetStoreForTest, handleSchedulerEvent, schedulesStore } from '../../lib/schedulesStore';
 import { flattenVisualScheduleKeys, TaskListPane, type TaskListDeviceSection } from '../TaskListPane';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -41,6 +42,29 @@ function schedules(deviceId: string | null, devicePlatform: string | null): Scop
 }
 
 describe('scheduler project groups', () => {
+  it('moves a paused local schedule on manual start without waiting for completion or reloading', async () => {
+    const items = schedules(null, 'win32');
+    const rows = items.map(({ schedule }, i) => ({
+      ...schedule, status: 'paused' as const, lastFiredAt: i + 1, nextFireAt: 60,
+    }));
+    const list = vi.fn().mockResolvedValue(rows);
+    vi.stubGlobal('electronAPI', { platform: 'win32', maker: { schedule: { list } } });
+    const order = () => flattenVisualScheduleKeys(
+      (schedulesStore.getSnapshot() ?? []).map((schedule, i) => ({ ...items[i], schedule })), false,
+    );
+    __resetStoreForTest();
+    try {
+      await schedulesStore.ensure();
+      expect(order()).toEqual(['local:second', 'local:first']);
+      handleSchedulerEvent({ type: 'fired', scheduleId: 'first', runId: 'r1', lastFiredAt: 3 });
+      expect(order()).toEqual(['local:first', 'local:second']);
+      expect(schedulesStore.getSnapshot()?.[0]).toEqual({ ...rows[0], lastFiredAt: 3 });
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      __resetStoreForTest();
+    }
+  });
+
   it.each([
     ['darwin', 'pc', 'win32', true],
     ['win32', 'mac', 'darwin', false],
