@@ -261,6 +261,12 @@ function mainOwnedChannelOrigin(value: string | undefined): TurnPermissionOrigin
   }
 }
 
+const SHARED_ACP_START_FAILURE_CODES = {
+  'read-session': 'SESSION_SNAPSHOT_FAILED',
+  'resolve-route': 'ROUTE_RESOLUTION_FAILED',
+} as const;
+const SHARED_ACP_START_WARNING_INTERVAL_MS = 60_000;
+
 function isSharedAcpStartRejection(error: unknown): boolean {
   if (!(error instanceof Error) || ('dispatched' in error && error.dispatched !== false)
     || ('accepted' in error && error.accepted !== false)) return false;
@@ -1040,6 +1046,15 @@ export function createMakerHookSessionRunner(
   ports: HookSessionRunnerPorts & { log: { info(msg: string): void; warn(msg: string): void } },
 ): HookSessionRunner {
   const { log } = ports;
+  const lastStartupWarning = new Map<keyof typeof SHARED_ACP_START_FAILURE_CODES, number>();
+  const warnStartupFailure = (stage: keyof typeof SHARED_ACP_START_FAILURE_CODES, error: unknown) => {
+    if ((error instanceof Error && error.name === 'AbortError') || isImAccountScopeClosedError(error)) return;
+    const now = performance.now();
+    const last = lastStartupWarning.get(stage);
+    if (last !== undefined && now - last < SHARED_ACP_START_WARNING_INTERVAL_MS) return;
+    lastStartupWarning.set(stage, now);
+    log.warn(`hook shared ACP startup fallback failed stage=${stage} code=${SHARED_ACP_START_FAILURE_CODES[stage]}`);
+  };
   const attachmentWriteReceipts = new WeakMap<object, {
     sessionId: string;
     attachments: HookRunRequest['attachments'];
@@ -1576,7 +1591,10 @@ export function createMakerHookSessionRunner(
         const current = () => !req.cancelSignal?.aborted && !req.isCancelRequested?.() && accountStillCurrent();
         const canRetry = async () => {
           if (!current() || initialSessionCreated) return false;
-          const absent = await getSessionRowSnapshotStrict(req.sessionId).then(row => row === null, () => false);
+          const absent = await getSessionRowSnapshotStrict(req.sessionId).then(row => row === null, error => {
+            warnStartupFailure('read-session', error);
+            return false;
+          });
           return absent && current() && !maker.getSession(req.sessionId) && !runtime.sessionControl.isSessionInTurn(req.sessionId);
         };
         try {
@@ -1608,7 +1626,10 @@ export function createMakerHookSessionRunner(
             });
             if (recovery.action !== 'switch-model-group' || !recovery.accountUnavailable || !await canRetry()) throw error;
             attempted.add(agentDeviceId);
-            const next = await bridge.retrySharedAcp(token, attempted, hookReqHasImages).catch(() => null);
+            const next = await bridge.retrySharedAcp(token, attempted, hookReqHasImages).catch(routeError => {
+              warnStartupFailure('resolve-route', routeError);
+              return null;
+            });
             if (!next?.route.agentDeviceId || !current()) throw error;
             startupFallbackAttempts += 1;
             startupSourceSwitchState.current = { cause: recovery.cause };

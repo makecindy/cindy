@@ -6697,6 +6697,31 @@ describe('official hook plugin engine (acp) sessions', () => {
       });
     });
 
+    it('reports each fallback failure stage once without exposing diagnostics or replaying the request', async () => {
+      const { runner, start, resolver, bind, commit } = await setup();
+      const retrySharedAcp = vi.fn(start.retrySharedAcp);
+      registerModelGroupStartBridge({ ...start, resolve: resolver.resolve, retrySharedAcp });
+      const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+      const failure = Object.assign(new Error('private-detail'), { code: 'PRIVATE_CODE', cause: 'private-cause' });
+      for (const stage of ['abort', 'read', 'read', 'resolve', 'resolve']) {
+        fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+        if (stage === 'read') vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(failure);
+        else retrySharedAcp.mockRejectedValueOnce(stage === 'abort'
+          ? Object.assign(new Error('cancelled'), { name: 'AbortError' }) : 'private-route');
+        const outcome = await runner.run(request());
+        expect(outcome).toMatchObject({ status: 'error', errorMessage: imText('chat.subscriptionAccountError.poolUnavailable') });
+      }
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(5);
+      expect(bind).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(h.createMessage).not.toHaveBeenCalled();
+      expect(log.warn.mock.calls.filter(([message]) => message.startsWith('hook shared ACP startup fallback'))).toEqual([
+        ['hook shared ACP startup fallback failed stage=read-session code=SESSION_SNAPSHOT_FAILED'],
+        ['hook shared ACP startup fallback failed stage=resolve-route code=ROUTE_RESOLUTION_FAILED'],
+      ]);
+      expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-|PRIVATE_CODE/);
+    });
+
     it.each(['disabled', 'exhausted', 'cancelled', 'persisted', 'unknown', 'dispatched', 'unconfirmed', 'live', 'unsettled', 'race', 'timeout'] as const)(
       'does not replay or bind a failed start when %s', async scenario => {
         const { runner, bind, commit, start } = await setup(scenario !== 'disabled');
