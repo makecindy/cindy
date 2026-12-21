@@ -134,6 +134,7 @@ import { assembleTaskCopySource } from '../../assembly/task-copy.js';
 import type { TaskArrival } from './taskArrivalCore.js';
 import type { TaskTurns } from './taskWaitingCore.js';
 import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
+import { taskCopyWindowFailure } from './taskCopyWindowCore.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -1490,7 +1491,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     }
     if (area === 'deviceOps') {
       switch (name) {
-        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant);
+        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant).catch(taskCopyWindowFailure);
         case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);

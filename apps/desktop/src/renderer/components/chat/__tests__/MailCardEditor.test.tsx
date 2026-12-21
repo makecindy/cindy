@@ -11,6 +11,10 @@ import type { MailCardData } from '@cindy/maker-shared/ghost-card-form';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
 import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
+import { toast } from '@/lib/toast';
+import { GhostCardActionDispatcher } from '../../../../main/cindy-brain/cardActionDispatch';
+import { CardActionPendingTracker } from '../../../../main/cindy-brain/cardActionPending';
+import type { InstalledGhost } from '../../../../shared/ghost';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
 const themeVarsState = vi.hoisted(() => ({ value: '' }));
@@ -661,6 +665,79 @@ it.each(['done', 'rejected', 'unconfirmed'] as const)(
     expect(dispatch).toHaveBeenCalledTimes(2);
   },
 );
+
+it.each(['done', 'rejected', 'unconfirmed', 'disabled-after-refusal'] as const)('handles a second view click with host state %s', async status => {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const error = vi.spyOn(toast, 'error').mockReturnValue('');
+  const callId = 'shared-card';
+  const info = { ghostId: 'xd-sites', sessionId: 'shared-task' };
+  const form = status === 'unconfirmed';
+  const html = (form ? '<div data-ghost-form="[{&quot;name&quot;:&quot;value&quot;,&quot;label&quot;:&quot;Value&quot;,&quot;value&quot;:&quot;A&quot;}]"></div>' : '') +
+    `<button data-ghost-action="save" data-ghost-pending-label="Saving…"${form ? ' data-ghost-submit="true"' : ''}>Save</button>` +
+    '<button data-ghost-action="other" data-ghost-pending-label="Starting…">Start</button>';
+  const sendToGhost = vi.fn();
+  let enabled = true;
+  let publish = false;
+  const pending = new CardActionPendingTracker({
+    now: Date.now, newClickId: () => 'sharedclick1',
+    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    onChange: change => { if (publish) ingestCardPending(change.callId, change.pending); },
+  });
+  const dispatcher = new GhostCardActionDispatcher({
+    resolveLiveInfo: () => info, resolvePersistedCard: async () => ({ ...info, html }),
+    reopenForAction: vi.fn(), getGhost: () => ({ enabled, manifest: { card: {} } } as InstalledGhost),
+    isRunning: () => true, wake: async () => {}, sendToGhost, pending,
+  });
+  const dispatchCardAction = vi.fn(async (id: string, action: string, prompt?: string, fields?: Record<string, string>) =>
+    ({ ok: (await dispatcher.dispatch(id, action, prompt, undefined, fields)).ok }));
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, dispatchCardAction, getCardPendingSnapshot: async () => pending.snapshot() } });
+  try {
+    render(<GhostToolCard {...info} callId={callId} toolName="demo" toolInput={{}} height={80} running={false} html={html} />);
+    const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+    const doc = frame.contentDocument!;
+    doc.open(); doc.write(frame.srcdoc); doc.close();
+    fireEvent.load(frame);
+    const button = (id: string) => doc.querySelector<HTMLButtonElement>(`[data-ghost-action="${id}"]`)!;
+    expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+    if (status === 'disabled-after-refusal') {
+      pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'rejected', note: 'Previous refusal' });
+      enabled = false;
+      await act(async () => { fireEvent.click(button('save')); });
+      expect(sendToGhost).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+      return;
+    }
+    if (form) vi.advanceTimersByTime(4_000);
+    publish = true;
+    await act(async () => { fireEvent.click(button(status === 'rejected' ? 'other' : 'save')); });
+    expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+    expect(sendToGhost).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    expect(button('save').textContent).toBe('Saving…');
+    expect(button('other').textContent).toBe('Start');
+    expect(button('other').getAttribute('aria-disabled')).toBe('true');
+    if (form) {
+      expect(screen.getByRole('status').textContent).toBe('chat.ghostCall.actionSlow');
+      act(() => { vi.advanceTimersByTime(41_000); });
+    } else {
+      act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status, note: 'Declined' }); });
+    }
+    expect(button('save').textContent).toBe('Save');
+    expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+    expect(screen.queryByRole('status')?.textContent).toBe({ done: undefined, rejected: 'Declined', unconfirmed: 'chat.ghostCall.actionUnconfirmed' }[status]);
+    sendToGhost.mockImplementationOnce(() => { throw new Error('offline'); });
+    await act(async () => { fireEvent.click(button('save')); });
+    expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+    expect(button('save').hasAttribute('aria-disabled')).toBe(false);
+  } finally {
+    pending.clear();
+    error.mockRestore();
+    vi.useRealTimers();
+  }
+});
 
 it('keeps a click busy while it is still on its way, and counts the short lock from delivery', async () => {
   vi.useFakeTimers();

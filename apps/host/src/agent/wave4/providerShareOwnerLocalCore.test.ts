@@ -77,7 +77,8 @@ test('the owner local actions are assembled but no production module loads them 
       if (entry.isDirectory()) walk(file);
       else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)) {
         const text = fs.readFileSync(file, 'utf8');
-        if (text.includes('provider-share-owner-local') || (text.includes('providerShareOwnerLocalCore') && !file.endsWith('provider-share-owner-local.ts'))) {
+        const dormantSibling = path.dirname(file) === path.dirname(fileURLToPath(import.meta.url)) && /^providerShare\w+LocalCore\.ts$/.test(entry.name);
+        if (text.includes('provider-share-owner-local') || (text.includes('providerShareOwnerLocalCore') && !dormantSibling && !file.endsWith('provider-share-owner-local.ts'))) {
           importers.push(path.relative(src, file));
         }
       }

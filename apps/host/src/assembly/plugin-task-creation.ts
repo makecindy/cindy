@@ -16,6 +16,7 @@ interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
     profileHoldGeneration?(): number;
     pluginTaskQueue?: NonNullable<HostPluginTaskExecutionPorts['tasks']>['queue'];
     bindPluginTaskLifecycle?: NonNullable<HostPluginTaskExecutionPorts['tasks']>['bind'];
+    onSilentStopSettled?: NonNullable<HostPluginTaskExecutionPorts['tasks']>['onSilentStopSettled'];
   };
 }
 
@@ -83,6 +84,10 @@ export function bindPluginTaskCreation(
       idle: id => inputQueue.hasPendingQueuedWork(id) === false && inputQueue.isTurnRecovering(id) === false
         && inputQueue.isTurnRunning(id) === false,
       async drain(id) { await inputQueue.drainHistory(id); },
+      ...(typeof inputQueue.onSilentStopSettled === 'function' ? {
+        onSilentStopSettled: (id: string, settled: (sessionId: string, reason: string) => void) =>
+          inputQueue.onSilentStopSettled!(id, settled),
+      } : {}),
     } : undefined,
     capture() {
       const admit = captureHostTaskWriteAdmission(taskWriteAdmission);
