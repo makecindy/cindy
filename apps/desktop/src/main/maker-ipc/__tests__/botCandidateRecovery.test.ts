@@ -116,6 +116,11 @@ describe('Bot candidate recovery', () => {
       [404, '{"error":{"type":"model_not_found","message":"The model does not exist"}}', true, 'model', 'model'],
       [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', true, 'model', 'model'],
       [400, { raw: '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Unknown model"}}' }, true, 'model', 'model'],
+      [400, {
+        raw: '400 ' + JSON.stringify({ error: {
+          type: 'invalid_request_error', message: JSON.stringify({ error: { code: 'model_not_found', message: 'Unknown model' } }),
+        } }),
+      }, true, 'model', 'model'],
       [400, { raw: '400 {"error":{"type":"invalid_request_error","message":"model_not_found"}}' }, false, null, null],
       [400, '400 {"code":"model_not_found"}', true, 'model', 'model'],
       [400, '400 {"type":"model_not_found"}', true, 'model', 'model'],

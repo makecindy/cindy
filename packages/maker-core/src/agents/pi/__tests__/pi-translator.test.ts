@@ -747,12 +747,19 @@ describe('pi translator', () => {
     ]);
   });
 
+  const missingModel = { error: { code: 'model_not_found', message: 'Unknown model' } };
+  const wrappedModel = JSON.stringify(missingModel);
   it.each([
     [{ error: { type: 'invalid_request_error', code: 'model_not_found', message: 'Unknown model' } }, 'model_unavailable'],
     [{ type: 'invalid_request_error', code: 'model_not_found', message: 'Unknown model' }, 'model_unavailable'],
     [{ error: { type: 'model_not_found', message: 'Unknown model' } }, 'model_unavailable'],
     [{ message: JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found' } }) }, 'model_unavailable'],
     [{ error: { type: 'invalid_request_error', message: 'model_not_found' } }, undefined],
+    [{ error: { type: 'invalid_request_error', message: 'Bad request', detail: wrappedModel } }, undefined],
+    [{ type: 'invalid_request_error', message: JSON.stringify({ message: 'model_not_found' }) }, undefined],
+    [{ type: 'invalid_request_error', message: JSON.stringify({ detail: JSON.stringify({ message: wrappedModel }) }) }, undefined],
+    [{ type: 'invalid_request_error', code: 'route_not_found', message: JSON.stringify({ type: 'model_not_found' }) }, undefined],
+    [{ error: { type: 'invalid_request_error', message: JSON.stringify({ ...missingModel.error, type: 'content_policy_violation' }) } }, 'provider-safety-refusal'],
     [{ type: 'invalid_request_error', error: { code: 'route_not_found', type: 'model_not_found' } }, undefined],
     [{ error: { code: 'model_not_found', type: 'content_policy_violation', message: 'Blocked' } }, 'provider-safety-refusal'],
     [{ error: { code: 'model_not_found', type: 'context_length_exceeded', message: 'Too many input tokens' } }, 'context-overflow'],
@@ -772,10 +779,16 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
-  it('retains model fallback after Pi exhausts retries on a missing model', () => {
+  it.each([
+    { error: { type: 'invalid_request_error', ...missingModel.error } },
+    { error: { type: 'invalid_request_error', message: wrappedModel } },
+    { message: JSON.stringify({ detail: wrappedModel }) },
+    { error: { detail: JSON.stringify(missingModel.error) } },
+    { error: missingModel },
+  ])('retains the same model fallback and detail after Pi exhausts retries: %j', body => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
-    const finalError = '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Unknown model"}}';
+    const finalError = '400 ' + JSON.stringify(body);
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     translatePiEvent(ev({ type: 'auto_retry_end', success: false, finalError }), queue, ctx);
     expect(events.find(event => event.type === 'error')?.data).toMatchObject({
@@ -784,17 +797,25 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
-  it.each(['insufficient_quota', 'billing_error', 'rate_limit_error', 'unknown_provider_error'])(
-    'keeps non-request Pi 400 responses intact for %s recovery', type => {
+  it.each([
+    ...['insufficient_quota', 'billing_error', 'rate_limit_error', 'unknown_provider_error'].map(type =>
+      ({ type, code: type, message: 'Account unavailable' })),
+    ...['insufficient_quota', 'rate_limit_exceeded', 'billing_error', 'credit_balance_exhausted'].map(code => ({
+      type: 'invalid_request_error', message: JSON.stringify({ error: { code, message: 'Account unavailable' } }),
+    })),
+  ])(
+    'keeps non-request Pi 400 responses intact for recovery: %j', error => {
       const ctx = createPiTranslateContext(noopLogger);
       const { queue, events } = makeQueue();
-      const sdkError = '400 ' + JSON.stringify({ error: { type, code: type, message: 'Account unavailable' } });
+      const sdkError = '400 ' + JSON.stringify({ error });
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       translatePiEvent(ev({ type: 'message_end', message: {
         role: 'assistant', content: [], stopReason: 'error', errorMessage: sdkError,
       } }), queue, ctx);
       translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
-      expect(events.find(event => event.type === 'error')?.data).toMatchObject({ message: sdkError, sdkError, isTerminal: true });
+      const data = events.find(event => event.type === 'error')?.data;
+      expect(data).toMatchObject({ message: sdkError, sdkError, isTerminal: true });
+      expect(data).not.toHaveProperty('errorStatus');
       disposePiTranslateContext(ctx);
     },
   );

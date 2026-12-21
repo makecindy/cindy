@@ -799,40 +799,36 @@ function parsePiErrorObject(text: string): Record<string, unknown> | undefined {
   }
 }
 
-function piErrorMessageFromBody(body: Record<string, unknown>, depth = 0): string | undefined {
-  if (depth > 2) return undefined;
-  const error = piErrorObject(body.error);
-  for (const candidate of [error?.message, body.message, error?.detail, body.detail]) {
-    if (typeof candidate !== 'string') continue;
-    const text = candidate.trim();
-    if (!text) continue;
-    const nested = parsePiErrorObject(text);
-    return (nested && piErrorMessageFromBody(nested, depth + 1)) ?? text;
-  }
-  return error ? piErrorMessageFromBody(error, depth + 1) : undefined;
-}
-
 function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   const prefix = /^\s*400([:\s])/.exec(rawError);
   if (!prefix) return undefined;
-  const body = parsePiErrorObject(rawError.slice(prefix[0].length).trim());
-  if (!body) return undefined;
-  const wrapped = !body.error && typeof body.message === 'string' ? parsePiErrorObject(body.message.trim()) : undefined;
-  const error = piErrorObject(body.error ?? wrapped?.error);
-  const code = error?.code ?? body.code;
-  const type = (error ?? body).type;
+  let body = parsePiErrorObject(rawError.slice(prefix[0].length).trim());
+  let invalidRequest = false;
+  let code: unknown;
+  let type: unknown;
+  let detail: string | undefined;
+  for (let depth = 0; body; depth++) {
+    const error = piErrorObject(body.error);
+    code = error?.code ?? body.code ?? code;
+    type = (error ?? body).type ?? type;
+    invalidRequest ||= body.type === 'invalid_request_error' || type === 'invalid_request_error';
+
+    const text = [error?.message, body.message, error?.detail, body.detail]
+      .find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
+    detail = text ?? detail;
+    if (depth === 2 || (!text && !error?.error)) break;
+    body = text ? parsePiErrorObject(text) : error;
+  }
   const modelUnavailable = (code ?? type) === 'model_not_found';
-  const invalidRequest = body.type === 'invalid_request_error' || error?.type === 'invalid_request_error';
   if (!invalidRequest && !modelUnavailable) return undefined;
   const whitespaceDelimited = prefix[1] !== ':';
   const accountLimit = signals.usageLimit || (code ?? type) === 'billing_error'
     || providerAccountLimitCodeFromFields(code, type) !== undefined;
   if (whitespaceDelimited && !modelUnavailable && accountLimit) return undefined;
-  const detail = whitespaceDelimited ? piErrorMessageFromBody(body) : undefined;
   return {
     errorStatus: 400,
     modelUnavailable,
-    message: detail ? '400: ' + detail : undefined,
+    message: whitespaceDelimited && detail ? '400: ' + detail : undefined,
   };
 }
 
