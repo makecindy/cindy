@@ -67,7 +67,7 @@ export function DeliveredFiles({ files, open, resolve }: {
       onPress={() => setExpanded(true)} style={styles.action}>
       <Text style={[styles.name, { color: colors.textPrimary }]}>{t('files.browser.showAll')} ({files.length})</Text>
     </MessageContentOpenButton>}
-    {!!failed && <Text style={[styles.detail, styles.status, { color: colors.toolError }]}>{failed} · {t('files.browser.shareFailed')}</Text>}
+    {!!failed && <Text style={[styles.detail, styles.status, { color: colors.errorText }]}>{failed} · {t('files.browser.shareFailed')}</Text>}
     {progress ? <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.textSecondary }]}>
       {t('files.browser.exporting')} {progress}
     </Text> : batch ? <MessageContentOpenButton accessibilityLabel={label}
