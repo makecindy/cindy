@@ -42,6 +42,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { makerChatStore, getRemoteHistoryView, type HistoryChatMessage } from '@/lib/makerChatStore';
 import * as sessionService from '@/lib/sessionService';
 import * as messageService from '@/lib/messageService';
+import { toast } from '@/lib/toast';
 import {
   HistoryViewHandoff,
   historyViewLeaves,
@@ -299,6 +300,28 @@ describe('local history during clear', () => {
       expect(makerChatStore.getSnapshot(s).messages.map(row => row.clientId)).toEqual(['new']);
     } finally {
       leaveAgain();
+      makerChatStore.purgeSession(s);
+    }
+  });
+
+  it.each(['current', 'changed'])('reports a late clear write failure only to the submitting owner (%s)', async owner => {
+    const s = sid();
+    await openSession(s);
+    const warning = vi.spyOn(toast, 'warning');
+    const write = Promise.withResolvers<Awaited<ReturnType<typeof sessionService.update>>>();
+    vi.mocked(window.electronAPI.maker.input.clearSession).mockRejectedValueOnce(new Error('input unavailable'));
+    vi.mocked(sessionService.update).mockReturnValueOnce(write.promise);
+    vi.useFakeTimers();
+    try {
+      await makerChatStore.clearSession(s);
+      await vi.advanceTimersByTimeAsync(500);
+      if (owner === 'changed') setDataOwnerGeneration('other');
+      write.reject(new Error('write failed'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warning).toHaveBeenCalledTimes(owner === 'current' ? 1 : 0);
+    } finally {
+      warning.mockRestore();
+      vi.useRealTimers();
       makerChatStore.purgeSession(s);
     }
   });
