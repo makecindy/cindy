@@ -587,3 +587,32 @@ test('Host keeps an interrupted move here when its source changed before the rec
   assert.equal(f.record()!.finalized, undefined);
   assert.equal((f.raw.prepare("SELECT COUNT(*) AS n FROM messages WHERE session_id = 'task' AND client_id LIKE 'task-move:%'").get() as { n: number }).n, 0);
 });
+
+function bindDuringScan(t: TestContext, f: { client: { queryOne: (...args: never[]) => unknown }; raw: { prepare(sql: string): { run(...args: unknown[]): unknown } } }, from: number) {
+  const original = f.client.queryOne.bind(f.client) as (sql: string, params?: unknown[]) => Promise<unknown>;
+  let scans = 0;
+  t.mock.method(f.client, 'queryOne', async (sql: string, params?: unknown[]) => {
+    if (sql.includes('sum(length(CAST(content AS blob))') && ++scans >= from)
+      f.raw.prepare("INSERT OR IGNORE INTO schedules (id, target_session_id, status) VALUES ('late', 'task', 'active')").run();
+    return original(sql, params);
+  });
+  return () => scans;
+}
+
+test('Host checks bindings after scanning an interrupted move, so a binding added during the scan stops the resend', async t => {
+  const f = await interruptedMove(t);
+  bindDuringScan(t, f as never, 1);
+  await assert.rejects(f.retry(), /MIGRATION_TASK_BOUND/);
+  assert.equal(f.remote.received, undefined);
+  assert.equal(f.record()!.finalized, undefined);
+});
+
+test('Host checks bindings after the last scan before its first receive, so a binding added during that scan keeps the task here', async t => {
+  const f = await copyFixture(t);
+  f.remote.plan = { peerCopy: 1, peerMove: 1 };
+  const scans = bindDuringScan(t, f as never, 3);
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }), /MIGRATION_TASK_BOUND/);
+  assert.ok(scans() >= 3);
+  assert.equal(f.remote.received, undefined);
+  assert.equal(f.record()?.finalized, undefined);
+});

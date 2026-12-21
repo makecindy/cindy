@@ -270,19 +270,23 @@ export function createTaskCopySource(input: {
                 throw new Error('MIGRATION_ALREADY_STARTED');
               if (move) checkMoveSource(member);
             };
-            const idle = async () => {
+            const settled = async () => {
               await recheck();
-              if (move) {
-                await assertUnbound(db.client, id, exact);
-                if (record.peerMove && await moveRevision(db.client, source.profile, member, exact, record.id) !== record.peerMove)
-                  changed();
-              }
+              if (move) await assertUnbound(db.client, id, exact);
               exact();
+            };
+            const idle = async () => {
+              if (move && record.peerMove && await moveRevision(db.client, source.profile, member, exact, record.id) !== record.peerMove)
+                changed();
+              await settled();
             };
             exact();
             await source.drain();
-            await idle();
-            if (move) record.peerMove = await moveRevision(db.client, source.profile, member, exact, record.id);
+            await settled();
+            if (move) {
+              record.peerMove = await moveRevision(db.client, source.profile, member, exact, record.id);
+              await settled();
+            }
             const publish = (next: OutgoingCopy) => {
               exact();
               journal.save(next, exact);
@@ -370,10 +374,10 @@ export function createTaskCopySource(input: {
               check: pending, publish, finishMove,
               beforeResend: expected.move ? async () => {
                 const member = members[0];
-                checkMoveSource(member);
+                if (await moveRevision(db.client, source.profile, member, pending, expected.id) !== expected.peerMove) changed();
                 await recheck();
                 await assertUnbound(db.client, id, pending);
-                if (await moveRevision(db.client, source.profile, member, pending, expected.id) !== expected.peerMove) changed();
+                checkMoveSource(member);
                 if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
                 guard();
               } : undefined,
