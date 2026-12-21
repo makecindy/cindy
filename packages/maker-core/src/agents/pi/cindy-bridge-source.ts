@@ -3736,9 +3736,20 @@ class CindyMcpGateway {
   ): Record<string, unknown> {
     const schema = tool.inputSchema as {
       required?: unknown;
+      additionalProperties?: unknown;
       properties?: Record<string, { type?: unknown } | undefined>;
     } | null;
-    const properties = schema?.properties;
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return rawArgs;
+    for (const dynamicKey of [
+      'allOf', 'anyOf', 'oneOf', 'not', 'patternProperties',
+      '$ref', '$dynamicRef', 'if', 'then', 'else',
+      'dependentSchemas', 'dependencies', 'unevaluatedProperties',
+    ]) {
+      if (Object.prototype.hasOwnProperty.call(schema, dynamicKey)) return rawArgs;
+    }
+    const isCindyGatewayServer = tool.serverName === 'cindy' || tool.serverName.startsWith('cindy_');
+    if (!isCindyGatewayServer && schema.additionalProperties !== false) return rawArgs;
+    const properties = schema.properties;
     if (!properties || typeof properties !== 'object' || Array.isArray(properties)
       || properties.args?.type !== 'object') {
       return rawArgs;
@@ -3746,7 +3757,7 @@ class CindyMcpGateway {
     if (Object.prototype.hasOwnProperty.call(properties, 'args2')) return rawArgs;
     if (Object.prototype.hasOwnProperty.call(rawArgs, 'args') && rawArgs.args !== undefined) return rawArgs;
     if (!Object.prototype.hasOwnProperty.call(rawArgs, 'args2') || rawArgs.args2 === undefined) return rawArgs;
-    const required = Array.isArray(schema?.required)
+    const required = Array.isArray(schema.required)
       ? schema.required.filter((key): key is string => typeof key === 'string') : [];
     if (!required.every((key) => key === 'args'
       || (Object.prototype.hasOwnProperty.call(rawArgs, key) && rawArgs[key] !== undefined))) {

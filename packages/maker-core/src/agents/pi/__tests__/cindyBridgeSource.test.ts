@@ -3850,11 +3850,34 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
       type: 'object',
       properties: { name: { type: 'string' }, args: { type: 'object' }, args2: { type: 'object' } },
       required: ['name'],
+      additionalProperties: false,
     } },
     { name: 'exec', inputSchema: {
       type: 'object',
       properties: { name: { type: 'string' }, args: { type: 'array' } },
       required: ['name'],
+      additionalProperties: false,
+    } },
+    { name: 'pattern_tool', inputSchema: {
+      type: 'object',
+      properties: { args: { type: 'object' } },
+      patternProperties: { '^args\\d+$': { type: 'object' } },
+      additionalProperties: false,
+    } },
+    { name: 'allof_tool', inputSchema: {
+      type: 'object',
+      properties: { args: { type: 'object' } },
+      allOf: [{ required: ['args2'], properties: { args2: { type: 'object' } } }],
+    } },
+    { name: 'open_tool', inputSchema: {
+      type: 'object',
+      properties: { args: { type: 'object' } },
+    } },
+    { name: 'strict_tool', inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, args: { type: 'object' } },
+      required: ['name'],
+      additionalProperties: false,
     } },
   ]);
   gateway.register({ registerTool: () => undefined });
@@ -3863,6 +3886,10 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
     ['cindy', 'ghost_call'],
     ['third_party', 'call_tool'],
     ['third_party', 'exec'],
+    ['third_party', 'pattern_tool'],
+    ['third_party', 'allof_tool'],
+    ['third_party', 'open_tool'],
+    ['third_party', 'strict_tool'],
   ]) {
     await gateway.listResult({ server, tool });
   }
@@ -3951,6 +3978,46 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
   expect(calls()[6].params).toEqual({
     name: 'exec',
     arguments: { name: 'run', args2: ['--version'] },
+  });
+
+  await gateway.executeCall({
+    server: 'third_party',
+    tool: 'pattern_tool',
+    args: { args2: { value: 42 } },
+  });
+  expect(calls()[7].params).toEqual({
+    name: 'pattern_tool',
+    arguments: { args2: { value: 42 } },
+  });
+
+  await gateway.executeCall({
+    server: 'third_party',
+    tool: 'allof_tool',
+    args: { args2: { value: 42 } },
+  });
+  expect(calls()[8].params).toEqual({
+    name: 'allof_tool',
+    arguments: { args2: { value: 42 } },
+  });
+
+  await gateway.executeCall({
+    server: 'third_party',
+    tool: 'open_tool',
+    args: { args2: { value: 42 } },
+  });
+  expect(calls()[9].params).toEqual({
+    name: 'open_tool',
+    arguments: { args2: { value: 42 } },
+  });
+
+  await gateway.executeCall({
+    server: 'third_party',
+    tool: 'strict_tool',
+    args: { name: 'run', args2: { value: 42 } },
+  });
+  expect(calls()[10].params).toEqual({
+    name: 'strict_tool',
+    arguments: { name: 'run', args: { value: 42 } },
   });
 });
 
