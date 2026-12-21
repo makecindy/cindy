@@ -157,7 +157,7 @@ export function useSidebarPresentation(
     const restored = !userResize.current && ready && wasCollapsed !== null;
     if (!ready || (wasCollapsed === null && collapsed) || !resize || width <= 0 || restored || relanded
       || forcedReveal) {
-      ownsWidth.current = false;
+      if (!(restored && !collapsed)) ownsWidth.current = false;
       const autoSettled = !ready && wasCollapsed === false && !retractOnUnready;
       if (!ready && wasCollapsed === false && resize && retractOnUnready) {
         preExpandViewport.current = null;
@@ -258,10 +258,7 @@ export function useSidebarPresentation(
   }, [collapsed, ready, root, sessionKey, userToggle, retractOnUnready, tasklessRoute]);
 
   useLayoutEffect(() => {
-    if (!ready || collapsed) {
-      lastSyncedScope.current = expansionScope;
-      return;
-    }
+    if (!ready || collapsed) return;
     if (lastSyncedScope.current === expansionScope) return;
     lastSyncedScope.current = expansionScope;
     const resize = window.electronAPI.windowSidebarExpansion;

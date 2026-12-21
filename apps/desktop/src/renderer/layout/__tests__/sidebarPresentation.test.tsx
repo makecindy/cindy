@@ -442,6 +442,51 @@ it('syncs the native scope when passively restoring an open pane after a partner
   expect(resize).toHaveBeenCalledWith(0, undefined, undefined, 'default', true);
 });
 
+it('preserves native ownership on a passive restored open before revisiting the same task', async () => {
+  const resize = vi.fn(async (requested: number) => (requested > 0 ? 400 : 0));
+  window.electronAPI = { windowSidebarExpansion: resize } as never;
+  const skip = { current: false };
+  const hook = (props: { collapsed: boolean; ready?: boolean; userToggle: boolean; session: string }) =>
+    useSidebarPresentation(root, props.collapsed, props.ready ?? true, () => 400, props.userToggle, props.session,
+      false, true, false, skip);
+  const { rerender } = renderHook(hook, {
+    initialProps: { collapsed: false, ready: true, userToggle: true, session: 'partner-task' },
+  });
+  await act(async () => undefined);
+  resize.mockClear();
+  skip.current = true;
+  await act(async () => { rerender({ collapsed: true, ready: true, userToggle: false, session: 'partner-task' }); });
+  expect(resize).not.toHaveBeenCalled();
+  await act(async () => { rerender({ collapsed: false, ready: true, userToggle: false, session: 'task-b' }); });
+  await act(async () => { rerender({ collapsed: false, ready: false, userToggle: false, session: 'task-b' }); });
+  expect(resize).toHaveBeenLastCalledWith(0);
+  resize.mockClear();
+  await act(async () => { rerender({ collapsed: false, ready: true, userToggle: false, session: 'task-b' }); });
+  expect(resize).toHaveBeenCalledWith(400);
+});
+
+it('synchronizes a scope change through an intervening saved-closed task before a passive reopen', async () => {
+  const resize = vi.fn(async (requested: number) => (requested > 0 ? 400 : 0));
+  window.electronAPI = { windowSidebarExpansion: resize } as never;
+  const skip = { current: false };
+  type Props = { collapsed: boolean; userToggle: boolean; session: string; scope: 'default' | 'partner' };
+  const hook = (props: Props) =>
+    useSidebarPresentation(root, props.collapsed, true, () => 400, props.userToggle, props.session,
+      false, true, false, skip, props.scope);
+  const { rerender } = renderHook(hook, {
+    initialProps: { collapsed: false, userToggle: true, session: 'partner-task', scope: 'partner' },
+  });
+  await act(async () => undefined);
+  resize.mockClear();
+  skip.current = true;
+  await act(async () => { rerender({ collapsed: true, userToggle: false, session: 'partner-task', scope: 'partner' }); });
+  expect(resize).not.toHaveBeenCalled();
+  await act(async () => { rerender({ collapsed: true, userToggle: false, session: 'closed-task', scope: 'default' }); });
+  expect(resize).not.toHaveBeenCalled();
+  await act(async () => { rerender({ collapsed: false, userToggle: false, session: 'open-task', scope: 'default' }); });
+  expect(resize).toHaveBeenCalledWith(0, undefined, undefined, 'default', true);
+});
+
 it('keeps the standalone width when a readiness gap lands on another task passively', async () => {
   const resize = vi.fn(async (requested: number) => (requested > 0 ? 401 : 0));
   window.electronAPI = { windowSidebarExpansion: resize } as never;
