@@ -1,7 +1,7 @@
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import { CompanionAvatars, portraitFields, publicAvatar } from './companionAvatar';
-import { BOT_GROUP_CLIENT_PRIMITIVES, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
+import { BOT_GROUP_CLIENT_PRIMITIVES, formatBotMessageGroupTime, resolveTeammateStatus, isManagedBotAvatarUrl, chatApiBaseUrl, REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
 import { feedbackText, feedbackError } from './interfaceFeedback';
 import { request } from './platform';
 
@@ -353,8 +353,13 @@ export class Companions {
     const replies = room.group && !room.host && !room.thread ? this.groups.rows.get(room.id)?.topicReplies : undefined;
     room.topicReplies = replies;
     const rows = Array.from(room.messages.values(), row => {
-      const topicReplies = replies?.get(row.id);
-      return topicReplies && row.replyCount >= topicReplies.length ? { ...row, topicReplies } : row;
+      if (!replies || !(row.replyCount > 0)) return row;
+      const latest = replies.get(row.id);
+      const topicReplies = latest && row.replyCount >= latest.length ? latest.map(reply => {
+        const at = Date.parse(reply.createdAt);
+        return Number.isFinite(at) ? { ...reply, time: formatBotMessageGroupTime(at, this.app.locale) } : reply;
+      }) : [];
+      return { ...row, topicReplies };
     });
     if (!room.host || !room.group) rows.sort((a,b) => compareRoomRows(a,b,!room.group));
     this.app.show({ cloudMessages: conversationRows(rows, this.app.locale, room.group && !room.thread, !room.group), cloudOlder: !!room.before });

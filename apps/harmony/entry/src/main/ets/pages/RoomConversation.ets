@@ -163,6 +163,10 @@ export struct RoomConversation {
     const compact = !row.quote && row.title.length <= 140 && !row.title.includes('\n');
     return { left: 12, right: 12, top: compact ? 8 : 12, bottom: compact ? 8 : 12 };
   }
+  private replyFaces(reply: TopicReply): GroupMember[] {
+    const member = this.profile?.members.find((m: GroupMember) => m.id === reply.authorId);
+    return member ? [member] : [];
+  }
   private member(row: Item): Companion {
     return this.buddy.group ? this.profile?.members.find((m: GroupMember) => m.id === row.authorId) ||
       { key: row.authorId || row.id, id: row.authorId || '', host: this.buddy.host, title: row.author || '', avatar: row.author?.slice(0, 1) || '·' } : this.buddy;
@@ -327,20 +331,33 @@ export struct RoomConversation {
               }
             }
             if (row.replyCount && !this.root && !this.buddy.host) {
-              if (row.topicReplies?.length) {
-                Column({ space: 4 }) {
+              if (row.topicReplies) {
+                Column({ space: 6 }) {
+                  Text($r('app.string.room_replies', row.replyCount)).fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
                   ForEach(row.topicReplies, (reply: TopicReply) => {
-                    Text() {
-                      Span(reply.author ? reply.author + ' ' : '').fontColor($r('app.color.muted'))
-                      Span(reply.text).fontColor($r('app.color.ink'))
-                    }.fontSize(14 * this.messageScale).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-                  }, (reply: TopicReply) => reply.id + ':' + reply.author + ':' + reply.text)
-                }.id('room-topic-replies-' + row.id).width('100%').alignItems(HorizontalAlign.Start).padding({ left: 8 })
-                  .borderWidth({ left: 2 }).borderColor($r('app.color.line'))
+                    Row({ space: 6 }) {
+                      ForEach(this.replyFaces(reply), (m: GroupMember) => {
+                        CompanionAvatar({ row: m, portraitSize: 18 })
+                      }, (m: GroupMember) => companionPortraitKey(m))
+                      if (reply.author) {
+                        Text(reply.author).fontSize(14 * this.messageScale).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
+                          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '40%' })
+                      }
+                      Text(reply.text).fontSize(14 * this.messageScale).fontColor($r('app.color.ink'))
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                      if (reply.time) {
+                        Text(reply.time).fontSize(12 * this.uiScale).fontColor($r('app.color.faint')).maxLines(1).flexShrink(0)
+                          .constraintSize({ maxWidth: '30%' }).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                    }.width('100%')
+                  }, (reply: TopicReply) => [reply.id, reply.authorId, reply.author, reply.text, reply.time].join(':'))
+                }.id('room-topic-' + row.id).width('100%').alignItems(HorizontalAlign.Start).padding(10)
+                  .backgroundColor($r('app.color.chip')).borderRadius(12).accessibilityGroup(true)
+                  .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
+              } else {
+                Button($r('app.string.room_replies', row.replyCount)).fontSize(16 * this.uiScale).height(44).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
                   .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
               }
-              Button($r('app.string.room_replies', row.replyCount)).fontSize(16 * this.uiScale).height(44).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
-                .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
             }
             CompanionMessageActions({ group: true, own: row.role === 'user', text: row.title, messageId: row.id,
               showReply: !this.buddy.host && !this.root, replyEnabled: !!this.profile?.writable && !this.pending?.signature,

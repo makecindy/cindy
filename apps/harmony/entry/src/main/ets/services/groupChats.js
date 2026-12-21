@@ -80,12 +80,13 @@ export function topicReplies(messages, names) {
     const text = singleLinePreview(cloudMessageBody(message));
     if (!text) continue;
     const list = latest.get(message.threadRootId) || [];
-    list.push({ seq: BigInt(message.seq), id: message.id, author: names.get(message.authorId) || message.author?.name || '', text });
+    list.push({ seq: BigInt(message.seq), id: message.id, authorId: message.authorId, author: names.get(message.authorId) || message.author?.name || '',
+      createdAt: messageTimestamp(message.createdAt), text });
     list.sort((a, b) => a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0);
     if (list.length > 2) list.shift();
     latest.set(message.threadRootId, list);
   }
-  return new Map([...latest].map(([root, list]) => [root, list.map(({ id, author, text }) => ({ id, author, text }))]));
+  return new Map([...latest].map(([root, list]) => [root, list.map(({ seq, ...reply }) => reply)]));
 }
 
 export function unreadSequences(snapshot, self) {

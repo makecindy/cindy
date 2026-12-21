@@ -2755,7 +2755,7 @@ test('topic group main list shows the latest two snapshot replies per topic with
   const topic = { id: roomUuid(32), kind: 'group', state: 'joined', name: 'Topics', head: '7', revision: 1, created_at: '2026-01-01' };
   const plain = { ...topic, id: roomUuid(33), name: 'Plain', head: '3' };
   const members = [{ id: bot, kind: 'bot', state: 'joined', name: 'Editor' }, { id: self, kind: 'human', state: 'joined', name: 'Me', role: 'owner' }];
-  const rootA = { ...roomMessage(1, bot, 0), replyCount: 4 }, rootC = { ...roomMessage(5, bot, 5), replyCount: 2 };
+  const rootA = { ...roomMessage(1, bot, 0), replyCount: 4 }, rootC = { ...roomMessage(5, bot, 5), replyCount: 2 }, rootD = roomMessage(9, bot, 9);
   const reply = (n, author, text, extra) => ({ ...roomMessage(n, author, n, [{ type: 'text', text }]), threadRootId: rootA.id, ...extra });
   let topicMessages = [rootA, reply(4, self, 'r4\nnext line'), reply(2, bot, 'r2'), reply(3, bot, 'r3'), reply(6, bot, 'secret', { deleted: true }), reply(7, bot, 'joined', { origin: 'system' }), rootC];
   let mode = 'topic';
@@ -2769,7 +2769,7 @@ test('topic group main list shows the latest two snapshot replies per topic with
     if (path === '/conversations?limit=100') return [topic, plain];
     if (path === '/conversations/' + topic.id + '/snapshot') return { room: { ...topic, chat_mode: mode }, members, messages: topicMessages };
     if (path === '/conversations/' + plain.id + '/snapshot') return { room: plain, members, messages: [{ ...roomMessage(2, bot, 1), replyCount: 1 }, reply(3, bot, 'plain reply')] };
-    if (path === '/conversations/' + topic.id + '/messages?limit=100') return [rootC, rootA];
+    if (path === '/conversations/' + topic.id + '/messages?limit=100') return [rootD, rootC, rootA];
     if (path === '/conversations/' + topic.id + '/messages?limit=100&threadRootId=' + rootA.id) return threadPage;
     if (path === '/conversations/' + plain.id + '/messages?limit=100') return [{ ...roomMessage(2, bot, 1), replyCount: 1 }];
     if (path.endsWith('/executions')) return [];
@@ -2783,13 +2783,16 @@ test('topic group main list shows the latest two snapshot replies per topic with
   assert.ok(app.state.cloudMessages.every(row => !row.topicReplies));
   await app.openCompanion(key(topic.id));
   const shown = () => app.state.cloudMessages.map(row => [row.id, row.replyCount, row.topicReplies?.map(r => r.author + ':' + r.text)]);
-  assert.deepEqual(shown(), [[rootA.id, 4, ['Editor:r3', me + ':r4 next line']], [rootC.id, 2, undefined]]);
+  assert.deepEqual(shown(), [[rootA.id, 4, ['Editor:r3', me + ':r4 next line']], [rootC.id, 2, []], [rootD.id, 0, undefined]]);
+  assert.deepEqual(app.state.cloudMessages[0].topicReplies.map(r => r.authorId), [bot, self]);
+  assert.ok(app.state.cloudMessages[0].topicReplies.every(r => /\d{2}:\d{2}/.test(r.time)));
   assert.ok(!JSON.stringify(app.state).includes('secret'));
   const messageReads = reads.get('/conversations/' + topic.id + '/messages?limit=100');
   topic.head = '8';
-  topicMessages = [...topicMessages, reply(8, bot, 'r8')];
+  topicMessages = [...topicMessages, reply(8, bot, 'r8', { createdAt: undefined })];
   await app.refreshCompanions();
   assert.deepEqual(shown()[0][2], [me + ':r4 next line', 'Editor:r8']);
+  assert.deepEqual(app.state.cloudMessages[0].topicReplies.map(r => 'time' in r), [true, false]);
   assert.equal(reads.get('/conversations/' + topic.id + '/messages?limit=100'), messageReads);
   const snapshots = reads.get('/conversations/' + topic.id + '/snapshot'), before = app.state.cloudMessages;
   await app.refreshCompanions();
@@ -2803,11 +2806,11 @@ test('topic group main list shows the latest two snapshot replies per topic with
   await app.openRoomThread(rootA.id);
   assert.ok(app.closeRoomThread());
   await until(() => !app.state.cloudLoading);
-  assert.equal(shown()[0][2], undefined);
+  assert.deepEqual(shown()[0][2], []);
   assert.equal(reads.get('/conversations/' + topic.id + '/snapshot'), snapshots);
   topic.head = '9'; mode = 'standard';
   await app.refreshCompanions();
-  assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined]]);
+  assert.deepEqual(shown(), [[rootA.id, 4, undefined], [rootC.id, 2, undefined], [rootD.id, 0, undefined]]);
 });
 
 test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
