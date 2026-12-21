@@ -3343,6 +3343,123 @@ describe('remote automatic reports during sleep', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['device-ready', 'fallback-timer'] as const)(
+    'resumes a manual input waiting on RemoteAccountReadUnavailable behind a deferred remote report (%s)',
+    async trigger => {
+      vi.useFakeTimers();
+      try {
+        const h = setup();
+        const sid = `sleep-account-wait-${trigger}`;
+        const dispatched = trackDispatches(h);
+        await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+        h.sendToAgent.mockRejectedValueOnce(new RemoteAccountReadUnavailable('peer-a', new Error('timeout')));
+        const manual = makeItem('manual', 'hello');
+        await h.coordinator.enqueue(
+          sid,
+          { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+          { manualUiSend: true },
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.coordinator.getProjection(sid)).toMatchObject({
+          error: null,
+          pendingQueue: [
+            { clientId: 'report' },
+            { clientId: 'manual', waitingForRemoteAccount: true },
+          ],
+        });
+        if (trigger === 'device-ready') {
+          h.coordinator.onRemoteAccountDeviceReady('peer-a');
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          await vi.advanceTimersByTimeAsync(10_000);
+        }
+        await dispatched.next('manual');
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+        expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['manual']);
+        expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['report']);
+        finishTurn(h, sid);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+        h.wake();
+        await vi.advanceTimersByTimeAsync(0);
+        await dispatched.next('report');
+        expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['report']);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('clears a displaced RemoteAccountReadUnavailable wait when waking unblocks an earlier deferred report', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = setup();
+      const sid = 'sleep-account-wait-wake';
+      const dispatched = trackDispatches(h);
+      await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+      h.sendToAgent.mockRejectedValueOnce(new RemoteAccountReadUnavailable('peer-a', new Error('timeout')));
+      const manual = makeItem('manual', 'hello');
+      await h.coordinator.enqueue(
+        sid,
+        { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+        { manualUiSend: true },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: null,
+        pendingQueue: [
+          { clientId: 'report' },
+          { clientId: 'manual', waitingForRemoteAccount: true },
+        ],
+      });
+      h.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      await dispatched.next('report');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['report']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([
+        expect.objectContaining({ clientId: 'manual' }),
+      ]);
+      expect(h.coordinator.getProjection(sid).pendingQueue[0]?.waitingForRemoteAccount).toBeUndefined();
+      finishTurn(h, sid);
+      await vi.advanceTimersByTimeAsync(0);
+      await dispatched.next('manual');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['manual']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drains an unblocked report when wake fires while a manual input behind it fails with RemoteAccountReadUnavailable', async () => {
+    const h = setup();
+    const sid = 'sleep-account-wait-inflight-wake';
+    const dispatched = trackDispatches(h);
+    await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>(resolve => { markFirstStarted = resolve; });
+    let rejectFirst!: (error: Error) => void;
+    h.sendToAgent.mockImplementationOnce(() => {
+      markFirstStarted();
+      return new Promise((_resolve, reject) => { rejectFirst = reject; });
+    });
+    const manual = makeItem('manual', 'hello');
+    await h.coordinator.enqueue(
+      sid,
+      { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+      { manualUiSend: true },
+    );
+    await firstStarted;
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.wake();
+    rejectFirst(new RemoteAccountReadUnavailable('peer-a', new Error('timeout')));
+    await dispatched.next('report');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['report']);
+    finishTurn(h, sid);
+    await dispatched.next('manual');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['manual']);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
 });
 
 function createHarness(opts?: {

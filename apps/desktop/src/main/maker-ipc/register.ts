@@ -25807,13 +25807,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
+    sendToSessionHint: confirmedSendToSessionHint,
+    sessionReadHint: confirmedSessionReadHint,
     remoteAutoBridgeWake: {
       shouldDefer: (sessionId, item) =>
         shouldDeferRemoteAutoBridge(maker.getSession(sessionId) ?? item.createOpts),
       subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake,
     },
-    sendToSessionHint: confirmedSendToSessionHint,
-    sessionReadHint: confirmedSessionReadHint,
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
       try {
