@@ -135,9 +135,10 @@ it('does not use the former device row while the confirmed origin has no snapsho
 function installSessionViewApi(local?: {
   platform: string;
   row: Session;
-  detail: Promise<Session>;
-  message: { id: string; sessionId: string; clientId: string; role: string; content: string | Record<string, unknown>; createdAt: string };
   projection?: Partial<AgentInputProjection>;
+  sdkError?: string;
+  detail: Promise<Session>;
+  message: { id: string; sessionId: string; clientId: string; role: string; content: string; createdAt: string };
 }) {
   type PatchListener = Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0];
   const listeners = new Set<PatchListener>();
@@ -149,6 +150,8 @@ function installSessionViewApi(local?: {
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: () => {} });
   Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
   Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
+  const storedMessage = local?.sdkError === undefined ? local?.message
+    : { ...local.message, content: { message: local.message.content, sdkError: local.sdkError } };
   const projection = (): AgentInputProjection => ({ sessionId: local?.row.id ?? 'migrated-canonical', turnInProgress: false,
     pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
     queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null,
@@ -203,7 +206,7 @@ function installSessionViewApi(local?: {
         listeners.add(listener);
         return () => listeners.delete(listener);
       } },
-      subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe }, messages: { list: async () => local ? [local.message] : [] },
+      subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe }, messages: { list: async () => storedMessage ? [storedMessage] : [] },
       recentWorkdirs: { list: async () => [], onChanged: unsubscribe }, projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: { listWorkersByLead: async () => [], getByLeadSession: async () => null } },
   });
@@ -261,8 +264,8 @@ it.each([true, false])('restores Pi diagnostics only for a matching projected er
   const savedError = '400: ' + explanation;
   const error = matches ? savedError : '400: Input dispatch failed';
   const sdkError = '400 ' + JSON.stringify({ error: { message: explanation, code: 'body_limit', param: 'images' }, request_id: 'req_restored' });
-  const message = { id: 'stored', sessionId: row.id, clientId: 'error-row', role: 'error', content: { message: savedError, sdkError }, createdAt: row.createdAt };
-  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message,
+  const message = { id: 'stored', sessionId: row.id, clientId: 'error-row', role: 'error', content: savedError, createdAt: row.createdAt };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message, sdkError,
     projection: { error, errorPersistId: message.clientId, errorInstanceId: 'restored-instance' } });
   const prefill = vi.spyOn(diagnosis, 'prefillErrorDiagnosisDraft').mockReturnValue({ workspacePrompt: 'dialogue' });
   sessionsStore.reset();
