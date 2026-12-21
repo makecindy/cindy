@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
+import { createProviderShareAliasApi, type ProviderShareAliasPorts } from '../../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
+import { agentNetShareOriginKey } from './agentNetShareRoutesCore.js';
 import { admitProviderShareCommand } from '../../../../desktop/src/main/device-link/providerShareCommandsCore.js';
 import {
   createProviderShareLink,
@@ -25,6 +29,11 @@ export const PROVIDER_SHARE_OWNER_WRITE_HOST_NOTES = {
   issuedLink: '桌面在 create-link 后登记剪贴板文本，Host 没有剪贴板；第 7 单切换时由桌面客户端在收到结果后登记。',
   ownedChanged: 'Host 上的属主变更推送由 providerGuestCatalog 在提交后统一调用 changed 发出，这里不重复发送。',
   committedCleanup: '与桌面 executeProviderShareManagementCommand 一致：服务器写成功后的就地收回和刷新只核对属主运行时，不再要求发起方仍在；发起方、写入租约和路由在每次发服务器请求前都核对一次（准入总要 await，哪怕 revoke-link 不刷新也会让出），并随请求交给 Host 服务器客户端在真正发出那一刻（令牌刷新、出站排队之后）再核对一次；create-link 的检查同时用于取身份卡之后和建链请求发出前；回包前再核对一次。',
+  encryptedLink: 'create-link 直接调用 4c-1 共享 Core createProviderShareAliasApi（O2），端口由 Host 别名库 providerShareAliasPorts 给出：有已选路由时建 v2/v3 加密链接，invitations 别名按其 addAlias 先读最新路由再合并写入；旧路由也要身份卡，所以没有 ownerLinks 端口时一律拒绝。',
+  vaultPrefetch: 'O2 会在 Host 保险库写 provider-share 路由；#23084 合入后保险库读盘不再依赖成员预取，未固定成员的明文 HTTP 中继在发请求和写盘时报 AGENT_NET_SHARING_MEMBER_UNAVAILABLE。',
+  aliasAfterServer: '加密链接在服务器建好后才写保险库；这时 hold 或换号会让 remember* 拒绝，回包报错，服务器上的链接留给属主撤回，与其他写操作失败时一致。',
+  linkRouteStable: '路由按完整来源比对（版本、区域、服务器、网络、根公钥、宿主设备、类型和资源），同版本换中继也算变化；取身份卡期间已选路由或 Agent-Net 状态变化时，别名 API 的 scope 核对会以 ProviderShareScopeChangedError 拒绝，与桌面 scope 里 agentNetSelectionKey 变化时一致，不签出与当前路由不符的链接；发请求那一刻的核对也包含这一项。',
+  linkDispatchCheck: 'create-link 把发起方、写入租约、属主运行时和路由稳定的核对合成一个检查，既交给别名 API 在取身份卡之后核对，也交给 ownerLinks.aliasPorts(check)。装配时这个 check 要传给 createHostAgentNetShareRoutes 的 check（Agent-Net 请求在 fetch 发出前核对、读写保险库前核对），并绑定到旧路由 legacy.createLink 调用 Host 写 API createLink(input, check)，在服务器客户端真正发出前再核对一次。aliasPorts 每次调用都要用这次的 check 新建别名库实例，不能复用构造时固定了 check 的实例；agentNet.selectedRoute 和 aliasPorts 的 selectedRoute 要接同一个来源。',
 } as const;
 
 export interface ProviderShareOwnerWriteRuntime {
@@ -41,7 +50,6 @@ export interface ProviderShareOwnerWriteRuntime {
 type WithDispatchCheck<F> = F extends (...args: infer A) => infer R ? (...args: [...A, beforeDispatch: () => void]) => R : never;
 
 export interface ProviderShareOwnerWriteApi {
-  createLink: ProviderShareCreateLinkPorts['createLink'];
   revokeLink: WithDispatchCheck<ProviderShareOwnerWritePorts['revokeLink']>;
   approve: WithDispatchCheck<ProviderShareOwnerWritePorts['approve']>;
   reject: WithDispatchCheck<ProviderShareOwnerWritePorts['reject']>;
@@ -57,6 +65,11 @@ export interface ProviderShareOwnerAgentNet {
   alias(category: ProviderShareAliasCategory, id: string): unknown;
 }
 
+export interface ProviderShareOwnerLinkRoutes {
+  aliasPorts(check: () => void): ProviderShareAliasPorts;
+  linkFor(route: AgentNetSharingRoute, invitation: string): string;
+}
+
 export type ProviderShareOwnerLinkSources = Pick<ProviderShareCreateLinkPorts,
   'remoteControlEnabled' | 'remoteInvocationAllowed' | 'pluginEngineOffered' | 'pluginEngineView' | 'listProviders' | 'deviceId' | 'linkFor'>;
 
@@ -65,6 +78,7 @@ export interface ProviderShareOwnerWriteLocalSources {
   api?: ProviderShareOwnerWriteApi;
   agentNet?: ProviderShareOwnerAgentNet;
   link?: ProviderShareOwnerLinkSources;
+  ownerLinks?: ProviderShareOwnerLinkRoutes;
   approvalWindows?: { clearRequestQuiet(providerId: string): Promise<void> };
   memberNotes?: { set(memberId: string, note: string, assertCurrent: () => void): Promise<void> };
   captureOwner(): () => void;
@@ -73,6 +87,10 @@ export interface ProviderShareOwnerWriteLocalSources {
 
 function unavailable(message: string): never {
   throwIpcError('PRECONDITION_FAILED', message);
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
 }
 
 function unsupported(): never {
@@ -99,15 +117,27 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
   const requireLink = () => sources.link ?? unavailable('Provider share links are unavailable on this computer');
   const requireWindows = () => sources.approvalWindows ?? unavailable('Provider share approval windows are unavailable on this computer');
   const requireNotes = () => sources.memberNotes ?? unavailable('Provider share member notes are unavailable on this computer');
+  const requireOwnerLinks = () => sources.ownerLinks ?? unsupported();
+
+  function linkRoute(): AgentNetSharingRoute | null {
+    const agentNet = requireAgentNet();
+    const route = agentNet.selectedRoute() as AgentNetSharingRoute | null;
+    if (route) { requireOwnerLinks(); return route; }
+    if (!agentNet.allowsLegacy()) unsupported();
+    if (agentNet.active()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Agent-Net is not ready');
+    if (!sources.ownerLinks) unavailable('Provider share identity cards are unavailable on this computer');
+    return null;
+  }
+
+  const routeKey = (route: AgentNetSharingRoute | null) => route
+    ? JSON.stringify([agentNetShareOriginKey(route), route.hostDeviceId ?? null, route.kind ?? null, route.resourceId])
+    : '';
 
   function legacyOnly(command: ProviderShareOwnerWriteCommand) {
     if (!SERVER_ACTIONS.has(command.action)) return;
+    if (command.action === 'create-link') { linkRoute(); return; }
     const agentNet = requireAgentNet();
     if (!agentNet.allowsLegacy()) unsupported();
-    if (command.action === 'create-link') {
-      if (agentNet.active() || agentNet.selectedRoute()) unsupported();
-      return;
-    }
     const target = aliasTarget(command);
     if (target && agentNet.alias(...target)) unsupported();
   }
@@ -135,10 +165,22 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
         pluginEngineView: providerId => link.pluginEngineView(providerId),
         listProviders: () => link.listProviders(),
         deviceId: () => link.deviceId(),
-        createLink: (input, check) => server().createLink(input, () => { check?.(); beforeSend(); }),
+        createLink: (input, check) => {
+          const links = requireOwnerLinks();
+          const chosen = routeKey(linkRoute());
+          const beforeDispatch = () => {
+            check?.();
+            beforeSend();
+            if (routeKey(linkRoute()) !== chosen) unsupported();
+          };
+          return createProviderShareAliasApi(links.aliasPorts(beforeDispatch)).createLink(input, beforeDispatch);
+        },
         markActive: () => owner.markActive(),
         refresh,
-        linkFor: invitation => link.linkFor(invitation),
+        linkFor: invitation => {
+          const aliased = requireAgentNet().alias('invitations', sha256Hex(invitation)) as AgentNetSharingRoute | null;
+          return aliased ? requireOwnerLinks().linkFor(aliased, invitation) : link.linkFor(invitation);
+        },
       };
     };
     return {

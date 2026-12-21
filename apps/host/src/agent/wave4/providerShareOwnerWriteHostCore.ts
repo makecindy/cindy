@@ -7,7 +7,10 @@ import { RequestNotSentError } from '../../../../desktop/src/main/serverApiClien
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { createHostServerApi } from '../../server-api.js';
 import type { ShareOwnerHandle } from './providerShareLifecycleCore.js';
+import type { ProviderShareCreateLinkPorts } from '../../../../desktop/src/main/device-link/providerShareOwnerWriteCore.js';
 import type { ProviderShareOwnerWriteApi, ProviderShareOwnerWriteRuntime } from './providerShareOwnerWriteLocalCore.js';
+
+export type HostProviderShareOwnerWriteApi = ProviderShareOwnerWriteApi & { createLink: ProviderShareCreateLinkPorts['createLink'] };
 
 export const PROVIDER_SHARE_OWNER_WRITE_HOST_CORE_NOTES = {
   legacyOnly: '这里只有服务器旧路由；Agent-Net 路由、别名和加密专用由 providerShareOwnerWriteLocalCore 的 agentNet 端口拦下，4c-1 合入后再接。',
@@ -37,7 +40,7 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export function createHostProviderShareOwnerWriteApi(net: HostProviderShareOwnerWriteNetwork): ProviderShareOwnerWriteApi {
+export function createHostProviderShareOwnerWriteApi(net: HostProviderShareOwnerWriteNetwork): HostProviderShareOwnerWriteApi {
   const captureScope = () => {
     const key = net.ownerScopeKey(), endpoint = net.endpoint(), hold = net.profileHoldGeneration();
     return {

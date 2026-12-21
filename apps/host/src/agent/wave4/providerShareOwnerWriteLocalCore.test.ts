@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ProviderShareScopeChangedError, type ProviderShareApi } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
+import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 import {
   createProviderShareOwnerWriteLocal,
@@ -26,6 +29,10 @@ function throwIpcErrorForTest(code: string): never {
   throw Object.assign(new Error('caller closed'), { code });
 }
 
+function sha(value: string) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
 function code(expected: string) {
   return (error: { code?: string }) => error.code === expected;
 }
@@ -43,11 +50,11 @@ function harness(overrides: Partial<ProviderShareOwnerWriteLocalSources> = {}, r
     applyMemberChange: (id, status, proof) => { calls.push(`apply-member:${id}:${status}:${proof ? 'proof' : 'none'}`); },
     ...runtime,
   };
-  const state = { owner: owner as ProviderShareOwnerWriteRuntime | null, active: false, legacy: true, selected: null as unknown, aliases: new Set<string>() };
+  const state = { owner: owner as ProviderShareOwnerWriteRuntime | null, active: false, legacy: true, selected: null as unknown, aliases: new Set<string>(),
+    stored: new Map<string, AgentNetSharingRoute>(), invitations: [] as string[] };
   const sources: ProviderShareOwnerWriteLocalSources = {
     owner: () => state.owner,
     api: {
-      createLink: async input => { calls.push(`api:create:${input.providerLabel}`); return { invitation: 'inv', expiresAt: '2026-12-22T00:00:00.000Z', linkId: 'l1' }; },
       revokeLink: async id => { calls.push(`api:revoke:${id.slice(0, 4)}`); return {}; },
       approve: async id => { calls.push(`api:approve:${id}`); return {}; },
       reject: async id => { calls.push(`api:reject:${id}`); return {}; },
@@ -57,7 +64,8 @@ function harness(overrides: Partial<ProviderShareOwnerWriteLocalSources> = {}, r
       active: () => state.active,
       allowsLegacy: () => state.legacy,
       selectedRoute: () => state.selected,
-      alias: (category, id) => state.aliases.has(`${category}:${id}`) ? { category } : null,
+      alias: (category, id) => [...state.stored.values()].find(route => route.aliases?.[category]?.includes(id))
+        ?? (state.aliases.has(`${category}:${id}`) ? { category } : null),
     },
     link: {
       remoteControlEnabled: () => true,
@@ -67,6 +75,44 @@ function harness(overrides: Partial<ProviderShareOwnerWriteLocalSources> = {}, r
       listProviders: async () => [provider],
       deviceId: () => 'device-1',
       linkFor: invitation => `https://share.example/${invitation}`,
+    },
+    ownerLinks: {
+      aliasPorts: check => ({
+        legacy: { createLink: async input => {
+          calls.push(`api:create:${input.providerLabel}:${input.identityCard}`);
+          return { invitation: 'inv', expiresAt: '2026-12-22T00:00:00.000Z', linkId: 'l1' };
+        } } as Partial<ProviderShareApi> as ProviderShareApi,
+        scoped: route => ({ createLink: async input => {
+          calls.push(`route:create:v${route.v}:${input.providerLabel}:${input.identityCard}`);
+          const invitation = state.invitations.shift() ?? 'enc-inv';
+          return { shareId: 'share-9', invitation, expiresAt: '2026-12-22T00:00:00.000Z', linkId: sha(invitation) };
+        } }) as Partial<ProviderShareApi> as ProviderShareApi,
+        active: () => state.active,
+        allowsLegacy: () => state.legacy,
+        selectedRoute: () => state.selected as AgentNetSharingRoute | null,
+        alias: () => { throw new Error('unused'); },
+        route: resourceId => state.stored.get(resourceId) ?? null,
+        rememberService: route => { check(); calls.push(`service:v${route.v}`); },
+        rememberHost: (resourceId, route) => {
+          check();
+          calls.push(`host:${resourceId}:v${route.v}`);
+          state.stored.set(resourceId, { ...route, resourceId, aliases: state.stored.get(resourceId)?.aliases });
+        },
+        rememberAliases: (route, aliases) => {
+          check();
+          calls.push(`aliases:${route.resourceId}:${aliases.invitations?.join(',')}`);
+          state.stored.set(route.resourceId, { ...route, aliases: { ...route.aliases, ...aliases } });
+        },
+        rememberGuest: () => { throw new Error('unused'); },
+        retireGuest: () => { throw new Error('unused'); },
+        forgetMember: () => { throw new Error('unused'); },
+        captureMemberCommit: () => { throw new Error('unused'); },
+        identityCard: async (purpose, nonce) => { check(); calls.push(`card:${purpose}:${nonce.slice(0, 8)}`); return 'card-legacy'; },
+        deviceId: () => 'device-1',
+        sha256Hex: sha,
+        captureScope: () => ({ isCurrent: () => { try { check(); return true; } catch { return false; } } }),
+      }),
+      linkFor: (route, invitation) => `agent-net://${route.resourceId}/${invitation}`,
     },
     approvalWindows: { clearRequestQuiet: async providerId => { calls.push(`quiet:${providerId}`); } },
     memberNotes: { set: async (memberId, note, check) => { check(); calls.push(`note:${memberId}:${note}`); } },
@@ -130,8 +176,6 @@ test('missing sources refuse before any server or local write', async () => {
 
 test('Agent-Net routes, aliases and encrypted-only policy refuse instead of falling back to the legacy server', async () => {
   const setups: Array<[(state: ReturnType<typeof harness>['state']) => void, Record<string, unknown>]> = [
-    [state => { state.active = true; }, { action: 'create-link', providerId: 'openai' }],
-    [state => { state.selected = { v: 3 }; }, { action: 'create-link', providerId: 'openai' }],
     [state => { state.legacy = false; }, { action: 'create-link', providerId: 'openai' }],
     [state => { state.aliases.add(`invitations:${linkId}`); }, { action: 'revoke-link', linkId }],
     [state => { state.aliases.add('requests:r1'); }, { action: 'approve', requestId: 'r1' }],
@@ -170,30 +214,23 @@ test('an Agent-Net route that appears during the admission refresh, provider lis
     await assert.rejects(commit(f.local, raw), code('UNSUPPORTED_CAPABILITY'), JSON.stringify(raw));
     assert.ok(!f.calls.some(call => call.startsWith('api:')), JSON.stringify(raw));
   }
-  for (const appear of [(state: ReturnType<typeof harness>['state']) => { state.active = true; }, (state: ReturnType<typeof harness>['state']) => { state.selected = { v: 3 }; }]) {
-    let state: ReturnType<typeof harness>['state'] | undefined;
-    const f = harness({ link: {
-      remoteControlEnabled: () => true, remoteInvocationAllowed: () => true, pluginEngineOffered: () => false, pluginEngineView: () => undefined,
-      listProviders: async () => { appear(state!); return [provider]; }, deviceId: () => 'device-1', linkFor: invitation => invitation,
+  const changes: Array<[string, (state: ReturnType<typeof harness>['state']) => void]> = [
+    ['agent-net became active', state => { state.active = true; }],
+    ['route selected', state => { state.selected = { v: 2, resourceId: 'share-late' }; }],
+  ];
+  for (const [label, appear] of changes) {
+    const base = harness();
+    let late: ReturnType<typeof harness> | undefined;
+    late = harness({ ownerLinks: {
+      aliasPorts: check => ({ ...base.sources.ownerLinks!.aliasPorts(check), identityCard: async () => {
+        await Promise.resolve();
+        appear(late!.state);
+        return 'card-legacy';
+      } }),
+      linkFor: base.sources.ownerLinks!.linkFor,
     } });
-    state = f.state;
-    await assert.rejects(commit(f.local, { action: 'create-link', providerId: 'openai' }), code('UNSUPPORTED_CAPABILITY'));
-    assert.ok(!f.calls.some(call => call.startsWith('api:')));
-    let cardState: ReturnType<typeof harness>['state'] | undefined;
-    const card = harness();
-    cardState = card.state;
-    const posted: string[] = [];
-    const api = { ...card.sources.api!, createLink: async (input: { providerLabel: string }, check?: () => void) => {
-      await Promise.resolve();
-      appear(cardState!);
-      check?.();
-      posted.push(input.providerLabel);
-      return { invitation: 'inv', expiresAt: '2026-12-22T00:00:00.000Z', linkId: 'l1' };
-    } };
-    const late = harness({ api: api as typeof card.sources.api });
-    cardState = late.state;
-    await assert.rejects(commit(late.local, { action: 'create-link', providerId: 'openai' }), code('UNSUPPORTED_CAPABILITY'));
-    assert.deepEqual(posted, []);
+    await assert.rejects(commit(late.local, { action: 'create-link', providerId: 'openai' }), ProviderShareScopeChangedError, label);
+    assert.ok(!base.calls.some(call => call.startsWith('api:create') || call.startsWith('route:create')), label);
   }
 });
 
@@ -226,16 +263,50 @@ test('every server write hands the caller, lease and route check to the dispatch
   ] as Array<Record<string, unknown>>) {
     let gone = false;
     const dispatch = (label: string, check?: () => void) => { gone = true; check?.(); return label; };
+    const links = harness().sources.ownerLinks!;
     const f = harness({ api: {
-      createLink: async (_input, check) => { throw new Error(dispatch('create-link sent', check)); },
       revokeLink: async (_id, check) => { throw new Error(dispatch('revoke sent', check)); },
       approve: async (_id, check) => { throw new Error(dispatch('approve sent', check)); },
       reject: async (_id, check) => { throw new Error(dispatch('reject sent', check)); },
       setMember: async (_id, _status, check) => { throw new Error(dispatch('member sent', check)); },
-    } });
+    }, ownerLinks: { ...links, aliasPorts: check => ({
+      ...links.aliasPorts(() => undefined),
+      legacy: { createLink: async () => { throw new Error(dispatch('create-link sent', check)); } } as Partial<ProviderShareApi> as ProviderShareApi,
+    }) } });
     await assert.rejects(commit(f.local, raw, () => { if (gone) throwIpcErrorForTest('PRECONDITION_FAILED'); }),
       code('PRECONDITION_FAILED'), JSON.stringify(raw));
   }
+});
+
+test('switching to another relay of the same version while the identity card is fetched does not sign a link for the old relay', async () => {
+  const relay = (server: string) => ({ v: 2, kind: 'provider-share', resourceId: '', server, networkId: 'n', rootPublicKey: 'k' });
+  const base = harness();
+  let late: ReturnType<typeof harness> | undefined;
+  late = harness({ ownerLinks: {
+    aliasPorts: check => ({ ...base.sources.ownerLinks!.aliasPorts(check), identityCard: async () => {
+      await Promise.resolve();
+      late!.state.selected = base.state.selected = relay('https://relay-b.example');
+      return 'card-v2';
+    } }),
+    linkFor: base.sources.ownerLinks!.linkFor,
+  } });
+  late.state.selected = base.state.selected = relay('https://relay-a.example');
+  await assert.rejects(commit(late.local, { action: 'create-link', providerId: 'openai' }), ProviderShareScopeChangedError);
+  assert.ok(!base.calls.some(call => call.startsWith('service:') || call.startsWith('route:create') || call.startsWith('api:create')), base.calls.join());
+});
+
+test('an encrypted create-link hands the caller, lease and route check to the Agent-Net dispatch', async () => {
+  let gone = false;
+  const base = harness();
+  const links = base.sources.ownerLinks!;
+  const f = harness({ ownerLinks: { ...links, aliasPorts: check => ({
+    ...links.aliasPorts(() => undefined),
+    scoped: () => ({ createLink: async () => { gone = true; check(); throw new Error('encrypted create-link sent'); } }) as Partial<ProviderShareApi> as ProviderShareApi,
+    rememberService: () => undefined,
+  }) } });
+  f.state.selected = base.state.selected = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  await assert.rejects(commit(f.local, { action: 'create-link', providerId: 'openai' }, () => { if (gone) throwIpcErrorForTest('PRECONDITION_FAILED'); }),
+    code('PRECONDITION_FAILED'));
 });
 
 test('approve admits against a refreshed complete snapshot, then writes, applies and refreshes in the desktop order', async () => {
@@ -254,13 +325,84 @@ test('create-link labels the provider, clears the quiet window and returns the s
   const { local, calls } = harness();
   const created = await commit(local, { action: 'create-link', providerId: 'openai' });
   assert.deepEqual(created, { link: 'https://share.example/inv', expiresAt: '2026-12-22T00:00:00.000Z', linkId: 'l1' });
-  assert.deepEqual(calls, ['api:create:OpenAI', 'active', 'refresh:link', 'quiet:openai']);
+  assert.deepEqual(calls, [`card:share-link:${sha('device-1:openai').slice(0, 8)}`, 'api:create:OpenAI:card-legacy', 'active', 'refresh:link', 'quiet:openai']);
   const off = harness({ link: {
     remoteControlEnabled: () => false, remoteInvocationAllowed: () => true, pluginEngineOffered: () => false, pluginEngineView: () => undefined,
     listProviders: async () => [provider], deviceId: () => 'device-1', linkFor: invitation => invitation,
   } });
   await assert.rejects(commit(off.local, { action: 'create-link', providerId: 'openai' }), code('PRECONDITION_FAILED'));
   assert.deepEqual(off.calls, []);
+});
+
+test('with a selected Agent-Net route create-link makes an encrypted link and records the invitation alias (O2)', async () => {
+  const { local, calls, state } = harness();
+  state.selected = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  state.legacy = false;
+  const created = await commit(local, { action: 'create-link', providerId: 'openai' });
+  assert.deepEqual(created, { link: 'agent-net://share-9/enc-inv', expiresAt: '2026-12-22T00:00:00.000Z', linkId: sha('enc-inv') });
+  assert.deepEqual(calls, [
+    'service:v3',
+    'route:create:v3:OpenAI:private-device',
+    'host:share-9:v3',
+    `aliases:share-9:${sha('enc-inv')}`,
+    'active', 'refresh:link', 'quiet:openai',
+  ]);
+});
+
+test('a second encrypted link for the same share keeps the first invitation alias, so revoking it never falls back to the legacy server', async () => {
+  const { local, calls, state } = harness();
+  state.selected = { v: 2, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  state.invitations = ['enc-1', 'enc-2'];
+  await commit(local, { action: 'create-link', providerId: 'openai' });
+  await commit(local, { action: 'create-link', providerId: 'openai' });
+  assert.deepEqual(state.stored.get('share-9')?.aliases?.invitations, [sha('enc-1'), sha('enc-2')]);
+  assert.ok(calls.includes(`aliases:share-9:${sha('enc-1')},${sha('enc-2')}`));
+  state.invitations = ['enc-1'];
+  await commit(local, { action: 'create-link', providerId: 'openai' });
+  assert.deepEqual(state.stored.get('share-9')?.aliases?.invitations, [sha('enc-1'), sha('enc-2')]);
+  calls.length = 0;
+  await assert.rejects(local(registration, 'revoke-link')!.prepare({ action: 'revoke-link', linkId: sha('enc-1') }, scope), code('UNSUPPORTED_CAPABILITY'));
+  assert.deepEqual(calls, []);
+});
+
+test('create-link refuses rather than guessing when Agent-Net is not ready or link routes are missing', async () => {
+  const notReady = harness();
+  notReady.state.active = true;
+  await assert.rejects(notReady.local(registration, 'create-link')!.prepare({ action: 'create-link', providerId: 'openai' }, scope), code('DEVICE_LINK_NOT_CONNECTED'));
+  const noRoutes = harness({ ownerLinks: undefined });
+  noRoutes.state.selected = { v: 2 };
+  await assert.rejects(noRoutes.local(registration, 'create-link')!.prepare({ action: 'create-link', providerId: 'openai' }, scope), code('UNSUPPORTED_CAPABILITY'));
+  const noCards = harness({ ownerLinks: undefined });
+  await assert.rejects(noCards.local(registration, 'create-link')!.prepare({ action: 'create-link', providerId: 'openai' }, scope), code('PRECONDITION_FAILED'));
+  const late = harness();
+  const prepared = await late.local(registration, 'create-link')!.prepare({ action: 'create-link', providerId: 'openai' }, scope);
+  late.state.active = true;
+  assert.ok('commit' in prepared);
+  await assert.rejects(prepared.commit(() => undefined), code('DEVICE_LINK_NOT_CONNECTED'));
+  for (const run of [notReady, noRoutes, noCards, late]) assert.deepEqual(run.calls, []);
+  const lockedWhileListing = harness({ link: {
+    remoteControlEnabled: () => true, remoteInvocationAllowed: () => true, pluginEngineOffered: () => false, pluginEngineView: () => undefined,
+    deviceId: () => 'device-1', linkFor: invitation => invitation,
+    listProviders: async () => { lockedWhileListing.state.legacy = false; return [provider]; },
+  } });
+  await assert.rejects(commit(lockedWhileListing.local, { action: 'create-link', providerId: 'openai' }), code('UNSUPPORTED_CAPABILITY'));
+  assert.equal(lockedWhileListing.calls.some(call => call.startsWith('api:') || call.startsWith('card:')), false);
+});
+
+test('a v2 route signs with the device identity card, and a stale scope after the card stops before the server creates a link', async () => {
+  const signed = harness();
+  signed.state.selected = { v: 2, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  await commit(signed.local, { action: 'create-link', providerId: 'openai' });
+  assert.deepEqual(signed.calls.slice(0, 3), [`card:share-link:${sha('device-1:openai').slice(0, 8)}`, 'service:v2', 'route:create:v2:OpenAI:card-legacy']);
+  const { local, calls, state } = harness();
+  state.selected = { v: 2, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  let live = true;
+  const prepared = await local(registration, 'create-link')!.prepare({ action: 'create-link', providerId: 'openai' }, scope);
+  assert.ok('commit' in prepared);
+  const pending = prepared.commit(() => { if (!live) throw Object.assign(Error('stale'), { code: 'PRECONDITION_FAILED' }); });
+  live = false;
+  await assert.rejects(pending);
+  assert.equal(calls.some(call => call.startsWith('route:create') || call.startsWith('service:')), false);
 });
 
 test('a stopped share host refuses server writes after admission', async () => {
@@ -273,7 +415,6 @@ test('a share runtime swapped during the server write is not updated locally', a
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const slow = harness({ api: {
-    createLink: async () => { throw Error('unused'); },
     revokeLink: async () => ({}), approve: async () => ({}), reject: async () => ({}),
     setMember: async () => { await gate; return { status: 'paused' }; },
   } });
