@@ -14,6 +14,11 @@ export interface OwnedShareMemberRef {
   memberId: string;
 }
 
+export type PrepareOwnedShareSnapshot = (shares: readonly ProviderShareOwned[], evidence: {
+  complete: boolean;
+  current(): boolean;
+}) => Promise<void>;
+
 export interface OwnedShareSnapshotEvents {
   prepareSnapshot?(shares: readonly ProviderShareOwned[]): Promise<void>;
   memberReady?(member: OwnedShareMemberRef & { joinedAt: string }): boolean;
@@ -37,6 +42,7 @@ export interface OwnedShareSnapshotState {
 }
 
 export interface OwnedShareSnapshotPorts<S extends OwnedShareSnapshotState> {
+  prepareSnapshot?: PrepareOwnedShareSnapshot;
   current(rt: S): boolean;
   ownerScopeKey(): string;
   selfDeviceId(): string | null;
@@ -66,6 +72,35 @@ export type OwnedProviderShareGuestDenial =
   | 'provider-not-remote';
 
 export type OwnedShareGuestAccessCheck = { access: ProviderShareGuestAccess } | { denied: OwnedProviderShareGuestDenial };
+
+const FAST_POLL_MS = 5_000;
+const SLOW_POLL_MS = 60_000;
+const GRACE_REFRESH_HEADROOM_MS = 15_000;
+const GRACE_REFRESH_MIN_DELAY_MS = FAST_POLL_MS;
+
+export function ownedSharePollDelay(rt: Pick<OwnedShareSnapshotState, 'retryAfterMs' | 'continuity' | 'unavailable'>, hot: boolean): number {
+  const baseDelay = rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS);
+  const nextExpiryMs = rt.continuity.nextExpiryMs(rt.unavailable);
+  return nextExpiryMs !== undefined
+    ? Math.min(baseDelay, Math.max(GRACE_REFRESH_MIN_DELAY_MS, Math.floor(nextExpiryMs - GRACE_REFRESH_HEADROOM_MS)))
+    : baseDelay;
+}
+
+export function revokeChangedShareMembers(rt: Pick<OwnedShareSnapshotState, 'events' | 'authorityRevokedMembers'>,
+  previous: readonly ProviderShareOwned[], next: readonly ProviderShareOwned[], prepared: boolean): void {
+  for (const share of previous) {
+    for (const member of share.members) {
+      const after = next.find((item) => item.shareId === share.shareId)?.members.find((item) => item.memberId === member.memberId);
+      if (!after || after.joinedAt !== member.joinedAt) {
+        if (!prepared) rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, true);
+      }
+      else if (member.status === 'active' && after.status !== 'active'
+        && !rt.authorityRevokedMembers.has(JSON.stringify([share.shareId, member.memberId]))) {
+        rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
+      }
+    }
+  }
+}
 
 export function withdrawOwnedShares<S extends OwnedShareSnapshotState>(ports: OwnedShareSnapshotPorts<S>, rt: S,
   unavailable: ReadonlySet<string>): void {
@@ -181,7 +216,13 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       withdrawOwnedShares(ports, rt, unavailable);
       const preparedBlockingRevision = rt.blockingRevision;
       observedBlockingRevision = preparedBlockingRevision;
-      await rt.events.prepareSnapshot?.(next);
+      if (ports.prepareSnapshot) await ports.prepareSnapshot(next, {
+        complete: !shares.authorityIncomplete && unavailable.size === 0 && !retained.size,
+        current: () => ports.current(rt) && ports.ownerScopeKey() === requestedGeneration && rt.shares === before
+          && rt.blockingRevision === preparedBlockingRevision && shares.authorityCurrent?.() !== false
+          && !rt.continuity.unavailable().size,
+      });
+      else await rt.events.prepareSnapshot?.(next);
       if (!ports.current(rt)) return;
       if (ports.ownerScopeKey() !== requestedGeneration) continue;
       if (rt.shares !== before || rt.blockingRevision !== preparedBlockingRevision || shares.authorityCurrent?.() === false) continue;
@@ -191,7 +232,7 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       const completenessChanged = rt.complete !== complete;
       rt.complete = complete;
       before = next;
-      ports.apply(rt, next, !!rt.events.prepareSnapshot, completenessChanged);
+      ports.apply(rt, next, !!(ports.prepareSnapshot ?? rt.events.prepareSnapshot), completenessChanged);
       if (complete) { rt.blockedMembers.clear(); rt.authorityRevokedMembers.clear(); }
       else {
         const fresh = new Set(next.filter(share => !retained.has(share.shareId) && !unavailable.has(share.shareId)
