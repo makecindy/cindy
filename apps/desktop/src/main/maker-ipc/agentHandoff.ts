@@ -553,44 +553,48 @@ function isWhitespaceCharacter(value: string | undefined): boolean {
   return value !== undefined && value.trim() === '';
 }
 
-type FailedPathMarker = { at: number; extension: '.test.' | '.spec.' };
-
-function nextFailedPathMarker(line: string, start: number): FailedPathMarker | undefined {
-  const testAt = line.indexOf('.test.', start);
-  const specAt = line.indexOf('.spec.', start);
-  if (testAt < 0 && specAt < 0) return undefined;
-  if (specAt < 0 || (testAt >= 0 && testAt < specAt)) return { at: testAt, extension: '.test.' };
-  return { at: specAt, extension: '.spec.' };
-}
-
 function failedPathHintFromLine(line: string): string | undefined {
   let failAt = line.indexOf('FAIL');
   while (failAt >= 0) {
     const before = failAt > 0 ? line[failAt - 1] : undefined;
-    if (!isWordCharacter(before)) {
-      let tokenStart = failAt + 4;
+    let tokenStart = failAt + 4;
+    if (!isWordCharacter(before) && isWhitespaceCharacter(line[tokenStart])) {
       while (tokenStart < line.length && isWhitespaceCharacter(line[tokenStart])) tokenStart++;
       if (tokenStart < line.length) {
         let tokenEnd = tokenStart;
-        const scanLimit = Math.min(line.length, tokenStart + 81);
-        while (tokenEnd < scanLimit && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
-        if (tokenEnd > tokenStart) return truncate(line.slice(tokenStart, tokenEnd), 80);
+        while (tokenEnd < line.length && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
+        return truncate(line.slice(tokenStart, tokenEnd), 80);
       }
     }
     failAt = line.indexOf('FAIL', failAt + 4);
   }
 
-  let marker = nextFailedPathMarker(line, 0);
-  while (marker) {
-    const suffixStart = marker.at + marker.extension.length;
-    if (isWordCharacter(line[suffixStart])) {
-      let suffixEnd = suffixStart + 1;
-      while (suffixEnd < line.length && isWordCharacter(line[suffixEnd])) suffixEnd++;
-      let tokenStart = marker.at;
-      while (tokenStart > 0 && !isWhitespaceCharacter(line[tokenStart - 1])) tokenStart--;
-      if (tokenStart < marker.at) return truncate(line.slice(tokenStart, suffixEnd), 80);
+  let tokenStart = 0;
+  while (tokenStart < line.length) {
+    while (tokenStart < line.length && isWhitespaceCharacter(line[tokenStart])) tokenStart++;
+    if (tokenStart >= line.length) break;
+    let tokenEnd = tokenStart;
+    while (tokenEnd < line.length && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
+
+    let testAt = line.indexOf('.test.', tokenStart);
+    let specAt = line.indexOf('.spec.', tokenStart);
+    let lastPathEnd = -1;
+    while (testAt >= 0 || specAt >= 0) {
+      const useTest = specAt < 0 || (testAt >= 0 && testAt < specAt);
+      const markerAt = useTest ? testAt : specAt;
+      if (markerAt >= tokenEnd) break;
+      const suffixStart = markerAt + 6;
+      if (suffixStart < tokenEnd && isWordCharacter(line[suffixStart])) {
+        let suffixEnd = suffixStart + 1;
+        while (suffixEnd < tokenEnd && isWordCharacter(line[suffixEnd])) suffixEnd++;
+        lastPathEnd = Math.max(lastPathEnd, suffixEnd);
+      }
+      if (useTest) testAt = line.indexOf('.test.', markerAt + 6);
+      else specAt = line.indexOf('.spec.', markerAt + 6);
     }
-    marker = nextFailedPathMarker(line, marker.at + marker.extension.length);
+
+    if (lastPathEnd >= 0) return truncate(line.slice(tokenStart, lastPathEnd), 80);
+    tokenStart = tokenEnd;
   }
   return undefined;
 }
