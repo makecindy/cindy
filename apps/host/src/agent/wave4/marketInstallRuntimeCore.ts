@@ -74,7 +74,7 @@ export interface MarketInstallRuntimePorts {
   readonly scope: (request: BindingContext) => (RequestDocumentScope & { assertBeforeCommit(): void }) | null;
   readonly emitInstallProgress: (registration: DocumentRegistration, event: PluginMarketInstallProgress) => void;
   readonly withWriteLock: <T>(task: () => Promise<T>) => Promise<T>;
-  readonly onInstallSettled?: (pluginId: string | null, runtimeId: string | null) => void;
+  readonly onInstallSettled?: (pluginId: string | null, runtimeId: string | null, deferred: boolean) => void;
 }
 
 const silentLog: Parameters<typeof createHostPluginLifecycle>[0]['log'] = {
@@ -264,6 +264,10 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
       fetch: downloadFetch,
       urlOptions,
       enterDeferredBackground() { deferredBackground = true; },
+      onDeferredInstallCompleted(pluginId: string, runtimeId: string) {
+        assertOwnerLive();
+        ports.onInstallSettled?.(pluginId, runtimeId, false);
+      },
     };
   }
 
@@ -387,9 +391,9 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
       return await ports.withWriteLock(async () => {
         guard.assertBeforeCommit();
         const result = await runTicketInstall(ctx, pluginId, selection);
-        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost));
-        if (result.deferred) activeAccess.get(guard.signal)?.();
         guard.assertCurrent();
+        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost), Boolean(result.deferred));
+        if (result.deferred) activeAccess.get(guard.signal)?.();
         return result;
       });
     } catch (error) {
@@ -408,7 +412,7 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
     try {
       return await ports.withWriteLock(async () => {
         const result = await bound([snapshotId, expected]);
-        ports.onInstallSettled?.(null, installedGhostStoragePart(result.ghost));
+        ports.onInstallSettled?.(null, installedGhostStoragePart(result.ghost), false);
         return result;
       });
     } catch (error) {

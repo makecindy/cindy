@@ -3,6 +3,7 @@ export interface PluginUpdateAttentionHold {
   pluginId: string;
   releaseKey: string;
   contentKey: string;
+  busy?: boolean;
 }
 
 export function automaticUpdateRequiresConsent(
@@ -107,8 +108,6 @@ export function shouldShowPluginUpdateAttention(input: {
   secondaryOrSidebarWindow: boolean;
 }): boolean {
   if (!input.sameOwner || input.secondaryOrSidebarWindow) return false;
-  if (input.holds.length === 0) return false;
-  if (!input.ignoredBatchKey) return true;
-  const ignoredKeys = new Set(input.ignoredBatchKey.split('\n').filter(Boolean));
-  return input.holds.some((hold) => !ignoredKeys.has(pluginUpdateAttentionHoldKey(hold)));
+  const ignoredKeys = new Set(input.ignoredBatchKey?.split('\n'));
+  return input.holds.some((hold) => !hold.busy && !ignoredKeys.has(pluginUpdateAttentionHoldKey(hold)));
 }

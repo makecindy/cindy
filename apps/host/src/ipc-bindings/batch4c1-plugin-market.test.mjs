@@ -167,6 +167,8 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   assert.equal(typeof preflight.ok, 'boolean');
   const attention = await call('list-update-attention');
   assert.deepEqual(attention, attentionHolds);
+  attentionHolds = attentionHolds.map(hold => ({ ...hold, busy: true }));
+  assert.deepEqual(await call('list-update-attention'), attentionHolds);
   attentionHolds = [];
   assert.deepEqual(await call('list-update-attention'), []);
   assert.deepEqual(tree(profile), before, 'market reads must not write the profile');

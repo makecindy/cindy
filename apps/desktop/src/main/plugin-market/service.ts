@@ -1296,7 +1296,11 @@ export class PluginMarketService {
     await this.idleUpgradeCoordinator?.tick();
   }
 
-  resolvePendingIdleUpgrade(pluginId: string): void {
+  settleManualMarketInstall(pluginId: string, deferred: boolean): void {
+    if (!deferred) {
+      this.clearDeferredManualUpgradeForPlugin(pluginId);
+      this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
+    }
     this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
   }
 
@@ -1798,8 +1802,10 @@ export class PluginMarketService {
       if (source !== 'server' && source !== 'custom') continue;
       const scheduled = this.deferredManualUpgrades.get(this.deferredManualUpgradeKey(owner, pluginId));
       if (scheduled?.releaseId === held.releaseKey) continue;
-      if (this.isAttentionHoldBusy(held)) continue;
-      holds.push({ source, pluginId, releaseKey: held.releaseKey, contentKey: held.contentKey });
+      holds.push({
+        source, pluginId, releaseKey: held.releaseKey, contentKey: held.contentKey,
+        ...(this.isAttentionHoldBusy(held) ? { busy: true } : {}),
+      });
     }
     const sameAvailabilityOwner = this.attentionAvailabilityOwnerKey === this.attentionOwnerKey(owner);
     return visibleAttentionHolds(holds, {
@@ -3150,11 +3156,7 @@ export class PluginMarketService {
     requireDesktopEffects(this.ports);
     if (!context.onProgress) {
       const result = await this.installReviewed(pluginId, options, context);
-      if (!result.deferred) {
-        this.clearDeferredManualUpgradeForPlugin(pluginId);
-        this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
-      }
-      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
+      this.settleManualMarketInstall(pluginId, Boolean(result.deferred));
       return result;
     }
     const progress = createPluginInstallProgress(pluginId, context.onProgress);
@@ -3165,11 +3167,7 @@ export class PluginMarketService {
         { ...context, consent: { ...context.consent, prompt: progress.consentPrompt(context.consent.prompt) } },
         progress,
       );
-      if (!result.deferred) {
-        this.clearDeferredManualUpgradeForPlugin(pluginId);
-        this.clearAutomaticUpgradeConsentHoldsForPlugin(pluginId);
-      }
-      this.idleUpgradeCoordinator?.resolveWhere((entry) => entry.pluginId === pluginId);
+      this.settleManualMarketInstall(pluginId, Boolean(result.deferred));
       progress.settle('completed');
       return result;
     } catch (error) {

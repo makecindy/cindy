@@ -99,6 +99,7 @@ export const PLUGIN_MARKET_RESULT_FIELDS: HostIpcResultFields = {
       pluginId: 'required',
       releaseKey: 'required',
       contentKey: 'required',
+      busy: 'optional',
     } satisfies ResultFields<Awaited<ReturnType<HostPluginMarketReads['listUpdateAttention']>>[number]>,
   },
 };

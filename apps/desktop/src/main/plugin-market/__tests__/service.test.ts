@@ -8786,7 +8786,7 @@ describe('PluginMarketService install consent', () => {
     expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
   });
 
-  it('suppresses attention holds while the held plugin is busy and notifies on busy and idle transitions', async () => {
+  it('marks attention holds while the held plugin is busy and notifies on busy and idle transitions', async () => {
     vi.useFakeTimers();
     const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     const onConsentHoldsChanged = vi.fn();
@@ -8797,17 +8797,17 @@ describe('PluginMarketService install consent', () => {
 
       onConsentHoldsChanged.mockClear();
       runtime.pendingCalls = true;
-      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ busy: true })]);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
-      expect(h.service.listAutomaticUpdateAttention()).toEqual([]);
+      expect(h.service.listAutomaticUpdateAttention()).toEqual([expect.objectContaining({ busy: true })]);
 
       onConsentHoldsChanged.mockClear();
       await vi.advanceTimersByTimeAsync(5_000);
       expect(onConsentHoldsChanged).not.toHaveBeenCalled();
 
       runtime.pendingCalls = false;
-      expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);
+      expect(h.service.listAutomaticUpdateAttention()[0]?.busy).toBeUndefined();
       h.service.notifyPluginEngineIdle(item.ghostId);
       expect(onConsentHoldsChanged).toHaveBeenCalledOnce();
       expect(h.service.listAutomaticUpdateAttention()).toHaveLength(1);

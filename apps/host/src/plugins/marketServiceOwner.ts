@@ -678,8 +678,8 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     removal?.notifyPluginEngineIdle(runtimeId);
   }
 
-  function resolvePendingIdleUpgrade(pluginId: string): void {
-    removal?.resolvePendingIdleUpgrade(pluginId);
+  function settleManualMarketInstall(pluginId: string, deferred: boolean): void {
+    removal?.settleManualMarketInstall(pluginId, deferred);
   }
 
   function resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
@@ -706,7 +706,7 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     hasPendingResumeSync, onWriteAuthorityResumed, startBackgroundSync,
     pendingIdleUpgradeCount, runIdleUpgradeCheck, notifyIdleGlobalBusyActivity,
     notifyIdleSystemResume, notifyIdleScreenLocked, recordSystemIdleSample,
-    notifyPluginEngineIdle, resolvePendingIdleUpgrade, resolvePendingIdleUpgradeByRuntimeId,
+    notifyPluginEngineIdle, settleManualMarketInstall, resolvePendingIdleUpgradeByRuntimeId,
     close,
   };
 }
@@ -919,8 +919,8 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     notifyPluginEngineIdle(runtimeId: string) {
       active?.notifyPluginEngineIdle(runtimeId);
     },
-    resolvePendingIdleUpgrade(pluginId: string) {
-      active?.resolvePendingIdleUpgrade(pluginId);
+    settleManualMarketInstall(pluginId: string, deferred: boolean) {
+      active?.settleManualMarketInstall(pluginId, deferred);
     },
     resolvePendingIdleUpgradeByRuntimeId(runtimeId: string) {
       active?.resolvePendingIdleUpgradeByRuntimeId(runtimeId);

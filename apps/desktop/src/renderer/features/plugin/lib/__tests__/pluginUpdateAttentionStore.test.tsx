@@ -184,6 +184,24 @@ describe('pluginUpdateAttentionStore', () => {
     await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
   });
 
+  it('ignores a busy custom update until its package content changes', async () => {
+    const customHold = { ...holdA, source: 'custom' as const, pluginId: 'custom:market/plugin', contentKey: 'package-a' };
+    holds = [{ ...customHold, busy: true }];
+    render(<AttentionProbe />);
+    await waitFor(() => expect(listUpdateAttention).toHaveBeenCalledOnce());
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    act(() => ignorePluginUpdateAttention('local', 'owner-a', 1));
+
+    holds = [customHold];
+    await act(async () => listeners.forEach(listener => listener()));
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    holds = [{ ...customHold, contentKey: 'package-b' }];
+    await act(async () => listeners.forEach(listener => listener()));
+    expect(screen.getByTestId('attention').textContent).toBe('on');
+  });
+
   it('falls back to in-memory ignore when localStorage rejects writes while reads still succeed', async () => {
     render(<AttentionProbe />);
     await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));

@@ -989,7 +989,7 @@ test('closing the market waits for the previous catalog writer and refuses new c
   await assert.rejects(async () => commands.withWriteLock(async () => {}));
 });
 
-test('reconcileServerRemovals surfaces automatic update consent holds through listAutomaticUpdateAttention', async t => {
+test('reconcileServerRemovals keeps consent holds until the manual market install completes', async t => {
   const pkgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'market-attention-pkg-'));
   t.after(() => fs.rm(pkgDir, { recursive: true, force: true }));
   const nextReleaseId = 'c' + '2'.repeat(24);
@@ -1048,4 +1048,20 @@ test('reconcileServerRemovals surfaces automatic update consent holds through li
 
   state.active = false;
   assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+  state.active = true;
+
+  await commands.withWriteLock(async () => {
+    const eventCount = () => published.filter(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL).length;
+    const before = eventCount();
+    commands.settleManualMarketInstall(id, true);
+    assert.equal(commands.listAutomaticUpdateAttention().length, 1);
+    assert.equal(eventCount(), before);
+
+    commands.settleManualMarketInstall(id, false);
+    assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+    assert.equal(eventCount(), before + 1);
+
+    commands.settleManualMarketInstall(id, false);
+    assert.equal(eventCount(), before + 1);
+  });
 });

@@ -858,7 +858,7 @@ test('foreground explicit install clears pending idle upgrade and prevents dupli
         effects: { assertDocumentCurrent: () => f.lease.assertCurrent(), progress() {}, markInstalled() {} },
       },
     );
-    f.ownerService.resolvePendingIdleUpgrade(pluginId);
+    f.ownerService.settleManualMarketInstall(pluginId, false);
   });
 
   assert.equal(f.ownerService.pendingIdleUpgradeCount(), 0);
