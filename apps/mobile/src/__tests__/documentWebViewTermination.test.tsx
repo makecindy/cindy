@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { createContext, runInContext } from 'node:vm';
+import { act, useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelDocumentPreview } from '@/session/ModelDocumentPreview';
@@ -9,16 +10,24 @@ import { MarkdownFileReader } from '@/session/MarkdownFileReader';
 
 const state = vi.hoisted(() => ({
   web: {} as Record<string, (event?: unknown) => void>,
+  platform: { OS: 'ios' },
+  html: '',
+  size: 4,
+  read: vi.fn(),
+  inject: vi.fn(),
   release: vi.fn(),
   load: vi.fn(async () => 'data'),
 }));
 vi.mock('react-native-webview', () => ({
-  WebView: (props: typeof state.web) => {
+  WebView: (props: typeof state.web & { source: { html: string }; ref: Ref<unknown> }) => {
+    useImperativeHandle(props.ref, () => ({ injectJavaScript: state.inject }), []);
+    state.html = props.source.html;
     state.web = props;
     return <div data-testid="web" />;
   },
 }));
 vi.mock('react-native', () => ({
+  Platform: state.platform,
   ActivityIndicator: () => <span data-testid="loading" />,
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Pressable: ({ children, onPress }: { children: ReactNode; onPress(): void }) => <button onClick={onPress}>{children}</button>,
@@ -36,19 +45,31 @@ vi.mock('@/session/PreviewChrome', () => ({
   PreviewToolbar: () => <span>ready</span>, PreviewIconButton: () => null, PreviewToolLabel: () => null,
   PreviewGlassGroup: () => <span>ready</span>,
 }));
-vi.mock('expo-file-system', () => ({ File: class { size = 4; base64 = state.load; } }));
+vi.mock('expo-file-system', () => ({ File: class {
+  constructor(readonly uri: string) {}
+  size = state.size;
+  base64 = state.load;
+} }));
+vi.mock('expo-file-system/legacy', () => ({ EncodingType: { Base64: 'base64' }, readAsStringAsync: state.read }));
 vi.mock('@/session/pdfPreviewSource', () => ({ preparePdfPreviewSource: async (uri: string) => ({ uri, release: state.release }) }));
-vi.mock('@/session/pdfWebViewHtml', () => ({ buildPdfWebViewHtml: () => '<html/>' }));
 vi.mock('@/session/webviewRuntimeAssets', () => ({
   getCachedModelViewerRuntime: () => null, loadModelViewerRuntime: async () => '',
-  getCachedPdfRuntime: () => null, loadPdfRuntime: async () => ({}),
+  getCachedPdfRuntime: () => null, loadPdfRuntime: async () => ({ js: '', css: '', binaryAssets: {} }),
 }));
 vi.mock('@/session/useHtmlBrowserViewport', () => ({ useHtmlBrowserViewport: () => ({}) }));
 vi.mock('@/session/selectionQuote', () => ({ selectionQuoteMenuLabel: () => 'quote' }));
 vi.mock('@/session/selectableMarkdownHtml', () => ({ buildSelectableMarkdownHtml: (value: string) => value }));
 
 beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  cleanup();
+  state.platform.OS = 'ios';
+  state.size = 4;
+  state.read.mockReset();
+  state.inject.mockReset();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it.each(['pdf', 'model'] as const)('releases %s on crash and system reclaim, including during loading', async kind => {
   const show = (uri: string) => kind === 'pdf' ? <PdfDocumentPreview uri={uri} /> : <ModelDocumentPreview uri={uri} name="test.glb" />;
@@ -105,4 +126,99 @@ it.each(['html', 'markdown'])('reports %s renderer loss once to its retry owner 
   });
   expect(onFailure).toHaveBeenCalledTimes(1);
   expect(onPageSwipe).not.toHaveBeenCalled();
+});
+
+it.each(['pdf', 'glb', 'gltf'])('loads Android %s from bounded reads outside the HTML', async extension => {
+  state.platform.OS = 'android';
+  const chunk = 192 * 1024;
+  const input = Buffer.alloc(chunk + 2, 0xff);
+  input.set([0, 128], chunk);
+  state.size = input.length;
+  const uri = 'file:///cache/private.' + extension;
+  const view = render(extension === 'pdf' ? <PdfDocumentPreview uri={uri} /> : <ModelDocumentPreview uri={uri} name={uri} />);
+  await act(async () => {});
+  expect(state.load).not.toHaveBeenCalled();
+  expect(state.read).not.toHaveBeenCalled();
+  expect(state.html).not.toContain(uri);
+  expect(state.html).not.toContain(';base64,');
+  const model = { src: '', addEventListener: vi.fn() };
+  const createObjectURL = vi.fn((_blob: Blob) => 'blob:preview');
+  const getDocument = vi.fn((_options: { data: Uint8Array }) => ({ promise: new Promise(() => {}) }));
+  const context = createContext({
+    atob, Blob, URL: { createObjectURL }, addEventListener: vi.fn(),
+    window: { ReactNativeWebView: { postMessage: (data: string) => state.web.onMessage({ nativeEvent: { data } }) } },
+    document: { getElementById: () => model },
+    IntersectionObserver: class {},
+    pdfjsLib: { getDocument },
+  });
+  state.read.mockImplementation(async (_uri, { position, length }) => input.subarray(position, position + length).toString('base64'));
+  state.inject.mockImplementation(script => runInContext(script, context));
+  await act(async () => {
+    runInContext(state.html.slice(state.html.lastIndexOf('<script>') + 8, state.html.lastIndexOf('</script>')), context);
+    await new Promise(resolve => setImmediate(resolve));
+  });
+  expect(state.read.mock.calls).toEqual([
+    [uri, { encoding: 'base64', position: 0, length: chunk }],
+    [uri, { encoding: 'base64', position: chunk, length: 2 }],
+  ]);
+  expect(state.inject).toHaveBeenCalledTimes(2);
+  if (extension === 'pdf') {
+    expect(getDocument).toHaveBeenCalledOnce();
+    expect(Buffer.from(getDocument.mock.calls[0][0].data).equals(input)).toBe(true);
+  } else {
+    expect(model.src).toBe('blob:preview');
+    const blob = createObjectURL.mock.calls[0][0];
+    expect(blob.type).toBe(extension === 'glb' ? 'model/gltf-binary' : 'model/gltf+json');
+    expect(blob.size).toBe(input.length);
+  }
+  expect(view.queryByText('files.preview.readFailed')).toBeNull();
+});
+
+it('ignores duplicate requests and stale Android reads, and retries a failed chunk', async () => {
+  state.platform.OS = 'android';
+  let finish!: (value: string) => void;
+  state.read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const view = render(<PdfDocumentPreview uri="first" />);
+  await act(async () => {});
+  const request = () => state.web.onMessage({ nativeEvent: { data: 'document-chunk:0' } });
+  await act(async () => { request(); request(); });
+  expect(state.read).toHaveBeenCalledOnce();
+  await act(async () => view.rerender(<PdfDocumentPreview uri="second" />));
+  await act(async () => finish('AQIDBA=='));
+  expect(state.inject).not.toHaveBeenCalled();
+  state.read.mockRejectedValueOnce(new Error('read failed'));
+  await act(async () => request());
+  expect(view.getByText('files.preview.readFailed')).toBeTruthy();
+  await act(async () => { fireEvent.click(view.getByRole('button')); });
+  state.read.mockResolvedValueOnce('AQIDBA==');
+  await act(async () => request());
+  await act(async () => request());
+  expect(state.inject).toHaveBeenCalledOnce();
+  expect(state.read).toHaveBeenCalledTimes(3);
+  expect(state.read).toHaveBeenLastCalledWith('second', { encoding: 'base64', position: 0, length: 4 });
+});
+
+it.each(['pdf', 'glb'])('keeps the Android %s limit and discards a pending read on unmount', async extension => {
+  state.platform.OS = 'android';
+  const limit = (extension === 'pdf' ? 30 : 50) * 1024 * 1024;
+  const show = (uri: string) => extension === 'pdf'
+    ? <PdfDocumentPreview uri={uri} />
+    : <ModelDocumentPreview uri={uri} name="test.glb" />;
+  state.size = limit + 1;
+  const view = render(show('oversize'));
+  await act(async () => {});
+  expect(view.getByText(extension === 'pdf' ? 'files.preview.oversize' : 'files.preview.readFailed')).toBeTruthy();
+  expect(view.queryByTestId('web')).toBeNull();
+  state.size = limit;
+  await act(async () => view.rerender(show('at-limit')));
+  expect(view.getByTestId('web')).toBeTruthy();
+  expect(state.html.length).toBeLessThan(32 * 1024);
+  expect(state.load).not.toHaveBeenCalled();
+  let finish!: (value: string) => void;
+  state.read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => state.web.onMessage({ nativeEvent: { data: 'document-chunk:0' } }));
+  expect(state.read).toHaveBeenCalledExactlyOnceWith('at-limit', { encoding: 'base64', position: 0, length: 192 * 1024 });
+  view.unmount();
+  await act(async () => finish('AQIDBA=='));
+  expect(state.inject).not.toHaveBeenCalled();
 });

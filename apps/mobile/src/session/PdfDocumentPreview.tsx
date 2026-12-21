@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { useWebViewLifetime } from "@/session/useWebViewLifetime";
+import {
+  readDocumentPreview,
+  useDocumentPreviewTransfer,
+  type DocumentPreviewData,
+} from "./documentPreviewTransfer";
 import { File } from "expo-file-system";
 import {
   ChevronLeft,
@@ -32,7 +36,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const web = useRef<WebView>(null);
-  const [base64, setBase64] = useState<string | null>(null);
+  const [previewData, setPreviewData] = useState<DocumentPreviewData | null>(null);
   const [pdfRuntime, setPdfRuntime] = useState<MobilePdfRuntime | null>(() =>
     getCachedPdfRuntime(),
   );
@@ -49,7 +53,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     let cancelled = false;
     const abort = new AbortController();
     let release: (() => void) | undefined;
-    setBase64(null);
+    setPreviewData(null);
     setFailure(false);
     setOversize(false);
     setPassword("");
@@ -78,23 +82,17 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           releaseRetained();
           return;
         }
-        const file = new File(source.uri);
-        if (file.size > 30 * 1024 * 1024) {
-          releaseRetained();
-          setOversize(true);
-          return;
-        }
-        const bytes = await file.base64();
+        const data = await readDocumentPreview(new File(source.uri), Platform.OS, 30 * 1024 * 1024);
         if (!cancelled) {
           setPdfRuntime(runtime);
-          setBase64(bytes);
+          setPreviewData(data);
         }
       })
       .catch((error) => {
         abort.abort();
         releaseRetained();
         if (!cancelled) {
-          if (error instanceof Error && error.message === "PDF_TOO_LARGE")
+          if (error instanceof Error && (error.message === "PDF_TOO_LARGE" || error.message === "PREVIEW_TOO_LARGE"))
             setOversize(true);
           else setFailure(true);
         }
@@ -107,14 +105,14 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   }, [uri, retry]);
   const html = useMemo(
     () =>
-      base64 && pdfRuntime ? buildPdfWebViewHtml(base64, colors, pdfRuntime) : null,
-    [base64, pdfRuntime, colors.surface, colors.textPrimary],
+      previewData && pdfRuntime ? buildPdfWebViewHtml(previewData, colors, pdfRuntime) : null,
+    [previewData, pdfRuntime, colors.surface, colors.textPrimary],
   );
-  const renderer = useWebViewLifetime(html ? uri : null, retry);
+  const renderer = useDocumentPreviewTransfer(previewData, html, web, uri, retry);
   const fail = () => {
     if (!renderer.finish()) return;
     setFailure(true);
-    setBase64(null);
+    setPreviewData(null);
     setPasswordNeeded(false);
     setPassword("");
     setFind(false);
@@ -124,7 +122,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
       `window.__cindyPdfCommand?.(${JSON.stringify(value).replace(/</g, "\\u003c")});true;`,
     );
   const onMessage = (event: WebViewMessageEvent) => {
-    if (!renderer.isCurrent()) return;
+    if (!renderer.isCurrent() || renderer.handleChunk(event.nativeEvent.data, fail)) return;
     try {
       const data = JSON.parse(event.nativeEvent.data);
       if (
