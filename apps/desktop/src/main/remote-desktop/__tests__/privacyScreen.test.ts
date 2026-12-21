@@ -672,6 +672,38 @@ it('holds masks without click-through, releases input quietly and re-arms the wa
   expect(window.destroyed).toBe(false);
 });
 
+it('resumes drift on retained masks after disconnect without reloading the page', async () => {
+  usePlatform('darwin');
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    let finishDisconnect!: (result: false) => void;
+    f.stopped.mockImplementation(() => new Promise<false>((resolve) => {
+      finishDisconnect = resolve;
+    }));
+    await f.masks.set(true, () => true);
+    const window = state.windows[0];
+    const reload = vi.spyOn(window, 'loadURL');
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(window.webContents.insertCSS).toHaveBeenCalledExactlyOnceWith(privacyScreenDriftCss(1));
+
+    f.failed();
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(f.stopped).toHaveBeenCalledOnce();
+    expect(window.webContents.insertCSS).toHaveBeenCalledTimes(1);
+    finishDisconnect(false);
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+
+    expect(window.webContents.insertCSS).toHaveBeenCalledTimes(2);
+    expect(window.webContents.insertCSS).toHaveBeenLastCalledWith(privacyScreenDriftCss(2));
+    expect(reload).not.toHaveBeenCalled();
+    expect(window.destroyed).toBe(false);
+  } finally {
+    f.masks.stop();
+    vi.useRealTimers();
+  }
+});
+
 it.each(['confirmed', 'watcher', 'renderer'] as const)(
   'retains masks and capture exclusions while %s disconnect waits for locking',
   async (reason) => {

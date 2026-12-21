@@ -93,6 +93,8 @@ export class PrivacyScreen {
     this.disconnecting = true;
     const ending = ++this.generation;
     this.inputGeneration++;
+    this.driftGeneration++;
+    this.clearDriftTimer();
     let keep = false;
     try {
       await this.monitor?.stop();
@@ -104,7 +106,8 @@ export class PrivacyScreen {
     } finally {
       if (ending === this.generation) {
         this.disconnecting = false;
-        if (!keep) this.stop();
+        if (keep) this.scheduleDrift(ending);
+        else this.stop();
       }
     }
   }
