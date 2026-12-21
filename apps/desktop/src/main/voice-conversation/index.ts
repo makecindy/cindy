@@ -764,6 +764,8 @@ export function registerVoiceConversationIpc(deps: {
         if (!getWakeWordService().isWakeResumeAuthorized(value.wakeEpoch))
           throwIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
       }
+      const wakeWord =
+        operation === 'start' && typeof value.wakeEpoch === 'number' ? getWakeWordService() : undefined;
       if (operation === 'start' && value.remote === true) {
         const deviceId = boundedString(value.deviceId, 'deviceId', 256).trim();
         if (isScopedPeer(deviceId)) throw new Error('remote_unsupported_host');
@@ -800,7 +802,11 @@ export function registerVoiceConversationIpc(deps: {
         sessionId: boundedString(value.sessionId, 'sessionId', 256),
       };
       return operation === 'start'
-        ? service.start(event.sender.id, input)
+        ? service.start(event.sender.id, input, {
+            ...(wakeWord
+              ? { isWakeAuthorized: () => wakeWord.isWakeResumeAuthorized(value.wakeEpoch as number) }
+              : {}),
+          })
         : service.startPlayback(event.sender.id, input, value.messageId === undefined
           ? undefined : boundedString(value.messageId, 'messageId', 256));
     });

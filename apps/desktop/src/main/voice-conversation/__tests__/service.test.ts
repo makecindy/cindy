@@ -967,3 +967,23 @@ it('re-sleeps when the wake authorization is revoked while the replacement ASR p
   await vi.waitFor(() => expect(replacement.stop ?? provider.stop).toHaveBeenCalled());
   await service.end(1);
 });
+
+it('tears down a hotword start whose authorization is revoked while the provider resolves', async () => {
+  const { service, deps, provider } = fixture();
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(provider);
+      }),
+  );
+  let authorized = true;
+  const opening = service.start(1, selection, { isWakeAuthorized: () => authorized });
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledOnce());
+  authorized = false;
+  releaseProvider();
+
+  await expect(opening).rejects.toThrow('VOICE_WAKE_REVOKED');
+  expect(hasVoiceConversationLease()).toBe(false);
+  await vi.waitFor(() => expect(provider.stop).toHaveBeenCalled());
+});

@@ -68,6 +68,7 @@ export type VoiceCallStartOptions = {
   skipLocalAudioGate?: boolean;
   locale?: string;
   allowProviderShare?: boolean;
+  isWakeAuthorized?: () => boolean;
 };
 
 type Call = {
@@ -1445,6 +1446,8 @@ export class VoiceConversationService {
         await call.inputReady;
       }
       assertCurrent();
+      if (options?.isWakeAuthorized && !options.isWakeAuthorized())
+        throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
       this.deps.log?.info('call ready', { callId: id, elapsedMs: Date.now() - startedAt });
       return { callId: id };
     } catch (error) {
