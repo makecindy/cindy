@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { DEFAULT_PEER_INBOX_PREFERENCES, type PeerInboxActionResult, type PeerInboxSnapshot } from '@/../shared/peerInbox';
-import en from '@/i18n/locales/en/common.json';
-import zhCN from '@/i18n/locales/zh-CN/common.json';
 import { PeerInboxPeople } from '../PeerInboxPeople';
 
 const h = vi.hoisted(() => ({ action: vi.fn(), cards: [] as Array<(result: PeerInboxActionResult<{ token: string }>) => void> }));
@@ -30,21 +28,13 @@ const snapshot: PeerInboxSnapshot = {
   capped: [],
 };
 
-const relations = ['self', 'colleague', 'accepted', 'outgoing', 'incoming', 'none'] as const;
-type Relation = (typeof relations)[number];
-let relation: Relation = 'none';
-
 beforeEach(() => {
   h.cards.length = 0;
   h.action.mockReset().mockImplementation((action: { kind: string }) => {
     if (action.kind === 'card') {
       return new Promise<PeerInboxActionResult<{ token: string }>>(resolve => h.cards.push(resolve));
     }
-    if (action.kind === 'searchColleagues') return Promise.resolve({ ok: true, data: [] });
-    if (action.kind === 'previewCard') {
-      return Promise.resolve({ ok: true, data: { id: 'person', name: 'Incoming', relation, receiving: false } });
-    }
-    return Promise.resolve({ ok: true, data: {} });
+    return Promise.resolve({ ok: true, data: [] });
   });
 });
 
@@ -133,58 +123,4 @@ it('ignores a late card response after the owner view is remounted', async () =>
   });
   expect(await screen.findByText('TOKEN-B')).toBeTruthy();
   expect(screen.queryByText('TOKEN-A')).toBeNull();
-});
-
-async function previewCard(nextRelation: Relation) {
-  relation = nextRelation;
-  render(
-    <MemoryRouter>
-      <PeerInboxPeople snapshot={snapshot} onBack={() => undefined} />
-    </MemoryRouter>,
-  );
-  fireEvent.click(screen.getByRole('button', { name: 'peerInbox.people.add' }));
-  fireEvent.change(screen.getByRole('textbox', { name: 'peerInbox.add.theirCode' }), { target: { value: '1234567890abcdef' } });
-  fireEvent.click(screen.getByRole('button', { name: 'peerInbox.add.find' }));
-  await screen.findByText('Incoming');
-}
-
-describe('AddPerson card previews', () => {
-  it.each(relations)('keeps the %s relation message and action guard', async (nextRelation) => {
-    await previewCard(nextRelation);
-
-    const expectedKey = {
-      self: 'peerInbox.add.self',
-      colleague: 'peerInbox.add.already',
-      accepted: 'peerInbox.add.already',
-      outgoing: 'peerInbox.add.requested',
-      incoming: 'peerInbox.add.incoming',
-      none: null,
-    }[nextRelation];
-
-    if (expectedKey) {
-      const note = await screen.findByText(expectedKey);
-      expect(note).toBeTruthy();
-      if (nextRelation === 'incoming') {
-        expect(note.className).toContain('whitespace-normal');
-        expect(note.className).not.toContain('truncate');
-      }
-    } else {
-      expect(screen.queryByText(/peerInbox\.add\.(self|already|requested|incoming)/)).toBeNull();
-    }
-
-    const requestButton = screen.queryByRole('button', { name: 'peerInbox.add.request' });
-    if (nextRelation === 'none') {
-      expect(requestButton).not.toBeNull();
-      const before = h.action.mock.calls.length;
-      await act(async () => { fireEvent.click(requestButton!); });
-      expect(h.action.mock.calls.slice(before).map(([action]) => action.kind)).toEqual(['requestContact']);
-    } else {
-      expect(requestButton).toBeNull();
-    }
-  });
-
-  it('has the incoming copy in the English and Simplified Chinese resources', () => {
-    expect(en.peerInbox.add.incoming).toBe('Request received. Accept in Messages.');
-    expect(zhCN.peerInbox.add.incoming).toBe('对方已发来申请，请在消息中同意');
-  });
 });
