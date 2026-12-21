@@ -46,7 +46,7 @@ function fixture(options: { start?: string | null } = {}) {
   const file = { cipher: options.start ?? null as string | null, writes: 0 };
   const state = {
     scope: 'owner-1:gen-1' as string | null, now: 1_000_000, member: memberClient(), supports: true,
-    capture: true, failCaptures: 0, lease: true, codec: true as boolean, onEncrypt: null as (() => void) | null,
+    capture: true, failCaptures: 0, lease: true, codec: true as boolean, onEncrypt: null as (() => void) | null, failWrites: 0,
   };
   const calls: Call[] = [];
   const invalidated: string[] = [];
@@ -64,7 +64,11 @@ function fixture(options: { start?: string | null } = {}) {
     vault: () => ({
       id: 'owner-1-file',
       read: () => file.cipher,
-      write(cipher, check) { check(); file.cipher = cipher; file.writes++; },
+      write(cipher, check) {
+        check();
+        if (state.failWrites > 0) { state.failWrites--; throw new Error('AGENT_NET_SHARING_VAULT_UNAVAILABLE'); }
+        file.cipher = cipher; file.writes++;
+      },
     }),
     authority: {
       capture() {
@@ -552,6 +556,26 @@ test('an earlier change that keeps failing to save does not hold back denying, i
   const restarted = fixture({ start: f.file.cipher });
   assert.equal(restarted.host.admission(request('share-1', 'member-a', 'device-a', guestA)), false);
   assert.equal(restarted.host.admission(request('share-2', 'member-b', 'device-b', guestB)), null);
+});
+
+test('a share is only removed on the server once the vault that marks it for unlinking has been saved', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await f.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  f.calls.length = 0;
+  const owned = new Map([['share-1', new Set<string>()]]);
+  f.state.failWrites = 1;
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: f.state.now + LINKED_SHARES_LIMITS.unlinkRetryMs });
+  f.state.failWrites = 1;
+  f.state.now += 1;
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: f.state.now + LINKED_SHARES_LIMITS.unlinkRetryMs });
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.host.admission(request('share-2', 'member-b', 'device-b', guestB)), false);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false]), [['share-1', false], ['share-2', false]]);
+  f.state.now += 1;
+  assert.deepEqual(await f.host.reconcile(owned), { nextAt: null });
+  assert.deepEqual(f.calls.map(call => call.resource), ['/api/device-link/provider-shares/linked/share-2/remove']);
+  assert.deepEqual(f.saved().hosted.map(h => h.shareId), ['share-1']);
 });
 
 test('a save of unsaved changes that finds the desktop changed the vault reopens it and saves the revocation on top', async () => {
