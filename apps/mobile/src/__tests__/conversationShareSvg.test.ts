@@ -35,6 +35,23 @@ const colors = {
 };
 
 describe("ConversationShareSvg", () => {
+  it.each(["1️⃣", "#\u20e3", "W\u0302"])(
+    "measures the full width of %s when wrapping repeated graphemes",
+    (cluster) => {
+      const body = cluster.repeat(25);
+      const expected = [cluster.repeat(17), cluster.repeat(8)];
+      expect(wrapSvgText(body, 263, 15)).toEqual(expected);
+      const rich = layoutConversationShareRichBody(
+        { clientId: "m", kind: "assistant", body },
+        colors,
+        0,
+        0,
+        typeScale.bodyLarge * 17.3,
+      );
+      expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual(expected);
+    },
+  );
+
   it.each([true, false])(
     "keeps graphemes intact at both wrap boundaries (Intl.Segmenter: %s)",
     (native) => {
@@ -43,7 +60,7 @@ describe("ConversationShareSvg", () => {
       }
       try {
         const prefix = "中".repeat(16);
-        for (const cluster of ["👩‍💻", "🇨🇳", "👍🏽", "e\u0301", "✈️"]) {
+        for (const cluster of ["👩‍💻", "🇨🇳", "👍🏽", "e\u0301", "✈️", "1️⃣", "W\u0302"]) {
           const body = prefix + cluster + "尾";
           const expected = [prefix + cluster, "尾"];
           expect(wrapSvgText(body, 263, 15)).toEqual(expected);

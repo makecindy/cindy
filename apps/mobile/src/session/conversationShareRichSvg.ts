@@ -40,9 +40,14 @@ type Run = Pick<
   "color" | "bold" | "italic" | "decoration" | "monospace"
 > & { text: string };
 
-export function conservativeArialGlyphWidthEm(character: string): number {
+function usesFullEm(grapheme: string): boolean {
+  return grapheme.codePointAt(0)! > 0x7f || grapheme.includes("\u20e3");
+}
+
+export function conservativeArialGlyphWidthEm(grapheme: string): number {
+  if (usesFullEm(grapheme)) return 1;
+  const character = grapheme[0];
   if (character === " ") return 0.33;
-  if (character.codePointAt(0)! > 0x7f) return 1;
   if (character === "@") return 1.05;
   if ("W%".includes(character)) return 1;
   if ("Mm".includes(character)) return 0.9;
@@ -104,7 +109,7 @@ export function layoutConversationShareRichBody(
         run.text.replace(/\r\n?/g, "\n").replace(/\t/g, "    "),
       )) {
         const units = run.monospace
-          ? char.codePointAt(0)! > 0x7f
+          ? usesFullEm(char)
             ? 1
             : 0.62
           : conservativeArialGlyphWidthEm(char);
