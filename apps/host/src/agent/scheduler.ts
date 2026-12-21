@@ -30,7 +30,7 @@ import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../d
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createFromScheduleTemplate, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
-import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
+import { getSessionRuntimeStartOverride, resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -452,6 +452,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return ports.touchUserSendInDb(...args);
           },
           getSessionRowSnapshot,
+          getLocalCodexRuntime: sessionId => getSessionRuntimeStartOverride(sessionId, 'codex'),
           getSessionFsSnapshot,
           wireSessionToIpc: ports.wireSessionToIpc,
           isSessionInTurn: ports.isSessionInTurn,

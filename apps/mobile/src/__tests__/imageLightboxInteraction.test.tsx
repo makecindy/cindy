@@ -2558,6 +2558,90 @@ it('navigates mixed attachments by title buttons or a title swipe while leaving 
   expect(runtime.scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 800 });
 });
 
+describe('document pages during a pager swipe', () => {
+  const photo = (key: string) => {
+    const url = `https://example.invalid/${key}.png`;
+    return { key, title: `${key}.png`, url,
+      payload: buildAttachmentPayload({ kind: 'image', name: `${key}.png`, uri: url, previewable: true }) };
+  };
+  const documentPage = (key: string) => ({ key, title: `${key}.pdf`, url: `document:${key}`, ownsHorizontalPan: true,
+    renderDocument: vi.fn(() => <div data-testid={`test.${key}`}><PreviewHeader name={`${key}.pdf`} onClose={vi.fn()} /></div>) });
+  const list = () => runtime.nodes.get('FlatList');
+  const open = (pages: any[], initialUrl: string) =>
+    act(() => root.render(<ImageLightbox images={pages} initialUrl={initialUrl} onClose={vi.fn()} />));
+  const beginDrag = () => act(() => { list().onScrollBeginDrag(); });
+  const drag = (x: number) => act(() => { list().onScroll?.({ nativeEvent: { contentOffset: { x } } }); });
+  const settle = (x: number) => act(() => { list().onMomentumScrollEnd({ nativeEvent: { contentOffset: { x } } }); });
+  const mountedDocuments = () => list().data.flatMap((item: any, index: number) => {
+    const row = list().renderItem({ item, index });
+    return row.props.testID === 'preview.documentPage' && row.props.children ? [item.key] : [];
+  });
+  const pagePosition = () => runtime.nodes.get('preview.position').children;
+
+  it('mounts the incoming document page once the swipe passes half a page, before momentum ends', () => {
+    const pdf = documentPage('notes');
+    const pages = [photo('photo'), pdf, photo('last')];
+    runtime.renderPageIndex = 1;
+    open(pages, pages[0].url);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    beginDrag();
+    drag(0.4 * 400);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    drag(0.6 * 400);
+    expect(pdf.renderDocument).toHaveBeenCalledOnce();
+    expect(isMounted('test.notes')).toBe(true);
+    const renders = pdf.renderDocument.mock.calls.length;
+    drag(0.7 * 400);
+    drag(0.9 * 400);
+    expect(pdf.renderDocument).toHaveBeenCalledTimes(renders);
+    expect(activePosition()).toBe('1 / 3');
+    settle(400);
+    expect(pagePosition()).toEqual([2, ' / ', 3]);
+    expect(mountedDocuments()).toEqual(['notes']);
+  });
+
+  it('keeps a single document mounted once the pager settles, even when the swipe turns back without another scroll event', () => {
+    const first = documentPage('first');
+    const second = documentPage('second');
+    const pages = [first, second, photo('last')];
+    open(pages, pages[0].url);
+    expect(mountedDocuments()).toEqual(['first']);
+    beginDrag();
+    drag(240);
+    expect(mountedDocuments()).toEqual(['first', 'second']);
+    settle(0);
+    expect(mountedDocuments()).toEqual(['first']);
+    drag(260);
+    expect(mountedDocuments()).toEqual(['first', 'second']);
+    settle(400);
+    expect(mountedDocuments()).toEqual(['second']);
+  });
+
+  it('ignores scroll events from a relayout until the next drag begins', () => {
+    const pdf = documentPage('notes');
+    const pages = [photo('photo'), pdf, photo('last')];
+    runtime.renderPageIndex = 1;
+    open(pages, pages[0].url);
+    runtime.dimensions = { width: 800, height: 400 };
+    open(pages, pages[0].url);
+    drag(0.6 * 800);
+    expect(pdf.renderDocument).not.toHaveBeenCalled();
+    beginDrag();
+    drag(0.6 * 800);
+    expect(pdf.renderDocument).toHaveBeenCalledOnce();
+    expect(isMounted('test.notes')).toBe(true);
+  });
+
+  it('keeps only the active document mounted when earlier pages leave the gallery while it is open', () => {
+    const pdf = documentPage('notes');
+    const last = documentPage('last');
+    open([photo('photo'), pdf, last], pdf.url);
+    expect(mountedDocuments()).toEqual(['notes']);
+    open([pdf, last], pdf.url);
+    expect(mountedDocuments()).toEqual(['notes']);
+  });
+});
+
 it('keeps markup strokes on their original page and blocks swipes during annotation', () => {
   mount({ annotation: { submitLabel: 'Send', onSubmit: vi.fn() } });
   act(() => runtime.nodes.get('Image').onLoad({ source: { width: 800, height: 400 } }));
