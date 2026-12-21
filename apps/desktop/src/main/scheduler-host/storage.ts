@@ -63,7 +63,7 @@ import {
   failureKindSql,
   failureRecoveredSql,
   latestUnresolvedFailureId,
-  mergedPrFollowEndedRunSql,
+  healthyPrecheckSourceSql,
   publicSchedule,
   quietPrecheckFailureSql,
   recentUnreadRunIds,
@@ -534,6 +534,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         maxRead: sql<number>`coalesce(max(${scheduleRuns.readAt}), 0)`.mapWith(Number),
         maxFinished: sql<number>`coalesce(max(${scheduleRuns.finishedAt}), 0)`.mapWith(Number),
         running: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'running' then 1 else 0 end), 0)`.mapWith(Number),
+        successN: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'success' then 1 else 0 end), 0)`.mapWith(Number),
+        failedN: sql<number>`coalesce(sum(case when ${scheduleRuns.status} in ('failed', 'interrupted') then 1 else 0 end), 0)`.mapWith(Number),
       })
       .from(scheduleRuns);
     const [scheduleStats] = await db
@@ -557,6 +559,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       runStats?.maxRead ?? 0,
       runStats?.maxFinished ?? 0,
       runStats?.running ?? 0,
+      runStats?.successN ?? 0,
+      runStats?.failedN ?? 0,
       scheduleStats?.n ?? 0,
       scheduleStats?.nextFireSum ?? 0,
       scheduleStats?.nextFireN ?? 0,
@@ -1801,11 +1805,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           const batchIds = JSON.stringify([...new Set([...retained, ...skipped.map(row => row.id)])]);
           const batch = sql`
             WITH batch AS MATERIALIZED (
-              SELECT r.id, r.fired_at, CASE WHEN (
-                (CASE WHEN json_valid(r.pre_run_hook_result)
-                  THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END)
-                OR ${mergedPrFollowEndedRunSql('r')}
-              ) THEN 1 ELSE 0 END AS healthy
+              SELECT r.id, r.fired_at, ${healthyPrecheckSourceSql('r')} AS recovery_source
               FROM json_each(${batchIds}) AS ids
               CROSS JOIN schedule_runs AS r ON r.id = ids.value
               WHERE r.schedule_id = ${scheduleId} AND r.status = 'skipped'
@@ -1814,8 +1814,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
             SELECT id FROM (SELECT id FROM batch ORDER BY fired_at DESC, id DESC LIMIT ${keep})
             UNION
             SELECT id FROM (
-              SELECT id FROM batch WHERE healthy ORDER BY fired_at DESC, id DESC LIMIT 1
-            )`;
+              SELECT id, ROW_NUMBER() OVER (PARTITION BY recovery_source ORDER BY fired_at DESC, id DESC) AS rank
+              FROM batch WHERE recovery_source IS NOT NULL
+            ) WHERE rank = 1`;
           if (skipped.some(row => row.firedAt < olderThanMs)) {
             this.admitWrite();
             const result = await db.delete(scheduleRuns).where(sql`${scheduleRuns.id} IN (

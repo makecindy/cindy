@@ -27,7 +27,7 @@ import {
   type ScheduleSidebarIndexRun,
 } from '../storage';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
-import { scheduleUnreadSessionStatus } from '../scheduleUnread.js';
+import { failureRecoveredSql, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
   return {
@@ -1400,6 +1400,29 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       const afterReschedule = await harness.storage.listSidebarIndexRuns();
       expect(afterReschedule).not.toBe(afterFinish);
       expect(afterReschedule.find((run) => run.runId === 'run-ext')?.nextFireAt).toBe(12_000);
+
+      await harness.storage.insertRun({
+        id: 'run-ext-interrupted',
+        scheduleId: 'sch-ext',
+        status: 'interrupted',
+        firedAt: 1,
+        finishedAt: 1,
+      });
+      await harness.storage.insertRun({
+        id: 'run-ext-newer',
+        scheduleId: 'sch-ext',
+        status: 'skipped',
+        firedAt: 5,
+        finishedAt: 10,
+      });
+      const cachedWithInterrupted = await harness.storage.listSidebarIndexRuns();
+      expect(cachedWithInterrupted.find((run) => run.runId === 'run-ext-interrupted')?.status).toBe('interrupted');
+      harness.db.run(sql`
+        UPDATE schedule_runs SET status = 'success', finished_at = 5 WHERE id = 'run-ext-interrupted'
+      `);
+      const afterCrossProcessRecovery = await harness.storage.listSidebarIndexRuns();
+      expect(afterCrossProcessRecovery).not.toBe(cachedWithInterrupted);
+      expect(afterCrossProcessRecovery.find((run) => run.runId === 'run-ext-interrupted')?.status).toBe('success');
     } finally {
       harness.close();
     }
@@ -1518,6 +1541,79 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(readRows.some((r) => r.runId === 'legacy-check')).toBe(false);
       expect(readRows.some((r) => r.runId === 'execution')).toBe(true);
       expect((await harness.storage.listRuns('sch-1', 50)).some((r) => r.id === 'legacy-check')).toBe(true);
+    } finally { harness.close(); }
+  });
+
+  it('recovers legacy plugin-gate and PR-lookup failures on matching healthy skips without recovering execution failures', async () => {
+    const harness = createStorageHarness();
+    try {
+      harness.db.run(sql`INSERT INTO sessions (id, title, source, workspace_kind, created_at, updated_at)
+        VALUES ('gate-session', 'Gate', 'desktop', 'dialogue', 1, 1)`);
+      await harness.storage.insert(baseSchedule({ id: 'gate-sched' }));
+      const insert = (id: string, firedAt: number, status: ScheduleRun['status'], extra: Partial<ScheduleRun> = {}) =>
+        harness.storage.insertRun({ id, scheduleId: 'gate-sched', firedAt, status, sessionId: 'gate-session', ...extra });
+      await insert('legacy-plugin-stop', 1, 'failed', { errorMsg: 'Stopped by plugin "Gate": maintenance' });
+      await insert('legacy-plugin-down', 2, 'failed', { errorMsg: 'Plugin "Gate" was unavailable or did not answer; handled by this task\'s failure setting' });
+      await insert('legacy-pr-lookup', 3, 'failed', { errorMsg: 'PR status lookup is unavailable on this host' });
+      await insert('execution-fail', 4, 'failed', { errorMsg: 'agent turn failed' });
+      await insert('fallback-skip', 5, 'skipped', {
+        preRunHookResult: {
+          status: 'skipped', decision: 'skip', exitCode: 2, durationMs: 1,
+          stdout: 'fallback', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+          timedOut: false, aborted: false,
+        },
+      });
+      const before = await harness.storage.listSidebarIndexRuns();
+      for (const id of ['legacy-plugin-stop', 'legacy-plugin-down', 'legacy-pr-lookup', 'execution-fail']) {
+        expect(before.find((r) => r.runId === id)?.failureRecovered).toBe(false);
+      }
+
+      const healthy = (id: string, firedAt: number, checkSource?: 'plugin' | 'pr-status') =>
+        insert(id, firedAt, 'skipped', {
+          preRunHookResult: {
+            status: 'skipped', decision: 'skip', exitCode: checkSource ? null : 2, durationMs: 1,
+            stdout: 'ok', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+            timedOut: false, aborted: false, checkSucceeded: true, checkSource,
+          },
+        });
+      await insert('structured-pr-lookup', 5, 'failed', {
+        preRunHookResult: {
+          status: 'failed', decision: 'block', checkSource: 'pr-status', exitCode: null, durationMs: 1,
+          stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+          timedOut: false, aborted: false, error: 'gh auth expired',
+        },
+      });
+      await healthy('healthy-script', 6);
+      const failuresAfter = async () => (await harness.storage.listRuns('gate-sched', 50))
+        .filter((run) => run.status === 'failed' && !run.failureRecovered).map((run) => run.id).sort();
+      expect(await failuresAfter()).toEqual([
+        'execution-fail', 'legacy-plugin-down', 'legacy-plugin-stop', 'legacy-pr-lookup', 'structured-pr-lookup',
+      ]);
+      await insert('script-failure', 7, 'failed', { errorMsg: 'pre-run hook failed: script unavailable' });
+      await healthy('healthy-plugin', 8, 'plugin');
+      expect(await failuresAfter()).toEqual(['execution-fail', 'legacy-pr-lookup', 'script-failure', 'structured-pr-lookup']);
+      await healthy('healthy-pr', 9, 'pr-status');
+      expect(await failuresAfter()).toEqual(['execution-fail', 'script-failure']);
+      await healthy('script-retry', 10);
+      expect(await failuresAfter()).toEqual(['execution-fail']);
+      await insert('later-plain-skip', 11, 'skipped');
+      await harness.storage.pruneOldSkippedRuns(12, 1);
+      expect(await failuresAfter()).toEqual(['execution-fail']);
+      const fullRows = await harness.storage.listSidebarIndexRuns();
+      expect(fullRows.find((r) => r.runId === 'legacy-plugin-stop')?.failureRecovered).toBe(true);
+      expect(fullRows.find((r) => r.runId === 'legacy-plugin-down')?.failureRecovered).toBe(true);
+      expect(fullRows.find((r) => r.runId === 'legacy-pr-lookup')?.failureRecovered).toBe(true);
+      expect(fullRows.find((r) => r.runId === 'execution-fail')?.failureRecovered).toBe(false);
+
+      const compactRows = await harness.storage.listSidebarIndexRuns({ compact: true });
+      expect(compactRows.find((r) => r.runId === 'legacy-plugin-stop')).toBeUndefined();
+      expect(compactRows.find((r) => r.runId === 'legacy-plugin-down')).toBeUndefined();
+      expect(compactRows.find((r) => r.runId === 'legacy-pr-lookup')).toBeUndefined();
+      expect(compactRows.find((r) => r.runId === 'execution-fail')).toMatchObject({
+        runId: 'execution-fail',
+        status: 'failed',
+      });
+      expect(compactRows.find((r) => r.runId === 'execution-fail')?.failureRecovered).not.toBe(true);
     } finally { harness.close(); }
   });
 
@@ -4085,6 +4181,12 @@ it('serves foreground session reads and writes between startup pruning batches o
     expect(await pruning).toBe(2 * 4098 - 103);
     const plan = await transport.send<{ detail: string }[]>('query', { sql: 'EXPLAIN QUERY PLAN ' + statement.sql, params: statement.params });
     expect(plan.map(row => row.detail).join('\n')).not.toMatch(/CORRELATED|SCAN (?:schedule_runs|r)\b/);
+    const recoveryQuery = db.select({ recovered: failureRecoveredSql('schedule_runs') })
+      .from(schema.scheduleRuns).where(eq(schema.scheduleRuns.id, 'a-0001')).toSQL();
+    const recoveryPlan = await transport.send<{ detail: string }[]>('query', {
+      sql: 'EXPLAIN QUERY PLAN ' + recoveryQuery.sql, params: recoveryQuery.params,
+    });
+    expect(recoveryPlan.map(row => row.detail).join('\n')).toMatch(/SEARCH recovered USING INDEX idx_schedule_runs_schedule\b/);
     for (const scheduleId of ['a', 'b']) {
       const kept = await db.select({ id: schema.scheduleRuns.id }).from(schema.scheduleRuns)
         .where(eq(schema.scheduleRuns.scheduleId, scheduleId)).orderBy(schema.scheduleRuns.id);
