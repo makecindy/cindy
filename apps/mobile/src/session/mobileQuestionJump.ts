@@ -40,22 +40,29 @@ export async function locateMobileQuestion({
     return (sideChatBoundary === undefined || ms >= sideChatBoundary)
       && (clearedAtMs === null || ms > clearedAtMs);
   };
-  const snapshot = tail.getSnapshot();
-  if (detachedReading && snapshot.ready
+  const inTailSnapshot = (snapshot: ReturnType<HistoryView['getSnapshot']>) => snapshot.ready
     && (historyViewLeaves(snapshot.items).some(item => item.type === 'messages' && item.messages.some(visible))
-      || [...snapshot.details.values()].some(detail => detail.messages.some(visible)))) {
+      || [...snapshot.details.entries()].some(([key, detail]) => snapshot.expanded.has(key) && detail.messages.some(visible)));
+  const initialSnapshot = tail.getSnapshot();
+  if (detachedReading && inTailSnapshot(initialSnapshot)) {
     return { kind: 'tail' };
   }
-  const rows = await around(sessionId, clientId, { radius: snapshot.ready ? 8 : 60 });
+  const rows = await around(sessionId, clientId, { radius: initialSnapshot.ready ? 8 : 60 });
   if (!isCurrent() || !Array.isArray(rows)) return null;
   const sameSessionRows = rows.filter(row => row.sessionId === sessionId);
   const index = sameSessionRows.findIndex(visible);
   if (index < 0) return null;
-  if (!snapshot.ready) {
+  const latestSnapshot = tail.getSnapshot();
+  if (!latestSnapshot.ready) {
     mergeRaw(sameSessionRows);
     return { kind: 'tail' };
   }
-  const successor = index + 1 < sameSessionRows.length ? sameSessionRows.at(-1) : undefined;
+  if (inTailSnapshot(latestSnapshot)) {
+    return { kind: 'tail' };
+  }
+  const successor = index + 1 < sameSessionRows.length
+    ? sameSessionRows[Math.min(index + 8, sameSessionRows.length - 1)]
+    : undefined;
   if (successor) {
     const section = await tail.openReadingWindow(successor.id, visible, isCurrent);
     if (section && !isCurrent()) section.setActive(false);

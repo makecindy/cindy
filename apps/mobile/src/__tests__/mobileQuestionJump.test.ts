@@ -72,6 +72,41 @@ it('merges only the current session around a raw target without requesting any h
   expect(h.page).not.toHaveBeenCalled();
 });
 
+it('opens a bounded reading window when history becomes ready while around is in flight', async () => {
+  const target = row('target', 1);
+  const h = harness(target);
+  const after = Array.from({ length: 12 }, (_, idx) => row(`after-${idx + 1}`, idx + 2));
+  const boundedSuccessor = after[7];
+  const pendingAround = Promise.withResolvers<RemoteMessage[]>();
+  h.around.mockReturnValueOnce(pendingAround.promise);
+  h.page.mockImplementation(async (before?: string) => before === boundedSuccessor.id
+    ? historyPage([target])
+    : historyPage([h.late], h.late.id));
+  const jump = locateMobileQuestion(h.input);
+  await h.tail.refresh();
+  h.page.mockClear();
+  pendingAround.resolve([target, ...after]);
+  const result = await jump;
+  expect(result?.kind).toBe('section');
+  expect(h.around).toHaveBeenCalledExactlyOnceWith('session', 'target', { radius: 60 });
+  expect(h.page).toHaveBeenCalledExactlyOnceWith(boundedSuccessor.id);
+  expect(h.mergeRaw).not.toHaveBeenCalled();
+  if (result?.kind === 'section') result.location.section.setActive(false);
+});
+
+it('reuses the live tail without merging raw rows when history becomes ready with the target during around', async () => {
+  const h = harness();
+  const pendingAround = Promise.withResolvers<RemoteMessage[]>();
+  h.around.mockReturnValueOnce(pendingAround.promise);
+  const jump = locateMobileQuestion({ ...h.input, clientId: h.late.clientId });
+  await h.tail.refresh();
+  h.page.mockClear();
+  pendingAround.resolve([h.late]);
+  expect(await jump).toEqual({ kind: 'tail' });
+  expect(h.mergeRaw).not.toHaveBeenCalled();
+  expect(h.page).not.toHaveBeenCalled();
+});
+
 it.each([{ clearedAtMs: 1000 }, { sideChatBoundary: 1001 }])('rejects targets outside the readable range %j', async bound => {
   const h = harness();
   await h.tail.refresh();

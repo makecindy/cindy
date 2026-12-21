@@ -161,7 +161,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     setReadAckSyncedKey: (value: string) => { state.readAck = value; },
     formatRemoteError: (error: Error) => error.message,
     isScheduleDetail: false, loadingEarlier: false, hasOlderMessages: true,
-    oldestLoadedMessageCursor: 'before-m1', abandonInFlightBackfill: vi.fn(),
+    oldestLoadedMessageCursor: 'before-m1', abandonInFlightBackfill: vi.fn(), exitQuestionReading: vi.fn(),
     historyRequestSeqRef: { current: 0 }, historyRequestInFlightRef: { current: null as number | null },
     setLoadingEarlier: (value: boolean) => { state.historyLoading = value; },
     setHistoryError: (value: string | null) => { state.historyError = value; },
