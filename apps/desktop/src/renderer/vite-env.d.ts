@@ -4668,6 +4668,7 @@ interface ElectronAPI {
     scan: (params: { draftUrls: string[]; scope?: 'remote-media' }) => Promise<{
       success: boolean;
       error?: string;
+      protectionComplete?: boolean;
       zeroRef: { count: number; bytes: number; hashes: string[]; protectedCount: number };
       cache: {
         totalBytes: number;
@@ -5816,6 +5817,9 @@ interface ElectronAPI {
       schedule: (
         input: import('../shared/localDbMaintenance').DbSlimmingScheduleInput,
       ) => Promise<import('../shared/localDbMaintenance').DbSlimmingScheduleResult>;
+      restartOutcome: (
+        attempt: string,
+      ) => Promise<import('../shared/localDbMaintenance').DbSlimmingRestartOutcomeResult>;
       getLastResult: () => Promise<import('../shared/localDbMaintenance').DbSlimmingResult | null>;
       openLastBackupDirectory: () => Promise<{ opened: boolean }>;
       getStartupProgress: () => Promise<
@@ -6925,7 +6929,7 @@ interface ElectronAPI {
     /** 通用 OAuth 供应商（目录 auth.oauth 描述符驱动）登录 / 登出 / 取消。 */
     providerOAuthLogin: (
       providerId: string,
-      options?: { ownerId?: string; method?: 'browser' | 'device' },
+      options?: { ownerId?: string; method?: 'browser' | 'device' | 'local' },
     ) => Promise<{ ok: boolean; reason?: string }>;
     providerOAuthLogout: (
       providerId: string,

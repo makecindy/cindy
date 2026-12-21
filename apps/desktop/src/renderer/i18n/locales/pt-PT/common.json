@@ -3631,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "Não foi possível escolher uma pasta para a cópia de segurança. Tente novamente.",
         "dbSlimmingScanFailed": "Não foi possível analisar a base de dados. Tente novamente.",
         "dbSlimmingScheduleFailed": "Não foi possível agendar a limpeza da base de dados. Analise novamente e volte a tentar.",
+        "dbSlimmingRestartRefused": "O Cindy não conseguiu reiniciar para limpar a base de dados. Nada foi alterado. Tente novamente mais tarde",
         "dbSlimmingBackupMissing": "Não foi possível encontrar a cópia de segurança da limpeza mais recente.",
         "dbSlimmingBackupOpenFailed": "Não foi possível abrir a localização da cópia de segurança da limpeza. Tente novamente.",
         "dbSlimmingReportTasks": "Serão limpas {{deleted}} tarefas marcadas como eliminadas e {{archived}} tarefas arquivadas",
@@ -3671,6 +3672,8 @@
         "cancelButton": "Cancelar",
         "confirmCleanup": "Limpar {{size}}",
         "confirmCleanupNoSize": "Limpar",
+        "cleanupProtectionUnavailable": "A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Tente fazer a limpeza mais tarde.",
+        "cleanupInterrupted": "Limpeza interrompida. A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Espaço libertado: {{size}}. Itens ignorados: {{skipped}}. Tente novamente mais tarde.",
         "cleanupDoneToast": "{{size}} libertados",
         "cleanupFailed": "A limpeza falhou",
         "cleanupResult": "Limpeza concluída, {{size}} libertados; {{skipped}} itens foram ignorados em segurança porque o seu estado mudou",
@@ -5671,6 +5674,8 @@
         "codexResetCredits": "{{count}} créditos de reposição de limite"
       },
       "localAccount": {
+        "usePi": "Usar a sessão local do Pi",
+        "piUnavailable": "A sessão local do Pi já não está disponível. Inicie sessão com a Google.",
         "useClaude": "Iniciar sessão com Claude Code",
         "unavailable": "O Claude Code integrado ainda não está pronto. Tente novamente dentro de momentos."
       },
@@ -21273,10 +21278,10 @@
       "savedModel": {
         "loading": "A ligar ao modelo selecionado…",
         "checkFailed": "Não foi possível verificar o modelo selecionado",
-        "engine": "O motor selecionado não está disponível. Escolhe um modelo para esta tarefa.",
-        "source": "A origem selecionada não está disponível. Escolhe um modelo para esta tarefa.",
-        "model": "O modelo selecionado não está disponível. Escolhe um modelo para esta tarefa.",
-        "thisTaskOnly": "O modelo selecionado aplica-se apenas a esta tarefa"
+        "engine": "O motor selecionado não está disponível. Escolhe outro modelo.",
+        "source": "A origem selecionada não está disponível. Escolhe outro modelo.",
+        "model": "O modelo selecionado não está disponível. Escolhe outro modelo.",
+        "recentEffortOnly": "O nível de raciocínio anterior aplica-se apenas a esta tarefa"
       },
       "deviceStillLoading": "O dispositivo remoto ainda está a carregar. Aguarde",
       "remoteDefaultsLoadFailed": "Não foi possível carregar as definições do dispositivo remoto. Verifique a ligação; a Cindy está a tentar novamente.",
@@ -23648,6 +23653,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automatização e o respetivo histórico são eliminados 7 dias após a expiração. As falhas por ler adiam a limpeza. As tarefas associadas são mantidas.",
       "label": "Data e hora de fim",
       "clear": "Limpar",
       "hint": "Deixe vazio para não limitar. Fuso horário: {{timezone}}. Após esta data e hora, não se iniciam novas execuções automáticas; as já iniciadas podem terminar.",

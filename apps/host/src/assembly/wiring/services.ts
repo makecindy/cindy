@@ -46,6 +46,7 @@ import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
 import { taskArrival } from '../../agent/wave4/taskArrivalCore.js';
+import { taskTurns } from '../../agent/wave4/taskWaitingCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSettingsAtomic } from '../../profile-settings.mjs';
@@ -102,6 +103,7 @@ const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseI
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
 export interface SharedWiringServices extends LivePorts {
+  readonly setupBrowser: import('../../agent/wave4/setupBrowserSettingsCore.js').SetupBrowser | null;
   captureWave4: ReturnType<typeof createWave4RuntimeOwners>['capture'];
   registerWave4OwnerPorts?: ReturnType<typeof createWave4RuntimeOwners>['registerOwnerPorts'];
   registerWave4Window?: ReturnType<typeof createWave4RuntimeOwners>['registerSessionWindow'];
@@ -122,6 +124,7 @@ export interface SharedWiringServices extends LivePorts {
     'captureDocument' | 'sendToDocument'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'canSendToDocument'>> | null;
   readonly requireRegionalHandover?: () => boolean;
+  readonly databaseMaintenanceSupervision?: import('./database-maintenance.js').DatabaseMaintenanceSupervision;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
@@ -829,6 +832,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
     taskArrival: taskArrival(queue, check, readHostDeviceName),
+    taskTurns: taskTurns(queue, () => { check(); return graph?.maker; }),
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },

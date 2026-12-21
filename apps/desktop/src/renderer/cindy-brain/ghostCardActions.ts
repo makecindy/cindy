@@ -17,7 +17,7 @@ import { toast } from '@/lib/toast';
 import { classifyRemotePluginPreviewUrl } from '../../shared/remotePluginPreview';
 import type { GhostCardModelSelection } from '../../shared/ghost';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity';
-import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
+import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshGhostCardPending, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
 import {
   __resetRemoteCardIdentityForTest,
   readRemoteCardIdentity,
@@ -25,6 +25,7 @@ import {
 } from './useRemoteCardIdentity';
 
 export interface GhostCardActionInput {
+  recoverPending?: boolean;
   prompt?: string;
   formValues?: Record<string, string>;
   formChange?: boolean;
@@ -36,7 +37,7 @@ export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
   input: GhostCardActionInput = {},
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; pending?: true }> {
   const entry = getGhostCardEntry(callId);
   try {
     if (entry?.status === 'ready' && entry.remote) {
@@ -48,7 +49,11 @@ export async function dispatchGhostCardAction(
     if (!api?.dispatchCardAction) return { ok: false };
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
-    return await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
+    const owner = getDataOwnerGeneration();
+    const result = await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
+    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending(callId))
+      return { ok: false, pending: true };
+    return result;
   } catch {
     return { ok: false };
   }

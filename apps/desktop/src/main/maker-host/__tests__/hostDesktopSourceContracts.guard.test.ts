@@ -169,6 +169,22 @@ describe('Host main.ts wiring', () => {
     assert.match(host, /const taskPlugins = createRuntimePluginHost\(/);
   });
 
+  it('runs Host video settlement recovery on the plugin runtime lifecycle and restarts it when model access changes', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const runtime = read(path.join(hostSrc, 'plugins/runtime.ts'));
+    assert.ok(main.includes('listProviders.noteCredentialStatus(status);\n      plugins?.noteModelAccessChanged();'));
+    assert.equal(main.split('settlement.st').length - 1, 0, 'main.ts leaves the settlement lifecycle to the plugin runtime');
+    for (const point of [
+      'desktopPause = pause;\n    options.cindyVideos?.settlement.stop();',
+      'taskOrigins.reset(true);\n        options.cindyVideos?.settlement.start();',
+      'async function dispose() {\n    closed = true;\n    options.cindyVideos?.settlement.stop();',
+      'options.cindyVideos?.settlement.start();\n  return {\n',
+      'if (!closed && !desktopPause && !restoring) options.cindyVideos?.settlement.start();',
+    ]) assert.ok(runtime.includes(point), point);
+    const teardown = main.slice(main.indexOf('const stopPlugins = plugins?.close();'));
+    assert.ok(teardown.indexOf('const stopPlugins = plugins?.close();') < teardown.indexOf('closeStorage?.()'), 'plugin dispose stops settlement before storage closes');
+  });
+
   it('registers platform providers once through the shared Host tools list', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.equal(main.split('hostTools.providers.push(...platformTools.providers);').length - 1, 1);

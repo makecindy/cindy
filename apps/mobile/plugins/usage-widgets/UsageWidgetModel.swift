@@ -281,7 +281,8 @@ struct AccountKey {
   var encoded: String { [id, logo ?? "", name].joined(separator: String(Self.separator)) }
 
   func match(in sources: [WidgetSource]) -> WidgetSource? {
-    sources.first(where: { $0.id == id && $0.logo == logo && $0.name == name })
+    let hasStableID = id.hasPrefix("share:")
+    return sources.first(where: { $0.id == id && (hasStableID || ($0.logo == logo && $0.name == name)) })
       ?? sources.first(where: { $0.sourceId == id })
       ?? sources.first(where: { $0.logo == logo && $0.name == name })
   }

@@ -308,18 +308,22 @@ export async function slackFileAction(input: {
   if (!send || !source) return { status: 'authorized', teamId };
   const journal = input.journal;
   if (!journal) fail('ORIGINAL_REQUEST_UNAVAILABLE');
-  const shareKey = JSON.stringify([
+  const shareIdentity = [
     context.remoteHostId,
     source.key,
     teamId,
     slackUserId,
     send.channel_id,
     send.thread_ts,
-    send.initial_comment,
-  ]);
+  ];
+  const shareKey = JSON.stringify([...shareIdentity, send.initial_comment]);
   const replay = async () => {
-    const existing = await journal.lookup(shareKey);
+    let existing = await journal.lookup(shareKey);
     await current();
+    if (existing === null && send.initial_comment === undefined) {
+      existing = await journal.lookup(JSON.stringify(shareIdentity));
+      await current();
+    }
     if (existing === 'unknown') fail('SHARE_RESULT_UNKNOWN');
     return existing
       ? {
