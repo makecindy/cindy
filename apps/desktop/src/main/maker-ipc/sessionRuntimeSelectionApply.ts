@@ -33,7 +33,7 @@ import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
 import { describeMissingColdPiConnection, isMissingSavedCustomProvider, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
-import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
+import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, resolvePiSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
 import { codexThreadTransferSourcePredicate, relinkCodexProviderThread, commitCodexThreadTransfer } from './codexProviderThreadRelink.js';
 import { CredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -1450,11 +1450,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            const estimate = usage?.textEstimate;
-            const contextTokensFromUsage = usage?.totalTokens === 0 && estimate?.coversAllMessageContent === true &&
-                estimate.items.every(item => Number.isSafeInteger(item.tokens) && item.tokens > 0)
-              ? estimate.items.reduce((total, item) => total + item.tokens, 0)
-              : usage?.totalTokens ?? 0;
+            const contextTokensFromUsage = resolvePiSwitchContextTokens(usage);
             if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && contextTokensFromUsage > 0 &&
                 shouldSkipColdPiWindowRehydration({ contextTokens: contextTokensFromUsage, targetContextWindow: verifiedTargetWindow })) {
               verifiedPiContextTokens = contextTokensFromUsage;

@@ -1,3 +1,4 @@
+import type { ContextUsageData } from '@cindy/maker-core';
 import { lookupVerifiedContextWindow } from './contextOverflowRollover.js';
 
 export function resolveModelSwitchWindows(input: {
@@ -53,6 +54,23 @@ export function resolveFinalPiSwitchWindow(
   if (typeof reportedWindow !== 'number' || !Number.isFinite(reportedWindow) || reportedWindow <= 0 ||
       (requireCatalogWindow && catalogWindow === null)) return undefined;
   return catalogWindow === null ? reportedWindow : Math.min(reportedWindow, catalogWindow);
+}
+
+export function resolvePiSwitchContextTokens(
+  usage: Pick<ContextUsageData, 'totalTokens' | 'textEstimate'> | undefined,
+): number {
+  if (!usage || !Number.isSafeInteger(usage.totalTokens) || usage.totalTokens < 0) return 0;
+  if (usage.totalTokens > 0) return usage.totalTokens;
+  const estimate = usage.textEstimate;
+  const bytes = estimate?.serializedMessageBytes ?? 0;
+  if (estimate?.coversAllMessageContent !== true || !Number.isSafeInteger(bytes) || bytes <= 0 ||
+      !estimate.items.length) return 0;
+  let diagnosticTokens = 0;
+  for (const item of estimate.items) {
+    if (!Number.isSafeInteger(item.tokens) || item.tokens <= 0) return 0;
+    diagnosticTokens += item.tokens;
+  }
+  return bytes >= diagnosticTokens ? bytes : 0;
 }
 
 export function resolveModelSwitchContextTokens(

@@ -8741,9 +8741,11 @@ export class PiAgent extends BaseAgent {
         try {
           const snapshot = await proc.request({ type: 'get_messages' }, { timeoutMs: 5_000 });
           if (snapshot.success) {
-            textEstimate = estimatePiContext(
-              (snapshot.data as { messages?: unknown } | undefined)?.messages, promptSources,
-            );
+            const messages = (snapshot.data as { messages?: unknown } | undefined)?.messages;
+            textEstimate = estimatePiContext(messages, promptSources);
+            if (totalTokens === 0 && textEstimate?.coversAllMessageContent && textEstimate.items.length > 0) {
+              textEstimate.serializedMessageBytes = Buffer.byteLength(JSON.stringify(messages));
+            }
           }
         } catch { }
         return {

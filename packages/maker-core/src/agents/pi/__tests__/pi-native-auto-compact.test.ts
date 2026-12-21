@@ -291,6 +291,33 @@ describe("PiAgent native auto-compaction ownership", () => {
     } finally { await handle.close(); }
   });
 
+  it('measures the full UTF-8 snapshot only for complete Pi histories with zero usage', async () => {
+    const handle = await start();
+    try {
+      const messages = [
+        { role: 'system', sections: { preamble: 'abcd' } },
+        { role: 'user', content: '1234567890'.repeat(42_000) },
+        { role: 'assistant', content: [{ type: 'text', text: '你好🙂' }] },
+        { role: 'user', content: ' '.repeat(1_000) },
+      ];
+      knobs.contextTokens = 0;
+      knobs.contextMessages = messages;
+      knobs.rpcCalls = [];
+      const usage = await handle.getContextUsage!();
+      expect(knobs.rpcCalls.map(call => call.type)).toEqual(['get_session_stats', 'get_messages']);
+      expect(usage.totalTokens).toBe(0);
+      expect(usage.textEstimate?.items).toContainEqual({ source: 'messages', tokens: 105_003 });
+      expect(usage.textEstimate?.serializedMessageBytes).toBe(Buffer.byteLength(JSON.stringify(messages)));
+      knobs.contextTokens = 42;
+      expect((await handle.getContextUsage!()).textEstimate?.serializedMessageBytes).toBeUndefined();
+      knobs.contextTokens = 0;
+      knobs.contextMessages = [...messages, { role: 'user', content: [{ type: 'image', data: 'abc' }] }];
+      const partial = await handle.getContextUsage!();
+      expect(partial.textEstimate?.serializedMessageBytes).toBeUndefined();
+      expect(partial.textEstimate?.items).toEqual(usage.textEstimate?.items);
+    } finally { await handle.close(); }
+  });
+
   it('requests a fresh native runtime to clear a startup narrow budget', async () => {
     let budget: number | null = 1_000;
     const deps = buildDeps();
