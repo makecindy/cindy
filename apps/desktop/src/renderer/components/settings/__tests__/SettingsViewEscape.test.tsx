@@ -147,7 +147,11 @@ vi.mock('../ImBotSection', () => ({
 vi.mock('../PiPackagesSection', () => ({
   PiPackagesSection: () => <p>PI packages</p>,
 }));
-const memoryPanel = vi.hoisted(() => ({ inDetail: false, allowLeave: true }));
+const memoryPanel = vi.hoisted(() => ({
+  inDetail: false,
+  leave: vi.fn(async () => true),
+  back: vi.fn(async () => false),
+}));
 vi.mock('../MemoryEntriesPanel', async () => {
   const { useEffect } = await import('react');
   return { MemoryEntriesPanel: ({ backRef, leaveRef, initialTask, onBack }: {
@@ -157,12 +161,12 @@ vi.mock('../MemoryEntriesPanel', async () => {
     initialTask?: { workingDir: string } | null;
   }) => {
     backRef.current = async () => {
-      if (!memoryPanel.inDetail) return false;
+      if (!memoryPanel.inDetail) return memoryPanel.back();
       memoryPanel.inDetail = false;
       return true;
     };
     useEffect(() => {
-      leaveRef.current = async () => memoryPanel.allowLeave;
+      leaveRef.current = memoryPanel.leave;
       return () => { leaveRef.current = null; };
     }, [leaveRef]);
     return <>
@@ -240,7 +244,8 @@ const location = () => screen.getByTestId('location').textContent;
 
 beforeEach(() => {
   voicePage.real = false;
-  memoryPanel.allowLeave = true;
+  memoryPanel.leave.mockReset();
+  memoryPanel.back.mockReset();
   providersStub.cachedSmartRoutes = false;
   auth.mode = 'local';
   auth.dataOwnerId = null;
@@ -315,6 +320,28 @@ describe('SettingsView Escape', () => {
     expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(returnState));
   });
 
+  it.each(['tab', 'back', 'exit'] as const)('ignores a late memory %s action after external replacement', async action => {
+    const pending = Promise.withResolvers<boolean>();
+    const guard = action === 'back' ? memoryPanel.back : memoryPanel.leave;
+    guard.mockReturnValueOnce(pending.promise);
+    renderSettings({
+      pathname: '/settings', search: '?tab=personalization&openPanel=memory',
+      state: { returnTo: '/task/previous' },
+    });
+    await screen.findByText(/Saved memories/);
+    if (action === 'tab') fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
+    else if (action === 'back') pressEscape();
+    else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    expect(guard).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open ordinary settings' }));
+    await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    await act(async () => { pending.resolve(action !== 'back'); });
+    expect(location()).toBe('/settings?tab=providers');
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/'));
+  });
+
   it.each(['external replacement', 'owner changed'] as const)('drops the previous return target when %s', async scenario => {
     renderSettings({ pathname: '/settings', state: { returnTo: '/task/previous' } });
     if (scenario === 'external replacement') {
@@ -331,10 +358,9 @@ describe('SettingsView Escape', () => {
     renderSettings({ pathname: '/settings', search, state: { returnTo: '/task/team' } });
     if (panel === 'memory') {
       await screen.findByText(/Saved memories/);
-      memoryPanel.allowLeave = false;
+      memoryPanel.leave.mockResolvedValueOnce(false);
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'settings.back' })));
       expect(location()).toBe('/settings' + search);
-      memoryPanel.allowLeave = true;
     } else await screen.findByText('PI packages');
     pressEscape();
     await waitFor(() => expect(location()).toBe(panel === 'memory' ? '/settings?tab=personalization' : '/settings'));
