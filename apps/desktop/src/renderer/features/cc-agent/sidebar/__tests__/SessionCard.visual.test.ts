@@ -2038,5 +2038,43 @@ describe('SessionCard visual cases', () => {
         });
       },
     );
+
+    it.each(['text', 'list'] as const)(
+      '%s: emphasizes title while running or unread and drops emphasis once read and idle',
+      (variant) => {
+        const readTitleClass = (overrides: Record<string, unknown>, attentionKind?: 'done' | 'awaiting' | 'error') => {
+          mocks.attentionKindBySession.clear();
+          if (attentionKind) mocks.attentionKindBySession.set(pinnedProjectTask.id, attentionKind);
+          const view = renderVariant(variant, overrides);
+          const ellipsis = view.container.querySelector<HTMLElement>('.sidebar-title-marquee__ellipsis')!;
+          const track = view.container.querySelector<HTMLElement>('.sidebar-title-marquee__track')!;
+          const classes = { ellipsis: ellipsis.className, track: track.className };
+          view.unmount();
+          return classes;
+        };
+
+        const runningInactive = readTitleClass({ isActive: false, isRunning: true, hasAttentionNotification: false });
+        expect(runningInactive.ellipsis).toContain('font-semibold');
+        expect(runningInactive.track).toContain('font-semibold');
+
+        const runningActive = readTitleClass({ isActive: true, isRunning: true, hasAttentionNotification: false });
+        expect(runningActive.ellipsis).toContain('font-semibold');
+        expect(runningActive.track).toContain('font-semibold');
+
+        for (const kind of ['done', 'awaiting', 'error'] as const) {
+          const unread = readTitleClass({ isActive: false, isRunning: false, hasAttentionNotification: true }, kind);
+          expect(unread.ellipsis).toContain('font-semibold');
+          expect(unread.track).toContain('font-semibold');
+        }
+
+        const readActive = readTitleClass({ isActive: true, isRunning: false, hasAttentionNotification: false });
+        expect(readActive.ellipsis).not.toContain('font-semibold');
+        expect(readActive.track).not.toContain('font-semibold');
+
+        const readInactive = readTitleClass({ isActive: false, isRunning: false, hasAttentionNotification: false });
+        expect(readInactive.ellipsis).not.toContain('font-semibold');
+        expect(readInactive.track).not.toContain('font-semibold');
+      },
+    );
   });
 });
