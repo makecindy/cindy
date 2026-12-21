@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
+import { build } from 'esbuild';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../../../desktop/src/main/localDb/startupCore.js';
 import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import { acquireSchemaStartupLease } from '../../../../desktop/src/main/localDb/schemaMigrationLease.js';
@@ -17,6 +19,7 @@ import {
 } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
 import { runDbSlimmingMaintenance } from '../../../../desktop/src/main/localDb/dbSlimmingMaintenance.js';
 import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
+import { HOST_PACKAGE_NODE_WORKERS } from '../../../scripts/host-package-inputs.js';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import {
@@ -752,4 +755,36 @@ test('cold-start distinguishes fresh, post-commit-finalize, crash-recovery, and 
   });
   assert.equal(reopenedLease.acquired, true);
   reopenedLease.lease.release();
+});
+
+test('the packaged Host forks the database cleanup worker that the release build writes into bin', async (context) => {
+  const t = lifoCleanup(context);
+  const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const releaseRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-db-worker-layout-')));
+  t.after(() => fs.rmSync(releaseRoot, { recursive: true, force: true }));
+  const layoutBundle = path.join(releaseRoot, 'bin', 'runtime-layout.mjs');
+  await build({
+    entryPoints: [fileURLToPath(new URL('../../runtime-layout.mjs', import.meta.url))],
+    outfile: layoutBundle,
+    platform: 'node',
+    format: 'esm',
+    bundle: true,
+    define: {
+      __CINDY_HOST_RELEASE__: JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        modules: process.versions.modules,
+        version: '1.0.0',
+      }),
+    },
+  });
+  const { hostRuntimeLayout: packagedLayout } = await import(pathToFileURL(layoutBundle).href);
+  const packaged: string = packagedLayout().dbSlimmingWorker;
+
+  assert.equal(path.dirname(packaged), path.join(releaseRoot, 'bin'));
+  const emitted = HOST_PACKAGE_NODE_WORKERS.filter(([, name]) => name === path.basename(packaged));
+  assert.deepEqual(
+    emitted.map(([entry]) => fs.realpathSync(path.join(repo, entry))),
+    [fs.realpathSync(layout.dbSlimmingWorker)],
+  );
 });

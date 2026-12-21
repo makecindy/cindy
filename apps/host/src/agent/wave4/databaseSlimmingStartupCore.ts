@@ -1,9 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type Database from 'better-sqlite3';
 import type { DbSlimmingStartupProgress } from '../../../../desktop/src/shared/localDbMaintenance.js';
 import {
@@ -39,6 +36,7 @@ import {
   type DbSlimmingResultRecord,
 } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 
 const BETTER_SQLITE_MODULE_ENV = 'CINDY_DB_SLIMMING_BETTER_SQLITE_MODULE';
 const VACUUM_PROGRESS_START = 58;
@@ -181,11 +179,7 @@ function forwardedNodeLoaderArgv(argv: readonly string[]): string[] {
   return out;
 }
 
-export function forkHostDbSlimmingWorker(): HostDbSlimmingWorkerHandle {
-  const currentFile = fileURLToPath(import.meta.url);
-  const currentDir = path.dirname(currentFile);
-  const ext = path.extname(currentFile) === '.ts' ? '.ts' : '.js';
-  const entry = path.join(currentDir, `databaseSlimmingWorkerEntry${ext}`);
+export function forkHostDbSlimmingWorker(entry: string = hostRuntimeLayout().dbSlimmingWorker): HostDbSlimmingWorkerHandle {
   const env: NodeJS.ProcessEnv = {};
   for (const key of [
     'PATH',
