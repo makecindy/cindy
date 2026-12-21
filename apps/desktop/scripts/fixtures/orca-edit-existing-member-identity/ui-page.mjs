@@ -52,13 +52,12 @@ export default {
     const target = page.getByRole('group', { name: ui.case === 'read-only' ? '审查' : '开发 5', exact: true });
     await target.waitFor();
     if (ui.case === 'pending-model') {
-      const edit = target.getByRole('button', { name: '开发 5', exact: true });
       const runtime = page.locator('[data-existing-runtime]');
-      await edit.click();
+      await target.click();
       await runtime.getByRole('status').waitFor();
       await page.locator('button[data-team-member-id="pending"]').click();
       await runtime.waitFor({ state: 'detached' });
-      await edit.click();
+      await target.click();
       await runtime.getByRole('status').waitFor();
       if (ui.role === 'after') {
         await runtime.getByRole('button').filter({ hasText: 'Nova 4' }).waitFor();
