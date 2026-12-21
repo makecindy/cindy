@@ -66,6 +66,7 @@ export function useGroupAttachmentDrop({
   const dragCounterRef = useRef(0);
   const pendingCountRef = useRef(0);
   const mountedRef = useRef(true);
+  const scopeEpochRef = useRef(0);
   const generationRef = useRef(0);
   const scopeKeyRef = useRef(scopeKey);
   const enabledRef = useRef(enabled);
@@ -76,6 +77,7 @@ export function useGroupAttachmentDrop({
   if (scopeKeyRef.current !== scopeKey) {
     scopeKeyRef.current = scopeKey;
     pendingCountRef.current = 0;
+    scopeEpochRef.current += 1;
     generationRef.current += 1;
   }
   if (enabledRef.current !== enabled) {
@@ -96,6 +98,7 @@ export function useGroupAttachmentDrop({
     return () => {
       mountedRef.current = false;
       pendingCountRef.current = 0;
+      scopeEpochRef.current += 1;
       generationRef.current += 1;
     };
   }, []);
@@ -163,6 +166,7 @@ export function useGroupAttachmentDrop({
     if (!enabledRef.current) return;
     if (isGlobalDropIntercepted(event.nativeEvent)) return;
 
+    const dropScopeEpoch = scopeEpochRef.current;
     const dropGeneration = generationRef.current;
     const attachmentScope = scopeKeyRef.current;
     const dropOwner = getDataOwnerGeneration();
@@ -219,12 +223,20 @@ export function useGroupAttachmentDrop({
         const reserved = accepted.length;
         pendingCountRef.current += reserved;
         const reserveScope = attachmentScope;
-        const reserveGeneration = dropGeneration;
-        void Promise.resolve(addFilesRef.current(accepted)).finally(() => {
-          if (scopeKeyRef.current === reserveScope && generationRef.current === reserveGeneration) {
+        const reserveScopeEpoch = dropScopeEpoch;
+        const releaseReserved = () => {
+          if (scopeKeyRef.current === reserveScope && scopeEpochRef.current === reserveScopeEpoch) {
             pendingCountRef.current = Math.max(0, pendingCountRef.current - reserved);
           }
-        });
+        };
+        let pending: Promise<void> | void;
+        try {
+          pending = addFilesRef.current(accepted);
+        } catch (error) {
+          releaseReserved();
+          throw error;
+        }
+        void Promise.resolve(pending).finally(releaseReserved);
       }
     };
 

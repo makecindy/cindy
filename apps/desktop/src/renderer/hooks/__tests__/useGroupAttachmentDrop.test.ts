@@ -473,4 +473,59 @@ describe('useGroupAttachmentDrop', () => {
       sibling.remove();
     }
   });
+
+  it('releases reserved slots when enabled toggles false and back to true during pending addFiles', async () => {
+    let resolvePending!: () => void;
+    const addFiles = vi.fn((_files: readonly File[]) => new Promise<void>((resolve) => {
+      resolvePending = resolve;
+    }));
+    const { result, rerender } = renderHook(
+      ({ enabled, attachmentsCount }: { enabled: boolean; attachmentsCount: number }) =>
+        useGroupAttachmentDrop({
+          scopeKey: 'bot-group:g1:thread:r1',
+          enabled,
+          attachmentsCount,
+          addFiles,
+        }),
+      { initialProps: { enabled: true, attachmentsCount: 0 } },
+    );
+
+    const files20 = Array.from({ length: 20 }, (_, idx) => makeFile(`batch1-${idx}.pdf`, 128));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: files20 as unknown as FileList,
+          items: files20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledOnce();
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(20);
+
+    rerender({ enabled: false, attachmentsCount: 0 });
+    rerender({ enabled: true, attachmentsCount: 0 });
+
+    await act(async () => {
+      resolvePending();
+      await Promise.resolve();
+    });
+
+    addFiles.mockReset();
+    addFiles.mockResolvedValue(undefined);
+    const nextBatch20 = Array.from({ length: 20 }, (_, idx) => makeFile(`batch2-${idx}.pdf`, 128));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: nextBatch20 as unknown as FileList,
+          items: nextBatch20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+
+    expect(addFiles).toHaveBeenCalledOnce();
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(20);
+    expect(result.current.dropRejections).toHaveLength(0);
+  });
 });
