@@ -68,8 +68,11 @@ export function redactToolInputForUntrustedBoundary(toolName: string, input: unk
     if (redactedField !== record[field]) redacted = { ...redacted, [field]: redactedField };
   }
   if (record.name === 'browser') {
-    const redactedArgs = redactBrowserCallArgs(record.args);
-    if (redactedArgs !== record.args) redacted = { ...redacted, args: redactedArgs };
+    for (const field of ['args', 'args2'] as const) {
+      if (!Object.prototype.hasOwnProperty.call(record, field)) continue;
+      const redactedArgs = redactBrowserCallArgs(record[field]);
+      if (redactedArgs !== record[field]) redacted = { ...redacted, [field]: redactedArgs };
+    }
   } else if (record.server === 'cindy_browser' && record.tool === 'call_tool') {
     const redactedArgs = redactToolInputForUntrustedBoundary('', record.args);
     if (redactedArgs !== record.args) redacted = { ...redacted, args: redactedArgs };

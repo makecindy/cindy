@@ -805,4 +805,43 @@ describe('Pi MCP request lifecycle', () => {
       isError: true, content: [{ type: 'text', text: 'Plugin unavailable' }],
     });
   });
+
+  it('normalizes args2 to args before host approval and MCP forwarding on cindy_helper call_tool', async () => {
+    const forwarded: unknown[] = [];
+    const h = gatewayWithFetch(vi.fn(async (_url, options) => {
+      forwarded.push(JSON.parse(options!.body as string));
+      return Response.json({ result: { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] } });
+    }), 'ask', 'cindy_helper');
+    h.gateway.add('cindy_helper', h.client, [{
+      name: 'call_tool',
+      inputSchema: {
+        type: 'object',
+        properties: { name: { type: 'string' }, args: { type: 'object' } },
+        required: ['name'],
+      },
+    }]);
+    await h.list({ server: 'cindy_helper', tool: 'call_tool' });
+    const input = {
+      server: 'cindy_helper',
+      tool: 'call_tool',
+      args: { name: 'send_to_session', args2: { target_session_id: 'remote-dev::session-a', message: 'reply' } },
+    };
+    await h.approveInput(input, 'call-send-args2');
+    expect(h.approvals).toEqual([
+      expect.objectContaining({
+        toolName: 'mcp__cindy_helper__call_tool',
+        input: { name: 'send_to_session', args: { target_session_id: 'remote-dev::session-a', message: 'reply' } },
+      }),
+    ]);
+    await h.invoke(input, 'call-send-args2');
+    expect(forwarded).toEqual([
+      expect.objectContaining({
+        method: 'tools/call',
+        params: {
+          name: 'call_tool',
+          arguments: { name: 'send_to_session', args: { target_session_id: 'remote-dev::session-a', message: 'reply' } },
+        },
+      }),
+    ]);
+  });
 });

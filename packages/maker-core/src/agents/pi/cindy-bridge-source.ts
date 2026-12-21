@@ -3730,6 +3730,36 @@ class CindyMcpGateway {
       + ' Expected args schema: ' + schemaHint(schema);
   }
 
+  private normalizeGatewayArgs(
+    tool: ConnectedMcpTool,
+    rawArgs: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const schema = tool.inputSchema as {
+      required?: unknown;
+      properties?: Record<string, { type?: unknown } | undefined>;
+    } | null;
+    const properties = schema?.properties;
+    if (!properties || typeof properties !== 'object' || Array.isArray(properties)
+      || properties.args?.type !== 'object') {
+      return rawArgs;
+    }
+    if (Object.prototype.hasOwnProperty.call(properties, 'args2')) return rawArgs;
+    if (Object.prototype.hasOwnProperty.call(rawArgs, 'args') && rawArgs.args !== undefined) return rawArgs;
+    if (!Object.prototype.hasOwnProperty.call(rawArgs, 'args2') || rawArgs.args2 === undefined) return rawArgs;
+    const required = Array.isArray(schema?.required)
+      ? schema.required.filter((key): key is string => typeof key === 'string') : [];
+    if (!required.every((key) => key === 'args'
+      || (Object.prototype.hasOwnProperty.call(rawArgs, key) && rawArgs[key] !== undefined))) {
+      return rawArgs;
+    }
+    if (!Object.keys(rawArgs).every((key) => key === 'args2'
+      || Object.prototype.hasOwnProperty.call(properties, key))) {
+      return rawArgs;
+    }
+    const { args2, ...rest } = rawArgs;
+    return { ...rest, args: args2 };
+  }
+
   resolveCall(input: unknown): ResolvedMcpGatewayCall | null {
     if (this.callInputError(input)) return null;
     const record = recordInput(input);
@@ -3742,7 +3772,7 @@ class CindyMcpGateway {
     if (!tool) return null;
     return {
       qualifiedName: 'mcp__' + serverName + '__' + toolName,
-      args: recordInput(record.args),
+      args: this.normalizeGatewayArgs(tool, recordInput(record.args)),
       tool,
     };
   }

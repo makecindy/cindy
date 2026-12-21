@@ -3815,6 +3815,145 @@ it('leaves a direct tool alone when its required name is not the Cindy envelope'
   expect(requests[0].params).toEqual({ name: 'write_file', arguments: { content: 'text' } });
 });
 
+it('normalizes collided inner args2 to args on gateway tools whose schema expects object args without args2', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: any }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  gateway.add('cindy_helper', client, [
+    { name: 'list_tools', inputSchema: { type: 'object' } },
+    { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
+  ]);
+  gateway.add('cindy', client, [
+    { name: 'ghost_call', inputSchema: {
+      type: 'object',
+      properties: { ghost_id: { type: 'string' }, tool: { type: 'string' }, args: { type: 'object' } },
+      required: ['ghost_id', 'tool'],
+    } },
+  ]);
+  gateway.add('third_party', client, [
+    { name: 'call_tool', inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, args: { type: 'object' }, args2: { type: 'object' } },
+      required: ['name'],
+    } },
+    { name: 'exec', inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, args: { type: 'array' } },
+      required: ['name'],
+    } },
+  ]);
+  gateway.register({ registerTool: () => undefined });
+  for (const [server, tool] of [
+    ['cindy_helper', 'call_tool'],
+    ['cindy', 'ghost_call'],
+    ['third_party', 'call_tool'],
+    ['third_party', 'exec'],
+  ]) {
+    await gateway.listResult({ server, tool });
+  }
+
+  const calls = () => requests.filter((entry) => entry.params?.name !== 'list_tools');
+
+  await gateway.executeCall({
+    server: 'cindy_helper',
+    tool: 'call_tool',
+    args: { name: 'send_to_session', args2: { target_session_id: 'session-a', message: 'done' } },
+  });
+  expect(calls()[0].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'send_to_session', args: { target_session_id: 'session-a', message: 'done' } },
+  });
+
+  await gateway.executeCall({
+    server: 'cindy_helper',
+    tool: 'call_tool',
+    args: { name: 'send_to_session', args2: '{"target_session_id":"session-a","message":"str"}' },
+  });
+  expect(calls()[1].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'send_to_session', args: '{"target_session_id":"session-a","message":"str"}' },
+  });
+
+  await gateway.executeCall({
+    server: 'cindy',
+    tool: 'ghost_call',
+    args: { ghost_id: 'cindy-github', tool: 'get_issue', args2: { issue_number: 23024 } },
+  });
+  expect(calls()[2].params).toEqual({
+    name: 'ghost_call',
+    arguments: { ghost_id: 'cindy-github', tool: 'get_issue', args: { issue_number: 23024 } },
+  });
+
+  await expect(gateway.executeCall({
+    server: 'cindy_helper',
+    tool: 'call_tool',
+    args: { name: 'send_to_session', args2: { name: 'send_to_session', args: { target_session_id: 'session-a', message: 'nested' } } },
+  })).rejects.toThrow(/nested twice/);
+  expect(calls()).toHaveLength(3);
+
+  await expect(gateway.executeCall({
+    server: 'cindy_helper',
+    tool: 'call_tool',
+    args: { args2: { target_session_id: 'session-a', message: 'no-name' } },
+  })).rejects.toThrow(/envelope \{"name": <tool>, "args"/);
+  expect(calls()).toHaveLength(3);
+
+  await gateway.executeCall({
+    server: 'cindy_helper',
+    tool: 'call_tool',
+    args: { name: 'send_to_session', args: { message: 'real' }, args2: { message: 'other' } },
+  });
+  expect(calls()[3].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'send_to_session', args: { message: 'real' }, args2: { message: 'other' } },
+  });
+
+  await gateway.executeCall({
+    server: 'cindy_helper',
+    tool: 'call_tool',
+    args: { name: 'send_to_session', args2: { message: 'hi' }, extra: 1 },
+  });
+  expect(calls()[4].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'send_to_session', args2: { message: 'hi' }, extra: 1 },
+  });
+
+  await gateway.executeCall({
+    server: 'third_party',
+    tool: 'call_tool',
+    args: { name: 'pair', args2: { b: 2 } },
+  });
+  expect(calls()[5].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'pair', args2: { b: 2 } },
+  });
+
+  await gateway.executeCall({
+    server: 'third_party',
+    tool: 'exec',
+    args: { name: 'run', args2: ['--version'] },
+  });
+  expect(calls()[6].params).toEqual({
+    name: 'exec',
+    arguments: { name: 'run', args2: ['--version'] },
+  });
+});
+
 it('removes hot-unmounted MCP servers from CindyMcpGateway without affecting sibling servers', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const compiled = ts.transpileModule(

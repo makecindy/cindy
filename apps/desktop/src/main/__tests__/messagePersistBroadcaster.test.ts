@@ -941,6 +941,35 @@ describe('browser proxy credential persistence', () => {
         },
       }),
     });
+    expect(
+      redactToolInputForUntrustedBoundary('cindy_mcp_call_tool', {
+        server: 'cindy_browser',
+        tool: 'call_tool',
+        args: { name: 'browser', args2: { action: 'start', proxyServer } },
+      }),
+    ).toEqual({
+      server: 'cindy_browser',
+      tool: 'call_tool',
+      args: {
+        name: 'browser',
+        args2: {
+          action: 'start',
+          proxyServer: '[REDACTED]',
+        },
+      },
+    });
+    expect(
+      redactToolInputForUntrustedBoundary('mcp:cindy_browser:call_tool', {
+        name: 'browser',
+        args2: JSON.stringify({ action: 'start', proxyServer }),
+      }),
+    ).toEqual({
+      name: 'browser',
+      args2: JSON.stringify({
+        action: 'start',
+        proxyServer: '[REDACTED]',
+      }),
+    });
   });
 
   it('redacts the stringified-args fallback without changing unrelated browser inputs', () => {
