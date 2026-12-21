@@ -711,6 +711,7 @@ export interface PortableOverrideSettings {
     select: (customizedHere: Record<string, unknown>) => Record<string, unknown>,
     assertWritable?: () => void,
     publishLocked?: LockedPublication,
+    reportWritten?: (names: readonly string[]) => void,
   ): Promise<boolean>;
 }
 
