@@ -11,7 +11,7 @@ import { captureTaskSnapshot } from './taskSnapshotCore.js';
 import type { TaskWait } from './taskWaitingCore.js';
 
 export type OutgoingCopy = Extract<MigrationRecord, { kind: 'outgoing' }> & {
-  peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerGit?: RepositoryProof;
+  peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerGit?: RepositoryProof; peerImages?: string[];
 };
 type Guard = (() => void) & { assertDeliveryCurrent?(): void };
 type Reply = { ok: true; result: unknown } | { ok: false; error?: unknown };
@@ -57,7 +57,7 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
   const { link, peer } = captured;
   return {
     ...captured,
-    async settle(cancel: boolean, check: () => void, expected: OutgoingCopy, resend?: TaskMigrationRequest, beforeResend?: () => Promise<void>) {
+    async settle(cancel: boolean, check: () => void, expected: OutgoingCopy, resend?: TaskMigrationRequest, beforeResend?: () => Promise<() => void>) {
       const preSend = () => { check(); captured.writable(); };
       const { id, sessionId: sourceSessionId, sourceDeviceId } = record;
       if (expected.id !== id || expected.sessionId !== sourceSessionId || expected.targetDeviceId !== peer) conflict();
@@ -87,9 +87,10 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
         if (resend.action !== 'receive' || resend.id !== id || resend.sourceSessionId !== sourceSessionId ||
             copyDigest(resend) !== expected.peerCopyDigest) conflict();
         preSend();
-        await beforeResend?.();
-        preSend();
-        await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [resend], { preSend });
+        const assets = await (beforeResend ?? conflict)();
+        const resending = () => { preSend(); assets(); };
+        resending();
+        await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [resend], { preSend: resending });
         stage = await query('receipt');
       }
       if (stage === 'cancelled') return 'cancelled' as const;
@@ -146,7 +147,7 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
   const snapshot = await captureTaskSnapshot({
     ...input, handoffId: id, check: preSend, ...(record.move && { move: { autoContinue: record.autoContinue === true } }),
   });
-  await preflightTaskCopy(record, settlement, snapshot.resources, preSend, snapshot.images);
+  await preflightTaskCopy(record, settlement, snapshot.resources, preSend, snapshot.images.length);
   const sending = () => { preSend(); snapshot.checkAssets(); };
   const issued = new Map<string, string>();
   let recorded = false;
@@ -217,7 +218,7 @@ export async function sendTaskCopy(input: Omit<Parameters<typeof captureTaskSnap
     const receive = parseTaskMigrationRequest({ action: 'receive', id, sourceSessionId, targetProject: record.targetProject, files });
     if (receive.action !== 'receive') failed();
     preSend();
-    const pending = withCopyCleanup({ ...record, peerCopyDigest: copyDigest(receive) }, input.owner, { files, next: 0 });
+    const pending = withCopyCleanup({ ...record, peerCopyDigest: copyDigest(receive), peerImages: snapshot.images }, input.owner, { files, next: 0 });
     input.publish(pending);
     recorded = true;
     preSend();

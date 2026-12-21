@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -9,6 +10,7 @@ import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbCli
 import { assertTaskImageGrants } from '../../../../desktop/src/main/localDb/taskImageGrantCore.js';
 import { readTaskImage, taskImageUrls } from '../../../../desktop/src/main/task-migration/taskImageCore.js';
 import { createSessionShareExporter } from '../../../../desktop/src/main/session-share/sessionShareExportCore.js';
+import { collectMediaUrls } from '../../../../desktop/src/main/session-share/mediaUrlRewrite.pure.js';
 import { readPeerWorkspace } from '../../../../desktop/src/main/task-migration/peerWorkspaceCore.js';
 import { MigrationSizeError, memoryBudget } from '../../../../desktop/src/main/task-migration/resources.js';
 import type { SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
@@ -19,6 +21,7 @@ import { captureTaskWorkspace, openTaskProject, readOwned } from './taskWorkspac
 const maxSession = 32 * 1024 ** 2;
 function unsupported(): never { throw new Error('MIGRATION_UNSUPPORTED'); }
 function changed(): never { throw new Error('MIGRATION_WORKSPACE_CHANGED'); }
+function conflict(): never { throw new Error('MIGRATION_ID_CONFLICT'); }
 
 type Reader = Pick<DbClient, 'query'>;
 
@@ -94,7 +97,7 @@ function restrictedExporter(input: Snapshot) {
   return {
     ...exporter,
     checkImages,
-    images: () => pins.size,
+    images: () => [...pins.keys()],
     async verify() {
       if (queries.length !== 2 || pins.size !== urls.size) unsupported();
       for (const query of queries) {
@@ -173,4 +176,30 @@ export async function captureTaskSnapshot(input: Snapshot) {
       await fs.rm(stage, { recursive: true, force: true });
     }
   }, input.signal, verify);
+}
+
+export async function checkSentImages(db: DbClient, sessionId: string, urls: readonly string[] | undefined, check: () => void) {
+  check();
+  const rows = await db.query<{ content: unknown }>('SELECT content FROM messages WHERE session_id = ?', [sessionId]);
+  check();
+  const current = new Set(rows.flatMap(row => typeof row.content === 'string' ? collectMediaUrls(row.content).map(entry => entry.url) : []));
+  if (!urls) {
+    if (current.size) conflict();
+    return () => undefined;
+  }
+  const pins: Array<() => void> = [];
+  const refs: Array<{ hash: string }> = [];
+  for (const url of urls) {
+    if (!current.has(url) || !lstatSync(hostBlobStore.resolveSafe(url).absPath, { throwIfNoEntry: false })) conflict();
+    const { valid, hash } = await readTaskImage(db, url, check, sessionId);
+    pins.push(valid);
+    refs.push({ hash });
+  }
+  const guard = () => {
+    for (const pin of pins) pin();
+    assertTaskImageGrants(db, sessionId, refs);
+  };
+  guard();
+  check();
+  return guard;
 }

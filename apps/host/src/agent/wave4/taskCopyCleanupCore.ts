@@ -19,6 +19,7 @@ function checksumFor(record: OutgoingCopy, owner: string, progress: Progress) {
     record.peerCopyDigest, progress.files, progress.next, progress.outcome,
     ...(record.move ? [record.peerMove, record.autoContinue] : []),
     ...(record.peerGit !== undefined ? [record.peerGit] : []),
+    ...(record.peerImages !== undefined ? [record.peerImages] : []),
   ])).digest('hex');
 }
 
@@ -48,6 +49,10 @@ function checkManifest(record: PendingCopy, owner: string) {
   if (git !== undefined && (!record.move || !git || typeof git !== 'object' || Object.keys(git).length !== 3 ||
       ![git.stamp, git.recovery].every(value => /^[a-f0-9]{64}$/.test(value ?? '')) || typeof git.database !== 'string' ||
       (!Array.isArray(files) && !files.repository))) invalid();
+  const images = record.peerImages;
+  if (images !== undefined && (Array.isArray(files) || !Array.isArray(images) || images.length > 128 ||
+      new Set(images).size !== images.length ||
+      images.some(url => typeof url !== 'string' || !/^cindy-media:\/\/blobs\/[a-f0-9]{64}\.(?:png|webp|jpg)$/.test(url)))) invalid();
   const tickets = new Set<string>();
   const take = (ref: string, sha256?: string, size?: number) => {
     const peer = parsePeerAttachmentRef(ref);
@@ -81,7 +86,7 @@ export async function settleTaskCopy(input: {
   owner: string; record: PendingCopy; settlement: TaskSettlement;
   cancel: boolean; retry?: boolean; signal: AbortSignal; check(): void; publish(record: OutgoingCopy): void;
   finishMove?(record: OutgoingCopy, check: () => void): Promise<void>;
-  beforeResend?(): Promise<void>;
+  beforeResend?(): Promise<() => void>;
 }): Promise<OutgoingCopy> {
   const { record, settlement, owner, signal } = input;
   const preSend = () => {
@@ -94,6 +99,7 @@ export async function settleTaskCopy(input: {
   if (!plan && (record.peerCopyDigest !== undefined || record.move)) invalid();
   if (plan && settlement.peer !== record.targetDeviceId) invalid();
   const resend = input.retry && !input.cancel && plan && !plan.outcome ? plan.receive : undefined;
+  if (resend && !input.beforeResend) invalid();
   const stage = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
   preSend();
   if (plan) {

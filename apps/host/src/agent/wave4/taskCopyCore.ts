@@ -17,7 +17,7 @@ import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
 import { assertUnbound, checkMoveSource, finishPeerMove, moveRevision, readMoveBindings } from './taskMoveCore.js';
-import { assertCopyableSource, assertPortableMessages } from './taskSnapshotCore.js';
+import { assertCopyableSource, assertPortableMessages, checkSentImages } from './taskSnapshotCore.js';
 import { openTaskProject } from './taskWorkspaceCore.js';
 import { taskWaitInputs, taskWaitWitness, validTaskWait, type TaskTurns, type Turn } from './taskWaitingCore.js';
 
@@ -556,16 +556,20 @@ export function createTaskCopySource(input: {
               owner, record: pending(), settlement: peer, cancel: action.action === 'cancel', retry: action.action === 'retry',
               signal: grant.signal,
               check: pending, publish, finishMove,
-              beforeResend: expected.move ? async () => {
+              beforeResend: async () => {
                 const member = members[0];
-                if (await moveRevision(db.client, source.profile, member, pending, expected.id,
-                  expected.peerGit && { sent: expected.peerGit }) !== expected.peerMove) changed();
-                await recheck();
-                await assertUnbound(db.client, id, pending);
-                checkMoveSource(member);
-                if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
+                if (expected.move) {
+                  if (await moveRevision(db.client, source.profile, member, pending, expected.id,
+                    expected.peerGit && { sent: expected.peerGit }) !== expected.peerMove) changed();
+                  await recheck();
+                  await assertUnbound(db.client, id, pending);
+                  checkMoveSource(member);
+                  if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
+                }
+                const images = await checkSentImages(db.client, id, expected.peerImages, pending);
                 guard();
-              } : undefined,
+                return images;
+              },
             });
           } catch (error) {
             if (!peerGone(error)) throw error;
