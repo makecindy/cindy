@@ -183,7 +183,7 @@ import {
 import { getDeepLinkMainWindow } from '../deepLink';
 import { getActiveRemoteDaemonBridge } from '../remote-daemon-bridge/index.desktop.js';
 import { RemoteDesktopPermissionsService } from './permissions';
-import { StandbyPermissionGuide, standbyAppName } from './standbyGuide.js';
+import { STANDBY_APP_ICON, StandbyPermissionGuide, standbyAppName } from './standbyGuide.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
 import { LiveScreenRetirement, LiveScreenSession, type LiveScreenProvider } from './liveScreen';
 import {
@@ -260,14 +260,17 @@ const permissions = new RemoteDesktopPermissionsService({
   },
 });
 
-async function readMacStandbyPermissions(service: NonNullable<ReturnType<typeof getActiveRemoteDaemonBridge>>) {
+async function readMacStandbyPermissions(
+  service: NonNullable<ReturnType<typeof getActiveRemoteDaemonBridge>>,
+  includeIcon = false,
+) {
   const access = await service.desktopPermissions().catch(() => null);
   const appBundlePath = access ? path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'remote-desktop-service',
     access.macSupervisor ? 'state' : 'current', 'CindyRemoteDaemon.app') : undefined;
   const resources = appBundlePath && (!access?.capture || !access.control)
     ? await readdir(path.join(appBundlePath, 'Contents', 'Resources')).catch(() => undefined)
     : undefined;
-  return {
+  const status = {
     screenRecording: access ? access.capture ? 'granted' : 'missing' : 'unknown',
     accessibility: access ? access.control ? 'granted' : 'missing' : 'unknown',
     ...(appBundlePath ? { appBundlePath } : {}),
@@ -275,6 +278,7 @@ async function readMacStandbyPermissions(service: NonNullable<ReturnType<typeof 
     macSystemVersion: process.getSystemVersion?.() ?? osRelease(),
     separateWindowRetries: access?.capture && access.control ? [] : permissions.separateWindowRetries,
   } as const;
+  return includeIcon && !resources?.includes(STANDBY_APP_ICON) ? withPermissionAppIcon(status) : status;
 }
 
 const permissionAppIcons = new Map<string, Promise<string | undefined>>();
@@ -2657,7 +2661,7 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     const service = getActiveRemoteDaemonBridge();
     if (process.platform === 'darwin' && service?.isDesktopStandby) {
-      return withPermissionAppIcon(await readMacStandbyPermissions(service));
+      return readMacStandbyPermissions(service, true);
     }
     const status = await permissions.read();
     const bundle = macPermissionAppPath(process.platform, process.execPath);
