@@ -222,29 +222,34 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
 });
 
 describe('AskUserQuestionPrompt single-select answers without image attachments', () => {
-  it('submits a remote async option with a typed note and hides the image button', () => {
+  it.each([
+    { scenario: 'remote async', delivery: 'async' as const, allowImageAttachments: false },
+    { scenario: 'local blocking', delivery: undefined, allowImageAttachments: true },
+    { scenario: 'remote blocking', delivery: undefined, allowImageAttachments: false },
+  ])('submits a $scenario option with a typed note and hides the image button', ({ delivery, allowImageAttachments }) => {
     const { view, onAnswer } = renderPrompt(
       {
         requestId: 'req-remote-combo',
-        delivery: 'async',
+        delivery,
         questions: [{ question: 'Which option?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] }],
       },
-      { allowImageAttachments: false },
+      { allowImageAttachments },
     );
 
     fireEvent.click(view.getByText('Type something else…'));
     expect(view.queryByTestId('ask-user-add-image')).toBeNull();
 
+    const input = view.getByPlaceholderText('Type your answer…') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Keep header compact' } });
+
     const option = view.getByRole('button', { name: /^Plan B/ });
     fireEvent.click(option);
     expect(onAnswer).not.toHaveBeenCalled();
     expect(option.getAttribute('aria-pressed')).toBe('true');
+    expect(input.value).toBe('Keep header compact');
     const send = view.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement;
     expect(send.disabled).toBe(false);
 
-    fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
-      target: { value: 'Keep header compact' },
-    });
     fireEvent.click(send);
 
     expect(onAnswer).toHaveBeenCalledTimes(1);
@@ -253,10 +258,61 @@ describe('AskUserQuestionPrompt single-select answers without image attachments'
     });
   });
 
+  it('keeps 1-click fast advance on unexpanded blocking single-select and preserves selection when going back to add a supplement', () => {
+    vi.useFakeTimers();
+    try {
+      const { view, onAnswer } = renderPrompt(
+        {
+          requestId: 'req-blocking-back-supplement',
+          questions: [
+            { id: 'q1', question: 'First question?', options: [{ label: 'Plan A' }, { label: 'Plan B' }] },
+            { id: 'q2', question: 'Second question?', options: [{ label: 'Ship now' }, { label: 'Defer' }] },
+          ],
+        },
+        { allowImageAttachments: true },
+      );
+
+      fireEvent.click(view.getByRole('button', { name: /^Plan A/ }));
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(view.getByText('Second question?')).not.toBeNull();
+      expect(onAnswer).not.toHaveBeenCalled();
+
+      fireEvent.click(view.getByRole('button', { name: /Back/ }));
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(view.getByText('First question?')).not.toBeNull();
+
+      fireEvent.click(view.getByText('Type something else…'));
+      const planA = view.getByRole('button', { name: /^Plan A/ });
+      expect(planA.getAttribute('aria-pressed')).toBe('true');
+
+      fireEvent.change(view.getByPlaceholderText('Type your answer…'), {
+        target: { value: 'Add note after returning' },
+      });
+      fireEvent.click(view.getByTestId('ask-user-custom-next'));
+      act(() => {
+        vi.advanceTimersByTime(250);
+      });
+      expect(view.getByText('Second question?')).not.toBeNull();
+
+      fireEvent.click(view.getByRole('button', { name: /^Ship now/ }));
+      expect(onAnswer).toHaveBeenCalledTimes(1);
+      expect(onAnswer).toHaveBeenCalledWith('req-blocking-back-supplement', {
+        q1: JSON.stringify(['Plan A', 'Add note after returning']),
+        q2: 'Ship now',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
-    { scenario: 'a remote blocking question', delivery: undefined, answerConstraints: undefined, allowImageAttachments: false },
-    { scenario: 'an async question with answer constraints', delivery: 'async', answerConstraints: { required: true }, allowImageAttachments: true },
-  ] as const)('immediately submits only the option for $scenario', ({ delivery, answerConstraints, allowImageAttachments }) => {
+    { scenario: 'a blocking question with answer constraints', delivery: undefined, answerConstraints: { required: true }, allowImageAttachments: false },
+    { scenario: 'an async question with answer constraints', delivery: 'async' as const, answerConstraints: { required: true }, allowImageAttachments: true },
+  ])('immediately submits only the option for $scenario', ({ delivery, answerConstraints, allowImageAttachments }) => {
     const { view, onAnswer } = renderPrompt(
       {
         requestId: 'req-option-only',
