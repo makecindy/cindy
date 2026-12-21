@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CollaborationSection } from '../CollaborationSection';
+import { toast } from '@/lib/toast';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 
 vi.mock('react-i18next', () => ({
@@ -244,6 +246,297 @@ describe('CollaborationSection', () => {
     await user.keyboard('3{Tab}');
     expect(soft.value).toBe('3');
     expect(api.setCollaborationSetting.mock.calls).toEqual([['workerSoftLimit', 3], ['workerSoftLimit', 3]]);
+  });
+
+  it('keeps the last confirmed soft limit when both pending writes and the recovery read fail', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const first = Promise.withResolvers<Wire>();
+    const second = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.change(soft, { target: { value: '6' } });
+    fireEvent.change(soft, { target: { value: '7' } });
+    expect(soft.value).toBe('7');
+    api.getCollaborationSettings.mockRejectedValueOnce(new Error('Host unavailable'));
+    await act(async () => {
+      first.reject(new Error('Host unavailable'));
+      second.reject(new Error('Host unavailable'));
+    });
+
+    expect(api.getCollaborationSettings).toHaveBeenCalledTimes(2);
+    expect(soft.value).toBe('5');
+    fireEvent.change(soft, { target: { value: '6' } });
+    await waitFor(() => expect(api.setCollaborationSetting.mock.calls).toEqual([
+      ['workerSoftLimit', 6], ['workerSoftLimit', 7], ['workerSoftLimit', 6],
+    ]));
+    expect(soft.value).toBe('6');
+  });
+
+  it.each(['before', 'after'])('uses the confirmed hard limit when its reply arrives %s a failed soft-limit recovery', async (order) => {
+    const initial = { ...DEFAULT_WIRE, workerSoftLimit: 4, workerHardLimit: 9, isCustomized: true };
+    const api = installElectronApi(initial);
+    const hardWrite = Promise.withResolvers<Wire>();
+    const softWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(hardWrite.promise).mockReturnValueOnce(softWrite.promise);
+    render(<CollaborationSection />);
+    const [soft, hard] = await screen.findAllByRole<HTMLInputElement>('spinbutton');
+
+    fireEvent.change(hard!, { target: { value: '12' } });
+    fireEvent.change(soft!, { target: { value: '8' } });
+    expect(soft!.value).toBe('8');
+    const acknowledgeHard = () => act(async () => {
+      hardWrite.resolve({ ...initial, workerHardLimit: 12 });
+    });
+    if (order === 'before') {
+      await acknowledgeHard();
+      expect(soft!.value).toBe('8');
+    }
+
+    api.getCollaborationSettings.mockRejectedValueOnce(new Error('Host unavailable'));
+    await act(async () => softWrite.reject(new Error('Host unavailable')));
+    expect(soft!.value).toBe('4');
+    if (order === 'after') {
+      expect(hard!.value).toBe('9');
+      await acknowledgeHard();
+    }
+    expect(hard!.value).toBe('12');
+    expect(soft!.max).toBe('12');
+  });
+
+  it('ignores a failed save from the previous account before the settings page remounts', async () => {
+    const previousOwner = getDataOwnerGeneration();
+    setDataOwnerGeneration('owner-a');
+    try {
+      const api = installElectronApi(DEFAULT_WIRE);
+      const write = Promise.withResolvers<Wire>();
+      api.setCollaborationSetting.mockReturnValueOnce(write.promise);
+      const view = render(<CollaborationSection key="owner-a" />);
+      const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+      fireEvent.change(soft, { target: { value: '6' } });
+
+      await act(async () => {
+        setDataOwnerGeneration('owner-b');
+        write.reject(new Error('Owner changed'));
+      });
+      expect(api.getCollaborationSettings).toHaveBeenCalledTimes(1);
+      const nextApi = installElectronApi({ ...DEFAULT_WIRE, workerSoftLimit: 4 });
+      view.rerender(<CollaborationSection key="owner-b" />);
+      expect((await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit')).value).toBe('4');
+      expect(nextApi.setCollaborationSetting).not.toHaveBeenCalled();
+    } finally {
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
+  });
+
+  it('recovers saved limits when a numeric edit and a following remote-model change both fail', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const softWrite = Promise.withResolvers<Wire>();
+    const modelWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(softWrite.promise).mockReturnValueOnce(modelWrite.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.change(soft, { target: { value: '6' } });
+    fireEvent.click(screen.getByText('choose'));
+    await act(async () => {
+      softWrite.reject(new Error('soft failed'));
+      modelWrite.reject(new Error('model failed'));
+    });
+
+    await screen.findByText('automatic');
+    expect(soft.value).toBe('5');
+    expect(api.getCollaborationSettings).toHaveBeenCalledTimes(2);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith('localAgent.saveFailed');
+  });
+
+  it('rolls back to the confirmed snapshot and accepts an earlier confirmed write when remote-model recovery read fails', async () => {
+    const initial = { ...DEFAULT_WIRE, workerSoftLimit: 4, workerHardLimit: 9, isCustomized: true };
+    const api = installElectronApi(initial);
+    const hardWrite = Promise.withResolvers<Wire>();
+    const softWrite = Promise.withResolvers<Wire>();
+    const modelWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting
+      .mockReturnValueOnce(hardWrite.promise)
+      .mockReturnValueOnce(softWrite.promise)
+      .mockReturnValueOnce(modelWrite.promise);
+    render(<CollaborationSection />);
+    const [soft, hard] = await screen.findAllByRole<HTMLInputElement>('spinbutton');
+
+    fireEvent.change(hard!, { target: { value: '12' } });
+    fireEvent.change(soft!, { target: { value: '8' } });
+    fireEvent.click(screen.getByText('choose'));
+    api.getCollaborationSettings.mockRejectedValueOnce(new Error('read failed'));
+    await act(async () => {
+      softWrite.reject(new Error('soft failed'));
+      modelWrite.reject(new Error('model failed'));
+    });
+
+    await screen.findByText('automatic');
+    expect(soft!.value).toBe('4');
+    expect(hard!.value).toBe('9');
+    await act(async () => {
+      hardWrite.resolve({ ...initial, workerHardLimit: 12 });
+    });
+    expect(hard!.value).toBe('12');
+    expect(soft!.max).toBe('12');
+  });
+
+  it('recovers saved limits when a numeric edit and restore-defaults both fail', async () => {
+    const api = installElectronApi({ ...DEFAULT_WIRE, isCustomized: false });
+    const softWrite = Promise.withResolvers<Wire>();
+    const resetWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(softWrite.promise);
+    api.resetCollaborationSettings.mockReturnValueOnce(resetWrite.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.change(soft, { target: { value: '6' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+    await act(async () => {
+      softWrite.reject(new Error('soft failed'));
+      resetWrite.reject(new Error('reset failed'));
+    });
+
+    expect(soft.value).toBe('5');
+    expect(api.getCollaborationSettings).toHaveBeenCalledTimes(2);
+    expect(toast.error).toHaveBeenCalledWith('settings.defaults.restoreFailed');
+  });
+
+  it('rolls back to defaults when a numeric edit and restore-defaults fail and the recovery read also fails', async () => {
+    const api = installElectronApi({ ...DEFAULT_WIRE, isCustomized: false });
+    const softWrite = Promise.withResolvers<Wire>();
+    const resetWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(softWrite.promise);
+    api.resetCollaborationSettings.mockReturnValueOnce(resetWrite.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.change(soft, { target: { value: '6' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+    api.getCollaborationSettings.mockRejectedValueOnce(new Error('read failed'));
+    await act(async () => {
+      softWrite.reject(new Error('soft failed'));
+      resetWrite.reject(new Error('reset failed'));
+    });
+
+    expect(soft.value).toBe('5');
+    expect(screen.queryByRole('button', { name: 'settings.defaults.restore' })).toBeNull();
+  });
+
+  it('suppresses stale error toasts when a remote-model or restore write rejects after unmount', async () => {
+    const api = installElectronApi({ ...DEFAULT_WIRE, isCustomized: true });
+    const modelWrite = Promise.withResolvers<Wire>();
+    const resetWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(modelWrite.promise);
+    api.resetCollaborationSettings.mockReturnValueOnce(resetWrite.promise);
+    const view = render(<CollaborationSection />);
+    await screen.findByText('automatic');
+
+    fireEvent.click(screen.getByText('choose'));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+    view.unmount();
+    await act(async () => {
+      modelWrite.reject(new Error('late model error'));
+      resetWrite.reject(new Error('late reset error'));
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('suppresses stale error toasts when a remote-model or restore write rejects after switching accounts', async () => {
+    const previousOwner = getDataOwnerGeneration();
+    setDataOwnerGeneration('owner-a');
+    try {
+      const api = installElectronApi({ ...DEFAULT_WIRE, isCustomized: true });
+      const modelWrite = Promise.withResolvers<Wire>();
+      const resetWrite = Promise.withResolvers<Wire>();
+      api.setCollaborationSetting.mockReturnValueOnce(modelWrite.promise);
+      api.resetCollaborationSettings.mockReturnValueOnce(resetWrite.promise);
+      render(<CollaborationSection />);
+      await screen.findByText('automatic');
+
+      fireEvent.click(screen.getByText('choose'));
+      fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+      await act(async () => {
+        setDataOwnerGeneration('owner-b');
+        modelWrite.reject(new Error('stale owner model error'));
+        resetWrite.reject(new Error('stale owner reset error'));
+      });
+
+      expect(toast.error).not.toHaveBeenCalled();
+    } finally {
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
+  });
+
+  it('keeps the failed numeric edit toast out of silence when a following remote-model change succeeds', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const softWrite = Promise.withResolvers<Wire>();
+    const modelWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(softWrite.promise).mockReturnValueOnce(modelWrite.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.change(soft, { target: { value: '6' } });
+    fireEvent.click(screen.getByText('choose'));
+    await act(async () => {
+      softWrite.reject(new Error('soft failed'));
+      modelWrite.resolve({ ...DEFAULT_WIRE, isCustomized: true, remoteWorkerModel: { agent: 'codex', model: 'gpt-5.5', effort: 'high' } } as Wire);
+    });
+
+    await screen.findByText('gpt-5.5/high');
+    expect(soft.value).toBe('5');
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith('localAgent.saveFailed');
+  });
+
+  it('handles reverse settlement order when a remote-model reply lands before a failed numeric edit', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const softWrite = Promise.withResolvers<Wire>();
+    const modelWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(softWrite.promise).mockReturnValueOnce(modelWrite.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.change(soft, { target: { value: '6' } });
+    fireEvent.click(screen.getByText('choose'));
+    await act(async () => {
+      modelWrite.resolve({ ...DEFAULT_WIRE, isCustomized: true, remoteWorkerModel: { agent: 'codex', model: 'gpt-5.5', effort: 'high' } } as Wire);
+    });
+    await act(async () => {
+      softWrite.reject(new Error('soft failed'));
+    });
+
+    await screen.findByText('gpt-5.5/high');
+    expect(soft.value).toBe('5');
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith('localAgent.saveFailed');
+  });
+
+  it('emits only one error toast when a remote-model failure settles before an earlier failed numeric edit', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    const softWrite = Promise.withResolvers<Wire>();
+    const modelWrite = Promise.withResolvers<Wire>();
+    api.setCollaborationSetting.mockReturnValueOnce(softWrite.promise).mockReturnValueOnce(modelWrite.promise);
+    render(<CollaborationSection />);
+    const soft = await screen.findByLabelText<HTMLInputElement>('settings.collaboration.workerSoftLimit');
+
+    fireEvent.change(soft, { target: { value: '6' } });
+    fireEvent.click(screen.getByText('choose'));
+    await act(async () => {
+      modelWrite.reject(new Error('model failed'));
+    });
+    await act(async () => {
+      softWrite.reject(new Error('soft failed'));
+    });
+
+    await screen.findByText('automatic');
+    expect(soft.value).toBe('5');
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith('localAgent.saveFailed');
   });
 
   it('ignores older save replies during editing, after another commit and after reset', async () => {
