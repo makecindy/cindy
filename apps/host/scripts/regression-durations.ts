@@ -12,8 +12,10 @@ type CiRun = { run: string; sha: string; jobs: CiJob[] };
 const here = fileURLToPath(new URL('.', import.meta.url));
 const host = join(here, '..');
 const tablePath = join(here, 'host-regression-durations.tsv');
+const startupMutexName = 'host-windows-startup-mutex-tests.txt';
+const startupMutexPath = join(here, startupMutexName);
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
-const windowsSequential = ['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
+const windowsSequential = ['src/archived-input.test.mjs', 'src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
 const slowestWorkers = 3;
 
 function testFiles() {
@@ -27,13 +29,26 @@ function readTable(text: string) {
   }));
 }
 
-function assign(files: string[], weights: Map<string, number>, count: number) {
+function readList(text: string) {
+  return new Set(text.split(/\r?\n/).filter(line => line && !line.startsWith('#')));
+}
+
+function startupMutexAt(sha: string) {
+  const listed = execFileSync('git', ['ls-tree', '--name-only', sha, '--', `scripts/${startupMutexName}`], { cwd: host, encoding: 'utf8' }).trim();
+  return readList(listed ? execFileSync('git', ['show', `${sha}:apps/host/scripts/${startupMutexName}`], { cwd: host, encoding: 'utf8' }) : '');
+}
+
+function assign(files: string[], weights: Map<string, number>, count: number, startupMutex: ReadonlySet<string> = new Set()) {
   const weight = (file: string) => weights.get(file) ?? 1000;
-  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0 }));
-  for (const file of [...files].sort((a, b) => weight(b) - weight(a))) {
-    const target = shards.reduce((lightest, candidate) => candidate.ms < lightest.ms ? candidate : lightest);
+  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0, mutexMs: 0 }));
+  const ordered = [...files].sort((a, b) => weight(b) - weight(a));
+  for (const file of [...ordered.filter(file => startupMutex.has(file)), ...ordered.filter(file => !startupMutex.has(file))]) {
+    const mutex = startupMutex.has(file);
+    const target = shards.reduce((lightest, candidate) =>
+      (mutex ? candidate.mutexMs - lightest.mutexMs || candidate.ms - lightest.ms : candidate.ms - lightest.ms) < 0 ? candidate : lightest);
     target.files.push(file);
     target.ms += weight(file);
+    if (mutex) target.mutexMs += weight(file);
   }
   return shards;
 }
@@ -156,10 +171,11 @@ function build(localPath: string, ciPath: string, out: string) {
   for (const entry of local.files) for (const test of entry.tests) owners.set(test.name, (owners.get(test.name) ?? new Set()).add(entry.file));
   const oldTable = readTable(execFileSync('git', ['show', `${run.sha}:apps/host/scripts/host-regression-durations.tsv`], { cwd: host, encoding: 'utf8' }));
   const ranFiles = filesAt(run.sha);
+  const ranStartupMutex = startupMutexAt(run.sha);
   const ciSums = new Map<string, Map<string, number>>();
   const coverage = new Map<string, { matched: number; total: number }>();
   for (const job of run.jobs) {
-    const members = new Set(assign(ranFiles, oldTable, job.count)[job.shard - 1].files);
+    const members = new Set(assign(ranFiles, oldTable, job.count, job.os === 'windows' ? ranStartupMutex : undefined)[job.shard - 1].files);
     const sums = ciSums.get(job.os) ?? new Map<string, number>();
     ciSums.set(job.os, sums);
     const seen = coverage.get(job.os) ?? { matched: 0, total: 0 };
@@ -209,23 +225,32 @@ function build(localPath: string, ciPath: string, out: string) {
 
 function plan(tsv: string, counts: number[], ciPath?: string) {
   const weights = readTable(readFileSync(tsv, 'utf8'));
+  const startupMutex = readList(readFileSync(startupMutexPath, 'utf8'));
+  const windowsSerial = [...windowsSequential, ...startupMutex];
   const files = testFiles();
   const unknown = files.filter(file => !weights.has(file));
   console.log(`files ${files.length}, without a weight ${unknown.length}`);
   for (const count of counts) {
     const shards = assign(files, weights, count);
+    const windowsShards = assign(files, weights, count, startupMutex);
     const weight = (file: string) => weights.get(file) ?? 1000;
-    const rows = shards.map((shard, index) => `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${(shard.ms / 60000).toFixed(1)}m\t` +
-      `windows ${(makespan(shard.files, weight, slowestWorkers, windowsSequential) / 60000).toFixed(1)}m`);
+    const minutes = (ms: number) => `${(ms / 60000).toFixed(1)}m`;
+    const rows = shards.map((shard, index) => {
+      const windowsShard = windowsShards[index];
+      return `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${minutes(shard.ms)}\t` +
+        `windows: files ${windowsShard.files.length}\tsum ${minutes(windowsShard.ms)}\t` +
+        `wall ${minutes(makespan(windowsShard.files, weight, slowestWorkers, windowsSerial))}`;
+    });
     console.log(`${count} shards\n${rows.join('\n')}`);
   }
   if (ciPath) {
     const run = JSON.parse(readFileSync(ciPath, 'utf8')) as CiRun;
     const ranFiles = filesAt(run.sha);
     const oldTable = readTable(execFileSync('git', ['show', `${run.sha}:apps/host/scripts/host-regression-durations.tsv`], { cwd: host, encoding: 'utf8' }));
+    const ranStartupMutex = startupMutexAt(run.sha);
     for (const job of run.jobs.filter(job => job.os === 'windows').sort((a, b) => a.shard - b.shard)) {
-      const members = assign(ranFiles, oldTable, job.count)[job.shard - 1].files;
-      const predicted = makespan(members, file => weights.get(file) ?? 1000, slowestWorkers, windowsSequential);
+      const members = assign(ranFiles, oldTable, job.count, ranStartupMutex)[job.shard - 1].files;
+      const predicted = makespan(members, file => weights.get(file) ?? 1000, slowestWorkers, [...windowsSequential, ...ranStartupMutex]);
       const actual = job.batchMs.reduce((sum, ms) => sum + ms, 0);
       console.log(`run ${run.run} ${job.os} ${job.shard}/${job.count}: actual ${(actual / 60000).toFixed(1)}m, new table predicts ${(predicted / 60000).toFixed(1)}m`);
     }

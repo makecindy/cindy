@@ -6,6 +6,7 @@
   "offline": "離線",
   "searchPlaceholder": "搜尋自動化",
   "partialLoadError": "無法從 {{devices}} 讀取自動化清單。",
+  "expiredRetention": "到期 7 天後自動清除此自動化和執行記錄，保留關聯任務。若有未讀的失敗記錄，會暫緩清理。",
   "projectManagedHint": "由專案設定檔管理，請在電腦上的專案設定檔中修改。",
   "a11y": {
     "chooseComputer": "依電腦篩選",
@@ -52,6 +53,7 @@
     "expandPrompt": "展開全部",
     "collapsePrompt": "收合",
     "loadMoreRuns": "載入更多執行紀錄",
+    "runsCapped": "僅顯示最近 {{count}} 筆執行紀錄。",
     "loadConfigError": "無法載入完整設定，請重試。",
     "groupDelivery": "發送到群組",
     "groupSenderAssistant": "@{{appName}}",
