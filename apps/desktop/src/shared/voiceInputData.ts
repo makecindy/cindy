@@ -173,6 +173,7 @@ export type VoiceInputSettingsPatch = Partial<
   dictionarySyncEnabled?: boolean | null;
   composerLongPressEnabled?: boolean | null;
   speakerFilterStrictness?: SpeakerGateStrictness | null;
+  wakeWordPhrasePatch?: { botId: string; phrase: string | null };
 };
 
 export type VoiceInputDictionaryLearningEvidence = Pick<

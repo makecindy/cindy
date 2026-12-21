@@ -362,15 +362,9 @@ export function useVoiceInputSettings(): {
 
   const setWakeWordPhrase = useCallback(
     (botId: string, phrase: string | null) => {
-      void window.electronAPI.voiceInput
-        .setWakeWordPhrase(botId, phrase)
-        .then((next) => setSettings(next))
-        .catch((error) => {
-          log.warn('voice input settings update failed:', error instanceof Error ? error.message : String(error));
-          toast.error(formatVoiceInputPersistenceError(t, error));
-        });
+      updateSettings({ wakeWordPhrasePatch: { botId, phrase } });
     },
-    [t],
+    [updateSettings],
   );
 
   const setSpeakerFilterStrictness = useCallback(

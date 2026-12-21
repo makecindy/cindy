@@ -190,9 +190,19 @@ export class VoiceInputDataStore {
     const current = this.load();
     const syncEnabledBefore = current.settings.dictionarySyncEnabled;
     const normalizationOptions = getVoiceInputNormalizationOptions();
+    const wakeWordPhrasePatch = stripWakeWordPhrasePatch(patch);
     const nextSettings = normalizeVoiceInputSettings({
       ...current.settings,
       ...translateSpeakerFilterStrictnessPatch(translateComposerLongPressPatch(stripDictionaryFields(patch))),
+      ...(wakeWordPhrasePatch
+        ? {
+            wakeWordPhrases: setWakeWordPhrase(
+              current.settings.wakeWordPhrases ?? {},
+              wakeWordPhrasePatch.botId,
+              wakeWordPhrasePatch.phrase,
+            ),
+          }
+        : {}),
     }, process.platform, undefined, normalizationOptions);
     this.replaceState({
       ...current,
@@ -202,27 +212,6 @@ export class VoiceInputDataStore {
     if (syncEnabledBefore !== nextSettings.dictionarySyncEnabled) {
       notifyDictionaryChanged({ immediate: true });
     }
-    for (const listener of this.settingsListeners) {
-      try {
-        listener(current.settings, nextSettings);
-      } catch {
-      }
-    }
-    return cloneSettings(nextSettings);
-  }
-
-  setWakeWordPhrase(botId: string, phrase: string | null): VoiceInputSettings {
-    const current = this.load();
-    const nextSettings = normalizeVoiceInputSettings(
-      {
-        ...current.settings,
-        wakeWordPhrases: setWakeWordPhrase(current.settings.wakeWordPhrases ?? {}, botId, phrase),
-      },
-      process.platform,
-      undefined,
-      getVoiceInputNormalizationOptions(),
-    );
-    this.replaceState({ ...current, settings: nextSettings });
     for (const listener of this.settingsListeners) {
       try {
         listener(current.settings, nextSettings);
@@ -875,22 +864,6 @@ export function registerVoiceInputDataStoreIpc(isOverlaySender: (sender: WebCont
     }
   });
 
-  ipcMain.handle(
-    'voice-input:settings:set-wake-word-phrase',
-    (event, raw: unknown): VoiceInputSettings => {
-      try {
-        assertTrustedAppRendererEvent(event);
-        const value = requireObject(raw);
-        return voiceInputDataStore.setWakeWordPhrase(
-          typeof value.botId === 'string' && value.botId.trim() ? value.botId.trim().slice(0, 256) : '',
-          typeof value.phrase === 'string' ? value.phrase.slice(0, 64) : null,
-        );
-      } catch (error) {
-        throwVoiceInputDataStoreIpcError(error);
-      }
-    },
-  );
-
   ipcMain.handle('voice-input:dictionary:delete-entries', (event, entryIds: unknown): VoiceInputSettings => {
     try {
       assertTrustedAppRendererEvent(event);
@@ -1174,6 +1147,7 @@ function projectMaterializedDictionary(
 function stripDictionaryFields(patch: unknown): Record<string, unknown> {
   if (!isRecord(patch)) return {};
   const next = { ...patch };
+  delete next.wakeWordPhrasePatch;
   delete next.dictionaryEntries;
   delete next.dictionaryCandidates;
   delete next.suppressedAutomaticDictionaryTexts;
@@ -1185,6 +1159,16 @@ function stripDictionaryFields(patch: unknown): Record<string, unknown> {
     delete next.dictionarySyncEnabled;
   }
   return next;
+}
+
+function stripWakeWordPhrasePatch(patch: unknown): { botId: string; phrase: string | null } | null {
+  if (!isRecord(patch)) return null;
+  const value = patch.wakeWordPhrasePatch;
+  if (!isRecord(value) || typeof value.botId !== 'string' || !value.botId.trim()) return null;
+  return {
+    botId: value.botId.trim().slice(0, 256),
+    phrase: typeof value.phrase === 'string' ? value.phrase.slice(0, 64) : null,
+  };
 }
 
 function translateSpeakerFilterStrictnessPatch(patch: Record<string, unknown>): Record<string, unknown> {
