@@ -43,6 +43,7 @@ import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import { createHostPluginOneshotTextPorts } from '../assembly/plugin-oneshot-text.js';
 import type { HostPluginOneshotAgent } from './pluginOneshotTextCore.js';
+import type { HostPluginEvaluation } from './pluginCindyEvaluateCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
@@ -165,6 +166,7 @@ async function createRuntimeFixture(
     windowOpens?: boolean;
     media?: boolean;
     oneshot?: HostPluginOneshotAgent['requestUtilityText'];
+    textModels?: { fetch: typeof fetch; evaluate: HostPluginEvaluation['callEvaluate'] };
     pickPlatform?: HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>;
     workspace?: boolean;
   } = {},
@@ -225,8 +227,9 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
-    ...(opts.media || opts.oneshot
-      ? { cindy: { ...(opts.media ? { media: ['deposit'] } : {}), ...(opts.oneshot ? { text: ['oneshot'] } : {}) } }
+    ...(opts.media || opts.oneshot || opts.textModels
+      ? { cindy: { ...(opts.media ? { media: ['deposit'] } : {}), ...(opts.oneshot ? { text: ['oneshot'] } : {}),
+          ...(opts.textModels ? { embed: ['text'], models: ['decisions', 'rerank'] } : {}) } }
       : {}),
     ...(opts.changeChecks ? { agent: { checks: true } } : {}),
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
@@ -299,6 +302,19 @@ async function createRuntimeFixture(
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish(channel, payload) { pushes.push({ channel, payload }); },
     ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
+    ...(opts.textModels ? { cindyTextModels: {
+      embed: {
+        config: () => ({ models: [{ id: 'text-embedding-3-small', label: 'Small', providerId: 'xd', supportsEdit: false }],
+          defaults: { standard: 'text-embedding-3-small', draft: 'text-embedding-3-small', best: 'text-embedding-3-small' } }),
+        gateway: () => ({ endpoint: 'https://gateway.fixture.invalid', credential: 'pipe-key', reportRejected() {} }),
+        isRouteDisabled: () => false,
+        fetch: opts.textModels.fetch,
+        usageRecorder: () => ({ observe: async () => {}, close() {} }),
+        modelAccess: { ready: () => true, transient: () => false },
+        inflightLimit: () => null,
+      },
+      evaluation: { callEvaluate: opts.textModels.evaluate, readEvaluationImageFile: async () => Buffer.alloc(0) },
+    } } : {}),
     ...(opts.oneshot ? { oneshotText: createHostPluginOneshotTextPorts({
       graph: () => oneshotGraph,
       modelAccess: () => null,
@@ -1965,6 +1981,39 @@ test('plugin oneshot text runs once on the Host with the saved plugin model and 
   for (const kind of ['gen_image', 'edit_video', 'decisions', 'embed_text', 'query_job', 'media_request', 'search_web']) {
     await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
       `${kind} is not served by the oneshot package`);
+  }
+});
+
+test('plugin text vectors and decisions reach the Host services through the page pipe', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const evaluated: unknown[] = [];
+  const f = await createRuntimeFixture(t, { textModels: {
+    fetch: async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { input: string[] } & Record<string, unknown>;
+      posts.push({ url: String(input), body });
+      return new Response(JSON.stringify({ object: 'list', model: body.model, usage: { total_tokens: 3 },
+        data: body.input.map((_, index) => ({ object: 'embedding', index, embedding: [index, 1] })) }), { status: 200 });
+    },
+    evaluate: async request => { evaluated.push(request); return { ok: true, models: [] }; },
+  } });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+
+  const vectors = await page.send('send', { type: 'cindy-request', kind: 'embed_text', texts: ['a', 'b'] }) as Record<string, unknown>;
+  assert.equal(vectors.ok, true, JSON.stringify(vectors));
+  assert.deepEqual(vectors.embeddings, [[0, 1], [1, 1]]);
+  assert.deepEqual(posts.map(post => post.url), ['https://gateway.fixture.invalid/v1/embeddings']);
+
+  for (const payload of [{ kind: 'decisions', model: 'm', questions: {}, state: 'x' }, { kind: 'list_models', api: 'rerank' }]) {
+    const refused = await page.send('send', { type: 'cindy-request', ...payload }) as Record<string, unknown>;
+    assert.equal(refused.errorCode, 'PERMISSION_DENIED', 'the user has not approved model actions for this plugin');
+  }
+  assert.deepEqual(evaluated, [], 'unapproved model actions never reach the evaluation service');
+  for (const kind of ['gen_image', 'edit_video', 'query_job', 'media_request', 'search_web']) {
+    await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
+      `${kind} is not served by the text model package`);
   }
 });
 
