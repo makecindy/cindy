@@ -2664,7 +2664,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let active = true;
     const isActive = () => active && isMobileAuthOwnerCurrent(owner) && messageScreenFocusedRef.current && messageAppActiveRef.current;
     const cancel = deferScheduleIndexHydration(() => {
-      if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule, sessionArchivedForSchedule)) return;
+      if (!sessionMayHaveScheduleRuns(deviceId, sessionId, sessionSourceForSchedule, sessionArchivedForSchedule)) {
+        setScheduleFailure((current) =>
+          current?.source === scheduleNoticeSource && current.run
+            ? { source: scheduleNoticeSource, run: undefined }
+            : current,
+        );
+        return;
+      }
       void withTransientRemoteRetry(() => markSessionScheduleRunsRead(maker, sessionId, deviceId, isActive, {
         archived: sessionArchivedForSchedule,
         onIndex: (index) => {

@@ -457,7 +457,7 @@ describe('iOS native automations views', () => {
       },
     ];
 
-    await act(async () => {
+    const renderDetail = (item: HostedAutomationItem) => act(async () => {
       root.render(
         <AutomationDetailModal
           visible
@@ -465,7 +465,7 @@ describe('iOS native automations views', () => {
           onSnapChange={vi.fn()}
           onClose={vi.fn()}
           onClosed={onClosed}
-          item={sampleItem}
+          item={item}
           runs={runs}
           runsLoading={false}
           runsError={null}
@@ -482,6 +482,8 @@ describe('iOS native automations views', () => {
       );
     });
 
+    await renderDetail(sampleItem);
+    expect(container.textContent).not.toContain('automations.expiredRetention');
     expect(h.props.get('automations.detailSheet').nativeContent).toBe(true);
     h.props.get('automations.detailSheet').onClosed();
     expect(onClosed).toHaveBeenCalledTimes(1);
@@ -508,6 +510,13 @@ describe('iOS native automations views', () => {
     expect(onOpenSession).toHaveBeenCalledWith('sess-1', 'run-1');
     h.props.get('automations.run.delete.run-1').onPress();
     expect(onDeleteRun).toHaveBeenCalledWith('run-1');
+
+    const expired = { ...sampleItem.schedule, status: 'expired' as const };
+    await renderDetail({ ...sampleItem, schedule: expired });
+    expect(container.textContent).toContain('automations.expiredRetention');
+    await renderDetail({ ...sampleItem, schedule: { ...expired, source: 'project' } });
+    expect(container.textContent).toContain('automations.projectManagedHint');
+    expect(container.textContent).not.toContain('automations.expiredRetention');
   });
 
   it('submits create form using native Picker, DatePicker (exact minute), and IME-safe native TextField state', async () => {
