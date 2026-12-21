@@ -177,6 +177,38 @@ export async function previewProviderShare(link: string | ProviderShareInvitatio
   return (v2?.api ?? providerShareApi).preview(intent.invitation).catch(error => handleMembershipError(rt, error));
 }
 
+export async function receiveRemoteProviderShare(raw: { operation?: unknown; link?: unknown }) {
+  const { operation, link } = raw;
+  if ((operation !== 'preview' && operation !== 'accept') || typeof link !== 'string' || !link.trim() || link.length > 8192) {
+    throwIpcError('INVALID_PARAMS', 'Invalid share invitation');
+  }
+  const rt = guest.requireSession();
+  try {
+    if (operation === 'preview') {
+      const preview = await previewProviderShare(link);
+      if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
+      if (preview.state !== 'unused') return { status: 'invalid' };
+      return { status: 'preview', owner: preview.owner.displayName, provider: preview.providerLabel };
+    }
+    const result = await sendProviderShareRequest(link);
+    if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
+    return result.status === 'pending'
+      ? { status: 'pending', pairingCode: result.pairingCode }
+      : { status: result.status };
+  } catch (error) {
+    if (rt.current() && isIpcError(error)) {
+      switch (error.code) {
+        case 'PROVIDER_SHARE_ALREADY_MEMBER': return { status: 'member' };
+        case 'PROVIDER_SHARE_SELF': return { status: 'self' };
+        case 'PROVIDER_SHARE_LINK_EXPIRED':
+        case 'PROVIDER_SHARE_LINK_USED':
+        case 'INVALID_PARAMS': return { status: 'invalid' };
+      }
+    }
+    throwIpcError('SHARE_UNAVAILABLE', 'Could not receive provider share', { cause: error });
+  }
+}
+
 function pollRequest(rt: GuestSession, requestId: string): void {
   const pending = rt.pending.get(requestId);
   if (!pending || !rt.active()) return;

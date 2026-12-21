@@ -3,6 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL } from '@cindy/device-link';
+import ProviderShareLinkScreen from '../../app/provider-share';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { receiveProviderShareLinkIntent } from '@/device-link/providerShareLinkIntent';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearAllDeviceProviders, markDeviceProvidersStale } from '@/device-link/deviceProvidersCache';
 import ProviderShareDetailScreen from '@/provider-share/ProviderShareDetailScreen';
@@ -55,7 +59,12 @@ vi.mock('expo-router', () => ({
   useIsFocused: () => true,
   useLocalSearchParams: () => mocks.params,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: Record<string, string>) => {
+  if (key === 'providerShare.link.heading') return params?.owner + ' / ' + params?.provider;
+  if (key === 'providerShare.link.body') return params?.device;
+  if (key === 'providerShare.link.pending') return params?.code;
+  return key;
+} }) }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}), monoFont: 'monospace' }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children, testID }: { children?: ReactNode; testID?: string }) => <span data-testid={testID}>{children}</span>,
@@ -117,7 +126,7 @@ vi.mock('@/device-link/devices', () => ({
   toDeviceListItems: (devices: Array<{ deviceId: string; name: string; online: boolean; remoteControlEnabled: boolean }>) =>
     devices.map((device) => ({ device, canOpen: device.online && device.remoteControlEnabled })),
 }));
-vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => new Set<string>() }));
+vi.mock('lucide-react-native', () => ({ Laptop: () => null }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => mocks.push }));
 
@@ -187,8 +196,124 @@ afterEach(() => {
   vi.useRealTimers();
   setMobileAuthOwner(null);
   clearAllDeviceProviders();
+  revokedDevicesStore.clearAll();
   mocks.realCatalog = false;
   mocks.link.status = 'online';
+});
+
+const incomingShare = 'https://relay.example.test/provider-share/join#' + 'A'.repeat(43);
+const online = { deviceId: 'studio', name: 'Mac Studio', online: true, remoteControlEnabled: true };
+const preview = { status: 'preview', owner: 'River', provider: 'Anthropic' };
+
+function openInvitation(devices = [online]) {
+  mocks.readDeviceList.mockResolvedValue({ devices });
+  receiveProviderShareLinkIntent(incomingShare);
+  render(<ProviderShareLinkScreen />);
+}
+
+it('previews on the only reachable computer, accepts once on confirmation and refreshes its model catalog', async () => {
+  const reply = Promise.withResolvers<unknown>();
+  mocks.invoke.mockResolvedValueOnce(preview).mockReturnValueOnce(reply.promise)
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  openInvitation([online, { ...online, deviceId: 'off', name: 'Offline laptop', online: false }]);
+  const accept = await screen.findByTestId('providerShare.accept');
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  expect(mocks.invoke).toHaveBeenCalledWith('studio', PROVIDER_GROUP_REMOTE_CHANNEL,
+    [{ action: 'receive-share', operation: 'preview', link: incomingShare }], expect.objectContaining({ noResultCache: true }));
+  expect(screen.getByText('River / Anthropic')).toBeDefined();
+  expect(screen.getByText('Mac Studio')).toBeDefined();
+  expect(document.body.textContent).not.toContain(incomingShare);
+  fireEvent.click(accept);
+  fireEvent.click(accept);
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  expect(mocks.invoke.mock.calls[1][2]).toEqual([{ action: 'receive-share', operation: 'accept', link: incomingShare }]);
+  reply.resolve({ status: 'approved' });
+  await screen.findByText('providerShare.link.approved');
+  await waitFor(() => expect(mocks.invoke.mock.calls[2]?.slice(0, 2)).toEqual(['studio', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]));
+});
+
+it('sends the invitation only to the selected computer and shows the legacy pairing code', async () => {
+  mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({ status: 'pending', pairingCode: '4712' });
+  openInvitation([online, { ...online, deviceId: 'other' }]);
+  fireEvent.click(await screen.findByText('Mac Studio (1)'));
+  fireEvent.click(await screen.findByTestId('providerShare.accept'));
+  await screen.findByText('4712');
+  expect(mocks.invoke.mock.calls.map(call => call[0])).toEqual(['other', 'other']);
+  expect(screen.queryByText('providerShare.link.approved')).toBeNull();
+});
+
+it('retains the copy fallback with no online computer and on older desktop versions', async () => {
+  openInvitation([]);
+  await screen.findByText('providerShare.link.offline');
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  mocks.readDeviceList.mockResolvedValue({ devices: [online] });
+  mocks.invoke.mockRejectedValueOnce(new Error('[INVALID_PARAMS] unknown provider group action'));
+  fireEvent.click(screen.getByText('devices.management.retry'));
+  await screen.findByText('providerShare.link.update');
+  fireEvent.click(screen.getByTestId('providerShare.copyLink'));
+  await screen.findByText('providerShare.link.copied');
+  expect(mocks.clipboard).toHaveBeenCalledWith(incomingShare);
+  expect(screen.queryByTestId('providerShare.accept')).toBeNull();
+});
+
+it('lets signed-out users copy without sending and previews only after login', async () => {
+  setMobileAuthOwner(null);
+  mocks.invoke.mockResolvedValueOnce(preview);
+  openInvitation();
+  fireEvent.click(screen.getByTestId('providerShare.copyLink'));
+  await screen.findByText('providerShare.link.copied');
+  expect(mocks.clipboard).toHaveBeenCalledWith(incomingShare);
+  expect(mocks.readDeviceList).not.toHaveBeenCalled();
+  act(() => setMobileAuthOwner('test-account'));
+  await screen.findByTestId('providerShare.accept');
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  act(() => setMobileAuthOwner(null));
+  expect(screen.queryByTestId('providerShare.copyLink')).toBeNull();
+});
+
+it('never redirects an invitation to another computer when the selected one is revoked', async () => {
+  mocks.invoke.mockResolvedValueOnce(preview);
+  openInvitation([online, { ...online, deviceId: 'other', name: 'Laptop' }]);
+  fireEvent.click(await screen.findByText('Laptop'));
+  await screen.findByTestId('providerShare.accept');
+  act(() => revokedDevicesStore.markRevoked('other'));
+  await screen.findByText('providerShare.link.offline');
+  expect(mocks.readDeviceList).toHaveBeenCalledTimes(1);
+  expect(mocks.invoke).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId('providerShare.accept')).toBeNull();
+});
+
+it('retires a queued acceptance when the account changes and ignores the late reply', async () => {
+  const reply = Promise.withResolvers<unknown>();
+  mocks.invoke.mockResolvedValueOnce(preview).mockReturnValueOnce(reply.promise);
+  openInvitation();
+  fireEvent.click(await screen.findByTestId('providerShare.accept'));
+  const guard = mocks.invoke.mock.calls[1][3].preSend;
+  act(() => setMobileAuthOwner('other'));
+  expect(guard).toThrow();
+  await act(async () => { reply.resolve({ status: 'approved' }); });
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('providerShare.link.approved')).toBeNull();
+});
+
+it('does not let an earlier preview replace a newer expired invitation', async () => {
+  const reply = Promise.withResolvers<unknown>();
+  mocks.invoke.mockReturnValueOnce(reply.promise).mockResolvedValueOnce({ status: 'invalid' });
+  openInvitation();
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(1));
+  act(() => { receiveProviderShareLinkIntent(incomingShare.replace('A'.repeat(43), 'B'.repeat(43))); });
+  await screen.findByText('providerShare.link.invalid');
+  await act(async () => { reply.resolve(preview); });
+  expect(screen.queryByTestId('providerShare.accept')).toBeNull();
+});
+
+it('does not retry a write when the confirmation is lost', async () => {
+  mocks.invoke.mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'));
+  openInvitation();
+  fireEvent.click(await screen.findByTestId('providerShare.accept'));
+  await screen.findByText('providerShare.link.uncertain');
+  expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  expect(screen.queryByTestId('providerShare.accept')).toBeNull();
 });
 
 it('shows the applicant, pairing code and Claude email notice, then approves on the provider computer', async () => {
