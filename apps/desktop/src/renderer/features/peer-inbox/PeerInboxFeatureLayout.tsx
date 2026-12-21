@@ -321,13 +321,19 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
       });
   }, [ownerKey, threadId]);
 
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     const changed = lastSnapshot.current !== snapshot;
+    const settingsChanged = lastSnapshot.current?.settings?.revision !== snapshot.settings?.revision;
     lastSnapshot.current = snapshot;
-    if (changed && failed.current) load();
-  }, [load, snapshot, refreshTick]);
+    const hasUnlistedThreadMessage = thread.messages.some(item => item.threadId === threadId
+      && !snapshot.messages.some(snapshotItem => snapshotItem.id === item.id));
+    if (changed && (failed.current || (hasUnlistedThreadMessage && !settingsChanged))) load();
+  }, [load, snapshot, refreshTick, thread, threadId]);
 
   useEffect(() => { load(); }, [load, snapshotKey]);
   useEffect(() => {

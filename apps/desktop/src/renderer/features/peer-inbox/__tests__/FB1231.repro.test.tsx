@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// FB-1231 isolated synthetic regression probe. No real account/network/desktop client.
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -274,6 +273,43 @@ it.each([false, true])('retries a failed thread load once on the next snapshot (
     </MemoryRouter>,
   );
   expect(calls).toBe(afterRecovery);
+});
+
+it('refreshes an unlisted detail message when the list snapshot content stays unchanged', async () => {
+  const oldReply = msg('old-reply', peer, '2', { text: 'old-reply-text' });
+  let calls = 0;
+  let detail: PeerInboxThread = {
+    messages: [msg('m1', peer, '1'), oldReply],
+    people: { [peer]: { id: peer, name: 'Thread Peer' } },
+  };
+  vi.stubGlobal('electronAPI', {
+    getPeerInboxThread: vi.fn(async () => {
+      calls += 1;
+      return { ok: true as const, data: detail };
+    }),
+  });
+
+  const view = render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(calls).toBe(1));
+  await screen.findByText('old-reply-text');
+
+  detail = {
+    messages: [msg('m1', peer, '1'), { ...oldReply, recalled: true, text: null }],
+    people: { [peer]: { id: peer, name: 'Thread Peer' } },
+  };
+  currentSnapshot = { ...currentSnapshot };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+
+  await waitFor(() => expect(calls).toBe(2));
+  expect(await screen.findByText('peerInbox.detail.recalled')).toBeTruthy();
 });
 
 it('refreshes once after same-thread changes arrive while the initial load is in flight', async () => {
