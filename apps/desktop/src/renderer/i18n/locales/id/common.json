@@ -29203,7 +29203,8 @@
       "markDone": "Tandai selesai",
       "markOpen": "Tandai belum ditangani",
       "openTask": "Buka tugas",
-      "recalled": "Pengirim menarik pesan ini."
+      "recalled": "Pengirim menarik pesan ini.",
+      "handleHere": "Tangani di komputer ini"
     },
     "note": {
       "person": "Cindy akan menanganinya di tugas untuk {{name}}.",
@@ -29228,7 +29229,7 @@
       "minutes": "{{n}} menit",
       "cap": "Batas otomatis per orang",
       "capValue": "{{n}} per jam",
-      "hint": "Hanya komputer ini yang menangani pesan, dan hanya berubah jika Anda menggantinya. Anda dapat mengatur tindakan saat pesan tiba untuk tiap orang."
+      "hint": "Balasan otomatis kembali ke komputer dan tugas yang mengirim pesan."
     },
     "mode": {
       "person": "Satu tugas per orang",

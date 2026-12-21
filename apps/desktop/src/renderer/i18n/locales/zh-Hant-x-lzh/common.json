@@ -29082,7 +29082,8 @@
       "markDone": "標為已理",
       "markOpen": "標為未理",
       "openTask": "啟差事",
-      "recalled": "此書已為彼撤回。"
+      "recalled": "此書已為彼撤回。",
+      "handleHere": "於此機處置"
     },
     "note": {
       "person": "付與 Cindy 後，入 {{name}} 之差事而理。",
@@ -29107,7 +29108,7 @@
       "minutes": "{{n}} 分",
       "cap": "每人自理之限",
       "capValue": "每時辰 {{n}} 次",
-      "hint": "唯此機理書，欲易之須君親為。每人可另設書至後如何。"
+      "hint": "所發之訊得復，自動歸原機原差事。"
     },
     "mode": {
       "person": "一人一差事",
