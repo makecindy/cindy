@@ -73,21 +73,21 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
   const height = width / aspect;
   const left = Math.min(0, Math.max(size.width - width, size.width / 2 - width * focus));
   const Motion = video !== undefined ? (require('./WallpaperMotion') as typeof import('./WallpaperMotion')).WallpaperMotion : null;
-  const staticBlurRadius = androidStaticWallpaperBlurRadius(appearance.blur);
-  const useStaticAndroidBlur = Platform.OS === 'android' && (!Motion || video === undefined) && staticBlurRadius > 0;
-  const ExpoImage = useStaticAndroidBlur
+  const useStaticAndroidImage = Platform.OS === 'android' && (!Motion || video === undefined);
+  const staticBlurRadius = useStaticAndroidImage ? androidStaticWallpaperBlurRadius(appearance.blur) : 0;
+  const ExpoImage = useStaticAndroidImage
     ? (require('expo-image') as typeof import('expo-image')).Image
     : null;
-  const blurModule = useStaticAndroidBlur
+  const blurModule = useStaticAndroidImage
     ? null
     : (require('expo-blur') as typeof import('expo-blur'));
   const BlurTargetView = blurModule?.BlurTargetView;
   const BlurView = blurModule?.BlurView;
-  const staticBlurTintOpacity = useStaticAndroidBlur
+  const staticBlurTintOpacity = useStaticAndroidImage && staticBlurRadius > 0
     ? androidStaticWallpaperBlurTintOpacity(appearance.blur, mode)
     : 0;
   const canRenderStaticAndroidImage =
-    useStaticAndroidBlur &&
+    useStaticAndroidImage &&
     size.width > 0 &&
     size.height > 0 &&
     Number.isFinite(aspect) &&
@@ -113,7 +113,7 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
           <ExpoImage
             accessible={false}
             allowDownscaling
-            blurRadius={staticBlurRadius}
+            blurRadius={staticBlurRadius > 0 ? staticBlurRadius : undefined}
             cachePolicy="memory-disk"
             contentFit="cover"
             contentPosition={contentPosition}
