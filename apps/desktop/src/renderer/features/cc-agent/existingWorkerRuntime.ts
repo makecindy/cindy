@@ -159,7 +159,8 @@ export async function readWorkerRuntime(target: WorkerRuntimeTarget, team: Worke
   const pending = switchIntent && (!future || !intentFailed) ? {
     ...effective, agentKind: switchIntent.targetAgentKind, model: switchIntent.model, providerId: switchIntent.providerId,
     agentDeviceId: 'agentDeviceId' in switchIntent ? (switchIntent.agentDeviceId as string | null) ?? null : effective.agentDeviceId,
-    effort: switchIntent.effort ?? effective.effort, fastMode: switchIntent.fastMode ?? effective.fastMode,
+    effort: switchIntent.effort ?? (future ? null : effective.effort),
+    fastMode: switchIntent.fastMode ?? (future ? false : effective.fastMode),
   } : future ? {
     ...effective, ...future, agentDeviceId: future.agentDeviceId === undefined ? effective.agentDeviceId : future.agentDeviceId,
   } : binding?.pendingSwitch ? effective : null;

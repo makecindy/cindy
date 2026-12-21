@@ -490,6 +490,23 @@ describe('pending worker model selection', () => {
     expect(result.current.loaded?.read.pending).toBeNull();
   });
 
+  it('keeps omitted switch options at their defaults when a staged profile also exists', async () => {
+    api.localSession.mockResolvedValue({ ...settings, fastMode: 'ultrafast', runtimePending });
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+      targetAgentKind: 'codex', model: 'chosen', providerId: 'new-source',
+    });
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.runtime?.model).toBe('chosen'));
+    const read = result.current.loaded!.read;
+    expect(read.effective).toMatchObject({ effort: 'high', fastMode: 'ultrafast' });
+    expect(result.current.runtime).toMatchObject({ effort: null, fastMode: false });
+    const selection = { ...read.pending!, effort: null, fastMode: false };
+    expect(confirmWorkerRuntimeWrite(read, { decision: 'deferred', selection })).toBe('deferred');
+    expect(() => confirmWorkerRuntimeWrite(read, {
+      decision: 'deferred', selection: { ...selection, effort: 'high' },
+    })).toThrow('[CONFLICT]');
+  });
+
   it('reads a preparing switch from the worker host without borrowing the staged device', async () => {
     api.invoke.mockImplementation(async (_device, channel) => {
       if (channel === 'local-db:sessions:get') return { ...settings, agentDeviceId: 'current-device', runtimePending };
@@ -500,7 +517,7 @@ describe('pending worker model selection', () => {
     });
     const read = await readWorkerRuntime(remoteTarget, team, current);
     expect(read.pending).toMatchObject({
-      agentKind: 'pi', model: 'remote-choice', providerId: null, agentDeviceId: 'current-device', fastMode: 'ultrafast',
+      agentKind: 'pi', model: 'remote-choice', providerId: null, agentDeviceId: 'current-device', effort: null, fastMode: 'ultrafast',
     });
     expect(api.local.getSessionAgentSwitchIntent).not.toHaveBeenCalled();
   });
