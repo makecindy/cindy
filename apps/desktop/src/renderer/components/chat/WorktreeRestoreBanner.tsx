@@ -19,7 +19,7 @@ import {
   worktreeRestoreBannerSignature,
 } from '@/lib/worktreeRestoreBannerDismissal';
 
-type BannerPhase = 'hidden' | 'restorable' | 'restoring';
+type BannerPhase = 'hidden' | 'restorable' | 'restoring' | 'temporary' | 'continuing';
 type BannerVariant = 'missing' | 'pending';
 type AutoRestoreFailureReason = 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
 type RestoreFailureReason = 'gone' | 'no-worktree' | AutoRestoreFailureReason | 'unknown';
@@ -74,11 +74,12 @@ export function WorktreeRestoreBanner({
   const [variant, setVariant] = useState<BannerVariant>('missing');
   const [worktreePath, setWorktreePath] = useState('');
   const [autoRestoreFailure, setAutoRestoreFailure] = useState<AutoRestoreFailureReason | null>(null);
+  const [offer, setOffer] = useState<{ sessionId: string; failureId: string } | null>(null);
   const markedSessionRef = useRef<string | null>(null);
   const restoreGeneration = useRef(0);
   useLayoutEffect(() => () => {
     restoreGeneration.current += 1;
-  }, [deviceId, online, sessionId]);
+  }, [deviceId, online, sessionId, recheckKey]);
 
   const clearOwnAttentionFor = useCallback((target: string) => {
     if (markedSessionRef.current !== target) return;
@@ -98,6 +99,12 @@ export function WorktreeRestoreBanner({
           ? await api.deviceLink.invoke(deviceId, 'worktree:restore-status', [sessionId]) as Awaited<ReturnType<typeof api.worktreeRestoreStatus>>
           : await api.worktreeRestoreStatus(sessionId);
         if (cancelled) return;
+        if (status?.state === 'gone' && !deviceId && !api.hostClientMode
+          && recheckKey && !recheckKey.startsWith('WORKDIR_MISSING: ')) {
+          setOffer({ sessionId, failureId: recheckKey });
+          setPhase('temporary');
+          return;
+        }
         let nextVariant: BannerVariant;
         let failure: typeof autoRestoreFailure = null;
         if (status?.state === 'restorable') {
@@ -185,6 +192,37 @@ export function WorktreeRestoreBanner({
   }, [clearOwnAttentionFor, deviceId, refreshWorktreeForSession, sessionId, t]);
 
   if (!online || phase === 'hidden') return null;
+  if (phase === 'temporary' || phase === 'continuing') {
+    if (deviceId || !offer || offer.sessionId !== sessionId || offer.failureId !== recheckKey) return null;
+    const continueChat = async () => {
+      const generation = restoreGeneration.current;
+      setPhase('continuing');
+      try {
+        await window.electronAPI.maker.input.retryLastError(sessionId, { temporaryWorktreeFailureId: offer.failureId });
+        if (generation === restoreGeneration.current) setPhase('hidden');
+      } catch {
+        if (generation !== restoreGeneration.current) return;
+        toast.error(t('chat.worktreeRestoreBanner.temporaryFailed'));
+        setPhase('temporary');
+      }
+    };
+    return (
+      <ErrorNotice
+        className={cn('mx-auto', className)}
+        style={style}
+        data-testid="worktree-restore-banner"
+        icon={<FolderX size={16} />}
+        message={t('chat.worktreeRestoreBanner.temporaryMessage')}
+        onDismiss={phase === 'temporary' ? () => setPhase('hidden') : undefined}
+        dismissLabel={t('chat.worktreeRestoreBanner.dismissTitle')}
+        actions={
+          <Button size="sm" compact disabled={phase === 'continuing'} onClick={continueChat}>
+            {t('chat.worktreeRestoreBanner.temporaryAction')}
+          </Button>
+        }
+      />
+    );
+  }
   const restoring = phase === 'restoring';
   const pending = variant === 'pending';
   const name = worktreeNameFromPath(worktreePath);

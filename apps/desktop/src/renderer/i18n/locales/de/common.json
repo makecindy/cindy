@@ -19561,6 +19561,9 @@
       "dismissTitle": "Hinweis auf früheren Fehler schließen"
     },
     "worktreeRestoreBanner": {
+      "temporaryMessage": "Der Worktree wurde gelöscht. Beim Fortfahren wird die wartende Nachricht in einem temporären Ordner erneut gesendet. Dateien und Änderungen werden nicht wiederhergestellt.",
+      "temporaryAction": "Im temporären Ordner fortfahren",
+      "temporaryFailed": "Fortsetzen nicht möglich. Prüfe Worktree und Warteschlange.",
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
       "textPendingSnapshot": "Der Worktree „{{name}}“ dieser Aufgabe enthält einen noch nicht angewendeten Änderungs-Snapshot.",

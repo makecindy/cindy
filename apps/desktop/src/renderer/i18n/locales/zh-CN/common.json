@@ -19492,6 +19492,9 @@
       "dismissTitle": "关闭历史失败提示"
     },
     "worktreeRestoreBanner": {
+      "temporaryMessage": "工作树已删除，原文件和改动不会恢复。继续将重试排队中的消息。",
+      "temporaryAction": "在临时目录继续",
+      "temporaryFailed": "无法继续，请检查工作树和消息队列。",
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "该任务的 worktree「{{name}}」有一份未应用的更改快照。",

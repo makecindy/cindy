@@ -19596,6 +19596,9 @@
       "dismissTitle": "Dismiss past failure notice"
     },
     "worktreeRestoreBanner": {
+      "temporaryMessage": "This worktree is gone. Continuing retries the queued message in a temporary folder. Original files and changes are not restored.",
+      "temporaryAction": "Continue in temporary folder",
+      "temporaryFailed": "Could not continue. Check the worktree and message queue.",
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
       "textPendingSnapshot": "This session's worktree “{{name}}” has an unapplied change snapshot.",

@@ -19483,6 +19483,9 @@
       "dismissTitle": "闔往昔未成之示"
     },
     "worktreeRestoreBanner": {
+      "temporaryMessage": "工作樹已刪。續則於暫存目錄重發待發之信，原卷與所改皆不復。",
+      "temporaryAction": "於暫存目錄續談",
+      "temporaryFailed": "未能續談，請查工作樹及待發之信。",
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
       "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
       "textPendingSnapshot": "此差事之 worktree「{{name}}」有一份未施之更改快照。",

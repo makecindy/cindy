@@ -735,6 +735,7 @@ import {
   tryGetDbClient,
 } from '../localDb/client/current.js';
 import { isUnavailableFilesystemError, worktreeFreshStartNote } from './workingDirectoryRecovery.js';
+import { continueInTemporaryWorkspace } from './worktreeContinuationCore.js';
 import { workingDirectoryRecovery } from './workingDirectoryRecovery.desktop.js';
 import { createWorkingDirectoryPreflight } from './workingDirectoryPreflight.js';
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
@@ -27748,6 +27749,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      if (opts && typeof opts === 'object' && 'temporaryWorktreeFailureId' in opts) {
+        if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'Local input required');
+        assertTrustedAppRendererEvent(_e);
+        const scope = activeOwnerScopeKey();
+        const result = await continueInTemporaryWorkspace(sid, opts.temporaryWorktreeFailureId, {
+          queue: inputCoordinator,
+          recovery: workingDirectoryRecovery,
+          current: () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope && !_e.sender.isDestroyed(),
+          readDirectory: readSessionWorkingDirFromDb,
+          readiness: getManagedWorktreeReadinessForSession,
+        }).catch(() => null);
+        if (!result) throwIpcError('INTERNAL', 'Temporary workspace unavailable');
+        return result;
+      }
       const expectedTailRecoveryId = readExpectedTailRecoveryId(opts);
       if (expectedTailRecoveryId === null) throwIpcError('INVALID_PARAMS', 'expectedTailRecoveryId is invalid');
       const confirmedRecoveryClientId =

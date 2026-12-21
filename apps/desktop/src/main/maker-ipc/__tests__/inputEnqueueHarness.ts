@@ -1,3 +1,4 @@
+import { continueInTemporaryWorkspace } from '../worktreeContinuationCore.js';
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -126,7 +127,12 @@ export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinato
     (sid: string) => Promise<void>;
 }
 
-export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
+export function createInputRetryHarness(coordinator: AgentInputCoordinator, workspace?: {
+  recovery: ReturnType<typeof import('../workingDirectoryRecovery.js').createWorkingDirectoryRecovery>;
+  readDirectory: (id: string) => Promise<string | null>;
+  readiness: (id: string, dir: string) => Promise<'ready' | 'gone' | 'retry'>;
+  remote?: boolean;
+}) {
   const channel = source.indexOf('    MAKER_INVOKE.INPUT_RETRY_LAST_ERROR,');
   const start = source.lastIndexOf('  ipcMain.handle(', channel);
   const end = source.indexOf('\n  );', channel);
@@ -139,11 +145,14 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
   const bindings = {
     ipcMain: { handle: (_channel: string, callback: Handler) => { handler = callback; } },
     MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
-    isDeviceLinkInvoke: () => false, assertRemoteInputControlBoundary: async () => {},
+    isDeviceLinkInvoke: () => !!workspace?.remote, assertRemoteInputControlBoundary: async () => {},
+    assertTrustedAppRendererEvent: () => {}, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
+    continueInTemporaryWorkspace, workingDirectoryRecovery: workspace?.recovery,
+    readSessionWorkingDirFromDb: workspace?.readDirectory, getManagedWorktreeReadinessForSession: workspace?.readiness,
     readExpectedTailRecoveryId, throwIpcError,
   };
   new Function(...Object.keys(bindings), program)(...Object.values(bindings));
-  return (sessionId: string, options: unknown) => handler({}, sessionId, options);
+  return (sessionId: string, options: unknown) => handler({ sender: { isDestroyed: () => false } }, sessionId, options);
 }
 
 export function createInputResumeHarness(coordinator: AgentInputCoordinator, sharedTask = false) {

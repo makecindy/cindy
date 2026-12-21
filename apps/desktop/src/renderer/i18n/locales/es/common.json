@@ -19757,6 +19757,9 @@
       "dismissTitle": "Cerrar aviso de error anterior"
     },
     "worktreeRestoreBanner": {
+      "temporaryMessage": "Se eliminó el árbol de trabajo. Al continuar, se reintentará el envío en una carpeta temporal sin restaurar los archivos ni los cambios originales.",
+      "temporaryAction": "Continuar en una carpeta temporal",
+      "temporaryFailed": "No se pudo continuar. Revisa el árbol de trabajo y la cola.",
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
       "textPendingSnapshot": "El worktree «{{name}}» de esta tarea tiene una instantánea de cambios sin aplicar.",

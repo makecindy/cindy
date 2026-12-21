@@ -15,6 +15,8 @@ sources:
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
+  - "apps/desktop/src/main/maker-ipc/worktreeContinuationCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
@@ -54,8 +56,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-20
-verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
+verified: 2026-12-21
+verifiedRevision: 6af7e3c34147140546585ec5b37ab33f5bca78c2
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -122,6 +124,8 @@ On your phone, if a route switch fails, expand the error in the picker to see wh
 If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
 
 ## Restore an archived task’s worktree
+
+If the worktree and its recovery branch are gone, a blocked message on the local desktop can show **Continue in temporary folder**. Select it to retry the queued message in the same conversation. The folder does not contain the original files or edits. The task stays linked to the original project and worktree. Dismiss the banner to leave the message queued.
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
 

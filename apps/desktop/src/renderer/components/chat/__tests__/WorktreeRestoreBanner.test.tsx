@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   refreshWorktreeForSession: vi.fn(),
   restoreForSession: vi.fn(),
   restoreStatus: vi.fn(),
+  retry: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -66,6 +67,7 @@ describe('WorktreeRestoreBanner', () => {
     vi.clearAllMocks();
     mocks.restoreStatus.mockResolvedValue(RECYCLED);
     (window as unknown as { electronAPI: unknown }).electronAPI = {
+      maker: { input: { retryLastError: mocks.retry } },
       worktreeRestoreStatus: mocks.restoreStatus,
       worktreeRestoreForSession: mocks.restoreForSession,
     };
@@ -73,6 +75,33 @@ describe('WorktreeRestoreBanner', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('offers a temporary workspace only after a local blocked send and waits for a click', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
+    const view = mountBanner();
+    await expectNoBannerAfterStatusCheck(1);
+    view.rerender(banner('s1', undefined, true, 'attempt'));
+    const action = await screen.findByText('chat.worktreeRestoreBanner.temporaryAction');
+    expect(mocks.retry).not.toHaveBeenCalled();
+    mocks.retry.mockRejectedValueOnce(new Error('failed'));
+    fireEvent.click(action);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('chat.worktreeRestoreBanner.temporaryFailed'));
+    expect(mocks.retry.mock.calls).toEqual([['s1', { temporaryWorktreeFailureId: 'attempt' }]]);
+    fireEvent.click(action);
+    await waitFor(() => expect(screen.queryByTestId('worktree-restore-banner')).toBeNull());
+    expect(mocks.restoreForSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the queue untouched on dismissal or when connected to a separate Host', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
+    const view = render(banner('s1', undefined, true, 'attempt'));
+    fireEvent.click(await screen.findByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    window.electronAPI.hostClientMode = true;
+    view.rerender(banner('s1', undefined, true, 'new-attempt'));
+    await expectNoBannerAfterStatusCheck(2);
+    expect(mocks.retry).not.toHaveBeenCalled();
   });
 
   it('queries and restores on the device that owns the session', async () => {

@@ -523,6 +523,7 @@ export function createWorkingDirectoryRecovery(io: {
         if (hasAdmissionError) throw admissionError;
         reportFailure(error);
         if (
+          mode !== 'unrestored-worktree' &&
           stage !== 'fallback-lookup' &&
           stage !== 'missing-fallback-lookup' &&
           !own?.fallback &&

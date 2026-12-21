@@ -19491,6 +19491,9 @@
       "dismissTitle": "關閉歷史失敗提示"
     },
     "worktreeRestoreBanner": {
+      "temporaryMessage": "工作樹已刪除。繼續後會在暫存目錄重試佇列中的訊息，原始檔案和變更不會還原。",
+      "temporaryAction": "在暫存目錄繼續",
+      "temporaryFailed": "無法繼續，請檢查工作樹和訊息佇列。",
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "該任務的 worktree「{{name}}」有一份未應用的更改快照。",

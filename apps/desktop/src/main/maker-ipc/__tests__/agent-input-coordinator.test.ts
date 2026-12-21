@@ -27,6 +27,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
+import path from 'node:path';
+import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery.js';
 import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
@@ -2033,6 +2035,67 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       errorRetryText: 'queued input',
     });
   });
+
+  async function blockedWorktree() {
+    const h = createHarness();
+    const sid = 'cleanup';
+    const dir = '/repo/.cindy-worktrees/finished';
+    const item = makeItem('original', 'discuss the changes', { workingDir: dir, localRendererInput: true });
+    item.createOpts.workingDir = dir;
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('WORKDIR_MISSING', 'missing'));
+    h.coordinator.enqueue(sid, item);
+    await flush();
+    const recovery = h.coordinator.getProjection(sid).recovery;
+    if (recovery?.kind !== 'queue-head' || !recovery.workdirFailureId) throw new Error('Expected a blocked input');
+    const allocate = vi.fn(async () => '/dialogues/worktree-recovery/temporary');
+    const workspace = {
+      recovery: createWorkingDirectoryRecovery(undefined, allocate),
+      readDirectory: vi.fn(async () => dir),
+      readiness: vi.fn(async (): Promise<'gone' | 'ready' | 'retry'> => 'gone'),
+      remote: false,
+    };
+    const retry = createInputRetryHarness(h.coordinator, workspace);
+    const opts = { temporaryWorktreeFailureId: recovery.workdirFailureId };
+    return { h, sid, dir, workspace, allocate, retry, opts };
+  }
+
+  it.each([false, true])('temporary continuation retries the same blocked message once (paused: %s)', async paused => {
+    const { h, sid, dir, workspace, allocate, retry, opts } = await blockedWorktree();
+    if (paused) h.coordinator.pausePendingQueueForRewind(sid);
+    const first = retry(sid, opts);
+    await expect(retry(sid, opts)).rejects.toThrow();
+    await first;
+    await flush();
+    expect(allocate).toHaveBeenCalledTimes(1);
+    expect(allocate).toHaveBeenCalledWith(sid, dir, 'unrestored-worktree', expect.any(Function));
+    expect(workspace.recovery.resolve(sid, dir)).toBe(path.resolve('/dialogues/worktree-recovery/temporary'));
+    expect(workspace.recovery.peek(sid, dir)).toContain('have not been restored or copied');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toHaveLength(0);
+    await expect(retry(sid, opts)).rejects.toThrow();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['retry', 'ready', 'rebound', 'stale', 'remote', 'allocation', 'withdrawn'])(
+    'temporary continuation refuses %s without dispatching another message', async scenario => {
+      const { h, sid, dir, workspace, allocate, retry, opts } = await blockedWorktree();
+      if (scenario === 'retry' || scenario === 'ready') workspace.readiness.mockResolvedValue(scenario);
+      if (scenario === 'rebound') workspace.readDirectory.mockResolvedValueOnce(dir).mockResolvedValue('/different');
+      if (scenario === 'stale') opts.temporaryWorktreeFailureId = 'previous-attempt';
+      if (scenario === 'remote') workspace.remote = true;
+      if (scenario === 'allocation') allocate.mockRejectedValue(Object.assign(new Error('offline'), { code: 'EIO' }));
+      if (scenario === 'withdrawn') allocate.mockImplementation(async () => {
+        h.coordinator.remove(sid, 'original');
+        return '/temporary';
+      });
+      await expect(retry(sid, opts)).rejects.toThrow();
+      await flush();
+      expect(allocate).toHaveBeenCalledTimes(['allocation', 'withdrawn'].includes(scenario) ? 1 : 0);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(workspace.recovery.resolve(sid, dir)).toBe(dir);
+      if (scenario !== 'withdrawn') expect(h.coordinator.getQueueBlock(sid)?.queuedMessageId).toBe('original');
+    },
+  );
 
   it('identifies each failed working-directory retry separately without changing its error text', async () => {
     const h = createHarness();

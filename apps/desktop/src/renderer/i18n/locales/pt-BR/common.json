@@ -19757,6 +19757,9 @@
       "dismissTitle": "Fechar aviso de falha anterior"
     },
     "worktreeRestoreBanner": {
+      "temporaryMessage": "A árvore de trabalho foi excluída. Ao continuar, o envio da mensagem na fila será tentado novamente em uma pasta temporária sem restaurar arquivos ou alterações.",
+      "temporaryAction": "Continuar em uma pasta temporária",
+      "temporaryFailed": "Não foi possível continuar. Verifique a árvore de trabalho e a fila.",
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
       "textPendingSnapshot": "O worktree “{{name}}” desta tarefa tem um snapshot de alterações não aplicado.",
