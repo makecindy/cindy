@@ -57,7 +57,7 @@ import { GhostNotifySlot } from '../../../desktop/src/main/cindy-brain/notifySlo
 import { GhostBadgeSlot } from '../../../desktop/src/main/cindy-brain/badgeSlot.js';
 import { forgetGhostRecentUsage } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
 import { clearGhostUnread, loadGhostUnread, markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.js';
-import { forgetGhostRecommendations, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
+import { forgetGhostRecommendations, markGhostRecommendationInstalled, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { revokeForgeInstallAutoConsentForUninstall } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
 import { setPluginRuntimeProbe } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
 import { getDirDepositVault, getSaveDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
@@ -1905,8 +1905,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         reviewed: forgeOptions.reviewed,
         forge: forgeOptions.forge,
       }),
-    onNewInstallCommitted: async ghost => {
+    onNewInstallCommitted: async (ghost, check) => {
       const part = installedGhostStoragePart(ghost);
+      try { markGhostRecommendationInstalled(part); refreshRoster(check); }
+      catch { log.warn('ghost recommendation install history unavailable'); }
       suspended.delete(part);
       runtime.resetFuse(part);
       await reconcile().catch(() => log.warn('plugin runtime reconciliation after forge install failed'));
