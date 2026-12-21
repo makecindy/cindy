@@ -81,7 +81,7 @@ import { createInProcessMaintenanceSupervisor } from '../test-support/in-process
 import { idleMaintenanceSources } from '../test-support/maintenance-activity.js';
 import { assembleHostMaintenanceDrain } from './maintenance-drain.js';
 import { createMigrationProgress } from './migration-progress.js';
-import { wireWorkspaceMaintenance } from './wiring/workspace-maintenance.js';
+import { canScheduleWorkspaceMaintenance, wireWorkspaceMaintenance } from './wiring/workspace-maintenance.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { esmImportSpecifier } from '../test-support/esm-import-specifier.js';
 import {
@@ -672,6 +672,7 @@ async function createPlatformHarness(
     clean,
     bridge,
     supervisor,
+    server,
     get stops() {
       return stops;
     },
@@ -2119,4 +2120,176 @@ for (const handover of [
   await r.startLink();
   await r.h.supervisor!.commitSettled();
   assert.deepEqual(await r.snapshot(), { stops: 0, commits: [], refused: [receipt], decided: [409], phase: 'pending' });
+});
+
+test('canScheduleWorkspaceMaintenance requires a supervised writable Host without passive shared user data', () => {
+  let supervised = true;
+  let refusal: string | null = null;
+  let boundaryPending = false;
+  const previousPassive = process.env.XDT_PASSIVE_SHARED_USER_DATA;
+  delete process.env.XDT_PASSIVE_SHARED_USER_DATA;
+  const ports = {
+    maintenanceBridge: { isSupervised: () => supervised } as Parameters<typeof canScheduleWorkspaceMaintenance>[0]['maintenanceBridge'],
+    hostWriteRefusal: () => refusal,
+    taskWriteAdmission: { isOwnerBoundaryPending: () => boundaryPending } as Parameters<typeof canScheduleWorkspaceMaintenance>[0]['taskWriteAdmission'],
+  };
+  try {
+    assert.equal(canScheduleWorkspaceMaintenance(ports), true);
+    supervised = false;
+    assert.equal(canScheduleWorkspaceMaintenance(ports), false);
+    supervised = true;
+    refusal = 'profile held';
+    assert.equal(canScheduleWorkspaceMaintenance(ports), false);
+    refusal = null;
+    boundaryPending = true;
+    assert.equal(canScheduleWorkspaceMaintenance(ports), false);
+    boundaryPending = false;
+    process.env.XDT_PASSIVE_SHARED_USER_DATA = '1';
+    assert.equal(canScheduleWorkspaceMaintenance(ports), false);
+    delete process.env.XDT_PASSIVE_SHARED_USER_DATA;
+    assert.equal(canScheduleWorkspaceMaintenance({ ...ports, maintenanceBridge: undefined }), false);
+  } finally {
+    if (previousPassive === undefined) delete process.env.XDT_PASSIVE_SHARED_USER_DATA;
+    else process.env.XDT_PASSIVE_SHARED_USER_DATA = previousPassive;
+  }
+});
+
+test('server waits for HTTP reply finish before flushing a Host restart commit and cancels commit if the socket closes mid-flush', { timeout: 30_000 }, async (t) => {
+  const h = await createPlatformHarness(t, { wiring: 'production' });
+  let mode: 'idle' | 'hold' = 'idle';
+  const writeGate: {
+    current: {
+      socket: import('node:net').Socket;
+      finishWrite: () => void;
+      failWrite: (error: Error) => void;
+    } | null;
+  } = { current: null };
+  let writeCaptured = Promise.withResolvers<void>();
+  const wrapSocket = (socket: import('node:net').Socket) => {
+    const rawWrite = socket._write.bind(socket);
+    const rawWritev = socket._writev?.bind(socket);
+    socket._write = function wrappedWrite(chunk, encoding, callback) {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+      if (mode === 'hold' && text.includes('"relaunching":true')) {
+        mode = 'idle';
+        let released = false;
+        writeGate.current = {
+          socket,
+          finishWrite: () => {
+            if (released) return;
+            released = true;
+            rawWrite(chunk, encoding, callback);
+          },
+          failWrite: (error: Error) => {
+            if (released) return;
+            released = true;
+            callback(error);
+          },
+        };
+        writeCaptured.resolve();
+        return;
+      }
+      rawWrite(chunk, encoding, callback);
+    };
+    if (rawWritev) {
+      socket._writev = function wrappedWritev(chunks, callback) {
+        const text = chunks
+          .map(entry => (Buffer.isBuffer(entry.chunk) ? entry.chunk.toString('utf8') : String(entry.chunk)))
+          .join('');
+        if (mode === 'hold' && text.includes('"relaunching":true')) {
+          mode = 'idle';
+          let released = false;
+          writeGate.current = {
+            socket,
+            finishWrite: () => {
+              if (released) return;
+              released = true;
+              rawWritev(chunks, callback);
+            },
+            failWrite: (error: Error) => {
+              if (released) return;
+              released = true;
+              callback(error);
+            },
+          };
+          writeCaptured.resolve();
+          return;
+        }
+        rawWritev(chunks, callback);
+      };
+    }
+  };
+  h.server.on('connection', wrapSocket);
+  t.after(() => {
+    h.server.off('connection', wrapSocket);
+    writeGate.current?.finishWrite();
+  });
+
+  const wsParent = path.join(h.root, 'ws-flush-parent');
+  fs.mkdirSync(wsParent, { recursive: true });
+  const win = await h.openWindow('win-flush', 'main', async () => wsParent);
+  const picked = await win.invoke('local-db:bots:workspace-migration:choose-target', ['bot-a', false]);
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  const grantId = (picked.body.result as { preview: { grantId: string } }).preview.grantId;
+  const scheduled = await win.invoke('local-db:bots:workspace-migration:schedule', [
+    { botId: 'bot-a', grantId, restartNow: false },
+  ]);
+  assert.equal(scheduled.status, 200, JSON.stringify(scheduled.body));
+
+  const readGate = () => writeGate.current;
+  mode = 'hold';
+  const abortedCall = win.invoke('local-db:bots:workspace-migration:restart', ['bot-a']).catch(() => null);
+  await writeCaptured.promise;
+  const abortedGate = readGate();
+  assert.ok(abortedGate);
+  assert.equal(h.bridge.hasPendingCommit(), true);
+  assert.deepEqual(h.supervisor!.commits, []);
+  assert.equal(h.stops, 0);
+
+  abortedGate.socket.destroy();
+  await abortedCall;
+  await untilTrue(() => !h.bridge.hasPendingCommit());
+  await untilTrue(() => !h.drain.closed);
+  await h.supervisor!.commitSettled();
+  assert.deepEqual(h.supervisor!.commits, []);
+  assert.equal(h.stops, 0);
+
+  writeGate.current = null;
+  writeCaptured = Promise.withResolvers<void>();
+  mode = 'hold';
+  const erroredCall = win.invoke('local-db:bots:workspace-migration:restart', ['bot-a']).catch(() => null);
+  await writeCaptured.promise;
+  const erroredGate = readGate();
+  assert.ok(erroredGate);
+  assert.equal(h.bridge.hasPendingCommit(), true);
+  assert.deepEqual(h.supervisor!.commits, []);
+  assert.equal(h.stops, 0);
+
+  erroredGate.failWrite(new Error('broken pipe'));
+  await erroredCall;
+  await untilTrue(() => !h.bridge.hasPendingCommit());
+  await untilTrue(() => !h.drain.closed);
+  await h.supervisor!.commitSettled();
+  assert.deepEqual(h.supervisor!.commits, []);
+  assert.equal(h.stops, 0);
+
+  writeGate.current = null;
+  writeCaptured = Promise.withResolvers<void>();
+  mode = 'hold';
+  const flushedCall = win.invoke('local-db:bots:workspace-migration:restart', ['bot-a']);
+  await writeCaptured.promise;
+  const flushedGate = readGate();
+  assert.ok(flushedGate);
+  assert.equal(h.bridge.hasPendingCommit(), true);
+  assert.deepEqual(h.supervisor!.commits, []);
+  assert.equal(h.stops, 0);
+
+  flushedGate.finishWrite();
+  const reply = await flushedCall;
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  assert.equal((reply.body.result as { relaunching: boolean }).relaunching, true);
+  await h.firstStop;
+  await h.supervisor!.commitSettled();
+  assert.equal(h.stops, 1);
+  assert.equal(h.supervisor!.commits.length, 1);
 });

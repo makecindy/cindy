@@ -10,6 +10,7 @@ import {
   recoverWorkspaceMovesAtStartup,
   requestWorkspaceMove,
   workspaceMoveStatus,
+  withWorkspaceMaintenanceLaunch,
   withWorkspaceMoveDeletion,
   withWorkspaceMaintenanceReceipt,
 } from '../service.js';
@@ -844,5 +845,85 @@ describe('offline workspace relocation', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it('preserves prior managed exit holds across cancel and reschedule until exit is proven, and settles archived history receipts', async () => {
+    const secondTarget = path.join(temporary, 'data-disk', 'target-after-hold');
+    const priorToken = 'maintenance-v1:crashed-registrar';
+    let firstId = '';
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async (receipt) => {
+      firstId = receipt.id;
+    });
+    await previousProcess({ processToken: priorToken });
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => 'hold');
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'pending',
+      startupWarning: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP',
+    });
+
+    const cancelled = await cancelWorkspaceMove(owner, bot, current);
+    expect(cancelled.phase).toBe('cancelled');
+
+    let secondId = '';
+    await requestWorkspaceMove(owner, bot, secondTarget, current, undefined, async (receipt) => {
+      secondId = receipt.id;
+    });
+    expect(secondId).not.toBe(firstId);
+
+    const launchSnapshot = await withWorkspaceMaintenanceLaunch(owner, async (receipts, settled) => ({
+      liveIds: receipts.map((item) => item.id),
+      settledIds: [...settled],
+    }));
+    expect(launchSnapshot.liveIds).toEqual([secondId]);
+    expect(launchSnapshot.settledIds).not.toContain(firstId);
+
+    await previousProcess({ processToken: 'maintenance-v1:successor-registrar' });
+    const seenChecks: Array<{ id: string; priorHold: boolean }> = [];
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async (receipt, options) => {
+      seenChecks.push({ id: receipt.id, priorHold: options?.priorHold === true });
+      if (options?.priorHold && receipt.id === firstId) return 'hold';
+      return undefined;
+    });
+    expect(seenChecks).toEqual([{ id: firstId, priorHold: true }]);
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'pending',
+      startupWarning: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP',
+    });
+    await expect(fs.access(secondTarget)).rejects.toThrow();
+
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => undefined);
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'completed',
+      currentTarget: await fs.realpath(secondTarget),
+    });
+    expect(await fs.readFile(path.join(secondTarget, 'script.js'), 'utf8')).toBe('original-script');
+
+    const launchSnapshotAfter = await withWorkspaceMaintenanceLaunch(owner, async (receipts, settled) => ({
+      liveIds: receipts.map((item) => item.id),
+      settledIds: [...settled],
+    }));
+    expect(launchSnapshotAfter.liveIds).toEqual([]);
+    expect(launchSnapshotAfter.settledIds).toContain(firstId);
+    expect(launchSnapshotAfter.settledIds).toContain(secondId);
+  });
+
+  it('rejects oversized exitHold journals before replacing the existing readable journal', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const oversizedHolds = Array.from({ length: 50 }, (_, index) => ({
+      id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
+      botId: bot,
+      pid: 2147483000 - index,
+      processIdentity: {
+        startedAtMs: 1_700_000_000_000 + index,
+        executablePath: `${path.sep}opt${path.sep}${'segment'.repeat(12)}${path.sep}cindy`,
+      },
+      processToken: `maintenance-v1:prior-${index}`,
+    }));
+    await previousProcess({ phase: 'cancelled', exitHold: oversizedHolds });
+    const nextTarget = path.join(temporary, 'data-disk', 'target-oversized');
+    await expect(
+      requestWorkspaceMove(owner, bot, nextTarget, current, undefined, async () => {}),
+    ).rejects.toThrow('MIGRATION_JOURNAL_TOO_LARGE');
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('cancelled');
   });
 });

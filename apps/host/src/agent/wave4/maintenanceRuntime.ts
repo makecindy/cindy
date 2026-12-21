@@ -162,6 +162,7 @@ export interface DbWorkspaceMaintenancePorts {
   queueBusy(sessionId: string): boolean;
   homes(): CompanionHomeRegistry | null;
   documentRole(documentId: string): string | null;
+  canSchedule?(): boolean;
   recycleCredentials?: WorktreeRecycleRuntimePorts['credentials'];
   recycleMaintenance?: WorktreeRecycleRuntimePorts['maintenance'];
   publishWorktreeChanged?: WorktreeRecycleRuntimePorts['onRecycleChanged'];
@@ -193,12 +194,13 @@ export function createDbWorkspaceMaintenancePorts(ports: DbWorkspaceMaintenanceP
     return [profileDir, view, ports.taskWriteAdmission, caller] as const;
   }
   const refuse = (action: string) => throwIpcError('UNSUPPORTED_CAPABILITY', `${action} is not available on the Host`);
+  const canSchedule = ports.canSchedule ?? (() => false);
   return {
     async lastResult(request: HostIpcHandlerContext) {
       return captureDbWorkspaceMaintenance(...original(request)).lastResult();
     },
     async status(request: HostIpcHandlerContext, botId: unknown) {
-      return captureDbWorkspaceMaintenance(...original(request)).status(botId, ports.homes);
+      return captureDbWorkspaceMaintenance(...original(request)).status(botId, ports.homes, canSchedule);
     },
     async cleanupIdle(request: HostIpcHandlerContext, input: unknown) {
       const capture = captureMaintenanceRequest(...original(request));
@@ -233,8 +235,8 @@ export function createDbWorkspaceMaintenancePorts(ports: DbWorkspaceMaintenanceP
       const workspace = createWorkspaceMaintenance(capture.scope, {
         captureOwner: () => owner,
         isOwnerCurrent: captured => captured === owner && ports.homes() === registrar,
-        canSchedule: () => false,
-        async assertLocalBuddy(id) { await capture.status(id, () => registrar); },
+        canSchedule,
+        async assertLocalBuddy(id) { await capture.status(id, () => registrar, canSchedule); },
         selectTargetParentDirectory: async () => refuse('Choosing a folder'),
         relaunch: () => refuse('Restarting Cindy'),
         bindMaintenance: async () => refuse('Scheduling a workspace move'),

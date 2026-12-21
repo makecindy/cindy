@@ -26,6 +26,7 @@ const recordSchema = z.object({
   stamp: stampSchema,
   receiptId: z.string().uuid(),
   botId: z.string().min(1),
+  workspaceKey: digest.optional(),
   registrarTokenHash: digest,
   predecessor: z.string().uuid().nullable(),
   exit: z.enum(['pending', 'observed', 'sealed-group', 'full-boot']),
@@ -90,6 +91,10 @@ function processFields(p: MaintenanceTarget['host'] | MaintenanceTarget['receipt
 function receiptKey(t: MaintenanceTarget) {
   const r = t.receipt;
   return hash([r.profileIdentity, r.ownerId, r.botId, r.receiptId, ...processFields(r.registrar)]);
+}
+
+function workspaceKeyFor(r: MaintenanceTarget['receipt']) {
+  return hash([r.profileIdentity, r.ownerId, r.botId]);
 }
 
 export function maintenanceTargetKey(target: MaintenanceTarget) {
@@ -218,7 +223,16 @@ export function createMaintenanceEvidenceStore(
       return transaction(async () => {
         if (!registrarToken.trim()) throw new Error('Missing registrar identity');
         if (await read(stamp.receipt)) throw new Error('Maintenance receipt already registered');
-        await publish({ version: 1, stamp, receiptId: target.receipt.receiptId, botId: target.receipt.botId, registrarTokenHash: hash([registrarToken]), predecessor: null, exit: 'pending' });
+        await publish({
+          version: 1,
+          stamp,
+          receiptId: target.receipt.receiptId,
+          botId: target.receipt.botId,
+          workspaceKey: workspaceKeyFor(target.receipt),
+          registrarTokenHash: hash([registrarToken]),
+          predecessor: null,
+          exit: 'pending',
+        });
         return stamp;
       });
     },
@@ -258,15 +272,15 @@ export function createMaintenanceEvidenceStore(
         const entries = await ledger();
         const recover: { record: ExitRecord; target: MaintenanceTarget; exit: ProvenMaintenanceExit }[] = [];
         const retire: { record: ExitRecord; exit: ProvenMaintenanceExit }[] = [];
-        const held: ExitRecord[] = [];
+        const held: { record: ExitRecord; exit: ExitRecord['exit'] }[] = [];
         for (const record of Object.values(entries)) {
           if (!coldStart) {
-            held.push(record);
+            held.push({ record, exit: record.exit });
             continue;
           }
           const exit = record.exit === 'pending' ? await coldStart.prove(record.stamp) : record.exit;
           if (!exit) {
-            held.push(record);
+            held.push({ record, exit: record.exit });
             continue;
           }
           const state = coldStart.classify({ receiptId: record.receiptId, botId: record.botId, stamp: record.stamp });
@@ -278,13 +292,26 @@ export function createMaintenanceEvidenceStore(
             : undefined;
           if (state.state === 'absent') retire.push({ record, exit });
           else if (target) recover.push({ record, target, exit });
-          else held.push(record);
+          else held.push({ record, exit });
         }
         let bound = false;
         const launched = await launch(async (host, ownerGeneration, observerId, beforePublish) => {
           if (bound) throw new Error('Maintenance generation already bound');
           bound = true;
-          if (!recover.length) return [];
+          let sealedHeld = false;
+          for (const { record, exit } of held) {
+            if (exit !== record.exit) {
+              entries[record.stamp.receipt] = { ...record, exit };
+              sealedHeld = true;
+            }
+          }
+          for (const { record, exit } of retire) {
+            entries[record.stamp.receipt] = { ...record, exit };
+          }
+          if (!recover.length) {
+            if (retire.length || sealedHeld) await writeLedger(entries);
+            return [];
+          }
           const next = recover.map(({ record, target }) => {
             const successor = { ...target, host, ownerGeneration };
             const stamp = generationFor(successor, coldStart!.machine, observerId);
@@ -305,7 +332,7 @@ export function createMaintenanceEvidenceStore(
           coldStart!.retired(retire.map(({ record, exit }) => summary(record, exit)));
         }
         if (recover.length) coldStart!.recovered(recover.map(({ record, exit }) => summary(record, exit)));
-        if (held.length && coldStart) coldStart.held(held.map(record => summary(record, record.exit)));
+        if (held.length && coldStart) coldStart.held(held.map(({ record, exit }) => summary(record, exit)));
         return launched;
       });
     },
@@ -313,6 +340,7 @@ export function createMaintenanceEvidenceStore(
       prior: readonly { stamp: MaintenanceGeneration; target: MaintenanceTarget }[], machine: MaintenanceMachine,
       launch: (bind: (host: MaintenanceTarget['host'], generation: number, observerId: string,
         beforePublish?: (stamps: MaintenanceGeneration[]) => void) => Promise<MaintenanceGeneration[]>) => Promise<T>,
+      retained: readonly MaintenanceGeneration[] = [],
     ) {
       return transaction(async () => {
         const entries = await ledger();
@@ -320,8 +348,15 @@ export function createMaintenanceEvidenceStore(
         if (!first || !machine.bootId || first.machine !== hash([machine.machineId])) throw new Error('Unknown maintenance machine');
         const keys = new Set(prior.map(p => p.stamp.receipt));
         if (keys.size !== prior.length) throw new Error('Duplicate maintenance receipt');
+        const retainedKeys = new Set<string>();
+        for (const stamp of retained) {
+          const record = entries[stamp.receipt];
+          if (!record || !matches(record.stamp, stamp) || record.exit === 'pending' || stamp.observer !== first.observer)
+            throw new Error('Retained maintenance receipt is not settled');
+          retainedKeys.add(stamp.receipt);
+        }
         for (const record of Object.values(entries)) {
-          if (record.stamp.observer === first.observer && !keys.has(record.stamp.receipt))
+          if (record.stamp.observer === first.observer && !keys.has(record.stamp.receipt) && !retainedKeys.has(record.stamp.receipt))
             throw new Error('Incomplete maintenance handover');
         }
         for (const { stamp, target } of prior) {
@@ -377,6 +412,46 @@ export function createMaintenanceEvidenceStore(
         if (target.ownerGeneration !== stamp.ownerGeneration || record.registrarTokenHash !== hash([registrarToken]) || record.predecessor === null || record.exit !== 'pending' || stamp.target !== hostKey(target)
           || stamp.receipt !== receiptKey(target) || stamp.machine !== hash([machine.machineId])
           || stamp.boot !== hash([machine.bootId])) throw new Error('Writer has no maintenance handover');
+      });
+    },
+    async verifyWriter(stamp: MaintenanceGeneration, target: MaintenanceTarget, machine: MaintenanceMachine, registrarToken: string): Promise<'ok' | 'hold'> {
+      return transaction(async () => {
+        const entries = await ledger();
+        const record = entries[stamp.receipt];
+        if (!record || !matches(record.stamp, stamp)) throw new Error('Maintenance generation superseded');
+        if (target.ownerGeneration !== stamp.ownerGeneration || record.registrarTokenHash !== hash([registrarToken]) || record.predecessor === null || record.exit !== 'pending' || stamp.target !== hostKey(target)
+          || stamp.receipt !== receiptKey(target) || stamp.machine !== hash([machine.machineId])
+          || stamp.boot !== hash([machine.bootId])) throw new Error('Writer has no maintenance handover');
+        const targetWorkspaceKey = workspaceKeyFor(target.receipt);
+        const recordWorkspaceKey = record.workspaceKey ?? targetWorkspaceKey;
+        const blocked = Object.values(entries).some(
+          (other) =>
+            other.stamp.receipt !== stamp.receipt &&
+            (other.workspaceKey ? other.workspaceKey === recordWorkspaceKey : other.botId === record.botId) &&
+            other.exit === 'pending' &&
+            other.stamp.observer !== stamp.observer,
+        );
+        return blocked ? 'hold' : 'ok';
+      });
+    },
+    async hasProvenReceiptExit(target: MaintenanceTarget['receipt'], registrarToken: string): Promise<boolean> {
+      return transaction(async () => {
+        if (!registrarToken.trim()) return false;
+        const key = hash([
+          target.profileIdentity,
+          target.ownerId,
+          target.botId,
+          target.receiptId,
+          ...processFields(target.registrar),
+        ]);
+        const record = (await ledger())[key];
+        return Boolean(
+          record &&
+            record.receiptId === target.receiptId &&
+            record.botId === target.botId &&
+            record.registrarTokenHash === hash([registrarToken]) &&
+            record.exit !== 'pending',
+        );
       });
     },
   };
