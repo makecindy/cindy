@@ -784,6 +784,12 @@ import {
   refreshWindowsAppBadge,
 } from './appBadgeService';
 import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
+import {
+  configureSessionNotificationPreviewHostReader,
+  type HostNotificationBotSnapshot,
+  type HostNotificationMessageSnapshot,
+  type HostNotificationSessionSnapshot,
+} from './localDb/sessionNotificationPreview.js';
 import { initWecomGroupNotificationIpc } from './wecomGroupNotification';
 import { getAgentIslandService, initAgentIslandService } from './agent-island/service.js';
 import { startAgentIslandQuota } from './agent-island/quota.js';
@@ -1979,6 +1985,20 @@ function installHostClientMode(): boolean {
   const imControl = createClientImControl(hostClient, readImOwner);
   configureClientImControl(imControl);
   configureClientImBindingReader(createClientImBindingReader(hostClient, readImOwner));
+  configureSessionNotificationPreviewHostReader({
+    async readSession(sessionId) {
+      const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
+      return result && typeof result === 'object' ? result as HostNotificationSessionSnapshot : null;
+    },
+    async listBots() {
+      const result = await hostClient.request('/api/bots/list', {}, AbortSignal.timeout(2_000));
+      return Array.isArray(result) ? result as HostNotificationBotSnapshot[] : [];
+    },
+    async listMessages(sessionId, limit) {
+      const result = await hostClient.request('/api/messages/list', { sessionId, limit }, AbortSignal.timeout(2_000));
+      return Array.isArray(result) ? result as HostNotificationMessageSnapshot[] : [];
+    },
+  });
   const notifyImStatus = createClientImStatusRelay(imControl, readImOwner, (channel, snapshot) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
