@@ -37,13 +37,19 @@ const windowsTaskbarWorkaround = () =>
   process.platform === 'win32' && Number(release().split('.')[2]) >= WINDOWS_11_FIRST_BUILD;
 
 type WindowsShell = Awaited<ReturnType<typeof loadWindowsTaskbarNative>>;
+type DriftCssOperation = 'insertion' | 'removal';
+type DriftCssState = { key?: string; failures: Set<DriftCssOperation> };
+
+const DRIFT_CSS_FAILURE_CODES = {
+  insertion: 'DRIFT_CSS_INSERT_FAILED',
+  removal: 'DRIFT_CSS_REMOVE_FAILED',
+} as const;
 
 export class PrivacyScreen {
   private windows: BrowserWindow[] = [];
   private readonly maskDisplays = new WeakMap<BrowserWindow, number>();
   private readonly retired = new WeakSet<BrowserWindow>();
-  private readonly driftCssKeys = new WeakMap<BrowserWindow, string>();
-  private readonly driftInjectionFailures = new WeakSet<BrowserWindow>();
+  private readonly driftCss = new WeakMap<BrowserWindow, DriftCssState>();
   private generation = 0;
   private stopCount = 0;
   private inputGeneration = 0;
@@ -509,9 +515,9 @@ export class PrivacyScreen {
       if (generation !== this.generation || this.retired.has(window)) return;
       if (!this.shown) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       if (crashed && !window.isDestroyed()) {
+        this.driftCss.delete(window);
         try {
           await window.loadURL(pageUrl(this.page));
-          this.driftCssKeys.delete(window);
           if (this.driftStep > 0) {
             void this.applyDriftToWindow(window, this.driftStep, this.driftGeneration);
           }
@@ -642,6 +648,36 @@ export class PrivacyScreen {
     this.driftTimer.unref?.();
   }
 
+  private logDriftCssResult(
+    window: BrowserWindow,
+    state: DriftCssState,
+    operation: DriftCssOperation,
+    failure?: { error: unknown },
+  ): void {
+    if (window.isDestroyed() || this.driftCss.get(window) !== state) return;
+    if (!failure) {
+      if (state.failures.delete(operation)) log.info(`privacy mask drift CSS ${operation} recovered`);
+      return;
+    }
+    const { error } = failure;
+    if (error instanceof Error && (
+      error.name === 'AbortError' || ('code' in error && error.code === 'ERR_ABORTED')
+    )) return;
+    if (state.failures.has(operation)) return;
+    state.failures.add(operation);
+    log.warn(`privacy mask drift CSS ${operation} failed`, { code: DRIFT_CSS_FAILURE_CODES[operation] });
+  }
+
+  private async removeDriftCss(window: BrowserWindow, state: DriftCssState, key: string): Promise<void> {
+    try {
+      await window.webContents.removeInsertedCSS?.(key);
+    } catch (error) {
+      this.logDriftCssResult(window, state, 'removal', { error });
+      return;
+    }
+    this.logDriftCssResult(window, state, 'removal');
+  }
+
   private async applyDriftToWindow(
     window: BrowserWindow,
     step: number,
@@ -649,33 +685,29 @@ export class PrivacyScreen {
   ): Promise<void> {
     if (window.isDestroyed() || driftGeneration !== this.driftGeneration) return;
     if (typeof window.webContents.insertCSS !== 'function') return;
+    let state = this.driftCss.get(window);
+    if (!state) {
+      state = { failures: new Set() };
+      this.driftCss.set(window, state);
+    }
     let nextKey: string;
     try {
       nextKey = await window.webContents.insertCSS(privacyScreenDriftCss(step));
     } catch (error) {
-      if (window.isDestroyed() || driftGeneration !== this.driftGeneration) return;
-      if (error instanceof Error && (
-        error.name === 'AbortError' || ('code' in error && error.code === 'ERR_ABORTED')
-      )) return;
-      if (!this.driftInjectionFailures.has(window)) {
-        this.driftInjectionFailures.add(window);
-        log.warn('privacy mask drift CSS insertion failed', { code: 'DRIFT_CSS_INSERT_FAILED' });
+      if (driftGeneration === this.driftGeneration) {
+        this.logDriftCssResult(window, state, 'insertion', { error });
       }
       return;
     }
     if (window.isDestroyed()) return;
-    if (driftGeneration !== this.driftGeneration) {
-      void window.webContents.removeInsertedCSS?.(nextKey).catch(() => {});
+    if (driftGeneration !== this.driftGeneration || this.driftCss.get(window) !== state) {
+      void this.removeDriftCss(window, state, nextKey);
       return;
     }
-    if (this.driftInjectionFailures.delete(window)) {
-      log.info('privacy mask drift CSS insertion recovered');
-    }
-    const previousKey = this.driftCssKeys.get(window);
-    this.driftCssKeys.set(window, nextKey);
-    if (previousKey && previousKey !== nextKey) {
-      void window.webContents.removeInsertedCSS?.(previousKey).catch(() => {});
-    }
+    this.logDriftCssResult(window, state, 'insertion');
+    const previousKey = state.key;
+    state.key = nextKey;
+    if (previousKey && previousKey !== nextKey) void this.removeDriftCss(window, state, previousKey);
   }
 
   private async advanceDrift(generation: number): Promise<void> {
@@ -710,7 +742,7 @@ export class PrivacyScreen {
     this.clearDriftTimer();
     const url = pageUrl(html);
     const targets = this.windows.filter((window) => !window.isDestroyed());
-    for (const window of targets) this.driftCssKeys.delete(window);
+    for (const window of targets) this.driftCss.delete(window);
     try {
       await Promise.all(targets.map((window) => window.loadURL(url)));
     } finally {
