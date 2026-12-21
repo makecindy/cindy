@@ -7,7 +7,7 @@ import { visit } from 'unist-util-visit';
 import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isContentToolFailureLike } from '@cindy/maker-shared/message-presentation';
-import { parseToolResultPayload } from '@cindy/maker-shared/payload-summary';
+import { parseToolResultPayload, extractTurnFiles, isDeliveryTool } from '@cindy/maker-shared/payload-summary';
 import { extractCommandOutputPathCandidates } from '../../shared/commandOutputPaths.js';
 import { findPathMatches } from '../../shared/bareFilePathTokens.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -62,7 +62,8 @@ function references(content: unknown, role: string, includeText: boolean): strin
     if (payload?._xdt_render_image === false) return [];
     const produced = Array.isArray(payload?.xdt_media_produced) ? payload.xdt_media_produced : [];
     const models = Array.isArray(payload?._xdt_model_files) ? payload._xdt_model_files.map((file) => record(file)?.url) : [];
-    return [...produced, ...models].filter((url): url is string => typeof url === 'string');
+    const delivered = extractTurnFiles('deliver_files', typeof content === 'string' ? content : JSON.stringify(content));
+    return [...delivered.map(file => file.url), ...produced, ...models].filter((url): url is string => typeof url === 'string');
   }
   const result: string[] = [];
   for (const key of ['files', 'images']) {
@@ -153,7 +154,9 @@ export async function sharedTaskReferencesFile(
         if (!uses.length) continue;
         const tool = parseMessageToolUse({ role: 'tool_use', content: decode(uses[0].content) });
         const descriptor = describeToolUse(tool.toolName, tool.input);
-        if (descriptor.kind !== 'mcp' && descriptor.kind !== 'dynamic') continue;
+        const delivered = extractTurnFiles('deliver_files', typeof content === 'string' ? content : JSON.stringify(content));
+        if (delivered.length && !isDeliveryTool(tool.mcpToolName ?? tool.toolName)) continue;
+        if (!delivered.length && descriptor.kind !== 'mcp' && descriptor.kind !== 'dynamic') continue;
         if (toolResultFailed(content)) continue;
       }
       if (row.role === 'tool_use') {

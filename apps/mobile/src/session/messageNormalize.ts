@@ -15,7 +15,7 @@ import { formatDuration } from '@cindy/maker-shared/message-render';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { collectPluginInvocations, type PluginInvocation } from './pluginInvocations';
 import type { MobileBotStartedTask } from './companionStartedTasks';
-import { extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
+import { extractTurnFiles, extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { placeBotTaskCardsAfterIntroduction, readBotCollaborationMeta, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { readBotDirectMessageMeta, type BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
 import type { MobileSystemCardData, RemoteMessage, RemoteMessageRole } from '@/session/types';
@@ -391,6 +391,8 @@ export function normalizeRemoteMessages(
         continue;
       }
       const secondaryBody = toolResultContentFor(message, tool, toolResultPairing);
+      const turnFiles = extractTurnFiles(identity.mcpToolName ?? identity.toolName, secondaryBody ?? '');
+      const otherFiles = extractPayloadToolResultFiles(secondaryBody ?? '').filter(file => !turnFiles.some(item => item.url === file.url));
       result.push({
         key: messageNormalizeKey(message),
         source: message,
@@ -401,7 +403,7 @@ export function normalizeRemoteMessages(
         secondaryBody,
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
         media: toolStepMedia(tool.toolName, secondaryBody),
-        files: extractPayloadToolResultFiles(secondaryBody ?? ''),
+        files: [...turnFiles, ...otherFiles],
         cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
         turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
         diff: tool.diff,

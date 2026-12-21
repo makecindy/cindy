@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../localDb/schema.js';
-import { readTurnImageUrls } from '../turnImages.js';
+import { readTurnReplyArtifacts, readTurnImageUrls } from '../turnImages.js';
 
 const HASH = (c: string) => `cindy-media://blobs/${c.repeat(64)}.png`;
 
@@ -24,6 +24,23 @@ describe('readTurnImageUrls', () => {
     return (id: string, role: string, content: string, at: number, meta: unknown = null) =>
       insert.run(id, `c-${id}`, 's1', role, content, meta ? JSON.stringify(meta) : null, at);
   }
+
+  it('accepts only matching delivery results from this turn, including JSON-encoded strings', async () => {
+    const add = setup();
+    add('user', 'user', JSON.stringify({ text: 'files' }), 100);
+    const url = (key: string) => 'xdt-file://local/?path=%2Fwork%2F' + key + '.pdf';
+    for (const [index, key] of ['previous', 'plugin', 'private', 'sub', 'failed', 'orphan', 'ok', 'string'].entries()) {
+      const at = 93 + index * 10;
+      const name = key === 'plugin' ? 'mcp:other:deliver_files' : 'mcp:cindy:deliver_files';
+      const meta = key === 'private' ? { botPrivateReply: true } : key === 'sub' ? { parentToolUseId: 'x' } : null;
+      if (key !== 'orphan') add('use-' + key, 'tool_use', JSON.stringify({ toolName: name }), at, meta);
+      const result = JSON.stringify({ ok: key !== 'failed', xdt_delivered_files: [{ url: url(key) }] });
+      add('result-' + key, 'tool_result', key === 'string' ? JSON.stringify(result) : result, at + 1);
+      raw!.prepare('UPDATE messages SET tool_use_id = ? WHERE id IN (?, ?)').run(key, 'use-' + key, 'result-' + key);
+    }
+    const turn = await readTurnReplyArtifacts(orm, 's1', { id: 'final', createdAt: 180 });
+    expect(turn.files).toEqual([url('ok'), url('string')]);
+  });
 
   it('starts the turn at the previous row the room also gets, not at a progress note or sub-agent row', async () => {
     const add = setup();

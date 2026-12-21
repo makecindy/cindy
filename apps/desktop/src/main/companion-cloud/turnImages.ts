@@ -1,4 +1,6 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte } from 'drizzle-orm';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { extractTurnFiles, isDeliveryTool } from '@cindy/maker-shared/payload-summary';
+import { and, asc, like, desc, eq, gt, inArray, isNull, lt, lte } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { messages } from '../localDb/schema.js';
 import type * as schema from '../localDb/schema.js';
@@ -12,7 +14,44 @@ export const mirrorColumns = {
 export const visibleRows = (sessionId: string) => and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt),
   inArray(messages.role, ['user', 'assistant']));
 
-export async function readTurnImageUrls(drizzle: BetterSQLite3Database<typeof schema>, sessionId: string, row: { id: string; createdAt: number }): Promise<string[]> {
+type Db = BetterSQLite3Database<typeof schema>;
+type Anchor = { id: string; createdAt: number };
+
+function parse(raw: string | null) {
+  try { return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+
+export async function readTurnDeliveries(db: Db, sessionId: string, start: number, end: number) {
+  const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt),
+    gt(messages.createdAt, start), lte(messages.createdAt, end));
+  const columns = { content: messages.content, toolUseId: messages.toolUseId, meta: messages.agentMeta, at: messages.createdAt };
+  const receipts = await db.select(columns).from(messages).where(and(scope, eq(messages.role, 'tool_result'),
+    like(messages.content, '%xdt_delivered_files%'))).orderBy(asc(messages.createdAt)).limit(50);
+  const ids = receipts.flatMap(r => r.toolUseId ? [r.toolUseId] : []);
+  if (!ids.length) return [];
+  const calls = await db.select(columns).from(messages).where(and(scope, eq(messages.role, 'tool_use'),
+    inArray(messages.toolUseId, ids))).limit(100);
+  const files = new Map<string, string>();
+  for (const receipt of receipts) {
+    const matches = calls.filter(c => c.toolUseId === receipt.toolUseId && c.at <= receipt.at);
+    if (matches.length !== 1) continue;
+    const call = matches[0]!;
+    if ([call, receipt].some(entry => {
+      const meta = parse(entry.meta);
+      return meta?.parentToolUseId || meta?.parent_tool_use_id || meta?.failedSamplingAttempt || meta?.botPrivateReply;
+    })) continue;
+    const tool = parseMessageToolUse({ role: 'tool_use', content: parse(call.content) });
+    const name = tool.mcpToolName ?? tool.toolName;
+    if (!isDeliveryTool(name)) continue;
+    const value = parse(receipt.content);
+    for (const file of extractTurnFiles(name, typeof value === 'string' ? value : receipt.content)) {
+      if (!new URL(file.url).searchParams.has('remoteHostId')) files.set(file.path, file.url);
+    }
+  }
+  return [...files.values()];
+}
+
+export async function readTurnReplyArtifacts(drizzle: Db, sessionId: string, row: Anchor) {
   let before = row.createdAt;
   let previousAt = 0;
   for (let pages = 0; pages < 20; pages += 1) {
@@ -28,6 +67,13 @@ export async function readTurnImageUrls(drizzle: BetterSQLite3Database<typeof sc
     .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), eq(messages.role, 'tool_result'),
       gt(messages.createdAt, previousAt), lte(messages.createdAt, row.createdAt)))
     .orderBy(asc(messages.createdAt)).limit(50);
-  return [...new Set(results.flatMap(result => toolResultImageUrls(result.content)))];
+  const images = [...new Set(results.flatMap(result => toolResultImageUrls(result.content)))];
+  const mayHaveFiles = results.length === 50 || results.some(result => result.content.includes('xdt_delivered_files'));
+  const files = previousAt && mayHaveFiles ? await readTurnDeliveries(drizzle, sessionId, previousAt, row.createdAt) : [];
+  return { images, files };
+}
+
+export async function readTurnImageUrls(db: Db, sessionId: string, row: Anchor) {
+  return (await readTurnReplyArtifacts(db, sessionId, row)).images;
 }
 

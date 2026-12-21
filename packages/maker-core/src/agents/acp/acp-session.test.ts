@@ -4786,6 +4786,11 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
     });
+    const files = [{ url: 'xdt-file://open?path=%2Ftask%2Fa.pdf', size: 1024 }];
+    for (const key of ['xdt_delivered_files', 'xdt_saved_files']) {
+      const clippedFiles = clipMcpToolResultText(JSON.stringify({ ok: true, [key]: files, output: 'x'.repeat(5000) }), 2048);
+      expect(JSON.parse(clippedFiles)).toMatchObject({ ok: true, [key]: files });
+    }
     const clipped = clipMcpToolResultText(hugeReceipt, 2048);
     expect(clipped.length).toBeLessThanOrEqual(2048);
     expect(JSON.parse(clipped)).not.toHaveProperty('xdt_image_url');
