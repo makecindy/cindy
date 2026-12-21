@@ -1295,6 +1295,33 @@ it('queues a trailing read when a join lands on an in-flight controlled read tha
   }
 });
 
+it('preserves a forced join for the trailing read after the first unforced read fails', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-join-forced');
+  try {
+    let rejectFirst!: (error: Error) => void;
+    const invoke = vi.fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(async () => [
+        { ...desktopView, remoteUse: { supported: true, enabled: true } },
+      ]) as unknown as RemoteInvoke;
+
+    const first = loadControlledPluginEngines('host-join-force', 'studio', invoke, { isActive: () => true });
+    const joined = loadControlledPluginEngines('host-join-force', 'studio', invoke, { force: true, isActive: () => true });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    rejectFirst(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    await Promise.all([first, joined]);
+    await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-join-force', 'studio')).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
 it('bounds joined trailing catalogue rereads through the retry queue', async () => {
   vi.useFakeTimers();
   setMobileAuthOwner('acct-joined-trailing-queue');

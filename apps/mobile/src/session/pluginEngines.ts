@@ -1055,6 +1055,7 @@ const controlledLastReadAt = new Map<string, number>();
 const controlledSourceInvalidationGen = new Map<string, number>();
 const controlledSourceLoadedGen = new Map<string, number>();
 const controlledRereadAfterInFlight = new Set<string>();
+const controlledForceRereadAfterInFlight = new Set<string>();
 const controlledLocationsCache = new Map<string, ControlledPluginEngineLocation[]>();
 const controlledLocationsInFlight = new Map<string, Promise<ControlledPluginEngineLocation[]>>();
 const controlledLocationsReadAt = new Map<string, number>();
@@ -1624,6 +1625,7 @@ function evictMissingControlledCatalogs(
     controlledFailureBackoff.delete(key);
     controlledInFlight.delete(key);
     controlledRereadAfterInFlight.delete(key);
+    controlledForceRereadAfterInFlight.delete(key);
     if (agentDeviceId && canUseColdStartPluginEngines()) {
       putColdStartValue('controlledPluginEngines', `${controlledDeviceId} ${agentDeviceId}`, null);
     }
@@ -1656,6 +1658,7 @@ export function loadControlledPluginEngines(
   if (existing) {
     if (!hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)) {
       controlledRereadAfterInFlight.add(key);
+      if (options?.force) controlledForceRereadAfterInFlight.add(key);
     }
     return existing;
   }
@@ -1741,13 +1744,15 @@ export function loadControlledPluginEngines(
           && checkActive()
         ) {
           scheduleTrailingRead(`controlled:${key}`, () => {
+            const forceReread = controlledForceRereadAfterInFlight.delete(key);
             enqueueControlledRetry(`catalog:${key}`, async () => {
               if (
                 isOwnerAndRelayCurrent()
                 && checkActive()
                 && !hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)
               ) {
-                await loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
+                await loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke,
+                  forceReread ? { ...options, force: true } : options);
               }
             });
           });
@@ -2095,6 +2100,7 @@ export function clearPluginEngineCache(): void {
   controlledSourceInvalidationGen.clear();
   controlledSourceLoadedGen.clear();
   controlledRereadAfterInFlight.clear();
+  controlledForceRereadAfterInFlight.clear();
   controlledLocationsInFlight.clear();
   controlledLocationsReadAt.clear();
   controlledHostInvalidationGen.clear();
