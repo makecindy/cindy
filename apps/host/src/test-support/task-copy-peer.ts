@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { mock } from 'node:test';
+import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
 import { createArrivalQueue } from './taskArrivalQueue.js';
 import { taskCopyHost } from './taskCopyHost.js';
@@ -37,6 +38,7 @@ captureLinkLogs(path.join(f.profile, 'logs'));
 const maintenance = copyMaintenance();
 link = await startCopyLink(step => { steps.push(step); }, f.profile, 'peer', url, f.state, undefined, maintenance.drain);
 let rollback = false;
+let unready: (() => void) | undefined;
 const tx = f.client.tx.bind(f.client);
 f.client.tx = (async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
   if (rollback && name === 'session.importShare') {
@@ -58,7 +60,19 @@ process.on('message', async (message: { op: string; id?: string }) => {
       return restore(input, move, check);
     };
   }
-  if (message.op === 'release') f.state.held = false;
+  if (message.op === 'unready-after-first-restore' && f.bindings) {
+    const schedules = f.bindings.schedules;
+    const restore = schedules.restore;
+    let calls = 0;
+    unready = () => { schedules.restore = restore; };
+    schedules.restore = (input, move, check) => ++calls < 2 ? restore(input, move, check)
+      : Promise.reject(createIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready'));
+  }
+  if (message.op === 'release') {
+    f.state.held = false;
+    unready?.();
+    unready = undefined;
+  }
   if (message.op === 'bindings') {
     process.send!({ op: message.op, log: f.bindingLog,
       schedules: f.raw.prepare(`SELECT id, name, status, target_session_id AS target, working_dir AS workingDir,

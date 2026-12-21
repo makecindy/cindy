@@ -337,6 +337,28 @@ test('Host receiver restores moved schedules and a Goal once with binding owners
   assert.equal(schedules().length, 1);
 });
 
+test('Host receiver leaves a moved schedule whose folder climbs out of the moved project unrestored and maps the rest into the new folder', async t => {
+  const f = await incomingCopy(t, { bindings: true });
+  const valid = movedBindings('/source/project');
+  const [weekly] = valid.bindings.schedules;
+  const schedule = (id: string, name: string, dirs: Record<string, string>) => ({ ...weekly, id, input: { ...weekly.input, name, ...dirs } });
+  const move = { ...valid, bindings: { goals: [], schedules: [
+    weekly,
+    schedule('nested', 'Nested', { workingDir: '/source/project/a/../b' }),
+    schedule('escape', 'Escape', { workingDir: '/source/project/../../outside' }),
+    schedule('parent', 'Parent', { inheritedProjectDir: '/source/project/..' }),
+  ] } };
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move })));
+  const result = await f.invoke({ ...f.receive, files: { ...f.files, manifest } });
+  assert.deepEqual([result.stage, result.restoredBindings], ['active', { schedules: ['weekly', 'nested'], goals: [] }]);
+  const record = f.journal.readIncoming(f.request.id)!;
+  assert.deepEqual(f.raw.prepare('SELECT name, working_dir AS dir, inherited_project_dir AS inherited FROM schedules ORDER BY name').all(), [
+    { name: 'Nested', dir: record.workingDir + '/a/../b', inherited: null },
+    { name: 'Weekly', dir: record.workingDir, inherited: null },
+  ]);
+  assert.deepEqual(await f.invoke(f.status), result);
+});
+
 test('Host receiver delivers a journaled arrival continuation exactly once after its input queue restarts', async t => {
   const sent: string[] = [];
   let restart!: () => Promise<void>;

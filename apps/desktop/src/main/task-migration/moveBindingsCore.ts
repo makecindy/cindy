@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import type { TaskMoveBinding, TaskMoveBindingReason } from '@cindy/device-link';
 import {
   isManagedWebhookSource,
@@ -166,8 +167,13 @@ function mapPath(value: string | undefined, folders: MovedFolders): string | und
   if (!value) return undefined;
   if (value === folders.from) return folders.to;
   for (const sep of ['/', '\\'])
-    if (value.startsWith(folders.from + sep))
-      return folders.to + value.slice(folders.from.length);
+    if (value.startsWith(folders.from + sep)) {
+      const mapped = folders.to + value.slice(folders.from.length);
+      const relative = path.relative(folders.to, mapped);
+      if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep))
+        throw new Error('Invalid moved schedule folder');
+      return mapped;
+    }
   return undefined;
 }
 

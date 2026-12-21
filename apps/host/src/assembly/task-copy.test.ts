@@ -12,6 +12,7 @@ import {
   type MigrationFile, type TaskMigrationRequest,
 } from '@cindy/device-link';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { copyDigest } from '../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
 import { acpProviderIdForHarness } from '@cindy/maker-core';
@@ -690,6 +691,49 @@ test('Host keeps every binding here when the source is held while it settles the
   f.state.held = false;
   const settled = await f.retry();
   assert.deepEqual([settled.stage, shown(settled.movedBindings)], ['complete', ['Idle', 'Once', 'Weekly', 'goal']]);
+  assert.deepEqual(f.local().schedules, []);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host leaves a move unfinished when its scheduler is briefly not ready while settling, and deletes each arrived schedule exactly once by retry', { timeout: 120000 }, async t => {
+  const f = await boundMove(t);
+  const schedules = f.owners.schedules;
+  const settle = schedules.settle;
+  let calls = 0;
+  schedules.settle = (id, decide, check) => {
+    if (++calls < 2) return settle(id, decide, check);
+    schedules.settle = settle;
+    return Promise.reject(createIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready'));
+  };
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  assert.deepEqual([f.record()!.stage, f.record()!.finalized, f.record()!.movedBindings], ['transferring', undefined, undefined]);
+  const removed = () => f.bindingLog.filter(entry => entry.startsWith('remove:')).sort();
+  assert.equal(removed().length, 1);
+  assert.equal(f.local().schedules.length, 2);
+  assert.deepEqual(f.local().goal, { status: 'active', reason: null, objective: 'ship it' });
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings), settled.pausedBindings], ['complete', ['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  assert.deepEqual(removed(), [f.seeded.weekly, f.seeded.once, f.seeded.idle].map(id => 'remove:' + id).sort());
+  assert.deepEqual(f.local(), { schedules: [], goal: { status: 'paused', reason: 'paused: task moved to another computer', objective: 'ship it' } });
+  assert.equal(f.record()!.finalized, true);
+  assert.equal((await f.peer()).schedules.length, 3);
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
+});
+
+test('Host does not pause a schedule as failed when the peer scheduler is briefly not ready, and moves it once a later receipt restores it', { timeout: 120000 }, async t => {
+  const f = await boundMove(t);
+  await f.ask('unready-after-first-restore');
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  const id = f.record()!.targetSessionId as string;
+  const partial = await f.ask('inspect', id);
+  assert.deepEqual([partial.stage, partial.move?.restored, (await f.peer()).schedules.length], ['active', undefined, 1]);
+  assert.deepEqual(f.local(), { schedules: f.untouched, goal: { status: 'active', reason: null, objective: 'ship it' } });
+  await f.ask('release');
+  const settled = await f.retry();
+  assert.deepEqual([settled.stage, shown(settled.movedBindings), settled.pausedBindings], ['complete', ['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  const arrived = await f.peer();
+  assert.deepEqual(arrived.schedules.map(row => [row.name, row.status, row.target]),
+    [['Idle', 'paused', id], ['Once', 'active', id], ['Weekly', 'active', id]]);
   assert.deepEqual(f.local().schedules, []);
   assert.equal(f.relay.actions.filter(action => action === 'receive').length, 1);
 });

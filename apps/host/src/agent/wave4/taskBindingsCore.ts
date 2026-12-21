@@ -43,6 +43,17 @@ function conflict(): never { throw new Error('MIGRATION_ID_CONFLICT'); }
 
 const validName = (name: unknown) => typeof name === 'string' && name.length <= 1024 && !name.includes('\0');
 
+function refusedBinding(error: unknown) {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  if (code !== undefined) return code === 'INVALID_PARAMS' || code === 'NOT_FOUND';
+  return error instanceof Error && /invalid|cron|timezone|not found/i.test(error.message);
+}
+
+function skipRefused(error: unknown, check: () => void) {
+  check();
+  if (!refusedBinding(error)) throw error;
+}
+
 export async function readTaskBindings(db: DbClient, sessionId: string, check: () => void): Promise<TaskBindings> {
   check();
   const rows = await db.drizzle.select().from(schedules)
@@ -108,8 +119,8 @@ export async function restoreTaskBindings(input: {
         { id, paused: moved.paused, ...(moved.pendingFireAt !== undefined && { pendingFireAt: moved.pendingFireAt }) }, check);
       check();
       if (saved.id === id && saved.targetSessionId === sessionId) restored.schedules.push(moved.id);
-    } catch {
-      check();
+    } catch (error) {
+      skipRefused(error, check);
     }
   }
   for (const moved of bundle.goals) {
@@ -122,8 +133,8 @@ export async function restoreTaskBindings(input: {
       const imported = await owners.goals.importMoved(movedGoalState(moved, sessionId, 'acp', Date.now()), check);
       check();
       if (imported || sameMovedGoal(await owners.goals.get(sessionId, check), moved)) restored.goals.push(moved.sessionId);
-    } catch {
-      check();
+    } catch (error) {
+      skipRefused(error, check);
     }
   }
   check();
@@ -170,8 +181,8 @@ export async function settleTaskBindings(input: {
         view = verdict.view;
         return verdict.action;
       }, check);
-    } catch {
-      check();
+    } catch (error) {
+      skipRefused(error, check);
       continue;
     }
     check();
@@ -188,8 +199,8 @@ export async function settleTaskBindings(input: {
         matched = movedGoalMatches(state, item);
         return matched && state?.status !== 'paused' ? 'pause' : 'keep';
       }, MOVED_AWAY_GOAL_REASON, check);
-    } catch {
-      check();
+    } catch (error) {
+      skipRefused(error, check);
       continue;
     }
     check();
