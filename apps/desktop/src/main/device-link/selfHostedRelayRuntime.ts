@@ -2,6 +2,7 @@ import { dispatchRelayCommand, runRelayCommand, createRelayActions, type RelayOp
 import { currentDeviceOperation, withoutDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { app, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import {
   acceptRelayDeviceCert,
@@ -1109,12 +1110,22 @@ async function enableHost(command: Extract<SelfHostedRelayCommand, { type: 'enab
   }
   const started = host;
   const baseUrl = localBaseUrl(started.port);
+  const editingSameHost = editingHost && relayId === previous.host.relayId;
+  const readUnchangedConfig = () => {
+    assertOwner();
+    if (host !== started) return null;
+    const current = readRelayConfig();
+    if (editingSameHost && (
+      !isDeepStrictEqual(current.host, previous.host) || !isDeepStrictEqual(current.active, previous.active)
+    )) return null;
+    return current;
+  };
   try {
     const relayInfo = (await fetch(`${baseUrl}/api/device-link/relay/info`).then((r) => r.json())) as { name: string };
-    assertOwner();
-    if (host !== started) throwIpcError('PRECONDITION_FAILED', 'The local relay changed while saving');
+    const current = readUnchangedConfig();
+    if (!current) throwIpcError('PRECONDITION_FAILED', 'The local relay changed while saving');
     writeRelayConfig({
-      ...readRelayConfig(),
+      ...current,
       host: { ...config.host, relayId },
       active: {
         relayId,
@@ -1127,10 +1138,7 @@ async function enableHost(command: Extract<SelfHostedRelayCommand, { type: 'enab
       },
     });
   } catch (error) {
-    if (editingHost && host === started && relayId === previous.host.relayId) {
-      assertOwner();
-      await startHost(previous);
-    }
+    if (editingSameHost && readUnchangedConfig()) await startHost(previous);
     throw error;
   }
   restartDeviceLinkForRelayChange();

@@ -867,6 +867,29 @@ it.each(['desktop', 'host'])('refuses a late %s local relay save after quit', as
   await expectLocalRelayAfterRestart(47820);
 });
 
+it.each(['fails', 'succeeds'])('keeps a newer save on the same listener when the older info request %s', async outcome => {
+  const info = await runningLocalRelay();
+  const entered = deferred<void>();
+  const release = deferred<Response>();
+  info.mockImplementationOnce(() => { entered.resolve(); return release.promise; });
+  const older = saveLocalRelay(47821);
+  await entered.promise;
+  expect((await saveLocalRelay(47821)).error).toBeUndefined();
+  if (outcome === 'fails') {
+    release.reject(new Error('info failed'));
+    await expect(older).rejects.toThrow('info failed');
+  } else {
+    release.resolve(Response.json({ name: 'Stale relay name' }));
+    await expect(older).rejects.toThrow('PRECONDITION_FAILED');
+  }
+  expect(h.write).toHaveBeenCalledOnce();
+  expect(h.startServer).toHaveBeenCalledTimes(2);
+  expect(h.startServer).toHaveBeenLastCalledWith(expect.objectContaining({ port: 47821 }));
+  expect(getState().relay).toMatchObject({ name: 'Home relay', baseUrl: 'http://127.0.0.1:47821' });
+  await disposeRelay();
+  await expectLocalRelayAfterRestart(47821);
+});
+
 it('keeps the last complete local relay settings when the final write fails', async () => {
   await runningLocalRelay();
   h.write.mockImplementation((_owner: string, next: RelayConfig) => {
