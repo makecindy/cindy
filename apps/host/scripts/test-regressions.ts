@@ -36,6 +36,7 @@ for (const file of [...ordered.filter(file => startupMutex.has(file)), ...ordere
 const selected = shards[index - 1].files;
 const windowsIsolatedSuites = new Set([
   'src/archived-input.test.mjs',
+  'src/startup-account.test.mjs',
   'src/assembly/agent-termination-executor.test.ts',
   'src/assembly/wave4-worker-lifecycle.test.ts',
 ]);

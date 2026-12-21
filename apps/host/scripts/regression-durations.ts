@@ -15,7 +15,12 @@ const tablePath = join(here, 'host-regression-durations.tsv');
 const startupMutexName = 'host-windows-startup-mutex-tests.txt';
 const startupMutexPath = join(here, startupMutexName);
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
-const windowsSequential = ['src/archived-input.test.mjs', 'src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
+const windowsSequential = [
+  'src/archived-input.test.mjs',
+  'src/startup-account.test.mjs',
+  'src/assembly/agent-termination-executor.test.ts',
+  'src/assembly/wave4-worker-lifecycle.test.ts',
+];
 const slowestWorkers = 3;
 
 function testFiles() {

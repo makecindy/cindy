@@ -113,14 +113,14 @@ test('the duration plan reports every Windows shard from the Windows assignment'
     '6 2 3.0 1 3.0 3.0',
   ]);
 });
-test('Windows isolates archived input and live termination suites and preserves failures from every batch', t => {
+test('Windows isolates Host startup and live termination suites and preserves failures from every batch', t => {
   const cwd = fixture(t);
   const windows = join(cwd, 'windows.mjs');
   writeFileSync(windows, "Object.defineProperty(process, 'platform', { value: 'win32' });");
   mkdirSync(join(cwd, 'src/assembly'));
-  const suites = ['ordinary', 'archived-input', 'agent-termination-executor', 'wave4-worker-lifecycle'];
+  const suites = ['ordinary', 'archived-input', 'startup-account', 'agent-termination-executor', 'wave4-worker-lifecycle'];
   for (const name of suites) {
-    const file = name === 'archived-input' ? 'src/archived-input.test.mjs' : `src/assembly/${name}.test.ts`;
+    const file = name === 'archived-input' || name === 'startup-account' ? `src/${name}.test.mjs` : `src/assembly/${name}.test.ts`;
     writeFileSync(join(cwd, file), `
       console.log('BATCH', '${name}', process.ppid);
       if (process.env.FAIL_BATCH === '${name}') process.exitCode = 1;
