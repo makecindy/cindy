@@ -10,6 +10,8 @@ vi.hoisted(() => {
   vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '26.0' });
 });
 
+vi.mock('../../app-icon.js', () => ({ restoreDockIconAfterShow: vi.fn() }));
+
 const h = vi.hoisted(() => ({
   wayland: false,
   hyprland: false,

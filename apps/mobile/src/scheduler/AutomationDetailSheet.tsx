@@ -30,6 +30,7 @@ import {
 import {
   countUnreadRuns,
   displayRunsForMobile,
+  showsExpiredScheduleRetention,
   summarizeRun,
   summarizeSchedule,
 } from '@cindy/maker-shared/schedule-model';
@@ -388,6 +389,8 @@ function AutomationDetailList({
           </View>
           {isProjectManaged ? (
             <Text style={styles.footnote}>{t('automations.projectManagedHint')}</Text>
+          ) : showsExpiredScheduleRetention(schedule) ? (
+            <Text style={styles.footnote}>{t('automations.expiredRetention')}</Text>
           ) : null}
         </View>
 
