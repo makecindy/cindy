@@ -169,6 +169,13 @@ struct WidgetSnapshot: Decodable {
     let opaque = overview.contains { $0.sourceId == nil && ($0.children ?? []).isEmpty && !accounts.contains($0.id) }
     return opaque ? nil : overview
   }
+
+  func canonical(_ key: AccountKey) -> AccountKey {
+    guard groupedSources == nil, let overview = overviewSources,
+          let leaf = overview.flatMap({ $0.nodes(where: { $0.id == key.id && $0.sourceId != nil }) }).first,
+          key.identifies(leaf), let account = sources.first(where: { $0.id == leaf.sourceId }) else { return key }
+    return AccountKey(source: account)
+  }
 }
 
 enum WidgetState: Decodable {
@@ -208,8 +215,8 @@ enum WidgetState: Decodable {
   func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
     let overview = snapshot.overviewSources
-    let pinnedKeys = (pinned ?? []).map(AccountKey.init(encoded:))
-    let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
+    let pinnedKeys = (pinned ?? []).map { snapshot.canonical(AccountKey(encoded: $0)) }
+    let hiddenKeys = (hidden ?? []).map { snapshot.canonical(AccountKey(encoded: $0)) }
     let accounts = snapshot.sources
     let sources = pinnedKeys.isEmpty && hiddenKeys.isEmpty ? [] : snapshot.groupedSources ?? accounts
     var hiddenIDs = Set(hiddenKeys.flatMap { $0.matches(in: sources, accounts: accounts).map(\.node.id) })
@@ -287,7 +294,7 @@ struct AccountKey {
     return []
   }
 
-  private func identifies(_ source: WidgetSource) -> Bool {
+  func identifies(_ source: WidgetSource) -> Bool {
     source.id == id && (id.hasPrefix("share:") || !(source.children ?? []).isEmpty || resembles(source))
   }
 

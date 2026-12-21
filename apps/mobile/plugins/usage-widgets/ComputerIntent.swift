@@ -65,7 +65,7 @@ struct AccountQuery: EntityQuery {
     let sources = snapshot.map { $0.groupedSources ?? $0.sources } ?? []
     return identifiers.map {
       let key = AccountKey(encoded: $0)
-      let found = key.locate(in: sources, accounts: snapshot?.sources ?? [])
+      let found = (snapshot?.canonical(key) ?? key).locate(in: sources, accounts: snapshot?.sources ?? [])
       return AccountEntity(key: key, sourceLogo: found?.top.displayLogo,
                            subtitle: found.flatMap { $0.node.id == $0.top.id ? $0.top.pickerSubtitle : nil })
     }
