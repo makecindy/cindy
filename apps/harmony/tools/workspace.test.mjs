@@ -1510,6 +1510,101 @@ test('home resumes just the affected computer and never opens a peer from presen
   assert.equal(title('a'), 'Before sleep');
 });
 
+test('keeps pending Harmony remote Workers reachable while their Lead is unavailable', async t => {
+  const directory = [
+    { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
+    { deviceId: 'b', name: 'B', platform: 'darwin', online: false, remoteControlEnabled: true },
+  ];
+  let socket;
+  function receive(kind, payload, src, id) {
+    socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  }
+  const presence = (deviceId, online) => receive('presence-changed', { deviceId, platform: 'darwin', online, remoteControlEnabled: true });
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices',
+    relayUrl: 'ws://fixture.invalid',
+    request: async url => (url === '/devices' ? { devices: directory.map(row => ({ ...row })) } : []),
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel } = frame.payload;
+          let result = [];
+          if (channel === 'local-db:sessions:list') {
+            result = frame.dst === 'a'
+              ? [
+                { id: 'remote-worker', title: 'Worker on A', status: 'active', agentKind: 'claude-code', orcaRole: null,
+                  orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead-b', workerLabel: 'developer' } },
+                { id: 'task-a', title: 'Task A', status: 'active' },
+              ]
+              : [
+                { id: 'lead-b', title: 'Lead on B', status: 'active', agentKind: 'codex', orcaRole: 'lead' },
+              ];
+          }
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#orphan-harmony-worker');
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  const hasWorker = () => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'remote-worker');
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'));
+  assert.equal(hasWorker(), false);
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'needs-interaction', attention: true } }, 'a');
+  await until(hasWorker);
+  const workerRow = app.state.homeIndex.find(row => row.host === 'a' && row.id === 'remote-worker');
+  assert.equal(workerRow.pendingInteractionCount, 1);
+
+  directory[1].online = true;
+  presence('b', true);
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b') && !hasWorker());
+
+  app.setHomeScope('a');
+  await until(hasWorker);
+
+  app.setHomeScope('');
+  await until(() => (app.state.homeIndex || []).some(row => row.host === 'b' && row.id === 'lead-b') && !hasWorker());
+
+  app.homePreferences = { getSync: (_, fallback) => fallback, putSync() {}, flush: async () => {} };
+  app.changeHomeDisplay({ ...app.state.homeDisplay, engines: ['cc'] });
+  await until(hasWorker);
+  app.changeHomeDisplay({ ...app.state.homeDisplay, engines: [] });
+  await until(() => !hasWorker());
+
+  directory[1].online = false;
+  presence('b', false);
+  await until(() => app.state.devices.find(row => row.id === 'b')?.offline && hasWorker());
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'running', attention: false } }, 'a');
+  await until(() => !hasWorker());
+
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: true } }, 'a');
+  await until(hasWorker);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: false } }, 'a');
+  await until(() => !hasWorker());
+
+  const cachedA = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])) || [];
+  assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
+});
+
 test('recover creation, reconcile pages and decisions, isolate offline drafts and revoke access', async () => {
   globalThis.harmonyPorts = { deviceIdentity: async () => 'phone', readSession: async () => null, saveSession: async () => {},
     request: async () => { throw Object.assign(new Error('directory denied'), {httpStatus:403}); } };

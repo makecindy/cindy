@@ -394,6 +394,7 @@ export class Workspace {
   setHomeScope(id) {
     if (!this.home || this.home.scope === id) return;
     this.home.scope = id;
+    this.home.refreshRemoteWorkersForLeadDevice();
     this.show({});
     if (this.directoryReady) this.home.sync();
   }
@@ -657,6 +658,7 @@ export class Workspace {
     const homeDisplay = readHomeDisplay(serialized);
     this.homePreferences.putSync(owner + '/list-display', JSON.stringify(homeDisplay));
     this.show({ homeDisplay });
+    this.home?.refreshRemoteWorkersForLeadDevice();
     this.homePreferences.flush().catch(e => { if (this.session?.id === owner) this.report(e); });
   }
   setCompanionDisplay(key, value) {
@@ -835,8 +837,10 @@ export class Workspace {
       this.peerRecovery.cancel(id);
       if (this.home.peers.has(id) || id === this.state.device && this.state.linked) this.peerClosed(id, 'offline');
     }
-    if (Boolean(device.offline) !== offline) this.show({ devices: sortHomeDevices(this.state.devices.map(row => row.id === id ? { ...row, offline } : row)) });
-    else this.show({ connectionSignal: true });
+    if (Boolean(device.offline) !== offline) {
+      this.show({ devices: sortHomeDevices(this.state.devices.map(row => row.id === id ? { ...row, offline } : row)) });
+      if (!online) this.home.refreshRemoteWorkersForLeadDevice(id);
+    } else this.show({ connectionSignal: true });
     if (online && !this.home.peers.get(id)?.loaded) this.requestPeerRecovery(id);
   }
   cancelDiscovery() {
@@ -1985,11 +1989,15 @@ export class Workspace {
     await this.applyHomeMetadata(host, { ...current, ...confirmed });
   }
   async applyHomeMetadata(host, row) {
-    if (row.status === 'deleted' || !isHomeTaskListSession(row)) {
+    const peer = this.home?.peers.get(host);
+    const hidden = row.status === 'deleted'
+      || (peer ? this.home.isHiddenRow(peer, { ...peer.rows.get(row.id), ...row }) : !isHomeTaskListSession(row));
+    if (hidden) {
       this.home?.metadata(host, row.id, row);
       const tasks = this.state.tasks.filter(item => item.id !== row.id);
+      const cached = peer ? this.home.cacheableRows(peer, tasks) : tasks;
       this.show({ tasks, homeIndex: (this.state.homeIndex || []).filter(item => !(item.host === host && item.id === row.id)) });
-      await this.cache.write(this.key('tasks-v2', host, ''), tasks);
+      await this.cache.write(this.key('tasks-v2', host, ''), cached);
       return;
     }
     const mapped = homeTask(row);
@@ -2001,9 +2009,10 @@ export class Workspace {
     this.home?.metadata(host, row.id, row);
     const tasks = this.state.tasks.map(item => item.id === row.id ? { ...item, ...metadata } : item);
     if (!tasks.some(item => item.id === row.id)) tasks.push(mapped);
+    const cached = peer ? this.home.cacheableRows(peer, tasks) : tasks;
     this.show({ tasks, homeIndex: [...(this.state.homeIndex || []).filter(item => item.host !== host),
       ...tasks.map(item => ({ ...item, host }))] });
-    await this.cache.write(this.key('tasks-v2', host, ''), tasks);
+    await this.cache.write(this.key('tasks-v2', host, ''), cached);
   }
   async engines() {
     const list = await this.invoke('maker:list-available-agents', [], this.version);
