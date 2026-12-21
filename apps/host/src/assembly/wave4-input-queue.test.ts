@@ -419,8 +419,8 @@ test('companion clear boundary advances monotonically, preserves later session s
   const f = await fixture(t);
   const id = 'companion-clear';
   await f.session(id, ['queued-before-clear']);
-  f.opened.db.prepare('UPDATE sessions SET sdk_session_id = ?, list_preview = ? WHERE id = ?')
-    .run('sdk-old', 'old preview', id);
+  f.opened.db.prepare('UPDATE sessions SET sdk_session_id = ?, list_preview = ?, list_message_count = ? WHERE id = ?')
+    .run('sdk-old', 'old preview', 4, id);
 
   await assert.rejects(
     () => f.queue.applyCompanionClearBoundary(id, 5_000, () => { throw new Error('HOME_LOST'); }),
@@ -432,19 +432,21 @@ test('companion clear boundary advances monotonically, preserves later session s
   assert.equal(first, true);
   assert.equal(f.clearedAt(id), 5_000);
   assert.deepEqual(await f.stored(id), []);
-  const afterFirst = f.opened.db.prepare('SELECT sdk_session_id, list_preview FROM sessions WHERE id = ?').get(id) as { sdk_session_id: string | null; list_preview: string | null };
+  const afterFirst = f.opened.db.prepare('SELECT sdk_session_id, list_preview, list_message_count FROM sessions WHERE id = ?').get(id) as { sdk_session_id: string | null; list_preview: string | null; list_message_count: number | null };
   assert.equal(afterFirst.sdk_session_id, null);
   assert.equal(afterFirst.list_preview, null);
+  assert.equal(afterFirst.list_message_count, null);
 
-  f.opened.db.prepare('UPDATE sessions SET sdk_session_id = ?, list_preview = ? WHERE id = ?')
-    .run('sdk-new', 'post-clear preview', id);
+  f.opened.db.prepare('UPDATE sessions SET sdk_session_id = ?, list_preview = ?, list_message_count = ? WHERE id = ?')
+    .run('sdk-new', 'post-clear preview', 9, id);
   const repeated = await f.queue.applyCompanionClearBoundary(id, 5_000, () => {});
   assert.equal(repeated, false);
   const older = await f.queue.applyCompanionClearBoundary(id, 3_000, () => {});
   assert.equal(older, false);
-  const preserved = f.opened.db.prepare('SELECT sdk_session_id, list_preview FROM sessions WHERE id = ?').get(id) as { sdk_session_id: string | null; list_preview: string | null };
+  const preserved = f.opened.db.prepare('SELECT sdk_session_id, list_preview, list_message_count FROM sessions WHERE id = ?').get(id) as { sdk_session_id: string | null; list_preview: string | null; list_message_count: number | null };
   assert.equal(preserved.sdk_session_id, 'sdk-new');
   assert.equal(preserved.list_preview, 'post-clear preview');
+  assert.equal(preserved.list_message_count, 9);
 
   const win = await f.window('main');
   const nextAt = new Date(10_000).toISOString();
