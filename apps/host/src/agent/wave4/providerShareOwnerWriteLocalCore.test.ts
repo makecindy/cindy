@@ -154,6 +154,30 @@ test('Agent-Net routes, aliases and encrypted-only policy refuse instead of fall
   assert.deepEqual(late.calls, []);
 });
 
+test('an Agent-Net route that appears during the admission refresh or provider listing still keeps the write off the legacy server', async () => {
+  const routes: Array<[Record<string, unknown>, (state: ReturnType<typeof harness>['state']) => void]> = [
+    [{ action: 'approve', requestId: 'r1' }, state => { state.aliases.add('requests:r1'); }],
+    [{ action: 'reject', requestId: 'r1' }, state => { state.aliases.add('requests:r1'); }],
+    [{ action: 'set-member', memberId: 'm1', status: 'pause' }, state => { state.aliases.add('members:m1'); }],
+    [{ action: 'approve', requestId: 'r1' }, state => { state.legacy = false; }],
+  ];
+  for (const [raw, appear] of routes) {
+    const f = harness({}, { refresh: async reason => { f.calls.push(`refresh:${reason}`); appear(f.state); } });
+    await assert.rejects(commit(f.local, raw), code('UNSUPPORTED_CAPABILITY'), JSON.stringify(raw));
+    assert.ok(!f.calls.some(call => call.startsWith('api:')), JSON.stringify(raw));
+  }
+  for (const appear of [(state: ReturnType<typeof harness>['state']) => { state.active = true; }, (state: ReturnType<typeof harness>['state']) => { state.selected = { v: 3 }; }]) {
+    let state: ReturnType<typeof harness>['state'] | undefined;
+    const f = harness({ link: {
+      remoteControlEnabled: () => true, remoteInvocationAllowed: () => true, pluginEngineOffered: () => false, pluginEngineView: () => undefined,
+      listProviders: async () => { appear(state!); return [provider]; }, deviceId: () => 'device-1', linkFor: invitation => invitation,
+    } });
+    state = f.state;
+    await assert.rejects(commit(f.local, { action: 'create-link', providerId: 'openai' }), code('UNSUPPORTED_CAPABILITY'));
+    assert.ok(!f.calls.some(call => call.startsWith('api:')));
+  }
+});
+
 test('approve admits against a refreshed complete snapshot, then writes, applies and refreshes in the desktop order', async () => {
   const { local, calls } = harness();
   assert.deepEqual(await commit(local, { action: 'approve', requestId: 'r1' }), { ok: true });

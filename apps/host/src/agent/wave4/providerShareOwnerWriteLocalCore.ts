@@ -117,7 +117,8 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
     if (command.action === 'create-link') { requireLink(); requireWindows(); }
   }
 
-  function ports(owner: ProviderShareOwnerWriteRuntime, assertCurrent: () => void): ProviderShareOwnerWritePorts {
+  function ports(owner: ProviderShareOwnerWriteRuntime, assertCurrent: () => void, route: () => void): ProviderShareOwnerWritePorts {
+    const server = () => { route(); return requireApi(); };
     const requireRunning = () => {
       if (!owner.running()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
     };
@@ -132,7 +133,7 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
         pluginEngineView: providerId => link.pluginEngineView(providerId),
         listProviders: () => link.listProviders(),
         deviceId: () => link.deviceId(),
-        createLink: (input, check) => requireApi().createLink(input, check),
+        createLink: (input, check) => server().createLink(input, check),
         markActive: () => owner.markActive(),
         refresh,
         linkFor: invitation => link.linkFor(invitation),
@@ -143,10 +144,10 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
       createLink: (providerId, check) => createProviderShareLink(providerId, linkPorts(), check),
       clearRequestQuiet: providerId => requireWindows().clearRequestQuiet(providerId),
       issued: () => undefined,
-      revokeLink: linkId => requireApi().revokeLink(linkId),
-      approve: requestId => requireApi().approve(requestId),
-      reject: requestId => requireApi().reject(requestId),
-      setMember: (memberId, status) => requireApi().setMember(memberId, status),
+      revokeLink: linkId => server().revokeLink(linkId),
+      approve: requestId => server().approve(requestId),
+      reject: requestId => server().reject(requestId),
+      setMember: (memberId, status) => server().setMember(memberId, status),
       applyLinkRevocation: linkId => { assertCurrent(); owner.applyLinkRevocation(linkId); },
       applyRequestDecision: requestId => { assertCurrent(); owner.applyRequestDecision(requestId); },
       applyMemberChange: (memberId, status, proof) => { assertCurrent(); owner.applyMemberChange(memberId, status, proof); },
@@ -180,7 +181,7 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
             current();
             legacyOnly(command);
             const cleanup = COMMITTED_CLEANUP.has(command.action) ? ownerCurrent : current;
-            const writePorts = ports(owner, cleanup);
+            const writePorts = ports(owner, cleanup, () => legacyOnly(command));
             await admitProviderShareCommand(command.action, false, current, writePorts.requireRunning,
               () => sources.captureOwner(), () => owner.refresh('management'), () => owner.requireComplete());
             const result = await executeProviderShareOwnerWriteCommand(command, writePorts, cleanup);
