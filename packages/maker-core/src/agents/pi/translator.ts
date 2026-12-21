@@ -785,18 +785,26 @@ function isPiAbortedRequest(error: string): boolean {
 }
 
 function piErrorEnvelope(rawError: string): { status: number; body: Record<string, unknown> } | undefined {
-  const match = /^\s*(\d{3})\s*(?::|\s)\s*(\{[\s\S]*\})\s*$/.exec(rawError);
-  if (!match) return undefined;
+  let cursor = 0;
+  while (cursor < rawError.length && /\s/.test(rawError[cursor]!)) cursor += 1;
+  const statusStart = cursor;
+  while (cursor < rawError.length && rawError[cursor]! >= '0' && rawError[cursor]! <= '9') cursor += 1;
+  if (cursor - statusStart !== 3) return undefined;
+  const separator = rawError[cursor];
+  if (separator !== ':' && (separator === undefined || !/\s/.test(separator))) return undefined;
+  if (separator === ':') cursor += 1;
+  while (cursor < rawError.length && /\s/.test(rawError[cursor]!)) cursor += 1;
+  const payload = rawError.slice(cursor).trimEnd();
+  if (!payload.startsWith('{')) return undefined;
   try {
-    const body = JSON.parse(match[2]);
+    const body = JSON.parse(payload);
     return body && typeof body === 'object' && !Array.isArray(body)
-      ? { status: Number(match[1]), body: body as Record<string, unknown> }
+      ? { status: Number(rawError.slice(statusStart, statusStart + 3)), body: body as Record<string, unknown> }
       : undefined;
   } catch {
     return undefined;
   }
 }
-
 function piErrorMessageFromBody(body: unknown, depth = 0): string | undefined {
   if (depth > 2 || !body || typeof body !== 'object' || Array.isArray(body)) return undefined;
   const row = body as Record<string, unknown>;

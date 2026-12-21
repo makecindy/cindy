@@ -747,6 +747,17 @@ describe('pi translator', () => {
     ]);
   });
 
+  it('keeps a long non-JSON 400 body on the fallback path', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const rawError = '400 ' + ' '.repeat(64_000) + 'Bad Request';
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: rawError } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({ message: rawError });
+  });
   it('extracts the readable provider detail from a whitespace-delimited 400 envelope', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
