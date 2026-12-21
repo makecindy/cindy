@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { transferableAbortController } from 'node:util';
-import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -15,6 +15,7 @@ import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
 import { CCAgentFeatureLayout } from '@/features/cc-agent/CCAgentFeatureLayout';
+import * as diagnosis from '@/lib/errorDiagnosisPrompt';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
@@ -208,16 +209,57 @@ function installSessionViewApi(local?: {
   return { invoke, listeners };
 }
 
+function renderSessionView(sessionId: string) {
+  return render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${sessionId}`]}>
+      <CCAgentSessionView sessionIdProp={sessionId} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+}
+
+it('carries the current Pi SDK error from the stream to live details and diagnosis before reload', async () => {
+  const row: Session = { ...session('Live failure'), id: 'live-pi-error', source: 'desktop', agentKind: 'pi' };
+  const message = { id: 'stored', sessionId: row.id, clientId: 'input', role: 'user', content: 'Check image', createdAt: row.createdAt };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message });
+  const prefill = vi.spyOn(diagnosis, 'prefillErrorDiagnosisDraft').mockReturnValue({ workspacePrompt: 'dialogue' });
+  sessionsStore.reset();
+  try {
+    await sessionsStore.ensureByFilter('active');
+    await i18n.changeLanguage('zh-CN');
+    const view = renderSessionView(row.id);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).historyLoaded).toBe(true));
+    const explanation = 'Image exceeds the request limit';
+    const emitError = (requestId: string) => act(async () => makerChatStore.__applyStreamEventForTest(row.id, {
+      sessionId: row.id, type: 'error', source: 'pi', data: {
+        isTerminal: true, message: '400: ' + explanation, errorStatus: 400,
+        sdkError: '400 ' + JSON.stringify({ error: { message: explanation, code: 'body_limit', param: 'images' }, request_id: requestId }),
+      },
+    }));
+    await emitError('req_first');
+    expect(makerChatStore.getShellLightSnapshot(row.id).errorSdkError).toContain('req_first');
+    expect(await view.findByText(explanation)).toBeTruthy();
+    await emitError('req_latest');
+    fireEvent.click(view.getByText(i18n.t('chat.errorBanner.networkShowRaw')));
+    expect(view.getByText(/req_latest/).textContent).toContain('body_limit');
+    expect(view.queryByText(/req_first/)).toBeNull();
+    fireEvent.click(view.getByText(i18n.t('chat.errorBanner.diagnose')));
+    const prompt = prefill.mock.calls[0][0];
+    expect(prompt).toContain('req_latest');
+    expect(prompt).toContain('images');
+    expect(prompt).not.toContain('req_first');
+  } finally {
+    cleanup();
+    prefill.mockRestore();
+    sessionsStore.reset();
+  }
+});
+
 it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
   const { invoke } = installSessionViewApi();
   formerCopyFirst();
   remoteProjectsStore.pinSessionOrigin('new-home', 'migrated-canonical');
   await i18n.changeLanguage('zh-CN');
-  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
-    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/migrated-canonical']}>
-      <CCAgentSessionView sessionIdProp="migrated-canonical" navigationMode="route-owner" />
-    </MemoryRouter></FeatureSidebarSlotProvider>
-  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  renderSessionView('migrated-canonical');
   const editor = await waitFor(() => {
     const input = document.querySelector<HTMLElement>('[contenteditable="true"]');
     if (!input) throw new Error('Waiting for the verified remote composer');

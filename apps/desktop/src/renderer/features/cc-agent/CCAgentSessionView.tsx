@@ -1913,6 +1913,7 @@ function CCAgentSessionContent({
     insertSystemCard,
     updateSystemCardData,
     error,
+    errorSdkError,
     usageLimitRecovery,
     errorSourceProviderId,
     usageLimitWait,
@@ -6929,6 +6930,7 @@ function CCAgentSessionContent({
                 modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
+                sdkError={errorSdkError}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}

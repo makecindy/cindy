@@ -4426,6 +4426,31 @@ describe('makerChatStore text delta batching', () => {
     });
   });
 
+  it('keeps the live SDK error only for the matching Host error instance', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = '400: image rejected';
+    const sdkError = '400 {"error":{"message":"image rejected"},"request_id":"req_first"}';
+    const version = (sequence: number) => ({ host: 'fixture', sequence });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'pi', data: {
+      isTerminal: true, message, sdkError, errorInstanceId: 'first', hostProjectionVersion: version(1),
+    } } });
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorInstanceId: 'first', hostProjectionVersion: version(2) }));
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).errorSdkError).toBe(sdkError);
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorInstanceId: 'second', hostProjectionVersion: version(3) }));
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).errorSdkError).toBeNull();
+  });
+
+  it('drops the SDK error when a legacy projection replaces the saved row with the same message', () => {
+    const message = '400: image rejected';
+    const sdkError = '400 {"error":{"message":"image rejected"},"request_id":"req_previous"}';
+    onEvent?.({ sessionId: SESSION_ID, persistId: 'previous', event: { type: 'error', source: 'pi',
+      data: { isTerminal: true, message, sdkError } } });
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorPersistId: 'previous' }));
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).errorSdkError).toBe(sdkError);
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorPersistId: 'next' }));
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).errorSdkError).toBeNull();
+  });
+
   it('keeps ACP quota attribution only for the matching Host error instance', () => {
     Object.assign(window.electronAPI, { hostClientMode: true });
     const message = 'Individual quota reached.';
