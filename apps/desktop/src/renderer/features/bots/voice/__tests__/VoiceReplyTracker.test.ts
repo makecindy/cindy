@@ -135,6 +135,13 @@ it('keeps code spans within Markdown blocks when removing markup for speech', ()
   expect(speechText('`alpha\n\n`box<Key>`')).toBe('alpha box<Key>');
 });
 
+it('protects only real Markdown code spans when identical text occurs in an HTML block', () => {
+  const sample = '`<!-- example -->`';
+  expect(speechText('<section>\n' + sample + '\n</section>')).toBe('');
+  expect(speechText('<section>\n' + sample + '\n</section>\n\nRead ' + sample)).toBe('Read <!-- example -->');
+  expect(speechText('> First `left\n> Box<Key>`')).toBe('First left Box<Key>');
+});
+
 it('reads prose and link labels without executing markup or speaking code/image URLs', () => {
   expect(
     speechText(

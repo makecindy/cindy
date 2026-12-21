@@ -108,6 +108,13 @@ it('sends the full inline comparison to speech on first play and replay', async 
   ]);
 });
 
+it('never starts playback for a hidden comment inside a raw HTML block', async () => {
+  const f = fixture();
+  await f.controller.start('reply', '<div>\n`<!-- private note -->`\n</div>', async () => selection);
+  expect(f.api.startPlayback).not.toHaveBeenCalled();
+  expect(f.api.speak).not.toHaveBeenCalled();
+});
+
 it('keeps HTML comments out of speech between unmatched delimiters in separate blocks', async () => {
   const f = fixture();
   const replyText = 'Before `alpha\r\n\r\n<!-- internal note -->\r\n\r\nomega` after';

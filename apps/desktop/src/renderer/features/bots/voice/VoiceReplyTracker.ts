@@ -1,4 +1,8 @@
-import { Lexer, walkTokens } from 'marked';
+import { Lexer } from 'marked';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
+import { visit } from 'unist-util-visit';
 import type { ChatMessage, SessionChatState } from '@/lib/makerChatStore';
 import { completeSpeechPrefix, streamingSpeechText } from '@/../shared/speechTextBuffer';
 
@@ -98,40 +102,35 @@ export class VoiceReplyTracker {
   }
 }
 
-function isInlineCodeSpan(text: string, at: number, raw: string): boolean {
-  if (!/[\r\n]/.test(raw)) return true;
-  const lineStart = Math.max(text.lastIndexOf('\n', at - 1), text.lastIndexOf('\r', at - 1)) + 1;
-  const fragment = text.slice(lineStart, at + raw.length);
-  const normalized = raw.replace(/\r\n?/g, '\n');
-  let found = false;
-  walkTokens(Lexer.lex(fragment), (token) => {
-    if (token.type === 'codespan' && token.raw === normalized) found = true;
-  });
-  return found;
-}
-
 function stripInlineHtml(text: string): string {
-  if (!text.includes('<')) return text;
-  const { tag, autolink, code } = Lexer.rules.inline.normal;
-  const marker = /\\[\\`]|`+|</g;
+  const { tag, autolink } = Lexer.rules.inline.normal;
   let result = '';
   let start = 0;
-  for (let token = marker.exec(text); token; token = marker.exec(text)) {
-    if (token[0].startsWith('\\')) continue;
-    const at = token.index;
+  for (let at = text.indexOf('<'); at !== -1; at = text.indexOf('<', at + 1)) {
     const tail = text.slice(at);
-    if (token[0] !== '<') {
-      const span = code.exec(tail);
-      if (span && isInlineCodeSpan(text, at, span[0])) marker.lastIndex = at + span[0].length;
-      continue;
-    }
     const match = tag.exec(tail) ?? autolink.exec(tail);
     if (!match) continue;
     result += text.slice(start, at);
     start = at + match[0].length;
-    marker.lastIndex = start;
+    at = start - 1;
   }
   return result + text.slice(start);
+}
+
+const speechParser = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).freeze();
+
+function stripHtmlOutsideCode(text: string): string {
+  if (!text.includes('<') || !text.includes('`')) return stripInlineHtml(text);
+  let result = '';
+  let start = 0;
+  visit(speechParser.parse(text), 'inlineCode', (node) => {
+    const from = node.position?.start.offset;
+    const to = node.position?.end.offset;
+    if (from === undefined || to === undefined) return;
+    result += stripInlineHtml(text.slice(start, from)) + text.slice(from, to);
+    start = to;
+  });
+  return result + stripInlineHtml(text.slice(start));
 }
 
 export function speechText(markdown: string): string {
@@ -139,7 +138,7 @@ export function speechText(markdown: string): string {
     .replace(/```[^]*?```|~~~[^]*?~~~/g, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-  return stripInlineHtml(prose)
+  return stripHtmlOutsideCode(prose)
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
     .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/https?:\/\/\S+/g, '')
