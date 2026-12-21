@@ -7,6 +7,11 @@ import { WorkerListToolbar } from '../../../src/renderer/features/cc-agent/RoleP
 import { createWorkerDraft } from '../../../src/renderer/features/cc-agent/workerFormDraft';
 import type { WorkerTeamDraft, WorkerTeamExistingMember } from '../../../src/renderer/features/cc-agent/workerTeamDraft';
 import type { WorkerInfo } from '../../../src/renderer/features/cc-agent/hooks/useWorkers';
+import { ExistingWorkerRuntimeFields, useWorkerRuntimeFields } from '../../../src/renderer/features/cc-agent/ExistingWorkerRuntimeFields';
+import { useExistingWorkerRuntime } from '../../../src/renderer/features/cc-agent/useExistingWorkerRuntime';
+import { workerRuntimeSelection } from '../../../src/renderer/features/cc-agent/existingWorkerRuntime';
+import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import type { ModelGroupsConfig } from '../../../src/shared/modelGroups';
 
 const member: WorkerTeamExistingMember = {
   id: 'demo-dev', name: '开发 5', identity: { workerId: 'demo-dev', role: 'developer', label: 'developer-5' },
@@ -43,6 +48,30 @@ const worker: WorkerInfo = {
   agent: 'codex', model: 'nova-3-pro', effort: 'high', focused: false, idleSince: null,
 };
 
+function PendingRoute() {
+  const selection = { type: 'route' as const, id: 'writing' };
+  const session = { id: worker.sessionId, agentKind: 'codex', model: 'gpt-4o', effort: 'high', permissionMode: 'auto' } as Session;
+  const effective = workerRuntimeSelection(session);
+  const pending = { ...effective, group: selection };
+  const binding = { selection, routeName: 'Writing', autoSwitch: true, pendingSwitch: true, isSourceRoute: true, deferredEffort: 'low' };
+  const groups: ModelGroupsConfig = { routes: [{
+    id: selection.id, name: 'Writing', strategy: 'order', parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+    candidates: [{ agentKind: 'codex', providerId: 'demo', model: 'gpt-5.4' }],
+  }] };
+  const editor = {
+    ...useExistingWorkerRuntime(undefined, member.id), runtime: pending, permission: session.permissionMode,
+    loaded: {
+      target: { sessionId: session.id, deviceId: null, crossDevice: false },
+      read: { session, effective, pending, binding, groupSupport: 'available' as const, intentKnown: true },
+    },
+  };
+  const controls = useWorkerRuntimeFields(member, editor);
+  return <main className="min-h-screen bg-content-area p-6 text-foreground">
+    <ExistingWorkerRuntimeFields member={member} editor={editor} blocked={false}
+      controls={{ ...controls, groups, modelLoading: false, modelEditable: true, permissionEditable: true }} />
+  </main>;
+}
+
 function Toolbar() {
   const [restoreFocus, setRestoreFocus] = useState<(() => void) | undefined>();
   return <main className="min-h-screen bg-content-area p-6 text-foreground">
@@ -58,5 +87,6 @@ function Toolbar() {
 
 void mountPage({
   host: { localDb: { orcaWorkflows: { projectLabel: async () => ({ name: '界面示例', path: '/demo/layout' }) } } },
-  render: ({ case: scene }) => scene === 'pencil' ? <Toolbar /> : <Canvas readOnly={scene === 'read-only'} />,
+  render: ({ case: scene }) => scene === 'pending-route' ? <PendingRoute />
+    : scene === 'pencil' ? <Toolbar /> : <Canvas readOnly={scene === 'read-only'} />,
 });

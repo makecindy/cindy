@@ -7,11 +7,27 @@ export default {
   real: 'WorkerTeamView, existing member identity editor and WorkerListToolbar details',
   notCovered: 'Uses isolated example data without an account, network calls or real Host writes',
   cases: {
+    'pending-route': { about: 'Existing member pending route names its next model in both the status and picker', viewport: { width: 480, height: 340 } },
     default: { about: 'Existing member selected, identity dirty, append action blocked' },
     'read-only': { about: 'Older execution host only shows member details' },
     pencil: { about: 'The detail pencil is keyboard accessible', viewport: { width: 520, height: 380 } },
   },
   async check(page, ui) {
+    if (ui.case === 'pending-route') {
+      const runtime = page.locator('[data-existing-runtime]');
+      const status = runtime.getByRole('status');
+      const trigger = runtime.getByRole('button').first();
+      await trigger.waitFor();
+      await ui.capture('runtime');
+      if (ui.role === 'after') {
+        assert.match(await status.innerText(), /GPT-5\.4/i);
+        assert.match(await trigger.innerText(), /GPT-5\.4/i);
+        const label = await trigger.getAttribute('aria-label');
+        assert.match(label, /gpt-4o.*GPT-5\.4/is);
+        assert.ok(label.includes(await ui.t('effortLevels.low')));
+      }
+      return;
+    }
     if (ui.case === 'pencil') {
       const pill = page.getByRole('button', { name: '开发 5', exact: true });
       await pill.hover();
