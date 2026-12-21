@@ -1,7 +1,18 @@
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
-import { withWorkspaceMaintenanceLaunch, type WorkspaceMaintenanceCheck } from '../../desktop/src/main/workspace-migration/service.js';
+import {
+  isWorkspaceRegistrarActive,
+  withWorkspaceMaintenanceLaunch,
+  type WorkspaceMaintenanceCheck,
+} from '../../desktop/src/main/workspace-migration/service.js';
 import type { MaintenanceTarget } from './maintenance-restart.js';
-import type { createMaintenanceEvidenceStore, MaintenanceGeneration, MaintenanceMachine } from './maintenance-exit-proof.js';
+import type {
+  createMaintenanceEvidenceStore,
+  LeftoverMaintenanceRecord,
+  LeftoverReceiptState,
+  MaintenanceColdStart,
+  MaintenanceGeneration,
+  MaintenanceMachine,
+} from './maintenance-exit-proof.js';
 import { launchObservedGeneration, watchObservedExit, type MaintenanceTreePlatform } from './maintenance-observer.js';
 import { claimManagedLaunch, type LaunchContext, type LaunchIdentity } from './maintenance-launch-claim.js';
 import { confirmMaintenanceGate } from './maintenance-release.js';
@@ -16,6 +27,37 @@ export interface SuspendedMaintenanceChild {
 
 export type BoundReceipt = { target: MaintenanceTarget; stamp: MaintenanceGeneration };
 
+export type MaintenanceColdStartOwner = Pick<MaintenanceTarget['receipt'], 'profileIdentity' | 'ownerId'>;
+type PersistedReceipt = Parameters<WorkspaceMaintenanceCheck>[0];
+
+export function classifyLeftoverReceipt(
+  receipts: ReadonlyArray<PersistedReceipt>,
+  settled: ReadonlySet<string>,
+  owner: () => MaintenanceColdStartOwner,
+  hostExecutables: readonly string[],
+  leftover: LeftoverMaintenanceRecord,
+): LeftoverReceiptState {
+  const receipt = receipts.find(item => item.id === leftover.receiptId);
+  if (!receipt) return settled.has(leftover.receiptId) ? { state: 'absent' } : { state: 'unknown' };
+  const identity = receipt.processIdentity;
+  if (receipt.botId !== leftover.botId || !identity) return { state: 'unknown' };
+  let resolved: MaintenanceColdStartOwner;
+  try {
+    resolved = owner();
+  } catch {
+    return { state: 'unknown' };
+  }
+  const registrar = { pid: receipt.pid, startedAtMs: identity.startedAtMs, executablePath: identity.executablePath };
+  return {
+    state: 'live',
+    targets: [...new Set([identity.executablePath, ...hostExecutables])].map(executablePath => ({
+      receipt: { profileIdentity: resolved.profileIdentity, ownerId: resolved.ownerId, botId: receipt.botId, receiptId: receipt.id, registrar },
+      host: { pid: leftover.stamp.pid, startedAtMs: leftover.stamp.startedAtMs, executablePath, instanceId: leftover.stamp.hostInstance },
+      ownerGeneration: leftover.stamp.ownerGeneration,
+    })),
+  };
+}
+
 export function createMaintenanceSpawn(options: {
   store: Store;
   ownerRoot: string;
@@ -27,6 +69,10 @@ export function createMaintenanceSpawn(options: {
   waitForEndpointRevocation: MaintenanceTreePlatform['verifyEndpointRevoked'];
   onObservedHost: (host: MaintenanceTarget['host'], observation: Observation) => void;
   onBound: (bound: BoundReceipt, observation: Observation, retirement: Promise<boolean>) => void;
+  coldStart?: MaintenanceColdStart & {
+    owner: () => MaintenanceColdStartOwner;
+    hostExecutables: readonly string[];
+  };
 }) {
   const { store, prior, machine } = options;
   async function launch(command: string, args: readonly string[], spawnOptions: SpawnOptions,
@@ -51,18 +97,40 @@ export function createMaintenanceSpawn(options: {
         }
       },
     };
-    await withWorkspaceMaintenanceLaunch(options.ownerRoot, async receipts => {
+    await withWorkspaceMaintenanceLaunch(options.ownerRoot, async (receipts, settled) => {
       for (const receipt of receipts) {
         const bound = prior.find(p => p.target.receipt.receiptId === receipt.id);
-        if (!bound) throw new Error('Missing maintenance handover for persisted receipt');
+        if (!bound) {
+          if (await isWorkspaceRegistrarActive(receipt))
+            throw new Error('Missing maintenance handover for persisted receipt');
+          continue;
+        }
         assertRegistrar(bound, receipt);
         await store.requireRegistrar(bound.stamp, receipt.processToken);
       }
       if (!prior.length) {
-        await store.launchInitial(() => launchObservedGeneration(platform, async (tree, obs) => {
+        const coldStart = options.coldStart;
+        await store.launchInitial(bind => launchObservedGeneration(platform, async (tree, observation) => {
           await record(tree.host);
-          options.onObservedHost(tree.host, obs);
-        }));
+          options.onObservedHost(tree.host, observation);
+          const ownerGeneration = options.ownerGeneration(tree.host);
+          const retirements: Promise<boolean>[] = [];
+          const recovered = await bind(tree.host, ownerGeneration, observation.observerId, planned => {
+            for (const binding of planned) {
+              retirements.push(watchObservedExit(store, binding.target, machine, binding.stamp, observation, options.waitForEndpointRevocation));
+            }
+          });
+          for (const [index, binding] of recovered.entries()) {
+            options.onBound({ target: binding.target, stamp: binding.stamp }, observation, retirements[index]!);
+          }
+        }), coldStart && {
+          prove: stamp => coldStart.prove(stamp),
+          retired: receipts => coldStart.retired(receipts),
+          recovered: receipts => coldStart.recovered(receipts),
+          held: receipts => coldStart.held(receipts),
+          machine,
+          classify: leftover => classifyLeftoverReceipt(receipts, settled, coldStart.owner, coldStart.hostExecutables, leftover),
+        });
       } else {
         await store.launchSuccessors(prior, machine, bind => launchObservedGeneration(platform, async (tree, observation) => {
           await record(tree.host);

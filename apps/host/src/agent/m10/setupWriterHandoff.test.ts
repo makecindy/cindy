@@ -117,7 +117,7 @@ test('a hold or lost admission stops the host without returning writes to the de
   assert.equal(record(dir).claimed, true);
 });
 
-test('a handoff reply lost after sealing leaves both sides refusing until the desktop withdraws it', async t => {
+test('a handoff reply lost after sealing is reclaimed by the restarted desktop only for the same account', async t => {
   const dir = account(t);
   const desktop = await start(t, dir, 'desktop');
   await desktop.value({ cmd: 'die', at: 'after-seal' });
@@ -125,19 +125,18 @@ test('a handoff reply lost after sealing leaves both sides refusing until the de
   await killed(desktop, dir, 'after-seal');
   assert.deepEqual({ writer: record(dir).writer, claimed: record(dir).claimed }, { writer: 'host', claimed: false });
   const restarted = await start(t, dir, 'desktop');
-  await restarted.refused({ cmd: 'apply', keys: ['skill:alpha'] });
   const host = await start(t, dir, 'host');
   await host.refused({ cmd: 'claim', binding, token: 'A'.repeat(43) });
   await restarted.refused({ cmd: 'withdraw', offer: 'a'.repeat(64) });
   await restarted.refused({ cmd: 'recover', owner: 'owner-b', profile: 'profile-a' });
-  await restarted.value({ cmd: 'recover', owner: 'owner-a', profile: 'profile-a' });
-  assert.deepEqual(record(dir), { writer: 'desktop', epoch: 2 });
+  assert.deepEqual({ writer: record(dir).writer, epoch: record(dir).epoch }, { writer: 'host', epoch: 1 });
   const done = await restarted.value<ApplyReply>({ cmd: 'apply', keys: ['skill:alpha'] });
   assert.deepEqual(done.results, [['skill:alpha', 'done', null]]);
+  assert.deepEqual(record(dir), { writer: 'desktop', epoch: 2 });
   assert.deepEqual(writes(dir), [{ role: 'desktop', entry: 'alpha' }]);
 });
 
-test('a host that crashes after claiming keeps the role; neither a new host nor the desktop writes', async t => {
+test('a host that crashes after claiming keeps the role until the desktop ends that request, then only the desktop writes', async t => {
   const dir = account(t);
   const desktop = await start(t, dir, 'desktop');
   const { offer, token } = await desktop.value<{ offer: string; token: string }>({ cmd: 'seal', binding });
@@ -154,6 +153,34 @@ test('a host that crashes after claiming keeps the role; neither a new host nor 
   await desktop.refused({ cmd: 'recover', owner: 'owner-a', profile: 'profile-a' });
   await desktop.refused({ cmd: 'apply', keys: ['skill:alpha'] });
   assert.deepEqual(writes(dir), []);
+  await desktop.value({ cmd: 'settled', offer });
+  const back = await desktop.value<ApplyReply>({ cmd: 'apply', keys: ['skill:alpha'] });
+  assert.deepEqual(back.results, [['skill:alpha', 'done', null]]);
+  assert.deepEqual(record(dir), { writer: 'desktop', epoch: 2 });
+  await again.refused({ cmd: 'claim', binding, token });
+  await again.refused({ cmd: 'apply', keys: ['skill:beta'] }, 'ERR_ASSERTION');
+  assert.deepEqual(writes(dir), [{ role: 'desktop', entry: 'alpha' }]);
+});
+
+test('a desktop never reclaims the role while a host run holds the ledger', async t => {
+  const dir = account(t);
+  const desktop = await start(t, dir, 'desktop');
+  const { offer, token } = await desktop.value<{ offer: string; token: string }>({ cmd: 'seal', binding });
+  const host = await start(t, dir, 'host');
+  await host.value({ cmd: 'claim', binding, token });
+  const running = host.call({ cmd: 'apply', keys: ['skill:beta'], pause: true });
+  assert.deepEqual(await host.event(), { at: 'in-apply' });
+  await desktop.value({ cmd: 'settled', offer });
+  await desktop.refused({ cmd: 'apply', keys: ['skill:alpha'] });
+  await desktop.refused({ cmd: 'recover', owner: 'owner-a', profile: 'profile-a' });
+  assert.equal(record(dir).claimed, true);
+  await host.value({ cmd: 'go' });
+  const done = await running;
+  assert.ok(done.ok, JSON.stringify(done));
+  assert.deepEqual((done.value as ApplyReply).results, [['skill:beta', 'done', null]]);
+  await host.value({ cmd: 'release' });
+  assert.deepEqual(record(dir), { writer: 'desktop', epoch: 2 });
+  assert.deepEqual(writes(dir), [{ role: 'host', entry: 'beta' }]);
 });
 
 test('holding the ledger lock or a dead desktop lock never grants the host the writer role', async t => {
@@ -175,10 +202,10 @@ test('holding the ledger lock or a dead desktop lock never grants the host the w
   assert.deepEqual(writes(dir), []);
 });
 
-test('a host killed while handing the role back leaves the claimed record in place', async t => {
+test('a host killed while handing the role back keeps the claimed record until the desktop ends that request', async t => {
   const dir = account(t);
   const desktop = await start(t, dir, 'desktop');
-  const { token } = await desktop.value<{ token: string }>({ cmd: 'seal', binding });
+  const { offer, token } = await desktop.value<{ offer: string; token: string }>({ cmd: 'seal', binding });
   const host = await start(t, dir, 'host');
   await host.value({ cmd: 'claim', binding, token });
   await host.value({ cmd: 'die', at: 'in-release' });
@@ -192,4 +219,13 @@ test('a host killed while handing the role back leaves the claimed record in pla
   await again.refused({ cmd: 'claim', binding, token });
   await again.refused({ cmd: 'apply', keys: ['skill:alpha'] });
   assert.deepEqual(writes(dir), []);
+  await desktop.value({ cmd: 'settled', offer });
+  await desktop.refused({ cmd: 'apply', keys: ['skill:alpha'] });
+  assert.equal(record(dir).claimed, true);
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(path.join(dir, 'setup-migration-apply.json.lock'), past, past);
+  const back = await desktop.value<ApplyReply>({ cmd: 'apply', keys: ['skill:alpha'] });
+  assert.deepEqual(back.results, [['skill:alpha', 'done', null]]);
+  assert.deepEqual(record(dir), { writer: 'desktop', epoch: 2 });
+  assert.deepEqual(writes(dir), [{ role: 'desktop', entry: 'alpha' }]);
 });

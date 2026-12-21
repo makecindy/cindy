@@ -35,7 +35,7 @@ describe('remote file preview pager wiring', () => {
 
   it('exposes source readiness only on the visible loaded text page', () => {
     const textPage = source.slice(source.indexOf('function TextPreviewPage('), source.indexOf('function ImagePreviewPage('));
-    const sourceList = textPage.match(/<TextDocumentPreview\s[\s\S]*?text=\{state.lines.join\("\\n"\)\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
+    const sourceList = textPage.match(/<TextDocumentPreview\s[\s\S]*?text=\{previewText\}[\s\S]*?lines=\{state\.lines\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
     expect(sourceList).not.toBeNull();
     const loadingBranch = textPage.indexOf("state.status === 'loading' ? (");
     const unavailableBranch = textPage.indexOf("state.status === 'unavailable' ? (");

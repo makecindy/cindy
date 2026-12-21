@@ -215,6 +215,7 @@ export class RunMarkerStore {
   private writeFailureLogged = false;
   private persistSeq = 0;
   private asyncPersistInFlight = false;
+  private asyncPersistRequested = false;
 
   constructor(deps: RunMarkerStoreDeps) {
     this.dir = deps.dir;
@@ -279,7 +280,11 @@ export class RunMarkerStore {
   }
 
   private async persistAsync(): Promise<void> {
-    if (!this.current || this.asyncPersistInFlight) return;
+    if (!this.current || this.current.state !== 'running') return;
+    if (this.asyncPersistInFlight) {
+      this.asyncPersistRequested = true;
+      return;
+    }
     const seq = this.persistSeq;
     const payload = JSON.stringify(this.current);
     const tmp = `${this.markerPath}.${this.pid}.async.tmp`;
@@ -325,6 +330,12 @@ export class RunMarkerStore {
       }
     } finally {
       this.asyncPersistInFlight = false;
+      if (this.asyncPersistRequested && this.current?.state === 'running') {
+        this.asyncPersistRequested = false;
+        await this.persistAsync();
+      } else {
+        this.asyncPersistRequested = false;
+      }
     }
   }
 
