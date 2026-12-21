@@ -131,6 +131,7 @@ interface ProfileRoot {
 type PinnedFileRead =
   | { readonly status: 'missing' }
   | { readonly status: 'unreadable' }
+  | { readonly status: 'changed' }
   | { readonly status: 'ready'; readonly bytes: Buffer; readonly revision: string };
 
 type SecretRead =
@@ -139,6 +140,10 @@ type SecretRead =
 
 function errorCode(error: unknown): unknown {
   return error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+}
+
+function rejectConcurrentChange(): never {
+  throwIpcError('PRECONDITION_FAILED', 'Settings changed during read');
 }
 
 function fileRevision(stat: { dev: bigint; ino: bigint; mtimeNs: bigint; size: bigint }): string {
@@ -239,13 +244,14 @@ async function readPinnedFile(
         attestOpenFile: fd => attestOpenFileWithinDirectory(fd, rootHandle.fd, parts),
       });
     } catch (error) {
-      return errorCode(error) === 'ENOENT' ? { status: 'missing' } : { status: 'unreadable' };
+      const code = errorCode(error);
+      return code === 'ENOENT' || code === 'FILE_CONTENT_CHANGED' ? { status: 'changed' } : { status: 'unreadable' };
     }
     check();
     if (!bytes) return { status: 'unreadable' };
     const after = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
     if (!after || !after.isFile() || after.nlink !== 1n || fileRevision(after) !== fileRevision(before)) {
-      return { status: 'unreadable' };
+      return { status: 'changed' };
     }
     profile.assertCurrent();
     return { status: 'ready', bytes, revision: fileRevision(after) };
@@ -318,7 +324,6 @@ function readOwnerSecret(
   scope: ImHookReadScope,
 ): { read: SecretRead; assertUnchanged(): void } {
   const codec = scope.captureCredentialCodec();
-  if (!codec) throwIpcError('PRECONDITION_FAILED', 'Credentials unavailable');
   const ownerKey = dataOwnerStorageKey(ownerId);
   const storageDir = path.join(profile.physical, SAFE_STORAGE_DIR);
   const storageIdentity = directoryIdentity(storageDir);
@@ -395,6 +400,7 @@ function readOwnerSecret(
       if (!encoded || Buffer.from(encoded, 'base64').toString('base64') !== encoded) {
         throwIpcError('PRECONDITION_FAILED', 'Stored credential is malformed');
       }
+      if (!codec) throwIpcError('PRECONDITION_FAILED', 'Credentials unavailable');
       assertStorage();
       const plain = codec.decrypt(encoded);
       if (typeof plain !== 'string' || !plain) {
@@ -433,12 +439,18 @@ async function readSettingsOverride<T>(
 ): Promise<T> {
   if (!ownerRoot.exists) return defaults();
   const pinned = await readPinnedFile(profile, ownerRoot.root, path.join(ownerRoot.root, fileName), MAX_SETTINGS_BYTES, check);
+  check();
+  if (pinned.status === 'changed') rejectConcurrentChange();
   if (pinned.status !== 'ready') return defaults();
   const dirPin = pinDirectory(profile.physical, ownerRoot.root, { allowChildChanges: true });
   try {
-    const stat = lstatSync(path.join(dirPin.path, fileName), { bigint: true, throwIfNoEntry: false });
-    if (!stat || !stat.isFile() || stat.nlink !== 1n || fileRevision(stat) !== pinned.revision) return defaults();
+    const assertPinnedRevision = () => {
+      const stat = lstatSync(path.join(dirPin.path, fileName), { bigint: true, throwIfNoEntry: false });
+      if (!stat || !stat.isFile() || stat.nlink !== 1n || fileRevision(stat) !== pinned.revision) rejectConcurrentChange();
+    };
+    assertPinnedRevision();
     const inspected = inspect(dirPin.path);
+    assertPinnedRevision();
     return inspected.status === 'ready' ? inspected.value : defaults();
   } finally {
     dirPin.close();
@@ -459,6 +471,7 @@ export function createImHookReadsCore() {
     if (ownerRoot.exists) {
       const file = path.join(ownerRoot.root, WORKSPACE_PROVIDER_SOURCE_FILE);
       const pinned = await readPinnedFile(profile, ownerRoot.root, file, MAX_SETTINGS_BYTES, scope.assertCurrent);
+      if (pinned.status === 'changed') rejectConcurrentChange();
       const doc = pinned.status === 'ready' ? parseJson(pinned.bytes) : undefined;
       if (isSettingsRecord(doc) && Array.isArray(doc.entries)) {
         entries = doc.entries.filter(isWorkspaceProviderSource).map(publicWorkspaceProviderSource);
@@ -591,6 +604,7 @@ export function createImHookReadsCore() {
     }
     const pinned = await readPinnedFile(profile, ownerRoot.root, connectionsPath, MAX_BOT_IM_CONNECTIONS_BYTES, scope.assertCurrent);
     if (pinned.status === 'missing') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+    if (pinned.status === 'changed') rejectConcurrentChange();
     if (pinned.status === 'unreadable') throwIpcError('PRECONDITION_FAILED', 'Connection store is unreadable');
     const doc = parseJson(pinned.bytes);
     if (!isSettingsRecord(doc) || !isSettingsRecord(doc.connections)) {
@@ -640,6 +654,7 @@ export function createImHookReadsCore() {
       if (pinned.status === 'missing') {
         pinned = await readPinnedFile(profile, settingsDir, `${file}.bak`, MAX_SETTINGS_BYTES, scope.assertCurrent);
       }
+      if (pinned.status === 'changed') rejectConcurrentChange();
       const parsed = pinned.status === 'ready' ? groupBotFileSchema.safeParse(parseJson(pinned.bytes)) : null;
       if (parsed?.success) {
         for (const [botId, entry] of Object.entries(parsed.data.bots)) {

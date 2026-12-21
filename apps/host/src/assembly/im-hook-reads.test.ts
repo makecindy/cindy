@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { TELEGRAM_DEFAULT_BEHAVIOR } from '@cindy/im';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -102,6 +103,8 @@ async function createFixture(context: TestContext) {
   let held = false;
   let holdGeneration = 0;
   let boundaryPending = false;
+  let onCheck: (() => void) | undefined;
+  let credentialsAvailable = true;
   const layout = hostRuntimeLayout();
   const gate = await admitHostProfile(profile, layout.drizzleDir, {
     target: profile,
@@ -209,13 +212,16 @@ async function createFixture(context: TestContext) {
     admission: gate.admission,
     captureDocument: caller => controllers.captureDocument(caller, ownerStamp, sessionAdmission.current() ?? gate.admission ?? null),
     captureOfficialIm: (() => (official.connected ? officialConnection : null)) as never,
-    captureOwnerCredentials: ((grant: unknown, authorize: () => void) => grant === 'codec'
+    captureOwnerCredentials: ((grant: unknown, authorize: () => void) => grant === 'codec' && credentialsAvailable
       ? {
         encrypt: (value: string) => { authorize(); return codec.encrypt(value); },
         decrypt: (value: string) => { authorize(); const plain = codec.decrypt(value); authorize(); return plain; },
       }
       : null) as never,
-    hostWriteRefusal: () => (held ? 'fixture hold' : null),
+    hostWriteRefusal: () => {
+      onCheck?.();
+      return held ? 'fixture hold' : null;
+    },
     profileDir: profile,
     readSessionOwnerStamp: ownerStamp,
     sessionControlAdmission: sessionAdmission,
@@ -346,6 +352,8 @@ async function createFixture(context: TestContext) {
     get owner() { return owner; },
     secrets: () => secretsFor(owner.ownerId),
     setAfterRead(next: (() => void) | undefined) { afterRead = next; },
+    setCheckHook(next: (() => void) | undefined) { onCheck = next; },
+    setCredentialsAvailable(next: boolean) { credentialsAvailable = next; },
     setHold(next: boolean) {
       if (held !== next) {
         held = next;
@@ -715,4 +723,111 @@ test('a hold before, during or after the last read check withholds the result, a
       await expectServed(channel);
     }
   }
+});
+
+function replaceAtomically(file: string, bytes: Buffer) {
+  const staged = `${file}.swap-${process.pid}`;
+  fs.writeFileSync(staged, bytes);
+  fs.renameSync(staged, file);
+}
+
+test('a save that lands at any read checkpoint is refused for retry, never answered with defaults', async context => {
+  const f = await createFixture(context);
+  seedAccount(f);
+  const win = await f.connectWindow();
+  const root = f.owner.root;
+  const behaviorFile = path.join(root, 'telegram-bot-behavior.json');
+  const providerFile = path.join(root, 'hook-workspace-provider-source.json');
+  const groupFile = path.join(root, 'chat-group-bot-settings', `${GROUP_ID}.json`);
+  const connectionsFile = path.join(root, 'bot-im-connections.json');
+  const targets: { channel: Channel; file: string; save(): void }[] = [
+    { channel: 'telegramBot:get-persona', file: path.join(root, 'telegram-bot-persona.json'), save: () => patchTelegramPersona({ botName: 'Renamed Bot' }) },
+    { channel: 'telegramBot:get-behavior', file: behaviorFile, save: () => patchTelegramBehavior({ emojiReactions: 'minimal' }) },
+    { channel: 'telegramBot:list-groups', file: behaviorFile, save: () => patchTelegramBehavior({ replyQuoteDm: 'first' }) },
+    {
+      channel: 'maker:hook-control:workspace-provider-source-get',
+      file: providerFile,
+      save: () => writeJson(providerFile, { entries: [{ channel: 'slack', teamId: 'T9', workspace: 'omega', providerId: 'provider-z' }] }),
+    },
+    {
+      channel: 'maker:group-bot-settings:list',
+      file: groupFile,
+      save: () => writeJson(groupFile, { version: 1, bots: { 'bot-a': { settings: { whoCanAsk: 'everyone' } } } }),
+    },
+    {
+      channel: 'botImConnection:get-imessage-config',
+      file: connectionsFile,
+      save: () => writeJson(connectionsFile, {
+        version: 1,
+        connections: {
+          [IMESSAGE_ID]: { id: IMESSAGE_ID, channel: 'imessage', name: 'Home Mac' },
+          [randomUUID()]: { id: 'other', channel: 'imessage', name: 'Office Mac' },
+        },
+      }),
+    },
+  ];
+  const read = async (channel: Channel) => {
+    const res = await win.call(channel, argsFor(channel));
+    assert.equal(res.status, 200, channel);
+    return res.body.result;
+  };
+
+  for (const target of targets) {
+    const savedBytes = fs.readFileSync(target.file);
+    const savedView = await read(target.channel);
+    target.save();
+    const nextBytes = fs.readFileSync(target.file);
+    const nextView = await read(target.channel);
+    assert.notDeepEqual(nextBytes, savedBytes, target.channel);
+    replaceAtomically(target.file, savedBytes);
+
+    let checkpoints = 0;
+    f.setCheckHook(() => { checkpoints += 1; });
+    assert.deepEqual(await read(target.channel), savedView, target.channel);
+    f.setCheckHook(undefined);
+    assert.ok(checkpoints > 2, target.channel);
+
+    let refused = 0;
+    for (let at = 1; at <= checkpoints; at += 1) {
+      replaceAtomically(target.file, savedBytes);
+      let seen = 0;
+      f.setCheckHook(() => {
+        seen += 1;
+        if (seen === at) replaceAtomically(target.file, nextBytes);
+      });
+      const res = await win.call(target.channel, argsFor(target.channel));
+      f.setCheckHook(undefined);
+      if (res.status === 200) {
+        assert.ok(
+          isDeepStrictEqual(res.body.result, savedView) || isDeepStrictEqual(res.body.result, nextView),
+          `${target.channel} answered ${JSON.stringify(res.body.result)} when the save landed at checkpoint ${at}`,
+        );
+      } else {
+        assert.equal(res.body.error?.code, 'PRECONDITION_FAILED', `${target.channel} checkpoint ${at}`);
+        assert.equal(res.body.result, undefined);
+        refused += 1;
+      }
+    }
+    assert.ok(refused > 0, `${target.channel} never observed the overlapping save`);
+    replaceAtomically(target.file, savedBytes);
+    assert.deepEqual(await read(target.channel), savedView, target.channel);
+  }
+});
+
+test('personal Telegram groups answer an empty list without a credential codec until a Telegram credential exists', async context => {
+  const f = await createFixture(context);
+  const win = await f.connectWindow();
+  const store = f.secrets();
+  const empty = { ok: true, result: { groups: [] } };
+  f.setCredentialsAvailable(false);
+  assert.deepEqual((await win.call('telegramBot:list-groups', [])).body, empty);
+
+  assert.ok(store.secrets.prepareTelegramBinding?.(`21:${randomUUID()}`, 'telegram-owner')?.());
+  const locked = await win.call('telegramBot:list-groups', []);
+  assert.equal(locked.body.error?.code, 'PRECONDITION_FAILED');
+  assert.equal(locked.body.result, undefined);
+
+  assert.ok(store.secrets.removeConfirmed?.('telegram-bot-token'));
+  assert.deepEqual((await win.call('telegramBot:list-groups', [])).body, empty);
+  assert.equal(f.codec.decryptions, 0);
 });
