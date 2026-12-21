@@ -1710,7 +1710,7 @@ export class AgentInputCoordinator {
     if (!failureId || state?.recovery?.kind !== 'queue-head' || state.recovery.workdirFailureId !== failureId
       || state.queueAbortPending || state.queueInteractionLocks.length || state.queueEditLocks.size || state.pendingEdits.size
       || this.isPausedForUncertainDelivery(sessionId) || this.getQueueBlock(sessionId)?.code !== 'WORKDIR_MISSING') return;
-    const head = queueRowAtFront(state.pendingQueue, state.recovery.clientId);
+    const head = this.drainRowAtFront(sessionId, state, state.recovery.clientId);
     return isTemporaryWorkspaceInput(head) ? head : undefined;
   }
 

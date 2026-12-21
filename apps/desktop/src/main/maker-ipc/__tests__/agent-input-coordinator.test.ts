@@ -2112,8 +2112,10 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     const recovery = h.coordinator.getProjection(sid).recovery;
     if (recovery?.kind !== 'queue-head' || !recovery.workdirFailureId) throw new Error('Expected a blocked input');
     const allocate = vi.fn(async () => '/dialogues/worktree-recovery/temporary');
+    const log = { warn: vi.fn(), info: vi.fn() };
     const workspace = {
-      recovery: createWorkingDirectoryRecovery(undefined, allocate),
+      log,
+      recovery: createWorkingDirectoryRecovery(undefined, allocate, log),
       readDirectory: vi.fn(async () => dir),
       readiness: vi.fn(async (): Promise<'gone' | 'ready' | 'retry'> => 'gone'),
       remote: false,
@@ -2122,6 +2124,34 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     const opts = { temporaryWorktreeFailureId: recovery.workdirFailureId };
     return { h, sid, dir, workspace, allocate, retry, opts };
   }
+
+  it.each(['read-directory', 'readiness', 'recheck-directory'] as const)(
+    'temporary continuation records one safe warning for a failed %s and releases the retry guard', async stage => {
+      const { h, sid, dir, workspace, allocate, retry, opts } = await blockedWorktree();
+      const error = Object.assign(new Error('private query ' + dir), { code: stage === 'readiness' ? 'private' : 'EIO' });
+      if (stage === 'readiness') workspace.readiness.mockRejectedValueOnce(error);
+      else {
+        if (stage === 'recheck-directory') workspace.readDirectory.mockResolvedValueOnce(dir);
+        workspace.readDirectory.mockRejectedValueOnce(error);
+      }
+      await expect(retry(sid, opts)).rejects.toThrow('Temporary workspace unavailable');
+      expect(workspace.log.warn.mock.calls).toEqual([['temporary workspace continuation failed', {
+        stage, code: stage === 'readiness' ? 'UNKNOWN' : 'EIO',
+      }]]);
+      expect(allocate).not.toHaveBeenCalled();
+      expect(h.coordinator.getQueueBlock(sid)?.queuedMessageId).toBe('original');
+      await retry(sid, opts);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('temporary continuation keeps cancelled reads quiet', async () => {
+    const { sid, workspace, retry, opts } = await blockedWorktree();
+    workspace.readDirectory.mockRejectedValueOnce(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
+    await expect(retry(sid, opts)).rejects.toThrow('Temporary workspace unavailable');
+    expect(workspace.log.warn).not.toHaveBeenCalled();
+  });
 
   it.each(['phone', 'computer'] as const)('temporary continuation excludes %s input viewed on this desktop', async source => {
     const { h, sid, workspace, allocate, retry, opts } = await blockedWorktree(source);
@@ -2193,6 +2223,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       await expect(retry(sid, opts)).rejects.toThrow();
       await flush();
       expect(allocate).toHaveBeenCalledTimes(['allocation', 'withdrawn'].includes(scenario) ? 1 : 0);
+      expect(workspace.log.warn).toHaveBeenCalledTimes(scenario === 'allocation' ? 1 : 0);
       expect(h.sendToAgent).toHaveBeenCalledTimes(1);
       expect(workspace.recovery.resolve(sid, dir)).toBe(dir);
       if (scenario !== 'withdrawn') expect(h.coordinator.getQueueBlock(sid)?.queuedMessageId).toBe('original');
@@ -3420,6 +3451,46 @@ describe('remote automatic reports during sleep', () => {
       for (const listener of [...listeners]) listener();
     } };
   }
+
+  it.each([false, true])('temporary continuation follows the dispatch head behind a sleeping report (wake during probe: %s)', async wake => {
+    const h = setup();
+    const sid = 'sleeping-worktree';
+    const dir = '/repo/.cindy-worktrees/finished';
+    await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+    const item = stampTrustedDesktopQueuedOrigin(makeItem('manual', 'hello', { workingDir: dir }), false, { rendererInput: true });
+    item.createOpts.workingDir = dir;
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('WORKDIR_MISSING', 'missing'));
+    await h.coordinator.enqueue(sid, item, { manualUiSend: true });
+    await flush();
+    expect(h.coordinator.getQueueBlock(sid)?.queuedMessageId).toBe('manual');
+    const { pendingQueue, recovery } = h.coordinator.getProjection(sid);
+    expect(pendingQueue.map(row => row.clientId)).toEqual(['report', 'manual']);
+    expect(recovery).toMatchObject({ kind: 'queue-head', clientId: 'manual', canContinueInTemporaryWorkspace: true });
+    const allocate = vi.fn(async () => '/dialogues/worktree-recovery/temporary');
+    const log = { warn: vi.fn() };
+    const retry = createInputRetryHarness(h.coordinator, {
+      log, recovery: createWorkingDirectoryRecovery(undefined, allocate),
+      readDirectory: async () => dir,
+      readiness: async () => {
+        if (wake) h.wake();
+        return 'gone';
+      },
+    });
+    const attempt = retry(sid, { temporaryWorktreeFailureId: recovery?.kind === 'queue-head' && recovery.workdirFailureId });
+    if (wake) {
+      await expect(attempt).rejects.toThrow('Temporary workspace unavailable');
+      expect(allocate).not.toHaveBeenCalled();
+      expect(h.coordinator.hasPendingQueueItem(sid, 'manual')).toBe(true);
+    } else {
+      await attempt;
+      await flush();
+      expect(allocate).toHaveBeenCalledOnce();
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['manual']);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['report']);
+    }
+    expect(log.warn).not.toHaveBeenCalled();
+    h.coordinator.clearSession(sid);
+  });
 
   it.each(['remote-device', 'share:provider'])('keeps the report for %s queued while the manual input behind it dispatches', async device => {
     const h = setup();

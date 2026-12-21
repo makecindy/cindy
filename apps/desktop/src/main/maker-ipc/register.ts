@@ -27855,7 +27855,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           current: () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope && !_e.sender.isDestroyed(),
           readDirectory: readSessionWorkingDirFromDb,
           readiness: getManagedWorktreeReadinessForSession,
-        }).catch(() => null);
+          log: workdirLog,
+        });
         if (!result) throwIpcError('INTERNAL', 'Temporary workspace unavailable');
         return result;
       }

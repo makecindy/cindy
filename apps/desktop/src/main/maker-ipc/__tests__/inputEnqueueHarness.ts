@@ -132,6 +132,7 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator, work
   readDirectory: (id: string) => Promise<string | null>;
   readiness: (id: string, dir: string) => Promise<'ready' | 'gone' | 'retry'>;
   remote?: boolean;
+  log: Pick<import('../../workdirDiagnostics.js').WorkdirDiagnosticLogger, 'warn'>;
 }) {
   const channel = source.indexOf('    MAKER_INVOKE.INPUT_RETRY_LAST_ERROR,');
   const start = source.lastIndexOf('  ipcMain.handle(', channel);
@@ -147,7 +148,7 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator, work
     MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
     isDeviceLinkInvoke: () => !!workspace?.remote, assertRemoteInputControlBoundary: async () => {},
     assertTrustedAppRendererEvent: () => {}, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
-    continueInTemporaryWorkspace, workingDirectoryRecovery: workspace?.recovery,
+    continueInTemporaryWorkspace, workingDirectoryRecovery: workspace?.recovery, workdirLog: workspace?.log,
     readSessionWorkingDirFromDb: workspace?.readDirectory, getManagedWorktreeReadinessForSession: workspace?.readiness,
     readExpectedTailRecoveryId, throwIpcError,
   };
