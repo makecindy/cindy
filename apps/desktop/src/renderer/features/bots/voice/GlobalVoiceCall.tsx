@@ -341,6 +341,8 @@ export function GlobalVoiceCallHost() {
       else if (command.type === 'interrupt') controls?.interrupt();
       else if (command.type === 'send') controls?.send();
       else if (command.type === 'cancel-exit') controls?.cancelExit();
+      else if (command.type === 'resume' && command.wakeEpoch !== undefined)
+        controls?.resume(command.wakeEpoch);
       else controls?.resume();
       return true;
     },

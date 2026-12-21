@@ -516,7 +516,7 @@ export class VoiceConversationController {
     }
   }
 
-  wake(): void {
+  wake(wakeEpoch?: number): void {
     if (!this.enabled || !this.callId || !this.sleeping || this.blocked || this.suspendedForDictation)
       return;
     const callId = this.callId;
@@ -527,7 +527,10 @@ export class VoiceConversationController {
     this.patch({ phase: 'microphone', error: null, reconnecting: null });
     void (async () => {
       try {
-        const result = await this.deps.api.setCallSleeping(callId, false);
+        const result =
+          wakeEpoch === undefined
+            ? await this.deps.api.setCallSleeping(callId, false)
+            : await this.deps.api.setCallSleeping(callId, false, wakeEpoch);
         if (!current() || this.sleeping) return;
         this.inputGeneration = result.inputGeneration;
         this.questionPending = this.deps.isQuestionPending?.() ?? false;
@@ -551,6 +554,11 @@ export class VoiceConversationController {
         log.info('voice mode woke from idle sleep', { callId });
       } catch (error) {
         if (!current() || this.sleeping) return;
+        if (extractIpcError(error)?.code === 'VOICE_WAKE_REVOKED') {
+          this.sleeping = true;
+          this.patch({ phase: 'sleeping' });
+          return;
+        }
         const code = extractIpcError(error)?.code;
         if (code === 'VOICE_MODEL_UNAVAILABLE') this.fail('modelUnavailable');
         else if (code === 'VOICE_UNSUPPORTED_HOST') this.fail('unsupportedHost');

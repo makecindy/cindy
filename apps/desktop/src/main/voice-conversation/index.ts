@@ -872,11 +872,17 @@ export function registerVoiceConversationIpc(deps: {
     }
     return service.setInputMuted(event.sender.id, callId, muted);
   });
-  handle('set-call-sleeping', (event, id, sleeping) => {
+  handle('set-call-sleeping', (event, id, sleeping, rawWakeEpoch) => {
     if (typeof sleeping !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid sleep state');
     if (!sleeping && isAppSessionBoundaryPending()) throw new Error('changing_account');
     const callId = boundedString(id, 'callId', 64);
     if (remoteClient.ownsCall(event.sender.id, callId)) throw new Error('unsupported_host');
+    if (!sleeping && rawWakeEpoch !== undefined) {
+      if (typeof rawWakeEpoch !== 'number' || !Number.isSafeInteger(rawWakeEpoch))
+        throwIpcError('INVALID_PARAMS', 'Invalid wake epoch');
+      if (!getWakeWordService().isWakeResumeAuthorized(rawWakeEpoch))
+        throwIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+    }
     return service.setCallSleeping(event.sender.id, callId, sleeping);
   });
   handle('call-status', (event) => {

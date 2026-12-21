@@ -9,6 +9,7 @@ import {
 } from '../../appSessionState.js';
 import { onCurrentDbClientInstalled } from '../../localDb/client/current.js';
 import type { VoiceInputSettings } from '../../../shared/voiceInputData.js';
+import { companionHomes } from '../../companion-cloud/homes.js';
 import { WAKE_WORD_CHANNELS, type WakeWordTiming } from '../../../shared/wakeWordIpc.js';
 import {
   getWakeWordService,
@@ -24,6 +25,7 @@ export function registerWakeWordIpc(deps: { getSettings(): VoiceInputSettings })
   const service = getWakeWordService();
   service.applySettings(deps.getSettings());
   subscribeBotProfilesChanged(() => service.applySettings(deps.getSettings()));
+  companionHomes.onChange(() => service.applySettings(deps.getSettings()));
   onCurrentDbClientInstalled(() => service.applySettings(deps.getSettings()));
   onAppSessionInvalidated(() => service.setPaused('account', true));
   const refreshAfterAccountTransition = () => {

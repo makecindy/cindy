@@ -32,7 +32,7 @@ export type VoicePresentation = {
   questionPending: boolean;
 };
 export type VoiceCallControls = {
-  resume(): void;
+  resume(wakeEpoch?: number): void;
   mute(): void;
   interrupt(): void;
   send(): void;
@@ -247,8 +247,8 @@ export function CompanionVoicePanel(props: Props) {
     return unsubscribe;
   }, [controller, props.open, onLevel]);
   const actions = {
-    resume: () => {
-      if (state.phase === 'sleeping') controller.wake();
+    resume: (wakeEpoch?: number) => {
+      if (state.phase === 'sleeping') controller.wake(typeof wakeEpoch === 'number' ? wakeEpoch : undefined);
       else void start();
     },
     mute: () => void controller.toggleMute(),
@@ -279,7 +279,7 @@ export function CompanionVoicePanel(props: Props) {
         levelSource={levelSource}
         questionElsewhere={props.questionElsewhere}
         titleRef={titleRef}
-        onResume={actions.resume}
+        onResume={() => actions.resume()}
         onMute={actions.mute}
         onInterrupt={actions.interrupt}
         onSend={actions.send}

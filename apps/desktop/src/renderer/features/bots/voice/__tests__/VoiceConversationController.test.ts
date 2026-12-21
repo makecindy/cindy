@@ -1576,6 +1576,25 @@ describe('continuous wake dialogue', () => {
     expect(f.controller.getSnapshot().phase).toBe('listening');
     f.controller.end();
   });
+
+  it('stays asleep when Main revokes the hotword wake before input reopens', async () => {
+    const f = fixture(undefined, true);
+    await f.controller.start(realtime);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    f.api.setCallSleeping.mockRejectedValueOnce(
+      Object.assign(new Error('[VOICE_WAKE_REVOKED] revoked'), { code: 'VOICE_WAKE_REVOKED' }),
+    );
+
+    f.controller.wake(9);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.api.setCallSleeping).toHaveBeenLastCalledWith('call-1', false, 9);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    expect(f.microphone.start).toHaveBeenCalledTimes(1);
+    expect(f.api.end).not.toHaveBeenCalled();
+    f.controller.end();
+  });
 });
 
 const streamingReply = (content: string, complete = false): ChatMessage => ({

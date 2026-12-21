@@ -45,8 +45,7 @@ const MAX_AUDIO_BYTES = 32_000;
 const MAX_DIAGNOSTIC_CHARS = 200;
 const UNC_PATH_RE = /\\\\[^\s"'\x60|\\]+\\[^\s"'\x60|]+/g;
 const WINDOWS_DRIVE_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'\x60|]+/g;
-const POSIX_ABS_PATH_RE =
-  /(?<![A-Za-z0-9:/.])\/(?:Users|home|Volumes|root|private|var|tmp|opt|srv|mnt|media|etc|workspace|projects?|src)\/[^\s"'\x60|]+/gi;
+const POSIX_ABS_PATH_RE = /(?<![A-Za-z0-9:])\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+| [A-Za-z0-9._-]+)*\/?(?:[A-Za-z0-9._-]+ )*[A-Za-z0-9._-]*/g;
 
 type WakeWordTarget = {
   bot: {
