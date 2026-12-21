@@ -278,6 +278,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         },
         { silent: true, preserveRemoteOptimisticRecovery: true },
       );
+      onBeforeCommit?.();
       return { storageKey: destination };
     },
     [appendAttachments, getAttachmentDestination],

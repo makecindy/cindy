@@ -924,6 +924,40 @@ describe('useAttachments inline rejections', () => {
     clearDraft('sync-count-session');
   });
 
+  it('invokes onBeforeCommit after persisting a remounted draft so the reopened panel observes the new count', async () => {
+    const readDeferred = deferred<{ success: true; data: string }>();
+    Object.assign(window.electronAPI, {
+      getFilePath: vi.fn(() => '/tmp/report.pdf'),
+      stageChatAttachment: vi.fn(async () => ({ success: false, error: 'skip' })),
+      readFileForAttachment: vi.fn(() => readDeferred.promise),
+    });
+    const file = new File(['pdf'], 'report.pdf', { type: 'application/pdf' });
+    const first = renderHook(() => useAttachments('remount-session', 'remount-draft'));
+    let countAtBeforeCommit = -1;
+    let pendingAdd!: Promise<void>;
+    act(() => {
+      pendingAdd = first.result.current.addFiles([file], {
+        onBeforeCommit: () => {
+          countAtBeforeCommit = second.result.current.getAttachmentsCount();
+        },
+      });
+    });
+    first.unmount();
+
+    const second = renderHook(() => useAttachments('remount-session', 'remount-draft'));
+    expect(second.result.current.getAttachmentsCount()).toBe(0);
+
+    await act(async () => {
+      readDeferred.resolve({ success: true, data: '' });
+      await pendingAdd;
+    });
+
+    expect(countAtBeforeCommit).toBe(1);
+    expect(second.result.current.getAttachmentsCount()).toBe(1);
+    second.unmount();
+    clearDraft('remount-draft');
+  });
+
   it('rejects an empty screenshot without caching or adding a file card', async () => {
     const cacheImageFromBuffer = vi.fn();
     Object.assign(window.electronAPI, { cacheImageFromBuffer, readImageFromClipboard: async () => null });

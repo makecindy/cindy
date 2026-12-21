@@ -5,13 +5,14 @@ import type { DragEvent } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  t: vi.fn((key: string, _vars?: Record<string, unknown>) => key),
   toastWarning: vi.fn(),
   attachGhostMediaToSession: vi.fn(),
   isGlobalDropIntercepted: vi.fn(() => false),
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: mocks.t }),
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -566,6 +567,10 @@ describe('useGroupAttachmentDrop', () => {
     });
     expect(addFiles).toHaveBeenCalledTimes(5);
     expect(addFiles.mock.calls[4]?.[0]).toHaveLength(14);
+    await act(async () => {
+      addResolvers[4]!.resolve();
+      await Promise.resolve();
+    });
   });
 
   it('resets dragOver on capture-phase drop even when a sibling target stops propagation', () => {
@@ -654,5 +659,146 @@ describe('useGroupAttachmentDrop', () => {
     expect(addFiles).toHaveBeenCalledOnce();
     expect(addFiles.mock.calls[0]?.[0]).toHaveLength(20);
     expect(result.current.dropRejections).toHaveLength(0);
+  });
+
+  it('preserves pending drop slots across unmount and remount for the same thread scope', async () => {
+    let liveCount = 0;
+    const resolvers: Array<{
+      files: readonly File[];
+      onBeforeCommit?: () => void;
+      resolve: () => void;
+    }> = [];
+    const addFiles = vi.fn(
+      (files: readonly File[], options?: { onBeforeCommit?: () => void }) =>
+        new Promise<void>((resolve) => {
+          resolvers.push({ files, onBeforeCommit: options?.onBeforeCommit, resolve });
+        }),
+    );
+
+    const first = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:remount',
+        enabled: true,
+        attachmentsCount: 0,
+        getAttachmentsCount: () => liveCount,
+        addFiles,
+      }),
+    );
+    const images15 = Array.from({ length: 15 }, (_, idx) => makeFile(`img-${idx}.png`, 128, 'image/png'));
+    act(() => {
+      first.result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: images15 as unknown as FileList,
+          items: images15.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledOnce();
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(15);
+    first.unmount();
+
+    const second = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:remount',
+        enabled: true,
+        attachmentsCount: 0,
+        getAttachmentsCount: () => liveCount,
+        addFiles,
+      }),
+    );
+    const pdfs20 = Array.from({ length: 20 }, (_, idx) => makeFile(`doc-${idx}.pdf`, 128));
+    act(() => {
+      second.result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: pdfs20 as unknown as FileList,
+          items: pdfs20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledTimes(2);
+    expect(addFiles.mock.calls[1]?.[0]).toHaveLength(5);
+    expect(second.result.current.dropRejections.map((r) => r.message)).toContain(
+      'bots.groupChat.composer.tooManyAttachments',
+    );
+
+    await act(async () => {
+      liveCount += resolvers[0]!.files.length;
+      resolvers[0]!.onBeforeCommit?.();
+      resolvers[0]!.resolve();
+      await Promise.resolve();
+    });
+
+    const extra = [makeFile('extra.pdf', 128)];
+    act(() => {
+      second.result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: extra as unknown as FileList,
+          items: extra.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      liveCount = 0;
+      resolvers[1]!.resolve();
+      await Promise.resolve();
+    });
+
+    const fresh20 = Array.from({ length: 20 }, (_, idx) => makeFile(`fresh-${idx}.pdf`, 128));
+    act(() => {
+      second.result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: fresh20 as unknown as FileList,
+          items: fresh20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledTimes(3);
+    expect(addFiles.mock.calls[2]?.[0]).toHaveLength(20);
+
+    await act(async () => {
+      resolvers[2]!.resolve();
+      await Promise.resolve();
+    });
+    second.unmount();
+  });
+
+  it('excludes zero-byte files before allocating remaining attachment slots', () => {
+    const addFiles = vi.fn();
+    const { result } = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:empty-slot',
+        enabled: true,
+        attachmentsCount: 19,
+        addFiles,
+      }),
+    );
+
+    const empty = makeFile('empty.txt', 0, 'text/plain');
+    const report = makeFile('report.pdf', 128, 'application/pdf');
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: [empty, report] as unknown as FileList,
+          items: [makeFileItem(empty), makeFileItem(report)] as unknown as DataTransferItemList,
+        }),
+      );
+    });
+
+    expect(addFiles).toHaveBeenCalledOnce();
+    expect(addFiles.mock.calls[0]?.[0]).toEqual([report]);
+    expect(result.current.dropRejections.map((r) => r.message)).toEqual([
+      'logic.toasts.attachmentReadError',
+    ]);
+    expect(mocks.t).toHaveBeenCalledWith('logic.toasts.attachmentReadError', {
+      name: 'empty.txt',
+      reason: 'logic.fileTypes.fileEmpty',
+    });
   });
 });

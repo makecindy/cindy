@@ -6,7 +6,11 @@ import {
   getGhostMediaHandoverFromDataTransfer,
   getGhostMediaUriFromDataTransfer,
 } from '@/cindy-brain/ghostMediaHandover';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import type { AttachmentRejection } from '@/hooks/useAttachments';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import {
@@ -54,6 +58,26 @@ export interface UseGroupAttachmentDropReturn {
   dismissDropRejection: (id: string) => void;
 }
 
+const pendingDropSlotsByScope = new Map<string, number>();
+
+function getPendingDropScopeKey(scopeKey: string, owner: DataOwnerGeneration): string {
+  const ownerToken = owner.dataOwnerId === null ? 'null' : `id:${owner.dataOwnerId}`;
+  return `${ownerToken}\0${owner.generation}\0${scopeKey}`;
+}
+
+function getPendingDropSlots(key: string): number {
+  return pendingDropSlotsByScope.get(key) ?? 0;
+}
+
+function addPendingDropSlots(key: string, delta: number): void {
+  const next = getPendingDropSlots(key) + delta;
+  if (next <= 0) {
+    pendingDropSlotsByScope.delete(key);
+    return;
+  }
+  pendingDropSlotsByScope.set(key, next);
+}
+
 export function useGroupAttachmentDrop({
   scopeKey,
   enabled,
@@ -66,9 +90,7 @@ export function useGroupAttachmentDrop({
   const [dragOver, setDragOver] = useState(false);
   const [dropRejections, setDropRejections] = useState<AttachmentRejection[]>([]);
   const dragCounterRef = useRef(0);
-  const pendingCountRef = useRef(0);
   const mountedRef = useRef(true);
-  const scopeEpochRef = useRef(0);
   const generationRef = useRef(0);
   const scopeKeyRef = useRef(scopeKey);
   const enabledRef = useRef(enabled);
@@ -79,8 +101,6 @@ export function useGroupAttachmentDrop({
 
   if (scopeKeyRef.current !== scopeKey) {
     scopeKeyRef.current = scopeKey;
-    pendingCountRef.current = 0;
-    scopeEpochRef.current += 1;
     generationRef.current += 1;
   }
   if (enabledRef.current !== enabled) {
@@ -101,8 +121,6 @@ export function useGroupAttachmentDrop({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      pendingCountRef.current = 0;
-      scopeEpochRef.current += 1;
       generationRef.current += 1;
     };
   }, []);
@@ -170,10 +188,10 @@ export function useGroupAttachmentDrop({
     if (!enabledRef.current) return;
     if (isGlobalDropIntercepted(event.nativeEvent)) return;
 
-    const dropScopeEpoch = scopeEpochRef.current;
     const dropGeneration = generationRef.current;
     const attachmentScope = scopeKeyRef.current;
     const dropOwner = getDataOwnerGeneration();
+    const pendingScopeKey = getPendingDropScopeKey(attachmentScope, dropOwner);
     const isCurrent = () =>
       mountedRef.current
       && enabledRef.current
@@ -200,6 +218,15 @@ export function useGroupAttachmentDrop({
       const withinSize: File[] = [];
       const tooLargeMessage = t('bots.groupChat.errors.attachmentTooLarge');
       for (const file of items.files) {
+        if (file.size === 0) {
+          nextRejections.push(
+            t('logic.toasts.attachmentReadError', {
+              name: file.name,
+              reason: t('logic.fileTypes.fileEmpty'),
+            }),
+          );
+          continue;
+        }
         if (file.size > BOT_GROUP_ATTACHMENT_MAX_BYTES) {
           if (!nextRejections.includes(tooLargeMessage)) nextRejections.push(tooLargeMessage);
           continue;
@@ -207,7 +234,7 @@ export function useGroupAttachmentDrop({
         withinSize.push(file);
       }
 
-      const occupied = (getAttachmentsCountRef.current?.() ?? attachmentsCountRef.current) + pendingCountRef.current;
+      const occupied = (getAttachmentsCountRef.current?.() ?? attachmentsCountRef.current) + getPendingDropSlots(pendingScopeKey);
       const remainingSlots = Math.max(0, BOT_GROUP_ATTACHMENTS_MAX - occupied);
       const accepted = withinSize.slice(0, remainingSlots);
       if (withinSize.length > remainingSlots) {
@@ -225,16 +252,12 @@ export function useGroupAttachmentDrop({
 
       if (accepted.length > 0) {
         const reserved = accepted.length;
-        pendingCountRef.current += reserved;
-        const reserveScope = attachmentScope;
-        const reserveScopeEpoch = dropScopeEpoch;
+        addPendingDropSlots(pendingScopeKey, reserved);
         let released = false;
         const releaseReserved = () => {
           if (released) return;
           released = true;
-          if (scopeKeyRef.current === reserveScope && scopeEpochRef.current === reserveScopeEpoch) {
-            pendingCountRef.current = Math.max(0, pendingCountRef.current - reserved);
-          }
+          addPendingDropSlots(pendingScopeKey, -reserved);
         };
         let pending: Promise<void> | void;
         try {
