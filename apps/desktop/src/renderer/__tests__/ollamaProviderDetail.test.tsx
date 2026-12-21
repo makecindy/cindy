@@ -238,6 +238,28 @@ describe('Ollama cancellation', () => {
     expect(cancel()).toBeTruthy();
   });
 
+  it.each(['offline', 'stopped', 'empty', 'newer'] as const)(
+    'reconciles a listed download after a failed cancellation (%s)',
+    async (state) => {
+      const removing = deferred<void>();
+      abort.mockReturnValueOnce(removing.promise);
+      list.mockResolvedValueOnce(snapshot([progress(25)]));
+      await mount();
+      fireEvent.click(cancel());
+      if (state === 'stopped') act(() => onProgress({ ...progress(25, 'cancelled'), done: true }));
+      if (state === 'newer') act(() => onProgress(progress(48)));
+      if (state !== 'empty') list.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => removing.reject(new Error('abort failed')));
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      if (state === 'stopped' || state === 'empty') {
+        expect(screen.queryByTestId('progress')).toBeNull();
+      } else {
+        expect(screen.getByTestId('progress').textContent).toBe(state === 'newer' ? '48' : '25');
+        expect(cancel()).toBeTruthy();
+      }
+    },
+  );
+
   it.each([false, true])('keeps paused downloads if discard and refresh fail (reopen %s)', async (reopen) => {
     const removing = deferred<void>();
     discard.mockReturnValueOnce(removing.promise);
