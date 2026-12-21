@@ -54,7 +54,7 @@ export interface InboxWaitWake {
 
 export const WAIT_WAKE_SOURCE = 'task-inbox:wait';
 export const EXECUTION_TERMINAL_EVENT_TYPE = 'execution:terminal';
-const EXECUTION_TERMINAL_OUTCOMES = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit'] as const;
+const EXECUTION_TERMINAL_OUTCOMES = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit', 'observation-lost'] as const;
 export type InboxExecutionTerminalOutcome = typeof EXECUTION_TERMINAL_OUTCOMES[number];
 
 export type InboxExecutionWaitCondition = Omit<InboxWaitCondition, 'eventType'>;
@@ -63,6 +63,19 @@ export interface InboxExecutionTerminal extends InboxExecutionWaitCondition {
   eventId: string;
   outcome: InboxExecutionTerminalOutcome;
   result: string;
+}
+
+export type BackgroundResult = Pick<InboxExecutionTerminal, 'sessionId' | 'clearedAt' | 'outcome' | 'result'> & {
+  runId: string;
+} & ({ delivery: 'wait'; waitId: string } | { delivery: 'inline' | 'next-input' | 'wake'; waitId?: never });
+
+export interface PendingBackgroundResult extends InboxWaitWake {
+  mayWake: boolean;
+}
+
+export function backgroundResultId(runId: string): string {
+  if (typeof runId !== 'string' || !runId.trim()) throw new Error('Missing background run ID');
+  return `bgcmd:${runId}`;
 }
 
 type ExecutionTerminalResult = Pick<InboxExecutionTerminal, 'outcome' | 'result'>;
@@ -89,6 +102,8 @@ const WAIT_OBSERVATION_COLUMNS = `w.session_id AS sessionId, w.wait_id AS waitId
   w.cleared_at AS clearedAt, w.executor_id AS executorId, w.event_type AS eventType`;
 const CURRENT_WAIT_SESSION = `JOIN sessions s ON s.id = w.session_id
   AND s.cleared_at IS w.cleared_at AND s.status <> 'deleted'`;
+const BACKGROUND_TERMINAL = `CASE WHEN w.event_type = 'execution:terminal' AND w.event_id = 'bgcmd:' || w.executor_id
+  THEN json_extract(w.result, '$.delivery') END`;
 const waitScopeArgs = (scope: InboxWaitScope) => [scope.sessionId, scope.waitId, scope.clearedAt];
 const waitConditionArgs = (condition: InboxWaitCondition) => [...waitScopeArgs(condition), condition.executorId, condition.eventType];
 function validateWaitCondition(condition: InboxWaitCondition): void {
@@ -112,6 +127,45 @@ export class TaskInboxIngress {
 
   declareExecutionWait(condition: InboxExecutionWaitCondition): Promise<InboxWaitRecord | undefined> {
     return this.declareWait({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE });
+  }
+
+  async recordBackgroundResult(input: BackgroundResult): Promise<InboxExecutionTerminal | undefined> {
+    const { sessionId, clearedAt, runId: executorId, outcome, result, delivery } = input;
+    const eventId = backgroundResultId(executorId);
+    if (!['wait', 'wake', 'next-input', 'inline'].includes(delivery) || (delivery !== 'wait' && input.waitId !== undefined)) {
+      throw new Error('Invalid background delivery policy');
+    }
+    const waitId = delivery === 'wait' ? input.waitId : `execution:${executorId}`;
+    const condition = { sessionId, clearedAt, executorId, waitId };
+    const body = JSON.stringify({ outcome, result, delivery });
+    validateWaitCondition({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE });
+    parseExecutionTerminalResult(body);
+    if (Buffer.byteLength(body) > MAX_PENDING_BYTES) throw new Error('Invalid background result');
+    let terminal = await this.readBackgroundResult(sessionId, clearedAt, executorId);
+    if (!terminal) {
+      if ((delivery === 'wake' || delivery === 'next-input') && !await this.declareExecutionWait(condition)) return undefined;
+      await this.insertObservation({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE, eventId, result: body }, true);
+      terminal = await this.readBackgroundResult(sessionId, clearedAt, executorId);
+    }
+    if (!terminal) return undefined;
+    if (terminal.outcome !== outcome || terminal.result !== result || (delivery === 'wait' && terminal.waitId !== waitId)) {
+      throw new Error('Background result ID already bound to another terminal');
+    }
+    if (delivery === 'inline') {
+      const row = await this.read(WAIT_WAKE_SOURCE, JSON.stringify([sessionId, terminal.waitId]));
+      if (row && row.phase !== 'settled' && JSON.parse(row.payload).eventId === eventId) await this.settleRecord(row);
+    }
+    return terminal;
+  }
+
+  async readBackgroundResult(sessionId: string, clearedAt: number | null, runId: string): Promise<InboxExecutionTerminal | undefined> {
+    this.assertCurrent();
+    const row = await this.owner.client.queryOne<InboxWaitObservation>(`SELECT ${WAIT_OBSERVATION_COLUMNS},
+      w.event_id AS eventId, w.result FROM task_inbox_observations w ${CURRENT_WAIT_SESSION}
+      WHERE w.session_id = ? AND w.cleared_at IS ? AND w.event_id = ? AND ${BACKGROUND_TERMINAL} IS NOT NULL`,
+    [sessionId, clearedAt, backgroundResultId(runId)]);
+    this.assertCurrent();
+    return row && executionTerminal(row);
   }
 
   async recordExecutionTerminal(terminal: InboxExecutionTerminal): Promise<InboxExecutionTerminal | undefined> {
@@ -156,17 +210,24 @@ export class TaskInboxIngress {
       throw new Error('Invalid task inbox wait observation');
     }
     if (event.eventType === EXECUTION_TERMINAL_EVENT_TYPE) parseExecutionTerminalResult(event.result);
-    this.assertCurrent();
-    await this.owner.client.exec(`INSERT INTO task_inbox_observations
-      (session_id, wait_id, cleared_at, executor_id, event_type, event_id, result, received_at)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status <> 'deleted'
-      ON CONFLICT(session_id, wait_id, event_id) DO NOTHING`,
-    [...waitConditionArgs(event), event.eventId, event.result, Date.now(), event.sessionId, event.clearedAt], this.assertCurrent);
+    await this.insertObservation(event, false);
     const row = await this.readWaitObservation(event, event.eventId);
     if (row && (row.executorId !== event.executorId || row.eventType !== event.eventType || row.result !== event.result)) {
       throw new Error('Task inbox observation ID already bound to another event');
     }
     return row;
+  }
+
+  private async insertObservation(event: InboxWaitObservation, background: boolean) {
+    this.assertCurrent();
+    await this.owner.client.exec(`INSERT INTO task_inbox_observations
+      (session_id, wait_id, cleared_at, executor_id, event_type, event_id, result, received_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND cleared_at IS ? AND status <> 'deleted'
+      ${background ? `AND NOT EXISTS (SELECT 1 FROM task_inbox_observations w
+        WHERE w.session_id = sessions.id AND w.event_id = ? AND ${BACKGROUND_TERMINAL} IS NOT NULL)` : ''}
+      ON CONFLICT(session_id, wait_id, event_id) DO NOTHING`,
+    [...waitConditionArgs(event), event.eventId, event.result, Date.now(), event.sessionId, event.clearedAt,
+      ...(background ? [event.eventId] : [])], this.assertCurrent);
   }
 
   async readWaitObservation(scope: InboxWaitScope, eventId: string): Promise<InboxWaitObservation | undefined> {
@@ -197,22 +258,33 @@ export class TaskInboxIngress {
   }
 
   async pendingWaitWakes(messageId?: string): Promise<InboxWaitWake[]> {
+    return (await this.readWakes(messageId, false)).map(({ row, target, observation }) => ({ row, target, observation }));
+  }
+
+  async pendingBackgroundResults(sessionId?: string, eventId?: string): Promise<PendingBackgroundResult[]> {
+    return this.readWakes(eventId, true, sessionId);
+  }
+
+  private async readWakes(id: string | undefined, background: boolean, sessionId?: string) {
     this.assertCurrent();
-    const rows = await this.owner.client.query<InboxIngressRecord & InboxWaitWake['observation']>(`SELECT
+    const rows = await this.owner.client.query<InboxIngressRecord & InboxWaitWake['observation'] & { delivery: string | null }>(`SELECT
       i.source, i.message_id AS messageId, i.authority, COALESCE(json_extract(i.payload, '$[0].value'), '') AS payload,
-      i.phase, i.updated_at AS acceptedAt, ${WAIT_OBSERVATION_COLUMNS}, w.event_id AS eventId
+      i.phase, i.updated_at AS acceptedAt, ${WAIT_OBSERVATION_COLUMNS}, w.event_id AS eventId,
+      ${BACKGROUND_TERMINAL} AS delivery
       FROM agent_input_queue_snapshots i JOIN task_inbox_waits t
         ON i.authority = t.session_id AND i.message_id = json_array(t.session_id, t.wait_id)
       JOIN task_inbox_observations w ON w.session_id = t.session_id AND w.wait_id = t.wait_id
         AND w.event_id = t.matched_event_id AND w.cleared_at IS t.cleared_at
       ${CURRENT_WAIT_SESSION}
       WHERE i.source = ? AND i.phase IN ('pending', 'claimed') AND t.state = 'matched'
-        AND (? IS NULL OR i.message_id = ?) ORDER BY i.updated_at, i.rowid`,
-    [WAIT_WAKE_SOURCE, messageId ?? null, messageId ?? null]);
+        AND delivery ${background ? "IN ('wake','wait','next-input')" : 'IS NULL'}
+        AND (? IS NULL OR i.authority = ?)
+        AND (? IS NULL OR ${background ? 'w.event_id' : 'i.message_id'} = ?) ORDER BY i.updated_at, i.rowid`,
+    [WAIT_WAKE_SOURCE, sessionId ?? null, sessionId ?? null, id ?? null, id ?? null]);
     this.assertCurrent();
-    return rows.map(({ sessionId, waitId, clearedAt, executorId, eventType, eventId, ...row }) => ({
-      row,
-      target: { sessionId, clientId: `${WAIT_WAKE_SOURCE}:${createHash('sha256').update(row.messageId).digest('hex')}` },
+    return rows.map(({ sessionId, waitId, clearedAt, executorId, eventType, eventId, delivery, ...row }) => ({
+      row, mayWake: delivery !== 'next-input',
+      target: { sessionId, clientId: background ? eventId : `${WAIT_WAKE_SOURCE}:${createHash('sha256').update(row.messageId).digest('hex')}` },
       observation: { sessionId, waitId, clearedAt, executorId, eventType, eventId },
     }));
   }

@@ -10,7 +10,11 @@ import { createDurableImInbox, durableImBinding } from '../../im/shared/durableI
 import type { IMMessageEvent, TextChannelIM } from '@cindy/im';
 import { isKnownImQuestionQuote } from '../../im/shared/questionPresentation.js';
 import { prepareImInputReceipt } from '../../im/shared/inputReceipt.js';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createBackgroundResultInbox, mergeBackgroundResultsWithUserInput, type BackgroundResultBatch, type BackgroundResultPorts,
+} from '../../maker-ipc/backgroundResultInboxCore.js';
+import { notifyTaskInboxAvailability } from '../../maker-ipc/task-event-inbox.js';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
 import { EXECUTION_TERMINAL_EVENT_TYPE, getTaskInboxIngress, WAIT_WAKE_SOURCE, type InboxExecutionTerminalOutcome, type InboxWaitCondition } from '../taskInboxIngress.js';
@@ -243,7 +247,7 @@ describe('conditional task inbox wakes', () => {
 
 describe('execution terminal waits', () => {
   const condition = { sessionId: 'task', waitId: 'execution-result', clearedAt: null, executorId: 'build' };
-  const outcomes: InboxExecutionTerminalOutcome[] = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit'];
+  const outcomes: InboxExecutionTerminalOutcome[] = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit', 'observation-lost'];
 
   it.each(outcomes)('wakes a result waiter on %s, not just successful completion', async outcome => {
     const db = connect(':memory:', true);
@@ -268,7 +272,7 @@ describe('execution terminal waits', () => {
     } finally { db.close(); }
   });
 
-  it.each(['timeout', 'abnormal-exit'] as const)('recovers early %s across restart and hands it to the existing queue once', async outcome => {
+  it.each(['timeout', 'abnormal-exit', 'observation-lost'] as const)('recovers early %s across restart and hands it to the existing queue once', async outcome => {
     const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-terminal-'));
     const file = path.join(folder, 'test.sqlite');
     let db = connect(file, true);
@@ -314,6 +318,278 @@ describe('execution terminal waits', () => {
       await inbox.recordExecutionTerminal({ ...condition, eventId: 'exit', outcome: 'abnormal-exit', result: '' });
       expect(await inbox.pendingWaitWakes()).toHaveLength(1);
     } finally { db.close(); }
+  });
+});
+
+describe('background result delivery', () => {
+  const result = (runId: string) => ({
+    sessionId: 'task', clearedAt: null, runId, delivery: 'wake', outcome: 'completed', result: `output-${runId}`,
+  } as const);
+  function start(sqlite: Database.Database, overrides: Partial<BackgroundResultPorts> = {}) {
+    const persist = (sessionId: string, item: object) => {
+      sqlite.prepare(`INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?, ?, 1)
+        ON CONFLICT(session_id) DO UPDATE SET payload=excluded.payload`).run(sessionId, JSON.stringify([item]));
+    };
+    const save = (batch: BackgroundResultBatch) => {
+      batch.assertDispatchCurrent();
+      persist(batch.sessionId, { clientId: batch.clientId, mergedDeliveryClientIds: batch.mergedDeliveryClientIds,
+        durableDelivery: batch.durableDelivery, text: batch.resultText, persistedContent: batch.resultText,
+        chatMessage: {}, createOpts: { agentKind: 'pi' } });
+    };
+    const wake = vi.fn(async (batch: BackgroundResultBatch) => save(batch));
+    const user = vi.fn(async (batch: BackgroundResultBatch) => {
+      const joined = mergeBackgroundResultsWithUserInput({
+        clientId: 'user-1', mergedDeliveryClientIds: ['earlier'],
+        message: { type: 'user', content: [{ type: 'text', text: 'continue' }, { type: 'image', url: 'original' }] },
+      }, batch);
+      persist(batch.sessionId, { ...joined, text: 'continue', persistedContent: 'continue',
+        chatMessage: { content: 'continue' }, createOpts: { agentKind: 'pi' } });
+    });
+    const inbox = createBackgroundResultInbox({
+      captureBoundary: () => () => {}, state: () => 'idle', wake, attachToUserInput: user, ...overrides,
+    });
+    return { inbox, user, wake, save };
+  }
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('suppresses inline replays, groups ready results once and admits every ID in one snapshot', async () => {
+    const db = connect(':memory:', true);
+    const { inbox, wake } = start(db.sqlite);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await inbox.record({ ...result('fast'), delivery: 'inline' });
+      await inbox.record(result('fast'));
+      await inbox.record(result('direct'));
+      await inbox.record({ ...result('direct'), delivery: 'inline' });
+      await inbox.record(result('direct'));
+      await inbox.record({ ...result('passive'), delivery: 'next-input' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wake).not.toHaveBeenCalled();
+      await Promise.all([inbox.record(result('A')), inbox.record(result('A')),
+        inbox.record({ ...result('B'), outcome: 'timeout' })]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wake).toHaveBeenCalledTimes(1);
+      const batch = wake.mock.calls[0]![0];
+      const ids = [batch.clientId, ...batch.mergedDeliveryClientIds].sort();
+      expect(ids).toEqual(['bgcmd:A', 'bgcmd:B', 'bgcmd:passive']);
+      expect(batch.resultText).toContain('timeout');
+      expect(batch.resultText.match(/output-A/g)).toHaveLength(1);
+      expect(batch.resultText).not.toContain('output-fast');
+      expect(await readInputDeliveryReceipts('task', ids)).toEqual(ids.map(clientId => ({ clientId, state: 'pending' })));
+      db.sqlite.exec("DELETE FROM agent_input_queue_snapshots WHERE session_id = 'task'");
+      await inbox.record({ ...result('B'), outcome: 'timeout' });
+      await expect(inbox.record(result('B'))).rejects.toThrow('Background result ID already bound');
+      await expect(inbox.record({ ...result('A'), result: 'changed' })).rejects.toThrow('Background result ID already bound');
+      await inbox.restore();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toEqual([]);
+    } finally { inbox.close(); db.close(); }
+  });
+
+  it('gives results that need a wake priority over passive results when the batch fills up', async () => {
+    const db = connect(':memory:', true);
+    let state: ReturnType<BackgroundResultPorts['state']> = 'idle';
+    const { inbox, wake, user } = start(db.sqlite, { state: () => state });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await inbox.record(result('A'));
+      for (let i = 0; i < 8; i++) await inbox.record({ ...result(String(i)), delivery: 'next-input' });
+      await inbox.record(result('B'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(wake).toHaveBeenCalledTimes(1);
+      const batch = wake.mock.calls[0]![0];
+      expect(batch.clientId).toBe('bgcmd:A');
+      expect(batch.mergedDeliveryClientIds).toHaveLength(7);
+      expect(batch.mergedDeliveryClientIds).toContain('bgcmd:B');
+      state = { userClientId: 'user-1' };
+      await inbox.flushAvailable('task');
+      expect(user.mock.calls[0]![0].mergedDeliveryClientIds).toEqual(['bgcmd:6', 'bgcmd:7']);
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toEqual([]);
+    } finally { inbox.close(); db.close(); }
+  });
+
+  it('does not use previously admitted IDs as a reason to wake for passive results', async () => {
+    const db = connect(':memory:', true);
+    const { inbox, wake } = start(db.sqlite);
+    try {
+      db.sqlite.exec(`INSERT INTO sessions(id,status) VALUES ('task','active');
+        INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES ('prior','task','bgcmd:A','user',1);
+        INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES
+          ('task','[{"clientId":"user-1","mergedDeliveryClientIds":["bgcmd:B"],"text":"go","persistedContent":"go","chatMessage":{},"createOpts":{"agentKind":"pi"}}]',1)`);
+      await inbox.record(result('A'));
+      await inbox.record(result('B'));
+      await inbox.record({ ...result('C'), delivery: 'next-input' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(wake).not.toHaveBeenCalled();
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toMatchObject([
+        { target: { clientId: 'bgcmd:C' }, mayWake: false },
+      ]);
+    } finally { inbox.close(); db.close(); }
+  });
+
+  it('keeps early and late facts, wakes only the selected executor and leaves unrelated subscriptions alone', async () => {
+    const db = connect(':memory:', true);
+    const { inbox, wake } = start(db.sqlite);
+    const scope = { sessionId: 'task', clearedAt: null, waitId: 'only-A' };
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const store = getTaskInboxIngress();
+      const other = { ...scope, waitId: 'subscription', executorId: 'B', eventType: 'changed' };
+      await store.declareWait(other);
+      await store.recordWaitObservation({ ...other, eventId: 'notice', result: 'update' });
+      await inbox.record({ ...result('A'), delivery: 'wait', waitId: scope.waitId, outcome: 'abnormal-exit' });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wake).not.toHaveBeenCalled();
+      await inbox.wait({ ...scope, executorId: 'A' });
+      await vi.advanceTimersByTimeAsync(100);
+      await inbox.record({ ...result('B'), delivery: 'wait', waitId: scope.waitId });
+      await inbox.record(result('B'));
+      await expect(inbox.record({ ...result('B'), delivery: 'wait', waitId: 'rebound' })).rejects.toThrow('Background result ID already bound');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(wake.mock.calls[0]![0]).toMatchObject({ clientId: 'bgcmd:A', mergedDeliveryClientIds: [] });
+      expect(await store.readExecutionTerminal(scope, 'bgcmd:B')).toMatchObject({ result: 'output-B' });
+      expect(await store.pendingWaitWakes()).toMatchObject([{ observation: other }]);
+    } finally { inbox.close(); db.close(); }
+  });
+
+  it('retains work while busy and uses the queued user ID before the coalescing timer fires', async () => {
+    const db = connect(':memory:', true);
+    let state: ReturnType<BackgroundResultPorts['state']> = 'busy';
+    const { inbox, user, wake } = start(db.sqlite, { state: () => state });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await inbox.record(result('A'));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(wake).not.toHaveBeenCalled();
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toMatchObject([{ row: { phase: 'pending' } }]);
+      state = 'idle';
+      notifyTaskInboxAvailability('task');
+      await inbox.record(result('B'));
+      state = { userClientId: 'user-1' };
+      await inbox.flushAvailable('task');
+      expect(wake).not.toHaveBeenCalled();
+      expect(user).toHaveBeenCalledTimes(1);
+      expect(user.mock.calls[0]![0]).toMatchObject({ clientId: 'user-1', mergedDeliveryClientIds: ['bgcmd:A', 'bgcmd:B'] });
+      const snapshot = db.sqlite.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE session_id = 'task'").pluck().get();
+      expect(JSON.parse(String(snapshot))).toMatchObject([{
+        clientId: 'user-1', persistedContent: 'continue', mergedDeliveryClientIds: ['earlier', 'bgcmd:A', 'bgcmd:B'],
+        message: { content: [{ type: 'text', text: expect.stringMatching(/^continue[\s\S]*output-A[\s\S]*output-B/) },
+          { type: 'image', url: 'original' }] },
+      }]);
+      const ids = ['user-1', 'earlier', 'bgcmd:A', 'bgcmd:B'];
+      expect(await readInputDeliveryReceipts('task', ids)).toEqual(ids.map(clientId => ({ clientId, state: 'pending' })));
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toEqual([]);
+    } finally { inbox.close(); db.close(); }
+  });
+
+  it('attaches to the next supported request without waking and requires durable proof', async () => {
+    const db = connect(':memory:', true);
+    const receipts = new Set<string>();
+    let state: 'busy' | 'next-request' = 'busy';
+    const attachToNextRequest = vi.fn(async (batch: BackgroundResultBatch) => {
+      batch.assertDispatchCurrent();
+      receipts.add(batch.clientId);
+    });
+    const { inbox, wake } = start(db.sqlite, {
+      state: () => state, attachToNextRequest,
+      readRequestReceipts: async (_, ids) => ids.map(clientId => ({ clientId, state: receipts.has(clientId) ? 'accepted' : 'unknown' })),
+    });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await inbox.record(result('A'));
+      await inbox.record(result('B'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attachToNextRequest).not.toHaveBeenCalled();
+      state = 'next-request';
+      await inbox.flushAvailable('task');
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toMatchObject([{ target: { clientId: 'bgcmd:B' } }]);
+      notifyTaskInboxAvailability('task');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(attachToNextRequest.mock.calls.map(([batch]) => batch.clientId)).toEqual(['bgcmd:A', 'bgcmd:B']);
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toEqual([]);
+      expect(wake).not.toHaveBeenCalled();
+    } finally { inbox.close(); db.close(); }
+  });
+
+  it('abandons a standalone wake when a user message wins the admission race', async () => {
+    const db = connect(':memory:', true);
+    let state: ReturnType<BackgroundResultPorts['state']> = 'idle';
+    const admitted = vi.fn();
+    const { inbox, user } = start(db.sqlite, {
+      state: () => state,
+      wake: async batch => {
+        state = { userClientId: 'user-1' };
+        batch.assertDispatchCurrent();
+        admitted();
+      },
+    });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await inbox.record(result('A'));
+      await inbox.flushAvailable('task');
+      expect(admitted).not.toHaveBeenCalled();
+      await inbox.flushAvailable('task');
+      expect(user).toHaveBeenCalledTimes(1);
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toEqual([]);
+    } finally { inbox.close(); db.close(); }
+  });
+
+  it('does not revive cancelled or pre-clear results or batch across sessions', async () => {
+    const db = connect(':memory:', true);
+    const { inbox, wake } = start(db.sqlite);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active'),('other','active')");
+      await inbox.record(result('A'));
+      await inbox.record({ ...result('A'), sessionId: 'other' });
+      db.sqlite.exec("UPDATE sessions SET cleared_at = 100 WHERE id = 'task'");
+      expect(await inbox.record(result('A'))).toBeUndefined();
+      const scope = { sessionId: 'task', clearedAt: 100, waitId: 'cancel' };
+      await inbox.wait({ ...scope, executorId: 'B' });
+      await inbox.record({ ...result('B'), ...scope, delivery: 'wait' });
+      expect(await getTaskInboxIngress().cancelWait(scope)).toBe(true);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(wake.mock.calls[0]![0]).toMatchObject({ sessionId: 'other', clientId: 'bgcmd:A', mergedDeliveryClientIds: [] });
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toEqual([]);
+    } finally { inbox.close(); db.close(); }
+  });
+
+  it.each([true, false])('resumes only missing receipts after a crash (fully persisted: %s)', async complete => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'background-receipts-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    let current = start(db.sqlite, { wake: async batch => {
+      current.save(complete ? batch : { ...batch, mergedDeliveryClientIds: [] });
+      throw new Error('lost response');
+    } });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await current.inbox.record(result('A'));
+      await current.inbox.record(result('B'));
+      await vi.advanceTimersByTimeAsync(100);
+      current.inbox.close();
+      db.close();
+      db = connect(file);
+      expect(await getTaskInboxIngress().pendingBackgroundResults()).toMatchObject(complete ? [] : [
+        { target: { clientId: 'bgcmd:B' }, row: { phase: 'claimed' } },
+      ]);
+      current = start(db.sqlite);
+      await current.inbox.restore();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(current.wake).toHaveBeenCalledTimes(complete ? 0 : 1);
+      if (!complete) expect(current.wake.mock.calls[0]![0]).toMatchObject({ clientId: 'bgcmd:B', mergedDeliveryClientIds: [] });
+      current.inbox.close();
+      db.close();
+      db = connect(file);
+      current = start(db.sqlite);
+      await current.inbox.restore();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(current.wake).not.toHaveBeenCalled();
+    } finally { current.inbox.close(); db.close(); rmSync(folder, { recursive: true, force: true }); }
   });
 });
 

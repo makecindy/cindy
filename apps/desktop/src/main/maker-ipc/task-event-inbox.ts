@@ -220,6 +220,16 @@ export class TaskEventInbox<T extends TaskEvent> {
     this.schedule(sessionId, false);
   }
 
+  async flushAvailable(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (session.active) {
+      session.wakeRequested = true;
+      return;
+    }
+    await this.drain(sessionId, session);
+  }
+
   private schedule(sessionId: string, fallback: boolean): void {
     const session = this.sessions.get(sessionId);
     const next = session && this.next(session);
