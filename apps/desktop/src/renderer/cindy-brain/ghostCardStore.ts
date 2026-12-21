@@ -3,6 +3,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwne
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
 import { isGhostCardPendingLocking, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
+import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
 export type GhostCardEntry =
   | {
@@ -52,6 +53,7 @@ let snapshot: GhostCardSnapshot = { version, byCallId, liveCards };
 const listeners = new Set<() => void>();
 let subscribed = false;
 let unsubscribePendingOwner: (() => void) | undefined;
+let unsubscribePendingConnection: (() => void) | undefined;
 const loadedSessions = new Set<string>();
 const localPending = new Map<string, GhostCardPendingView>();
 const localReportSeq = new Map<string, number>();
@@ -268,10 +270,24 @@ function ensureSubscribed(): void {
     void refreshGhostCardPending();
     bump();
   });
+  const host = window.electronAPI?.hostClientMode ? window.electronAPI.hostConnection : undefined;
+  let connected: HostConnectionState | undefined;
+  unsubscribePendingConnection = host?.onStateChanged(state => {
+    if (state.status !== 'connected') {
+      if (connected) pendingSnapshotPushes.clear();
+      return;
+    }
+    if (connected?.connection === state.connection && connected.recovery === state.recovery) return;
+    connected = state;
+    if (state.connection > 1 || state.recovery > 1) {
+      pendingSnapshotPushes.clear();
+      void refreshGhostCardPending(undefined, true);
+    }
+  });
   void refreshGhostCardPending();
 }
 
-export async function refreshGhostCardPending(targetCallId?: string): Promise<boolean> {
+export async function refreshGhostCardPending(targetCallId?: string, reconcileMissing = false): Promise<boolean> {
   const ghosts = window.electronAPI?.ghosts;
   if (!ghosts?.getCardPendingSnapshot || (targetCallId !== undefined && !ghosts.onCardPending)) return false;
   const owner = getDataOwnerGeneration();
@@ -279,7 +295,7 @@ export async function refreshGhostCardPending(targetCallId?: string): Promise<bo
   pendingSnapshotPushes.add(pushed);
   try {
     const views = await ghosts.getCardPendingSnapshot();
-    if (!isDataOwnerGenerationCurrent(owner) || !views) return false;
+    if (!pendingSnapshotPushes.has(pushed) || !isDataOwnerGenerationCurrent(owner) || !views) return false;
     if (targetCallId !== undefined) {
       const view = views[targetCallId];
       if (!view?.label || !isGhostCardPendingLocking(view)) return false;
@@ -287,6 +303,11 @@ export async function refreshGhostCardPending(targetCallId?: string): Promise<bo
       return true;
     }
     let changed = false;
+    if (reconcileMissing) {
+      for (const callId of localPending.keys()) {
+        if (!pushed.has(callId) && !Object.hasOwn(views, callId) && storeCardPending(callId, null)) changed = true;
+      }
+    }
     for (const [callId, view] of Object.entries(views)) {
       if (!pushed.has(callId) && storeCardPending(callId, view)) changed = true;
     }
@@ -300,11 +321,11 @@ export async function refreshGhostCardPending(targetCallId?: string): Promise<bo
 }
 
 export function ingestCardPending(callId: string, pending: GhostCardPendingView | null): void {
-  for (const pushed of pendingSnapshotPushes) pushed.add(callId);
   if (storeCardPending(callId, pending)) bump();
 }
 
 function storeCardPending(callId: string, pending: GhostCardPendingView | null): boolean {
+  for (const pushed of pendingSnapshotPushes) pushed.add(callId);
   if (!pending) return localPending.delete(callId);
   if (localPending.get(callId)?.clickId !== pending.clickId)
     localReportSeq.set(callId, (localReportSeq.get(callId) ?? 0) + 1);
@@ -560,6 +581,8 @@ export function __resetGhostCardStoreForTest(): void {
   subscribed = false;
   unsubscribePendingOwner?.();
   unsubscribePendingOwner = undefined;
+  unsubscribePendingConnection?.();
+  unsubscribePendingConnection = undefined;
   loadedSessions.clear();
   pendingSnapshotPushes.clear();
   localPending.clear();
