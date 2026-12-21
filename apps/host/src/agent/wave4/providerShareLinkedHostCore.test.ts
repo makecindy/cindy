@@ -475,6 +475,36 @@ test('pending unlinks that cannot advance still report when to try again', async
   assert.deepEqual(f.saved().hosted, []);
 });
 
+test('a cleanup or revocation that could not be saved is saved once the write authority is back, and retried until then', async () => {
+  const f = fixture();
+  await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
+  await f.host.link(peer('share-2', 'member-b', 'device-b'), keys(guestB));
+  f.calls.length = 0;
+  f.responses.push(() => { f.state.lease = false; return {}; });
+  const first = await f.host.reconcile(new Map([['share-2', new Set<string>()]]));
+  assert.deepEqual(f.calls.map(call => call.resource), ['/api/device-link/provider-shares/linked/share-1/remove']);
+  assert.equal(first.nextAt, f.state.now + LINKED_SHARES_LIMITS.unlinkRetryMs);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false]), [['share-1', true], ['share-2', false]]);
+  assert.notEqual(f.host.admission(request('share-1', 'member-a', 'device-a', guestA)), true);
+  f.state.now += 1;
+  assert.deepEqual(await f.host.reconcile(new Map([['share-2', new Set<string>()]])), { nextAt: f.state.now + LINKED_SHARES_LIMITS.unlinkRetryMs });
+  f.state.lease = true;
+  await f.host.link(peer('share-3', 'member-c', 'device-c'), keys(guestA));
+  f.state.lease = false;
+  await f.host.revokeGuests(controller => controller === peer('share-2', 'member-b', 'device-b'));
+  assert.equal(f.host.admission(request('share-2', 'member-b', 'device-b', guestB)), false);
+  f.state.lease = true;
+  f.calls.length = 0;
+  assert.deepEqual(await f.host.reconcile(new Map([['share-2', new Set<string>()], ['share-3', new Set<string>()]])), { nextAt: null });
+  assert.deepEqual(f.calls.filter(call => call.resource.endsWith('/remove')), []);
+  assert.deepEqual(f.saved().hosted.map(h => [h.shareId, h.pendingUnlink ?? false, h.guests.map(g => g.memberId)]),
+    [['share-2', false, []], ['share-3', false, ['member-c']]]);
+  const restarted = fixture({ start: f.file.cipher });
+  assert.equal(restarted.host.admission(request('share-2', 'member-b', 'device-b', guestB)), false);
+  assert.deepEqual(await restarted.host.reconcile(new Map([['share-2', new Set<string>()], ['share-3', new Set<string>()]])), { nextAt: null });
+  assert.deepEqual(restarted.calls, []);
+});
+
 test('a guest that links on a new route invalidates the share’s guests it leaves behind', async () => {
   const f = fixture();
   await f.host.link(peer('share-1', 'member-a', 'device-a'), keys(guestA));
