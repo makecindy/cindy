@@ -4295,20 +4295,20 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (snapshot) autoCompactController?.onUsageUpdate(snapshot.contextTokens, snapshot.contextWindow);
     }
 
-    function attachUnsettledUsageToSyntheticDone(
+    function settleSyntheticTurn(
       doneData?: Record<string, unknown>,
-    ): Record<string, unknown> | undefined {
+    ): { data: Record<string, unknown>; snapshot: UsageSnapshot } | undefined {
       if (doneData && (doneData.modelUsage !== undefined || doneData.usageSegments !== undefined)) {
-        return doneData;
+        return;
       }
       settleSyntheticRequest();
       const turnUsageSegments = usageTracker.getTurnUsageSegments();
-      if (turnUsageSegments.length === 0) return doneData;
+      if (turnUsageSegments.length === 0) return;
       const turnTotals = usageTracker.getTurnUsage();
-      usageTracker.endTurn();
+      const snapshot = usageTracker.endTurn();
       runtimeState.activeUsageSegmentByParent.clear();
       runtimeState.usageSegmentIdByRequest.clear();
-      return {
+      const data = {
         ...(doneData ?? {}),
         usage: {
           input_tokens: turnTotals.input,
@@ -4320,6 +4320,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         usageSegments: turnUsageSegments.map(segment => tagClaudeUsageSegment(segment, turnState, undefined, true)),
         usageSegmentsComplete: turnUsageSegments.every((seg) => seg.complete === true),
       };
+      return { data, snapshot };
     }
 
     function emitTurnBoundary(
@@ -4327,14 +4328,19 @@ export class ClaudeCodeAgent extends BaseAgent {
       doneData?: Record<string, unknown>,
       trackContinuationTerminal = false,
     ): boolean {
-      const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
+      const settlement = settleSyntheticTurn(doneData);
+      const settledDoneData = settlement?.data ?? doneData;
       const doneEvent: AgentEvent = { type: 'done', data: { ...settledDoneData, reason }, source: 'claude-code' };
       if (!settledDoneData && (reason === 'stream_end' || reason === 'remote_daemon_closed')) {
         return eventQueue.push(doneEvent);
       }
       eventQueue.push({
         type: 'status',
-        data: { status: 'Done', ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId), isRunning: false },
+        data: {
+          status: 'Done',
+          ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId, settlement?.snapshot),
+          isRunning: false,
+        },
         source: 'claude-code',
       });
       if (trackContinuationTerminal) {
@@ -6623,6 +6629,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           return;
         }
         const abortingQuery = q;
+        const abortingGeneration = turnState.generation;
         if (hasPendingSteeredInput) {
           stopRetiringQueries.add(abortingQuery);
         }
@@ -6691,6 +6698,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               retireContinuationTasks(cancelledContinuation);
               emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
             } else {
+              if (foregroundWasInFlight && !sendInAcceptPhase && isCurrentQuery(abortingQuery) &&
+                  turnState.generation === abortingGeneration) {
+                settleSyntheticRequest();
+              }
               emitDiscardedSteersStatusIfNeeded(steerDoneData);
             }
             continuationCancellationGeneration = turnState.generation;

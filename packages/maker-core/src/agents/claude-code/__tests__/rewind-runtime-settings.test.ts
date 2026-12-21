@@ -2075,11 +2075,14 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
   });
 
   it.each([
-    { input: 120_000, first: 'follow-up' },
-    { input: 600_000, first: '/compact' },
-  ])('uses the settled context after stopping a steered turn with $input input tokens', async ({ input, first }) => {
+    { stop: 'steer', input: 120_000, first: 'follow-up' },
+    { stop: 'steer', input: 600_000, first: '/compact' },
+    { stop: 'timeout', input: 120_000, first: 'follow-up' },
+    { stop: 'timeout', input: 600_000, first: '/compact' },
+  ])('uses the settled context after $stop with $input input tokens', async ({ stop, input, first }) => {
     const { handle, firstQuery } = await startRewindableSession({ autoCompactThresholdPct: 50 });
     try {
+      if (stop === 'timeout') vi.useFakeTimers();
       await handle.send({ type: 'user', content: 'start' });
       const stream = (event: object) => firstQuery.stream.emit({ type: 'stream_event', event });
       stream({ type: 'message_start', message: { id: 'first', usage: { input_tokens: 700_000 } } });
@@ -2089,9 +2092,18 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       await vi.waitFor(() => expect(handle.getUsageSnapshot()).toMatchObject({
         tokenUsage: 700_000 + input + 2, contextTokens: 700_000,
       }));
-      await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer' });
-      await handle.abort();
-      expect(handle.getUsageSnapshot().contextTokens).toBe(input);
+      if (stop === 'timeout') {
+        firstQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
+        const stopping = handle.abort();
+        await vi.advanceTimersByTimeAsync(5_000);
+        await stopping;
+        expect(firstQuery.interrupt).toHaveBeenCalledOnce();
+        expect(firstQuery.close).toHaveBeenCalledOnce();
+      } else {
+        await handle.steer!({ type: 'user', content: 'buffered' }, { messageUuid: 'steer' });
+        await handle.abort();
+      }
+      const { contextTokens } = handle.getUsageSnapshot();
 
       sdkMock.query.mockReturnValue(createFakeQuery());
       await handle.send({ type: 'user', content: 'follow-up' });
@@ -2099,8 +2111,9 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
         prompt: AsyncIterable<{ message: { content: unknown } }>;
       };
       const messages = prompt[Symbol.asyncIterator]();
-      expect((await messages.next()).value.message.content).toBe(first);
+      expect({ contextTokens, first: (await messages.next()).value.message.content }).toEqual({ contextTokens: input, first });
     } finally {
+      if (stop === 'timeout') vi.useRealTimers();
       await handle.close();
     }
   });
