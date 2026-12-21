@@ -953,7 +953,31 @@ describe('local history view retires completed bodies', () => {
   });
 });
 
-describe('local history view keeps command cards', () => {
+describe('local history view keeps local system cards', () => {
+  it('keeps one Pi auto-compaction divider between the completed answer and the next turn', async () => {
+    const s = sid();
+    await openSession(s);
+    try {
+      const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+      const timeline = () => messageStreamTimeline(s, handoff);
+      expect(timeline()).toEqual(['old-user', 'old-answer']);
+      onEventCb?.({ sessionId: s, event: {
+        type: 'compact_boundary', source: 'pi',
+        data: { trigger: 'auto', preTokens: 160_000, postTokens: 26_058 },
+      } }, OWNER_STAMP);
+      onEventCb?.({ sessionId: s, event: { type: 'done', source: 'pi', data: { status: 'completed' } } }, OWNER_STAMP);
+      const divider = makerChatStore.getSnapshot(s).messages.at(-1)!;
+      expect(divider).toMatchObject({ systemCardType: 'compact', systemCardData: { trigger: 'auto' } });
+      expect(timeline()).toEqual(['old-user', 'old-answer', divider.clientId]);
+
+      persist(dbMessage(s, 'next-user', 'continue', new Date(Date.now() + 1000).toISOString(), 'user'));
+      await getRemoteHistoryView(s)!.refresh();
+      expect(timeline()).toEqual(['old-user', 'old-answer', divider.clientId, 'next-user']);
+    } finally {
+      makerChatStore.purgeSession(s);
+    }
+  });
+
   it('shows help immediately and retains its position through history refresh and later messages', async () => {
     const s = sid();
     await openSession(s);
