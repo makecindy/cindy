@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   isPatchableSkippedScheduleEvent,
+  isScheduleTimingOlderThanRun,
   projectScheduleEvent,
   type ScheduleEventProjection,
 } from '@cindy/maker-shared/schedule-events';
@@ -240,7 +241,7 @@ export function applyRemoteScheduleTimingsToIndex<
     nextFireAt?: number;
     latestRunAt?: number;
     scheduleStatus?: string;
-    latestFailedRun?: { scheduleId?: string; scheduleStatus?: string; nextFireAt?: number };
+    latestFailedRun?: { scheduleId?: string; scheduleStatus?: string; nextFireAt?: number; firedAt: number; finishedAt?: number };
   },
 >(
   index: Map<string, T>,
@@ -255,18 +256,17 @@ export function applyRemoteScheduleTimingsToIndex<
     const failedScheduleId = info.latestFailedRun?.scheduleId ?? info.scheduleId;
     const failedPatch = failedScheduleId === info.scheduleId ? patch : timings.get(failedScheduleId);
     if (!patch && !failedPatch) continue;
-    const applyPrimary = !!patch && !(
-      info.latestRunAt !== undefined
-      && patch.lastFinishedAt !== undefined
-      && info.latestRunAt > patch.lastFinishedAt
-    );
+    const failedRunAt = info.latestFailedRun?.finishedAt ?? info.latestFailedRun?.firedAt;
+    const failedTimingIsCurrent = !!failedPatch && !isScheduleTimingOlderThanRun(failedPatch, failedRunAt);
+    const applyPrimary = !!patch && !isScheduleTimingOlderThanRun(patch, info.latestRunAt)
+      && (failedScheduleId !== info.scheduleId || failedTimingIsCurrent);
     const nextRunning = applyPrimary && patch.lastFinishedAt !== undefined ? false : info.running;
     const nextFireAt = applyPrimary && patch.nextFireAt !== undefined ? patch.nextFireAt : info.nextFireAt;
     const nextLatestRunAt = applyPrimary
       ? (Math.max(info.latestRunAt ?? 0, patch.lastFinishedAt ?? patch.lastFiredAt ?? 0) || info.latestRunAt)
       : info.latestRunAt;
     const failedScheduleStatus = info.latestFailedRun?.scheduleStatus ?? info.scheduleStatus;
-    const applyFailed = !!failedPatch && (failedScheduleId !== info.scheduleId || applyPrimary);
+    const applyFailed = failedTimingIsCurrent && (failedScheduleId !== info.scheduleId || applyPrimary);
     const nextFailedRun =
       info.latestFailedRun
       && applyFailed

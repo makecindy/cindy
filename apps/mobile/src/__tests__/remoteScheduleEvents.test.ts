@@ -519,6 +519,20 @@ describe('remote schedule event store', () => {
     expect(afterBackoffSnap.sessionIndexVersion).toBe(prevSnap.sessionIndexVersion);
     const patched = applyRemoteScheduleTimingsToIndex(rawIndex, afterBackoffSnap.scheduleTimings);
     expect(patched.get('sess-multi')?.latestFailedRun?.nextFireAt).toBe(160_000);
+
+    const refreshedInfo = rawIndex.get('sess-multi')!;
+    const newerFailure = {
+      ...refreshedInfo.latestFailedRun!,
+      runId: 'r-new-fail-a',
+      firedAt: 120_000,
+      finishedAt: 120_050,
+      nextFireAt: 210_000,
+    };
+    const refreshed = new Map([['sess-multi', {
+      ...refreshedInfo, latestRunAt: 140_000, latestFailedRun: newerFailure,
+    }]]);
+    expect(applyRemoteScheduleTimingsToIndex(refreshed, afterBackoffSnap.scheduleTimings)).toBe(refreshed);
+    expect(refreshed.get('sess-multi')?.latestFailedRun.nextFireAt).toBe(210_000);
     prevSnap = afterBackoffSnap;
 
     failedActive = false;

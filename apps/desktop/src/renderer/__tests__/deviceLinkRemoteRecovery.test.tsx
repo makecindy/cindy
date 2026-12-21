@@ -1011,6 +1011,22 @@ describe('multi-device recovery lifecycle', () => {
     expect(indexReads()).toBe(0);
     expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.latestFailedRun?.nextFireAt).toBe(160_000);
 
+    const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead('healthy');
+    act(() => {
+      remoteProjectsStore.patchDeviceScheduleTiming('healthy', {
+        scheduleId: 'sched-a', lastFinishedAt: 100_020, nextFireAt: 160_000,
+      });
+      pendingIndex.commit(new Map([['s-multi', {
+        ...initial!,
+        latestFailedRun: {
+          ...initial!.latestFailedRun!,
+          runId: 'r-new-fail-a', firedAt: 120_000, finishedAt: 120_050, nextFireAt: 210_000,
+        },
+      }]]));
+      pendingIndex.release();
+    });
+    expect(remoteProjectsStore.getSessionScheduleInfo('s-multi')?.latestFailedRun?.nextFireAt).toBe(210_000);
+
     failedActive = false;
     failedNextFireAt = 220_000;
     act(() => listeners.onRemotePush({
