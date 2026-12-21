@@ -864,15 +864,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
-  async hasQuietPrDispatchFailureSinceSuccess(scheduleId: string, firedAt: number): Promise<boolean> {
+  async hasFailureSinceSuccess(scheduleId: string, firedAt: number): Promise<boolean> {
     const [row] = await this.getDb().select({ status: scheduleRuns.status }).from(scheduleRuns).where(sql`
       schedule_id = ${scheduleId} AND fired_at <= ${firedAt}
-      AND (status = 'success' OR (status = 'failed' AND trigger_source IN ('pr-check', 'pr-status')
-        AND CASE WHEN json_valid(pre_run_hook_result) THEN
-          json_extract(pre_run_hook_result, '$.decision') = 'run'
-          AND json_extract(pre_run_hook_result, '$.transientQuiet') = 1 END))
+      AND status IN ('success', 'failed', 'interrupted')
     `).orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.finishedAt), desc(scheduleRuns.id)).limit(1);
-    return row?.status === 'failed';
+    return row?.status === 'failed' || row?.status === 'interrupted';
   }
 
   async previousPrecheckFailures(scheduleId: string, firedAt: number): Promise<number | undefined> {

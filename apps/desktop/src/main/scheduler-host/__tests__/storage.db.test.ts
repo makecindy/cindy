@@ -642,7 +642,74 @@ it.each(['eligible', 'paused', 'archived', 'finished', 'manual-continue', 'runni
   } finally { h.close(); }
 });
 
-it('counts a quiet PR dispatch failure across skips, excluding prechecks and other schedules', async () => {
+it.each(['quiet write readback', 'history lookup'] as const)(
+  'keeps PR dispatch failures visible after a %s error', async fault => {
+    const h = createStorageHarness();
+    const sessionId = 'task';
+    let now = 1_700_000_000_000;
+    const error = 'schedule route unavailable: remote invoke expired before dispatch';
+    const notify = vi.fn();
+    const hook = {
+      status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, durationMs: 1,
+      stdout: 'gate passed', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+    } as const;
+    if (fault === 'quiet write readback') {
+      const updateRun = h.storage.updateRun.bind(h.storage);
+      vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+        const result = await updateRun(id, patch);
+        if (patch.preRunHookResult?.transientQuiet) throw new Error('row readback failed');
+        return result;
+      });
+    } else {
+      vi.spyOn(h.storage, 'hasFailureSinceSuccess').mockRejectedValueOnce(new Error('history unavailable'));
+    }
+    const scheduler = new Scheduler({
+      storage: h.storage, clock: { now: () => now }, suspendGapMs: 0,
+      generateId: vi.fn().mockReturnValueOnce('first').mockReturnValueOnce('second'),
+      runner: { fire: async (schedule, ctx) => {
+        await ctx.onPreRunHookCompleted?.(hook);
+        if (!await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error)) {
+          const [beforeNotice] = await h.storage.listRuns(schedule.id);
+          notify(ctx.runId, beforeNotice);
+        }
+        throw new Error(error);
+      } },
+    });
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title) VALUES ('task', 'PR follow-up')");
+      const schedule = await h.storage.insert(baseSchedule({
+        targetSessionId: sessionId, intervalMs: 300_000, createdAt: now, updatedAt: now, nextFireAt: now + 300_000,
+        prTrigger: { url: 'https://github.com/o/r/pull/1', change: 'any' }, preRunHook: { command: 'gate' },
+      }));
+      await scheduler.start();
+      const due = async () => {
+        now = (await h.storage.get(schedule.id))!.nextFireAt!;
+        await scheduler.tick();
+      };
+      await due();
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify.mock.calls[0]?.[1].readAt).toBeUndefined();
+      expect(notify.mock.calls[0]?.[1].preRunHookResult?.transientQuiet).toBeUndefined();
+      const [first] = await h.storage.listRuns(schedule.id);
+      expect(first).toMatchObject({ status: 'failed', errorMsg: error, preRunHookResult: { stdout: 'gate passed' } });
+      expect(first.preRunHookResult?.transientQuiet).toBeUndefined();
+      expect(first.readAt).toBeUndefined();
+      if (fault === 'history lookup') {
+        await due();
+        expect(notify).toHaveBeenCalledTimes(2);
+        const [second] = await h.storage.listRuns(schedule.id);
+        expect(second).toMatchObject({ status: 'failed', errorMsg: error });
+        expect(second.preRunHookResult?.transientQuiet).toBeUndefined();
+        expect(second.readAt).toBeUndefined();
+      }
+    } finally {
+      await scheduler.stop();
+      h.close();
+    }
+  },
+);
+
+it('counts failed and interrupted runs across skips, scoped to the schedule and reset by success', async () => {
   const h = createStorageHarness();
   try {
     await h.storage.insert(baseSchedule());
@@ -651,23 +718,26 @@ it('counts a quiet PR dispatch failure across skips, excluding prechecks and oth
       status: 'passed', decision: 'run', exitCode: 0, transientQuiet: true, durationMs: 1,
       stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
     } as const;
-    await h.storage.insertRun({ id: 'precheck', scheduleId: 'sch-1', firedAt: 1, status: 'failed',
-      triggerSource: 'pr-check', preRunHookResult: { ...quietHook, status: 'failed', decision: 'block' } });
     await h.storage.insertRun({ id: 'other-first', scheduleId: 'other', firedAt: 2, status: 'failed',
       triggerSource: 'pr-check', preRunHookResult: quietHook });
-    expect(await h.storage.hasQuietPrDispatchFailureSinceSuccess('sch-1', 3)).toBe(false);
+    expect(await h.storage.hasFailureSinceSuccess('sch-1', 3)).toBe(false);
+    await h.storage.insertRun({ id: 'precheck', scheduleId: 'sch-1', firedAt: 1, status: 'failed',
+      triggerSource: 'pr-check', preRunHookResult: { ...quietHook, status: 'failed', decision: 'block' } });
+    expect(await h.storage.hasFailureSinceSuccess('sch-1', 3)).toBe(true);
     await h.storage.insertRun({ id: 'first', scheduleId: 'sch-1', firedAt: 4, status: 'failed',
       triggerSource: 'pr-check', preRunHookResult: quietHook, errorMsg: 'same timeout' });
     await h.storage.insertRun({ id: 'skip', scheduleId: 'sch-1', firedAt: 5, status: 'skipped',
       triggerSource: 'pr-status', preRunHookResult: { ...quietHook, decision: 'skip', transientQuiet: undefined, checkSucceeded: true } });
-    expect(await h.storage.hasQuietPrDispatchFailureSinceSuccess('sch-1', 6)).toBe(true);
+    expect(await h.storage.hasFailureSinceSuccess('sch-1', 6)).toBe(true);
     expect(await h.storage.hasUnrecoveredMatchingFailure({
       id: 'second', scheduleId: 'sch-1', firedAt: 6, status: 'failed', errorMsg: 'same timeout',
     })).toBe(false);
     await h.storage.insertRun({ id: 'success', scheduleId: 'sch-1', firedAt: 8, status: 'success',
       triggerSource: 'pr-status' });
-    expect(await h.storage.hasQuietPrDispatchFailureSinceSuccess('sch-1', 9)).toBe(false);
-    expect(await h.storage.hasQuietPrDispatchFailureSinceSuccess('other', 9)).toBe(true);
+    expect(await h.storage.hasFailureSinceSuccess('sch-1', 9)).toBe(false);
+    expect(await h.storage.hasFailureSinceSuccess('other', 9)).toBe(true);
+    await h.storage.insertRun({ id: 'interrupted', scheduleId: 'sch-1', firedAt: 10, status: 'interrupted' });
+    expect(await h.storage.hasFailureSinceSuccess('sch-1', 11)).toBe(true);
   } finally {
     h.close();
   }

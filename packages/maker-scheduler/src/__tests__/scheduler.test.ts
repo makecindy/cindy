@@ -32,7 +32,7 @@ class InMemoryStorage implements ScheduleStorage {
   claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
   pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
-  hasQuietPrDispatchFailureSinceSuccess?: ScheduleStorage['hasQuietPrDispatchFailureSinceSuccess'];
+  hasFailureSinceSuccess?: ScheduleStorage['hasFailureSinceSuccess'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -9815,11 +9815,10 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
 
   it('only silences the first automatic PR dispatch failure across a skip and restart, then resets on success', async () => {
     const storage = new InMemoryStorage();
-    storage.hasQuietPrDispatchFailureSinceSuccess = async (scheduleId, firedAt) => {
+    storage.hasFailureSinceSuccess = async (scheduleId, firedAt) => {
       const rows = await storage.listRuns(scheduleId);
-      return rows.find(run => run.firedAt <= firedAt && (run.status === 'success'
-        || (run.status === 'failed' && run.preRunHookResult?.decision === 'run'
-          && run.preRunHookResult?.transientQuiet)))?.status === 'failed';
+      const latest = rows.find(run => run.firedAt <= firedAt && ['success', 'failed', 'interrupted'].includes(run.status));
+      return latest?.status === 'failed' || latest?.status === 'interrupted';
     };
     const clock = new FakeClock();
     const options = { storage, clock, generateId: makeIdGen() };
@@ -9891,7 +9890,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
   it.each(['immediate', 'one-shot', 'low-frequency', 'expiry', 'history-error', 'save-error'] as const)(
     'keeps the first PR dispatch failure audible for %s', async mode => {
       const storage = new InMemoryStorage();
-      storage.hasQuietPrDispatchFailureSinceSuccess = async () => {
+      storage.hasFailureSinceSuccess = async () => {
         if (mode === 'history-error') throw new Error('history unavailable');
         return false;
       };
