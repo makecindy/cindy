@@ -13,12 +13,18 @@ import './cindy-3d/Cindy3DOnboarding.css';
 
 const wordmarkLight = new URL('./cindy-3d/assets/cindy-standard-white.png', import.meta.url).href;
 const wordmarkDark = new URL('./cindy-3d/assets/cindy-standard-black.png', import.meta.url).href;
-const lightPosters = [1, 2, 3, 4].map(
-  (page) => new URL('./cindy-3d/assets/poster-' + page + '.png', import.meta.url).href,
-);
-const darkPosters = [1, 2, 3, 4].map(
-  (page) => new URL('./cindy-3d/assets/poster-' + page + '-dark.png', import.meta.url).href,
-);
+const lightPosters = [
+  new URL('./cindy-3d/assets/poster-1.png', import.meta.url).href,
+  new URL('./cindy-3d/assets/poster-2.png', import.meta.url).href,
+  new URL('./cindy-3d/assets/poster-3.png', import.meta.url).href,
+  new URL('./cindy-3d/assets/poster-4.png', import.meta.url).href,
+];
+const darkPosters = [
+  new URL('./cindy-3d/assets/poster-1-dark.png', import.meta.url).href,
+  new URL('./cindy-3d/assets/poster-2-dark.png', import.meta.url).href,
+  new URL('./cindy-3d/assets/poster-3-dark.png', import.meta.url).href,
+  new URL('./cindy-3d/assets/poster-4-dark.png', import.meta.url).href,
+];
 
 export interface Cindy3DOnboardingPage {
   title: string;
