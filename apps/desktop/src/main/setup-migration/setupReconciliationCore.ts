@@ -1,6 +1,6 @@
 import type { SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { SetupApplyDeps, SetupApplyInput } from './apply.js';
-import type { SetupRecordedWrites } from './setupExecutionCore.js';
+import type { SetupReadBack } from './setupExecutionCore.js';
 import { splitSettingsValues } from './plan.js';
 
 function codeOf(error: unknown): string {
@@ -19,7 +19,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
 
   const handled = new Set<string>();
   async function reconcile(key: string, target: string,
-    matches: (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean>, finish?: () => Promise<void> | undefined) {
+    matches: SetupReadBack, finish?: () => Promise<void> | undefined) {
     targets.set(key, target);
     targets.set('disable:' + key, target);
     if (!execution?.pending(key) || handled.has(key)) return;
@@ -115,12 +115,13 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       const confirmed = changed === false && matchesLockedState;
       if (confirmed && remaining && recorded) {
         resumedSettings.set(item.key, Object.keys(values).filter(name => recorded.has(name)));
+        return 'resume';
       }
       return confirmed;
     });
   }
   for (const key of keys) {
-    if (execution.pending(key)) {
+    if (execution.pending(key) && !resumedSettings.has(key)) {
       keys.delete(key);
       results.push({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' });
     }

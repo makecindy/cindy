@@ -135,7 +135,7 @@ describe('shortcut migration receipts', () => {
     const target = () => open('target.json');
     expect(source.setOverride('toggle-sidebar', combo)).toBeNull();
     expect(target().setOverride('open-terminal', combo)).toBeNull();
-    async function migrate(deviceId = 'dev-old', afterPatch?: () => void) {
+    async function migrate(deviceId = 'dev-old', afterPatch?: () => void, beforeWrite?: () => void) {
       const state = createOverrideSettingsFile<PersistedSetupMigrationState>({
         filePath: () => path.join(root, 'setup-migration-state.json'),
         defaults: { lastRun: null, suggestionDismissed: false },
@@ -165,7 +165,8 @@ describe('shortcut migration receipts', () => {
         };
       }
       const result = await service.applyWindowRequest(
-        { planId: plan.planId, keys: [key], approvedPluginKeys: [] }, 7, async () => true, () => {},
+        { planId: plan.planId, keys: [key], approvedPluginKeys: [] }, 7, async () => true,
+        progress => { if (progress.key === key && progress.phase === 'running') beforeWrite?.(); },
       );
       return result.results;
     }
@@ -208,6 +209,19 @@ describe('shortcut migration receipts', () => {
     expect(await migrate('dev-old', () => target().clearOverride('save-file')))
       .toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
     expect(target().getOverrides()).toEqual({});
+  });
+
+  it.each([false, true])('keeps prior writes across an interruption before reserving the retry (removed: %s)', async removed => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    target().clearOverride('open-terminal');
+    await expect(migrate('dev-old', undefined, () => { throw new Error('Window closed'); })).rejects.toThrow('Window closed');
+    if (removed) target().clearOverride('save-file');
+    expect(await migrate()).toEqual([removed
+      ? { key, outcome: 'failed', code: 'PRECONDITION_FAILED' }
+      : { key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual(removed ? {} : source.getOverrides());
   });
 
   it('does not replay a published shortcut with an unknown outcome after removal', async () => {
