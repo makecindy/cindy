@@ -132,7 +132,6 @@ export function useSidebarPresentation(
     }
     const userReopened = ready && !collapsed && turnedUser && !ownsWidth.current;
     if (ready && wasCollapsed === collapsed && !userReopened) return;
-    lastSyncedScope.current = scopeRef.current;
     const id = ++generation.current;
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
@@ -162,6 +161,7 @@ export function useSidebarPresentation(
       const autoSettled = !ready && wasCollapsed === false && !retractOnUnready;
       if (!ready && wasCollapsed === false && resize && retractOnUnready) {
         preExpandViewport.current = null;
+        lastSyncedScope.current = scopeRef.current;
         void callResize(resize, 0).catch(() => undefined);
       } else if (autoSettled) {
         preExpandViewport.current = null;
@@ -235,6 +235,7 @@ export function useSidebarPresentation(
     };
     window.addEventListener('resize', tryViewport, { signal: listener.signal });
     pollFrame = requestAnimationFrame(poll);
+    lastSyncedScope.current = scopeRef.current;
     void callResize(resize, requested).then((delta) => {
       if (!active) return;
       if (id !== generation.current) {

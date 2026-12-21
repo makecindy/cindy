@@ -424,6 +424,24 @@ it('does not expand again when a crashed global tab brings the view back', async
   expect(resize).not.toHaveBeenCalled();
 });
 
+it('syncs the native scope when passively restoring an open pane after a partner pane collapsed', async () => {
+  const resize = vi.fn(async (requested: number) => (requested > 0 ? 400 : 0));
+  const settle = vi.fn(async () => undefined);
+  window.electronAPI = { windowSidebarExpansion: resize, windowSidebarSettle: settle } as never;
+  type Props = { collapsed: boolean; userToggle: boolean; session: string; scope: 'default' | 'partner' };
+  const hook = (props: Props) =>
+    useSidebarPresentation(root, props.collapsed, true, () => 400, props.userToggle, props.session,
+      false, true, false, undefined, props.scope);
+  const initialProps: Props = { collapsed: true, userToggle: true, session: 'bot', scope: 'partner' };
+  const { rerender } = renderHook(hook, { initialProps });
+  await act(async () => { rerender({ collapsed: false, userToggle: true, session: 'bot', scope: 'partner' }); });
+  await act(async () => undefined);
+  resize.mockClear();
+  await act(async () => { rerender({ collapsed: true, userToggle: false, session: 'bot', scope: 'partner' }); });
+  await act(async () => { rerender({ collapsed: false, userToggle: false, session: 'task', scope: 'default' }); });
+  expect(resize).toHaveBeenCalledWith(0, undefined, undefined, 'default', true);
+});
+
 it('keeps the standalone width when a readiness gap lands on another task passively', async () => {
   const resize = vi.fn(async (requested: number) => (requested > 0 ? 401 : 0));
   window.electronAPI = { windowSidebarExpansion: resize } as never;
