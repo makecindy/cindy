@@ -4,6 +4,8 @@ import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
+import { PaneViewportProvider } from "@/platform/AdaptiveWindowContext";
+import { sessionPaneLayout } from "@/session/sessionPaneLayout";
 import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
 import { MessageListKeepKeyboardContext } from '@/session/messageListReveal';
 import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
@@ -66,6 +68,7 @@ const viewportHarness = vi.hoisted(() => ({
   captureNativeOpacity: false,
   memoizedCells: false,
   window: { width: 402, height: 874, scale: 3, fontScale: 1 },
+  measureList: undefined as ((done: MeasureFrame) => void) | undefined,
   windowListeners: new Set<() => void>(),
   opacityTargets: new Set<HTMLElement>(),
   onAmount: undefined as ((row: { key: string; size: number; scrollSize: number; sizeVisible: number }) => void) | undefined,
@@ -190,7 +193,10 @@ vi.mock("@legendapp/list/react-native", () => ({
     viewportHarness.renders += 1;
     viewportHarness.list = { ...props, data };
     useImperativeHandle(ref, () => ({
-      getNativeScrollRef: () => ({ getBoundingClientRect: () => ({ top: 0, bottom: viewportHarness.bottom }) }),
+      getNativeScrollRef: () => ({
+        getBoundingClientRect: () => ({ top: 0, bottom: viewportHarness.bottom }),
+        measureInWindow: viewportHarness.measureList,
+      }),
       scrollToEnd() {},
       scrollToOffset() {},
       scrollToIndex() {},
@@ -441,6 +447,8 @@ import { currentMyQuestion, deriveMyQuestions } from "@/session/myQuestions";
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage } from "@/session/types";
 
+type MeasureFrame = (x: number, y: number, width: number, height: number) => void;
+
 const msg = (
   id: string,
   content: unknown,
@@ -487,6 +495,74 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+it.each(['layout', 'content'])('retargets sticky sharing after an Android tablet pane reflows on %s without scrolling', async (event) => {
+  const originalPlatform = Platform.OS;
+  Platform.OS = 'android';
+  vi.useFakeTimers();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const items = buildMobileMessageRenderItems([
+    { ...msg('earlier', 'A long reply. '.repeat(240), { turnCompleted: true }), role: 'assistant' },
+    msg('later', 'Follow up question. '.repeat(30), null),
+    { ...msg('tail', 'Another reply. '.repeat(300), { turnCompleted: true }), role: 'assistant' },
+  ]);
+  const renderPane = (sidebar: number) => {
+    const pane = sessionPaneLayout({
+      width: 980, height: 768, insets: { top: 0, bottom: 0, left: 0, right: 0 },
+      regularWidth: true, regularHeight: true, barEdge: 'none', regions: [], reservedRegionsSupported: true,
+    }, sidebar);
+    expect(pane.persistent).toBe(true);
+    act(() => root.render(
+      <PaneViewportProvider value={pane.detail}>
+        <MessageRenderer items={items} topOverlayHeight={80} shareSelectionActive />
+      </PaneViewportProvider>,
+    ));
+    expect(viewportHarness.list.extraData.contentWidth).toBe(980 - sidebar);
+  };
+  const sticky = () => host.querySelector<HTMLElement>('[data-testid="message.shareStickyCheck"] [data-testid^="session.shareImage.checkbox."]');
+  const settle = () => act(async () => { vi.advanceTimersByTime(200); });
+  const notifyLayout = () => act(() => viewportHarness.list.onLayout({ nativeEvent: { layout: { width: 680, height: 768 } } }));
+  const firstTop = -840;
+  let firstHeight = 1020;
+  viewportHarness.measureList = done => done(0, 0, viewportHarness.list.extraData.contentWidth, 768);
+  shareSelectionStore.enter('s');
+  try {
+    renderPane(420);
+    for (const id of ['earlier', 'later']) {
+      const row = host.querySelector('[data-testid="session.shareImage.row.' + id + '"]')!;
+      const measureInWindow = (done: MeasureFrame) => {
+        const width = viewportHarness.list.extraData.contentWidth;
+        if (id === 'earlier') done(0, firstTop, width, firstHeight);
+        else done(0, firstTop + firstHeight + 16, width, 240);
+      };
+      row.querySelectorAll('div').forEach(view => Object.assign(view, { measureInWindow }));
+    }
+    act(() => viewportHarness.list.onScroll({ nativeEvent: {
+      contentOffset: { y: 920 }, contentSize: { height: 2800 }, layoutMeasurement: { height: 768 },
+    } }));
+    await settle();
+    expect(sticky()?.getAttribute('data-testid')).toBe('session.shareImage.checkbox.earlier');
+    renderPane(300);
+    if (event === 'content') {
+      notifyLayout();
+      await settle();
+    }
+    firstHeight = 860;
+    if (event === 'layout') notifyLayout();
+    else act(() => viewportHarness.list.onContentSizeChange(680, 2640));
+    await settle();
+    act(() => sticky()!.click());
+    expect(shareSelectionStore.getSelectedIds()).toEqual(['later']);
+  } finally {
+    act(() => root.unmount());
+    shareSelectionStore.exit();
+    viewportHarness.measureList = undefined;
+    vi.useRealTimers();
+    Platform.OS = originalPlatform;
+  }
 });
 
 it.each([
