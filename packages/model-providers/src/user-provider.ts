@@ -656,13 +656,21 @@ export function buildUserProvider(
             defaultEffort: publishedPlanModel.reasoningDefaultEffort,
           }))
         : undefined;
+      const interfaceDefaults = m.selectedInterface?.defaults;
+      const publishedContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax;
+      const planFallback = planMetadata?.contextWindow !== undefined &&
+        publishedPlanDefaults?.contextWindow === undefined &&
+        interfaceDefaults?.contextWindow === undefined &&
+        publishedContextMax !== undefined && publishedContextMax < planMetadata.contextWindow
+        ? { ...planMetadata, contextWindow: publishedContextMax }
+        : planMetadata;
       const defaults = imported || catalogDefaults || presetDefaults || openAiSpecialized || planMetadata
         ? mergeModelMetadata(
             openAiSpecialized,
             imported && !imported.inheritedFrom ? providerModelMetadata(imported) : exactRelayDefaults,
             catalogDefaults,
             baseDefaults?.mode === 'realtime' ? { modalities: baseDefaults.modalities } : undefined,
-            planMetadata,
+            planFallback,
             planMetadata ? publishedPlanDefaults : presetDefaults,
           )
         : undefined;

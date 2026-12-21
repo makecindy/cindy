@@ -5,6 +5,7 @@ import {
   BUNDLED_CATALOG,
   buildUserProvider,
   mergeWithBundled,
+  parseCatalog,
   providerPresetOAuth,
   providerPresetOAuthRuntimes,
   type AgentKind,
@@ -132,6 +133,17 @@ describe('active-catalog discovered augment', () => {
           contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
         });
       }
+      const ceilingOnly = parseCatalog({
+        ...published,
+        presets: [{ ...preset, runtimes: { 'claude-code': {
+          ...runtimes['claude-code']!,
+          models: [{ id, name: id, discoveredMetadata: { contextWindowMax: 262_144 } }],
+        } } }],
+      });
+      setActiveCatalog(mergeWithBundled(ceilingOnly), { authorityCatalog: ceilingOnly });
+      expect(projected()['claude-code']![0]).toMatchObject({
+        contextWindow: 262_144, contextWindowMax: 262_144,
+      });
       setActiveCatalog(BUNDLED_CATALOG);
       assertOffline();
     } finally {
