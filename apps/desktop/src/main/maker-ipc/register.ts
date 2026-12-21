@@ -1870,7 +1870,7 @@ import {
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
-import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
+import { modelGroupSessionStart, resolveDesktopModelGroupLocationName } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource, recoveryContext } from '../model-groups/recoveryPick.js';
 import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
@@ -12912,6 +12912,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
         assertOwnerCurrent,
+        modelGroupNoteText: {
+          t: key => t(key),
+          locale: () => getResolvedMainLocale(),
+          locationName: id => resolveDesktopModelGroupLocationName(id),
+        },
         getExistingSession: async (sessionId) => {
           const row = await getSessionRowSnapshotStrict(sessionId);
           return row ? { id: sessionId, ...row, turnElapsedMs: null, imAttached: false } : null;
