@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
-import type { BuiltinRefreshableProviderId } from '../../../shared/providerModelRefresh.js';
-
 import {
   createAppFocusAutoRefreshTracker,
   createBackgroundCatalogCheckScheduler,
@@ -45,6 +43,21 @@ describe('provider model auto-refresh coordinator', () => {
     });
     await coordinator.requestAutoRefresh('startup');
     expect(refreshProvider).toHaveBeenCalledExactlyOnceWith(kind);
+  });
+
+  it('refreshes a connected standalone Codex account during automatic refresh', async () => {
+    const refreshProvider = vi.fn(async (_providerId: string) => undefined);
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [view('openai-example', true, 'user')],
+      isCodexAccountProvider: providerId => providerId === 'openai-example',
+      refreshProvider,
+      now: () => 1_000,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+
+    await coordinator.requestAutoRefresh('model-selector-open');
+
+    expect(refreshProvider).toHaveBeenCalledExactlyOnceWith('openai-example');
   });
 
   it('refreshes the public image catalog before manual OpenAI discovery', async () => {
@@ -121,7 +134,7 @@ describe('provider model auto-refresh coordinator', () => {
   it('refreshes only connected built-ins and applies a per-provider cooldown', async () => {
     let now = 1_000;
     const refreshProvider =
-      vi.fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>();
+      vi.fn<(providerId: string) => Promise<void>>();
     refreshProvider.mockResolvedValue(undefined);
     const listProviders = vi.fn(async (_options: { allowSideEffects: true }) => [
       view('xd', true),
@@ -157,7 +170,7 @@ describe('provider model auto-refresh coordinator', () => {
   it('network recovery retries only failed sources at once and keeps healthy ones on cooldown', async () => {
     let now = 1_000;
     let offline = true;
-    const refreshProvider = vi.fn(async (id: BuiltinRefreshableProviderId) => {
+    const refreshProvider = vi.fn(async (id: string) => {
       if (offline && id === 'openai') throw new Error('offline');
     });
     const refreshCatalog = vi.fn(async () => {
@@ -211,7 +224,7 @@ describe('provider model auto-refresh coordinator', () => {
   });
 
   it('honors an explicit provider filter without waiting on unrelated sources', async () => {
-    const refreshProvider = vi.fn(async (_providerId: BuiltinRefreshableProviderId) => {});
+    const refreshProvider = vi.fn(async (_providerId: string) => {});
     const coordinator = createProviderModelRefreshCoordinator({
       listProviders: async () => [
         view('xd', true),
@@ -263,7 +276,7 @@ describe('provider model auto-refresh coordinator', () => {
     let scope = 1;
     const first = deferred();
     const refreshProvider = vi
-      .fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>()
+      .fn<(providerId: string) => Promise<void>>()
       .mockReturnValueOnce(first.promise)
       .mockResolvedValue(undefined);
     const coordinator = createProviderModelRefreshCoordinator({
@@ -292,7 +305,7 @@ describe('provider model auto-refresh coordinator', () => {
   it('lets the startup trigger bypass the cooldown so a first run is not stuck on a stale snapshot', async () => {
     const now = 1_000;
     const refreshProvider =
-      vi.fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>();
+      vi.fn<(providerId: string) => Promise<void>>();
     refreshProvider.mockResolvedValue(undefined);
     const coordinator = createProviderModelRefreshCoordinator({
       listProviders: async () => [view('openai', true), view('xd', true)],
@@ -319,7 +332,7 @@ describe('provider model auto-refresh coordinator', () => {
   it('still merges concurrent startup work instead of spawning one refresh per trigger', async () => {
     const first = deferred();
     const refreshProvider = vi
-      .fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>()
+      .fn<(providerId: string) => Promise<void>>()
       .mockReturnValueOnce(first.promise)
       .mockResolvedValue(undefined);
     const coordinator = createProviderModelRefreshCoordinator({
@@ -342,7 +355,7 @@ describe('provider model auto-refresh coordinator', () => {
   it('forced startup 撞上非强制在途时排在它后面真跑一次,而不是合并进去', async () => {
     const first = deferred();
     const refreshProvider = vi
-      .fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>()
+      .fn<(providerId: string) => Promise<void>>()
       .mockReturnValueOnce(first.promise)
       .mockResolvedValue(undefined);
     const coordinator = createProviderModelRefreshCoordinator({
@@ -366,7 +379,7 @@ describe('provider model auto-refresh coordinator', () => {
   it('前一次强制在途时,后来的强制请求照常合并(同语义不重复 spawn)', async () => {
     const first = deferred();
     const refreshProvider = vi
-      .fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>()
+      .fn<(providerId: string) => Promise<void>>()
       .mockReturnValueOnce(first.promise)
       .mockResolvedValue(undefined);
     const coordinator = createProviderModelRefreshCoordinator({
@@ -387,7 +400,7 @@ describe('provider model auto-refresh coordinator', () => {
   it('非强制在途失败时,排队的强制请求仍会跑', async () => {
     const first = deferred();
     const refreshProvider = vi
-      .fn<(providerId: BuiltinRefreshableProviderId) => Promise<void>>()
+      .fn<(providerId: string) => Promise<void>>()
       .mockReturnValueOnce(first.promise)
       .mockResolvedValue(undefined);
     const coordinator = createProviderModelRefreshCoordinator({

@@ -28,7 +28,8 @@ export interface BackgroundCatalogCheckOutcome {
 
 export interface ProviderModelAutoRefreshDeps {
   listProviders(options: { allowSideEffects: true }): Promise<ProviderView[]>;
-  refreshProvider(providerId: BuiltinRefreshableProviderId): Promise<void>;
+  refreshProvider(providerId: string): Promise<void>;
+  isCodexAccountProvider?: (providerId: string) => boolean;
   refreshCatalog?: () => Promise<CatalogRefreshOutcome>;
   getScopeKey?: () => string | number;
   now(): number;
@@ -55,7 +56,7 @@ export function createProviderModelRefreshCoordinator(
   failureCooldownMs = PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS,
 ): ProviderModelRefreshCoordinator {
   const inFlight = new Map<
-    BuiltinRefreshableProviderId,
+    string,
     {
       promise: Promise<void>;
       scopeGeneration: number;
@@ -63,10 +64,10 @@ export function createProviderModelRefreshCoordinator(
       forced: boolean;
     }
   >();
-  const forcedFollowUp = new Map<BuiltinRefreshableProviderId, Promise<void>>();
-  const lastAttemptAt = new Map<BuiltinRefreshableProviderId, number>();
-  const lastFailureAt = new Map<BuiltinRefreshableProviderId, number>();
-  const providerGenerations = new Map<BuiltinRefreshableProviderId, number>();
+  const forcedFollowUp = new Map<string, Promise<void>>();
+  const lastAttemptAt = new Map<string, number>();
+  const lastFailureAt = new Map<string, number>();
+  const providerGenerations = new Map<string, number>();
   let catalogInflight: { promise: Promise<boolean>; scopeGeneration: number } | null = null;
   let catalogLastAttemptAt: number | undefined;
   let catalogLastFailureAt: number | undefined;
@@ -204,20 +205,24 @@ export function createProviderModelRefreshCoordinator(
     const catalogChanged = catalogRefresh ? await catalogRefresh : false;
     execution?.assertCurrent();
     syncScope();
-    const connectedIds = new Set<BuiltinRefreshableProviderId>();
+    const connectedIds = new Set<string>();
     for (const provider of providers) {
       const subscription = provider.subscriptionAccountPool ?? provider.subscriptionPool;
       const refreshId = subscription ?? provider.id;
+      const isStandaloneCodex = provider.source === 'user' && deps.isCodexAccountProvider?.(provider.id) === true;
       if (
-        (provider.source === 'builtin' || subscription === 'anthropic' || subscription === 'openai') &&
+        (provider.source === 'builtin' || subscription === 'anthropic' || subscription === 'openai' || isStandaloneCodex) &&
         provider.connected &&
-        isBuiltinRefreshableProviderId(refreshId)
+        (isBuiltinRefreshableProviderId(refreshId) || isStandaloneCodex)
       ) {
         connectedIds.add(refreshId);
       }
     }
 
-    const requestedIds = providerIds ?? BUILTIN_REFRESHABLE_PROVIDER_IDS;
+    const requestedIds: readonly string[] = providerIds ?? [
+      ...BUILTIN_REFRESHABLE_PROVIDER_IDS,
+      ...[...connectedIds].filter((id) => !isBuiltinRefreshableProviderId(id)),
+    ];
     const ids = requestedIds.filter((id) => connectedIds.has(id));
     const force = isForcedProviderModelAutoRefreshTrigger(trigger) || catalogChanged;
     const retryFailed = isFailureRetryProviderModelAutoRefreshTrigger(trigger);
@@ -239,7 +244,7 @@ export function createProviderModelRefreshCoordinator(
   }
 
   function refresh(
-    providerId: BuiltinRefreshableProviderId,
+    providerId: string,
     force: boolean,
     bypassJoin = false,
     retryFailed = false,
