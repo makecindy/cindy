@@ -35,6 +35,7 @@ const {
   mcpListToolsMock,
   transportCloseMock,
   transportCtorMock,
+  resolveCuaMcpArgsMock,
   resolveDesktopOutboundProxyMock,
 } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
@@ -46,6 +47,7 @@ const {
   mcpListToolsMock: vi.fn(),
   transportCloseMock: vi.fn(),
   transportCtorMock: vi.fn(),
+  resolveCuaMcpArgsMock: vi.fn(async () => ['mcp']),
   resolveDesktopOutboundProxyMock: vi.fn(),
 }));
 
@@ -88,6 +90,8 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawn: spawnMock,
   execFile: vi.fn(),
 }));
+
+vi.mock('../computer-mcp-args.js', () => ({ resolveCuaMcpArgs: resolveCuaMcpArgsMock }));
 
 vi.mock('node:fs', async () => {
   const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -2940,6 +2944,24 @@ describe('computer mcp integration', () => {
     } finally { finish?.(); human.release(); }
   });
 
+  it('does not start the driver after a session closes during MCP argument probing', async () => {
+    const probe = createDeferred<string[]>();
+    const started = createDeferred<void>();
+    resolveCuaMcpArgsMock.mockImplementationOnce(() => {
+      started.resolve();
+      return probe.promise;
+    });
+    const sessionId = 'closed-during-mcp-probe';
+    const call = callComputerDriverTool('list_windows', {}, { sessionId });
+    await started.promise;
+    const closing = cleanupComputerDriverSession(sessionId);
+    probe.resolve(['mcp', '--legacy-mcp']);
+    await expect(call).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+    await closing;
+    expect(transportCtorMock).not.toHaveBeenCalled();
+    expect(mcpCallToolMock).not.toHaveBeenCalled();
+  });
+
   it.each(['connect', 'tools/list'] as const)('cancels the caller during %s without interrupting shared startup', async (phase) => {
     mcpCallToolMock.mockResolvedValue({ structuredContent: { width: 1920, height: 1080 } });
     let finish!: () => void;
@@ -3164,6 +3186,7 @@ describe('computer mcp integration', () => {
   });
 
   it('starts a fresh driver session for the next call once the driver process exits', async () => {
+    resolveCuaMcpArgsMock.mockResolvedValueOnce(['mcp']).mockResolvedValueOnce(['mcp', '--legacy-mcp']);
     mcpCallToolMock.mockResolvedValue({ structuredContent: { ok: true } });
     await callComputerDriverTool('get_screen_size', {}, { sessionId: 'driver-exited' });
     const closedClient = vi.mocked(Client).mock.results.at(-1)?.value as { onclose?: () => void };
@@ -3172,6 +3195,9 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls.some(([call]) => call.name === 'end_session')).toBe(false);
     await callComputerDriverTool('click', { pid: 123, window_id: 7, x: 10, y: 20 }, { sessionId: 'driver-exited' });
     expect(mcpConnectMock).toHaveBeenCalledTimes(2);
+    expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+      ['mcp'], ['mcp', '--legacy-mcp'],
+    ]);
   });
 
   it('rotates the driver session and retries once when cua-driver returns Not connected as an error result', async () => {

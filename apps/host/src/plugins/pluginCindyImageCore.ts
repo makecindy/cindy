@@ -68,15 +68,19 @@ export interface HostPluginCindyImagePorts {
 export type HostPluginImageCatalogSources = Omit<CindyMediaCatalogPorts,
   'imageReadiness' | 'videoAliases' | 'isVideoProviderReady'>;
 
-export function hostPluginImageCatalog(
-  sources: HostPluginImageCatalogSources,
-): Pick<HostPluginCindyImagePorts, 'config' | 'gatewayModelIds'> {
-  const gatewayOnly: CindyMediaCatalogPorts = {
+export function hostGatewayOnlyCatalogPorts(sources: HostPluginImageCatalogSources): CindyMediaCatalogPorts {
+  return {
     ...sources,
     imageReadiness: () => null,
     videoAliases: () => null,
     isVideoProviderReady: () => false,
   };
+}
+
+export function hostPluginImageCatalog(
+  sources: HostPluginImageCatalogSources,
+): Pick<HostPluginCindyImagePorts, 'config' | 'gatewayModelIds'> {
+  const gatewayOnly = hostGatewayOnlyCatalogPorts(sources);
   return {
     config: action => readCindyMediaCatalogConfig(gatewayOnly, 'image', action),
     gatewayModelIds: () => [
