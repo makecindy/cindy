@@ -1479,6 +1479,42 @@ it('sanitizes custom route note on mobile and includes flattened note in hostMod
   expect(hint).toContain('复杂架构设计 疑难排障');
 });
 
+it('uses unnumbered fallback text for Android switch offers without a known computer name', () => {
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    key === 'models.modelGroups.sourceOnDevice'
+      ? `${values?.provider} · ${values?.device}`
+      : key === 'devices.cloudCompanion.unknownDevice' ? '未命名电脑' : key) as never;
+  const offer = { modelName: 'M2', sourceName: '备用来源', agentDeviceId: 'backup' };
+  for (const name of ['未命名电脑 (2)', '另一台电脑 (3)', 'Unnamed computer (2)', 'backup', '  ', undefined]) {
+    const sources = {
+      requireKnownDeviceName: true,
+      extraCatalogs: [{ deviceId: 'backup', name }],
+      devices: [{ deviceId: 'primary', name: '另一台电脑' }, { deviceId: 'backup', name: '未命名电脑' }],
+    };
+    expect(formatHostModelGroupSwitchOfferModel(offer, t, (deviceId) =>
+      resolveHostModelGroupLocationName(deviceId, sources, t))).toBe('M2 · 备用来源 · 未命名电脑');
+  }
+});
+
+it('skips placeholders in source order and keeps numbered real names on Android switch offers', () => {
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    key === 'providerShare.picker.shareName' ? `Shared by ${values?.owner}` : key) as never;
+  const sources = {
+    requireKnownDeviceName: true,
+    remoteAgentCatalogs: [{ deviceId: 'backup', name: '未命名电脑 (2)' }],
+    extraCatalogs: [{ deviceId: 'backup', name: 'Studio (2)' }],
+    remotePluginEngines: [{ deviceId: 'backup', deviceName: 'Another computer (2)' }],
+    devices: [{ deviceId: 'backup', name: 'Office' }],
+  };
+  expect(resolveHostModelGroupLocationName('backup', sources, t)).toBe('Studio (2)');
+  expect(resolveHostModelGroupLocationName('backup', { ...sources, extraCatalogs: [] }, t)).toBe('Office');
+  expect(resolveHostModelGroupLocationName('share:s1', {
+    requireKnownDeviceName: true,
+    remotePluginEngines: [{ deviceId: 'share:s1', deviceName: '未命名电脑 (3)' }],
+    cachedShares: [{ agentDeviceId: 'share:s1', ownerName: 'Alice' }],
+  }, t)).toBe('Shared by Alice');
+});
+
 it('formats mobile switch-offer labels with remote computer or share location names', () => {
   const t = ((key: string, values?: Record<string, unknown>) =>
     key === 'models.modelGroups.sourceOnDevice'
