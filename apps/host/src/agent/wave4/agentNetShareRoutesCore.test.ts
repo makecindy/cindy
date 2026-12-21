@@ -235,6 +235,20 @@ test('a plain-HTTP guest route without a member is still refused as unreadable',
   assert.throws(() => f.open().routes('shared-task'), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
 });
 
+test('a plain-HTTP guest or retired route is refused on write, so the vault stays readable', t => {
+  const f = fixture({ member: () => relayMember });
+  t.after(f.cleanup);
+  const routes = f.open();
+  routes.remember({ ...relayRoute, kind: 'shared-task', resourceId: 'task-1' });
+  const before = fs.readFileSync(f.file(3), 'utf8');
+  const guest = { ...relayRoute, kind: 'shared-task' as const, resourceId: 'task-2', guest: true as const };
+  assert.throws(() => routes.remember(guest), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+  assert.throws(() => routes.remember({ ...guest, guest: undefined, retired: true }), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+  assert.throws(() => routes.rememberGuest({ ...relayRoute, resourceId: 'share-9' }), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+  assert.equal(fs.readFileSync(f.file(3), 'utf8'), before);
+  assert.deepEqual(f.open().routes('shared-task').map(route => route.resourceId), ['task-1']);
+});
+
 test('joining a share hosted on another relay of this account is refused before any request', async t => {
   const owned: string[] = [];
   const f = fixture({ ownsPrivateRelay: route => { owned.push(route.networkId); return route.networkId === 'private:relay-a'; } });

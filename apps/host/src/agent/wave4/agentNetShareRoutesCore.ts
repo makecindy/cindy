@@ -76,8 +76,8 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     return validSharingRoute(route, () => !route.guest && !route.retired);
   }
   function guardRoute(route: AgentNetSharingRoute) {
-    if (validSharingRoute(route, () => Boolean(pinnedMember(route)))) return;
-    throw new Error(readableRoute(route) ? 'AGENT_NET_SHARING_MEMBER_UNAVAILABLE' : 'AGENT_NET_SHARING_VAULT_UNREADABLE');
+    if (!readableRoute(route)) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+    if (!validSharingRoute(route, () => Boolean(pinnedMember(route)))) throw new Error('AGENT_NET_SHARING_MEMBER_UNAVAILABLE');
   }
   function ownsRoute(route: AgentNetSharingRoute) {
     const host = { ...route, memberId: undefined, seed: undefined, guest: undefined };
