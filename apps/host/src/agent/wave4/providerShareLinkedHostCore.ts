@@ -6,7 +6,7 @@ import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import {
   LINKED_SHARES_LIMITS, findHostedGuest, fitHostedVaultBudget, hostedGuestKey, linkedVaultValid, nextHostedGuestAt,
-  withHostedGuest, withPendingUnlink, withoutHostedGuests,
+  sameLinkedRoute, withHostedGuest, withPendingUnlink, withoutHostedGuests,
   type HostedGuest, type HostedLink, type LinkRoute, type LinkedGuestRef, type LinkedSharesVault,
 } from '../../../../desktop/src/main/device-link/agentNetLinkedSharesVaultCore.js';
 import {
@@ -22,6 +22,10 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   concurrent: '落盘前重读密文，与上次读到或写出的不一致（桌面同时写过）就丢弃整份状态并报 AGENT_NET_LINKED_SHARES_CHANGED，不覆盖。',
   invalidate: '来宾重新登记（换钥）、被淘汰、被撤回，以及分享进入待解绑时，都调用执行委托（6c-3）的 invalidate，让之前捕获的授权失效。',
   superseded: '登记请求发出前记下撤回序号；服务器答复时这个来宾已被撤回、或这个分享已进入待解绑，就丢弃这次答复、不写回来宾，返回 link-failed，来宾需要重新发起登记。',
+  grantless: '调用方拿不到写权时传 null，apply 只改内存、不落盘，也不在这里重新捕获写权；只有落盘本身失败才算没保存。',
+  retry: 'reconcile 只要还有待解绑没推进（落盘失败、没有写权、没有成员客户端或服务器失败），就返回下一次可推进的时间（至多 unlinkRetryMs 后），不返回 null；属主换了才返回 null。',
+  route: '来宾换到新路由登记时，同一分享在旧路由下的其他来宾随之移除，也调用 invalidate 让它们之前捕获的授权失效。',
+  admission: '准入记活跃时落盘若发现存储已被改过而退场旧状态，这次准入改用重新读出的存储再判一次（不再记活跃），不凭旧状态放行。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
 } as const;
 
@@ -164,10 +168,11 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     tombstones.delete(s.store.id);
   }
 
-  function apply(s: State, vault: LinkedSharesVault, label: string, grant?: Grant | null) {
+  function apply(s: State, vault: LinkedSharesVault, label: string, grant: Grant | null) {
     s.vault = vault;
+    if (!grant) return false;
     try {
-      persist(s, grant ?? sources.authority.capture());
+      persist(s, grant);
       return true;
     } catch (error) {
       if ((error as Error | null)?.message !== 'AGENT_NET_OWNER_CHANGED') sources.log.warn(`could not save ${label}: ${String(error)}`);
@@ -234,6 +239,9 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     }
     guard(s);
     const guest = { shareId: peer.shareId, memberId: peer.memberId, deviceId: peer.deviceId };
+    const prior = s.vault.hosted.find(h => h.shareId === peer.shareId);
+    const moved = prior && !sameLinkedRoute(prior.route, route)
+      ? prior.guests.filter(g => !(g.memberId === guest.memberId && g.deviceId === guest.deviceId)) : [];
     if ((withdrawnAt.get(hostedGuestKey(peer.shareId, guest)) ?? 0) > since || (withdrawnAt.get(shareMark(peer.shareId)) ?? 0) > since) {
       sources.log.warn(`linking share ${short(peer.shareId)} superseded by a revocation; dropping`);
       return { unavailable: 'link-failed' };
@@ -252,6 +260,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
       throw error;
     }
     invalidate([guest]);
+    invalidate(moved.map(g => ({ shareId: peer.shareId, memberId: g.memberId, deviceId: g.deviceId })));
     invalidate(merged.evicted.map(g => ({ shareId: peer.shareId, memberId: g.memberId, deviceId: g.deviceId })));
     invalidate(fitted.evicted.map(e => ({ shareId: e.shareId, memberId: e.guest.memberId, deviceId: e.guest.deviceId })));
     if (merged.evicted.length + fitted.evicted.length > 0) {
@@ -288,6 +297,10 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
   }
 
   function admission(request: DelegationRequest): boolean | null {
+    return admit(request, true);
+  }
+
+  function admit(request: DelegationRequest, record: boolean): boolean | null {
     if (request.kind !== 'provider-share') return null;
     const s = tryOpen();
     if (!s) return null;
@@ -301,8 +314,9 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     const guest = findHostedGuest(hosted, { memberId: request.scope.memberId, guestDeviceId: request.guestDeviceId,
       guestSigningKey: request.guestSigningKey, guestTransportKey: request.guestTransportKey });
     if (!guest) return false;
+    if (!record) return true;
     touch(s, hosted.shareId, guest);
-    return true;
+    return state === s ? true : admit(request, false);
   }
 
   async function withdraw(key: string, grant: Grant, targets: LinkedGuestRef[]) {
@@ -356,6 +370,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     if (!s) return { nextAt: null };
     let grant: Grant | null = null;
     try { grant = sources.authority.capture(); } catch { grant = null; }
+    const later = () => state === s && s.vault.hosted.some(h => h.pendingUnlink) ? now() + LINKED_SHARES_LIMITS.unlinkRetryMs : null;
     const pending = withPendingUnlink(s.vault, owned);
     if (pending) {
       for (const shareId of pending.marked) {
@@ -363,10 +378,10 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
         withdrawnAt.set(shareMark(shareId), ++withdrawals);
       }
       for (const h of s.vault.hosted) if (!owned.has(h.shareId)) sources.executors.invalidate(h.shareId);
-      if (!apply(s, { ...s.vault, hosted: pending.hosted }, 'linked share cleanup', grant)) return { nextAt: null };
+      if (!apply(s, { ...s.vault, hosted: pending.hosted }, 'linked share cleanup', grant)) return { nextAt: later() };
     }
     const api = hostMember();
-    if (!api || !grant) return { nextAt: null };
+    if (!api || !grant) return { nextAt: later() };
     const at = now();
     const work: Promise<void>[] = [];
     let nextAt: number | null = null;
