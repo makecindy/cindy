@@ -368,6 +368,15 @@ export function createTaskCopySource(input: {
               owner, record: pending(), settlement: peer, cancel: action.action === 'cancel', retry: action.action === 'retry',
               signal: grant.signal,
               check: pending, publish, finishMove,
+              beforeResend: expected.move ? async () => {
+                const member = members[0];
+                checkMoveSource(member);
+                await recheck();
+                await assertUnbound(db.client, id, pending);
+                if (await moveRevision(db.client, source.profile, member, pending, expected.id) !== expected.peerMove) changed();
+                if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
+                guard();
+              } : undefined,
             });
           } catch (error) {
             if (!peerGone(error)) throw error;

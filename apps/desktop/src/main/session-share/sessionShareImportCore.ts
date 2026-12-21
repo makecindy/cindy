@@ -1685,7 +1685,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 agentMeta: JSON.stringify({ taskMove: { direction: 'in', from: '', to: '' } }),
                 toolUseId: null,
                 agentKind: 'acp',
-                createdAt: Math.max(Date.now(), ...dbMessages.map((row) => row.createdAt + 1)),
+                createdAt: dbMessages.reduce((max, row) => Math.max(max, row.createdAt + 1), Date.now()),
                 rewindAt: null,
               });
             }

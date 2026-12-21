@@ -52,7 +52,7 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
   const { link, peer } = captured;
   return {
     ...captured,
-    async settle(cancel: boolean, check: () => void, expected: OutgoingCopy, resend?: TaskMigrationRequest) {
+    async settle(cancel: boolean, check: () => void, expected: OutgoingCopy, resend?: TaskMigrationRequest, beforeResend?: () => Promise<void>) {
       const preSend = () => { check(); captured.writable(); };
       const { id, sessionId: sourceSessionId, sourceDeviceId } = record;
       if (expected.id !== id || expected.sessionId !== sourceSessionId || expected.targetDeviceId !== peer) conflict();
@@ -81,6 +81,8 @@ export function captureTaskSettlement(record: OutgoingCopy, current: () => TaskC
       else if (!cancel && !stage && resend) {
         if (resend.action !== 'receive' || resend.id !== id || resend.sourceSessionId !== sourceSessionId ||
             copyDigest(resend) !== expected.peerCopyDigest) conflict();
+        preSend();
+        await beforeResend?.();
         preSend();
         await link.invokeTaskMigration(peer, TASK_MIGRATION_CHANNEL, [resend], { preSend });
         stage = await query('receipt');

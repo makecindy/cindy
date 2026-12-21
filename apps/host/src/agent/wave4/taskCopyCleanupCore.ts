@@ -73,6 +73,7 @@ export async function settleTaskCopy(input: {
   owner: string; record: PendingCopy; settlement: TaskSettlement;
   cancel: boolean; retry?: boolean; signal: AbortSignal; check(): void; publish(record: OutgoingCopy): void;
   finishMove?(record: OutgoingCopy, check: () => void): Promise<void>;
+  beforeResend?(): Promise<void>;
 }): Promise<OutgoingCopy> {
   const { record, settlement, owner, signal } = input;
   const preSend = () => {
@@ -85,7 +86,7 @@ export async function settleTaskCopy(input: {
   if (!plan && (record.peerCopyDigest !== undefined || record.move)) invalid();
   if (plan && settlement.peer !== record.targetDeviceId) invalid();
   const resend = input.retry && !input.cancel && plan && !plan.outcome ? plan.receive : undefined;
-  const stage = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend);
+  const stage = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
   preSend();
   if (plan) {
     if ((plan.outcome && plan.outcome !== stage) || (Array.isArray(plan.files) && stage !== 'cancelled')) invalid();

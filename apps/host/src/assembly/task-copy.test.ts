@@ -32,7 +32,7 @@ function fakePeer() {
   const providerId = acpProviderIdForHarness('example:agent');
   const stored = new Map<string, Buffer>();
   const state = {
-    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, failAfterFinish: 0, providers: [providerId], plan: {},
+    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {},
     onUpload: undefined as (() => void) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
   };
@@ -54,6 +54,7 @@ function fakePeer() {
       if (request.action === 'preflight') return ok(state.plan);
       if (request.action === 'receive') {
         assert.equal(state.cancelled, false);
+        if (state.dropReceive) throw new Error('MIGRATION_TARGET_UNREACHABLE');
         state.received = request;
         state.bytes = { session: join(request.files.session), workspace: join(request.files.workspace), manifest: join(request.files.manifest) };
         if (state.loseReceive) throw new Error('MIGRATION_TARGET_UNREACHABLE');
@@ -65,6 +66,7 @@ function fakePeer() {
         return ok({ ...(stage && { stage }), handoff: {
           id: request.id, sourceDeviceId: 'self', sourceSessionId: request.sourceSessionId,
           ...(stage === 'active' && { digest: state.digest || copyDigest(state.received!) }),
+          ...(stage === 'active' && JSON.parse(state.bytes!.manifest.toString('utf8')).move && { move: true }),
         } });
       }
       return assert.fail('unexpected ' + request.action);
@@ -538,4 +540,50 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   f.busy.delete('task');
   assert.deepEqual([f.remote.uploads, f.remote.calls.includes('preflight'), f.record()], [0, false, null]);
   assert.deepEqual((await f.open()(null, { action: 'move-info', sessionId: 'task' })).moveInfo, { running: false, bindings: [] });
+});
+
+async function interruptedMove(t: TestContext) {
+  const f = await copyFixture(t);
+  f.remote.plan = { peerCopy: 1, peerMove: 1 };
+  f.remote.dropReceive = true;
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  assert.equal(f.record()!.stage, 'transferring');
+  assert.equal(f.remote.received, undefined);
+  f.remote.dropReceive = false;
+  const retry = async () => {
+    const call = f.open();
+    await call(null, { action: 'status', sessionId: 'task' });
+    return call(null, { action: 'retry', sessionId: 'task' });
+  };
+  return { ...f, retry };
+}
+
+test('Host rechecks bindings before resending an interrupted move, and resends only once they are gone', async t => {
+  const f = await interruptedMove(t);
+  f.raw.prepare("INSERT INTO schedules (id, target_session_id, status) VALUES ('schedule', 'task', 'paused')").run();
+  await assert.rejects(f.retry(), /MIGRATION_TASK_BOUND/);
+  assert.equal(f.remote.received, undefined);
+  assert.equal(f.record()!.stage, 'transferring');
+  f.raw.prepare("UPDATE schedules SET status = 'expired'").run();
+  f.raw.prepare("INSERT INTO session_goals (session_id, status) VALUES ('task', 'active')").run();
+  await assert.rejects(f.retry(), /MIGRATION_TASK_BOUND/);
+  assert.equal(f.remote.received, undefined);
+  f.raw.prepare("UPDATE session_goals SET status = 'complete'").run();
+  assert.equal((await f.retry()).stage, 'complete');
+  assert.equal(f.remote.calls.filter(call => call === 'receive').length, 2);
+  assert.equal(f.record()!.finalized, true);
+});
+
+test('Host keeps an interrupted move here when its source changed before the receive was resent', async t => {
+  const f = await interruptedMove(t);
+  f.raw.prepare('INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(randomUUID(), 'task', randomUUID(), 'user', JSON.stringify('later'), 2);
+  await assert.rejects(f.retry(), /MIGRATION_WORKSPACE_CHANGED/);
+  assert.equal(f.remote.received, undefined);
+  const call = f.open();
+  await call(null, { action: 'status', sessionId: 'task' });
+  assert.equal((await call(null, { action: 'cancel', sessionId: 'task' })).stage, 'cancelled');
+  assert.equal(f.remote.received, undefined);
+  assert.equal(f.record()!.finalized, undefined);
+  assert.equal((f.raw.prepare("SELECT COUNT(*) AS n FROM messages WHERE session_id = 'task' AND client_id LIKE 'task-move:%'").get() as { n: number }).n, 0);
 });
