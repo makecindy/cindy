@@ -101,6 +101,7 @@ export class GhostTaskEventIndex {
       ? (event.state.activity as { turnGeneration: number }).turnGeneration
       : undefined;
     const isSharedGuest = sharedGuest
+      || event.sharedGuest === true
       || isSharedGuestTurnEvent(
         event.sessionId,
         stateTurnGeneration !== undefined ? { sessionTurnGeneration: stateTurnGeneration } : undefined,

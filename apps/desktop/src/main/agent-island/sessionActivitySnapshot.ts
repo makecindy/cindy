@@ -34,6 +34,7 @@ export function toSessionActivity(s: AgentIslandSessionSnapshot): AgentIslandSes
       livePhase: s.phase,
       startedAtMs: s.startedAt,
       lastActivityAtMs: s.lastActivityAt,
+      ...(s.turnGeneration !== undefined ? { turnGeneration: s.turnGeneration } : {}),
       currentActionSummary: safeSessionActionSummary(s),
       interactionKind: s.interactionKind,
       attention: s.attention,

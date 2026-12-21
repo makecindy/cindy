@@ -50,6 +50,7 @@ export interface AgentIslandSessionSnapshot {
   activityLines: AgentIslandActivityLine[];
   startedAt: number;
   lastActivityAt: number;
+  turnGeneration?: number;
   errorOccurredAt?: number;
 }
 

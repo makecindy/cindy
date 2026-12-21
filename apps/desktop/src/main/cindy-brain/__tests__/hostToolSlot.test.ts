@@ -45,6 +45,8 @@ import { GhostPipeDispatcher } from '../pipeDispatcher.js';
 import { GhostNodeRuntimeBroker, type NodeWorkerProcess } from '../nodeRuntimeBroker.js';
 import { GhostSubscriptionGateway } from '../subscriptionGateway.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
+import { applyAgentIslandEvent, buildAllSessionActivitySnapshots, createAgentIslandState } from '../../agent-island/state.js';
+import { toSessionActivity } from '../../agent-island/sessionActivitySnapshot.js';
 import { createRuntimePluginInputHooks } from '../../maker-ipc/runtimePluginTaskBindings.js';
 import { isSharedGuestTurnActive, markSharedGuestSteer, wasSharedGuestTurn, withSharedGuestInput, withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
@@ -1413,6 +1415,89 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
     expect(code(await sendGroup('from terminal task-state guest notification'))).toBe('PERMISSION_DENIED');
     gateway.onRuntimeState('dashboard', 'crashed');
 
+    const islandState = createAgentIslandState();
+    let steeredGen = 1;
+    let steeredTerminal: { generation: number; kind: 'none' | 'done' } = { generation: 0, kind: 'none' };
+    const steeredListeners = new Set<(event: unknown) => void>();
+    const steeredSession = {
+      id: 'steered-task-state-session',
+      instanceId: 'inst-steered-state',
+      getStatus: () => 'active' as const,
+      getTurnGeneration: () => steeredGen,
+      getObservedCurrentTurnTerminal: () => steeredTerminal,
+      onEvent: (listener: (event: unknown) => void) => { steeredListeners.add(listener); return () => steeredListeners.delete(listener); },
+    };
+    const runningEvent = {
+      type: 'status' as const,
+      source: 'codex' as const,
+      sessionInstanceId: 'inst-steered-state',
+      sessionTurnGeneration: steeredGen,
+      data: { isRunning: true, status: 'running' },
+    };
+    applyAgentIslandEvent(islandState, { sessionId: 'steered-task-state-session', agentKind: 'codex' }, runningEvent as never, 1_000);
+    const releaseSteered = markSharedGuestSteer(steeredSession as never);
+    const doneEvent = {
+      type: 'done' as const,
+      source: 'codex' as const,
+      sessionInstanceId: 'inst-steered-state',
+      sessionTurnGeneration: steeredGen,
+      data: {},
+    };
+    steeredTerminal = { generation: steeredGen, kind: 'done' };
+    for (const listener of [...steeredListeners]) listener(doneEvent);
+    releaseSteered();
+    expect(isSharedGuestTurnActive('steered-task-state-session')).toBe(false);
+    applyAgentIslandEvent(islandState, { sessionId: 'steered-task-state-session', agentKind: 'codex' }, doneEvent as never, 2_000);
+    const projectedTerminal = buildAllSessionActivitySnapshots(islandState, 2_000)
+      .map(toSessionActivity)
+      .find(item => item.sessionId === 'steered-task-state-session');
+    expect(projectedTerminal?.turnGeneration).toBe(steeredGen);
+    eventIndex.publish({
+      kind: 'state',
+      sessionId: 'steered-task-state-session',
+      state: { activity: projectedTerminal },
+    }, ownerStamp, () => gateway);
+    expect(code(await sendGroup('from real toSessionActivity terminal task-state after guest steer'))).toBe('PERMISSION_DENIED');
+    gateway.onRuntimeState('dashboard', 'off');
+
+    eventIndex.publish({
+      kind: 'state',
+      sessionId: 'steered-task-state-session',
+      state: { activity: null },
+      sharedGuest: true,
+    }, ownerStamp, () => gateway);
+    expect(code(await sendGroup('from cancelled terminal task-state with sharedGuest flag'))).toBe('PERMISSION_DENIED');
+    gateway.onRuntimeState('dashboard', 'off');
+
+    steeredGen = 2;
+    steeredTerminal = { generation: 0, kind: 'none' };
+    const nextOwnerDone = {
+      type: 'done' as const,
+      source: 'codex' as const,
+      sessionInstanceId: 'inst-steered-state',
+      sessionTurnGeneration: steeredGen,
+      data: {},
+    };
+    applyAgentIslandEvent(islandState, { sessionId: 'steered-task-state-session', agentKind: 'codex' }, {
+      type: 'status' as const,
+      source: 'codex' as const,
+      sessionInstanceId: 'inst-steered-state',
+      sessionTurnGeneration: steeredGen,
+      data: { isRunning: true, status: 'running' },
+    } as never, 3_000);
+    applyAgentIslandEvent(islandState, { sessionId: 'steered-task-state-session', agentKind: 'codex' }, nextOwnerDone as never, 4_000);
+    const projectedNextOwner = buildAllSessionActivitySnapshots(islandState, 4_000)
+      .map(toSessionActivity)
+      .find(item => item.sessionId === 'steered-task-state-session');
+    expect(projectedNextOwner?.turnGeneration).toBe(2);
+    eventIndex.publish({
+      kind: 'state',
+      sessionId: 'steered-task-state-session',
+      state: { activity: projectedNextOwner },
+    }, ownerStamp, () => gateway);
+    expect(payload(await sendGroup('from next owner generation projected task-state'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(4);
+
     failedGen = 2;
     failedTerminal = { generation: 0, kind: 'none' };
     eventIndex.publishTool('first-event-error-guest', {
@@ -1423,7 +1508,7 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
       data: { message: 'owner error', isTerminal: true },
     }, ownerStamp, () => gateway);
     expect(payload(await sendGroup('from next owner generation tool notification'))).toMatchObject({ ok: true, group_id: ROOM_ID });
-    expect(posted).toHaveLength(4);
+    expect(posted).toHaveLength(5);
   } finally {
     broker.destroyAll();
   }
