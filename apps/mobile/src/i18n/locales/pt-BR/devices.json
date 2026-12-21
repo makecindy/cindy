@@ -1,6 +1,6 @@
 {
   "recap": {
-    "consentDescription": "Cindy uses 2026 usage dates, models and token counts from {{source}}, plus information about connected model providers and subscription accounts, to create this recap.",
+    "consentDescription": "Cindy uses historical usage dates, models and token counts from {{source}}, plus information about connected model providers and subscription accounts, to create this recap.",
     "consentAgree": "Agree and view recap",
     "title": "Retrospectiva",
     "poster": "Pôster",

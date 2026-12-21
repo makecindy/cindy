@@ -1,6 +1,6 @@
 {
   "recap": {
-    "consentDescription": "Cindy 将使用「{{source}}」的 2026 年用量日期、模型和 Token 用量，以及当前连接的模型供应商和订阅账号信息，生成这次回顾。",
+    "consentDescription": "Cindy 将使用「{{source}}」的歷史用量日期、模型和 Token 用量，以及当前连接的模型供应商和订阅账号信息，生成这次回顾。",
     "consentAgree": "同意并查看",
     "title": "年度回顧",
     "poster": "年度海報",

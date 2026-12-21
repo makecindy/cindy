@@ -28,13 +28,14 @@ import { useTheme } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { canInviteToRecap, recapSeason } from '@cindy/maker-shared/recap-invitation';
 import { aggregate } from './history';
-import { digest, refreshLibrary, type PhoneLibrary } from './library';
+import { digest, refreshLibrary } from './library';
+import { useUsageWidgetStore } from '@/widgets/UsageDashboard';
 
 const Studio = lazy(() => import('./Studio'));
 const closed = new Set<string>();
 const key = 'devices.recap.';
 
-type Props = { gift?: boolean; device?: string; refresh?: number };
+type Props = { gift?: boolean; device?: string };
 export function RecapTicket(props: Props) {
   const { isAuthenticated, accountGeneration, user } = useAuth();
   const route = useSyncExternalStore(subscribeSelfHostedRelayRoute, getSelfHostedRelayRouteGeneration);
@@ -58,7 +59,6 @@ function AccountTicket({
   route,
   gift,
   device,
-  refresh,
 }: Props & { owner: string; generation: number; route: number }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -68,9 +68,8 @@ function AccountTicket({
   const year = recapSeason(now);
   const invitation = gift && year ? 'recap.' + owner + '.' + year : null;
   const [show, setShow] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [ready, setReady] = useState<PhoneLibrary | null>(null);
-  const [busy, setBusy] = useState(true);
+  const usage = useUsageWidgetStore();
+  const request = useRef<AbortController | null>(null);
   const [opening, setOpening] = useState(false);
   const [open, setOpen] = useState<{
     history: ReturnType<typeof aggregate>;
@@ -88,6 +87,7 @@ function AccountTicket({
     });
     return () => {
       mounted.current = false;
+      request.current?.abort();
       subscription.remove();
     };
   }, []);
@@ -103,27 +103,6 @@ function AccountTicket({
       live = false;
     };
   }, [invitation]);
-  useEffect(() => {
-    if (!visible || open) return;
-    let live = true;
-    setBusy(true);
-    void refreshLibrary(owner, generation, route, availability, {
-      list: () => readDeviceList({ fresh: true }),
-      request: (id, args) => invoke(id, 'maker:usage:device-rows', args),
-    })
-      .then((data) => {
-        if (live) setReady(data);
-      })
-      .catch(() => {
-        if (live) setReady({ partial: true, snapshots: [], online: [] });
-      })
-      .finally(() => {
-        if (live) setBusy(false);
-      });
-    return () => {
-      live = false;
-    };
-  }, [owner, generation, route, availability, visible, now, attempt, invoke, readDeviceList, refresh, open]);
 
   function dismiss() {
     if (!invitation) return;
@@ -136,33 +115,41 @@ function AccountTicket({
     String(now.getMonth() + 1).padStart(2, '0'),
     String(now.getDate()).padStart(2, '0'),
   ].join('-');
-  const history = React.useMemo(
-    () =>
-      aggregate(
-        (ready?.snapshots ?? []).filter((s) => !device || s.id === digest(device)),
-        today,
-      ),
-    [ready, device, today],
-  );
-  const years = history.days.map((d) => Number(d.day.slice(0, 4)));
+  const dates = new Set<string>();
+  for (const [id, state] of Object.entries(usage?.states ?? {})) {
+    if ((device && device !== id) || state.kind !== 'snapshot') continue;
+    const { scope, days, daily, recapActiveDays } = state.snapshot.usage;
+    for (const day of recapActiveDays ?? []) if (day <= today) dates.add(day);
+    if (device && scope === 'all') continue;
+    days.forEach((day, index) => {
+      if (recapActiveDays && Number(day.slice(0, 4)) === year) return;
+      if (day <= today && daily[index]?.tokens.some((tokens) => tokens > 0)) dates.add(day);
+    });
+  }
+  const years = Array.from(dates, (day) => Number(day.slice(0, 4)));
   const target = year && years.includes(year) ? year : Math.max(...years);
   const days = years.filter((y) => y === target).length;
+  const partial = availability.status !== 'online' ||
+    !!usage?.computers.some(({ id }) => (!device || id === device) && usage.states[id]?.kind !== 'snapshot');
   async function watch() {
-    if (!ready || opening || busy) return;
-    if (!days) {
-      setAttempt((n) => n + 1);
-      return;
-    }
-    setOpening(true);
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
     const auth = getMobileAuthOwner();
     const live = () =>
-      mounted.current &&
+      mounted.current && !signal.aborted &&
       isMobileAuthOwnerCurrent(auth) &&
       getSelfHostedRelayRouteGeneration() === route;
-    if (years.includes(2026)) {
+    const options = {
+      cancelWhileQueued: signal,
+      preSend: () => { if (!live()) throw new Error('Recap request expired'); },
+    };
+    setOpening(true);
+    try {
       const accepted = await new Promise<boolean>((resolve) => {
         Alert.alert(
-          t(key + 'watch', { year: 2026 }),
+          days ? t(key + 'watch', { year: target }) : t(key + 'title'),
           t(key + 'consentDescription', {
             source: device ? t(key + 'single') : t('devices.usageAllComputers'),
           }),
@@ -173,32 +160,34 @@ function AccountTicket({
           { cancelable: true, onDismiss: () => resolve(false) },
         );
       });
-      if (!accepted || !live()) {
-        if (mounted.current) setOpening(false);
-        return;
-      }
-    }
-    const ids = ready.online.filter((id) => !isScopedPeer(id) && (!device || device === id));
-    const sources = ids.map((id): RecapSource => ({
-      catalog: () => invoke(id, 'maker:provider:list', []),
-      engines: () => invoke(id, 'maker:list-plugin-engines', []),
-      accounts: (providerId) =>
-        invoke(id, 'maker:subscription-accounts', [{ action: 'read', providerId }]),
-    }));
-    const { counts, partial } = await readRecapConnections(sources, live);
-    if (!live()) {
-      if (mounted.current) setOpening(false);
+      if (!accepted || !live()) return;
+      const ready = await refreshLibrary(owner, generation, route, availability, {
+        list: () => readDeviceList({ fresh: true }),
+        request: (id, args) => invoke(id, 'maker:usage:device-rows', args, options),
+        device,
+        current: live,
+      });
+      if (!live()) return;
+      const history = aggregate(ready.snapshots, today);
+      const actualYears = history.days.map((day) => Number(day.day.slice(0, 4)));
+      const recapYear = year && actualYears.includes(year) ? year : Math.max(...actualYears);
+      if (!Number.isFinite(recapYear)) return;
+      const sources = ready.online.filter((id) => !isScopedPeer(id)).map((id): RecapSource => ({
+        catalog: () => invoke(id, 'maker:provider:list', [], options),
+        engines: () => invoke(id, 'maker:list-plugin-engines', [], options),
+        accounts: (providerId) =>
+          invoke(id, 'maker:subscription-accounts', [{ action: 'read', providerId }], options),
+      }));
+      const { counts, partial: missing } = await readRecapConnections(sources, live);
+      if (!live()) return;
+      setOpen({ history, year: recapYear, single: !!device, partial: ready.partial || missing, connections: counts });
+      dismiss();
+    } catch {
       return;
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (mounted.current) setOpening(false);
     }
-    setOpening(false);
-    setOpen({
-      history,
-      year: target,
-      single: !!device,
-      partial: ready.partial || partial,
-      connections: counts,
-    });
-    dismiss();
   }
   if (open)
     return (
@@ -206,13 +195,13 @@ function AccountTicket({
         <Studio {...open} close={() => setOpen(null)} />
       </Suspense>
     );
-  if (!visible || (gift && (target !== year || busy || !canInviteToRecap(days)))) return null;
+  if (!visible || (gift && (target !== year || !canInviteToRecap(days)))) return null;
   const heading = days ? t(key + (gift ? 'invite' : 'watch'), { year: target }) : t(key + 'title');
-  const caption = busy
+  const caption = opening
     ? t('shared.syncing')
     : !days
-      ? t(key + (ready?.partial ? 'connect' : 'empty'))
-      : ready?.partial
+      ? t(key + (partial ? 'connect' : 'empty'))
+      : partial
         ? t(key + 'partial')
         : days === 1
           ? t(key + 'oneDay')
@@ -228,7 +217,7 @@ function AccountTicket({
       <Pressable
         accessibilityRole="button"
         testID={gift ? 'home.yearRecap' : 'usage.yearRecap'}
-        disabled={busy || opening}
+        disabled={opening}
         onPress={watch}
         style={({ pressed }) => [s.action, pressed && { opacity: 0.65 }]}
       >
@@ -236,20 +225,20 @@ function AccountTicket({
         <View style={s.caption}>
           <Text style={[s.title, { color: colors.textPrimary }]}>{heading}</Text>
           <Text style={[s.sub, { color: colors.textSecondary }]}>
-            {!gift && days > 0 && !busy ? (device ? t(key + 'single') : t('devices.usageAllComputers')) + ' · ' : ''}
+            {!gift && days > 0 && !opening ? (device ? t(key + 'single') : t('devices.usageAllComputers')) + ' · ' : ''}
             {caption}
           </Text>
         </View>
         <View style={[s.stub, { borderColor: colors.borderStrong }]}>
-          {opening || busy ? (
+          {opening ? (
             <ActivityIndicator color={colors.textSecondary} />
           ) : days ? (
             <View style={[s.play, { backgroundColor: colors.cta }]}>
               <Play size={iconSize.sm} fill={colors.ctaText} color={colors.ctaText} />
             </View>
-          ) : !busy ? (
+          ) : (
             <Text style={{ color: colors.textSecondary }}>{t(key + 'retry')}</Text>
-          ) : null}
+          )}
         </View>
       </Pressable>
       {gift && (

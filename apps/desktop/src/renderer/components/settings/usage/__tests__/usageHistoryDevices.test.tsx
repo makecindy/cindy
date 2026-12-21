@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import type { UsageHistoryDevice, UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { UsageHistorySection } from '../UsageHistorySection';
 import {
@@ -87,6 +88,10 @@ function history(devices?: UsageHistoryDevice[]): UsageHistoryPayload {
   };
 }
 
+function renderUsageHistory() {
+  return render(<UsageHistorySection />, { wrapper: ConfirmDialogProvider });
+}
+
 describe('usage device options', () => {
   it('orders all devices, this device, then other computers by name', () => {
     const options = buildUsageDeviceOptions([
@@ -123,7 +128,7 @@ describe('Usage history device scope', () => {
       todayKey: '2027-01-03',
       days: [...history().days, { day: '2027-01-03', money, tokens: 555 }],
     };
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     const openRecap = () => act(async () => {
       fireEvent.click(view.getByText('usageHistory.recap.watch'));
     });
@@ -140,7 +145,7 @@ describe('Usage history device scope', () => {
 
   it('requests the merged all-devices scope by default and hides the picker without other computers', () => {
     state.history = history([device({ deviceId: 'self', isSelf: true })]);
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     expect(state.requests.at(-1)?.device).toBe('all');
     expect(view.queryByLabelText('usageHistory.device.ariaLabel')).toBeNull();
     expect(view.queryByText('usageHistory.device.partial')).toBeNull();
@@ -152,7 +157,7 @@ describe('Usage history device scope', () => {
       device({ deviceId: 'laptop', status: 'offline', syncedAt: 1 }),
     ]);
     state.taskRows = [{}];
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     expect(view.getByLabelText('usageHistory.device.ariaLabel')).toBeTruthy();
     expect(view.getByText('usageHistory.device.partial')).toBeTruthy();
     expect(view.getByText('usageHistory.tasks.subtitle')).toBeTruthy();
@@ -173,7 +178,7 @@ describe('usage device scope across accounts', () => {
   it('keeps an open recap stable while refreshing and closes it when switching accounts', async () => {
     state.userId = 'account-a';
     state.history = history();
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     fireEvent.click(view.getByText('usageHistory.recap.watch'));
     fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
     expect(view.getByRole('dialog').textContent).toContain('100 tokens');
@@ -195,7 +200,7 @@ describe('usage device scope across accounts', () => {
       device({ deviceId: 'self', isSelf: true }),
       device({ deviceId: 'laptop-a', name: 'Laptop A', syncedAt: 1 }),
     ]);
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     expect(view.getByLabelText('usageHistory.device.ariaLabel')).toBeTruthy();
 
     state.userId = 'account-b';
@@ -213,7 +218,7 @@ describe('usage device first-load hint', () => {
       ...history([device({ deviceId: 'self', isSelf: true })]),
       devicesSyncing: true,
     };
-    const view = render(<UsageHistorySection />);
+    const view = renderUsageHistory();
     expect(view.getByText('usageHistory.device.loading')).toBeTruthy();
 
     state.history = {

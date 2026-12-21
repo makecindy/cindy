@@ -1,4 +1,5 @@
-import { USAGE_DEVICE_ALL } from './UsageDeviceSelect';
+import { RECAP_SUMMARY_SCOPE } from '@cindy/maker-shared/recap-invitation';
+import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
 import { useUsageHistory } from '@/hooks/useUsageHistory';
 import { YearRecapButton } from './YearRecapButton';
 
@@ -15,10 +16,9 @@ export default function RecapInvitation({
 }) {
   const { history, refreshing } = useUsageHistory({
     userId: owner,
-    device: USAGE_DEVICE_ALL,
+    device: RECAP_SUMMARY_SCOPE,
     paused: true,
     days: 'all',
-    modelDays: 'all',
     allowPendingEstimates: true,
   });
   if (!history) return null;
@@ -27,6 +27,12 @@ export default function RecapInvitation({
       history={history}
       device={USAGE_DEVICE_ALL}
       refreshing={refreshing}
+      loadHistory={(crossDevice) => window.electronAPI.maker.usage.getHistory({
+        device: crossDevice ? USAGE_DEVICE_ALL : USAGE_DEVICE_LOCAL,
+        days: 'all',
+        modelDays: 'all',
+        forceRefresh: true,
+      })}
       gift={{ year, remember, hide }}
     />
   );

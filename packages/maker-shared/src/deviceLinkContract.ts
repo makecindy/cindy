@@ -101,6 +101,7 @@ export interface MobileUsageWidgetSnapshot {
     scope: 'local' | 'all';
     days: string[];
     daily: MobileUsageWidgetDay[];
+    recapActiveDays?: string[];
     models?: { name: string; harness: 'claude-code' | 'codex' | 'pi' | 'auxiliary' | 'acp' }[];
     otherModelTokens?: { name: string; tokens: number }[];
   };

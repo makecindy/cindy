@@ -178,9 +178,7 @@ export default function UsageScreen() {
     };
   }, [isAuthenticated, accountGeneration, userId, status, screenFocused, appActive, runRefresh]);
 
-  const [recapRefresh, setRecapRefresh] = useState(0);
   const handlePullRefresh = useCallback(() => {
-    setRecapRefresh(n => n + 1);
     void runRefresh(true);
   }, [runRefresh]);
 
@@ -275,7 +273,7 @@ export default function UsageScreen() {
           : singleName && singleState?.kind === 'snapshot'
             ? <Text style={[styles.computerName, { color: colors.textPrimary }]} numberOfLines={1}>{singleName}</Text>
             : null}
-        <RecapTicket device={typeof scope === 'object' ? scope.deviceId : undefined} refresh={recapRefresh} />
+        <RecapTicket device={typeof scope === 'object' ? scope.deviceId : undefined} />
         {renderBody()}
       </ScrollView>
       {canShowWidgetGuide && <UsageWidgetGuide visible={guideVisible} instructions={instructions}
