@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { modelGroupCandidateKey, type ModelGroupCandidate, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import * as sessionBindings from '../sessionBindings.js';
 import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler.js';
 import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
@@ -1833,7 +1834,7 @@ describe('persisted alignment', () => {
     });
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const retireScheduledBaseline = vi.fn(async () => true);
-    fs.chmodSync(path.dirname(owner.file), 0o555);
+    const markSpy = vi.spyOn(sessionBindings, 'markModelGroupRecoveryTarget').mockReturnValue(false);
     try {
       const result = await runModelGroupBeforeSend({
         readSession: async () => ({
@@ -1850,12 +1851,13 @@ describe('persisted alignment', () => {
         assertRouteCurrent: vi.fn(),
       }, sessionId, { scheduled: true });
       expect(result).toEqual({ switched: false });
+      expect(markSpy).toHaveBeenCalled();
       expect(performCrossSwitch).not.toHaveBeenCalled();
       expect(retireScheduledBaseline).not.toHaveBeenCalled();
       expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(fromKey);
       expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(alignment);
     } finally {
-      fs.chmodSync(path.dirname(owner.file), 0o755);
+      markSpy.mockRestore();
     }
   });
 });

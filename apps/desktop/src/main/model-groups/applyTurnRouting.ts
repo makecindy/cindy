@@ -705,7 +705,7 @@ export async function runModelGroupBeforeSend(
         agentDeviceId: switchDecision.target.agentDeviceId || undefined,
         accountId: switchDecision.target.accountId,
       });
-      const needsRecoveryMarker = recoveringScheduledBaseline && !!row.scheduledModelBaseline;
+      const needsRecoveryMarker = recoveringScheduledBaseline && !!row.scheduledModelBaseline && !!binding;
       const recoveryMarkerTarget = needsRecoveryMarker ? targetRouteKey() : undefined;
       const ensureRecoveryMarker = (): boolean => {
         if (!needsRecoveryMarker) return true;
@@ -819,7 +819,7 @@ export async function runModelGroupBeforeSend(
           model: committedModel,
           agentDeviceId: switchDecision.target.agentDeviceId,
         };
-        if (targetRouteKey() !== recoveryMarkerTarget) {
+        if (needsRecoveryMarker && targetRouteKey() !== recoveryMarkerTarget) {
           ports.assertRouteCurrent?.();
           if (!markModelGroupRecoveryTarget(sessionId, targetRouteKey())) {
             log.warn('model group recovery target not saved', { sessionId });
