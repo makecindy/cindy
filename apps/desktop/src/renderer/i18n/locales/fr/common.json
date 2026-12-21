@@ -3674,6 +3674,9 @@
         "confirmCleanupNoSize": "Nettoyer",
         "cleanupProtectionUnavailable": "Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Relancez le nettoyage plus tard.",
         "cleanupInterrupted": "Nettoyage interrompu. Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Espace libéré : {{size}}. Éléments ignorés : {{skipped}}. Réessayez plus tard.",
+        "cleanupTmpDone": "Fichiers temporaires supprimés : {{removed}}.",
+        "cleanupTmpIncomplete": "Fichiers temporaires supprimés : {{removed}}. Échecs de suppression : {{skipped}}. Réessayez plus tard.",
+        "cleanupPartial": "Espace libéré : {{size}}. Éléments non nettoyés : {{skipped}}. Réessayez plus tard.",
         "cleanupDoneToast": "{{size}} libérés",
         "cleanupFailed": "Échec du nettoyage",
         "cleanupResult": "Nettoyage terminé, {{size}} libérés ; {{skipped}} éléments ont été ignorés par sécurité car leur état a changé",
@@ -15747,6 +15750,7 @@
       "generate": "Créer l’ami",
       "modelRequired": "Choisissez un modèle disponible ci-dessus pour continuer.",
       "remoteDefaultModelRequired": "Choisissez un modèle par défaut disponible pour les amis sur {{device}}, puis réessayez.",
+      "remoteModelSyncRequired": "Les paramètres des modèles sur {{device}} ne sont pas encore synchronisés. Connectez l’application de bureau et réessayez après la synchronisation.",
       "remoteCreateUnconfirmed": "La création sur {{device}} reste à confirmer. Réessayez pour ouvrir le même ami.",
       "modelFollowsDefault": "Suit le modèle par défaut des amis.",
       "modelForThisBot": "Ce choix s'applique uniquement à cet ami.",
@@ -19797,6 +19801,7 @@
       "revealImage": "Afficher l'image dans le dossier",
       "revealImageSidebar": "Afficher dans le navigateur de fichiers",
       "openInBrowser": "Ouvrir dans le navigateur",
+      "openWithPlugin": "Ouvrir avec {{name}}",
       "openWithApp": "Ouvrir avec l'application par défaut",
       "openWithAppFailed": "Impossible d'ouvrir",
       "saveAs": "Enregistrer sous…",
@@ -29608,7 +29613,8 @@
       "markDone": "Marquer comme traité",
       "markOpen": "Marquer comme à traiter",
       "openTask": "Ouvrir la tâche",
-      "recalled": "L'expéditeur a retiré ce message."
+      "recalled": "L'expéditeur a retiré ce message.",
+      "handleHere": "Traiter sur cet ordinateur"
     },
     "note": {
       "person": "Cindy le traitera dans la tâche de {{name}}.",
@@ -29633,7 +29639,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite auto par personne",
       "capValue": "{{n}} par heure",
-      "hint": "Seul cet ordinateur traite les messages, et cela ne change que si vous le changez. Vous pouvez régler le comportement à réception pour chaque personne."
+      "hint": "Les réponses reviennent automatiquement à l’ordinateur et à la tâche ayant envoyé le message."
     },
     "mode": {
       "person": "Une tâche par personne",
@@ -29679,6 +29685,7 @@
       "request": "Envoyer la demande",
       "requested": "Demande envoyée. En attente de son acceptation",
       "already": "Vous pouvez déjà vous envoyer des messages",
+      "incoming": "Cette personne a envoyé une demande. Acceptez-la dans Messages.",
       "self": "C'est votre propre code de carte",
       "notFound": "Personne n'a ce code de carte",
       "hint": "Envoyez ce code à quelqu'un. Après sa demande, acceptez-la dans Messages."

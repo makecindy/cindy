@@ -13,6 +13,7 @@ import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../../desktop/
 import { migrationScope, type IncomingMigration, type MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
 import { createMoveScope } from '../../../../desktop/src/main/task-migration/moveScopeCore.js';
 import { createTaskReceiver } from '../../../../desktop/src/main/task-migration/receiverCore.js';
+import { maxRepository } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
 import { copyDirectory, ownedCopyDirectory, reconcilePeerCopy } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import { selectTaskProject, taskProjects } from './taskProjectCore.js';
 import { assertCopyRequest, providers, receiveDeviceCopy } from './taskReceiveCore.js';
@@ -27,7 +28,7 @@ export interface TaskDeviceAdmission {
 }
 
 type Receipt = TaskMigrationView & {
-  peerCopy?: 1; peerMove?: 1; peerArrival?: 1; peerProject?: 1;
+  peerCopy?: 1; peerMove?: 1; peerArrival?: 1; peerProject?: 1; peerMedia?: 1;
   handoff?: {
     digest?: string; id: string; sourceDeviceId: string; sourceSessionId: string; move?: boolean;
     continuation?: 'pending' | 'accepted';
@@ -128,12 +129,12 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
     return { supported: true, deviceId: self, projects, agents: acpProviders.length ? ['acp'] : [], acpProviders };
   }
   if (request.action === 'preflight') {
-    if (request.resources.repositoryBytes || request.resources.transcriptBytes) unsupported();
+    if (request.resources.repositoryBytes > maxRepository || request.resources.transcriptBytes) unsupported();
     const { targetProject } = request;
     if (targetProject) await selectTaskProject(scope, receiver, input.profile, targetProject);
     await receiver.checkTargetResources(scope, targetProject, targetProject ?? scope.root, request.resources);
     delivery();
-    return { supported: true, deviceId: self, peerCopy: 1, peerMove: 1, peerProject: 1,
+    return { supported: true, deviceId: self, peerCopy: 1, peerMove: 1, peerProject: 1, peerMedia: 1,
       ...(input.source.taskArrival && { peerArrival: 1 as const }) };
   }
   if (request.action !== 'receipt' && request.action !== 'cancel-receive' && request.action !== 'receive') unsupported();
@@ -179,7 +180,8 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
         (record.stage !== 'cancelled' && !record.copyProof))) conflict();
     const unsent = record?.copyProof && record.stage === 'receiving' && record.commitPending === false ? record : null;
     if (record?.copyProof && !unsent) {
-      const confirmed = await reconcilePeerCopy(scope, request, record, peer, () => self, delivery);
+      let assets: (() => void) | undefined;
+      const confirmed = await reconcilePeerCopy(scope, request, record, peer, () => self, delivery, check => { assets = check; });
       if (confirmed.stage !== 'active' || !confirmed.move?.autoContinue || confirmed.move.continued || request.action !== 'receipt') {
         delivery();
         return receipt(self, confirmed);
@@ -189,6 +191,7 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
       const current = () => {
         checkJournal();
         delivery();
+        assets?.();
       };
       const resumed = await resume(confirmed, current, next => runDeviceLinkInvokeContext(caller, () => guarded.save(next)));
       current();

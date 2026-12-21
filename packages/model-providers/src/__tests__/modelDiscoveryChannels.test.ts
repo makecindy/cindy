@@ -80,8 +80,10 @@ describe('shared provider discovery', () => {
   ])('restores OpenCode MIME image input on refresh without changing user denials: %s', (sourceUrl, id, context) => {
     const discovered = parseModelsListResponse({ data: [
       { id, limit: { context, output: 32_000 },
+        capabilities: { tools: { supported: true } },
         modalities: { input: ['text', 'image/jpeg', 'image/png', 'image/gif', 'image/webp'], output: ['text'] } },
-      { id: 'deepseek-v4-pro', modalities: { input: ['text'], output: ['text'] } },
+      { id: 'deepseek-v4-pro', capabilities: { tools: { supported: false } },
+        modalities: { input: ['text'], output: ['text'] } },
     ] }, sourceUrl)!;
     expect(discovered[0].discoveredMetadata).toMatchObject({ supportsImageInput: true,
       modalities: { input: ['text', 'image'], output: ['text'] } });
@@ -91,9 +93,11 @@ describe('shared provider discovery', () => {
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       const provider = buildUserProvider({ id: 'opencode', name: 'OpenCode', runtimes: { [agent]: runtime } });
       expect(provider.models[agent]?.find(model => model.id === id)).toMatchObject({
-        supportsImageInput: true, contextWindow: context, maxOutput: 32_000,
+        supportsImageInput: true, supportsToolCalls: true,
+        contextWindow: context, contextWindowMax: context, maxOutput: 32_000,
       });
-      expect(provider.models[agent]?.find(model => model.id === 'deepseek-v4-pro')?.supportsImageInput).toBe(false);
+      expect(provider.models[agent]?.find(model => model.id === 'deepseek-v4-pro'))
+        .toMatchObject({ supportsImageInput: false, supportsToolCalls: false });
       const disabled = buildUserProvider({ id: 'opencode', name: 'OpenCode', runtimes: { [agent]: {
         ...runtime, models: models.map((model: typeof previous[number]) => ({ ...model, supportsImageInput: false })),
       } } });
@@ -110,6 +114,27 @@ describe('shared provider discovery', () => {
       expect(model.discoveredMetadata).toMatchObject({ supportsImageInput: false,
         modalities: { input: ['text', 'audio', 'video'], output: ['image'] } });
     }
+  });
+
+  it('uses the documented Anthropic model-list fields only on the official API', () => {
+    const payload = { data: [{ id: 'claude-opus-5-5', max_input_tokens: 1_000_000, max_tokens: 131_072,
+      capabilities: { image_input: { supported: true }, server_tools: { supported: true } } }] };
+    const [official] = parseModelsListResponse(payload, 'https://api.anthropic.com/v1/models?limit=100')!;
+    expect(official.discoveredMetadata).toMatchObject({
+      contextWindow: 1_000_000, contextWindowMax: 1_000_000, maxOutputTokens: 131_072, supportsImageInput: true,
+    });
+    expect(official.discoveredMetadata?.supportsToolCalls).toBeUndefined();
+    const [proxy] = parseModelsListResponse(payload, 'https://proxy.example/v1/models')!;
+    expect(proxy.discoveredMetadata).toEqual({ contextWindow: 1_000_000 });
+  });
+
+  it('keeps missing or malformed tool and speed declarations unknown', () => {
+    const payload = { data: [{ id: 'private-model', capabilities: { tools: { supported: 'false' } },
+      service_tiers: [{}], additional_speed_tiers: [42] }] };
+    const [model] = parseModelsListResponse(payload, 'https://opencode.ai/zen/go/v1/models')!;
+    expect(model.discoveredMetadata?.supportsToolCalls).toBeUndefined();
+    expect(model.discoveredMetadata?.supportsFastMode).toBeUndefined();
+    expect(model.supportsUltrafastMode).toBeUndefined();
   });
 
   it.each([
