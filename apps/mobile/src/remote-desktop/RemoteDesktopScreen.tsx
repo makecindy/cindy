@@ -474,6 +474,8 @@ export function RemoteDesktopSession({
     width: number;
     height: number;
   } | null>(null);
+  const deviceShapeRef = useRef(deviceShape);
+  deviceShapeRef.current = deviceShape;
   const [windowsOpen, setWindowsOpen] = useState(false);
   useEffect(() => {
     setWindowsOpen(false);
@@ -2033,7 +2035,17 @@ export function RemoteDesktopSession({
       })
         .then((result) => {
           const shape = liveScreenShape(result.shape);
-          if (shape && active.current === current)
+          const known = deviceShapeRef.current;
+          if (
+            shape &&
+            active.current === current &&
+            !(
+              known &&
+              known.lease === current.lease &&
+              known.width === shape.width &&
+              known.height === shape.height
+            )
+          )
             setDeviceShape({ lease: current.lease, ...shape });
           if (
             active.current !== current ||
@@ -5310,6 +5322,7 @@ export function RemoteDesktopSession({
             right: insets.right,
           }}
           hidden={operations}
+          focused={focused}
           labels={{
             menu: t("remoteDesktop.deviceMenu"),
             orientation: t("remoteDesktop.orientation"),

@@ -100,6 +100,7 @@ function transferCall(link: SetupLink, peer: string, admission: () => void) {
 
 export function createSetupHostExecution(sources: SetupHostExecutionSources): SetupHostExecutor {
   const list = async (requireUnique?: string) => setupGlobalSkills(await sources.scanSkills(), requireUnique);
+  const findSkill = setupSkillLookup(list, getSkillInstallLockOwner);
   const setSkillEnabled = setupSkillEnabledSetter({
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
     setEnabled: sources.setSkillEnabled,
@@ -108,7 +109,7 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
   return (ports, source) => {
     const transfer = sources.transfer?.(source, ports.admission) ?? null;
     return runSetupHostExecution({
-    ...ports,
+    ...ports, findSkill,
     maxVersion: transfer ? SETUP_HOST_EXECUTION_VERSION : 6,
     service(writer) {
       const { link, peer, owner } = source;
@@ -177,7 +178,7 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
             admission: ports.admission, changed: sources.changed,
           }) : unsupported,
           pluginSetupMissing: transfer ? instanceKey => { check(); return transfer.plugins.setupMissing(instanceKey); } : unsupported,
-          findSkill: setupSkillLookup(list, getSkillInstallLockOwner),
+          findSkill,
         },
       });
     },

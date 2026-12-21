@@ -15536,6 +15536,7 @@
       "generate": "造同伴",
       "modelRequired": "請於上方擇可用模型，乃續。",
       "remoteDefaultModelRequired": "請於「{{device}}」先擇同伴可用之預設模型，再試。",
+      "remoteModelSyncRequired": "「{{device}}」之模型設定尚未同步。請接通桌面端，待同步後再試。",
       "remoteCreateUnconfirmed": "「{{device}}」建伴與否未明。可重試，以啟原同伴。",
       "modelFollowsDefault": "從同伴預設模型。",
       "modelForThisBot": "此擇僅用於此同伴。",

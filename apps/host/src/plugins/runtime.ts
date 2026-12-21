@@ -57,7 +57,7 @@ import { GhostNotifySlot } from '../../../desktop/src/main/cindy-brain/notifySlo
 import { GhostBadgeSlot } from '../../../desktop/src/main/cindy-brain/badgeSlot.js';
 import { forgetGhostRecentUsage } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
 import { clearGhostUnread, loadGhostUnread, markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.js';
-import { forgetGhostRecommendations, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
+import { forgetGhostRecommendations, markGhostRecommendationInstalled, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { revokeForgeInstallAutoConsentForUninstall } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
 import { setPluginRuntimeProbe } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
 import { createHostPluginRoutineEvents } from './pluginRoutineEventsCore.js';
@@ -143,6 +143,8 @@ import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import type { HostPluginTaskControlPorts } from './pluginTaskControlsCore.js';
+import type { HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -178,7 +180,9 @@ interface PluginRuntimeOptions {
     readonly windowOpens?: HostPluginWindowOpens;
     readonly pickDialogs?: HostPluginPickDialogs;
     readonly workspaceRequests?: HostPluginWorkspaceRequests;
+    readonly taskFocus?: HostPluginTaskFocus;
   };
+  taskControls?: HostPluginTaskControlPorts;
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -811,6 +815,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     taskOrigins,
     canRecover: () => canWritePluginProjection() && isHostWritable() && !options.maintenance?.closed,
     execution: () => taskExecution,
+    taskControls: () => options.taskControls,
+    taskWindow: () => options.pluginWindowPrompts?.taskFocus,
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
     ownerRoot: () => root(),
@@ -1960,8 +1966,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         reviewed: forgeOptions.reviewed,
         forge: forgeOptions.forge,
       }),
-    onNewInstallCommitted: async ghost => {
+    onNewInstallCommitted: async (ghost, check) => {
       const part = installedGhostStoragePart(ghost);
+      try { markGhostRecommendationInstalled(part); refreshRoster(check); }
+      catch { log.warn('ghost recommendation install history unavailable'); }
       suspended.delete(part);
       runtime.resetFuse(part);
       await reconcile().catch(() => log.warn('plugin runtime reconciliation after forge install failed'));
