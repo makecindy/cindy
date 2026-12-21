@@ -68,7 +68,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   const apiFetch = isVisualMock ? fetchMockManagement : accountFetch;
   const initialCachedDevices = useRef<DeviceView[] | null>(null);
   if (initialCachedDevices.current === null) {
-    const cached = isVisualMock ? null : getCachedDeviceDirectory();
+    const cached = isVisualMock ? null : getCachedDeviceDirectory(Date.now(), view === 'management');
     initialCachedDevices.current = cached ? reconcileListedDevices([...cached], []) : [];
   }
   const [devices, setDevices] = useState<DeviceView[]>(initialCachedDevices.current);

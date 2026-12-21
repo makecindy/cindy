@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DL_HISTORY_QUERY_CHANNEL, DeviceLinkError } from '@cindy/device-link';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
-import { createDesktopHostDevicesReader, createHistoryRemoteDeps, projectHostDevices } from '../historyDevices.js';
+import {
+  createDesktopHostDevicesReader,
+  createHistoryRemoteDeps,
+  isHostDevicesSessionBlocked,
+  projectHostDevices,
+} from '../historyDevices.js';
 
 function device(id: string, changes: Partial<DeviceLinkDeviceView> = {}): DeviceLinkDeviceView {
   return {
@@ -243,5 +248,62 @@ describe('desktop history discovery/transport', () => {
       listDevices,
     });
     await expect(restrictedReader({ sessionId: 's-restricted' })).rejects.toThrow('PERMISSION_DENIED');
+
+    const degradedReader = createDesktopHostDevicesReader({
+      withAccountDataAccess: async (_sessionId, op) => op(async () => {}),
+      isSharedSessionBlocked: () => false,
+      canUseDeviceLink: () => true,
+      isBoundaryPending: () => false,
+      listDeviceDirectory: async () => ({
+        devices: [device('self', { isSelf: true }), device('studio')],
+        stale: true,
+        partial: true,
+      }),
+    });
+    expect(await degradedReader({ sessionId: 's-degraded' })).toEqual({
+      devices: [
+        { deviceId: 'local', deviceName: 'self', local: true, online: true, available: true },
+        { deviceId: 'studio', deviceName: 'studio', local: false, online: true, available: true },
+      ],
+      crossDeviceAvailable: true,
+      stale: true,
+      partial: true,
+    });
+  });
+
+  it('blocks shared tasks, guest turns, non-owner channel turns, and non-account-scoped inputs', () => {
+    expect(isHostDevicesSessionBlocked({
+      sharedTaskActive: false,
+      sharedGuestTurnActive: false,
+      accountScopedInput: true,
+    })).toBe(false);
+    expect(isHostDevicesSessionBlocked({
+      sharedTaskActive: false,
+      sharedGuestTurnActive: false,
+      accountScopedInput: true,
+      channelRequesterIsOwner: true,
+    })).toBe(false);
+    expect(isHostDevicesSessionBlocked({
+      sharedTaskActive: false,
+      sharedGuestTurnActive: false,
+      accountScopedInput: true,
+      channelRequesterIsOwner: false,
+    })).toBe(true);
+    expect(isHostDevicesSessionBlocked({
+      sharedTaskActive: false,
+      sharedGuestTurnActive: false,
+      accountScopedInput: false,
+      channelRequesterIsOwner: true,
+    })).toBe(true);
+    expect(isHostDevicesSessionBlocked({
+      sharedTaskActive: true,
+      sharedGuestTurnActive: false,
+      accountScopedInput: true,
+    })).toBe(true);
+    expect(isHostDevicesSessionBlocked({
+      sharedTaskActive: false,
+      sharedGuestTurnActive: true,
+      accountScopedInput: true,
+    })).toBe(true);
   });
 });

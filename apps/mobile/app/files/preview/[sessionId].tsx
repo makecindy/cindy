@@ -215,7 +215,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const [measuredPageWidth, setMeasuredPageWidth] = useState<number | null>(null);
   const pageWidth = measuredPageWidth ?? Math.max(1, previewWindow.width - previewWindow.insets.left - previewWindow.insets.right);
   const { openLink } = useDeviceLinkActions();
-  const auth = useAuth();
+  const { apiFetch } = useAuth();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();
   const knownSession = useMemo(
@@ -423,21 +423,21 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   }, [workdir]);
 
   const presignGet = useCallback(async (ossKey: string) => {
-    return auth.apiFetch<MobileRemoteMediaPresignResult>('/api/device-link/media/presign-get', {
+    return apiFetch<MobileRemoteMediaPresignResult>('/api/device-link/media/presign-get', {
       baseUrl: deviceLinkMediaApiBaseUrl(ossKey),
       method: 'POST',
       body: { key: ossKey },
     });
-  }, [auth]);
+  }, [apiFetch]);
 
   const deleteResourceOssObject = useCallback((ossKey: string) => {
     if (!ossKey) return;
-    void auth.apiFetch('/api/device-link/media', {
+    void apiFetch('/api/device-link/media', {
       baseUrl: deviceLinkMediaApiBaseUrl(ossKey),
       method: 'DELETE',
       body: { key: ossKey },
     }).catch(() => undefined);
-  }, [auth]);
+  }, [apiFetch]);
 
   const sshMediaContext = useMemo((): RemoteMediaSshContext | null => {
     const remoteHostId = session?.remoteHostId?.trim();
@@ -964,7 +964,7 @@ function FilePreviewPage({
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
-    if (!active && !retainPlayer) return null;
+    if (!retainPlayer && (!active || avKind === 'video')) return null;
     content = (
       <AvPreviewPage shareSource={shareSource} onControlsVisible={setVideoChrome} active={active} exportToMedia={exportToMedia} item={item} kind={avKind} onDownload={onDownload} visible={visible} workdir={workdir} />
     );
@@ -1546,6 +1546,9 @@ function TextPreviewPage({
     ssh: sshMediaContext,
   });
 
+  const previewLines = state.status === 'ready' ? state.lines : null;
+  const previewText = useMemo(() => (previewLines ? previewLines.join('\n') : ''), [previewLines]);
+
   if (website) return visible ? (
       <HtmlWebsiteBrowser
     visit={website}
@@ -1591,6 +1594,7 @@ function TextPreviewPage({
             </View>
           ) : (
             <HtmlSnapshotReader preview={htmlSnapshot.preview} onError={() => setHtmlLoadError(true)}
+              onReady={htmlSnapshot.onReady}
               loading={<HtmlPreviewLoading progress={htmlSnapshot.progress} />}
               webViewRef={browserRef}
               viewportInsets={{ ...browserContentInset, left: insets.left, right: insets.right }}
@@ -1615,6 +1619,7 @@ function TextPreviewPage({
             </View>
           ) : (
           <MarkdownFileReader
+            onFailure={() => setState({ status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true })}
             markdown={ready?.content ?? ''}
             viewportInsets={{ ...browserContentInset, top: clipped ? 0 : browserContentInset.top, left: insets.left, right: insets.right }}
             onPageSwipe={onMarkdownPageSwipe ? (direction) => onMarkdownPageSwipe(item.key, direction) : undefined}
@@ -1643,7 +1648,8 @@ function TextPreviewPage({
             }}
           >
             <TextDocumentPreview
-              text={state.lines.join("\n")}
+              text={previewText}
+              lines={state.lines}
               initialLine={targetLine}
               testID={visible ? 'filePreview.sourceReady' : undefined}
             />

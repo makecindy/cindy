@@ -30,7 +30,7 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getWorkerDefaultsFromNewMaker } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
-import { hasSendToSessionLock as hasSessionRouteLock, withSendToSessionLock as withSessionRouteLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { sendToSessionLocks, hasSendToSessionLock as hasSessionRouteLock, withSendToSessionLock as withSessionRouteLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { assertCollabProjectEnabled, readCollabEnableState } from '../../../desktop/src/main/maker-ipc/collabProjectPolicy.js';
 import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/sessionQueueControl.js';
 import { createOrcaTeamEnd } from '../../../desktop/src/main/maker-ipc/orcaTeamEnd.js';
@@ -442,7 +442,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const queueReorder = createQueueReorderAdapter({
     getCoordinator: coordinator,
     getLiveSession: id => maker().getSession(id),
-    hasSendToSessionLock: hasSessionRouteLock,
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
   });
   async function closeWorker(id: string, assertCurrent?: () => Promise<void>) {
     await assertCurrent?.();

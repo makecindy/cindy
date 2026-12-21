@@ -2,6 +2,7 @@ import type { ModelCatalogEntry as ModelAccessGatewayModel } from "./modelAccess
 import { parseListModelsResponse } from "./modelAccessValidator.js";
 
 export const BYOK_PLUGIN_ENGINES_CAPABILITY = "byok_plugin_engines";
+export const BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY = "byok_upstream_guide_copy";
 export const BYOK_PROVIDERS_V3_PATH =
   "/api/model-access/byok/providers?schemaVersion=3";
 export const BYOK_PROVIDERS_PATH =
@@ -47,6 +48,11 @@ export interface ByokUpstreamAccess {
   applyUrl?: string;
 }
 
+export interface ByokUpstreamGuide {
+  hint?: string;
+  description?: string;
+}
+
 export interface ByokPluginEngineModel {
   wireProtocol: "anthropic-messages";
 }
@@ -75,6 +81,7 @@ export interface ByokProvider {
     litellmModel: string;
   };
   upstreamAccess?: ByokUpstreamAccess;
+  upstreamGuide?: ByokUpstreamGuide;
 }
 export interface ByokProvidersResponse {
   schemaVersion: 1 | 2 | 3;
@@ -142,6 +149,23 @@ function upstreamAccess(value: unknown): value is ByokUpstreamAccess {
   }
 }
 
+const forbiddenGuideCharacters = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\p{Surrogate}]/u;
+
+function guideText(value: unknown, max: number, multiline: boolean): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.replace(/\r\n?/g, "\n");
+  if (forbiddenGuideCharacters.test(normalized) || (!multiline && normalized.includes("\n"))) return undefined;
+  const trimmed = normalized.trim();
+  return trimmed && [...trimmed].length <= max ? trimmed : undefined;
+}
+
+function readUpstreamGuide(value: unknown): ByokUpstreamGuide | undefined {
+  if (!record(value)) return undefined;
+  const hint = guideText(value.hint, 100, false);
+  const description = guideText(value.description, 500, true);
+  return hint || description ? { ...(hint ? { hint } : {}), ...(description ? { description } : {}) } : undefined;
+}
+
 function envelope(
   value: unknown,
 ): value is Record<string, unknown> & { organizationId: string } {
@@ -167,6 +191,10 @@ export function parseByokProvidersResponse(
   ) {
     return fail("Invalid BYOK provider directory");
   }
+  const echoedCapabilities = value.schemaVersion === 3 && Array.isArray(value.capabilities) ? value.capabilities : [];
+  const confirmedCapabilities = [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY].filter(capability =>
+    capabilities.includes(capability) && echoedCapabilities.includes(capability));
+  const guideCopyConfirmed = confirmedCapabilities.includes(BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY);
   const ids = new Set<string>();
   const providers: ByokProvider[] = [];
   for (const item of value.providers) {
@@ -364,6 +392,7 @@ export function parseByokProvidersResponse(
     const access = upstreamAccess(item.upstreamAccess)
       ? item.upstreamAccess
       : undefined;
+    const guide = access && guideCopyConfirmed ? readUpstreamGuide(item.upstreamGuide) : undefined;
     if (!parsedModels.length && !invalidPluginEngine) continue;
     providers.push({
       ...(icon ? { icon } : {}),
@@ -374,6 +403,7 @@ export function parseByokProvidersResponse(
       ...(invalidPluginEngine ? { invalidPluginEngine } : {}),
       models: parsedModels,
       ...(imageBinding ? { imageBinding } : {}),
+      ...(guide ? { upstreamGuide: guide } : {}),
       ...(access
         ? {
             upstreamAccess: {
@@ -391,9 +421,7 @@ export function parseByokProvidersResponse(
     ok: true,
     value: {
       schemaVersion: value.schemaVersion,
-      ...(value.schemaVersion === 3 && capabilities.includes(BYOK_PLUGIN_ENGINES_CAPABILITY)
-        && Array.isArray(value.capabilities) && value.capabilities.includes(BYOK_PLUGIN_ENGINES_CAPABILITY)
-        ? { capabilities: [BYOK_PLUGIN_ENGINES_CAPABILITY] } : {}),
+      ...(confirmedCapabilities.length ? { capabilities: confirmedCapabilities } : {}),
       organizationId: value.organizationId,
       revision: value.revision,
       providers,

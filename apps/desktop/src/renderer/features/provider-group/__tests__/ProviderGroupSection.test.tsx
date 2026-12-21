@@ -14,7 +14,9 @@ import { __testing as groupViewTesting, useProviderGroup } from '../useProviderG
 
 let realLocale: ReturnType<typeof createInstance> | null = null;
 const providerState = vi.hoisted(() => ({ providers: [
-  { id: 'anthropic', connected: true, auth: { method: 'oauth', native: 'claude' } },
+  { id: 'anthropic', connected: true, auth: { method: 'oauth', native: 'claude' } } as {
+    id: string; connected: boolean; auth: { method: string; native: string }; subscriptionAccountKeys?: string[];
+  },
 ] }));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
@@ -26,6 +28,8 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => providerState }));
+let remoteCatalogs = new Map<string, { providers: Array<{ id: string; subscriptionAccountKeys?: string[] }> }>();
+vi.mock('@/hooks/useDevicesProviders', () => ({ useDevicesProviders: () => remoteCatalogs }));
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: confirmSpy }) }));
 vi.mock('@/components/ui/dropdown-menu', () => ({
@@ -108,6 +112,7 @@ function viewOf(config: ProviderGroupConfig | null): ProviderGroupView {
 
 beforeEach(() => {
   realLocale = null;
+  remoteCatalogs = new Map();
   providerState.providers = [{ id: 'anthropic', connected: true, auth: { method: 'oauth', native: 'claude' } }];
   stored = null;
   running = null;
@@ -148,6 +153,41 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('ProviderGroupSection', () => {
+  it.each([
+    { remoteKeys: ['c', 'd'], expanded: true },
+    { remoteKeys: ['c', 'd', 'e'], expanded: false },
+  ])('uses the local and remote account total to determine the initial expansion ($expanded)', async ({ remoteKeys, expanded }) => {
+    providerState.providers[0].subscriptionAccountKeys = ['a', 'b'];
+    remoteCatalogs.set('mini', { providers: [{ id: MINI.providerId, subscriptionAccountKeys: remoteKeys }] });
+    stored = { strategy: 'expiring', autoSwitch: true, members: [LOCAL, MINI] };
+    render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
+    const rows = await screen.findAllByTestId('provider-group-member');
+    expect(rows.map(row => within(row).getByRole('button', { expanded }))).toHaveLength(2);
+    expect(screen.queryAllByTestId('member-quota')).toHaveLength(expanded ? 2 : 0);
+  });
+
+  it('counts separately configured local account IDs even before they are materialized as rows', async () => {
+    const localIds = ['extra-a', 'extra-b', 'extra-c', 'extra-d'];
+    providerState.providers.push(...localIds.map(id => ({ ...providerState.providers[0], id })));
+    stored = { strategy: 'expiring', autoSwitch: true, members: [LOCAL], localAccountIds: localIds };
+    render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
+    const row = await screen.findByTestId('provider-group-member');
+    expect(within(row).getByRole('button', { expanded: false })).toBeTruthy();
+    expect(within(row).queryByTestId('member-quota')).toBeNull();
+  });
+
+  it('preserves manual collapse on a refresh and resets it when switching to another group', async () => {
+    stored = { strategy: 'expiring', autoSwitch: true, members: [LOCAL] };
+    const { rerender } = render(<ProviderGroupSection providerId="anthropic" providerName="Anthropic" />);
+    const row = await screen.findByTestId('provider-group-member');
+    fireEvent.click(within(row).getByRole('button', { expanded: true }));
+    await act(async () => changed.listener?.({ providerId: 'anthropic' }));
+    expect(within(row).getByRole('button', { expanded: false })).toBeTruthy();
+
+    rerender(<ProviderGroupSection providerId="other" providerName="Other" />);
+    await waitFor(() => expect(within(screen.getByTestId('provider-group-member')).getByRole('button', { expanded: true })).toBeTruthy());
+  });
+
   it('shows the version and sharing update hint alongside the owner’s normal availability', async () => {
     stored = { strategy: 'expiring', autoSwitch: true, members: [LOCAL] };
     const base = viewOf(stored);

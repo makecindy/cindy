@@ -129,10 +129,10 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
   };
   const listed = () => Object.values((rows.get(LIST)?.value as { entries?: Record<string, { name: string }> } | undefined)?.entries ?? {})
     .map(entry => entry.name).sort();
-  const pass = async (ms: number, step = 40) => {
+  const pass = async (ms: number, step = 40, waitForRuns = awaitRecordingRuns) => {
     for (let left = ms; left > 0; left -= step) {
       const runs: Promise<unknown>[] = [];
-      const stop = awaitRecordingRuns ? promiseHooks.onInit(promise => { runs.push(promise); }) : undefined;
+      const stop = waitForRuns ? promiseHooks.onInit(promise => { runs.push(promise); }) : undefined;
       try {
         t.mock.timers.tick(Math.min(left, step));
       } finally {
@@ -142,10 +142,10 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
       await settle();
     }
   };
-  const until = async (done: () => boolean, within = 10 * MINUTE) => {
+  const until = async (done: () => boolean, within = 10 * MINUTE, waitForRuns = awaitRecordingRuns) => {
     for (let passed = 0; !done(); passed += 40) {
       assert.ok(passed < within, 'it did not get there');
-      await pass(40);
+      await pass(40, undefined, waitForRuns);
     }
   };
   const files = () => {
@@ -399,7 +399,7 @@ test('leaves its record alone when the desktop takes the profile while it is tak
   p.local.whileLooking = undefined;
   p.state.held = false;
   second.use.resumed(false);
-  await p.until(() => fs.existsSync(recordPath), SOON);
+  await p.until(() => fs.existsSync(recordPath), SOON, true);
 });
 
 test('reads what other devices changed once it is told that notices were missed', async t => {

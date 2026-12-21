@@ -136,8 +136,10 @@ import {
   addModelFavorite,
   listModelFavorites,
 } from '@/state/modelFavorites';
+import { listRecentModels } from '@/state/recentModels';
 import { agentDeviceFavoriteSource, PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerShareFavoriteSource } from '@cindy/device-link';
 import { engineIconKindOf } from '@/components/sidebar/VendorIcon';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   DEVICE_PLUGIN_ENGINES_REFRESH_MS,
@@ -1031,6 +1033,7 @@ describe('BYOK host-routed plugin engine trigger', () => {
     byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
     byokPluginModels: [{
       ...row(sonnetId, 'Bound Sonnet'),
+      byokPluginOnly: true,
       efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'high',
       byokPluginEngine: { wireProtocol: 'anthropic-messages' },
     }],
@@ -1205,6 +1208,90 @@ describe('BYOK host-routed plugin engine trigger', () => {
     }
   });
 
+  it.each([false, true])('only opens the application when access changes while engine options are open (mixed=%s)', async mixed => {
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const applyUrl = 'https://apply.example.test';
+    const initialModel = pluginOnlyProvider.byokPluginModels![0];
+    const preview = (locked: boolean) => {
+      const model: CatalogModel = { ...initialModel, byokPluginOnly: !mixed, ...(locked ? { availability: 'requires_payment',
+        upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl } } : {}) };
+      const provider: ProviderView = { ...pluginOnlyProvider, byokPluginModels: [model], ...(mixed ? {
+        agents: byok.agents, routing: byok.routing, models: { 'claude-code': [model] },
+      } : {}) };
+      return <ConfirmDialogProvider><ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+        remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()} providersOverride={[provider]}
+        pluginEngines={{ engines: [boundDroid], active: null, onSelect }} /></ConfirmDialogProvider>;
+    };
+    const previousRecent = listRecentModels();
+    const mounted = render(preview(false));
+    showAllModels();
+    const option = () => screen.getByRole('option', { name: /Bound Sonnet/ });
+    fireEvent.click(within(option()).getByRole('button', { name: 'Customize' }));
+    const options = await screen.findByRole('group', { name: 'Bound Sonnet Options' });
+    if (mixed) {
+      expect(within(options).getByRole('button', { name: /Claude Code/ })).toBeTruthy();
+      expect(within(options).getByRole('button', { name: /Factory Droid/ })).toBeTruthy();
+    }
+    mounted.rerender(preview(true));
+    expect(screen.queryByRole('group', { name: 'Bound Sonnet Options' })).toBeNull();
+    expect(option().hasAttribute('data-upstream-application-row')).toBe(true);
+    expect(within(option()).queryByRole('button', { name: 'Customize' })).toBeNull();
+    expect(within(option()).queryByRole('button', { name: 'Add favorite' })).toBeNull();
+    const rail = document.querySelector<HTMLElement>(`[data-rail-item="provider:${byok.id}"]`)!;
+    expect(rail).toBeTruthy();
+    fireEvent.click(rail);
+    expect(option().hasAttribute('data-upstream-application-row')).toBe(true);
+    const list = screen.getByRole('listbox', { name: 'Models' });
+    expect(list.querySelectorAll('[data-upstream-application-guide="group"]')).toHaveLength(1);
+    expect(list.querySelector('[data-upstream-application-guide="row"]')).toBeNull();
+    fireEvent.contextMenu(option());
+    expect(screen.queryByRole('group', { name: 'Bound Sonnet Options' })).toBeNull();
+    expect(option().getAttribute('aria-selected')).toBe('false');
+    await act(async () => { fireEvent.keyDown(option(), { key: 'Enter' }); });
+    const dialog = within(screen.getByRole('alertdialog'));
+    expect(dialog.getByText('newChat.modelSelector.upstreamApplication.' + (mixed ? 'pluginPreparationMixed' : 'pluginPreparation'))).toBeTruthy();
+    await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'newChat.modelSelector.upstreamApplication.dismiss' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([]);
+    expect(listRecentModels()).toEqual(previousRecent);
+  });
+
+  it('does not restore a mixed model as a plugin-only option while the credential is pending', () => {
+    const provider: ProviderView = { ...pluginOnlyProvider, connected: false, byokPluginModels: [{
+      ...pluginOnlyProvider.byokPluginModels![0]!, byokPluginOnly: false, availability: 'requires_payment',
+      upstreamAccess: { state: 'requires_application', reason: 'revoked' },
+    }] };
+    render(<ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+      remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()} providersOverride={[provider]}
+      pluginEngines={{ engines: [], active: null, onSelect: vi.fn() }} />);
+    showAllModels();
+    expect(screen.queryByRole('option', { name: /Bound Sonnet/ })).toBeNull();
+  });
+
+  it('keeps the locked plugin model and application guide when the catalog is disconnected and no engines are reported', async () => {
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const provider: ProviderView = { ...pluginOnlyProvider, connected: false, byokPluginModels: [{
+      ...pluginOnlyProvider.byokPluginModels![0]!, availability: 'requires_payment',
+      upstreamAccess: { state: 'requires_application', reason: 'revoked' },
+    }] };
+    render(<ConfirmDialogProvider><ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+      remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()} providersOverride={[provider]}
+      pluginEngines={{ engines: [], active: null, onSelect }} /></ConfirmDialogProvider>);
+    showAllModels();
+    const row = screen.getByRole('option', { name: /Bound Sonnet/ });
+    expect(row.hasAttribute('data-upstream-application-row')).toBe(true);
+    expect(within(row).queryByRole('button', { name: 'Customize' })).toBeNull();
+    await act(async () => { fireEvent.click(row); });
+    const dialog = within(await screen.findByRole('alertdialog'));
+    expect(dialog.getByText('newChat.modelSelector.upstreamApplication.pluginPreparation')).toBeTruthy();
+    await act(async () => { fireEvent.click(dialog.getByRole('button', { name: 'newChat.modelSelector.upstreamApplication.dismiss' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+  });
+
   it('offers only the directory reasoning levels for a bound Droid model', async () => {
     const onSelect = vi.fn();
     render(<ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
@@ -1269,6 +1356,61 @@ describe('BYOK host-routed plugin engine trigger', () => {
     await act(async () => { fireEvent.click(within(favorite()).getByRole('button', { name: 'Remove favorite' })); });
     expect(screen.queryByRole('option', { name: /Bound Sonnet/ })).toBeNull();
     expect(listModelFavorites()).toEqual([]);
+  });
+
+  it('opens the revoked bound plugin favorite guide by mouse and keyboard and allows removal', async () => {
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const description = 'Contact your organization to restore model access.';
+    const revokedProvider: ProviderView = {
+      ...pluginOnlyProvider,
+      byokPluginModels: pluginOnlyProvider.byokPluginModels!.map(model => ({
+        ...model,
+        availability: 'requires_payment',
+        upstreamAccess: { state: 'requires_application', reason: 'revoked' },
+        upstreamGuide: { description },
+      })),
+    };
+    const picker = (provider: ProviderView) => (
+      <ConfirmDialogProvider>
+        <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+          remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()} providersOverride={[provider]}
+          pluginEngines={{ engines: [boundDroid], active: null, onSelect }} />
+      </ConfirmDialogProvider>
+    );
+    const view = render(picker(pluginOnlyProvider));
+    showAllModels();
+    const optionName = { name: /Bound Sonnet/ };
+    const option = screen.getByRole('option', optionName);
+    await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: pluginEngineHostRoutedProviderId(droid.key, byok.id), modelId: sonnetId,
+    })]);
+    showFavorites();
+    view.rerender(picker(revokedProvider));
+    const row = screen.getByRole('option', optionName);
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(within(row).getByText('newChat.modelSelector.upstreamApplication.customHint')).toBeTruthy();
+    expect(within(row).getAllByRole('button').map(button => button.getAttribute('aria-label')))
+      .toEqual(['Remove favorite']);
+    for (const openGuide of [() => fireEvent.click(row), () => fireEvent.keyDown(row, { key: 'Enter' })]) {
+      await act(async () => { openGuide(); });
+      const dialog = await screen.findByRole('alertdialog');
+      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.customTitle')).toBeTruthy();
+      expect(within(dialog).getByText(description)).toBeTruthy();
+      const buttons = within(dialog).getAllByRole('button');
+      expect(buttons.map(button => button.textContent)).toEqual(['newChat.modelSelector.upstreamApplication.dismiss']);
+      await act(async () => { fireEvent.click(buttons[0]); });
+    }
+    await act(async () => { fireEvent.click(within(row).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+    expect(screen.queryByRole('option', optionName)).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    showAllModels();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":all"]')!);
+    expect(screen.getByRole('option', optionName).hasAttribute('data-upstream-application-row')).toBe(true);
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it.each([

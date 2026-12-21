@@ -49,6 +49,11 @@ const boundaries = {
   './provider-import/local/sourceEnvironment.js': { stripAnthropicEnvPreservingImportDirectory: () => [] },
   '@cindy/anthropic-compat-proxy': { stripInheritedCliProxyBridgeEnv: () => [] },
   './device-link/invoke-registry.js': { installInvokeCapture: noop },
+  './unattendedHostCore.js': { usesDefaultDesktop: () => false },
+  './unattendedDesktop.js': {
+    clearInheritedServiceAttachment: noop, installedService: () => null,
+    attachUnattendedDesktop: noop, desktopServiceRelease: noop, rejectDirectServiceOpen: noop,
+  },
 };
 const real = new Set(['./desktopStartupLifecycle.js', './devCliFlags.js', './devKeychainName.js',
   './devKeychainMarkerIo.js', './logger.js', './hostDelegationEnv.js', '@cindy/maker-shared/brand-identity']);

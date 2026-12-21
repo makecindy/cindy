@@ -1,6 +1,6 @@
 import type { ViewInstance } from 'react-native';
 import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -123,7 +123,8 @@ export function HomeChromeDrawer({
   );
 
   const [mounted, setMounted] = useState(open);
-  const [panelReady, setPanelReady] = useState(false);
+  if (open && !mounted) setMounted(true);
+  const panelReady = useRef(false);
   const openRef = useRef(open);
   openRef.current = open;
   const progress = useSharedValue(0);
@@ -135,7 +136,7 @@ export function HomeChromeDrawer({
   const finishClose = useCallback(() => {
     if (openRef.current) return;
     setMounted(false);
-    setPanelReady(false);
+    panelReady.current = false;
   }, []);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
@@ -157,13 +158,7 @@ export function HomeChromeDrawer({
     return () => clearTimeout(timer);
   }, [open]);
 
-  useEffect(() => {
-    if (open && !mounted) {
-      setMounted(true);
-      return;
-    }
-    if (!mounted) return;
-    if (open && !panelReady) return;
+  const animatePanel = useCallback(() => {
     runOnUI((opening: boolean, animate: boolean, instant: boolean) => {
       "worklet";
       targetOpen.value = opening;
@@ -190,7 +185,17 @@ export function HomeChromeDrawer({
           },
         );
     })(open, reduceMotion === false, closeInstant);
-  }, [closeInstant, finishClose, gestureClosing, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
+  }, [closeInstant, finishClose, gestureClosing, open, progress, reduceMotion, targetOpen]);
+
+  useLayoutEffect(() => {
+    if (mounted && (!open || panelReady.current)) animatePanel();
+  }, [animatePanel, mounted, open]);
+
+  const handlePanelLayout = useCallback(() => {
+    if (panelReady.current) return;
+    panelReady.current = true;
+    if (openRef.current) animatePanel();
+  }, [animatePanel]);
 
   const requestClose = useCallback(() => {
     if (openRef.current) {
@@ -317,7 +322,7 @@ export function HomeChromeDrawer({
             panelStyle,
           ]}
           testID="home.chromeMenu.panel"
-          onLayout={() => setPanelReady(true)}
+          onLayout={handlePanelLayout}
         >
           <View style={[styles.panelContent, {
             paddingBottom: insets.bottom,

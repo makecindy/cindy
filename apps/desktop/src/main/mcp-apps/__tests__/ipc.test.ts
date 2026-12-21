@@ -700,7 +700,7 @@ describe('MCP App persistence and IPC wiring', () => {
       'task',
       expect.objectContaining({
         kind: 'permission',
-        toolName: 'MCP App: form',
+        toolName: 'Interactive view: form',
         input: { title: 'edited' },
       }),
       expect.any(AbortSignal),
@@ -784,18 +784,20 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(await state.handle!({ sender: { id: 1 } }, 'task', { op: 'open', clientId: 'card', sdkCacheHashes }))
       .toEqual({ viewId: 'remote-view', transport: 'sandbox', prefersBorder: true });
 
-    expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined, false);
+    expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined, false, false);
 
     state.remote = { controllerDeviceId: 'phone' };
     state.open.mockResolvedValue(document);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card' })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false, false);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', sdkCacheHashes,
       context: { 'cindy/open-link': true } })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function), false);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function), false, false);
     expect(state.allowCindyLinks).toHaveBeenLastCalledWith('device:phone', 'task', 'remote-view', expect.any(Function));
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', viewPackage: 1 })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, true);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, true, false);
+    expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', files: 1 })).toEqual(document);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false, true);
     await state.handle!({}, 'task', { op: 'message', viewId: 'remote-view', message });
     expect(state.dispatch).toHaveBeenCalledWith('device:phone', 'task', 'remote-view', message);
   });

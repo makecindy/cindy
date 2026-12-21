@@ -27,6 +27,23 @@ export function projectHostDevices(devices: readonly DeviceLinkDeviceView[]): Ho
   return result;
 }
 
+export function isHostDevicesSessionBlocked(input: {
+  sharedTaskActive: boolean;
+  sharedGuestTurnActive: boolean;
+  accountScopedInput: boolean;
+  channelRequesterIsOwner?: boolean;
+}): boolean {
+  if (input.sharedTaskActive || input.sharedGuestTurnActive) return true;
+  if (input.channelRequesterIsOwner === false) return true;
+  return !input.accountScopedInput;
+}
+
+export interface HostDeviceDirectorySnapshot {
+  devices: readonly DeviceLinkDeviceView[];
+  stale?: boolean;
+  partial?: boolean;
+}
+
 export interface DesktopHostDevicesReaderPorts {
   withAccountDataAccess<T>(
     sessionId: string | undefined,
@@ -35,6 +52,7 @@ export interface DesktopHostDevicesReaderPorts {
   isSharedSessionBlocked(sessionId: string): boolean;
   canUseDeviceLink(): boolean;
   isBoundaryPending(): boolean;
+  listDeviceDirectory?: () => Promise<HostDeviceDirectorySnapshot>;
   listDevices?: () => Promise<readonly DeviceLinkDeviceView[]>;
   captureRemoteAccess?: () => () => void;
 }
@@ -53,7 +71,9 @@ export function createDesktopHostDevicesReader(
       return await ports.withAccountDataAccess(context.sessionId, async (assertCurrent) => {
         await assertCurrent();
         assertNotSharedSession(context.sessionId);
-        if (!ports.canUseDeviceLink() || !ports.listDevices) {
+        const readDirectory: (() => Promise<HostDeviceDirectorySnapshot>) | undefined = ports.listDeviceDirectory
+          ?? (ports.listDevices ? async () => ({ devices: await ports.listDevices!() }) : undefined);
+        if (!ports.canUseDeviceLink() || !readDirectory) {
           await assertCurrent();
           assertNotSharedSession(context.sessionId);
           return {
@@ -62,11 +82,16 @@ export function createDesktopHostDevicesReader(
           };
         }
         assertRemote = ports.captureRemoteAccess?.();
-        const devices = await ports.listDevices();
+        const directory = await readDirectory();
         await assertCurrent();
         assertNotSharedSession(context.sessionId);
         assertRemote?.();
-        return { devices: projectHostDevices(devices), crossDeviceAvailable: true };
+        return {
+          devices: projectHostDevices(directory.devices),
+          crossDeviceAvailable: true,
+          ...(directory.stale === true ? { stale: true } : {}),
+          ...(directory.partial === true ? { partial: true } : {}),
+        };
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : '';

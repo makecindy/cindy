@@ -40,6 +40,7 @@ import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare,
 
 const log = createLogger('plugin-market-ipc');
 let registered = false;
+let hostAttachedClient = false;
 const REMOVAL_NOTICE_AVAILABLE_CHANNEL = 'plugin-market:removal-notice-available';
 const UPDATE_CONSENT_HOLDS_CHANGED_CHANNEL = 'plugin-market:update-consent-holds-changed';
 const INSTALL_PROGRESS_CHANNEL = 'plugin-market:install-progress';
@@ -93,10 +94,15 @@ export interface SyncDefaultMarketPluginsOptions {
   onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
 }
 
+export function isPluginMarketHostAttached(): boolean {
+  return hostAttachedClient;
+}
+
 export async function syncDefaultMarketPlugins(
   trigger: PluginMarketSnapshotOptions['trigger'] = 'background',
   options?: SyncDefaultMarketPluginsOptions,
 ): Promise<DefaultMarketPluginSyncOutcome> {
+  if (hostAttachedClient) return 'completed';
   try {
     const owner = getActiveAppSession();
     let reconciliationOutcome: 'completed' | 'failed' | null = null;
@@ -157,6 +163,7 @@ export async function syncDefaultMarketPlugins(
 }
 
 export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'failed'> {
+  if (hostAttachedClient) return 'completed';
   try {
     return await service().refreshCatalogForForeground();
   } finally {
@@ -167,30 +174,37 @@ export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'f
 export function configurePluginIdleUpgradeGate(
   config: PluginIdleUpgradeRuntimeConfig | null,
 ): void {
+  if (hostAttachedClient) return;
   service().configureIdleUpgradeGate(config);
 }
 
 export function notifyPluginIdleGlobalBusyActivity(): void {
+  if (hostAttachedClient) return;
   service().notifyIdleGlobalBusyActivity();
 }
 
 export function notifyPluginIdleSystemResume(): void {
+  if (hostAttachedClient) return;
   service().notifyIdleSystemResume();
 }
 
 export function notifyPluginIdleScreenLocked(): void {
+  if (hostAttachedClient) return;
   service().notifyIdleScreenLocked();
 }
 
 export function notifyPluginEngineIdle(runtimeId: string): void {
+  if (hostAttachedClient) return;
   service().notifyPluginEngineIdle(runtimeId);
 }
 
 export function notifyPluginIdleOwnerChanged(): void {
+  if (hostAttachedClient) return;
   service().notifyIdleOwnerChanged();
 }
 
 export function disposePluginIdleUpgradeGate(): void {
+  if (hostAttachedClient) return;
   service().disposeIdleUpgradeGate();
 }
 
@@ -246,16 +260,19 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   if (registered) return;
   registered = true;
   const hostAttached = options.hostAttached === true;
+  hostAttachedClient = hostAttached;
   const admission = desktopMarketAdmission(onAppSessionInvalidated, () => refresh(), hostAttached);
   const scoped = (listener: Parameters<typeof ipcMain.handle>[1]): typeof listener =>
     (event, ...args) => {
       assertTrustedAppRendererEvent(event);
       return withMarketDocument(event, admission, () => listener(event, ...args));
     };
-  setGhostUninstallLedgerPreparer((ghostId) =>
-    service().prepareLocalUninstallTracking(ghostId),
-  );
-  service().setConsentHoldsChangedListener(signalUpdateConsentHoldsChanged);
+  if (!hostAttached) {
+    setGhostUninstallLedgerPreparer((ghostId) =>
+      service().prepareLocalUninstallTracking(ghostId),
+    );
+    service().setConsentHoldsChangedListener(signalUpdateConsentHoldsChanged);
+  }
   ipcMain.handle('plugin-market:list-update-attention', scoped(() => {
     return invokePluginMarket(() => Promise.resolve(service().listAutomaticUpdateAttention()));
   }));
@@ -293,6 +310,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   }));
   ipcMain.handle('plugin-market:consume-removal-notice', (event) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:consume-removal-notice');
     return withMarketDocument(event, admission, () => {
       return invokePluginMarket(async () => service().consumeRemovalNotice());
     });
@@ -356,6 +374,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   }));
   ipcMain.handle('plugin-market:install-local-share', (event, snapshotId: unknown, expected: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:install-local-share');
     return invokePluginMarket(async () => ({
       ghost: await installLocalPluginShare(requireString(snapshotId, 'snapshotId'), expected, createWindowGhostInstallConsentPrompt(event.sender)),
     }));
@@ -407,6 +426,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     'plugin-market:install',
     (event, pluginId: unknown, options: unknown) => {
       assertTrustedAppRendererEvent(event);
+      if (hostAttached) return unsupportedOnAttachedHost('plugin-market:install');
       const selection = marketInstallSelection(options);
       const owner = getActiveAppSession();
       const ownerStamp = getActiveDataOwnerPushStamp();

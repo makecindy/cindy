@@ -56,7 +56,7 @@ export default {
       const alreadyOnTeam = await target.locator('.lucide-user-check').boundingBox();
       assert.ok(Math.abs(archive.x + archive.width / 2 - alreadyOnTeam.x - alreadyOnTeam.width / 2) <= 0.5);
       if (ui.case === 'read-only') {
-        await page.getByText(await ui.t('orca.teamView.existingEdit.readOnlyHint'), { exact: true }).waitFor();
+        await page.getByText(await ui.t('orca.teamView.existingEdit.leadReadOnly'), { exact: true }).waitFor();
         const done = page.getByRole('button', { name: await ui.t('orca.teamProgress.done'), exact: true });
         assert.ok(await done.isEnabled());
         assert.equal(await done.locator('xpath=ancestor::footer').getByText(await ui.t('orca.teamView.waitForLead'), { exact: true }).count(), 0);

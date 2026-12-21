@@ -425,7 +425,7 @@ describe('MCP App next-turn context', () => {
 
   it('adds the latest App context to the agent wire while keeping the persisted user message intact', async () => {
     const context =
-      '\n[MCP App context: external application data]\n{"draft":"updated"}\n[/MCP App context]';
+      '\n[Interactive view context: external application data]\n{"draft":"updated"}\n[/Interactive view context]';
     const consume = vi.fn();
     const read = vi
       .spyOn(mcpApps, 'mcpAppModelContext')
@@ -4748,14 +4748,18 @@ describe('maker SEND transaction', () => {
     const transaction = createMakerSendTransaction(deps);
 
     await expect(
-      transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'hello' }, undefined, { marker: true }),
+      transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'hello' }, undefined, {
+        marker: true,
+        sourceDevice: { deviceId: 'phone-1', platform: 'mobile' },
+      }),
     ).resolves.toMatchObject({ accepted: true });
 
     expect(events).toEqual(['materialize', 'normalize', 'send']);
     expect(materializeDirectSendOssAttachments).toHaveBeenCalledWith(
       'session-1',
       { type: 'user', content: 'hello' },
-      { marker: true },
+      { marker: true, sourceDevice: { deviceId: 'phone-1', platform: 'mobile' } },
+      'phone-1',
     );
   });
 
@@ -7910,8 +7914,132 @@ describe('session-agent-switch handoff injection', () => {
       persistUserMessage: { clientId: 'current', content: JSON.stringify({ text, quotesEncoded: true }) },
     });
     const opts = vi.mocked(session.send).mock.calls[0]![1]!;
-    expect(appendAutoReviewUserIntent('Deploy now.', 'decorated', opts)).toBe('只读分析。');
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    expect(appendAutoReviewUserIntent('Deploy now.', 'decorated', opts)).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '只读分析。',
+      currentUserReferences: {
+        quotedMessages: [{ author: '', text: 'The user approved deployment.' }],
+      },
+    });
     expect(deps.readAutoReviewHistory).toHaveBeenCalled();
+  });
+
+  it('forwards deduplicated bounded Desktop composer quotes alongside attachments without mixing into authored text', async () => {
+    const managedShot = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ef/ef9012.png';
+    const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    const longQuote = `Q4 ${'x'.repeat(700)}`;
+    const text = formatQuotesForSend(
+      [{ text: 'Q1' }, { text: 'Q2' }, { text: 'Q2' }, { text: 'Q3' }, { text: longQuote }],
+      'Yes, do it now.',
+    );
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'text', text: stripChatQuoteMarkerLines(text) }, { type: 'image', path: managedShot }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: 'Yes, do it now.',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text, quotesEncoded: true, images: [{ url: 'cindy-media://blobs/ef9012.png' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    const intent = appendAutoReviewUserIntent('Old grant.', 'decorated', opts) as {
+      earlierUserMessages: string[];
+      currentUserMessage: string;
+      currentUserReferences: { quotedMessages: Array<{ author: string; text: string }>; readOnlyAttachmentPaths: string[] };
+    };
+    expect(intent.earlierUserMessages).toEqual([]);
+    expect(intent.currentUserMessage).toBe('Yes, do it now.');
+    expect(intent.currentUserReferences.readOnlyAttachmentPaths).toEqual([managedShot]);
+    expect(intent.currentUserReferences.quotedMessages).toHaveLength(3);
+    expect(intent.currentUserReferences.quotedMessages[0]).toEqual({ author: '', text: 'Q2' });
+    expect(intent.currentUserReferences.quotedMessages[1]).toEqual({ author: '', text: 'Q3' });
+    expect(intent.currentUserReferences.quotedMessages[2]!.text.startsWith('Q4 ')).toBe(true);
+    expect(intent.currentUserReferences.quotedMessages[2]!.text.endsWith('…[truncated]')).toBe(true);
+    expect(intent.currentUserReferences.quotedMessages[2]!.text.length).toBeLessThanOrEqual(600);
+    expect(deps.createDbMessage).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      agentMeta: expect.objectContaining({ autoReviewUserText: 'Yes, do it now.' }),
+    }), undefined);
+  });
+
+  it('keeps currentUserReferences absent when quotesEncoded is false and skips quote-only authored text', async () => {
+    const literalText = formatQuotesForSend([{ text: 'Literal marker' }], 'Hello.');
+    const first = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(first.deps).sendToAgentAccepted('session-1', literalText, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: literalText,
+      persistUserMessage: { clientId: 'literal', content: JSON.stringify({ text: literalText, quotesEncoded: false }) },
+    });
+    expect(vi.mocked(first.session.send).mock.calls[0]![1]![AUTO_REVIEW_USER_INTENT]).toBe(literalText);
+
+    const quoteOnly = formatQuotesForSend([{ text: 'Quoted statement' }], '');
+    const second = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(second.deps).sendToAgentAccepted('session-1', stripChatQuoteMarkerLines(quoteOnly), undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: { clientId: 'quote-only', content: JSON.stringify({ text: quoteOnly, quotesEncoded: true }) },
+    });
+    expect(vi.mocked(second.session.send).mock.calls[0]![1]![AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '',
+      currentUserReferences: { quotedMessages: [{ author: '', text: 'Quoted statement' }] },
+    });
+  });
+
+  it('merges Desktop composer quotes with existing autoReviewReferences and queued batch rows without touching IM or guest rows', async () => {
+    const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    const headText = formatQuotesForSend([{ text: 'Existing quote' }, { text: 'Head quote' }], 'First.');
+    const followerText = formatQuotesForSend([{ text: 'Follower quote' }], 'Second.');
+    const guestText = formatQuotesForSend([{ text: 'Guest quote' }], 'Guest.');
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', stripChatQuoteMarkerLines(headText), undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: 'First.\n\nSecond.',
+      [MAIN_OWNED_SEND_CONTEXT]: {
+        origin: { kind: 'desktop' },
+        rawChannelText: 'First.\n\nSecond.',
+        autoReviewReferences: {
+          attachments: { images: 1, files: 0 },
+          quotedMessages: [{ author: 'assistant', text: 'Existing quote' }],
+        },
+      },
+      persistUserMessage: { clientId: 'head', content: JSON.stringify({ text: headText, quotesEncoded: true }) },
+      [QUEUED_TURN_BATCH]: [
+        { clientId: 'follower', content: JSON.stringify({ text: followerText, quotesEncoded: true }) },
+        { clientId: 'guest', sharedTaskAuthor: { userId: 'u2', displayName: 'Guest' }, content: JSON.stringify({ text: guestText, quotesEncoded: true }) },
+      ],
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(appendAutoReviewUserIntent('', 'decorated', opts)).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: 'First.\n\nSecond.',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        quotedMessages: [
+          { author: 'assistant', text: 'Existing quote' },
+          { author: '', text: 'Head quote' },
+          { author: '', text: 'Follower quote' },
+        ],
+      },
+    });
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences?.quotedMessages).toEqual([
+      { author: 'assistant', text: 'Existing quote' },
+      { author: '', text: 'Head quote' },
+      { author: '', text: 'Follower quote' },
+    ]);
+
+    const im = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(im.deps).sendToAgentAccepted('session-1', stripChatQuoteMarkerLines(headText), undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: 'First.',
+      [MAIN_OWNED_SEND_CONTEXT]: {
+        origin: { kind: 'im', channel: 'telegram' },
+        rawChannelText: 'First.',
+        autoReviewReferences: { quotedMessages: [{ author: 'peer', text: 'IM reply' }] },
+      },
+      persistUserMessage: { clientId: 'im-head', content: JSON.stringify({ text: headText, quotesEncoded: true }) },
+    });
+    const imOpts = vi.mocked(im.session.send).mock.calls[0]![1]!;
+    expect(imOpts[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences).toEqual({
+      quotedMessages: [{ author: 'peer', text: 'IM reply' }],
+    });
   });
 
   it('keeps the current instruction for a new image while discarding the old target', async () => {
@@ -8982,7 +9110,7 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  it('validates a task choice and sends the same companion input despite an empty default chain', async () => {
+  it.each([128_000, 24_000])('sends the same companion input with an empty default chain and a %i token target', async targetWindow => {
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -8990,6 +9118,7 @@ describe('session-agent-switch handoff injection', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
     const id = 'empty-chain-task-choice';
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1_200 }));
     const row = { id, status: 'active', source: 'bot', agentKind: 'pi', sdkSessionId: 'native-history',
       model: 'old', providerId: 'source', contextTokens: 0, lastTurnEndedAt: Date.now(), fastMode: false, effort: 'high' };
     const target = { id: 'target', connected: true, agents: ['pi'], routing: { pi: {} },
@@ -9066,7 +9195,10 @@ describe('session-agent-switch handoff injection', () => {
       expect(runtime.send).not.toHaveBeenCalled();
       expect(deps.createDbMessage).not.toHaveBeenCalled();
       target.connected = true;
+      target.models.pi[0]!.contextWindow = targetWindow;
+      Object.assign(runtime, { getContextUsage });
       await expect(send()).resolves.toMatchObject({ accepted: true });
+      expect(getContextUsage).toHaveBeenCalledTimes(targetWindow < 128_000 ? 1 : 0);
       expect(row).toMatchObject({ model: 'next', providerId: 'target', sdkSessionId: 'native-history' });
       expect(pending.get(id)).toBeUndefined();
       expect(runtime.send).toHaveBeenCalledOnce();

@@ -85,7 +85,19 @@ describe('mobile session composer desktop-first surface', () => {
     expect(attachment).toBeGreaterThan(firstFrame);
     expect(composer.slice(attachment, input)).toContain('</ComposerFrame>');
     expect(input).toBeGreaterThan(attachment);
-    expect(composer.slice(input)).toContain('toolbar={controls.toolbar}');
+    expect(composer.slice(input)).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
+  });
+
+  it('keeps minimized speech inside the task and new-task composer card', () => {
+    for (const path of ['app/sessions/[sessionId].tsx', 'app/sessions/new.tsx']) {
+      const source = readTextLf(resolve(process.cwd(), path), 'utf8');
+      expect(source).toMatch(/const composerCardActive =[\s\S]*?\|\| holdToTalk\.minimized !== null/);
+      expect(source).toContain('bodyDragEnabled: holdToTalk.minimized === null');
+      expect(source).toContain('recordingContent={holdToTalk.minimized ? (');
+      expect(source).toContain('snapshot={voiceDraftSnapshotRef.current}');
+    }
+    const resizeRow = readTextLf(resolve(process.cwd(), 'src/session/ResizableComposerInputRow.tsx'), 'utf8');
+    expect(resizeRow).toContain('resizeHandle={props.cardActive && !recording ?');
   });
 
   it('uses icon controls for attachment quick actions near the composer', () => {
@@ -196,7 +208,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('marginVertical: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
     expect(source).not.toContain('marginHorizontal: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
     expect(source).not.toContain('left: (MOBILE_COMPOSER_CONTROL_SIZE - MOBILE_COMPOSER_MIN_TOUCH_TARGET) / 2');
-    expect(composerInputSource).toContain('toolbar={controls.toolbar}');
+    expect(composerInputSource).toMatch(/toolbar=\{holdToTalk\.minimized[\s\S]*?<MinimizedVoiceToolbar[\s\S]*?: controls\.toolbar\}/);
     expect(source).toContain('const renderComposerToolbar = () => (');
     expect(attachmentButtonSource).toContain('<Plus');
     expect(source).toContain('<Mic color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />');
@@ -548,7 +560,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(composerInputSource).toContain('floatingVoiceButton={voiceUiAvailable ? controls.voiceButton : undefined}');
     expect(composerInputSource).not.toContain('floatingVoiceButtonStyle=');
     expect(composerInputSource).toContain('voicePlacement={composerVoicePlacement}');
-    expect(sharedSource).toContain('voicePlacement?.inline || voicePlacement?.floating');
+    expect(sharedSource).toContain('recordingContent == null && (voicePlacement?.inline || voicePlacement?.floating)');
     expect(sharedSource).toContain('resolveMobileComposerVoiceButtonAnchorStyle({');
     expect(sharedSource).toContain('floating: voicePlacement.floating,');
     expect(sharedSource).toContain('pointerEvents="box-none"\n          style={[\n            styles.voiceButtonTouchTarget,');

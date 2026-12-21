@@ -55,6 +55,7 @@ export interface SharedTaskResources {
   changed(id: string): void;
   revoke(id: string, member?: string): void;
   refreshFailed(error: unknown): void;
+  recoverConnection?(): boolean;
 }
 function denied(): never { return throwIpcError('PERMISSION_DENIED', 'Shared task authority changed'); }
 let binding: symbol | null = null;
@@ -313,7 +314,7 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
     }
     let lastRefresh = performance.now(), restoring: Promise<void> | undefined;
     timer = setInterval(() => {
-      if (restoring || closing.size || stopped) return;
+      if (restoring || closing.size || stopped || r.recoverConnection?.()) return;
       const remote = performance.now() - lastRefresh >= 30_000 && authority.needsAuthorityRefresh();
       restoring = track(async () => {
         for (const receipt of unresolved.values()) await serial(receipt.prepared.sessionId, () => settle(receipt));

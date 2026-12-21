@@ -312,3 +312,19 @@ describe.skipIf(process.platform !== 'win32')('windows lock-screen setup diagnos
     expect(await raced).toBe('missing');
   });
 });
+
+describe('Windows removal verification with a simulated host', () => {
+  it.each(['ready', 'unavailable', 'installRequired', '', 'missing'])('checks the service after uninstall (%s)', async status => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', resourcesPath: process.resourcesPath });
+    try {
+      helperPrints(status);
+      const result = configureWindowsDesktopSupport(false);
+      if (status === 'missing') await expect(result).resolves.toBeUndefined();
+      else await expect(result).rejects.toBeInstanceOf(WindowsDesktopSetupError);
+      expect(execFile.mock.calls.map(call => call[1])).toEqual([['--elevate-uninstall'], ['--status']]);
+      expect(desktopOpen).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

@@ -1,4 +1,6 @@
+import type { ViewerRelay } from './hostRelayCore.js';
 import {
+  app,
   BrowserWindow,
   clipboard,
   ipcMain,
@@ -11,6 +13,7 @@ import {
   REMOTE_DESKTOP_CHANNEL,
   DeviceLinkError,
   parseClipboardContent,
+  parseDesktopFilePoint,
   parseRemoteDesktopRequest,
   remoteDesktopRequiresEncryption,
 } from '@cindy/device-link';
@@ -32,6 +35,7 @@ import {
   remoteInvoke,
   getDeviceLinkStatus,
   getDeviceLinkPeerLinks,
+  hasDirectDesktopFilePath,
   getUnresponsiveDeviceIds,
 } from '../device-link/index.js';
 import { peerLinkIsDirect } from './linkPath.js';
@@ -57,6 +61,7 @@ import { disposeIdleViewerCredentials, ViewerCredentials } from './credentials.j
 import { readViewerPreferences, writeViewerPreferences } from './preferences.js';
 import { readViewerResolution, writeViewerResolution } from './resolutionMemory.js';
 import { resolveDesktopInputBinary } from '../remote-desktop/inputHost.js';
+import { desktopFileClipboard } from '../remote-desktop/fileClipboardCore.js';
 import { ClipboardCounter } from '../remote-desktop/clipboardCounter.js';
 import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js';
 
@@ -69,6 +74,8 @@ async function requestRemote<T>(
   request: unknown,
   check: () => void,
   cancelWait?: AbortSignal,
+  relay?: ViewerRelay,
+  sender?: WebContents,
 ): Promise<T> {
   check();
   if (!getAppCapabilities().canUseDeviceLink || isAppSessionBoundaryPending())
@@ -76,15 +83,16 @@ async function requestRemote<T>(
   const startedAt = Date.now();
   const startedMonotonic = performance.now();
   try {
-    const result = await remoteInvoke(device, REMOTE_DESKTOP_CHANNEL, [request], {
-      ...(cancelWait ? { cancelWait } : {}),
-      preSend: () => {
-        cancelWait?.throwIfAborted();
-        check();
-        if (!getAppCapabilities().canUseDeviceLink || isAppSessionBoundaryPending())
-          throw new Error('DESKTOP_STOPPED');
-      },
-    });
+    const preSend = () => {
+      cancelWait?.throwIfAborted();
+      check();
+      if (!getAppCapabilities().canUseDeviceLink || isAppSessionBoundaryPending())
+        throw new Error('DESKTOP_STOPPED');
+    };
+    if (relay && !sender) throw new Error('DESKTOP_STOPPED');
+    const result = relay && sender
+      ? await relay(sender, device, request, preSend, cancelWait)
+      : await remoteInvoke(device, REMOTE_DESKTOP_CHANNEL, [request], { cancelWait, preSend });
     if (!result.ok && remoteDesktopRequiresEncryption(result.error.code, result.error.message))
       throw new Error('DESKTOP_ENCRYPTION_REQUIRED');
     if (!result.ok)
@@ -145,6 +153,7 @@ export class RemoteDesktopViewerWindows {
     available: () => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending(),
     selfDeviceId: getSelfDeviceId,
     request: requestRemote,
+    requestFor: sender => (device, message, check, cancel) => requestRemote(device, message, check, cancel, this.relay, sender),
     ice: loadDesktopVideoIceConfig,
   });
   private locale: SupportedLocale | null = null;
@@ -154,6 +163,7 @@ export class RemoteDesktopViewerWindows {
     private readonly isRelayHost: (sender: WebContents) => boolean = isOpenSender,
     private readonly inactiveBoundIdleMs = DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS,
     private readonly enableSpareReplenish = true,
+    private readonly relay?: ViewerRelay,
   ) {}
   prewarm(): void {
     if (isAppSessionBoundaryPending()) return;
@@ -277,10 +287,13 @@ export class RemoteDesktopViewerWindows {
   private create(): Entry {
     const counter = new ClipboardCounter(resolveDesktopInputBinary);
     const credentials: ViewerCredentials = new ViewerCredentials({
-      request: (message, check) => requestRemote(connection.target!.deviceId, message, check),
+      request: (message, check) => requestRemote(connection.target!.deviceId, message, check, undefined, this.relay, entry.window?.webContents),
     });
     const connection: RemoteViewerConnection = new RemoteViewerConnection({
       owner: activeOwnerScopeKey,
+      directFiles: hasDirectDesktopFilePath,
+      downloads: () => app.getPath('downloads'),
+      fileClipboard: desktopFileClipboard(() => counter.read(), () => clipboard.availableFormats()),
       readClipboard: () => clipboard.readText(),
       writeClipboard: (value) => clipboard.writeText(value),
       preferences: readViewerPreferences,
@@ -318,7 +331,7 @@ export class RemoteDesktopViewerWindows {
           return result.version;
         },
       },
-      request: requestRemote,
+      request: (device, message, check, cancel) => requestRemote(device, message, check, cancel, this.relay, entry.window?.webContents),
       credentials,
     });
     const entry: Entry = {
@@ -430,7 +443,7 @@ export class RemoteDesktopViewerWindows {
     if (pluginViews) {
       pluginViews.connect({
         selfDeviceId: getSelfDeviceId,
-        invoke: (deviceId, request) => requestRemote(deviceId, request, () => {}),
+        invoke: (deviceId, request) => requestRemote(deviceId, request, () => {}, undefined, this.relay, pluginViews.relayHost()),
       });
       ipcMain.handle(LIVE_SCREEN_RELAY.HOST, (event) => {
         assertTrustedAppRendererEvent(event);
@@ -538,7 +551,25 @@ export class RemoteDesktopViewerWindows {
       return result.result;
     });
     ipcMain.handle(REMOTE_VIEWER.CLIPBOARD, async (event, generation, action) => {
-      const result = await this.entry(event).connection.clipboard(generation, action);
+      const { connection } = this.entry(event);
+      if (action?.kind === 'files') {
+        const value = action.value;
+        try {
+          if (value === 'copy' || value === 'paste' || value === 'download' || value === 'cancel' || value === 'resume')
+            return await connection.files(generation, value);
+          if (!Array.isArray(value?.paths) || !value.paths.length ||
+              value.paths.some((p: unknown) => typeof p !== 'string' || !p || p.length > 32768))
+            throw new Error('INVALID_REQUEST');
+          return await connection.files(generation, { paths: value.paths, point: parseDesktopFilePoint(value.point) });
+        } catch (error) {
+          const code = error instanceof Error ? error.message : '';
+          if (code === 'DESKTOP_FILE_DIRECT_REQUIRED') throwIpcError('PRECONDITION_FAILED', 'CLIPBOARD_TOO_LONG');
+          throwIpcError('PRECONDITION_FAILED',
+            ['CLIPBOARD_TOO_LONG', 'DESKTOP_DROP_TARGET', 'DESKTOP_FILE_NO_SPACE', 'DESKTOP_CLIPBOARD_COPY_FAILED'].includes(code)
+              ? code : 'DESKTOP_FILE_TRANSFER_FAILED');
+        }
+      }
+      const result = await connection.clipboard(generation, action);
       if (!result.ok) {
         log.warn('clipboard transfer failed', {
           action: action === 'copy' || action === 'paste' ? action : 'invalid',

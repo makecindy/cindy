@@ -965,3 +965,54 @@ export function doesMobileReplyOverflowViewport(input: {
   const estimatedHeight = estimatedLines * 26 + imagesHeight + leadHeight;
   return estimatedHeight > threshold;
 }
+
+export interface ParsedMobileFollowLatestRequest {
+  isSend: boolean;
+  sendItemKey: string | null;
+}
+
+export function parseMobileFollowLatestRequest(requestKey: unknown): ParsedMobileFollowLatestRequest {
+  if (typeof requestKey !== 'string' || !requestKey.startsWith('send:')) {
+    return { isSend: false, sendItemKey: null };
+  }
+  const secondColon = requestKey.indexOf(':', 5);
+  if (secondColon < 0) {
+    return { isSend: true, sendItemKey: null };
+  }
+  const sendItemKey = requestKey.slice(secondColon + 1);
+  return { isSend: true, sendItemKey: sendItemKey.length > 0 ? sendItemKey : null };
+}
+
+export function isMobileReplyForSendRequest(
+  items: readonly MobileMessageRenderItem[],
+  replyIndex: number,
+  options: {
+    sendItemKey?: string | null;
+    isFreshLocalSendKey?: (key: string) => boolean;
+  },
+): boolean {
+  if (replyIndex <= 0 || replyIndex >= items.length) return false;
+  const { sendItemKey, isFreshLocalSendKey } = options;
+  if (typeof sendItemKey === 'string' && sendItemKey.length > 0) {
+    for (let i = replyIndex - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      if (item.key === sendItemKey) return true;
+      if (item.type === 'pending_send') return false;
+      if (item.type === 'message' && (item.message?.role === 'user' || item.message?.kind === 'user')) {
+        return false;
+      }
+    }
+    return false;
+  }
+  if (typeof isFreshLocalSendKey !== 'function') return false;
+  for (let i = replyIndex - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (item.type === 'pending_send') {
+      return isFreshLocalSendKey(item.key);
+    }
+    if (item.type === 'message' && (item.message?.role === 'user' || item.message?.kind === 'user')) {
+      return isFreshLocalSendKey(item.key);
+    }
+  }
+  return false;
+}

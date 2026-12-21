@@ -317,11 +317,13 @@ export async function archiveBotImTaskRow(
   sessionId: string,
   reclaimable: readonly BotImTaskArchiveCleanup[] = [],
   activity?: BotImTaskArchiveActivity,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   const owner = activeOwnerScopeKey();
   let next: BotImConnectionRecord | null = null;
   await file.updateAtomic((current) => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_CHANGED');
+    assertWritable?.();
     const existing = current.value.connections[expected.id];
     if (!existing || existing.botId !== expected.botId || existing.channel !== expected.channel || existing.botContextId !== expected.botContextId) return current.value;
     if (activity && (archivedCutoff(existing, sessionId) !== archivedCutoff(expected, sessionId)
@@ -361,7 +363,7 @@ export async function archiveBotImTaskRow(
     assertArchiveCapacity(connections);
     next = { id: expected.id, ...merged };
     return { connections };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_CHANGED');
   return next;
 }
@@ -371,6 +373,7 @@ export async function setBotImConnectionGroupActivation(
   chatId: string,
   mode: 'mention' | 'always',
   authorization?: string | null,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   const document = await file.updateAtomic(({ value }) => {
     const record = value.connections[id];
@@ -385,7 +388,7 @@ export async function setBotImConnectionGroupActivation(
     if (mode === 'always') next[chatId] = mode;
     else delete next[chatId];
     return { connections: { ...value.connections, [id]: { ...record, groupActivation: next } } };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
   return document.connections[id] ? { id, ...document.connections[id] } : null;
 }
 

@@ -32,6 +32,17 @@ function createPrivacyStartUnsupportedError(): Error {
   return error;
 }
 
+export function supportsRemoteDesktopPrivacyStart(
+  caps: RemoteDesktopCapabilities | null | undefined,
+): boolean {
+  return (
+    caps?.canControl === true &&
+    caps.autoControl === true &&
+    caps.privacyScreen === true &&
+    caps.privacyScreenOnStart === true
+  );
+}
+
 export function isRemoteDesktopPrivacyStartUnsupported(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -166,10 +177,7 @@ export class RemoteDesktopViewerSession {
       protectedStart !== false &&
       (protectedStart !== true ||
         options.control !== true ||
-        caps.canControl !== true ||
-        caps.autoControl !== true ||
-        caps.privacyScreen !== true ||
-        caps.privacyScreenOnStart !== true)
+        !supportsRemoteDesktopPrivacyStart(caps))
     ) {
       const unsupported =
         protectedStart === true &&

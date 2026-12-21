@@ -5,6 +5,13 @@ import { createSecureWebPreferences } from './security/secureWebPreferences.js';
 const FRAME_NAME = 'CindyLiveProjection';
 const TITLE = 'Cindy Live';
 
+export function restoreHiddenProjectionSource(owner: BrowserWindow): void {
+  if (owner.isVisible() && !owner.isMinimized()) return;
+  const contents = owner.webContents;
+  if (!contents.getBackgroundThrottling() || contents.mainFrame.visibilityState !== 'visible') return;
+  void contents.capturePage({ x: 0, y: 0, width: 1, height: 1 }).catch(() => undefined);
+}
+
 function projectionBounds(win: BrowserWindow) {
   const { scaleFactor } = screen.getDisplayMatching(win.getBounds());
   return { width: Math.round(1920 / scaleFactor), height: Math.round(1080 / scaleFactor) };

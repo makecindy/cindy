@@ -428,7 +428,7 @@ export function DingTalkBotSettings() {
       toCompanion={toCompanion}
       receive={<ImReplyTargetField target={replyTarget} setting="dingtalk" />}
       defaults={<ImBotDefaultsCard channel="dingtalk" appName={t('settings.imBot.apps.dingtalk')} settingId={imBotSettings.dingtalk.id} />}
-      chats={<ImChatSettingsCard channel="dingtalk" />}
+      chats={<ImChatSettingsCard channel="dingtalk" companionId={replyTarget.companionBotId} />}
       connection={(
         <SettingsCard>
           <SettingsRow

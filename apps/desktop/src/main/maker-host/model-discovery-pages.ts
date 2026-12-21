@@ -28,6 +28,39 @@ function hasUnfollowedPagination(data: Record<string, unknown>, collected: numbe
   return scan(data, 0);
 }
 
+function mergeDiscoveredModel(previous: DiscoveredModel, model: DiscoveredModel): DiscoveredModel {
+  return {
+    ...previous,
+    ...model,
+    name: model.discoveredMetadata?.name ?? previous.discoveredMetadata?.name ?? previous.name,
+    contextWindow: model.contextWindow ?? previous.contextWindow,
+    discoveredMetadata: mergeModelMetadata(previous.discoveredMetadata, model.discoveredMetadata),
+    ...(previous.discoveredCost || model.discoveredCost
+      ? { discoveredCost: { ...previous.discoveredCost, ...model.discoveredCost } } : {}),
+  };
+}
+
+function appendImageOutput(models: Map<string, DiscoveredModel>, model: DiscoveredModel): void {
+  const image = model.discoveredMetadata?.modalities;
+  if (!image?.output.includes('image')) return;
+  const ordinary = models.get(model.id);
+  if (!ordinary) {
+    if (models.size < MAX_MODELS) models.set(model.id, model);
+    return;
+  }
+  const original = ordinary.discoveredMetadata?.modalities;
+  const modalities = {
+    input: [...new Set([...(original?.input ?? []), ...image.input])],
+    output: [...new Set([...(original?.output ?? []), ...image.output])],
+  };
+  const merged = mergeDiscoveredModel(model, ordinary);
+  delete merged.openRouterTextOnly;
+  merged.discoveredMetadata = mergeModelMetadata(merged.discoveredMetadata, {
+    mode: 'image_generation', modalities, supportsImageInput: modalities.input.includes('image'),
+  });
+  models.set(model.id, merged);
+}
+
 export async function collectModelDiscoveryPages(
   first: unknown,
   endpoint: string,
@@ -40,6 +73,7 @@ export async function collectModelDiscoveryPagesWithStatus(
   first: unknown,
   endpoint: string,
   fetchPage: (url: string) => Promise<unknown>,
+  discoverOpenRouterImages = true,
 ): Promise<CollectedModelDiscoveryPages> {
   const origin = new URL(endpoint);
   const visited = new Set([origin.toString()]);
@@ -52,24 +86,23 @@ export async function collectModelDiscoveryPagesWithStatus(
     for (const model of parsed) {
       if (models.size >= MAX_MODELS) break;
       const previous = models.get(model.id);
-      models.set(model.id, previous ? {
-        ...previous,
-        ...model,
-        name: model.discoveredMetadata?.name ?? previous.discoveredMetadata?.name ?? previous.name,
-        contextWindow: model.contextWindow ?? previous.contextWindow,
-        discoveredMetadata: mergeModelMetadata(previous.discoveredMetadata, model.discoveredMetadata),
-        ...(previous.discoveredCost || model.discoveredCost
-          ? { discoveredCost: { ...previous.discoveredCost, ...model.discoveredCost } } : {}),
-      } : model);
+      models.set(model.id, previous ? mergeDiscoveredModel(previous, model) : model);
     }
   };
+  let imageCatalogComplete = false;
+  const collectedModels = () => {
+    if (openRouterIds && !imageCatalogComplete) {
+      for (const model of models.values()) delete model.openRouterTextOnly;
+    }
+    return [...models.values()];
+  };
   const partial = (): CollectedModelDiscoveryPages =>
-    ({ models: models.size ? [...models.values()] : null, complete: false });
+    ({ models: models.size ? collectedModels() : null, complete: false });
   let page = first;
   let current = origin;
   let complete = false;
   for (let count = 0; count < 100; count++) {
-    const parsed = parseModelsListResponse(page, endpoint, recordId);
+    const parsed = parseModelsListResponse(page, endpoint, recordId, discoverOpenRouterImages);
     if (!parsed) return count === 0 ? { models: null, complete: false } : partial();
     append(parsed);
     const collected = openRouterIds?.size ?? models.size;
@@ -96,16 +129,28 @@ export async function collectModelDiscoveryPagesWithStatus(
     try { page = await fetchPage(next.toString()); } catch { break; }
     current = next;
   }
-  if (isOpenRouterModelsUrl(endpoint) && !origin.search && !origin.username && !origin.password) {
-    const speech = new URL(origin);
-    speech.searchParams.set('output_modalities', 'speech');
-    try {
-      const parsed = parseModelsListResponse(await fetchPage(speech.toString()), speech.toString());
-      if (!parsed) complete = false;
-      append((parsed ?? []).filter(model => model.discoveredMetadata?.mode === 'audio_speech'));
-    } catch {
-      complete = false;
+  if (openRouterIds && !origin.search && !origin.username && !origin.password) {
+    for (const modality of ['speech', 'image'] as const) {
+      if (modality === 'image' && !discoverOpenRouterImages) { complete = false; break; }
+      const url = new URL(origin);
+      url.searchParams.set('output_modalities', modality);
+      let supplement: CollectedModelDiscoveryPages;
+      try {
+        supplement = await collectModelDiscoveryPagesWithStatus(await fetchPage(url.href), url.href, fetchPage, discoverOpenRouterImages);
+      } catch {
+        complete = false;
+        continue;
+      }
+      if (!supplement.complete) complete = false;
+      const rows = supplement.models ?? [];
+      if (modality === 'speech') {
+        append(rows.filter(model => model.discoveredMetadata?.mode === 'audio_speech'));
+      } else {
+        imageCatalogComplete = supplement.complete;
+        for (const model of rows) appendImageOutput(models, model);
+      }
+      if (models.size >= MAX_MODELS) complete = false;
     }
   }
-  return { models: [...models.values()], complete };
+  return { models: collectedModels(), complete };
 }

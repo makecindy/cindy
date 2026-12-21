@@ -12,7 +12,7 @@ const SNAPSHOT_ID_ARG = z
   .string()
   .optional()
   .describe(
-    'snapshot_id returned by the get_window_state call this element_index comes from. Recommended whenever element_index is used: if the window has been observed again since, the action is rejected with STALE_SNAPSHOT so you can re-observe instead of acting on the wrong element.',
+    'Top-level snapshot_id returned by the get_window_state call this element_index comes from. Pass it with element_index and window_id: once the session has observed a window, an element_index action without window_id and snapshot_id is rejected with STALE_SNAPSHOT, and an action whose snapshot is no longer the latest observation of the window is rejected so you can re-observe instead of acting on the wrong element.',
   );
 
 const ELEMENT_TOKEN_ARG = z.string().min(1).optional().describe(

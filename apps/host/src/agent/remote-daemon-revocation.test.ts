@@ -391,6 +391,7 @@ async function createAccountSwitchDaemonHarness(
     profileDir: f.dir,
     createHostEdgeRetirement,
     hostLog: { warn: () => {}, info: () => {} },
+    unattended: undefined,
     isHostRemoteDaemonOptIn: () => true,
     attachHostToRemoteDaemon: async (opts: Parameters<typeof attachHostToRemoteDaemon>[0]) => {
       attachCalls.push({ owner: activeOwner, boundaryPending: isAppSessionBoundaryPending() });

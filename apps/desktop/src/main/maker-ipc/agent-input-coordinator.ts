@@ -205,6 +205,7 @@ import {
 const log = createLogger('maker-input-coordinator');
 export const SESSION_REWIND_INPUT_LOCK_ID = 'session-rewind';
 const SESSION_RUNNING_RETRY_DELAY_MS = 250;
+const QUEUED_TURN_CHECK_DELAY_MS = 2_000;
 const AUTO_RESUME_SESSION_RUNNING_RETRY_DELAY_MS = 10_000;
 const MAX_AUTO_RESUME_DISPATCH_ATTEMPTS = 3;
 const CREDENTIAL_SWITCH_RETRY_DELAY_MS = 10_000;
@@ -667,6 +668,7 @@ interface ActiveTurn {
   bypassQueuePause?: boolean;
   batchItems?: AgentInputQueuedMessage[];
   batchPersistedClientIds?: Set<string>;
+  queueOrderAtPickup?: string[];
   persistingClientId?: string;
   delivery: AgentInputDelivery;
   messageUuid: string;
@@ -681,6 +683,7 @@ interface ActiveTurn {
   continuationOwnerClientId: string | null;
   controlKind?: 'compact';
   vendorTurnGeneration: number | null;
+  dispatchedInstanceId?: string | null;
   workerRecoverySource?: {
     runtime: object;
     item: AgentInputQueuedMessage;
@@ -818,7 +821,7 @@ interface SessionInputState {
   abortReconcileRetryTimer: ReturnType<typeof setTimeout> | null;
   sessionRunningRetryTimer: ReturnType<typeof setTimeout> | null;
   sessionRunningRetryGeneration: number | null;
-  sessionRunningRetryOwnerKey: string | null;
+  sessionRunningRetryOwnerKey: string | ActiveTurn | null;
   sessionRunningRetryDelayMs: number | null;
   sessionRunningRetryToken: symbol | null;
   staleLiveIdleSinceMs: number | null;
@@ -2227,6 +2230,13 @@ export class AgentInputCoordinator {
       && state.queueInteractionLocks.length === 0 && state.uncertainDeliveryClientId === null
       && (!state.queuePaused || state.queuePausedByRestore)
       && state.pendingQueue.every(item => state.queuePausedByRestore && this.restoredQueueItems.has(item));
+  }
+
+  canResumeStartupInterruptedWorker(sessionId: string): boolean {
+    const state = this.getState(sessionId);
+    return this.canResumeStartupInterruptedTurn(sessionId) && state.pendingCompacts.length === 0
+      && (state.pendingQueue.length === 0 || (this.canAutoReleaseRestorePausedQueue(state)
+        && !state.pendingQueue.some(isUiContinuationItem)));
   }
 
   enqueueStartupInterruptedContinuation(sessionId: string, item: AgentInputQueuedMessage): boolean {
@@ -3946,7 +3956,7 @@ export class AgentInputCoordinator {
       expectedQueueHeadClientId?: string;
       expectedSwitchRevision?: number;
       usageLimitWait?: { token: number; info: AutoResumeInfo; recoveryOwner: 'quota-reset' | 'provider-group' };
-      networkRecoveryWait?: { token: number; info: AutoResumeInfo; scheduledContinuation?: AgentInputQueuedMessage; remoteRun?: RemoteRunResumePin };
+      networkRecoveryWait?: { token: number; info: AutoResumeInfo; scheduledContinuation?: AgentInputQueuedMessage; remoteRun?: RemoteRunResumePin; canClaim?: () => boolean };
       forceContinuationOnly?: boolean;
       beforeRecoveryDispatch?: () => Promise<void>;
       resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>;
@@ -4225,6 +4235,12 @@ export class AgentInputCoordinator {
       const refreshedAdmittedRetry = recovery.kind === 'active-turn' ? continueItem ?? retryItem
         : continuation ?? this.getState(sessionId).pendingQueue.find(item => item.clientId === recovery.clientId);
       if (refreshedAdmittedRetry) this.deps.assertQueuedInputAdmissible?.(refreshedAdmittedRetry);
+    }
+    if (networkWait?.canClaim) {
+      if (this.getState(sessionId).recovery !== recovery || usageWaitSuperseded()) {
+        return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+      }
+      if (!networkWait.canClaim()) return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     if (continuation) {
       const replaced = queueRowAtFront(state.pendingQueue, continuation.clientId)!;
@@ -5385,6 +5401,7 @@ export class AgentInputCoordinator {
       this.emit(sessionId);
       return;
     }
+    if (active && state.sessionRunningRetryOwnerKey === active) this.clearSessionRunningRetry(state);
     this.clearAbortReconcileRetry(state);
     state.queueAbortPending = false;
     state.abortBoundaryToken = null;
@@ -5979,16 +5996,21 @@ export class AgentInputCoordinator {
   }
 
   private toProjection(sessionId: string, state: SessionInputState): AgentInputProjection {
-    const wait = state.recovery?.kind === 'queue-head' && typeof this.queueHeadWaits.get(state.recovery) === 'string'
-      ? state.recovery.clientId : null;
+    const dispatchHead = this.queueDispatchHead(state);
+    const lease = state.remoteStartupLease;
+    const waitingForDevice = state.recovery?.kind === 'queue-head' && (
+      typeof this.queueHeadWaits.get(state.recovery) === 'string' ||
+      (lease && state.autoResumePending === lease.info && state.recovery.clientId === lease.clientId
+        && dispatchHead?.clientId === lease.clientId)
+    ) ? state.recovery.clientId : null;
     const pendingQueue = state.pendingQueue.map((item) => {
       const projected = this.toProjectedItem(item);
       if (this.orcaBatchDispatch.has(item)) projected.pendingBatchDispatch = true;
-      if (wait === item.clientId) projected.waitingForRemoteAccount = true;
+      if (waitingForDevice === item.clientId) projected.waitingForRemoteAccount = true;
       return projected;
     });
     const groupSwitchHeld = isProviderGroupSwitchHoldLive(state);
-    const head = this.queueDispatchHead(state) ?? state.pendingQueue[0];
+    const head = dispatchHead ?? state.pendingQueue[0];
     const restoredRefusal = state.queuePausedByRestore && !state.recovery && head && this.queuedRemoteCompatRefusals.has(head)
       ? `[${REMOTE_COMPAT_QUEUE_REFUSAL}]` : null;
     const turnError = groupSwitchHeld || (state.autoResumePending?.reason === 'orca-report-preparation'
@@ -6279,6 +6301,7 @@ export class AgentInputCoordinator {
   private markActiveTurnDispatched(sessionId: string, active: ActiveTurn): void {
     active.dispatchLifecycle = 'dispatched';
     this.bindActiveTurnVendorGeneration(sessionId, active);
+    active.dispatchedInstanceId = readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
   }
 
   private observedMatchesBoundActiveTurn(
@@ -6529,8 +6552,52 @@ export class AgentInputCoordinator {
     return targets;
   }
 
-  private restoreBatchRows(state: SessionInputState, items: readonly AgentInputQueuedMessage[]): void {
-    for (const item of [...items].reverse()) this.prependQueueHeadIfMissing(state, item);
+  private restoreBatchRows(
+    state: SessionInputState,
+    items: readonly AgentInputQueuedMessage[],
+    queueOrder?: readonly string[],
+  ): void {
+    if (items.length === 0) return;
+    if (!queueOrder || queueOrder.length === 0) {
+      for (const item of [...items].reverse()) this.prependQueueHeadIfMissing(state, item);
+      return;
+    }
+    const orderIndex = new Map<string, number>();
+    queueOrder.forEach((clientId, index) => {
+      if (!orderIndex.has(clientId)) orderIndex.set(clientId, index);
+    });
+    const originalIndex = (item: AgentInputQueuedMessage): number | null => {
+      for (const id of [item.clientId, item.supersedesUserClientId, item.retrySourceClientId]) {
+        if (id === undefined) continue;
+        const index = orderIndex.get(id);
+        if (index !== undefined) return index;
+      }
+      return null;
+    };
+    const placed: Array<{ item: AgentInputQueuedMessage; index: number; position: number }> = [];
+    const unplaced: AgentInputQueuedMessage[] = [];
+    items.forEach((item, position) => {
+      if (state.pendingQueue.some((queued) => queued.clientId === item.clientId)) return;
+      const index = originalIndex(item);
+      if (index === null) unplaced.push(item);
+      else placed.push({ item, index, position });
+    });
+    placed.sort((left, right) => left.index - right.index || left.position - right.position);
+    for (const { item, index } of placed) {
+      if (state.pendingQueue.some((queued) => queued.clientId === item.clientId)) continue;
+      const known = state.pendingQueue.map((queued) => originalIndex(queued));
+      const ranks = known.map((rank, position) => {
+        if (rank !== null) return rank;
+        return known.slice(position + 1).some((later) => later !== null)
+          ? -1
+          : Number.POSITIVE_INFINITY;
+      });
+      const insertAt = ranks.findIndex((rank) => rank !== null && rank > index);
+      state.pendingQueue.splice(insertAt === -1 ? state.pendingQueue.length : insertAt, 0, item);
+      this.clearDisplacedQueueHeadWait(state);
+      this.prependPendingCompactWaitClientId(state, item.clientId);
+    }
+    for (const item of [...unplaced].reverse()) this.prependQueueHeadIfMissing(state, item);
   }
 
   private mayHoldStoredRow(active: ActiveTurn, member: AgentInputQueuedMessage): boolean {
@@ -6571,7 +6638,7 @@ export class AgentInputCoordinator {
       }
       return this.storedRowRetryCopy(sessionId, member, confirmedPersisted);
     });
-    this.restoreBatchRows(state, restored);
+    this.restoreBatchRows(state, restored, active.queueOrderAtPickup);
     return restored;
   }
 
@@ -6734,6 +6801,7 @@ export class AgentInputCoordinator {
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
     const items = this.selectDrainBatch(state, drainHead);
+    const queueOrderAtPickup = state.pendingQueue.map((item) => item.clientId);
     const replay = this.replayBatches.get(drainHead);
     const bypassQueuePause = this.pauseBypassInputs.has(drainHead);
     let head = drainHead;
@@ -6758,6 +6826,7 @@ export class AgentInputCoordinator {
     this.invalidateAbortBoundaryForNewTurn(state);
     const active: ActiveTurn = {
       item: head,
+      queueOrderAtPickup,
       ...(bypassQueuePause ? { bypassQueuePause } : {}),
       ...(items.length > 1 ? { batchItems: items, batchPersistedClientIds: new Set<string>(),
         replyInputClientIds: items.map(item => item.clientId) } : {}),
@@ -6881,7 +6950,7 @@ export class AgentInputCoordinator {
       const boundary = replay ? -1 : items.findIndex((item, index) => index > 0 &&
         (!screenedSource || queuedTurnBatchSource(item) !== screenedSource || !sameQueueBatchDispatchOptions(head, item)));
       if (boundary > 0) {
-        this.restoreBatchRows(state, items.splice(boundary));
+        this.restoreBatchRows(state, items.splice(boundary), active.queueOrderAtPickup);
         active.replyInputClientIds = items.map(item => item.clientId);
         this.emit(sessionId);
       }
@@ -6911,7 +6980,7 @@ export class AgentInputCoordinator {
           : content.reduce((sum, block) => sum + (typeof block.text === 'string' ? block.text.length : 0), 0);
         if (chars > QUEUE_BATCH_MAX_CHARS) {
           const remainder = items.splice(i);
-          this.restoreBatchRows(state, remainder);
+          this.restoreBatchRows(state, remainder, active.queueOrderAtPickup);
           for (const item of remainder) makerMessages.delete(item);
           active.replyInputClientIds = items.map(item => item.clientId);
           this.emit(sessionId);
@@ -7286,6 +7355,9 @@ export class AgentInputCoordinator {
         return;
       }
       this.emit(sessionId);
+      if (dispatchedState.pendingQueue.length > 0) {
+        this.scheduleExternalTurnRetryIfNeeded(sessionId, dispatchedState, 'turn-dispatched');
+      }
     } catch (err) {
       active.liveQuotaSendPending = false;
       if (head.createOpts && typeof head.createOpts === 'object') {
@@ -7371,7 +7443,7 @@ export class AgentInputCoordinator {
         }
         if (err instanceof BotRouteWaitingForIdleError && !isAutomaticInputOriginKind(head.origin?.kind)) {
           latest.activeTurn = null;
-          this.prependQueueHeadIfMissing(latest, head);
+          this.restoreBatchRows(latest, [head], active.queueOrderAtPickup);
           this.clearCredentialSwitchWait(latest);
           this.botRouteIdleWaits.set(head, err.isIdle);
           this.emit(sessionId);
@@ -7380,14 +7452,14 @@ export class AgentInputCoordinator {
         }
         if (err instanceof BotCapabilityRefreshDeferredError && !isAutomaticInputOriginKind(head.origin?.kind)) {
           latest.activeTurn = null;
-          this.prependQueueHeadIfMissing(latest, head);
+          this.restoreBatchRows(latest, [head], active.queueOrderAtPickup);
           this.clearCredentialSwitchWait(latest);
           this.deferQueueHeadForBotCapabilityRefresh(sessionId, latest, head, refreshVersion);
           this.emit(sessionId);
           return;
         }
         latest.activeTurn = null;
-        this.prependQueueHeadIfMissing(latest, head);
+        this.restoreBatchRows(latest, [head], active.queueOrderAtPickup);
         this.clearCredentialSwitchWait(latest);
         latest.error = errorMessage(err);
         clearErrorProjectionSignals(latest);
@@ -7722,8 +7794,7 @@ export class AgentInputCoordinator {
       }
       latest.activeTurn = null;
       if (!latest.pendingQueue.some((q) => q.clientId === item.clientId)) {
-        latest.pendingQueue = [item, ...latest.pendingQueue];
-        this.prependPendingCompactWaitClientId(latest, item.clientId);
+        this.restoreBatchRows(latest, [item], active.queueOrderAtPickup);
       }
       this.clearCredentialSwitchWait(latest);
       latest.error = message;
@@ -8091,6 +8162,17 @@ export class AgentInputCoordinator {
       compact.createOpts.fastMode = route.fastMode;
     }
     this.emit(sessionId);
+  }
+
+  retryStaleQueueBoundary(sessionId: string, clientId: string): void {
+    const state = this.states.get(sessionId);
+    if (!state?.pendingQueue.some((item) => item.clientId === clientId)) return;
+    if (
+      this.deps.isLiveSessionPresent?.(sessionId) !== true ||
+      this.deps.isLiveTurnRunning?.(sessionId) !== false ||
+      (state.activeTurn === null && !this.deps.isTurnRunning(sessionId))
+    ) return;
+    this.scheduleDrain(sessionId, 'stored-steer-no-active-turn');
   }
 
   wakeSession(sessionId: string, reason: string): void {
@@ -8505,7 +8587,7 @@ export class AgentInputCoordinator {
     active: ActiveTurn,
     item: AgentInputQueuedMessage,
   ): void {
-    this.prependQueueHeadIfMissing(state, item);
+    this.restoreBatchRows(state, [item], active.queueOrderAtPickup);
     if (active.bypassQueuePause && queueRowAtFront(state.pendingQueue, item.clientId) === item) this.pauseBypassInputs.add(item);
   }
 
@@ -8534,10 +8616,16 @@ export class AgentInputCoordinator {
     this.removePendingCompactWaitClientId(state, item.clientId);
   }
 
-  private getSessionRunningRetryPolicy(state: SessionInputState): {
-    ownerKey: string | null;
+  private getSessionRunningRetryPolicy(state: SessionInputState, queuedTurn?: ActiveTurn): {
+    ownerKey: SessionInputState['sessionRunningRetryOwnerKey'];
     delayMs: number;
   } {
+    if (queuedTurn) {
+      return {
+        ownerKey: queuedTurn,
+        delayMs: state.staleLiveIdleSinceMs === null ? QUEUED_TURN_CHECK_DELAY_MS : SESSION_RUNNING_RETRY_DELAY_MS,
+      };
+    }
     const compact = state.pendingCompacts[0];
     if (compact && this.isCompactRunnable(state, compact)) {
       return { ownerKey: 'compact', delayMs: SESSION_RUNNING_RETRY_DELAY_MS };
@@ -8551,9 +8639,20 @@ export class AgentInputCoordinator {
     };
   }
 
-  private scheduleSessionRunningRetry(sessionId: string, reason: string): void {
+  private canCheckQueuedTurn(sessionId: string, state: SessionInputState, active: ActiveTurn): boolean {
+    const head = this.queueDispatchHead(state);
+    if (!head || head.autoResume || this.isQueueItemEditLocked(state, head.clientId)) return false;
+    if (!isActiveTurnDispatched(active) || active.vendorTurnGeneration === null || !active.dispatchedInstanceId) return false;
+    if (active.pendingTerminalEvent || active.liveQuotaSendPending || active.stopped) return false;
+    if (state.queuePaused || state.abortBoundaryToken || state.pendingExternalTerminalDone) return false;
+    if (this.isSharedReconnectPending(sessionId) || this.deps.mayStartQueuedDispatch?.(sessionId) === false) return false;
+    return !this.deps.hasPendingInteraction(sessionId) &&
+      this.explainDrainBlockGate(sessionId, state) === 'dispatch-boundary-busy';
+  }
+
+  private scheduleSessionRunningRetry(sessionId: string, reason: string, queuedTurn?: ActiveTurn): void {
     const state = this.getState(sessionId);
-    const policy = this.getSessionRunningRetryPolicy(state);
+    const policy = this.getSessionRunningRetryPolicy(state, queuedTurn);
     if (state.sessionRunningRetryTimer) {
       if (
         state.sessionRunningRetryGeneration === state.generation &&
@@ -8584,17 +8683,36 @@ export class AgentInputCoordinator {
       latest.sessionRunningRetryDelayMs = null;
       latest.sessionRunningRetryToken = null;
       if (latest.generation !== generation) return;
+      if (queuedTurn) {
+        if (latest.activeTurn !== queuedTurn) return;
+        if (!this.canCheckQueuedTurn(sessionId, latest, queuedTurn)) {
+          latest.staleLiveIdleSinceMs = null;
+          return;
+        }
+        const observed = this.readObservedCurrentTurnTerminal(sessionId);
+        if (
+          observed?.kind !== 'done' ||
+          !this.observedMatchesBoundActiveTurn(queuedTurn, observed) ||
+          readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId)) !== queuedTurn.dispatchedInstanceId
+        ) {
+          latest.staleLiveIdleSinceMs = null;
+          this.scheduleSessionRunningRetry(sessionId, reason, queuedTurn);
+          return;
+        }
+      }
       if (latest.pendingQueue.length === 0 && latest.pendingCompacts.length === 0) return;
       if (this.isDispatchBoundaryBusy(sessionId, latest)) {
         if (this.tryReconcileStaleDispatchBoundary(sessionId, latest)) {
           this.scheduleDrain(sessionId, 'session-running-retry-reconciled');
           return;
         }
-        this.scheduleSessionRunningRetry(sessionId, reason);
+        if (queuedTurn && policy.delayMs === SESSION_RUNNING_RETRY_DELAY_MS) latest.staleLiveIdleSinceMs = null;
+        this.scheduleSessionRunningRetry(sessionId, reason, queuedTurn);
         return;
       }
       this.scheduleDrain(sessionId, `session-running-retry:${reason}`);
     }, policy.delayMs);
+    if (queuedTurn) state.sessionRunningRetryTimer.unref?.();
   }
 
   private markPendingExternalTerminalDone(sessionId: string, state: SessionInputState): void {
@@ -8638,8 +8756,11 @@ export class AgentInputCoordinator {
     const hasRunnableQueueHead = Boolean(head && !this.isQueueItemEditLocked(state, head.clientId));
     if (!hasRunnableCompact && !hasRunnableQueueHead) return;
     if (state.activeTurn !== null) {
-      if (state.sessionRunningRetryTimer) {
+      const owner = state.sessionRunningRetryOwnerKey;
+      if (state.sessionRunningRetryTimer && (owner === null || typeof owner === 'string')) {
         this.scheduleSessionRunningRetry(sessionId, reason);
+      } else if (hasRunnableQueueHead && this.canCheckQueuedTurn(sessionId, state, state.activeTurn)) {
+        this.scheduleSessionRunningRetry(sessionId, reason, state.activeTurn);
       }
       return;
     }
@@ -8673,7 +8794,7 @@ export class AgentInputCoordinator {
     if (this.abandonAutoResumeAfterTransientFailure(sessionId, state, item, 'unexpected-close')) {
       return false;
     }
-    this.prependQueueHeadIfMissing(state, item);
+    this.restoreBatchRows(state, [item], active.queueOrderAtPickup);
     state.error = null;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
@@ -8813,7 +8934,7 @@ export class AgentInputCoordinator {
       this.discardAutoResumeBeforeDispatch(sessionId, item);
       return;
     }
-    this.restoreBatchRows(state, active.batchItems ?? [item]);
+    this.restoreBatchRows(state, active.batchItems ?? [item], active.queueOrderAtPickup);
     state.error = message;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
@@ -8843,7 +8964,7 @@ export class AgentInputCoordinator {
         return;
       }
       if (!active.batchPersistedClientIds?.has(item.clientId)) {
-        this.restoreBatchRows(state, active.batchItems);
+        this.restoreBatchRows(state, active.batchItems, active.queueOrderAtPickup);
         return;
       }
       this.notifyUndispatchedUserTurn(sessionId, item, 'cancelled');
@@ -8860,7 +8981,7 @@ export class AgentInputCoordinator {
       for (const member of active.batchItems ?? [item]) this.discardQueuedMessage(sessionId, member);
       return;
     }
-    this.restoreBatchRows(state, active.batchItems ?? [item]);
+    this.restoreBatchRows(state, active.batchItems ?? [item], active.queueOrderAtPickup);
   }
 
   private supersedePendingAutoResumeRecoveries(sessionId: string): void {
@@ -10564,17 +10685,34 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
+  continueAfterNetworkRecovery(
+    sessionId: string, token: number, info: AutoResumeInfo,
+    scheduledContinuation?: AgentInputQueuedMessage, remoteRun?: RemoteRunResumePin,
+  ): Promise<AutoRetryOutcome>;
+  continueAfterNetworkRecovery(
+    sessionId: string, token: number, info: AutoResumeInfo,
+    scheduledContinuation: AgentInputQueuedMessage | undefined, remoteRun: RemoteRunResumePin | undefined,
+    canClaim: (() => boolean) | undefined,
+  ): Promise<AutoRetryOutcome | 'capacity-wait'>;
   async continueAfterNetworkRecovery(
     sessionId: string,
     token: number,
     info: AutoResumeInfo,
     scheduledContinuation?: AgentInputQueuedMessage,
     remoteRun?: RemoteRunResumePin,
-  ): Promise<AutoRetryOutcome> {
+    canClaim?: () => boolean,
+  ): Promise<AutoRetryOutcome | 'capacity-wait'> {
+    let deferred = false;
     const { outcome } = await this.performRetryLastError(sessionId, {
-      networkRecoveryWait: { token, info, scheduledContinuation, remoteRun },
+      networkRecoveryWait: {
+        token, info, scheduledContinuation, remoteRun,
+        canClaim: canClaim && (() => {
+          deferred = !canClaim();
+          return !deferred;
+        }),
+      },
     });
-    return outcome;
+    return deferred ? 'capacity-wait' : outcome;
   }
 
   listPendingAutoResumeSnapshots(): Array<{

@@ -15,13 +15,14 @@ import {
   useId,
   useLayoutEffect,
   useCallback,
+  type ReactElement,
   type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
   type WheelEvent,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Folder, Menu, Monitor, Plus, X, EllipsisVertical, Pencil, WifiOff } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Copy, Folder, Menu, Monitor, Plus, X, EllipsisVertical, Pencil, WifiOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
@@ -33,7 +34,7 @@ import {
   WorkerSortableList,
 } from './lib/WorkerSortableList';
 import { useWorkerTabOrder } from './lib/useWorkerTabOrder';
-import { Tip } from '@/components/ui/tooltip';
+import { Tip, Tooltip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { toast } from '@/lib/toast';
@@ -56,9 +57,10 @@ import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from './hooks/useWorkers';
+import type { WorkerFocusSync } from './hooks/useOrcaWorkerSelection';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
-import { getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
+import { getBuiltinWorkerPillLabel, getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
 import { useWorkerModelName } from './workerModelName';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { confirmWorkerArchive, getWorkerArchiveDisplayName, workerDeviceName } from './workerArchive';
@@ -273,6 +275,7 @@ function WorkerAvatar({
   selected = false,
   listRow = false,
   compact = false,
+  focusSyncStatus,
   statusLabel,
 }: {
   worker: WorkerInfo;
@@ -280,6 +283,7 @@ function WorkerAvatar({
   selected?: boolean;
   listRow?: boolean;
   compact?: boolean;
+  focusSyncStatus?: WorkerFocusSync['status'];
   statusLabel?: string;
 }) {
   const { agent, providerId, status, executionDevice, agentDeviceId, modelGroupRouteName } = worker;
@@ -299,6 +303,17 @@ function WorkerAvatar({
   const mark = useSelectedSourceIconScheme(compact && selected && agent !== 'acp'
     && (Boolean(provider?.customIcon)
       || (provider?.logoKind ?? resolveProviderLogoKind(providerId ?? '', provider?.routing)) === 'openai-spectrum'));
+  if (focusSyncStatus) {
+    return (
+      <span className={cn(
+        'inline-flex shrink-0 items-center justify-center',
+        worker.bot ? 'size-4' : 'size-[18px]',
+        !worker.bot && compact && (modelGroupRouteName || hasRemoteMark) && 'mr-0.5',
+      )}>
+        <Clock3 size={12} aria-hidden data-worker-focus-sync={focusSyncStatus} />
+      </span>
+    );
+  }
   if (worker.bot) {
     return (
       <>
@@ -518,7 +533,7 @@ function WorkerMenuRows({
   const canReorder = !!onReorder && workers.length > 1;
   const className = 'flex shrink-0 flex-col gap-0.5 px-1.5 pb-1.5';
   const renderRow = (worker: WorkerInfo) => {
-    const current = worker.workerId === selectedWorkerId || worker.focused;
+    const current = selectedWorkerId ? worker.workerId === selectedWorkerId : worker.focused;
     return (
       <WorkerMenuRow
         key={worker.workerId}
@@ -753,6 +768,7 @@ export interface RolePillDropdownProps {
   worker: WorkerInfo | null;
   workers: WorkerInfo[];
   selectedWorkerId: string | null;
+  focusSync?: WorkerFocusSync | null;
   activeWorkerCount: number;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
@@ -1088,8 +1104,10 @@ function CreateWorkerTabButton({
 const WORKER_DETAILS_OPEN_DELAY_MS = 250;
 const WORKER_DETAILS_CLOSE_DELAY_MS = 180;
 
-function WorkerPillName({ identity, className, title }: {
+function WorkerPillName({ identity, builtinLabel, selected, className, title }: {
   identity: ReturnType<typeof getWorkerDisplayIdentity>;
+  builtinLabel: string | null;
+  selected?: boolean;
   className?: string;
   title?: string;
 }) {
@@ -1100,8 +1118,15 @@ function WorkerPillName({ identity, className, title }: {
         <>
           <span className="sr-only">{identity.name}</span>
           <span aria-hidden className="flex min-w-0 items-baseline gap-1">
-            <span className="min-w-0 truncate">{identity.displayName}</span>
-            <span className="max-w-[60%] shrink-0 truncate">{qualifier}</span>
+            <span className={builtinLabel ? 'shrink-0' : 'min-w-0 truncate'}>{identity.displayName}</span>
+            <span className={cn(
+              'truncate',
+              builtinLabel
+                ? cn('min-w-0', selected
+                  ? '[color:color-mix(in_srgb,var(--surface-on-card)_75%,var(--accent-cta-bg))]'
+                  : 'text-[var(--text-secondary)]')
+                : 'max-w-[60%] shrink-0',
+            )}>{builtinLabel ?? qualifier}</span>
           </span>
         </>
       ) : identity.name}
@@ -1109,10 +1134,41 @@ function WorkerPillName({ identity, className, title }: {
   );
 }
 
+function useWorkerFocusSyncLabel(focusSync: WorkerFocusSync | null | undefined, name: string) {
+  const { t } = useTranslation();
+  const workerId = focusSync?.workerId;
+  const status = focusSync?.status;
+  const [delayedWorkerId, setDelayedWorkerId] = useState<string>();
+  useLayoutEffect(() => {
+    setDelayedWorkerId(undefined);
+    if (status !== 'pending' || !workerId) return;
+    const timer = window.setTimeout(() => setDelayedWorkerId(workerId), 200);
+    return () => window.clearTimeout(timer);
+  }, [status, workerId]);
+  if (status === 'failed') return t('orca.rolePill.focusSyncFailed', { name });
+  return status === 'pending' && delayedWorkerId === workerId ? t('orca.rolePill.focusSyncPending') : null;
+}
+
+function WorkerFocusTooltip({ label, children }: { label: string | null; children: ReactElement }) {
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    if (!label) setOpen(false);
+  }, [label]);
+  return (
+    <Tooltip.Provider>
+      <Tooltip.Root open={Boolean(label) && open} onOpenChange={(next) => setOpen(Boolean(label) && next)}>
+        <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
+        {label && <Tooltip.Content>{label}</Tooltip.Content>}
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  );
+}
+
 function WorkerTab({
   worker,
   workers,
   selected,
+  focusSync,
   selectedRef,
   duplicateRole,
   attentionKind,
@@ -1125,6 +1181,7 @@ function WorkerTab({
   worker: WorkerInfo;
   workers: readonly WorkerInfo[];
   selected: boolean;
+  focusSync?: WorkerFocusSync | null;
   selectedRef: RefObject<HTMLButtonElement | null>;
   duplicateRole: boolean;
   attentionKind?: AttentionKind;
@@ -1147,8 +1204,12 @@ function WorkerTab({
   const returningFocus = useRef(false);
   const detailsId = useId();
   const identity = getWorkerDisplayIdentity(worker, workers, t);
+  const focusSyncLabel = useWorkerFocusSyncLabel(selected ? focusSync : null, identity.name);
   const label = BUILTIN_WORKER_ROLES.includes(worker.role) || duplicateRole || shouldShowWorkerLabel(worker.role, worker.label)
     ? worker.label : null;
+  const detailsTitle = label && label === identity.label
+    ? [identity.displayName, identity.role].filter(Boolean).join(' · ')
+    : identity.name;
   const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker, workers, t) });
   const editLabel = t('orca.rolePill.editWorkerAria', { name: identity.name });
   const copyLabel = t('orca.rolePill.copyIdentifier');
@@ -1234,7 +1295,7 @@ function WorkerTab({
             scheduleClose();
           }}
         >
-          <button
+          <WorkerFocusTooltip label={focusSyncLabel}><button
             type="button"
             ref={(element) => {
               triggerRef.current = element;
@@ -1273,14 +1334,15 @@ function WorkerTab({
               isError={isError}
               selected={selected}
               compact
+              focusSyncStatus={focusSyncLabel ? focusSync?.status : undefined}
             />
-            <WorkerPillName identity={identity}
+            <WorkerPillName identity={identity} builtinLabel={getBuiltinWorkerPillLabel(worker, workers, t)} selected={selected}
               className={selected ? 'text-[var(--surface-on-card)]' : undefined} />
             <WorkerAttentionDot
               kind={attentionKind}
               className="absolute inset-y-0 right-[3px] w-[18px] group-hover:opacity-0 group-focus-within:opacity-0"
             />
-          </button>
+          </button></WorkerFocusTooltip>
           <div className="pointer-events-none absolute inset-y-0 right-[3px] grid w-[18px] place-items-center">
             <Tip text={archiveLabel} contentClassName={WORKER_ACTION_TIP_CLASS}>
               <button
@@ -1345,8 +1407,8 @@ function WorkerTab({
             </Button>
           </Tip>}
         </div>
-        <h2 id={`${detailsId}-role`} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
-          {identity.name}
+        <h2 id={`${detailsId}-role`} aria-label={identity.name} className="mt-1.5 text-16 font-medium leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">
+          {detailsTitle}
         </h2>
         <dl className="mt-[13px] grid gap-2 border-t border-[var(--border-default)] pt-3 text-13 leading-[1.45] empty:hidden">
           <WorkerMetadata worker={worker} />
@@ -1392,6 +1454,7 @@ function WorkerTabsList({
   leadSessionId,
   workers,
   selectedWorkerId,
+  focusSync,
   onSwitchFocus,
   onArchiveWorker,
   onEditWorker,
@@ -1401,6 +1464,7 @@ function WorkerTabsList({
   leadSessionId?: string;
   workers: WorkerInfo[];
   selectedWorkerId: string | null;
+  focusSync?: WorkerFocusSync | null;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
   onEditWorker?: (workerId: string, restoreFocus?: () => void) => void;
@@ -1541,6 +1605,7 @@ function WorkerTabsList({
                 worker={worker}
                 workers={workers}
                 selected={selected}
+                focusSync={focusSync?.workerId === worker.workerId ? focusSync : null}
                 selectedRef={focusedTabRef}
                 duplicateRole={(roleCounts.get(worker.role) ?? 0) > 1}
                 attentionKind={attentionKind}
@@ -1627,7 +1692,12 @@ export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerList
   );
   return (
     <WorkerEngineDeviceContext.Provider value={pluginEngineDeviceId}>
-      <WorkerListToolbarContent {...props} workers={displayedWorkers} worker={displayedWorker} />
+      <WorkerListToolbarContent
+        {...props}
+        workers={displayedWorkers}
+        worker={displayedWorker}
+        clearAttentionWhenVisible={props.clearAttentionWhenVisible !== false && !props.focusSync}
+      />
     </WorkerEngineDeviceContext.Provider>
   );
 }
@@ -1637,6 +1707,7 @@ function WorkerListToolbarContent({
   worker,
   workers: unorderedWorkers,
   selectedWorkerId,
+  focusSync,
   activeWorkerCount,
   softLimit,
   hardLimit,
@@ -1707,6 +1778,7 @@ function WorkerListToolbarContent({
             leadSessionId={leadSessionId}
             workers={workers}
             selectedWorkerId={selectedWorkerId}
+            focusSync={focusSync}
             onSwitchFocus={onSwitchFocus}
             onArchiveWorker={onArchiveWorker}
             onEditWorker={onEditWorker}
@@ -1730,6 +1802,7 @@ function WorkerListToolbarContent({
               worker={worker}
               workers={workers}
               selectedWorkerId={selectedWorkerId}
+              focusSync={focusSync}
               activeWorkerCount={activeWorkerCount}
               onSwitchFocus={onSwitchFocus}
               onArchiveWorker={onArchiveWorker}
@@ -1762,6 +1835,7 @@ export function RolePillDropdown({
   worker,
   workers,
   selectedWorkerId,
+  focusSync,
   onSwitchFocus,
   onArchiveWorker,
   onEditWorker,
@@ -1850,7 +1924,12 @@ export function RolePillDropdown({
     };
   }, [closeDropdown, open]);
 
-  if (!worker) {
+  const identity = worker ? getWorkerDisplayIdentity(worker, workers, t) : null;
+  const focusSyncLabel = useWorkerFocusSyncLabel(
+    focusSync?.workerId === worker?.workerId ? focusSync : null, identity?.name ?? '',
+  );
+
+  if (!worker || !identity) {
     return (
       <span className={cn('text-11 font-medium text-muted-foreground', className)}>
         {t('orca.rolePill.worker')}
@@ -1869,11 +1948,10 @@ export function RolePillDropdown({
   );
   const currentAttention = workerAttention[workers.findIndex((item) => item.workerId === worker.workerId)];
   const triggerAttention = (['error', 'awaiting'] as const).find((kind) => workerAttention.includes(kind));
-  const identity = getWorkerDisplayIdentity(worker, workers, t);
 
   return (
     <div className="relative" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
-      <button
+      <WorkerFocusTooltip label={open && menuPlacement?.placeAbove ? null : focusSyncLabel}><button
         ref={triggerRef}
         type="button"
         aria-expanded={open}
@@ -1892,8 +1970,9 @@ export function RolePillDropdown({
           worker={worker}
           isError={currentAttention === 'error'}
           compact
+          focusSyncStatus={focusSyncLabel ? focusSync?.status : undefined}
         />
-        <WorkerPillName identity={identity}
+        <WorkerPillName identity={identity} builtinLabel={getBuiltinWorkerPillLabel(worker, workers, t)}
           className="text-[var(--text-primary)]" title={worker.label || undefined} />
         <WorkerAttentionDot kind={triggerAttention} />
         {open ? (
@@ -1901,7 +1980,7 @@ export function RolePillDropdown({
         ) : (
           <ChevronDown size={11} className="text-[var(--text-tertiary)]" />
         )}
-      </button>
+      </button></WorkerFocusTooltip>
 
       {open && (
         <div
