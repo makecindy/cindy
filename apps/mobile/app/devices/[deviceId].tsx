@@ -57,6 +57,7 @@ import {
 import { serializeNewSessionDeviceOptions } from '@/session/newSession';
 import { ConversationSearchFilterSheet } from '@/session/ConversationSearchFilterSheet';
 import { useConversationSearchFilterMenu } from '@/session/useConversationSearchFilterMenu';
+import { HomePullRefreshControl } from '@/session/HomePullRefreshControl';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
 import {
   listConversationSearchProjects,
@@ -652,6 +653,7 @@ function DeviceDetailScreenContent() {
   }
 
   if (projectWorkingDir) {
+    const searchVisible = searchOpen || !!searchQuery.trim();
     const projectItems = sections.flatMap((section) => section.data);
     const connectionBanner = showConnectionBanner || showCachedHistoryNotice ? (
       <ConnectionBanner
@@ -703,15 +705,22 @@ function DeviceDetailScreenContent() {
             sections={displaySections}
             keyExtractor={(item) => item.automationGroup?.key ?? item.session.id}
             removeClippedSubviews={false}
-            refreshControl={<RefreshControl refreshing={loading} onRefresh={loadSessions} tintColor={colors.textSecondary} />}
+            refreshControl={
+              <HomePullRefreshControl
+                refreshing={loading}
+                onOpenSearch={searchVisible || (effectiveError && !projectItems.length) ? undefined : () => setSearchOpen(true)}
+                onRefresh={loadSessions}
+                tintColor={colors.textSecondary}
+              />
+            }
             stickySectionHeadersEnabled={false}
             renderSectionHeader={() => null}
             contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}
             testID="deviceDetail.projectSessionList"
             ListHeaderComponent={<View style={styles.projectSearchChrome}>
-              {searchOpen || !!searchQuery.trim() ? (
+              {searchVisible ? (
                 <HomeSearchBar
-                  autoFocus={searchOpen && !searchQuery}
+                  autoFocus={searchOpen && !searchQuery.trim()}
                   filterA11y={searchFilterA11y}
                   filterActions={searchFilterMenu.filterActions}
                   filterActive={indexedSearch.activeFilterCount > 0}
