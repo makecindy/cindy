@@ -9672,6 +9672,26 @@ describe("live screen controls", () => {
     expect(fixture.pipScope).toBe("liveScreen");
   });
 
+  it("keeps a 48 pt wide hit frame on the device button after it tucks", async () => {
+    await open();
+    const frame = () =>
+      Object.assign(
+        {},
+        ...[].concat(fixture.views["liveScreen.controls"].style),
+      );
+    expect(frame()).toMatchObject({ width: 48, height: 48 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(frame()).toMatchObject({
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      left: -24,
+      width: 72,
+      height: 48,
+    });
+  });
+
   it("turns the device by hand, then follows the phone again", async () => {
     await open();
     const presses = () =>
