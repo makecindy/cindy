@@ -17831,7 +17831,10 @@
         "customTitle": "用前须知",
         "customHint": "欲用先请，点此阅详",
         "provider": "供应商：{{provider}}",
-        "destination": "将往 {{domain}}"
+        "destination": "将往 {{domain}}",
+        "pluginPreparation": "资格既定，Cindy 自备所需法器。初用或须下载工具并登录。",
+        "pluginPreparationMixed": "资格既定，若用配套法器，Cindy 自备之。初用或须下载工具并登录。",
+        "pluginSettingsLocked": "先获访问资格，方可配置配套法器。"
       },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {

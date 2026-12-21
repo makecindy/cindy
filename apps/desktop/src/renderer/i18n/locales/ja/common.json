@@ -17831,7 +17831,10 @@
         "customTitle": "このモデルを使う前に",
         "customHint": "利用前に申請が必要です。クリックして詳細を確認してください。",
         "provider": "プロバイダー：{{provider}}",
-        "destination": "{{domain}} を開きます"
+        "destination": "{{domain}} を開きます",
+        "pluginPreparation": "利用資格が確認されると、Cindy が必要なプラグインを準備します。初回はツールのダウンロードとログインが必要な場合があります。",
+        "pluginPreparationMixed": "利用資格の確認後、対応するプラグインを使う場合は Cindy が準備します。初回はツールのダウンロードとログインが必要な場合があります。",
+        "pluginSettingsLocked": "利用資格を取得すると、対応するプラグインを設定できます。"
       },
       "hidden": "非表示",
       "modelListAria": "モデル一覧",

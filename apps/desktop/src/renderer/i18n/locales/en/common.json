@@ -17919,7 +17919,10 @@
         "customTitle": "Before using this model",
         "customHint": "Application required before use. Click for details.",
         "provider": "Provider: {{provider}}",
-        "destination": "Opens {{domain}}"
+        "destination": "Opens {{domain}}",
+        "pluginPreparation": "Once access is confirmed, Cindy will prepare the required plugin. On first use, you may need to download a tool and sign in.",
+        "pluginPreparationMixed": "Once access is confirmed, Cindy will prepare the required plugin if you use it. On first use, you may need to download a tool and sign in.",
+        "pluginSettingsLocked": "Get access before setting up the required plugin."
       },
       "hidden": "Hidden",
       "modelListAria": "Model list",
