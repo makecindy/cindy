@@ -1044,6 +1044,29 @@ describe('installQuitHandler render-process-gone', () => {
       restore();
     }
   });
+
+  it('ignores an aborted safe-view navigation after a newer OOM recovery attempt starts', async () => {
+    const deferredLoads: Array<{ reject(error: unknown): void }> = [];
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => new Promise<void>((_resolve, reject) => deferredLoads.push({ reject }))),
+      send: vi.fn(),
+    });
+    const { handler, app, fatal, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      deferredLoads[0].reject(Object.assign(new Error('navigation replaced'), { code: 'ERR_ABORTED' }));
+      await Promise.resolve();
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(fatal).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe('installQuitHandler', () => {

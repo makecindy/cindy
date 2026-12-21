@@ -29347,6 +29347,6 @@
   "rendererOomRecovery": {
     "close": "Schließen",
     "message": "Das Fenster wurde nach einem Speicherüberlauf automatisch wiederhergestellt. Laufende Aufgaben wurden beibehalten.",
-    "return": "Zur ursprünglichen Sitzung zurückkehren"
+    "return": "Zur ursprünglichen Aufgabe zurückkehren"
   }
 }

@@ -29293,6 +29293,6 @@
   "rendererOomRecovery": {
     "close": "Tutup",
     "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",
-    "return": "Kembali ke sesi awal"
+    "return": "Kembali ke tugas asli"
   }
 }

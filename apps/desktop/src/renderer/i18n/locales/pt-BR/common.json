@@ -29694,6 +29694,6 @@
   "rendererOomRecovery": {
     "close": "Fechar",
     "message": "A janela foi recuperada automaticamente após ficar sem memória. As tarefas em andamento foram mantidas.",
-    "return": "Voltar à sessão original"
+    "return": "Voltar à tarefa original"
   }
 }

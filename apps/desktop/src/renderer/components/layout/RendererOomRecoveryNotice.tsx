@@ -21,10 +21,20 @@ export function RendererOomRecoveryNotice() {
   useEffect(() => window.electronAPI.onMainRendererOomRecovery?.(setPayload) ?? (() => {}), []);
   if (!payload) return null;
 
+  const clearRecoveryUrl = () => {
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('oomRecovery');
+    cleanUrl.searchParams.delete('oomRoute');
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`,
+    );
+  };
+
   const returnToSession = () => {
     if (payload.route?.startsWith('/')) navigate(payload.route);
-    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
-    window.history.replaceState(window.history.state, '', cleanUrl);
+    clearRecoveryUrl();
     setPayload(null);
   };
 
@@ -40,7 +50,10 @@ export function RendererOomRecoveryNotice() {
         type="button"
         className="renderer-oom-recovery-notice__close"
         aria-label={t('rendererOomRecovery.close')}
-        onClick={() => setPayload(null)}
+        onClick={() => {
+          clearRecoveryUrl();
+          setPayload(null);
+        }}
       >
         ×
       </button>

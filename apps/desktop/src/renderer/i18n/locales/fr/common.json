@@ -29693,6 +29693,6 @@
   "rendererOomRecovery": {
     "close": "Fermer",
     "message": "La fenêtre a été restaurée automatiquement après un manque de mémoire. Les tâches en cours ont été conservées.",
-    "return": "Revenir à la session d’origine"
+    "return": "Revenir à la tâche d'origine"
   }
 }

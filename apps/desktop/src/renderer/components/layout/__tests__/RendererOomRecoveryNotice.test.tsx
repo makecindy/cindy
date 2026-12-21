@@ -45,4 +45,20 @@ describe('RendererOomRecoveryNotice', () => {
     fireEvent.click(screen.getByRole('button', { name: 'rendererOomRecovery.close' }));
     expect(screen.queryByRole('status')).toBeNull();
   });
+
+  it('clears recovery query parameters when dismissed while preserving history state', () => {
+    const state = { idx: 7, key: 'router-key', usr: { source: 'test' } };
+    window.history.replaceState(state, '', '/cc-agent/new?oomRecovery=1&oomRoute=%2Foriginal&keep=1#view');
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/new']}>
+        <RendererOomRecoveryNotice />
+      </MemoryRouter>,
+    );
+    act(() => emit?.({ reason: 'oom', route: '/original' }));
+    fireEvent.click(screen.getByRole('button', { name: 'rendererOomRecovery.close' }));
+    expect(window.location.pathname).toBe('/cc-agent/new');
+    expect(window.location.search).toBe('?keep=1');
+    expect(window.location.hash).toBe('#view');
+    expect(window.history.state).toEqual(state);
+  });
 });

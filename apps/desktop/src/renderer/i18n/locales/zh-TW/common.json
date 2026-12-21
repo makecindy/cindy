@@ -29167,6 +29167,6 @@
   "rendererOomRecovery": {
     "close": "關閉",
     "message": "視窗因記憶體不足已自動復原，正在執行的工作已保留。",
-    "return": "回到原會話"
+    "return": "返回原任務"
   }
 }

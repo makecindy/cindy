@@ -360,6 +360,7 @@ interface MainRendererRecoveryState {
 }
 const mainRendererRecoveryStates = new WeakMap<Electron.WebContents, MainRendererRecoveryState>();
 interface MainRendererOomRecoveryState {
+  attempt: number;
   timestamps: number[];
   timeout?: NodeJS.Timeout;
   route?: string;
@@ -367,6 +368,7 @@ interface MainRendererOomRecoveryState {
   pending: boolean;
 }
 const mainRendererOomRecoveryStates = new WeakMap<Electron.WebContents, MainRendererOomRecoveryState>();
+let nextMainRendererOomRecoveryAttempt = 0;
 const MAIN_RENDERER_RELOAD_LIMIT = 2;
 const MAIN_RENDERER_RELOAD_TIMEOUT_MS = 30_000;
 const MAIN_RENDERER_OOM_WINDOW_MS = 10 * 60 * 1000;
@@ -449,7 +451,12 @@ function recoverMainRendererAfterOom(
     return false;
   }
   const route = safeMainRendererRoute(contents);
-  const state: MainRendererOomRecoveryState = { timestamps: [...timestamps, now], route, pending: true };
+  const state: MainRendererOomRecoveryState = {
+    attempt: ++nextMainRendererOomRecoveryAttempt,
+    timestamps: [...timestamps, now],
+    route,
+    pending: true,
+  };
   mainRendererOomRecoveryStates.set(contents, state);
   try {
     const currentUrl = new URL(contents.getURL());
@@ -457,6 +464,11 @@ function recoverMainRendererAfterOom(
     if (route) currentUrl.searchParams.set('oomRoute', route);
     currentUrl.hash = '#/cc-agent/new';
     void Promise.resolve(contents.loadURL(currentUrl.toString())).catch((err: unknown) => {
+      const current = mainRendererOomRecoveryStates.get(contents);
+      const errorCode =
+        err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+      const isExpectedNavigationAbort = errorCode === 'ERR_ABORTED' || errorCode === -3;
+      if (isExpectedNavigationAbort || current?.attempt !== state.attempt || state.pending !== true) return;
       log.error('failed to load main renderer OOM safe view', err);
       shutDownAfterMainRendererOomRecoveryFailure();
     });

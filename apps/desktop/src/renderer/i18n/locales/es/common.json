@@ -29693,6 +29693,6 @@
   "rendererOomRecovery": {
     "close": "Cerrar",
     "message": "La ventana se recuperó automáticamente después de quedarse sin memoria. Las tareas en curso se conservaron.",
-    "return": "Volver a la sesión original"
+    "return": "Volver a la tarea original"
   }
 }
