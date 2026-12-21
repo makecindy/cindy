@@ -73,9 +73,8 @@ export function conversationSearchOriginsFromDeviceModels(
 ): ConversationSearchDeviceOrigin[] {
   const selectedDeviceId = options.selectedDeviceId ?? null;
   const unresponsiveDeviceIds = options.unresponsiveDeviceIds;
-  const targets = selectedDeviceId
-    ? devices.filter((item) => item.deviceId === selectedDeviceId)
-    : devices.filter((item) => deviceMirrorCleanupDisposition(item.state) !== 'hard');
+  const targets = devices.filter(item =>
+    (!selectedDeviceId || item.deviceId === selectedDeviceId) && deviceMirrorCleanupDisposition(item.state) !== 'hard');
   return targets.map((item) => ({
     deviceId: item.deviceId,
     deviceName: item.name,
@@ -98,6 +97,7 @@ export function homeSearchDeviceIdentity(devices: readonly MobileHomeDeviceLike[
 function homeSearchDeviceKey(
   session: Pick<MobileHomeSessionLike, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName'>,
   scope?: HomeSearchDeviceScope,
+  matchDisplayScope?: 'display',
 ): string | undefined {
   const { canonicalDeviceId, deviceLinkDeviceId: physicalId, deviceLinkDeviceName } = session;
   const original = canonicalDeviceId ?? physicalId;
@@ -109,6 +109,7 @@ function homeSearchDeviceKey(
   const displayed = identity && !isSharedTaskPeer(physicalId)
     ? resolveCanonicalDeviceId(physicalId, deviceLinkDeviceName, identity) : physicalId;
   if (displayed && revokedDeviceIds.has(displayed)) return undefined;
+  if (matchDisplayScope && identity && selectedDeviceId && selectedDeviceId !== displayed) return undefined;
   if (selectedDeviceId && selectedDeviceId !== physicalId && selectedDeviceId !== canonicalDeviceId
     && selectedDeviceId !== displayed) return undefined;
   return displayed && displayed !== physicalId ? displayed : original ?? undefined;
@@ -610,7 +611,7 @@ export function listConversationSearchProjects(
   const groupedSessions = new Map<string, typeof sessions[number][]>();
   for (const session of sessions) {
     if (session.orcaRole === 'worker') continue;
-    const deviceId = homeSearchDeviceKey(session, deviceScope);
+    const deviceId = homeSearchDeviceKey(session, deviceScope, 'display');
     if (!deviceId || (deviceIds && !deviceIds.has(deviceId))) continue;
     if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) continue;
     const workingDir = stripTrailingPathSeparators(sessionTaskProjectDirectory(session)?.trim() ?? '');
