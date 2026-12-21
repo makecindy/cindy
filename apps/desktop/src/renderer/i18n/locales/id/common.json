@@ -22675,8 +22675,8 @@
         "timeout": "Batas waktu (detik, opsional)",
         "timeoutPlaceholder": "Tanpa batas",
         "capabilities": {
-          "state_get": "Baca status otomatisasi",
-          "state_set": "Tulis status otomatisasi",
+          "state_get": "Baca status Otomasi",
+          "state_set": "Tulis status Otomasi",
           "notify": "Tampilkan notifikasi desktop",
           "github_read": "Baca GitHub",
           "jira_read": "Baca Jira",
@@ -22692,9 +22692,9 @@
         "capabilitiesSearch": "Cari kemampuan",
         "capabilitiesEmpty": "Tidak ada kemampuan yang cocok",
         "capabilityDescs": {
-          "state_get": "Baca nilai yang tersimpan untuk otomatisasi ini",
-          "state_set": "Simpan nilai untuk eksekusi berikutnya dari otomatisasi ini",
-          "notify": "Tampilkan notifikasi desktop jika diaktifkan untuk otomatisasi ini",
+          "state_get": "Baca nilai yang tersimpan untuk Otomasi ini",
+          "state_set": "Simpan nilai untuk eksekusi berikutnya dari Otomasi ini",
+          "notify": "Tampilkan notifikasi desktop jika diaktifkan untuk Otomasi ini",
           "github_read": "Baca status PR, CI, review, dan perubahan yang teramati; kueri tidak menautkan tugas",
           "jira_read": "Baca Issue Jira (ambil per key / pencarian JQL)",
           "jira_comment": "Tambahkan komentar ke Issue Jira",
