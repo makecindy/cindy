@@ -44,7 +44,8 @@ import { botProfiles, botSessionLinks, pluginTaskRequests, sessions } from '../.
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { createBotReadStateLedger } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
 import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
-import { listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
+import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
+import { selectSessionWithCount } from '../../../desktop/src/main/localDb/sessionQueries.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import { hasPluginTargetApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
@@ -57,6 +58,7 @@ import {
 import { createHostPluginTargetDelivery } from './pluginTargetDeliveryCore.js';
 import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
 import { createHostPluginCompanionOpen } from './pluginCompanionOpenCore.js';
+import { createHostPluginObserveOpen } from './pluginObserveOpenCore.js';
 import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 import { createHostPluginCapabilityConsent, type HostPluginCapabilityConsentPorts } from './pluginCapabilityConsentCore.js';
 
@@ -631,6 +633,21 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
   });
 
+  const observeOpen = createHostPluginObserveOpen({
+    window: () => deps.taskWindow?.(),
+    async assertObservableTask(taskId, guard) {
+      const { check } = captureDb(guard);
+      await assertPluginObservableTask(taskId);
+      check();
+    },
+    async readSession(sessionId, guard) {
+      const { client, check } = captureDb(guard);
+      const row = await selectSessionWithCount(client.drizzle, sessionId);
+      check();
+      return row ?? null;
+    },
+  });
+
   const queries = createHostPluginPipeQueryCore({
     getGhost: deps.getGhost,
     availableGhosts: deps.availableGhosts,
@@ -661,6 +678,8 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         check();
         return statuses;
       },
+      openTask: (taskId, guard) => observeOpen.openTask(taskId, guard),
+      openSession: (sessionId, guard) => observeOpen.openSession(sessionId, guard),
     },
     companions: {
       async list(assertAuthorized) {

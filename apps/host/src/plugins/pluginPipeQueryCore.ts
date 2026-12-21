@@ -82,6 +82,8 @@ export interface HostPluginPipeObservePorts {
   selfDeviceId?(): string | null;
   projectTasks(project: string, assertAuthorized: () => void): Promise<PluginObserveTask[]>;
   sessionStatus(ids: string[], assertAuthorized: () => void): Promise<PluginSessionStatus[]>;
+  openTask?(taskId: string, guard: () => void): Promise<void>;
+  openSession?(sessionId: string, guard: () => void): Promise<void>;
 }
 
 export interface HostPluginPipeCompanionsPorts {
@@ -360,22 +362,23 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         throw codedError('PERMISSION_DENIED');
       }
     };
+    const isLocalDevice = (deviceId: string | undefined) =>
+      deviceId === undefined || deviceId === 'local' || deviceId === (ports.observe.selfDeviceId?.() ?? null);
     const adapter: PluginObserveAdapter = {
       projectTasks: project => ports.observe.projectTasks(project, assertAuthorized),
-      openTask: async (_taskId, guard) => {
+      openTask: async (taskId, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!ports.observe.openTask) throw codedError('UNSUPPORTED_CAPABILITY');
+        await ports.observe.openTask(taskId, guard);
       },
-      openSession: async (_sessionId, _deviceId, guard) => {
+      openSession: async (sessionId, deviceId, guard) => {
         guard();
-        throw codedError('UNSUPPORTED_CAPABILITY');
+        if (!isLocalDevice(deviceId) || !ports.observe.openSession) throw codedError('UNSUPPORTED_CAPABILITY');
+        await ports.observe.openSession(sessionId, guard);
       },
       sessionStatus: async (ids, deviceId, guard) => {
         guard();
-        const selfId = ports.observe.selfDeviceId?.() ?? null;
-        if (deviceId !== undefined && deviceId !== 'local' && deviceId !== selfId) {
-          throw codedError('UNSUPPORTED_CAPABILITY');
-        }
+        if (!isLocalDevice(deviceId)) throw codedError('UNSUPPORTED_CAPABILITY');
         return await ports.observe.sessionStatus(ids, guard);
       },
     };
