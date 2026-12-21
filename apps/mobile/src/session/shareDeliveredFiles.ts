@@ -1,4 +1,3 @@
-import { requireOptionalNativeModule } from 'expo-modules-core';
 import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { Zip, ZipPassThrough } from 'fflate';
@@ -7,12 +6,9 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { releasePeerMedia } from '@/device-link/peerFileRegistry';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { copyRemoteFile } from './remoteMediaDiskCacheExpo';
+import { nativeFileShare } from './nativeFileShare';
 
-type ShareModule = { shareFiles?(files: string[]): Promise<void> };
-
-export function nativeFileShare() {
-  return requireOptionalNativeModule<ShareModule>('CindyIncomingShare')?.shareFiles;
-}
+export { nativeFileShare };
 
 export function distinctShareNames(files: readonly PayloadToolFile[]) {
   const used = new Set<string>();

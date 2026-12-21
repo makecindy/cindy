@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
+import { Text } from '@/components/AppText';
 import { useTranslation } from 'react-i18next';
 import { Share } from 'lucide-react-native';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
-import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { formatRemoteMediaSize, type ResolveRemoteMediaFn } from './remoteMedia';
-import { nativeFileShare, shareDeliveredFiles } from './shareDeliveredFiles';
+import { nativeFileShare } from './nativeFileShare';
 
 export function DeliveredFiles({ files, open, resolve }: {
   files: PayloadToolFile[];
@@ -28,6 +29,7 @@ export function DeliveredFiles({ files, open, resolve }: {
     setFailed('');
     let current = 0;
     try {
+      const { shareDeliveredFiles } = await import('./shareDeliveredFiles');
       await shareDeliveredFiles(selection, resolve, controller.signal, (index, fraction) => {
         current = index;
         if (!controller.signal.aborted) setProgress((index + 1) + '/' + selection.length +
@@ -83,7 +85,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center' },
   file: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingVertical: spacing.sm, gap: spacing.sm },
   caption: { flex: 1, gap: 2 },
-  name: { fontSize: typeScale.body, fontWeight: '500', lineHeight: lineHeight.body },
+  name: { fontSize: typeScale.body, fontWeight: fontWeight.medium, lineHeight: lineHeight.body },
   detail: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontVariant: ['tabular-nums'] },
   status: { paddingVertical: spacing.sm, textAlign: 'center' },
   share: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },

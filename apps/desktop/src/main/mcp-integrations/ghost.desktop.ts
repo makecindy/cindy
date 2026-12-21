@@ -7,7 +7,6 @@ import { createPluginMarketAgentTools } from '../plugin-market/agentTools.js';
 import { createTaskInstallConsentPrompt } from '../cindy-brain/ghostInstallConsentInteraction.js';
 import { getBotAuthorizationService } from '../maker-ipc/botAuthorizationService.js';
 import { isBotAuthorizationSession } from '../maker-ipc/botAuthorizationHost.js';
-import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
 import { publishImage } from '../cindy-media/publishImage.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
 import { getGhostCardService, connectGhostGithubAccount, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, ghostForgeForbiddenRootDirs, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, installOrUpdateLocalGhostPackageFromForge, isGhostAvailableForActiveSession, getGhostHandoffStore } from '../cindy-brain/index.js';
@@ -44,7 +43,8 @@ const gateway = createGhostGateway({
   createTaskInstallConsentPrompt: (...args) => createTaskInstallConsentPrompt(...args),
   getBotAuthorizationService: (...args) => getBotAuthorizationService(...args),
   isBotAuthorizationSession: (...args) => isBotAuthorizationSession(...args),
-  statRemoteDelivery: (host, workdir, relPath) => getRemoteFileBrowser().request(host, 'stat', { workdir, relPath }),
+  statRemoteDelivery: async (host, workdir, relPath) => (await import('../file-browser/remote-deps.js'))
+    .getRemoteFileBrowser().request(host, 'stat', { workdir, relPath }),
   publishImage: (...args) => publishImage(...args),
   getSessionFsSnapshot: (...args) => getSessionFsSnapshot(...args),
   getGhostCardService: (...args) => getGhostCardService(...args),
