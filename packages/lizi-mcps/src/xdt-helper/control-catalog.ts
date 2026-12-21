@@ -49,6 +49,16 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
     'dispatched tasks', 'tasks I created', 'delegated tasks status',
   ],
 };
+const nativeAliases: Record<string, readonly string[]> = {
+  get_task_digest: [
+    '任务摘要', '当前动作', '在做什么',
+    '排队数', '队列数', '几条排队', '排队多少', '最新回复', '待答问题',
+    'task digest', 'queued count', 'current action', 'session digest',
+  ],
+  list_session_queue: [
+    '排队消息', '队列明细', '待发送消息', 'queued messages', 'queue details',
+  ],
+};
 export const CONTROL_CATALOG: readonly Control[] = [
   helper('models.available', 'models', '可用模型和常用情况', '按型号或来源查合并路由、混合组、直连、额度与重置时间。用 query 搜索，或传 overview=true 查看默认配置和近期用量。', ['list_available_models'], ['常用模型', '模型目录', '可用模型', '剩余额度', '重置时间', 'available models', 'model usage']),
   helper('models.provider-sharing', 'models', '供应商分享成员', '查询自己分享的成员、暂停恢复与成员模型范围；默认本机，可指定同账号已授权电脑。', ['list_provider_share_members', 'set_provider_share_member_status', 'get_provider_share_model_access', 'set_provider_share_model_access'], ['供应商分享成员', '供应商组', '分享', '成员', '暂停分享', 'provider', 'sharing']),
@@ -225,7 +235,7 @@ export function createControlReader(deps: Deps) {
     const allowed = await deps.allowedNames();
     const native = deps.registry.list().filter(tool => !represented.has(tool.name) && allowed.has(tool.name))
       .map(tool => helper(`native.${tool.name}`, nativeDomains[tool.category] ?? 'application', tool.name,
-        tool.description.slice(0, 180), [tool.name], [tool.name]));
+        tool.description.slice(0, 180), [tool.name], [tool.name, ...(nativeAliases[tool.name] ?? [])]));
     const catalog = [...CONTROL_CATALOG, ...native];
     const next = (key: string) => ({ server: 'cindy_helper', tool: 'list_tools', args: { key } });
     if (query.key) {

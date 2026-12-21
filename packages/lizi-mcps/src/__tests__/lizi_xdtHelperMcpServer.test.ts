@@ -2907,13 +2907,33 @@ describe('cindy_helper groups progressive tools', () => {
       };
       expect(groupSettings.items[0]?.key).toBe('groups.settings');
 
-      for (const query of ['最新助手回复', '待回答的问题']) {
+      for (const query of [
+        '最新助手回复',
+        '待回答的问题',
+        '已知本机任务编号，怎样一次取得当前动作和排队数？',
+        '按任务 id 看当前动作和排队数',
+        '查这件任务现在在做什么、有几条排队',
+        '有几条排队',
+        '还有几条排队',
+        '排队多少',
+      ]) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
         expect(res.items[0]?.key, `query=${query}`).toBe('native.get_task_digest');
       }
 
+      const exactNegativeTargets: Array<[string, string]> = [
+        ['查历史聊天记录', 'tasks.history'],
+        ['待处理收件箱', 'tasks.inbox'],
+        ['插件当前状态', 'tools.plugins'],
+      ];
+      for (const [query, expectedKey] of exactNegativeTargets) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe(expectedKey);
+      }
       for (const query of ['查询群历史对话', '群历史', '引用回复', '回复话题', '生成话题', 'thread', '群聊消息搜索', '搜群', '群消息']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
@@ -3008,6 +3028,12 @@ describe('cindy_helper groups progressive tools', () => {
     const client = new Client({ name: "queue-context-test", version: "0.0.0" });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
+      for (const query of ["查看排队消息明细", "有哪些排队消息"]) {
+        const queueDiscovery = parsePayload(await client.callTool({
+          name: "list_tools", arguments: { query },
+        })) as { items: Array<{ key: string }> };
+        expect(queueDiscovery.items[0]?.key, `query=${query}`).toBe("native.list_session_queue");
+      }
       const queueRes = parsePayload(await client.callTool({
         name: "call_tool",
         arguments: { name: "list_session_queue", args: { session_id: "allowed-target" } },
