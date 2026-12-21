@@ -174,9 +174,22 @@ export interface MessageAgentMetaPatchResult {
   next: Record<string, unknown>;
 }
 
+function isBackgroundBashResult(value: unknown): value is { taskId: string; summary?: unknown } {
+  return !!value && typeof value === 'object' && 'taskId' in value && typeof value.taskId === 'string';
+}
+
 function mergeAgentMetaPatch(agentMeta: string | null, patch: Record<string, unknown>) {
   const previous = parseAgentMetaRecord(agentMeta) ?? {};
   const next = { ...previous, ...patch };
+  const incoming = patch.backgroundBashResult;
+  const stored = previous.backgroundBashResult;
+  if (
+    isBackgroundBashResult(incoming) && incoming.summary === undefined &&
+    isBackgroundBashResult(stored) && stored.taskId === incoming.taskId &&
+    typeof stored.summary === 'string' && /^exit code -?[0-9]{1,4}$/.test(stored.summary)
+  ) {
+    next.backgroundBashResult = { ...incoming, summary: stored.summary };
+  }
   return { previous, next, serialized: serializePersistedAgentMeta(next) };
 }
 

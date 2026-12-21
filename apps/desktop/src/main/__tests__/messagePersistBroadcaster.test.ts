@@ -295,6 +295,9 @@ import {
   patchMessageAgentMetaWithResult,
   updateMessageContent,
 } from '../localDb/ipc/messages.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import { createDrizzleProxy } from '../localDb/client/drizzleProxy.js';
+import { patchMessageAgentMetaWithResultRow } from '../localDb/messageMutations.js';
 import { getSubagentRunDetail } from '../localDb/subagentRuns.js';
 import {
   markCodexPlanInterrupted,
@@ -1782,6 +1785,54 @@ describe('agent task terminal persistence', () => {
     expect(replayBash({ agentTaskStatus: 'failed' }).completed).toMatchObject([{ status: 'failed' }]);
   });
 
+  it.each(['queued', 'lookup'])('keeps a received Bash failure across session close (%s)', async phase => {
+    vi.mocked(findVisibleToolUseMessageByAliases).mockImplementation(async () => {
+      if (phase === 'lookup') clearSessionPersistState(SESSION);
+      return { clientId: 'call', toolUseId, backgroundBash: true };
+    });
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'failed', summary: 'exit code 3' });
+    if (phase === 'queued') clearSessionPersistState(SESSION);
+    await drainPersistQueue();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'call', {
+      agentTaskStatus: 'failed', backgroundBashResult: { taskId, summary: 'exit code 3' },
+    });
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['clear', 'owner'])('discards queued Bash results across a %s boundary', async boundary => {
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'failed', summary: 'exit code 3' });
+    if (boundary === 'clear') noteSessionClearBoundary(SESSION, Date.now());
+    else ownerScopeState.current = false;
+    await drainPersistQueue();
+    expect(findVisibleToolUseMessageByAliases).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+    expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [taskId, 'exit code 3', undefined, 'exit code 3'],
+    [taskId, 'exit code 3', 'exit code 7', 'exit code 7'],
+    ['another-job', 'exit code 3', undefined, undefined],
+    [taskId, 'unrelated text', undefined, undefined],
+  ] as const)('merges a Bash result for %s (%s then %s) against the latest row', async (id, stored, summary, expected) => {
+    const prior = { agentTaskStatus: 'failed', backgroundBashResult: { taskId, summary: stored } };
+    const send = vi.fn()
+      .mockResolvedValueOnce([['row', null]])
+      .mockResolvedValueOnce({ changes: 0 })
+      .mockResolvedValueOnce([['row', JSON.stringify(prior)]])
+      .mockResolvedValueOnce({ changes: 1 });
+    const client: DbClient = {
+      drizzle: createDrizzleProxy({ send }), vecAvailable: false,
+      query: vi.fn(), queryOne: vi.fn(), exec: vi.fn(), tx: vi.fn(), dispose: vi.fn(),
+    };
+    const result = await patchMessageAgentMetaWithResultRow(client, SESSION, 'call', {
+      agentTaskStatus: 'failed', backgroundBashResult: { taskId: id, ...(summary ? { summary } : {}) },
+    });
+    const next = { agentTaskStatus: 'failed', backgroundBashResult: { taskId: id, ...(expected ? { summary: expected } : {}) } };
+    expect(result).toEqual({ previous: prior, next });
+    expect(JSON.parse(send.mock.calls[3][1].params[0])).toEqual(next);
+  });
+
   it('only patches visible background Bash calls in the same session', async () => {
     const terminal = { ...launch, status: 'failed' };
     expect(onAgentTaskUpdateEvent(SESSION, { ...terminal, parentToolUseId: undefined })).toBe(false);
@@ -1791,6 +1842,7 @@ describe('agent task terminal persistence', () => {
       .mockResolvedValueOnce({ clientId: 'foreground', toolUseId })
       .mockResolvedValueOnce(null)
       .mockImplementationOnce(async () => {
+        noteSessionClearBoundary(SESSION, Date.now());
         clearSessionPersistState(SESSION);
         return { clientId: 'cleared', toolUseId, backgroundBash: true };
       });

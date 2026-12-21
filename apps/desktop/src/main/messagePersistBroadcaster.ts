@@ -1151,10 +1151,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const status = normalizeAgentTaskTerminalStatus(update.status);
       const { parentToolUseId, taskId } = update;
       if (update.provider !== 'claude-code' || !parentToolUseId || !status) return false;
-      const scope = captureAgentTaskPersistScope(sessionId);
+      const clearBoundary = clearBoundaryBySession.get(sessionId);
       const exitCode = update.summary?.trimEnd().match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})\)?\.?$/i)?.[1];
       enqueueWrite(sessionId, 'background_bash_terminal', async (ownerScope) => {
-        const current = () => isOwnerScopeCurrent(ownerScope) && agentTaskPersistScopeBySession.get(sessionId) === scope;
+        const current = () => isOwnerScopeCurrent(ownerScope) && clearBoundaryBySession.get(sessionId) === clearBoundary;
         if (!current()) return;
         const row = await findVisibleToolUseMessageByAliases(sessionId, [parentToolUseId]);
         if (!current() || !row?.backgroundBash || row.toolUseId !== parentToolUseId) return;
