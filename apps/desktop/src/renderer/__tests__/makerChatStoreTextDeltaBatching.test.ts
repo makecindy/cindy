@@ -4469,6 +4469,28 @@ describe('makerChatStore text delta batching', () => {
     });
   });
 
+  it.each([
+    ['sendMessage', 'transport unavailable'],
+    ['sendMessage', '400: image rejected'],
+    ['steerMessage', '400: image rejected'],
+  ] as const)('drops the saved Host receipt when %s rejects with %s', async (method, failure) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = '400: image rejected';
+    const sdkError = '400 {"error":{"message":"image rejected"},"request_id":"req_first"}';
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'pi', data: {
+      isTerminal: true, message, sdkError, errorInstanceId: 'first', hostProjectionVersion: { host: 'fixture', sequence: 1 },
+    } } });
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorInstanceId: 'first', errorPersistId: 'row-a',
+      hostProjectionVersion: { host: 'fixture', sequence: 2 } }));
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({ errorSdkError: sdkError, errorPersistId: 'row-a' });
+    const transport = method === 'sendMessage' ? input.enqueue : input.steer;
+    transport.mockRejectedValueOnce(new Error(failure));
+    await expect(makerChatStore[method](SESSION_ID, 'next', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR)).resolves.toBe(false);
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({
+      error: failure, errorSdkError: null, errorPersistId: null, errorInstanceId: undefined,
+    });
+  });
+
   it('keeps the live SDK error only for the matching Host error instance', () => {
     Object.assign(window.electronAPI, { hostClientMode: true });
     const message = '400: image rejected';

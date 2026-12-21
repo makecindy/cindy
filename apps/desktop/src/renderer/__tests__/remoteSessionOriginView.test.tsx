@@ -255,12 +255,13 @@ it('carries the current Pi SDK error from the stream to live details and diagnos
   }
 });
 
-it('restores Pi diagnostics in the live banner from the projected error row without replaying the event', async () => {
-  const row: Session = { ...session('Restored failure'), id: 'restored-pi-error', source: 'desktop', agentKind: 'pi' };
+it.each([true, false])('restores Pi diagnostics only for a matching projected error row (matches: %s)', async matches => {
+  const row: Session = { ...session('Restored failure'), id: 'restored-pi-error-' + matches, source: 'desktop', agentKind: 'pi' };
   const explanation = 'Image exceeds the request limit';
-  const error = '400: ' + explanation;
+  const savedError = '400: ' + explanation;
+  const error = matches ? savedError : '400: Input dispatch failed';
   const sdkError = '400 ' + JSON.stringify({ error: { message: explanation, code: 'body_limit', param: 'images' }, request_id: 'req_restored' });
-  const message = { id: 'stored', sessionId: row.id, clientId: 'error-row', role: 'error', content: { message: error, sdkError }, createdAt: row.createdAt };
+  const message = { id: 'stored', sessionId: row.id, clientId: 'error-row', role: 'error', content: { message: savedError, sdkError }, createdAt: row.createdAt };
   installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message,
     projection: { error, errorPersistId: message.clientId, errorInstanceId: 'restored-instance' } });
   const prefill = vi.spyOn(diagnosis, 'prefillErrorDiagnosisDraft').mockReturnValue({ workspacePrompt: 'dialogue' });
@@ -273,12 +274,18 @@ it('restores Pi diagnostics in the live banner from the projected error row with
       historyLoaded: true, error, errorPersistId: message.clientId,
       messages: [expect.objectContaining({ clientId: message.clientId, sdkError })],
     }));
-    expect(await view.findByText(explanation)).toBeTruthy();
+    if (matches) expect(await view.findByText(explanation)).toBeTruthy();
     expect(view.queryByText(/req_restored/)).toBeNull();
-    fireEvent.click(view.getByText(i18n.t('chat.errorBanner.networkShowRaw')));
-    expect(view.getByText(/req_restored/).textContent).toContain('body_limit');
+    fireEvent.click(await view.findByText(i18n.t('chat.errorBanner.networkShowRaw')));
     fireEvent.click(view.getByText(i18n.t('chat.errorBanner.diagnose')));
-    expect(prefill.mock.calls[0][0]).toContain('req_restored');
+    if (matches) {
+      expect(view.getByText(/req_restored/).textContent).toContain('body_limit');
+      expect(prefill.mock.calls[0][0]).toContain('req_restored');
+    } else {
+      expect(view.queryByText(/req_restored/)).toBeNull();
+      expect(prefill.mock.calls[0][0]).toContain('Input dispatch failed');
+      expect(prefill.mock.calls[0][0]).not.toContain('req_restored');
+    }
   } finally {
     cleanup();
     prefill.mockRestore();

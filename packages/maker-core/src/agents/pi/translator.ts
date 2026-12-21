@@ -15,7 +15,7 @@ import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResu
 import {
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
-  isProviderRecoveryCode,
+  isProviderRecoverySignal,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
   isTlsCertificateError,
@@ -815,9 +815,7 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
     invalidRequest ||= body.type === 'invalid_request_error' || type === 'invalid_request_error';
 
     const details = [error?.message, body.message, error?.detail, body.detail];
-    preserveRecovery ||= [body.code, body.type, error?.code, error?.type].some(isProviderRecoveryCode)
-      || details.some(value => typeof value === 'string'
-        && !value.trimStart().startsWith('{') && matchesDeterministicUsageExhaustionText(value));
+    preserveRecovery ||= [body.code, body.type, error?.code, error?.type, ...details].some(isProviderRecoverySignal);
     const text = details.find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
     detail = text ?? detail;
     if (depth === 2 || (!text && !error?.error)) break;

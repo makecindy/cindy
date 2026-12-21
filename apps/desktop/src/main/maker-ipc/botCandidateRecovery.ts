@@ -5,6 +5,7 @@ import {
   isAccountUsageLimitReachedText,
   isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
+  matchesBotCandidateAccountText,
   matchesDeterministicUsageExhaustionText,
   parseAgentErrorCode,
   TLS_CERTIFICATE_ERROR_REASON,
@@ -175,7 +176,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
     || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_LOGIN_TEXT.test(message)
-    || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(message);
+    || matchesBotCandidateAccountText(message);
 }
 
 export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'connection' | 'safety-refusal';

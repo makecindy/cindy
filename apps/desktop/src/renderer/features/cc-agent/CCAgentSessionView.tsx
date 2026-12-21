@@ -10,7 +10,7 @@ import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
-import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
+import { getLiveErrorMessageClientId, isUndisposedErrorRowFor, type ChatMessage } from '@/lib/makerChatStore';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
@@ -2842,10 +2842,10 @@ function CCAgentSessionContent({
   const liveSdkError = useMemo(() => {
     if (!error || errorIsRecoverable) return undefined;
     if (errorSdkError) return errorSdkError;
-    if (!errorPersistId || errorPersistId === disposedErrorPersistId) return undefined;
+    if (!errorPersistId) return undefined;
     const saved = errorTailMsg?.clientId === errorPersistId ? errorTailMsg
       : messages.findLast(message => message.clientId === errorPersistId && message.role === 'error');
-    return saved && !saved.errorDismissed && !saved.diagnosticOnly ? saved.sdkError : undefined;
+    return saved && isUndisposedErrorRowFor(saved, error, disposedErrorPersistId) ? saved.sdkError : undefined;
   }, [error, errorIsRecoverable, errorSdkError, errorPersistId, disposedErrorPersistId, errorTailMsg, messages]);
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;

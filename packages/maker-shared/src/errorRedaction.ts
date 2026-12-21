@@ -514,11 +514,15 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
   return type === 'insufficient_quota' ? 'insufficient_quota' : undefined;
 }
 
-export function isProviderRecoveryCode(value: unknown): boolean {
-  return typeof value === 'string' && (
+export function matchesBotCandidateAccountText(text: string): boolean {
+  return /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(text);
+}
+
+export function isProviderRecoverySignal(value: unknown): boolean {
+  return typeof value === 'string' && !value.trimStart().startsWith('{') && (
     billingCodes.has(value) || /^billing_error$/i.test(value) || matchesProviderAuthenticationText(value)
     || matchesProviderOverloadText(value) || matchesProviderUsageLimitText(value)
-    || matchesDeterministicUsageExhaustionText(value)
+    || matchesDeterministicUsageExhaustionText(value) || matchesBotCandidateAccountText(value)
   );
 }
 

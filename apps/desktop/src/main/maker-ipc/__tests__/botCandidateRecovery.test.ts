@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
+import { extractNonSecretErrorSignals, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent } from '@cindy/maker-core';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
@@ -110,7 +110,17 @@ describe('Bot candidate recovery', () => {
         { type: 'invalid_request_error', message: JSON.stringify({ error: { code: 'spending_cap', message: 'Account unavailable' } }) },
         { type: 'invalid_request_error', message: 'Insufficient funds' },
         { type: 'invalid_request_error', error: { message: 'Account unavailable', detail: '账户余额不足' } },
+        { error: { type: 'invalid_request_error', message: 'Invalid API key' } },
+        { type: 'invalid_request_error', detail: 'Currently overloaded' },
+        { type: 'invalid_request_error', error: { message: 'Request failed', detail: 'No available OAuth accounts' } },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: { message: 'Credit balance too low' } }) },
+        { type: 'invalid_request_error', error: { message: JSON.stringify({ detail: 'Model is at capacity' }) } },
       ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body) }, true, null, null] as const),
+      [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
+        error: { param: 'invalid_api_key', message: 'Invalid field' },
+      }) }) }, false, null, null],
+      [undefined, { raw: '400 {"type":"invalid_request_error","message":"Missing bearer token"}' }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","message":"Invalid API key"}' }, false, null, null],
       [400, { raw: '400 {"type":"invalid_request_error","param":"insufficient_balance_error","message":"Invalid field"}' }, false, null, null],
       [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
         error: { param: 'insufficient_balance_error', message: 'Invalid field' },
@@ -195,7 +205,10 @@ describe('Bot candidate recovery', () => {
         expect(errors[0].data).toMatchObject({ isTerminal: true });
         const { message, signals } = readTerminalTurnErrorSignals(errors[0], errors[0]);
         expect(signals.errorStatus).toBe(status);
-        if (status === undefined) expect(message).toBe(errorMessage);
+        if (status === undefined) {
+          expect(message).toBe(redactSensitiveText(errorMessage));
+          expect(signals.sdkError).toBe(message);
+        }
         const quota = typeof body === 'object' && 'usageLimit' in body ? body.usageLimit : status === 429;
         expect(signals.usageLimit).toBe(quota ? true : undefined);
         expect(isBotCandidateUnavailable({ ...signals, message })).toBe(available);

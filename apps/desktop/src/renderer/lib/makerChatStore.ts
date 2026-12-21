@@ -12078,6 +12078,26 @@ async function dispatchRemoteOptimisticSend(
   }
 }
 
+function inputFailureState(error: unknown) {
+  return {
+    error: remoteErrorMessageForBanner(error),
+    errorSdkError: null,
+    errorPersistId: null,
+    errorInstanceId: undefined,
+    hostErrorTailRecoveryId: undefined,
+    errorSourceProviderId: undefined,
+    errorReason: null,
+    errorCanContinue: false,
+    usageLimitRecovery: null,
+    actionRequired: undefined,
+    reconnectHandoff: undefined,
+    toolLoop: null,
+    outputLimit: null,
+    recoverableError: null,
+    errorRetryText: null,
+  };
+}
+
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
@@ -12103,19 +12123,7 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
     messages: s.messages.filter(
       (message) => !(message.clientId === clientId && message.isPendingPersist),
     ),
-    ...(error !== undefined
-      ? {
-          error: remoteErrorMessageForBanner(error),
-          errorSdkError: null,
-          usageLimitRecovery: null,
-          errorReason: null,
-          reconnectHandoff: undefined,
-          toolLoop: null,
-          outputLimit: null,
-          recoverableError: null,
-          errorRetryText: null,
-        }
-      : {}),
+    ...(error !== undefined ? inputFailureState(error) : {}),
   }));
 }
 
@@ -15680,21 +15688,15 @@ async function sendMessageCore(
       return true;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
       setState(sessionId, (s) => ({
         ...s,
-        error: message,
-        errorSdkError: null,
+        ...inputFailureState(err),
         pendingQueue: s.pendingQueue.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingEnqueue === true),
         ),
         messages: s.messages.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingPersist === true),
         ),
-        usageLimitRecovery: null,
-        errorReason: null,
-        recoverableError: null,
-        errorRetryText: null,
       }));
       if (opts?.onLocalInputRejected && !operation.origin) {
         const code = extractIpcError(err)?.code;
@@ -15736,15 +15738,7 @@ function compactSession(
     )
       .then(({ projection }) => projection.error === null)
       .catch((err) => {
-        const message = remoteErrorMessageForBanner(err);
-        setState(sessionId, (s) => ({
-          ...s,
-          error: message,
-          errorSdkError: null,
-          usageLimitRecovery: null,
-          recoverableError: null,
-          errorRetryText: null,
-        }));
+        setState(sessionId, (s) => ({ ...s, ...inputFailureState(err) }));
         return false;
       })
   );
@@ -16062,16 +16056,8 @@ async function steerMessageCore(
       return false;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
       rollbackOptimisticSteer();
-      setState(sessionId, (s) => ({
-        ...s,
-        error: message,
-        errorSdkError: null,
-        usageLimitRecovery: null,
-        recoverableError: null,
-        errorRetryText: null,
-      }));
+      setState(sessionId, (s) => ({ ...s, ...inputFailureState(err) }));
       return false;
     });
 }
@@ -16195,17 +16181,7 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
         })
         .catch((err) => {
           unmarkLocalSentUserMessage(sessionId, clientId);
-          const message = remoteErrorMessageForBanner(
-            err instanceof Error ? err.message : String(err),
-          );
-          setState(sessionId, (s) => ({
-            ...s,
-            error: message,
-            errorSdkError: null,
-            usageLimitRecovery: null,
-            recoverableError: null,
-            errorRetryText: null,
-          }));
+          setState(sessionId, (s) => ({ ...s, ...inputFailureState(err) }));
           return false;
         });
     },
@@ -16384,7 +16360,7 @@ export function getLiveErrorMessageClientId(
     : null;
 }
 
-function isUndisposedErrorRowFor(
+export function isUndisposedErrorRowFor(
   row: ChatMessage,
   liveText: string,
   disposedErrorPersistId: string | null,
