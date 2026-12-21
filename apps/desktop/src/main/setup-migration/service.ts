@@ -787,14 +787,15 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       ...stored.plan.skills.filter((item) => isSetupHostSkill(item)).map((item) => item.key),
       ...stored.plan.settings.filter((item) => isSetupHostSettings(item)).map((item) => item.key),
     ]);
-    const keys = request.keys.filter((key) => hosted.has(key));
+    const transfers = new Set(setupTransferKeys(stored.plan, new Set(request.keys)));
+    const desktopTransfers = request.keys.some((key) => transfers.has(key) && !hosted.has(key));
+    const keys = request.keys.filter((key) => hosted.has(key) && !(desktopTransfers && transfers.has(key)));
     if (!keys.length) return null;
     const restOf = (restKeys: readonly string[]) => restKeys.length ? {
       planId: request.planId, keys: [...restKeys],
       approvedPluginKeys: request.approvedPluginKeys.filter((key) => restKeys.includes(key)),
     } : null;
-    const restKeys = request.keys.filter((key) => !hosted.has(key));
-    if (setupTransferKeys(stored.plan, new Set(restKeys)).length) return null;
+    const restKeys = request.keys.filter((key) => !keys.includes(key));
     let rest = restOf(restKeys);
     stored.scope?.assertCurrent();
     stored.applying = true;
