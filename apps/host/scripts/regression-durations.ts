@@ -12,8 +12,8 @@ type CiRun = { run: string; sha: string; jobs: CiJob[] };
 const here = fileURLToPath(new URL('.', import.meta.url));
 const host = join(here, '..');
 const tablePath = join(here, 'host-regression-durations.tsv');
-const startupMutexPath = join(here, 'host-windows-startup-mutex-tests.txt');
-const startupMutexRepoPath = 'apps/host/scripts/host-windows-startup-mutex-tests.txt';
+const startupMutexName = 'host-windows-startup-mutex-tests.txt';
+const startupMutexPath = join(here, startupMutexName);
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
 const windowsSequential = ['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
 const slowestWorkers = 3;
@@ -34,8 +34,8 @@ function readList(text: string) {
 }
 
 function startupMutexAt(sha: string) {
-  const listed = execFileSync('git', ['ls-tree', '--name-only', sha, '--', startupMutexRepoPath], { cwd: host, encoding: 'utf8' }).trim();
-  return readList(listed ? execFileSync('git', ['show', `${sha}:${startupMutexRepoPath}`], { cwd: host, encoding: 'utf8' }) : '');
+  const listed = execFileSync('git', ['ls-tree', '--name-only', sha, '--', `scripts/${startupMutexName}`], { cwd: host, encoding: 'utf8' }).trim();
+  return readList(listed ? execFileSync('git', ['show', `${sha}:apps/host/scripts/${startupMutexName}`], { cwd: host, encoding: 'utf8' }) : '');
 }
 
 function assign(files: string[], weights: Map<string, number>, count: number, startupMutex: ReadonlySet<string> = new Set()) {
