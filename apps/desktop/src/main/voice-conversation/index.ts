@@ -884,13 +884,17 @@ export function registerVoiceConversationIpc(deps: {
     if (!sleeping && isAppSessionBoundaryPending()) throw new Error('changing_account');
     const callId = boundedString(id, 'callId', 64);
     if (remoteClient.ownsCall(event.sender.id, callId)) throw new Error('unsupported_host');
-    if (!sleeping && rawWakeEpoch !== undefined) {
-      if (typeof rawWakeEpoch !== 'number' || !Number.isSafeInteger(rawWakeEpoch))
-        throwIpcError('INVALID_PARAMS', 'Invalid wake epoch');
-      if (!getWakeWordService().isWakeResumeAuthorized(rawWakeEpoch))
-        throwIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
-    }
-    return service.setCallSleeping(event.sender.id, callId, sleeping);
+    if (rawWakeEpoch !== undefined && (typeof rawWakeEpoch !== 'number' || !Number.isSafeInteger(rawWakeEpoch)))
+      throwIpcError('INVALID_PARAMS', 'Invalid wake epoch');
+    const wakeWord = rawWakeEpoch !== undefined ? getWakeWordService() : undefined;
+    if (wakeWord && !wakeWord.isWakeResumeAuthorized(rawWakeEpoch!))
+      throwIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+    return service.setCallSleeping(
+      event.sender.id,
+      callId,
+      sleeping,
+      wakeWord ? () => wakeWord.isWakeResumeAuthorized(rawWakeEpoch!) : undefined,
+    );
   });
   handle('call-status', (event) => {
     observe(event);

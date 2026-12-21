@@ -16450,7 +16450,7 @@
     },
     "wakeWord": {
       "label": "Voice wake word",
-      "hint": "Default is “{phrase}”. Leave empty to use the default.",
+      "hint": "Default is “{{phrase}}”. Leave empty to use the default.",
       "ariaLabel": "Buddy wake word",
       "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
       "errors": {

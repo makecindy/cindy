@@ -1,4 +1,5 @@
 import type { RealtimeVoiceGuide } from '../../shared/realtimeVoice.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
@@ -1602,6 +1603,7 @@ export class VoiceConversationService {
     sender: VoiceCallSender,
     id: string,
     sleeping: boolean,
+    isWakeAuthorized?: () => boolean,
   ): Promise<{ inputGeneration: number }> {
     const call = this.requireCall(sender, id);
     if (call.kind !== 'conversation') throw new Error('playback_only');
@@ -1609,7 +1611,11 @@ export class VoiceConversationService {
     try {
       const transition: Promise<{ inputGeneration: number }> = Promise.allSettled([
         call.sleepTransition,
-      ]).then(() => this.transitionCallSleeping(call));
+      ]).then(() => {
+        if (!sleeping && isWakeAuthorized && !isWakeAuthorized())
+          throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+        return this.transitionCallSleeping(call);
+      });
       call.sleepTransition = transition;
       const result = await transition;
       this.requireCall(sender, id);

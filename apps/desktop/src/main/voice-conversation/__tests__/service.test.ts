@@ -918,3 +918,28 @@ it('restores input on wake even when the call was muted when it fell asleep', as
   await vi.waitFor(() => expect(replacement.appendAudio).toHaveBeenCalled());
   await service.end(1);
 });
+
+it('keeps the call asleep when the wake authorization is revoked during the sleep teardown wait', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  let releaseStop!: () => void;
+  provider.stop.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseStop = resolve;
+      }),
+  );
+  const sleeping = service.setCallSleeping(1, selection.callId, true);
+  await vi.waitFor(() => expect(provider.stop).toHaveBeenCalledOnce());
+  let authorized = true;
+  const waking = service.setCallSleeping(1, selection.callId, false, () => authorized);
+  await Promise.resolve();
+  authorized = false;
+  releaseStop();
+  await sleeping;
+  await expect(waking).rejects.toThrow('VOICE_WAKE_REVOKED');
+
+  expect(deps.createProvider).toHaveBeenCalledTimes(1);
+  expect(isVoiceConversationSleeping()).toBe(true);
+  await service.end(1);
+});
