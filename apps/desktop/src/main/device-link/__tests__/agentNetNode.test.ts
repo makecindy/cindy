@@ -497,6 +497,38 @@ describe('sharing reads on the Agent-Net node', () => {
     expect(node.currentMember()!.certificate.signature).not.toBe(before.certificate.signature);
   });
 
+  it('does not rebuild the approver or replay requests when the node closes while the renewed certificate is being installed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { opened, queue } = opening();
+    const fx = ready();
+    fx.state.lifetimeMs = 23 * 60 * 60_000;
+    fx.ports.fetch = async () => { throw new Error('NO_NETWORK_IN_UNIT_TEST'); };
+    const asked: string[] = [];
+    fx.ports.authorizeDelegation = (req) => { asked.push(req.id); return Promise.resolve(false); };
+    const node = createAgentNetNode(fx.ports);
+    let installed!: () => void;
+    const socket = fakeSocket({ replaceClient: vi.fn(() => new Promise<void>((resolve) => { installed = resolve; })) });
+    socket.close = vi.fn();
+    queue.push(socket);
+    await node.openSocket('account-a');
+    const before = node.currentMember()!;
+    opened[0].onDelegationRequests!([request(before.certificate)]);
+    await vi.waitFor(() => expect(asked).toEqual(['00000000-0000-4000-8000-000000000001']));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(socket.replaceClient).toHaveBeenCalledTimes(1));
+    const changes: unknown[] = [];
+    node.onDelegationsChange((value) => { changes.push(value); });
+    const seen = [...asked];
+    node.close();
+    installed();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(asked).toEqual(seen);
+    opened[0].onDelegationRequests!([request(before.certificate, '00000000-0000-4000-8000-000000000002')]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(asked).toEqual(seen);
+    expect(changes).toEqual([null]);
+  });
+
   it('lets a scoped socket reuse the relay mode the primary socket already read instead of probing again', async () => {
     const { opened, queue } = opening();
     const fx = ready();

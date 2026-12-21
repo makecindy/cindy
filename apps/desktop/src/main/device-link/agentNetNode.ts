@@ -303,7 +303,9 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
         void ensureClient().then(async (next) => {
           assertCurrent(); if (socket !== opened) return;
           if (next.certificate.signature !== client?.certificate.signature) {
-            await opened.replaceClient(next); client = next;
+            await opened.replaceClient(next);
+            if (socket !== opened) return;
+            client = next;
             if (approver) {
               approver.close(); approver = approverFor(next, assertLatest);
               if (socket === opened) primaryApprover = approver;
