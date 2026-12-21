@@ -65,7 +65,7 @@ export interface PeerUsageSyncDeps {
     { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }
   >;
   readCache(userId: string): Promise<string | null>;
-  writeCache(userId: string, contents: string): Promise<void>;
+  writeCache(userId: string, contents: string): Promise<boolean>;
   now(): number;
 }
 
@@ -263,8 +263,8 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
     const targetRevision = persistRevision;
     const file: CacheFile = { version: CACHE_VERSION, peers };
     try {
-      await deps.writeCache(userId, JSON.stringify(file));
-      if (isCurrent()) persistedRevision = Math.max(persistedRevision, targetRevision);
+      const written = await deps.writeCache(userId, JSON.stringify(file));
+      if (written && isCurrent()) persistedRevision = Math.max(persistedRevision, targetRevision);
     } catch (err) {
       log.debug('write peer usage cache failed:', err instanceof Error ? err.message : String(err));
     }
@@ -515,11 +515,12 @@ export async function readPeerUsageCacheFile(file: string): Promise<string | nul
   }
 }
 
-export async function writePeerUsageCacheFile(file: string, contents: string): Promise<void> {
+export async function writePeerUsageCacheFile(file: string, contents: string): Promise<boolean> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   await fs.writeFile(tmp, contents, 'utf8');
   await fs.rename(tmp, file);
+  return true;
 }
 
 export function __resetPeerUsageSyncForTesting(): void {
