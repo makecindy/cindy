@@ -20,7 +20,7 @@ export type VoiceInputErrorDetails = {
 export type AsrEvent =
   | { type: 'connected'; at: number }
   | { type: 'disconnected'; at: number }
-  | { type: 'partial'; text: string; at: number }
+  | { type: 'partial'; text: string; submissionText?: string; at: number }
   | { type: 'stable'; text: string; at: number }
   | { type: 'error'; message: string; at: number };
 

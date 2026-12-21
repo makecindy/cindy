@@ -269,6 +269,15 @@ test('two native documents share one confirmed guest until the last retirement',
   assert.equal(f.state.sent, 2);
   assert.equal(f.service.receivedShares.state(), 'confirmed');
   assert.ok(f.service.receivedShares.list().length);
+  const listed = f.service.receivedShares.list()[0];
+  assert.equal(f.service.receivedShares.requests.find(listed.shareId)?.shareId, listed.shareId);
+  assert.equal(f.service.receivedShares.requests.session().shareOfMember(listed.memberId), listed.shareId);
+  assert.equal(f.service.receivedShares.requests.notifies(), false);
+  f.hold();
+  assert.throws(() => f.service.receivedShares.requests.session());
+  await f.service.receivedShares.requests.refresh('approved');
+  await f.service.receivedShares.requests.refreshAfterCurrent('left');
+  f.resume();
   assert.equal(f.upstream.hits, 1);
   await f.a.retire();
   assert.equal(JSON.stringify(await f.b.read()), first);
@@ -278,7 +287,10 @@ test('two native documents share one confirmed guest until the last retirement',
   assert.equal(shares.state(), 'unavailable');
   assert.deepEqual(shares.list(), []);
   assert.deepEqual(shares.list({ retainUnavailable: true }), []);
+  assert.equal(shares.requests.find('a'), null);
+  assert.throws(() => shares.requests.session(), /no longer available/);
   f.release();
+  assert.throws(() => shares.requests.find('a'));
   assert.throws(() => shares.list());
   assert.throws(() => shares.list({ retainUnavailable: true }));
   assert.throws(() => shares.accessEpoch('a'));
