@@ -15,12 +15,12 @@ import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResu
 import {
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
+  hasProviderRecoveryCode,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
   isTlsCertificateError,
   TLS_CERTIFICATE_ERROR_REASON,
   matchesDeterministicUsageExhaustionText,
-  providerAccountLimitCodeFromFields,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   type NonSecretErrorSignals,
@@ -822,9 +822,7 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   const modelUnavailable = (code ?? type) === 'model_not_found';
   if (!invalidRequest && !modelUnavailable) return undefined;
   const whitespaceDelimited = prefix[1] !== ':';
-  const accountLimit = signals.usageLimit || (code ?? type) === 'billing_error'
-    || providerAccountLimitCodeFromFields(code, type) !== undefined;
-  if (whitespaceDelimited && !modelUnavailable && accountLimit) return undefined;
+  if (whitespaceDelimited && !modelUnavailable && (signals.usageLimit || hasProviderRecoveryCode(code, type))) return undefined;
   return {
     errorStatus: 400,
     modelUnavailable,

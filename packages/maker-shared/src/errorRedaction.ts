@@ -471,6 +471,18 @@ export interface NonSecretErrorSignals {
   usageLimit: boolean;
 }
 
+export function matchesProviderAuthenticationText(text: string): boolean {
+  return /\b(?:authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/i.test(text);
+}
+
+export function matchesProviderOverloadText(text: string): boolean {
+  return /\bat capacity\b|\boverloaded_error\b|\bcurrently overloaded\b/i.test(text);
+}
+
+export function matchesProviderUsageLimitText(text: string): boolean {
+  return /rate.?limit|usage.?limit|quota|too\s*many\s*requests/i.test(text);
+}
+
 const BILLING_CODES = [
   'credit_balance_exhausted',
   'organization_spend_limit_exceeded',
@@ -500,10 +512,17 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
   return providerAccountLimitCodeFromFields(code, type);
 }
 
-export function providerAccountLimitCodeFromFields(code: unknown, type: unknown): ProviderAccountLimitCode | undefined {
+function providerAccountLimitCodeFromFields(code: unknown, type: unknown): ProviderAccountLimitCode | undefined {
   if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
   if (code === 'rate_limit_exceeded') return code;
   return type === 'insufficient_quota' ? 'insufficient_quota' : undefined;
+}
+
+export function hasProviderRecoveryCode(code: unknown, type: unknown): boolean {
+  if ((code ?? type) === 'billing_error' || providerAccountLimitCodeFromFields(code, type)) return true;
+  return [code, type].some(value => typeof value === 'string' && (
+    matchesProviderAuthenticationText(value) || matchesProviderOverloadText(value) || matchesProviderUsageLimitText(value)
+  ));
 }
 
 export function readProviderBillingCode(status: number | undefined, body: string): ProviderBillingCode | undefined {

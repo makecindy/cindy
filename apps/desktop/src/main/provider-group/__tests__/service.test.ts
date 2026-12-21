@@ -53,6 +53,7 @@ const LEASE = { recovery: 'lease' };
 import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 
 const SWITCH_FAILURES = [
+  { cause: 'auth', signals: { message: '400 {"error":{"type":"invalid_request_error","code":"invalid_api_key","message":"Account unavailable"}}' } },
   { cause: 'usage-limit', signals: { sdkError: 'rate_limit' } },
   { cause: 'overload', signals: { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' } },
 ] as const;
@@ -736,10 +737,10 @@ describe('onTurnError (automatic switch)', () => {
       agentSwitch: { from: 'local-name', to: `${MINI.key}-name`, cause },
     }));
     expect(h.deps.fallback).not.toHaveBeenCalled();
-    expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(
-      1_000_000 + (cause === 'overload' ? PROVIDER_GROUP_FAILURE_COOLDOWN_MS : PROVIDER_GROUP_DEFAULT_COOLDOWN_MS),
-    );
-    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBeNull();
+    const cooldown = cause === 'usage-limit' ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+    const until = 1_000_000 + cooldown;
+    expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(until);
+    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBe(cause === 'auth' ? until : null);
   });
 
   it('shows source-unavailable on the switch card for the ACP source-unavailable notice while keeping auth cooling', async () => {

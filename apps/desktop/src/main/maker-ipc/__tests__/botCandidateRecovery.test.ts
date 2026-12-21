@@ -102,6 +102,9 @@ describe('Bot candidate recovery', () => {
       [undefined, {
         raw: '400 {"type":"invalid_request_error","code":"credit_balance_exhausted","message":"Account unavailable"}',
       }, true, null, null],
+      [undefined, {
+        raw: '400 {"error":{"type":"invalid_request_error","code":"overloaded_error","message":"Account unavailable"}}',
+      }, true, null, null],
       [400, {
         raw: '400: {"error":{"type":"invalid_request_error","code":"insufficient_quota","message":"Account unavailable"}}',
         usageLimit: true,
