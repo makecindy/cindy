@@ -280,6 +280,27 @@ it.each(['approved', 'rejected', 'expired', 'withdrawn'] as const)(
   },
 );
 
+it('stops waiting when the selected computer is revoked during an approval status read', async () => {
+  vi.useFakeTimers();
+  const response = Promise.withResolvers<unknown>();
+  mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({
+    status: 'pending', pairingCode: '4712', requestId: 'legacy-request',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  }).mockReturnValueOnce(response.promise);
+  await act(async () => openInvitation());
+  await act(async () => fireEvent.click(screen.getByTestId('providerShare.accept')));
+  expect(screen.getByText('4712')).toBeDefined();
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
+  await act(async () => revokedDevicesStore.markRevoked('studio'));
+  expect(screen.getByText('providerShare.link.uncertain')).toBeDefined();
+  await act(async () => response.resolve({ status: 'approved' }));
+  expect(screen.queryByText('providerShare.link.approved')).toBeNull();
+  expect(screen.queryByText('4712')).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(120_000));
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
+});
+
 it('retains the copy fallback with no online computer and on older desktop versions', async () => {
   openInvitation([]);
   await screen.findByText('providerShare.link.offline');

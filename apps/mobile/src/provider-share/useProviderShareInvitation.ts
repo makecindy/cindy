@@ -104,8 +104,13 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
     }
   }, [invoke, link, refreshCatalog]);
 
+  const pendingDeviceRevoked = view.kind === 'pending' && revoked.has(view.computer.deviceId);
   useEffect(() => {
     if (view.kind !== 'pending') return;
+    if (pendingDeviceRevoked) {
+      setView({ kind: 'uncertain' });
+      return;
+    }
     const { computer, deadline, requestId } = view;
     const { deviceId } = computer;
     const allowed = revokedDevicesStore.captureRevocationCheck();
@@ -113,6 +118,12 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
     let timer: ReturnType<typeof setTimeout>;
     let delayed = false;
     const valid = () => watching && current() && allowed(deviceId);
+    const canReadResult = () => {
+      if (!watching || !current()) return false;
+      if (allowed(deviceId)) return true;
+      setView({ kind: 'uncertain' });
+      return false;
+    };
     const preSend = () => {
       if (!valid()) throw new Error('SHARE_DEVICE_CHANGED');
     };
@@ -132,7 +143,7 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
       try {
         const reply = await invoke<Record<string, unknown>>(deviceId, PROVIDER_GROUP_REMOTE_CHANNEL,
           [{ action: 'receive-share', operation: 'status', requestId }], { preSend, noResultCache: true });
-        if (!valid()) return;
+        if (!canReadResult()) return;
         delayed = false;
         if (reply.status === 'pending') schedule();
         else if (reply.status === 'approved') {
@@ -146,7 +157,7 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
           setView({ kind: 'uncertain' });
         }
       } catch (error) {
-        if (!valid()) return;
+        if (!canReadResult()) return;
         if (!delayed) recordFailure('status', error);
         delayed = true;
         schedule(3 * SHARE_APPROVAL_CHECK_MS);
@@ -154,7 +165,7 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
     }
     schedule();
     return () => { watching = false; clearTimeout(timer); };
-  }, [current, invoke, refreshCatalog, view]);
+  }, [current, invoke, pendingDeviceRevoked, refreshCatalog, view]);
 
   useEffect(() => {
     active.current = true;

@@ -384,7 +384,7 @@ describe('provider share guest polling (characterization of the received-list po
   });
 
   it.each(['approved', 'rejected', 'expired'] as const)(
-    'reports %s only to the controller that accepted, without additional service reads',
+    'reports %s to controllers that accepted the same request without duplicating the service poll',
     async status => {
       state.listed = [[]];
       const settled = vi.fn();
@@ -401,11 +401,18 @@ describe('provider share guest polling (characterization of the received-list po
       });
       await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'pending' });
       await expect(guest.receiveRemoteProviderShare(input, 'another-phone')).resolves.toEqual({ status: 'unknown' });
+      vi.mocked(api.sendRequest).mockResolvedValueOnce({
+        requestId: 'legacy-request', status: 'pending', pairingCode: '4712', expiresAt,
+      });
+      await guest.receiveRemoteProviderShare({ operation: 'accept', link }, 'second-phone');
+      await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status: 'pending' });
+      await expect(guest.receiveRemoteProviderShare(input, 'second-phone')).resolves.toEqual({ status: 'pending' });
       expect(state.requestReads).toEqual([]);
       state.requests.set('legacy-request', [status]);
       await vi.advanceTimersByTimeAsync(4_000);
       await settle();
       await expect(guest.receiveRemoteProviderShare(input, 'phone')).resolves.toEqual({ status });
+      await expect(guest.receiveRemoteProviderShare(input, 'second-phone')).resolves.toEqual({ status });
       expect(state.requestReads).toEqual(['legacy-request']);
       expect(settled).toHaveBeenCalledOnce();
       guest.stopProviderShareGuest();

@@ -178,7 +178,7 @@ export async function previewProviderShare(link: string | ProviderShareInvitatio
 }
 
 type RemoteShareStatus = {
-  controller: string;
+  controllers: Set<string>;
   status: ProviderShareRequestState['status'];
   retireAt: number;
 };
@@ -197,7 +197,7 @@ export async function receiveRemoteProviderShare(
     }
     const rt = guest.requireSession();
     const entry = remoteShareStatuses.get(rt.pending)?.get(requestId);
-    return { status: rt.current() && entry?.controller === controller && entry.retireAt > Date.now()
+    return { status: rt.current() && entry?.controllers.has(controller) && entry.retireAt > Date.now()
       ? entry.status : 'unknown' };
   }
   if ((operation !== 'preview' && operation !== 'accept') || typeof link !== 'string' || !link.trim() || link.length > 8192) {
@@ -218,13 +218,16 @@ export async function receiveRemoteProviderShare(
     for (const [id, entry] of requests) {
       if (entry.retireAt <= Date.now()) requests.delete(id);
     }
-    if (requests.size >= REMOTE_SHARE_STATUS_LIMIT) {
+    const previous = requests.get(result.requestId);
+    if (!previous && requests.size >= REMOTE_SHARE_STATUS_LIMIT) {
       const oldest = requests.keys().next().value;
       if (oldest !== undefined) requests.delete(oldest);
     }
     const expiresAt = Date.parse(result.expiresAt);
     requests.set(result.requestId, {
-      controller, status: 'pending', retireAt: expiresAt + REMOTE_SHARE_STATUS_GRACE_MS,
+      controllers: (previous?.controllers ?? new Set()).add(controller),
+      status: previous?.status ?? 'pending',
+      retireAt: expiresAt + REMOTE_SHARE_STATUS_GRACE_MS,
     });
     remoteShareStatuses.set(rt.pending, requests);
     return { status: 'pending', pairingCode: result.pairingCode, requestId: result.requestId, expiresAt: result.expiresAt };
@@ -310,8 +313,15 @@ export async function sendProviderShareRequest(link: string | ProviderShareInvit
   }
   if (!rt.current()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Account changed');
   if (state.status === 'pending') {
-    rt.pending.set(state.requestId, { state, preview, timer: null, cross });
-    pollRequest(rt, state.requestId);
+    const previous = rt.pending.get(state.requestId);
+    if (previous) {
+      previous.state = state;
+      previous.cross = cross;
+      previous.preview ??= preview;
+    } else {
+      rt.pending.set(state.requestId, { state, preview, timer: null, cross });
+      pollRequest(rt, state.requestId);
+    }
   } else if (state.status === 'approved') {
     if (region) await refreshProviderShareCrossRegion(region).catch(() => undefined);
     else await refreshReceivedShares('approved').catch(() => undefined);
