@@ -5110,19 +5110,6 @@
             "declaredFalse": "不支援圖片輸入",
             "saveFailed": "儲存圖片輸入能力失敗",
             "saveFailedWithReason": "儲存圖片輸入能力失敗：{{message}}"
-          },
-          "thinking": "思考",
-          "thinkingOverride": {
-            "label": "宣告思考檔位",
-            "inherit": "跟隨供應商",
-            "declared": "已宣告",
-            "sourceHint": "目錄沒有宣告思考檔位；若該模型實際會推理，可在此宣告",
-            "saveFailed": "儲存思考宣告失敗",
-            "saveFailedWithReason": "儲存思考宣告失敗：{{reason}}"
-          },
-          "thinkingCapability": {
-            "on": "支援思考",
-            "off": "不支援思考"
           }
         },
         "kindFilter": {

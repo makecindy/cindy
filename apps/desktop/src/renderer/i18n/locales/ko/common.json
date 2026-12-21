@@ -5110,19 +5110,6 @@
             "declaredFalse": "이미지 입력 미지원",
             "saveFailed": "이미지 입력 능력 저장 실패",
             "saveFailedWithReason": "이미지 입력 능력 저장 실패: {{message}}"
-          },
-          "thinking": "사고",
-          "thinkingOverride": {
-            "label": "사고 등급 선언",
-            "inherit": "제공자 따르기",
-            "declared": "선언됨",
-            "sourceHint": "카탈로그에 사고 등급이 없습니다. 모델이 실제로 추론한다면 여기에서 선언하세요",
-            "saveFailed": "사고 선언을 저장하지 못했습니다",
-            "saveFailedWithReason": "사고 선언을 저장하지 못했습니다: {{reason}}"
-          },
-          "thinkingCapability": {
-            "on": "사고 지원",
-            "off": "사고 미지원"
           }
         },
         "kindFilter": {

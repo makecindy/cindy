@@ -5158,19 +5158,6 @@
             "declaredFalse": "No image input",
             "saveFailed": "Failed to save image input capability",
             "saveFailedWithReason": "Failed to save image input capability: {{message}}"
-          },
-          "thinking": "Thinking",
-          "thinkingOverride": {
-            "label": "Declare thinking tiers",
-            "inherit": "Follow provider",
-            "declared": "Declared",
-            "sourceHint": "The catalog reports no thinking tiers; declare them here if the model actually reasons",
-            "saveFailed": "Failed to save the thinking declaration",
-            "saveFailedWithReason": "Failed to save the thinking declaration: {{reason}}"
-          },
-          "thinkingCapability": {
-            "on": "Supports thinking",
-            "off": "No thinking"
           }
         },
         "kindFilter": {

@@ -36,8 +36,7 @@ export interface ModelSettingsSource {
     | 'setModelPriceOverride'
     | 'resetModelPriceOverride'
   > &
-    Partial<Pick<Maker, 'getModelImageInputOverride' | 'setModelImageInputOverride'>> &
-    Partial<Pick<Maker, 'getModelCatalogThinking' | 'setModelCatalogThinking'>>;
+    Partial<Pick<Maker, 'getModelImageInputOverride' | 'setModelImageInputOverride'>>;
 }
 
 export const ModelSettingsSourceContext = createContext<ModelSettingsSource | null>(null);

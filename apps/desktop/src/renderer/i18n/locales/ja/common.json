@@ -5110,19 +5110,6 @@
             "declaredFalse": "画像入力に非対応",
             "saveFailed": "画像入力能力の保存に失敗しました",
             "saveFailedWithReason": "画像入力能力の保存に失敗しました：{{message}}"
-          },
-          "thinking": "思考",
-          "thinkingOverride": {
-            "label": "思考ティアを宣言",
-            "inherit": "プロバイダーに従う",
-            "declared": "宣言済み",
-            "sourceHint": "カタログに思考ティアの宣言がありません。モデルが実際に推論する場合はここで宣言できます",
-            "saveFailed": "思考の宣言を保存できませんでした",
-            "saveFailedWithReason": "思考の宣言を保存できませんでした: {{reason}}"
-          },
-          "thinkingCapability": {
-            "on": "思考に対応",
-            "off": "思考に非対応"
           }
         },
         "kindFilter": {

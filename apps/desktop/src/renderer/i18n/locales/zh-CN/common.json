@@ -5110,19 +5110,6 @@
             "declaredFalse": "不支持图片输入",
             "saveFailed": "保存图片输入能力失败",
             "saveFailedWithReason": "保存图片输入能力失败：{{message}}"
-          },
-          "thinking": "思考",
-          "thinkingOverride": {
-            "label": "声明思考档位",
-            "inherit": "跟随供应商",
-            "declared": "已声明",
-            "sourceHint": "目录没有声明思考档位；若该模型实际会推理，可在此声明",
-            "saveFailed": "保存思考声明失败",
-            "saveFailedWithReason": "保存思考声明失败：{{reason}}"
-          },
-          "thinkingCapability": {
-            "on": "支持思考",
-            "off": "不支持思考"
           }
         },
         "kindFilter": {

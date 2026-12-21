@@ -7,7 +7,7 @@ export function isReasoningOverride(value: unknown): value is ReasoningOverride 
 }
 
 export function supportsReasoningOverride(provider: ProviderView): boolean {
-  return provider.source === 'user' && !provider.auth?.native && !provider.subscriptionAccount &&
+  return !provider.auth?.native && !provider.subscriptionAccount &&
     !provider.subscriptionAccountPool && !isOrganizationManagedProvider(provider);
 }
 
@@ -22,8 +22,10 @@ export function reasoningCapability(model: CatalogModel) {
 
 export function canSetReasoning(model: CatalogModel, value: ReasoningOverride | null): boolean {
   const capability = reasoningCapability(model);
-  return value === null || capability === 'unknown' ||
-    (value === 'omit' && capability !== 'unsupported');
+  if (value === null) return true;
+  if (capability === 'unknown') return true;
+  if (value === 'omit') return capability !== 'unsupported';
+  return false;
 }
 
 export function canWriteReasoningOverride(
@@ -32,13 +34,16 @@ export function canWriteReasoningOverride(
   value: ReasoningOverride | null,
 ): boolean {
   const model = provider.models[target.agent]?.find(candidate => candidate.id === target.modelId);
-  return supportsReasoningOverride(provider) && !!model?.userModelConfig && canSetReasoning(model, value);
+  return supportsReasoningOverride(provider) && !!model && canSetReasoning(model, value);
+}
+
+function overrideEfforts(value: ReasoningOverride): CatalogModel['efforts'] {
+  return value === 'omit' ? [] : value === 'low-high' ? ['low', 'high'] : ['low', 'medium', 'high'];
 }
 
 export function applyReasoningOverride(model: CatalogModel, value: ReasoningOverride): CatalogModel {
-  if (!model.userModelConfig || !canSetReasoning(model, value)) return model;
-  const efforts: CatalogModel['efforts'] = value === 'omit' ? [] :
-    value === 'low-high' ? ['low', 'high'] : ['low', 'medium', 'high'];
+  if (!canSetReasoning(model, value)) return model;
+  const efforts = overrideEfforts(value);
   return {
     ...model,
     reasoningOverride: value,

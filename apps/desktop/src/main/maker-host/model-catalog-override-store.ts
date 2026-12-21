@@ -14,8 +14,6 @@ import {
   ownerGeneration,
   ownerScopedPath as ownerScopedUserDataPath,
 } from '../ownerContext.js';
-import type { AgentKind, Effort } from '@cindy/model-providers';
-import type { ModelCatalogThinkingView } from '../../shared/modelCatalogThinking.js';
 import type { ModelPriceOverrideTarget } from '../../shared/modelPriceOverride.js';
 
 const log = desktopMakerLogger.child('model-catalog-overrides');
@@ -84,11 +82,6 @@ export function readModelCatalogOverrides(): ModelCatalogOverrides {
   return store.read();
 }
 
-export interface ModelCatalogThinkingStoreTarget {
-  providerId: string;
-  modelId: string;
-  agent?: AgentKind;
-}
 
 function overrideFilePath(): string {
   return ownerScopedUserDataPath('model-catalog-overrides.json');
@@ -133,16 +126,6 @@ function assertNoPatchEntriesWouldBeLost(): void {
   }
 }
 
-function widenAgentsForDeclaredTargets(
-  entry: ModelCatalogOverrideEntry,
-  agents: readonly AgentKind[],
-): void {
-  const declared = entry.agents;
-  if (!declared || agents.length === 0) return;
-  const missing = agents.filter((agent) => !declared.includes(agent));
-  if (missing.length === 0) return;
-  entry.agents = [...declared, ...missing];
-}
 
 function assertPatchCountWithinLimit(patches: Record<string, ModelCatalogOverrideEntry>): void {
   const count = Object.keys(patches).length;
@@ -154,107 +137,6 @@ function assertPatchCountWithinLimit(patches: Record<string, ModelCatalogOverrid
   );
 }
 
-function effectiveThinking(
-  entry: ModelCatalogOverrideEntry | undefined,
-  agent: AgentKind | undefined,
-): { efforts: Effort[]; defaultEffort: Effort | null } | undefined {
-  const perAgent = agent ? entry?.perAgent?.[agent] : undefined;
-  const fields = { ...entry?.base, ...perAgent };
-  if (fields.efforts === undefined) return undefined;
-  return { efforts: fields.efforts, defaultEffort: fields.defaultEffort ?? null };
-}
-
-export async function setModelCatalogThinking(
-  target: ModelCatalogThinkingStoreTarget | readonly ModelCatalogThinkingStoreTarget[],
-  value: readonly Effort[] | null,
-  defaultEffort?: Effort | null,
-): Promise<ModelCatalogOverrides> {
-  const targets = Array.isArray(target) ? target : [target as ModelCatalogThinkingStoreTarget];
-  const keys = [...new Set(targets.map((t) => patchKey(t.providerId, t.modelId)))];
-  const agentsByKey = new Map<string, AgentKind[]>();
-  for (const t of targets) {
-    if (!t.agent) continue;
-    const key = patchKey(t.providerId, t.modelId);
-    agentsByKey.set(key, [...(agentsByKey.get(key) ?? []), t.agent]);
-  }
-  const agentsForKey = (key: string): AgentKind[] => agentsByKey.get(key) ?? [];
-  if (value !== null) {
-    if (value.length === 0 && defaultEffort) {
-      throw new Error('thinking tiers cannot be empty while a default tier is set');
-    }
-    if (value.length > 0 && defaultEffort && !value.includes(defaultEffort)) {
-      throw new Error(`default tier '${defaultEffort}' is not in the declared tiers`);
-    }
-  }
-  return store.updateAtomic((current) => {
-    assertNoPatchEntriesWouldBeLost();
-    const patches: Record<string, ModelCatalogOverrideEntry> = { ...current.value.patches };
-    for (const key of keys) {
-      const entry: ModelCatalogOverrideEntry = { ...patches[key] };
-      const base = { ...entry.base };
-      if (value === null) {
-        delete base.efforts;
-        delete base.defaultEffort;
-      } else {
-        base.efforts = [...value];
-        if (defaultEffort !== undefined) base.defaultEffort = defaultEffort;
-        else delete base.defaultEffort;
-      }
-      if (Object.keys(base).length > 0) entry.base = base;
-      else delete entry.base;
-      widenAgentsForDeclaredTargets(entry, agentsForKey(key));
-      if (entry.perAgent) {
-        const perAgent = { ...entry.perAgent };
-        for (const agent of Object.keys(perAgent) as AgentKind[]) {
-          const fields = { ...perAgent[agent] };
-          if (fields.efforts === undefined && fields.defaultEffort === undefined) continue;
-          delete fields.efforts;
-          delete fields.defaultEffort;
-          if (Object.keys(fields).length > 0) perAgent[agent] = fields;
-          else delete perAgent[agent];
-        }
-        if (Object.keys(perAgent).length > 0) entry.perAgent = perAgent;
-        else delete entry.perAgent;
-      }
-      if (entry.base || entry.perAgent || entry.agents) patches[key] = entry;
-      else delete patches[key];
-    }
-    assertPatchCountWithinLimit(patches);
-    return { patches };
-  });
-}
-
-export function readModelCatalogThinking(target: ModelCatalogThinkingStoreTarget): ModelCatalogThinkingView {
-  const overrides = readModelCatalogOverrides();
-  const entry = overrides.patches[patchKey(target.providerId, target.modelId)];
-  const value = effectiveThinking(entry, target.agent);
-  return value === undefined
-    ? { value: null, isCustomized: false }
-    : { value: value.efforts, defaultEffort: value.defaultEffort, isCustomized: true };
-}
-
-export function readModelCatalogThinkingDivergence(
-  targets: readonly ModelCatalogThinkingStoreTarget[],
-): { diverged: boolean } {
-  const overrides = readModelCatalogOverrides();
-  const views = targets.map((target) => {
-    const declared = effectiveThinking(
-      overrides.patches[patchKey(target.providerId, target.modelId)],
-      target.agent,
-    );
-    return {
-      tiers: declared ? JSON.stringify(declared.efforts) : null,
-      customized: declared !== undefined,
-    };
-  });
-  if (views.length <= 1) return { diverged: false };
-  const head = views[0]!;
-  return {
-    diverged: views.some(
-      (view) => view.tiers !== head.tiers || view.customized !== head.customized,
-    ),
-  };
-}
 const keyOf = (target: ModelPriceOverrideTarget) =>
   `${encodeURIComponent(target.providerId)}:${target.modelId}`;
 
