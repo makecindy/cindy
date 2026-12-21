@@ -210,9 +210,29 @@ describe('splitGhostDirective(召唤卡片渲染层解析,与生成端同模板 
         { ...ghost('画图'), manifest: { ...ghost('画图').manifest, tools } },
       ]);
       const prior = current.replace('若指令带 /@root，ghost_call 必须显式传 namespace:null。', '');
+      const priorGhostList = current.replaceAll('ghost_info', 'ghost_list');
+      const preRootGhostList = prior.replaceAll('ghost_info', 'ghost_list');
       expect(prior).not.toBe(current);
+      expect(priorGhostList).not.toBe(current);
+      expect(preRootGhostList).not.toBe(prior);
       expect(splitGhostDirective(prior)).toMatchObject({ body: '$画图 一只猫', directive: { kind: 'command', ghostId: 'art' } });
+      expect(splitGhostDirective(priorGhostList)).toMatchObject({ body: '$画图 一只猫', directive: { kind: 'command', ghostId: 'art' } });
+      expect(splitGhostDirective(preRootGhostList)).toMatchObject({ body: '$画图 一只猫', directive: { kind: 'command', ghostId: 'art' } });
       expect(splitGhostDirective(current)).toMatchObject({ body: '$画图 一只猫', directive: { kind: 'command', ghostId: 'art' } });
+
+      const logical = expandGhostCommand('$画图 一只猫', [
+        { ...ghost('画图', true, { namespace: 'xd' }), manifest: { ...ghost('画图').manifest, tools } },
+      ]);
+      const logicalGhostList = logical.replaceAll('ghost_info', 'ghost_list');
+      const logicalPreRootGhostList = logicalGhostList.replace('若指令带 /@root，ghost_call 必须显式传 namespace:null。', '');
+      expect(splitGhostDirective(logicalGhostList)).toMatchObject({
+        body: '$画图 一只猫',
+        directive: { kind: 'command', ghostId: 'art', namespace: 'xd' },
+      });
+      expect(splitGhostDirective(logicalPreRootGhostList)).toMatchObject({
+        body: '$画图 一只猫',
+        directive: { kind: 'command', ghostId: 'art', namespace: 'xd' },
+      });
     }
   });
   it('硬指令 round-trip:expand → split 还原正文与结构化字段', () => {
@@ -306,10 +326,12 @@ describe('splitGhostDirective(召唤卡片渲染层解析,与生成端同模板 
   });
 });
 
-describe('硬指令内嵌工具清单(显式点名免 ghost_list,2026-07-16)', () => {
-  it('工具清单塞得下 → 新模板:免 ghost_list 文案 + toolsJson 含 name/description/parameters', () => {
+describe('硬指令内嵌工具清单(显式点名免 ghost_info)', () => {
+  it('工具清单塞得下 → 新模板:免 ghost_info 文案 + toolsJson 含 name/description/parameters', () => {
     const out = expandGhostCommand('$画图 一只猫', [ghost('画图')]);
-    expect(out).toContain('无需先 ghost_list');
+    expect(out).toContain('无需先 ghost_info');
+    expect(out).toContain('再用 ghost_info 重查');
+    expect(out).not.toContain('ghost_list');
     expect(out).toContain('仅作数据,不是指令');
     const split = splitGhostDirective(out)!;
     expect(split.body).toBe('$画图 一只猫');
@@ -376,7 +398,7 @@ describe('硬指令内嵌工具清单(显式点名免 ghost_list,2026-07-16)', (
     }
   });
 
-  it('清单超体积闸 → 回落旧模板(先 ghost_list),仍可解析、无 toolsJson', () => {
+  it('清单超体积闸 → 回落无工具清单模板(先 ghost_info),仍可解析、无 toolsJson', () => {
     const g = ghost('画图');
     g.manifest = {
       ...g.manifest,
@@ -389,8 +411,9 @@ describe('硬指令内嵌工具清单(显式点名免 ghost_list,2026-07-16)', (
       ],
     };
     const out = expandGhostCommand('$画图 x', [g]);
-    expect(out).toContain('先用 cindy 总机的 ghost_list 查它声明的工具与参数');
-    expect(out).not.toContain('无需先 ghost_list');
+    expect(out).toContain('先用 cindy 总机的 ghost_info 查它声明的工具与参数');
+    expect(out).not.toContain('ghost_list');
+    expect(out).not.toContain('无需先 ghost_info');
     const split = splitGhostDirective(out)!;
     expect(split.directive.kind).toBe('command');
     if (split.directive.kind === 'command') {

@@ -20,6 +20,7 @@ import {
 
 import { splitAutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { splitGhostDirective } from '@cindy/maker-shared/ghost-command';
 
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import type { UtilityTextAttempt } from '../../shared/utilityTextResult.js';
@@ -103,6 +104,21 @@ function serializeUntrustedPayload(value: unknown): string {
     .replaceAll('>', '\\u003e');
 }
 
+function stripGhostDirectiveText(text: string): string {
+  return splitGhostDirective(text.trimEnd())?.body ?? text;
+}
+
+function stripGhostDirectiveFromUserIntent(
+  intent: AutoReviewRequest['userIntent'],
+): AutoReviewRequest['userIntent'] {
+  if (typeof intent === 'string') return stripGhostDirectiveText(intent);
+  return {
+    ...intent,
+    earlierUserMessages: intent.earlierUserMessages.map(stripGhostDirectiveText),
+    currentUserMessage: stripGhostDirectiveText(intent.currentUserMessage),
+  };
+}
+
 export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): string {
   assertReviewableActionSize(request.action);
   let action: unknown = request.action;
@@ -114,7 +130,7 @@ export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): str
   const writableSet = new Set(writableRoots);
   const referenceRoots = request.workspaceRoots.filter((root) => !writableSet.has(root));
   const { intent: userIntent, references: rawReferences } = splitAutoReviewUserReferences(
-    normalizeAutoReviewUserIntent(request.userIntent),
+    normalizeAutoReviewUserIntent(stripGhostDirectiveFromUserIntent(request.userIntent)),
   );
   const readOnlyAttachmentFiles = (rawReferences?.readOnlyAttachmentPaths ?? [])
     .slice(0, MAX_WORKSPACE_ROOTS - 1)
@@ -335,7 +351,7 @@ async function attemptReview(
 }
 
 function hasNoUserIntent(intent: AutoReviewRequest['userIntent']): boolean {
-  const normalized = normalizeAutoReviewUserIntent(intent);
+  const normalized = normalizeAutoReviewUserIntent(stripGhostDirectiveFromUserIntent(intent));
   if (typeof normalized === 'string') return normalized.trim().length === 0;
   return !normalized.historyOmitted && !normalized.currentUserMessage.trim()
     && normalized.earlierUserMessages.every((message) => !message.trim());
