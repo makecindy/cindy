@@ -29,6 +29,17 @@ const store = await import('../store.js');
 const bindings = await import('../bindings.desktop.js');
 const locks = await import('../../device-link/crossProcessLock.js');
 
+const SLOW_FS_IO_BUDGET = {
+  timeoutMs: 30_000,
+  reason: 'slow-fs I/O budget for production store, binding and writer-lock fs calls, not a timing allowance',
+  slowFsCasesAboveOneSecond: 69,
+  totalCases: 74,
+  longestMeasuredMs: 15_689,
+  defaultBudgetFailuresSeed1: { beforeSubscriptionWriterLock: 14, main: 26 },
+  evidence: 'cindy-acceptance-evidence/host-stage5/sprint-20261217-1430/d7-provider-group-command-1221/compare-main-6dadf830',
+} as const;
+if (process.env.CINDY_TEST_SLOW_FS === '1') vi.setConfig({ testTimeout: SLOW_FS_IO_BUDGET.timeoutMs });
+
 afterEach(() => { scope.boundaryPending = false; activeOwner = 'owner-test'; vi.restoreAllMocks(); });
 afterAll(async () => { await fs.promises.rm(tmpDir, { recursive: true, force: true }); });
 
