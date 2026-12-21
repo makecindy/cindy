@@ -112,14 +112,17 @@ describe('shared provider discovery', () => {
     ['https://opencode.ai/zen/go/v1/models', false],
     ['https://opencode.ai/inference/go/v1/models', false],
     ['https://proxy.example/zen/go/v1/models', true],
-  ])('keeps official OpenCode non-chat kinds out of chat selection: %s', (sourceUrl, nonChatSelectable) => {
+  ])('classifies OpenCode discovery without replacing model capabilities: %s', (sourceUrl, nonChatSelectable) => {
     const specialized = [
       { id: 'jev-1.16', type: 'decision' },
       { id: 'minimax-h3-video', type: 'video' },
       { id: 'minimax-h3-image', type: 'image' },
     ];
+    const embedding = { id: 'text-embedding-3-small', type: 'embedding' };
     const discovered = parseModelsListResponse({ data: [
       ...specialized,
+      embedding,
+      { id: 'project-image', type: 'image', mode: 'image_generation' },
       { id: 'glm-5.3-fast', type: 'chat' },
       { id: 'legacy-model' },
     ] }, sourceUrl)!;
@@ -135,7 +138,17 @@ describe('shared provider discovery', () => {
         'glm-5.3-fast',
         'legacy-model',
       ]);
+      expect(provider.embeddingModels?.map(model => model.id)).toContain(embedding.id);
+      expect(provider.imageModels?.map(model => model.id)).toContain('project-image');
     }
+    const refreshed = mergeDiscoveredRuntimeModels(models, parseModelsListResponse({
+      data: [{ id: 'jev-1.16', type: 'chat' }],
+    }, sourceUrl)!);
+    const provider = buildUserProvider({ id: 'opencode-probe', name: 'OpenCode', runtimes: {
+      pi: { ...runtime, models: refreshed },
+    } });
+    expect(provider.models.pi?.some(model => model.id === 'jev-1.16' &&
+      isAgentSelectableModel(model, { userProvider: true }))).toBe(true);
   });
 
   it('keeps coarse OpenCode media types while excluding document MIME from vision', () => {

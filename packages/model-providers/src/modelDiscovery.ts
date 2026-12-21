@@ -1,3 +1,4 @@
+import { categorize } from './classification.js';
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import { MODEL_ACCESS_EFFORTS, type ModelEffort } from './modelAccessBean.js';
@@ -128,8 +129,14 @@ export function isOpenHubsModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
-const openCodeNonChatTypes = new Set([
-  'decision', 'embedding', 'image', 'realtime', 'speech', 'transcription', 'video',
+const openCodeModelGroups = new Map([
+  ['decision', 'decision'],
+  ['embedding', 'embedding'],
+  ['image', 'image'],
+  ['realtime', 'realtime'],
+  ['speech', 'tts'],
+  ['transcription', 'stt'],
+  ['video', 'video'],
 ]);
 
 function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefined {
@@ -368,8 +375,8 @@ export function parseModelsListResponse(
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
-    const openCodeNonChatMode = openCode && typeof record.type === 'string' && openCodeNonChatTypes.has(record.type)
-      ? 'other'
+    const openCodeGroup = openCode && typeof record.type === 'string'
+      ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
       : undefined;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
@@ -379,13 +386,13 @@ export function parseModelsListResponse(
       )
         ? { name }
         : {}),
-      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? openRouterMode ?? openCodeNonChatMode ??
+      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? openRouterMode ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
       modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
       officialDocs: record.officialDocs,
       description: record.description,
-      group: record.group,
+      group: record.group ?? openCodeGroup,
       contextWindow:
         rawWindow ?? contextTokens(info.max_input_tokens) ?? contextTokens(record.contextWindow),
       contextWindowMax,
