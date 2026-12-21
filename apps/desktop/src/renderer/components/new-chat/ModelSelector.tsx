@@ -3244,7 +3244,10 @@ function ModelSelectorContentView({
       closeOptionsPanel();
       setRemoteBrowseTouched(true);
       setRemoteBrowse(target && !target.providerId ? { deviceId: target.deviceId, providerId: null } : target);
-      const key = modelCatalogKey(target?.deviceId, remoteAgent?.catalogHostDeviceId);
+      if (!target) return;
+      const catalog = remoteDeviceCatalogs.get(target.deviceId);
+      if (!catalog?.providers.length || catalog.retained) return;
+      const key = modelCatalogKey(target.deviceId, remoteAgent?.catalogHostDeviceId);
       if (key) void prefetchDeviceProviders(key, { revalidate: true });
     };
     const selectDeviceFavorite: NonNullable<
