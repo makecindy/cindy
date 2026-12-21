@@ -79,7 +79,7 @@ async function commit(local: ReturnType<typeof harness>['local'], raw: Record<st
   return prepared.commit(check);
 }
 
-test('the owner write port is assembled but no production module loads it yet', () => {
+test('only the dormant Host assembly loads the owner write port and it stays out of the Host registry', () => {
   const importers: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -90,7 +90,7 @@ test('the owner write port is assembled but no production module loads it yet', 
     }
   };
   walk(src);
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers.sort(), [path.join('agent', 'wave4', 'providerShareOwnerWriteHostCore.ts'), path.join('assembly', 'provider-share-owner-write.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 });
 

@@ -9,14 +9,22 @@ import {
   type ProviderShareOwnerWritePorts,
 } from '../../../../desktop/src/main/device-link/providerShareOwnerWriteCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { DocumentRegistration } from '../../assembly/request-document.js';
-import type { ProviderGuestCatalogSources } from './providerGuestCatalog.js';
+import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
 
-type ProviderShareLocal = (registration: DocumentRegistration, action: string) => ReturnType<NonNullable<ProviderGuestCatalogSources['local']>>;
+interface ProviderShareLocalPort {
+  readonly registration: DocumentRegistration;
+  assertCurrent(): void;
+  prepare(raw: Readonly<Record<string, unknown>>, scope: RequestDocumentScope): Promise<
+    { result: unknown } | { commit(check: () => void): Promise<unknown> }
+  >;
+}
+
+type ProviderShareLocal = (registration: DocumentRegistration, action: string) => ProviderShareLocalPort | undefined;
 
 export const PROVIDER_SHARE_OWNER_WRITE_HOST_NOTES = {
   issuedLink: '桌面在 create-link 后登记剪贴板文本，Host 没有剪贴板；第 7 单切换时由桌面客户端在收到结果后登记。',
   ownedChanged: 'Host 上的属主变更推送由 providerGuestCatalog 在提交后统一调用 changed 发出，这里不重复发送。',
+  committedCleanup: '与桌面 executeProviderShareManagementCommand 一致：服务器写成功后的就地收回和刷新只核对属主运行时，不再要求发起方仍在；发起方和写入租约在准入时核对（准入到发请求之间没有异步间隙），回包前再核对一次。',
 } as const;
 
 export interface ProviderShareOwnerWriteRuntime {
@@ -70,6 +78,7 @@ function unsupported(): never {
 }
 
 const SERVER_ACTIONS = new Set<ProviderShareOwnerWriteCommand['action']>(['create-link', 'revoke-link', 'approve', 'reject', 'set-member']);
+const COMMITTED_CLEANUP = new Set<ProviderShareOwnerWriteCommand['action']>(['revoke-link', 'approve', 'reject', 'set-member']);
 
 function aliasTarget(command: ProviderShareOwnerWriteCommand): [ProviderShareAliasCategory, string] | null {
   switch (command.action) {
@@ -164,16 +173,19 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
           commit: async check => {
             check();
             const owner = requireOwner();
-            const current = () => {
-              check();
+            const ownerCurrent = () => {
               if (sources.owner?.() !== owner) unavailable('Provider share scope changed');
             };
+            const current = () => { check(); ownerCurrent(); };
             current();
             legacyOnly(command);
-            const writePorts = ports(owner, current);
+            const cleanup = COMMITTED_CLEANUP.has(command.action) ? ownerCurrent : current;
+            const writePorts = ports(owner, cleanup);
             await admitProviderShareCommand(command.action, false, current, writePorts.requireRunning,
               () => sources.captureOwner(), () => owner.refresh('management'), () => owner.requireComplete());
-            return executeProviderShareOwnerWriteCommand(command, writePorts, current);
+            const result = await executeProviderShareOwnerWriteCommand(command, writePorts, cleanup);
+            check();
+            return result;
           },
         };
       },

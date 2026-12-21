@@ -4,7 +4,7 @@ import type { ProviderShareCommand, ProviderShareLinkCreated } from '../../share
 import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import type { ProviderShareMemberCommit } from './agentNetSharing.js';
+import type { ProviderShareMemberCommit } from './providerShareListAuthority.js';
 import { requiredText } from './providerShareManagementRuntimeCore.js';
 
 export const PROVIDER_SHARE_OWNER_WRITE_ACTIONS = ['create-link', 'revoke-link', 'approve', 'reject', 'set-member', 'set-member-note'] as const;
