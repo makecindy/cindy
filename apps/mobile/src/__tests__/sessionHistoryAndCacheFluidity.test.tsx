@@ -916,6 +916,39 @@ describe('session history and cache fluidity regressions', () => {
     expect(cloudTexts(peekCloudConversation('actor-switch'))).toEqual(['acct-b-unsaved']);
     expect(chatText(peekChatMessages('room-switch'))).toBe('acct-b-chat-unsaved');
 
+    vi.useFakeTimers();
+    try {
+      setMobileAuthOwner('u-queued-b');
+      await cacheChatMessages('room-shared-q', makeChatPage('room-shared-q', 'b-disk'), false);
+      cacheChatThreadIndex('room-shared-q', makeThreadIndex('room-shared-q', 'b-idx'));
+      await flushChatMessageCache();
+
+      setMobileAuthOwner('u-queued-a');
+      const staleQueuedWriteA = cacheChatMessages('room-shared-q', makeChatPage('room-shared-q', 'a-delayed'), true);
+      cacheChatThreadIndex('room-shared-q', makeThreadIndex('room-shared-q', 'a-idx'));
+
+      setMobileAuthOwner('u-queued-b');
+      expect(chatText(await readChatMessages('room-shared-q'))).toBe('b-disk');
+      expect((await readChatThreadIndex('room-shared-q'))?.cursor).toBe('b-idx');
+      expect(await staleQueuedWriteA).toBe(false);
+
+      runMemoryPressureReleasers();
+      expect(peekChatMessages('room-shared-q')).toBeNull();
+      expect(peekChatThreadIndex('room-shared-q')).toBeNull();
+
+      setMobileAuthOwner('u-queued-a');
+      const staleCoalesceA = cacheChatMessages('room-shared-q', makeChatPage('room-shared-q', 'a-stale-coalesce'), true);
+      setMobileAuthOwner('u-queued-b');
+      const freshWriteB = cacheChatMessages('room-shared-q', makeChatPage('room-shared-q', 'b-fresh'), false);
+      expect(await staleCoalesceA).toBe(false);
+      expect(await freshWriteB).toBe(true);
+      vi.advanceTimersByTime(500);
+      await flushChatMessageCache();
+    } finally {
+      vi.useRealTimers();
+    }
+    setMobileAuthOwner('u-switch-b');
+
     for (let i = 0; i < MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES + 8; i += 1) {
       h.diskWriteOutcomesByKey.set(`u-switch-b:cloud-companion:actor-bound-${i}`, [false]);
       await cacheCloudConversation(`actor-bound-${i}`, makeCloudPage(`actor-bound-${i}`, [`b-${i}`], null));

@@ -273,6 +273,11 @@ function own() {
   if (!isMobileAuthOwnerCurrent(owner)) {
     owner = getMobileAuthOwner();
     ownerEpoch += 1;
+    for (const waiting of queued.values()) {
+      clearTimeout(waiting.timer);
+      for (const settle of waiting.settle) settle(false);
+    }
+    queued.clear();
     memory.clear();
     threadIndexMemory.clear();
     revisions = new Map();
