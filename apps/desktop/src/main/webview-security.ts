@@ -56,6 +56,18 @@ export function getBrowserCommentPreloadPath(): string {
   return path.join(__dirname, 'browserCommentPreload.js');
 }
 
+export function applyBrowserSessionUserAgent(
+  browserSession: Pick<Session, 'setUserAgent'>,
+  userAgent = app.userAgentFallback,
+): void {
+  const normalizedUserAgent = userAgent
+    .split(/\s+/)
+    .filter((token) => !/^(?:Cindy|Electron)\//i.test(token))
+    .join(' ')
+    .trim();
+  if (normalizedUserAgent) browserSession.setUserAgent(normalizedUserAgent);
+}
+
 function installBrowserPopupSwipePreload(browserSession: Session): void {
   const id = 'rsb-popup-swipe';
   if (browserSession.getPreloadScripts().some((script) => script.id === id)) return;
@@ -823,6 +835,8 @@ export function installBrowserVideoReferrer(browserSession: Session): void {
 }
 
 export function installWebviewHardener(): void {
+  const browserSession = session.fromPartition(BROWSER_PARTITION);
+  applyBrowserSessionUserAgent(browserSession);
   app.on('web-contents-created', (_event, contents) => {
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
     let pendingGhostScope: string | undefined;
@@ -884,7 +898,6 @@ export function installWebviewHardener(): void {
         pendingCaptchaAttach = true;
         return;
       }
-      const browserSession = session.fromPartition(BROWSER_PARTITION);
       installBrowserVideoReferrer(browserSession);
       installBrowserPopupSwipePreload(browserSession);
       applyWebviewHardening(

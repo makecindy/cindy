@@ -50,6 +50,7 @@ import {
   RSB_BROWSER_COMMAND_CHANNEL,
   applyGhostWebviewHardening,
   applyLoginCaptchaWebviewHardening,
+  applyBrowserSessionUserAgent,
   applyWebviewHardening,
   authorizeGhostWebviewAttach,
   extractGhostPanelSlotAttachMeta,
@@ -66,6 +67,15 @@ import {
   setLoginCaptchaOriginResolver,
   setRsbPopupOpenerResolver,
 } from '../webview-security';
+
+it('removes app-specific user-agent tokens from the sidebar browser session', () => {
+  const setUserAgent = vi.fn();
+  applyBrowserSessionUserAgent({
+    setUserAgent,
+  } as unknown as Session, 'Mozilla/5.0 Chrome/134.0.0.0 Cindy/0.1.198 Electron/42.11.16');
+
+  expect(setUserAgent).toHaveBeenCalledExactlyOnceWith('Mozilla/5.0 Chrome/134.0.0.0');
+});
 
 it('retains app identity on player return without replacing website embed origins', () => {
   const onBeforeSendHeaders = vi.fn();
