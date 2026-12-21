@@ -492,6 +492,7 @@
     "searchNoMatch": "Aucun message correspondant",
     "searchPrevious": "Résultat précédent",
     "searchNext": "Résultat suivant",
+    "searchHitPosition": "Résultat {{current}} sur {{total}}",
     "syncingSession": "Synchronisation…",
     "awaitingSync": "En attente de synchronisation",
     "resync": "Resynchroniser la tâche distante",

@@ -489,6 +489,7 @@
     "searchNoMatch": "No matching messages",
     "searchPrevious": "Previous result",
     "searchNext": "Next result",
+    "searchHitPosition": "Result {{current}} of {{total}}",
     "syncingSession": "Syncing session",
     "awaitingSync": "Waiting for session sync",
     "resync": "Resync remote session",

@@ -489,6 +489,7 @@
     "searchNoMatch": "Keine passenden Nachrichten",
     "searchPrevious": "Vorheriger Treffer",
     "searchNext": "Nächster Treffer",
+    "searchHitPosition": "Treffer {{current}} von {{total}}",
     "syncingSession": "Aufgabe wird synchronisiert",
     "awaitingSync": "Warten auf Aufgabensynchronisierung",
     "resync": "Remote-Aufgabe erneut synchronisieren",

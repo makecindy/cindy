@@ -491,6 +491,7 @@
     "searchNoMatch": "没有匹配的消息",
     "searchPrevious": "上一条搜索结果",
     "searchNext": "下一条搜索结果",
+    "searchHitPosition": "第 {{current}} 条搜索结果，共 {{total}} 条",
     "syncingSession": "正在同步任务",
     "awaitingSync": "等待任务同步",
     "resync": "重新同步远程任务",

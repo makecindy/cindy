@@ -491,6 +491,7 @@
     "searchNoMatch": "일치하는 메시지가 없습니다",
     "searchPrevious": "이전 검색 결과",
     "searchNext": "다음 검색 결과",
+    "searchHitPosition": "검색 결과 {{total}}건 중 {{current}}번째",
     "syncingSession": "작업 동기화 중",
     "awaitingSync": "작업 동기화 대기 중",
     "resync": "원격 작업 다시 동기화",
