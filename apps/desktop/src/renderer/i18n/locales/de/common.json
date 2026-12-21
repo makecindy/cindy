@@ -1622,6 +1622,8 @@
     "standbyControlPurpose": "Erlaube die Fernsteuerung mit Tastatur und Maus unter „Bedienungshilfen“.",
     "standbyFullControl": "Die Fernsteuerung erfordert Zugriff auf den gesamten Mac. Bei Zugriff auf einzelne Apps blockiert macOS die Eingabe.",
     "standbyDragHint": "Erlaube {{app}} in den Systemeinstellungen den Zugriff. Fehlt der Eintrag, ziehe die umrandete App aus dem Hinweisfenster in die Liste und erlaube den Zugriff.",
+    "standbyPickerHint": "Erlaube {{app}} in den Systemeinstellungen. Fehlt die App bei der Bildschirmaufnahme, klicke unter der Liste auf +, ziehe die App aus dem schwebenden Fenster in die Dateiauswahl und klicke auf „Öffnen“.",
+    "standbyControlHint": "Klicke auf + und wähle {{app}}. Steht die App schon in der Liste, prüfe die Rechte mit ⓘ neben der App.",
     "standbyAutoCheck": "Cindy prüft die Freigaben automatisch.",
     "standbySteps": "Anleitung anzeigen",
     "revealCurrentApp": "{{app}} im Finder zeigen",
@@ -14121,6 +14123,7 @@
         "cancel": "Abbrechen",
         "dismissFailed": "Schließen",
         "scheduledToast": "Verschiebung für den nächsten Cindy-Neustart vorgemerkt",
+        "restartRefused": "Cindy konnte diesmal nicht neu starten. Der Umzug bleibt geplant. Versuche den Neustart später erneut",
         "cancelledToast": "Verschiebung abgebrochen",
         "previewTitle": "Bereit zum Verschieben",
         "previewSummary": "Dateigröße: {{size}}",
@@ -17921,7 +17924,10 @@
         "customTitle": "Vor der Nutzung dieses Modells",
         "customHint": "Vor der Nutzung ist ein Antrag nötig. Klicke hier für Details.",
         "provider": "Anbieter: {{provider}}",
-        "destination": "Öffnet {{domain}}"
+        "destination": "Öffnet {{domain}}",
+        "pluginPreparation": "Sobald dein Zugriff bestätigt ist, bereitet Cindy das nötige Plugin vor. Bei der ersten Nutzung musst du möglicherweise ein Tool herunterladen und dich anmelden.",
+        "pluginPreparationMixed": "Sobald dein Zugriff bestätigt ist, bereitet Cindy das nötige Plugin vor, wenn du es nutzt. Bei der ersten Nutzung musst du möglicherweise ein Tool herunterladen und dich anmelden.",
+        "pluginSettingsLocked": "Für die Einrichtung des nötigen Plugins brauchst du zuerst Zugriff."
       },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",

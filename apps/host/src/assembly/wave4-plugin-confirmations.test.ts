@@ -1,3 +1,5 @@
+import { ServerResponse } from 'node:http';
+import { LIVE_SCREEN_REPLY_IPC } from '@cindy/maker-shared/host-ipc-registry';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -58,7 +60,7 @@ import { hostAssemblySources } from './wiring/index.js';
 import { batchOneSources } from './wiring/services.js';
 import { createWave4ConfirmationsWiring } from './wave4-plugin-confirmations-window.js';
 
-const entries = HOST_IPC_FAMILIES['wave4-plugin-confirmations']!;
+const entries = [...HOST_IPC_FAMILIES['wave4-plugin-confirmations']!, LIVE_SCREEN_REPLY_IPC];
 const lifetime = 'internal:document-lifetime';
 
 type StreamEvent = Record<string, unknown>;
@@ -458,7 +460,7 @@ async function createFixture(context: TestContext, options?: {
     instanceId,
     readOwnerStamp: readOwner,
     assertWritable: authority.assertWritable,
-    bindings: bound,
+    bindings: { ...bound, ...wave4PluginConfirmations.nativeInternal(assembly) },
   });
 
   const serverToken = randomUUID();
@@ -624,7 +626,7 @@ async function createFixture(context: TestContext, options?: {
     hostService,
     registeredBindings,
     publishedEvents,
-    richId,
+    richId, richGhost: installedRich.ghost,
     plainId,
     confirmId,
     sendFromPage(message: unknown) {
@@ -1367,4 +1369,89 @@ test('forge-oidc-install:resolve-confirm blocks late execution on missing window
   assert.equal(f.manager.list().some(g => g.manifest.id === 'guard-oidc'), false);
 
   configureHostOwner({ userDataDir: f.profile, ownerId: f.user.id });
+});
+
+test('live screen replies require the original main document and close on plugin retirement', async context => {
+  const f = await createFixture(context);
+  const secondary = await f.openWindow('secondary');
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const pending = screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id: 'screen' }, () => true);
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  assert.equal(frame.document, main.docId);
+  assert.equal(secondary.events.some(event => event.channel === 'ghosts:live-screen-view'), false);
+  const reply = { key: frame.key, requestId: frame.requestId, result: { ok: true, view: 'lv-test' } };
+  const wrong = await secondary.call(LIVE_SCREEN_REPLY_IPC.channel, reply);
+  assert.notEqual(wrong.body.result, true);
+  const accepted = await main.call(LIVE_SCREEN_REPLY_IPC.channel, reply);
+  assert.equal(accepted.body.result, true, JSON.stringify(accepted.body));
+  assert.deepEqual(await pending, reply.result);
+  assert.equal(screens.busy(f.richId), true);
+  assert.equal((await main.call(LIVE_SCREEN_REPLY_IPC.channel, reply)).body.result, false);
+  f.pluginWindowPrompts.invalidatePlugin(f.richId);
+  const closed = await main.waitPrompt('ghosts:live-screen-view', value => value.retire === true);
+  assert.equal(closed.key, frame.key);
+  assert.equal(screens.busy(f.richId), false);
+});
+
+test('live screen replies ignore an open overtaken by ended', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const pending = screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id: 'screen' }, () => true);
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  assert.equal((await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, ended: 'lv-test' })).body.result, true);
+  await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, requestId: frame.requestId, result: { ok: true, view: 'lv-test' } });
+  assert.equal(screens.busy(f.richId), false);
+  assert.notEqual((await pending as { ok: boolean }).ok, true);
+});
+
+test('live screen replies preserve queued retirement under backpressure', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const pending = screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id: 'screen' }, () => true);
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  const write = ServerResponse.prototype.write;
+  let queued: ServerResponse | undefined;
+  context.mock.method(ServerResponse.prototype, 'write', function (this: ServerResponse, ...args: unknown[]) {
+    const accepted = Reflect.apply(write, this, args);
+    if (!String(args[0]).includes('"retire":true')) return accepted;
+    queued = this;
+    Object.defineProperty(this, 'writableLength', { configurable: true, value: 12 });
+    return false;
+  });
+  screens.invalidate(f.richId);
+  await pending;
+  assert.ok(queued);
+  Reflect.deleteProperty(queued, 'writableLength');
+  assert.equal(queued.destroyed, false);
+  await main.waitPrompt('ghosts:live-screen-view', value => value.retire === true && value.key === frame.key);
+});
+
+test('live screen replies acknowledge an ended sibling without losing the other view', async context => {
+  const f = await createFixture(context);
+  const main = await f.openWindow('main');
+  const screens = f.pluginWindowPrompts.liveScreens!;
+  const ghost = { ...f.richGhost, enabled: true, manifest: { ...f.richGhost.manifest, liveScreen: true as const, node: { entry: 'main.js', protocol: 'json-rpc-stdio' as const } } };
+  const open = (id: string) => screens.handle(f.richId, ghost, { op: 'open', deviceId: 'peer', id }, () => true);
+  const first = open('one');
+  const frame = await main.waitPrompt('ghosts:live-screen-view');
+  const reply = async (body: object) => (await main.call(LIVE_SCREEN_REPLY_IPC.channel, { key: frame.key, ...body })).body.result;
+  assert.equal(await reply({ requestId: frame.requestId, result: { ok: true, view: 'one' } }), true);
+  assert.deepEqual(await first, { ok: true, view: 'one' });
+  const second = open('two');
+  const next = await main.waitPrompt('ghosts:live-screen-view', p => p.requestId !== frame.requestId);
+  assert.equal(next.key, frame.key);
+  assert.equal(await reply({ ended: 'two' }), true);
+  const late = { requestId: next.requestId, result: { ok: true, view: 'two' } };
+  assert.equal(await reply(late), true);
+  assert.equal((await second as { ok: boolean }).ok, false);
+  assert.equal(screens.busy(f.richId), true);
+  assert.equal(await reply(late), false);
+  assert.equal(await reply({ ended: 'one' }), true);
+  assert.equal(screens.busy(f.richId), false);
 });

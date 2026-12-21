@@ -1609,6 +1609,8 @@
     "standbyControlPurpose": "손쉬운 사용에서 원격 키보드 및 마우스 조작을 허용하세요.",
     "standbyFullControl": "Mac 전체를 제어할 권한이 필요합니다. 일부 앱만 허용하면 원격 입력이 차단됩니다.",
     "standbyDragHint": "시스템 설정에서 {{app}} 앱을 허용하세요. 목록에 없으면 안내 창에서 테두리가 있는 앱을 목록으로 드래그한 다음 허용하세요.",
+    "standbyPickerHint": "시스템 설정에서 {{app}}을 허용하세요. 화면 기록 목록에 없으면 목록 아래 +를 클릭하고 플로팅 창의 앱을 파일 선택 창으로 드래그한 뒤 열기를 클릭하세요.",
+    "standbyControlHint": "+를 눌러 {{app}}을 선택하세요. 이미 목록에 있으면 앱 옆의 ⓘ를 눌러 권한을 확인하세요.",
     "standbyAutoCheck": "권한 상태를 자동으로 확인합니다.",
     "standbySteps": "자세한 단계 보기",
     "revealCurrentApp": "Finder에서 {{app}} 보기",
@@ -14051,6 +14053,7 @@
         "cancel": "취소",
         "dismissFailed": "닫기",
         "scheduledToast": "다음 Cindy 재시작 시 이동하도록 예약했습니다",
+        "restartRefused": "이번에는 Cindy를 다시 시작하지 못했습니다. 이동 예약은 그대로입니다. 잠시 후 다시 시작해 보세요",
         "cancelledToast": "워크스페이스 이동이 취소되었습니다",
         "previewTitle": "워크스페이스 이동 준비 완료",
         "previewSummary": "파일 크기: {{size}}",
@@ -17831,7 +17834,10 @@
         "customTitle": "이 모델을 사용하기 전에",
         "customHint": "사용 전에 신청해야 합니다. 클릭하여 자세한 내용을 확인하세요.",
         "provider": "제공자: {{provider}}",
-        "destination": "{{domain}} 열기"
+        "destination": "{{domain}} 열기",
+        "pluginPreparation": "이용 자격이 확인되면 Cindy가 필요한 플러그인을 준비합니다. 처음 사용할 때는 도구를 다운로드하고 로그인해야 할 수 있습니다.",
+        "pluginPreparationMixed": "이용 자격이 확인된 뒤 연결된 플러그인을 사용하면 Cindy가 플러그인을 준비합니다. 처음 사용할 때는 도구를 다운로드하고 로그인해야 할 수 있습니다.",
+        "pluginSettingsLocked": "이용 자격을 얻은 뒤 연결된 플러그인을 설정할 수 있습니다."
       },
       "hidden": "숨김",
       "modelListAria": "모델 목록",

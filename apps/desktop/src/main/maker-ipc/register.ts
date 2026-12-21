@@ -5837,6 +5837,18 @@ function cancelPendingInteraction(requestId: string, decision: InteractionDecisi
   return resolvePendingInteraction(requestId, decision, true);
 }
 
+export function reconcilePendingAsyncQuestionNotPending(sessionId: string, requestId: string): boolean {
+  const entry = pendingInteractionResolvers.get(requestId);
+  if (
+    !entry ||
+    entry.sessionId !== sessionId ||
+    entry.kind !== 'ask_user_question' ||
+    entry.request.kind !== 'ask_user_question' ||
+    entry.request.delivery !== 'async'
+  ) return false;
+  return cancelPendingInteraction(requestId, { kind: 'ask_user_question', answers: {}, dismissed: true });
+}
+
 function resolvePendingInteraction(requestId: string, decision: InteractionDecision, fromShared = false, planCancellationSource?: PlanDecisionSource): boolean {
   const resolver = pendingInteractionResolvers.get(requestId);
   if (!resolver || (!fromShared && agentInputCoordinatorHolder?.isExecutionPaused(resolver.sessionId))) return false;
@@ -6083,6 +6095,7 @@ import {
   hasSendToSessionLock,
   sendToSessionLocks,
   withSendToSessionLock,
+  withSendToSessionLockAndWake,
   withSessionRestartLock,
   assertSessionNotRestarting,
   SessionRestartInProgressError,
@@ -16512,7 +16525,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     let lockStage = 'resolve-session-meta+row';
     let admissionLock: string | undefined;
-    return withSendToSessionLock(targetSessionId, async () => {
+    return withSendToSessionLockAndWake(targetSessionId, async () => {
       await assertTaskActionCurrent();
       assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
@@ -17096,9 +17109,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message: err instanceof Error ? err.message : String(err),
         };
       }
-    }, () => lockStage).catch(refuseBeforeSend).finally(() => {
+    }, () => {
       if (admissionLock) inputCoordinator.setInteractionLock(targetSessionId, admissionLock, false);
-    });
+      inputCoordinator.wakeSession(targetSessionId, 'send-to-session-lock-released');
+    }, () => lockStage).catch(refuseBeforeSend);
   }
 
   const welcomeDispatchReceipts = createQueuedDispatchReceipts();

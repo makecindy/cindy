@@ -141,6 +141,7 @@ export class TaskCopyPeerUploadError extends Error {
 export class TaskCopyPeerDiscardError extends Error {
   readonly code: string;
   readonly retryable: boolean;
+  readonly peerExpires: boolean;
   readonly outcome: 'failed' | 'unknown';
   readonly peerDeviceId: string;
   readonly ref: string;
@@ -153,6 +154,7 @@ export class TaskCopyPeerDiscardError extends Error {
     code: string;
     detail: string;
     retryable: boolean;
+    peerExpires?: boolean;
     outcome: 'failed' | 'unknown';
     peerDeviceId: string;
     ref: string;
@@ -166,6 +168,7 @@ export class TaskCopyPeerDiscardError extends Error {
     this.name = 'TaskCopyPeerDiscardError';
     this.code = params.code;
     this.retryable = params.retryable;
+    this.peerExpires = params.peerExpires === true;
     this.outcome = params.outcome;
     this.peerDeviceId = params.peerDeviceId;
     this.ref = params.ref;
@@ -1879,6 +1882,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
             code: 'MIGRATION_UNSUPPORTED',
             detail: 'Target peer does not advertise verifiedDiscard on FILE_PEER_CHANNEL',
             retryable: false,
+            peerExpires: true,
             outcome: 'failed',
             peerDeviceId: device,
             ref,

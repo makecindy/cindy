@@ -1641,6 +1641,8 @@
     "standbyControlPurpose": "Permita o uso remoto do teclado e do rato em Acessibilidade.",
     "standbyFullControl": "É necessário controlar todo o Mac. Se permitir apenas algumas aplicações, o macOS bloqueia a entrada remota.",
     "standbyDragHint": "Autorize {{app}} nas Definições do Sistema. Se não aparecer, arraste a aplicação contornada da janela flutuante para a lista e autorize-a.",
+    "standbyPickerHint": "Autorize {{app}} nas Definições do Sistema. Se faltar na gravação do ecrã, clique em + sob a lista, arraste a app da janela flutuante para o seletor de ficheiros e clique em Abrir.",
+    "standbyControlHint": "Clique em + e escolha {{app}}. Se já constar da lista, clique em ⓘ junto à app para rever as permissões.",
     "standbyAutoCheck": "A Cindy verifica as permissões automaticamente.",
     "standbySteps": "Ver instruções detalhadas",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
@@ -14240,6 +14242,7 @@
         "cancel": "Cancelar",
         "dismissFailed": "Fechar",
         "scheduledToast": "Movimentação agendada para o próximo reinício da Cindy",
+        "restartRefused": "O Cindy não conseguiu reiniciar desta vez. A mudança continua agendada. Tente reiniciar novamente mais tarde",
         "cancelledToast": "Movimentação cancelada",
         "previewTitle": "Pronto para mover o espaço de trabalho",
         "previewSummary": "Tamanho dos ficheiros: {{size}}",
@@ -18086,7 +18089,10 @@
         "customTitle": "Antes de utilizar este modelo",
         "customHint": "É necessário fazer um pedido antes de utilizar. Clique para ver os detalhes.",
         "provider": "Fornecedor: {{provider}}",
-        "destination": "Abre {{domain}}"
+        "destination": "Abre {{domain}}",
+        "pluginPreparation": "Assim que o acesso for confirmado, a Cindy prepara o plugin necessário. Na primeira utilização, poderá ser preciso descarregar uma ferramenta e iniciar sessão.",
+        "pluginPreparationMixed": "Assim que o acesso for confirmado, a Cindy prepara o plugin necessário se o utilizares. Na primeira utilização, poderá ser preciso descarregar uma ferramenta e iniciar sessão.",
+        "pluginSettingsLocked": "Obtém acesso antes de configurares o plugin necessário."
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",

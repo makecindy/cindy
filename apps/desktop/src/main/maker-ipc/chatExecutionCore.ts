@@ -26,6 +26,7 @@ import { buildPlanStepBrief } from './botGroupDivision.js';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import type { GroupTaskCreated, GroupToolDenial, GroupToolAuthority } from './botGroupToolAuthorizationCore.js';
 import { createChatExecutionLifecycle } from './chatExecutionLifecycle.js';
+import { contextPrefix } from './contextTextCore.js';
 import { chatExecutionClaimBody, chatExecutionUpdateBody, ordinaryExecution } from './chatExecutionRequests.js';
 import {
   ChatResponseError, chatErrorDiagnostic, recoverableAuth, retryableResponse,
@@ -224,11 +225,13 @@ const MAIN_GROUP_CONTEXT_MESSAGES = 12;
 const MAIN_GROUP_CONTEXT_CHARS = 600;
 const PREVIOUS_ANSWER_CHARS = 2000;
 const TASK_CONTEXT_MESSAGES = 20;
+function boundedContext<T extends { text: string }>(message: T, limit: number) {
+  const text = contextPrefix(message.text, limit);
+  if (message.text.length > limit) return { ...message, text: `${text}…`, shortened: true };
+  return text === message.text ? message : { ...message, text };
+}
 function mainGroupContext<V extends { text: string }>(messages: Message[], view: (m: Message) => V) {
-  const recent = messages.slice(-MAIN_GROUP_CONTEXT_MESSAGES).map(m => {
-    const v = view(m);
-    return v.text.length > MAIN_GROUP_CONTEXT_CHARS ? { ...v, text: `${v.text.slice(0, MAIN_GROUP_CONTEXT_CHARS)}…`, shortened: true } : v;
-  });
+  const recent = messages.slice(-MAIN_GROUP_CONTEXT_MESSAGES).map(m => boundedContext(view(m), MAIN_GROUP_CONTEXT_CHARS));
   return { messages: recent, ...(messages.length > recent.length ? { earlierMessagesOmitted: true } : {}) };
 }
 function discussionTurnBrief(plan: ServerPlan, position: number, history: readonly Message[]) {
@@ -239,7 +242,7 @@ function discussionTurnBrief(plan: ServerPlan, position: number, history: readon
   });
   const earlierAnswers = answers.map((answer, index) => {
     const max = index === answers.length - 1 ? PREVIOUS_ANSWER_CHARS : MAIN_GROUP_CONTEXT_CHARS;
-    return answer.text.length > max ? { ...answer, text: `${answer.text.slice(0, max)}…`, shortened: true } : answer;
+    return boundedContext(answer, max);
   });
   const notes = history.filter(m => plan.note_message_ids?.includes(m.id)).map(bodyText);
   return [
@@ -289,8 +292,7 @@ export function buildChatExecutionContext<T extends ChatExecutionContextMessage>
     const text = message.text.replace(/\s+/g, ' ').trim();
     if (!text) continue;
     included.push(message);
-    const shortened = text.length > options.maxChars ? `${text.slice(0, options.maxChars)}…` : text;
-    lines.push(`${message.author}：${shortened}`);
+    lines.push(`${message.author}：${boundedContext({ text }, options.maxChars).text}`);
   }
   return { lines, included, omitted: messages.length > newest.length };
 }
@@ -1329,8 +1331,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       };
       const mainMessage = (m: Message) => {
         const view = promptMessage(m);
-        return ports.singleSpeaker && view.text.length > MAIN_GROUP_CONTEXT_CHARS
-          ? { ...view, text: `${view.text.slice(0, MAIN_GROUP_CONTEXT_CHARS)}…`, shortened: true } : view;
+        return ports.singleSpeaker ? boundedContext(view, MAIN_GROUP_CONTEXT_CHARS) : view;
       };
       const focusMessage = (m: Message) => {
         const files = m.deleted ? [] : m.content.flatMap(block => block.type === 'media' && block.mediaId

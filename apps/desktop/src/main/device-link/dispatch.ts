@@ -1366,7 +1366,7 @@ function projectInvokeResultForTunnel(
       rest.byokPluginModels = p.byokPluginModels.flatMap(model => {
         if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
         if (model.availability === 'requires_payment' || model.upstreamAccess) return [];
-        const { upstreamGuide: _guide, ...remoteModel } = model;
+        const { upstreamGuide: _guide, byokPluginOnly: _pluginOnly, ...remoteModel } = model;
         return [remoteModel];
       });
     }

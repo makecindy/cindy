@@ -1622,6 +1622,8 @@
     "standbyControlPurpose": "Allow remote keyboard and mouse input in Accessibility.",
     "standbyFullControl": "Requires control of the entire Mac. Allowing only selected apps blocks remote input.",
     "standbyDragHint": "Allow {{app}} in System Settings. If it’s missing, drag the outlined app from the floating window into the list, then allow it.",
+    "standbyPickerHint": "Allow {{app}} in System Settings. If missing from Screen Recording, click + below the list, drag the app from the floating window into the file picker and click Open.",
+    "standbyControlHint": "Click + and choose {{app}}. If it’s already listed, click ⓘ next to it to review permissions.",
     "standbyAutoCheck": "Cindy checks for access automatically.",
     "standbySteps": "Show detailed steps",
     "revealCurrentApp": "Show {{app}} in Finder",
@@ -14120,6 +14122,7 @@
         "cancel": "Cancel",
         "dismissFailed": "Dismiss",
         "scheduledToast": "Workspace move scheduled for the next restart",
+        "restartRefused": "Cindy could not restart this time. The move is still scheduled. Try restarting again later",
         "cancelledToast": "Workspace move cancelled",
         "previewTitle": "Ready to move workspace",
         "previewSummary": "File size: {{size}}",
@@ -17919,7 +17922,10 @@
         "customTitle": "Before using this model",
         "customHint": "Application required before use. Click for details.",
         "provider": "Provider: {{provider}}",
-        "destination": "Opens {{domain}}"
+        "destination": "Opens {{domain}}",
+        "pluginPreparation": "Once access is confirmed, Cindy will prepare the required plugin. On first use, you may need to download a tool and sign in.",
+        "pluginPreparationMixed": "Once access is confirmed, Cindy will prepare the required plugin if you use it. On first use, you may need to download a tool and sign in.",
+        "pluginSettingsLocked": "Get access before setting up the required plugin."
       },
       "hidden": "Hidden",
       "modelListAria": "Model list",

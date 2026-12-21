@@ -1641,6 +1641,8 @@
     "standbyControlPurpose": "Permite el uso remoto del teclado y el ratón en Accesibilidad.",
     "standbyFullControl": "Se necesita controlar todo el Mac. Si solo permites algunas apps, macOS bloquea la entrada remota.",
     "standbyDragHint": "Autoriza {{app}} en Ajustes del Sistema. Si no aparece, arrastra la app enmarcada de la ventana flotante a la lista y autorízala.",
+    "standbyPickerHint": "Autoriza {{app}} en Ajustes del Sistema. Si falta en Grabación de pantalla, pulsa + bajo la lista, arrastra la app de la ventana flotante al selector de archivos y pulsa Abrir.",
+    "standbyControlHint": "Pulsa + y elige {{app}}. Si ya aparece en la lista, pulsa ⓘ junto a la app para revisar los permisos.",
     "standbyAutoCheck": "Cindy comprueba los permisos automáticamente.",
     "standbySteps": "Ver pasos detallados",
     "revealCurrentApp": "Mostrar {{app}} en el Finder",
@@ -14240,6 +14242,7 @@
         "cancel": "Cancelar",
         "dismissFailed": "Cerrar",
         "scheduledToast": "Movimiento programado para el próximo reinicio de Cindy",
+        "restartRefused": "Cindy no pudo reiniciarse esta vez. El traslado sigue programado. Vuelve a intentar reiniciar más tarde",
         "cancelledToast": "Movimiento cancelado",
         "previewTitle": "Listo para mover el espacio de trabajo",
         "previewSummary": "Tamaño: {{size}}",
@@ -18086,7 +18089,10 @@
         "customTitle": "Antes de usar este modelo",
         "customHint": "Debes presentar una solicitud antes de usarlo. Haz clic para ver los detalles.",
         "provider": "Proveedor: {{provider}}",
-        "destination": "Abre {{domain}}"
+        "destination": "Abre {{domain}}",
+        "pluginPreparation": "Una vez confirmado el acceso, Cindy preparará el complemento necesario. La primera vez, quizá tengas que descargar una herramienta e iniciar sesión.",
+        "pluginPreparationMixed": "Una vez confirmado el acceso, Cindy preparará el complemento necesario si lo usas. La primera vez, quizá tengas que descargar una herramienta e iniciar sesión.",
+        "pluginSettingsLocked": "Obtén acceso antes de configurar el complemento necesario."
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",

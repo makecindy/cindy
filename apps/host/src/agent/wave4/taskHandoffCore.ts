@@ -8,7 +8,7 @@ import {
   type TaskMigrationView,
 } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
-import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { migrationScope, type IncomingMigration, type MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
 import { createMoveScope } from '../../../../desktop/src/main/task-migration/moveScopeCore.js';
@@ -25,7 +25,11 @@ export interface TaskDeviceAdmission {
 }
 
 type Receipt = TaskMigrationView & {
-  handoff?: { digest?: string; id: string; sourceDeviceId: string; sourceSessionId: string };
+  peerCopy?: 1; peerMove?: 1; peerArrival?: 1;
+  handoff?: {
+    digest?: string; id: string; sourceDeviceId: string; sourceSessionId: string; move?: boolean;
+    continuation?: 'pending' | 'accepted';
+  };
 };
 
 function revoked(): never { throw new Error('MIGRATION_ACCESS_REVOKED'); }
@@ -43,12 +47,14 @@ function receipt(deviceId: string, record: IncomingMigration): Receipt {
     handoff: {
       id, sourceSessionId, sourceDeviceId,
       ...(stage === 'active' && record.copyProof && { digest: record.copyProof.digest }),
+      ...(stage === 'active' && record.move && { move: true }),
+      ...(stage === 'active' && record.move?.autoContinue && { continuation: record.move.continued ? 'accepted' : 'pending' }),
     },
   };
 }
 
 export async function requestDeviceSettlement(raw: unknown, admission: TaskDeviceAdmission, input: {
-  profile: string; owner: string; source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority'>;
+  profile: string; owner: string; source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority' | 'taskArrival'>;
   verify(): void; writable(): void;
 }): Promise<Receipt> {
   const caller = getDeviceLinkInvokeContext() ?? revoked();
@@ -111,7 +117,7 @@ export async function requestDeviceSettlement(raw: unknown, admission: TaskDevic
     if (request.targetProject !== null || request.resources.repositoryBytes || request.resources.transcriptBytes) unsupported();
     await receiver.checkTargetResources(scope, null, scope.root, request.resources);
     delivery();
-    return { supported: true, deviceId: self };
+    return { supported: true, deviceId: self, peerCopy: 1, peerMove: 1, ...(input.source.taskArrival && { peerArrival: 1 as const }) };
   }
   if (request.action !== 'receipt' && request.action !== 'cancel-receive' && request.action !== 'receive') unsupported();
   if (request.action === 'receive') assertCopyRequest(request, peer, self);
@@ -147,18 +153,31 @@ export async function requestDeviceSettlement(raw: unknown, admission: TaskDevic
     } };
     let record = receiver.incomingRecord(scope, request, peer);
     if (!!initial !== !!record || (record && record.receiverDeviceId !== self)) conflict();
-    if (record && (record.move || record.workers || (record.stage !== 'cancelled' && !record.copyProof))) conflict();
+    if (record && ((record.move && !record.copyProof?.dividerId) || record.workers ||
+        (record.stage !== 'cancelled' && !record.copyProof))) conflict();
     const unsent = record?.copyProof && record.stage === 'receiving' && record.commitPending === false ? record : null;
     if (record?.copyProof && !unsent) {
       const confirmed = await reconcilePeerCopy(scope, request, record, peer, () => self, delivery);
-      delivery();
-      return receipt(self, confirmed);
+      if (confirmed.stage !== 'active' || !confirmed.move?.autoContinue || confirmed.move.continued || request.action !== 'receipt') {
+        delivery();
+        return receipt(self, confirmed);
+      }
+      const resume = input.source.taskArrival ?? unsupported();
+      if (confirmed !== record) initial = revision();
+      const current = () => {
+        checkJournal();
+        delivery();
+      };
+      const resumed = await resume(confirmed, current, next => runDeviceLinkInvokeContext(caller, () => guarded.save(next)));
+      current();
+      return receipt(self, resumed);
     }
     const confirmed = await receiver.committedImport(scope, request.id, record);
     checkJournal();
     if (unsent && !confirmed && request.action !== 'receipt') await discardUnsent(scope, unsent, root);
     if ((!record || (unsent && !confirmed)) && request.action === 'receive') {
-      record = await receiveDeviceCopy(guarded, receiver, request, peer, self, admission.signal, delivery, checkJournal);
+      record = await receiveDeviceCopy(guarded, receiver, request, peer, self, admission.signal, delivery, checkJournal,
+        !!input.source.taskArrival);
       checkJournal();
       return receipt(self, await reconcilePeerCopy(scope, request, record, peer, () => self, delivery));
     }

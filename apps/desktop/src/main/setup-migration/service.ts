@@ -40,7 +40,7 @@ import {
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
 import { setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
-import { isSetupHostSkill } from './setupWindowHandoffCore.js';
+import { isSetupHostSettings, isSetupHostSkill } from './setupWindowHandoffCore.js';
 
 function stringList(value: unknown, max: number): string[] {
   if (!Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
@@ -783,24 +783,36 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     if (!owner || !stored?.authorize || !stored.execute || stored.owner !== owner || stored.senderId !== senderId ||
         stored.applying || stored.continuation || stored.expiresAt <= deps.now() || !request.keys.length ||
         new Set(request.keys).size !== request.keys.length) return null;
-    const hosted = new Set(stored.plan.skills.filter((item) => isSetupHostSkill(item)).map((item) => item.key));
+    const hosted = new Set([
+      ...stored.plan.skills.filter((item) => isSetupHostSkill(item)).map((item) => item.key),
+      ...stored.plan.settings.filter((item) => isSetupHostSettings(item)).map((item) => item.key),
+    ]);
     const keys = request.keys.filter((key) => hosted.has(key));
     if (!keys.length) return null;
-    const restKeys = request.keys.filter((key) => !hosted.has(key));
-    if (setupTransferKeys(stored.plan, new Set(restKeys)).length) return null;
-    const rest = restKeys.length ? {
-      planId: request.planId, keys: restKeys,
+    const restOf = (restKeys: readonly string[]) => restKeys.length ? {
+      planId: request.planId, keys: [...restKeys],
       approvedPluginKeys: request.approvedPluginKeys.filter((key) => restKeys.includes(key)),
     } : null;
+    const restKeys = request.keys.filter((key) => !hosted.has(key));
+    if (setupTransferKeys(stored.plan, new Set(restKeys)).length) return null;
+    let rest = restOf(restKeys);
     stored.scope?.assertCurrent();
     stored.applying = true;
     let settled = false;
+    const hostRequest = {
+      planId: request.planId, deviceId: stored.plan.source.deviceId, name: stored.plan.source.name,
+      snapshot: structuredClone(stored.snapshot), keys, continues: rest !== null,
+    };
     return {
-      request: {
-        planId: request.planId, deviceId: stored.plan.source.deviceId, name: stored.plan.source.name,
-        snapshot: structuredClone(stored.snapshot), keys, continues: rest !== null,
+      request: hostRequest,
+      get rest() { return rest; },
+      deferToDesktop(moved: readonly string[]) {
+        if (settled || !moved.length || moved.some((key) => !hostRequest.keys.includes(key)) ||
+            moved.length >= hostRequest.keys.length) setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+        hostRequest.keys = hostRequest.keys.filter((key) => !moved.includes(key));
+        rest = restOf(request.keys.filter((key) => !hostRequest.keys.includes(key)));
+        hostRequest.continues = true;
       },
-      rest,
       check() {
         requireCurrent(owner, stored.scope?.assertCurrent);
         if (settled || plans.get(request.planId) !== stored || stored.expiresAt <= deps.now()) {

@@ -44,10 +44,10 @@ export const MOBILE_VOICE_END_CUES: readonly MobileVoiceCue[] = [
   },
 ];
 
-const END_CUE = buildCueDataUri(MOBILE_VOICE_END_CUES);
+let endCueDataUri: string | undefined;
 
 export function playMobileVoiceInputEndCue(): void {
-  playCue(END_CUE);
+  playCue(endCueDataUri ??= buildCueDataUri(MOBILE_VOICE_END_CUES));
 }
 
 const playingCues = new Set<{ release(): void }>();

@@ -13,6 +13,7 @@ export interface HostPluginPickDialogRequest {
   readonly ghostName: string;
   readonly purpose: string | null;
   readonly fileAccess: boolean;
+  readonly lane?: 'workspace';
 }
 
 export interface HostPluginPickDialogReply {
@@ -56,7 +57,7 @@ export function isHostPluginPickDialogRequest(value: unknown): value is HostPlug
   return c.method === HOST_PLUGIN_PICK_DIALOG_METHOD && typeof c.nonce === 'string' && NONCE_PATTERN.test(c.nonce)
     && boundedText(c.documentId, 200) && boundedText(c.ownerId, 200) && isGeneration(c.ownerGeneration)
     && boundedText(c.ghostName, 200) && (c.purpose === null || boundedText(c.purpose, 200))
-    && typeof c.fileAccess === 'boolean';
+    && typeof c.fileAccess === 'boolean' && (c.lane === undefined || (c.lane === 'workspace' && c.fileAccess === false));
 }
 
 export function isHostPluginPickDialogReply(value: unknown): value is HostPluginPickDialogReply {
@@ -81,7 +82,7 @@ export function createHostPluginPickDialog<TWindow>(deps: {
   isBoundaryPending(): boolean;
   findDocumentWindow(documentId: string): { window: TWindow; signal: AbortSignal } | undefined;
   isMainWindow(window: TWindow): boolean;
-  dialogText(input: { fileAccess: boolean }): { title: string; message: string };
+  dialogText(input: { fileAccess: boolean; lane?: 'workspace' }): { title: string; message: string };
   showOpenDialog(window: TWindow, options: DialogOptions): Promise<{ canceled: boolean; filePaths: string[] }>;
   realpath?(target: string): Promise<string>;
 }) {
@@ -120,7 +121,7 @@ export function createHostPluginPickDialog<TWindow>(deps: {
     };
     if (open) throw createIpcError('PRECONDITION_FAILED', 'Plugin directory picker already open');
     open = true;
-    const text = deps.dialogText({ fileAccess: raw.fileAccess });
+    const text = deps.dialogText({ fileAccess: raw.fileAccess, ...(raw.lane ? { lane: raw.lane } : {}) });
     const message = text.message.replaceAll('{{name}}', () => raw.ghostName);
     const dialog = Promise.resolve().then(() => deps.showOpenDialog(found.window, {
       title: text.title,
