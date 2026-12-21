@@ -764,7 +764,7 @@ jobs:
     if: needs.changes.outputs.host == 'true'
     name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/8)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
