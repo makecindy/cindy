@@ -386,6 +386,14 @@ test('page tools accept a null task without changing task-bound context', async 
     {}, new AbortController().signal), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(restored, [session.id], 'held page tools must stop before task restore');
   assert.equal(contexts.length, 2);
+  held = false;
+  const pageResult = await runPageTool({ sessionId: 'page-task', pluginSession: true, instance: 'plugin', tool: 'read',
+    assertCurrent: async () => {} }, {}, new AbortController().signal);
+  assert.deepEqual(pageResult, { content: [{ type: 'text', text: 'delivered' }] });
+  assert.deepEqual(restored, [session.id], 'plugin pages call tools without restoring an agent task');
+  assert.deepEqual(contexts.at(-1), { sessionId: 'page-task', agentKind: '', workingDir: '' });
+  contexts.pop();
+  held = true;
 
   await t.test('page tools preserve an uncertain outcome when a hold interrupts dispatch', async () => {
     held = false;
