@@ -1,5 +1,9 @@
 import { dropCoordinates, resolveDropFolder } from '../../../desktop/src/main/remote-desktop/desktopDropTargetCore.js';
 import { resolveExplorerView } from '../../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
+import {
+  WindowsDisplayModesManager,
+  waitForWindowsDisplayRect,
+} from '../../../desktop/src/main/remote-desktop/windowsDisplayModesCore.js';
 import { createWindowsClipboard } from './windowsClipboard.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -301,8 +305,58 @@ export function createDefaultPlatformAdapter(
   });
 
   const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
+  const windowsModes =
+    platform === 'win32' && !options.onInput
+      ? new WindowsDisplayModesManager(() => nativeInput.getBinaryPath())
+      : null;
+  const findWindowsDisplay = async (displayId: string): Promise<WindowsNativeDisplay | null> => {
+    const displays = (await resolveDisplays()) as WindowsNativeDisplay[];
+    return displays.find((item) => item.id === displayId) ?? null;
+  };
   return {
     platform,
+    ...(windowsModes
+      ? {
+          displayModesAvailable: () => windowsModes.available(),
+          displayModes: async (displayId: string) =>
+            windowsModes.read(displayId, await findWindowsDisplay(displayId)),
+          displayPresent: async (displayId: string) => {
+            const present = (await findWindowsDisplay(displayId)) !== null;
+            if (!present) windowsModes.clearSaved(displayId);
+            return present;
+          },
+          setDisplayMode: async (displayId, modeId, beforeChange, expected) => {
+            await windowsModes.set(
+              displayId,
+              await findWindowsDisplay(displayId),
+              modeId,
+              beforeChange,
+              { temporary: Boolean(expected) },
+            );
+            if (expected) {
+              await waitForWindowsDisplayRect(
+                () => findWindowsDisplay(displayId),
+                expected,
+                beforeChange,
+              );
+            }
+          },
+          restoreDisplayMode: async (displayId, modeId, beforeChange, expected) => {
+            await windowsModes.set(
+              displayId,
+              await findWindowsDisplay(displayId),
+              modeId,
+              beforeChange,
+              { restoringOriginal: true },
+            );
+            await waitForWindowsDisplayRect(
+              () => findWindowsDisplay(displayId),
+              expected,
+              beforeChange,
+            );
+          },
+        }
+      : {}),
     ...(platform === 'win32'
       ? {
           hostMute: new WindowsHostMute(

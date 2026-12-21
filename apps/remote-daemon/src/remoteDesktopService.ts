@@ -11,6 +11,7 @@ import {
   type RemoteDesktopCapabilities,
   type RemoteDesktopCursorFrame,
   type RemoteDesktopDisplay,
+  type RemoteDesktopDisplayMode,
   type RemoteDesktopIceReply,
   type RemoteDesktopIceRequest,
   type RemoteDesktopLease,
@@ -81,6 +82,21 @@ export interface PlatformDesktopAdapter {
   stopInput?(): void;
   releaseInput?(): Promise<void>;
   lockScreen?(isCurrent: () => boolean, signal: AbortSignal): Promise<void>;
+  displayModesAvailable?(): Promise<boolean>;
+  displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
+  displayPresent?(displayId: string): Promise<boolean>;
+  setDisplayMode?(
+    displayId: string,
+    modeId: string,
+    beforeChange: () => void,
+    expected?: { width: number; height: number },
+  ): Promise<void>;
+  restoreDisplayMode?(
+    displayId: string,
+    modeId: string,
+    beforeChange: () => void,
+    expected?: { width: number; height: number },
+  ): Promise<void>;
   resolveVideoSource?(
     lease: RemoteDesktopLease,
     settings?: RemoteDesktopVideoSettings,
@@ -229,10 +245,19 @@ export class RemoteDesktopService {
         const displays = enabled ? await this.adapter.listDisplays() : [];
         const canControl = enabled ? await this.adapter.canControl() : false;
         clipboardAvailable = !!(canControl && await clipboard?.supported());
+        const displayModes = Boolean(
+          enabled &&
+          canControl &&
+          displays.length &&
+          this.adapter.displayModes &&
+          this.adapter.setDisplayMode &&
+          (await this.adapter.displayModesAvailable?.().catch(() => false)),
+        );
         return {
           version: 1,
           enabled,
           canControl,
+          ...(displayModes ? { displayModes: true } : {}),
           ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
           ...(privacy && canControl && displays.length && await privacy.available()
             ? {
@@ -306,6 +331,20 @@ export class RemoteDesktopService {
       lockScreen: this.adapter.lockScreen
         ? (isCurrent, signal) => this.adapter.lockScreen!(isCurrent, signal)
         : undefined,
+      ...(this.adapter.displayModes && this.adapter.setDisplayMode
+        ? {
+            displayModes: (displayId: string) => this.adapter.displayModes!(displayId),
+            displayPresent: this.adapter.displayPresent
+              ? (displayId: string) => this.adapter.displayPresent!(displayId)
+              : undefined,
+            resolution: (displayId: string, modeId: string, beforeChange: () => void, expected?: { width: number; height: number }) =>
+              this.adapter.setDisplayMode!(displayId, modeId, beforeChange, expected),
+            restoreResolution: this.adapter.restoreDisplayMode
+              ? (displayId: string, modeId: string, beforeChange: () => void, expected?: { width: number; height: number }) =>
+                  this.adapter.restoreDisplayMode!(displayId, modeId, beforeChange, expected)
+              : undefined,
+          }
+        : {}),
       offer: async (lease, sdp, settings, cursorOverlay, attemptId, ice) => {
         if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
         const offer: MediaOffer = { lease: lease.lease, attemptId };
@@ -646,6 +685,12 @@ export class RemoteDesktopService {
     } else if (reason === 'shutdown') {
       void this.credentialProvider?.closeAll().catch(() => {});
     }
+    this.syncTickTimer();
+  }
+
+  async stopAndRestore(): Promise<void> {
+    await this.controller.stopAndRestore();
+    void this.credentialProvider?.closeAll().catch(() => {});
     this.syncTickTimer();
   }
 

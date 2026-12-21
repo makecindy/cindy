@@ -403,13 +403,14 @@ export class RemoteDesktopController {
   get changingDisplay(): boolean {
     return this.displayChanging && !this.switchingScreen;
   }
-  displayGeometryMatches(id: string, width: number, height: number): boolean {
+  displayGeometryMatches(id: string, width: number, height: number, tolerance = 0): boolean {
     const display = this.active?.display;
+    const limit = Math.max(0, tolerance);
     return (
       this.viewerGeometryManaged &&
       display?.id === id &&
-      display.width === width &&
-      display.height === height
+      Math.abs(display.width - width) <= limit &&
+      Math.abs(display.height - height) <= limit
     );
   }
   hasLease(lease: string): boolean {

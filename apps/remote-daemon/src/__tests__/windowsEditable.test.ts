@@ -26,7 +26,7 @@ function fixture(onInput?: () => void, logsDir?: string, platform: 'win32' | 'da
     logsDir,
   });
   return new RemoteDesktopService({
-    adapter: { ...adapter, clipboard: undefined, hostMute: { available: async () => true, set: async () => {} } },
+    adapter: { ...adapter, clipboard: undefined, displayModesAvailable: undefined, hostMute: { available: async () => true, set: async () => {} } },
     getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
   });
 }
