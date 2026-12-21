@@ -128,6 +128,10 @@ export function isOpenHubsModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
+const openCodeNonChatTypes = new Set([
+  'decision', 'embedding', 'image', 'realtime', 'speech', 'transcription', 'video',
+]);
+
 function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefined {
   if (!value) return;
   try {
@@ -364,6 +368,9 @@ export function parseModelsListResponse(
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
+    const openCodeNonChatMode = openCode && typeof record.type === 'string' && openCodeNonChatTypes.has(record.type)
+      ? 'other'
+      : undefined;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -372,7 +379,7 @@ export function parseModelsListResponse(
       )
         ? { name }
         : {}),
-      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? openRouterMode ??
+      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? openRouterMode ?? openCodeNonChatMode ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
       modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
