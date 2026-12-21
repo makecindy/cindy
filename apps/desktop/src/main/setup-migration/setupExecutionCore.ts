@@ -21,8 +21,10 @@ const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
 export type SetupExecution = {
   check(): Promise<void>;
   pending(key: string): boolean;
+  importedAwaitingDisable(key: string): boolean;
   reconcile(key: string, target: string,
     readBack: (recorded: SetupRecordedWrites | null) => Promise<boolean> | boolean): Promise<boolean>;
+  resume(key: string, absent: () => Promise<boolean>): Promise<boolean>;
   effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
   step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>): Promise<T>;
   finishSummary(save: (publishLocked: LockedPublication, receipt: string) => Promise<unknown>): Promise<void>;
@@ -108,6 +110,7 @@ function collect(previous: ReturnType<typeof read>) {
 }
 
 const SUMMARY = digest('summary');
+const batchOf = (run: string) => digest('local-skill-batch|' + run);
 
 function settleSummaries(history: Receipt[], landed: string | null) {
   const receipt = landed === null ? null : digest(landed);
@@ -123,7 +126,7 @@ function settleSummaries(history: Receipt[], landed: string | null) {
   }
 }
 
-export type SetupExecutionMark = { stamp: string; backup: string | null; run: string | null; quiet: boolean; settled: string | null };
+export type SetupExecutionMark = { stamp: string; backup: string | null; run: string | null; interrupted: boolean; settled: string | null };
 
 export function readSetupExecutionMark(root: string): SetupExecutionMark {
   const [main, backup] = read(path.join(root, 'setup-migration-apply.json'));
@@ -134,7 +137,7 @@ export function readSetupExecutionMark(root: string): SetupExecutionMark {
     stamp: (main?.stamp ?? '') + ':' + (backup?.stamp ?? ''),
     backup: backup?.stamp ?? null,
     run: current?.run ?? null,
-    quiet: !!current && !current.effects.length,
+    interrupted: !!current && !current.settled && current.effects.every(entry => entry.key !== SUMMARY && entry.result === 'returned'),
     settled: summarized ? current.run : null,
   };
 }
@@ -326,6 +329,34 @@ export async function captureSetupExecution(root: () => string, current: () => v
           if (!open || finished) stale();
         },
         pending: key => matches(key).length > 0 || unconfirmedSteps(key).length > 0,
+        importedAwaitingDisable(key) {
+          const own = digest(key);
+          const disable = digest('disable:' + key);
+          const transfer = digest(stepKey('transfer', key));
+          const open = matches(key);
+          const proven = history.some(old => old.source === run.source && old.settled && (
+            old.effects.some(entry => entry.key === own && entry.result === 'returned') ||
+            (old.effects.some(entry => entry.key === transfer && entry.result === 'returned') &&
+              old.effects.some(mark => mark.key === batchOf(old.run) && mark.result === 'returned'))));
+          return proven && !unconfirmedSteps(key).length && open.some(entry => entry.key === disable && entry.result !== 'returned') &&
+            open.every(entry => entry.result === 'returned' ? entry.key === own || entry.key === disable : entry.key === disable);
+        },
+        async resume(key, absent) {
+          const transfer = digest(stepKey('transfer', key));
+          const open = unconfirmedSteps(key);
+          const proven = (entry: Receipt['effects'][number]) => entry.key === transfer && entry.result === 'returned' &&
+            history.some(old => old.source === run.source && old.effects.includes(entry) &&
+              old.effects.some(mark => mark.key === batchOf(old.run) && mark.result === 'returned'));
+          if (matches(key).length || !open.length || !open.every(proven)) return false;
+          await execution.check();
+          unchanged();
+          const missing = await absent();
+          await execution.check();
+          if (missing !== true) return false;
+          for (const old of history) old.effects = old.effects.filter(entry => !open.includes(entry));
+          publish();
+          return true;
+        },
         async reconcile(key, target, readBack) {
           const pending = new Set([...matches(key), ...unconfirmedSteps(key)]);
           if (!pending.size) return false;
@@ -367,7 +398,9 @@ export async function captureSetupExecution(root: () => string, current: () => v
           return perform(await reserve([key], matches, target), task);
         },
         async step(name, items, task) {
-          return perform(await reserve(items.map(item => stepKey(name, item)), unconfirmed), task);
+          const keys = items.map(item => stepKey(name, item));
+          if (name === 'transfer' && items.length && items.every(item => item.startsWith('skill:'))) keys.push('local-skill-batch|' + run.run);
+          return perform(await reserve(keys, unconfirmed), task);
         },
       };
       let result: T;

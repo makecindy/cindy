@@ -1488,6 +1488,65 @@ describe('swipe action dispatch haptics', () => {
     expect(mocks.playHaptic).not.toHaveBeenCalled();
   });
 
+  it('plays selection haptic on pin dispatch success from swipe and sheet, never on failure', async () => {
+    const active = { ...task, id: 'pin-haptic', status: 'active' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', active);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    let resolvePatch: ((value: RemoteSession) => void) | undefined;
+    let triggerWritten: (() => void) | undefined;
+    mocks.invoke.mockImplementation((
+      _host,
+      channel,
+      _args,
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        return new Promise<RemoteSession>((resolve) => {
+          triggerWritten = () => {
+            options?.preSend?.();
+            options?.onRequestWritten?.();
+          };
+          resolvePatch = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    mount();
+    await act(async () => { actions.sessionSwipeControls.onTogglePin(active); });
+    await vi.waitFor(() => expect(triggerWritten).toBeDefined());
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+    act(() => triggerWritten!());
+    expect(mocks.playHaptic.mock.calls).toEqual([['selection']]);
+    await act(async () => { resolvePatch!({ ...active, pinnedAt: '2026-12-20T00:00:00.000Z' }); });
+    expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
+
+    mocks.playHaptic.mockClear();
+    const failing = { ...task, id: 'pin-fail', status: 'active', pinnedAt: '2026-12-20T00:00:00.000Z' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', failing);
+    mocks.invoke.mockImplementation(async (_host, channel) => {
+      if (channel === 'local-db:sessions:patch-meta') throw new Error('CHANNEL_NOT_ALLOWED');
+      return [];
+    });
+    await act(async () => { actions.sessionSwipeControls.onTogglePin(failing); });
+    await vi.waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('devices.list.alert.actionFailed', 'CHANNEL_NOT_ALLOWED'));
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+    mocks.playHaptic.mockClear();
+    mocks.invoke.mockImplementation(async (
+      _host,
+      channel,
+      _args,
+      options?: { onRequestWritten?: () => void },
+    ) => {
+      options?.onRequestWritten?.();
+      return channel === 'local-db:sessions:patch-meta' ? { ...active, pinnedAt: '2026-12-20T00:00:00.000Z' } : [];
+    });
+    await act(async () => { actions.showSessionOptions(active); });
+    await act(async () => { actions.handleSessionSheetAction('pin'); });
+    await vi.waitFor(() => expect(mocks.playHaptic).toHaveBeenCalled());
+    expect(mocks.playHaptic.mock.calls).toEqual([['selection']]);
+  });
+
   it('plays commit haptic once on inbox swipe-complete dispatch across online, offline, pinned/automation, and failure paths', async () => {
     const onlineTask = { ...task, id: 'inbox-ok', status: 'active' } as RemoteSession;
     const pinnedTask = { ...task, id: 'inbox-pin', status: 'active', pinnedAt: '2026-12-01T00:00:00Z' } as RemoteSession;

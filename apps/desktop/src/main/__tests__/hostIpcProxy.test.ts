@@ -14,7 +14,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { registerEmbeddedGhostSessionFocus } from '../cindy-brain/sessionFocusIpc';
-import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
+import { createHostIpcProxy, DESKTOP_MAIN_PROCESS_CHANNELS, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
 import { buildScheduleInput, type ScheduleFormState } from '../../renderer/features/scheduler/lib/scheduleFormLogic';
 import { mapIpcErrorToI18nKey } from '../../shared/ipcError';
 import { isUnknownRunNowOutcome } from '../../renderer/features/scheduler/lib/runNowOutcome';
@@ -749,7 +749,9 @@ describe('client-mode registration', () => {
   it('admits the sender with the embedded check before any Host request', async () => {
     const { host, proxy } = fakeHost();
     expect(registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent } }))
-      .toEqual(HOST_IPC_ENTRIES.map((entry) => entry.channel));
+      .toEqual(HOST_IPC_ENTRIES.map((entry) => entry.channel).filter(channel => !DESKTOP_MAIN_PROCESS_CHANNELS.has(channel)));
+    expect(DESKTOP_MAIN_PROCESS_CHANNELS).toEqual(new Set(['device-link:settings-observation']));
+    expect(handlers.has('device-link:settings-observation')).toBe(false);
     const handler = handlers.get(ENTRY.channel)!;
     for (const kind of ['external', 'child'] as const) {
       await expect(Promise.resolve().then(() => handler(event(kind), 'parent'))).rejects.toThrow('[PERMISSION_DENIED]');

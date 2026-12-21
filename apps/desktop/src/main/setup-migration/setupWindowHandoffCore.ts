@@ -1,9 +1,38 @@
 import type { SetupSnapshot } from '@cindy/device-link';
+import { SETUP_HOST_EXECUTION_CHANNEL } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 1;
+export const SETUP_HOST_EXECUTION_VERSION = 4;
+export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
+export { SETUP_HOST_EXECUTION_CHANNEL };
+
+export const SETUP_HOST_SETTINGS_GROUPS = [
+  'agentResource', 'compaction', 'gitSafety', 'modelCatalogOverrides', 'modelPriceOverrides',
+  'modelVisibility', 'pluginEnginePrefs', 'providerOrder', 'sessionRuntimeFallback', 'silentEncryptedRetry',
+  'subagentModels',
+] as const;
+
+const HOST_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_SETTINGS_GROUPS.map(id => `settings:${id}`));
+
+export function isSetupHostSkill(item: { state: string; localTransfer?: true },
+  version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return item.state === 'ready' && (item.localTransfer === true || version >= 3);
+}
+
+export function isSetupHostSettingsKey(key: string, version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return version >= 4 && HOST_SETTINGS_KEYS.has(key);
+}
+
+export function isSetupHostSettings(item: { key: string; state: string },
+  version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return item.state === 'ready' && isSetupHostSettingsKey(item.key, version);
+}
+
+export function isSetupHostExecutionKey(key: unknown): key is string {
+  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key));
+}
 
 export type SetupHostExecutionRequest = {
   planId: string;
@@ -11,6 +40,7 @@ export type SetupHostExecutionRequest = {
   name: string;
   snapshot: SetupSnapshot;
   keys: readonly string[];
+  continues: boolean;
 };
 
 type Op = Record<string, unknown>;
@@ -26,10 +56,12 @@ export function createSetupWindowHandoff(input: {
   binding: SetupWriterBinding;
   request: SetupHostExecutionRequest;
   current(): void;
+  sameRoot(root: unknown, profile: unknown): void;
   progress(progress: SetupMigrationProgress): void;
 }) {
   const { request } = input;
-  if (request.keys.length !== 1 || !request.keys[0].startsWith('skill:')) expired();
+  if (!request.keys.length || new Set(request.keys).size !== request.keys.length ||
+      request.keys.some(key => !isSetupHostExecutionKey(key))) expired();
   let offer: string | undefined;
   let finished: SetupMigrationResult[] | undefined;
   const offered = (op: Op) => {
@@ -37,18 +69,22 @@ export function createSetupWindowHandoff(input: {
   };
   return {
     get results() { return finished; },
+    get offer() { return offer; },
     async answer(op: Op): Promise<unknown> {
       input.current();
       switch (op.action) {
         case 'capabilities':
           return { setupHostExecution: SETUP_HOST_EXECUTION_VERSION };
         case 'handoff': {
-          if (offer || op.planId !== request.planId || op.version !== SETUP_HOST_EXECUTION_VERSION) expired();
+          if (offer || op.planId !== request.planId || op.version !== SETUP_HOST_EXECUTION_VERSION ||
+              (request.keys.length > 1 && op.selection !== SETUP_HOST_EXECUTION_SELECTION)) expired();
+          input.sameRoot(op.root, op.profile);
+          input.current();
           const sealed = await input.fence.seal(input.binding, input.current);
           offer = sealed.offer;
           input.current();
           return { offer, token: sealed.token, deviceId: request.deviceId, name: request.name,
-            snapshot: request.snapshot, keys: [...request.keys] };
+            snapshot: request.snapshot, keys: [...request.keys], continues: request.continues };
         }
         case 'check':
           offered(op);

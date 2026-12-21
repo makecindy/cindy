@@ -22,6 +22,7 @@ type Options = Parameters<typeof createPersonalDiscordTransport>[1];
 type MakeRequest = Parameters<NonNullable<NonNullable<Options['gatewayOptions']>['makeRequest']>>[2];
 const TOKEN_KEY = 'discord-bot-token';
 const USER_KEY = 'discord-owner-user-id';
+const AUTOMATIC = { announce: false } as const;
 
 export interface HostDiscordPorts {
   profileDir: string;
@@ -70,9 +71,9 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   };
   let released = false;
   const connection = createSerializedConnectionLifecycle({
-    startConnection: () => { released = false; return im.init(); },
+    startConnection: () => { released = false; return im.init(AUTOMATIC); },
     beforeStopConnection: () => attached.drain(),
-    stopConnection: () => im.dispose(),
+    stopConnection: () => im.dispose(AUTOMATIC),
     onStartError: () => log.warn('Discord connection could not start'),
   });
   const assertStarted = () => {
@@ -123,7 +124,8 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     admitMember: lane => imChatMembersAllowed('discord', im.botContextId, `${lane.guildId}/${lane.channelId}`, ports.ownerRoot),
     expiredCardNotice: () => t('imBot.text.discord.expiredCardNotice'),
     ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
-    lifecycleAnnouncement: false,
+    lifecycleAnnouncementDefault: false,
+    automaticLifecycleNotices: false,
     ownerNoticeText: phase => t(`settings.discordBot.ownerNotice.${phase}`),
     gatewayOptions: {
       makeRequest: (url, init) => {
@@ -172,7 +174,10 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     return {
       status, appId, connectionId: appId ? connectionId : null,
       configured: Boolean(secrets.read(TOKEN_KEY)),
-      ...(nativeClient && { ownerUserId: validId(state.ownerUserId) ? state.ownerUserId : null }),
+      ...(nativeClient && {
+        ownerUserId: validId(state.ownerUserId) ? state.ownerUserId : null,
+        lifecycleAnnouncement: im.getLifecycleAnnouncement(),
+      }),
       ...(state.saveErrorStatus ? { saveErrorStatus: { kind: 'error', reason: 'Discord credentials were rejected' } } : {}),
     };
   };
@@ -204,10 +209,10 @@ export function createHostDiscord(ports: HostDiscordPorts) {
       return {
         identity() { check(); return im.getStatus().kind === 'connected' ? im.botContextId || null : null; },
         isBusy() { check(); return busy(); },
-        stop: () => run(async () => { released = true; await im.dispose(); }),
+        stop: () => run(async () => { released = true; await im.dispose(AUTOMATIC); }),
         start: () => run(async () => {
-          if (!released) return im.reconnect(check);
-          try { await im.initChecked(check); } catch (error) { await im.dispose(); throw error; }
+          if (!released) return im.reconnect(check, AUTOMATIC);
+          try { await im.initChecked(check, AUTOMATIC); } catch (error) { await im.dispose(AUTOMATIC); throw error; }
           released = false;
         }),
         clear: () => run(() => im.disconnect(check)),
@@ -256,7 +261,12 @@ export function createHostDiscord(ports: HostDiscordPorts) {
             return project(result, scope?.nativeClient);
           }
           case 'reconnect':
-            return project(await im.reconnect(check), scope?.nativeClient);
+            return project(await im.reconnect(check, { announce: true }), scope?.nativeClient);
+          case 'set-lifecycle-announcement': {
+            if (typeof input.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+            const ok = im.setLifecycleAnnouncement(input.enabled);
+            return { ok, lifecycleAnnouncement: im.getLifecycleAnnouncement() };
+          }
           case 'remove':
             await im.disconnect(check);
             check();
@@ -268,7 +278,8 @@ export function createHostDiscord(ports: HostDiscordPorts) {
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Discord operation');
         }
-      }, input.action === 'connect' ? null : input.action === 'set-channel-access' ? scope?.assertDelivery : undefined);
+      }, input.action === 'connect' ? null
+        : input.action === 'set-channel-access' || input.action === 'set-lifecycle-announcement' ? scope?.assertDelivery : undefined);
     },
   };
 }

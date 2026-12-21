@@ -143,7 +143,7 @@ function formatQuestionText(
   const cleanMessage = message && !GENERIC_QUESTION_COUNT_MESSAGE.test(message) ? message : undefined;
   if (title) {
     const parts: string[] = [];
-    if (singleField && cleanMessage && cleanMessage !== title) parts.push(cleanMessage);
+    if (cleanMessage && cleanMessage !== title) parts.push(cleanMessage);
     parts.push(title);
     if (description && description !== title && description !== cleanMessage) parts.push(description);
     return {
@@ -152,8 +152,9 @@ function formatQuestionText(
     };
   }
   const parts: string[] = [];
-  if (singleField && cleanMessage) parts.push(cleanMessage);
+  if (cleanMessage) parts.push(cleanMessage);
   if (description && description !== cleanMessage) parts.push(description);
+  else if (!singleField && cleanMessage && id !== cleanMessage) parts.push(id);
   return {
     header: id,
     question: parts.length > 0 ? parts.join('\n\n') : id,
@@ -355,6 +356,7 @@ function parseMultiAnswerParts(answer: string): string[] {
         return parsed.map((item) => item.trim()).filter(Boolean);
       }
     } catch {
+      return [trimmed];
     }
   }
   return [trimmed];

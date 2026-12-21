@@ -92,6 +92,7 @@ export const {
   onToolResultFullEvent,
   onInteractionMessage,
   onInteractionResolved,
+  reconcileAsyncQuestionNotPending,
   flushOrphanToolResults,
   resetTurnPersistState,
   onStandaloneTextEvent,
