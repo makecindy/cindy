@@ -2042,7 +2042,35 @@ export class AcpSession {
       this.subagents.announce(this.id, params.sessionId, update, true);
       return;
     }
-    if (this.subagents.handle(this.id, params.sessionId, update, replay) || params.sessionId !== this.id) return;
+    if (this.subagents.handle(this.id, params.sessionId, update, replay) || params.sessionId !== this.id) {
+      if (
+        !replay
+        && this.turn
+        && !this.turn.compaction
+        && this.turnChangeCapture
+        && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+      ) {
+        const toolCallId = asNonEmptyString(update.toolCallId);
+        const child = toolCallId ? this.subagents.resolveChild(params.sessionId, toolCallId) : undefined;
+        const merged = child && toolCallId ? child.translator.getToolCall(toolCallId) : undefined;
+        if (child && merged) {
+          const scopedId = child.taskId + '/' + merged.toolCallId;
+          const captureId =
+            this.reliablePathsByTool.has(scopedId)
+            || this.targetsByTool.has(scopedId)
+            || this.rejectedTools.has(scopedId)
+            || !(
+              this.reliablePathsByTool.has(merged.toolCallId)
+              || this.targetsByTool.has(merged.toolCallId)
+              || this.rejectedTools.has(merged.toolCallId)
+            )
+              ? scopedId
+              : merged.toolCallId;
+          this.captureFromToolCallUpdate({ ...merged, toolCallId: captureId });
+        }
+      }
+      return;
+    }
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
@@ -2402,6 +2430,7 @@ export class AcpSession {
     this.clearOpenToolCap();
     this.turn = turn;
     this.resetTurnChangeCaptureState();
+    this.subagents.beginTurn();
     this.backgroundPermission = null;
     this.usage = { ...this.usage, tokenUsage: 0 };
     this.generationTiming.setModel(this.model);

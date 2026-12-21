@@ -132,4 +132,43 @@ describe('SubagentBatchCard', () => {
     expect(expanded).not.toBeNull();
     expect(expanded?.querySelectorAll('[data-agent-task-status]').length).toBe(6);
   });
+
+  it('registers data-message-client-ids while collapsed, expands synchronously on focus target, and highlights the matched card', () => {
+    const items = [
+      mkItem(1, 'completed'),
+      mkItem(2, 'completed'),
+      mkItem(3, 'stopped'),
+      mkItem(4, 'failed'),
+    ];
+    const { container, rerender } = render(
+      React.createElement(SubagentBatchCard, {
+        renderItemKey: 'subagent-batch-focus',
+        batchKey: 'subagent-batch-focus',
+        items,
+        sessionId: 'session-focus',
+      }),
+    );
+
+    const root = container.querySelector('[data-subagent-batch="true"]');
+    expect(root?.getAttribute('data-message-client-ids')).toBe('sub-1 sub-2 sub-3 sub-4');
+    expect(container.querySelector('[data-message-client-id="sub-2"]')).toBeNull();
+    expect(container.querySelector('[data-message-client-ids~="sub-2"]')).toBe(root);
+
+    rerender(
+      React.createElement(SubagentBatchCard, {
+        renderItemKey: 'subagent-batch-focus',
+        batchKey: 'subagent-batch-focus',
+        items,
+        sessionId: 'session-focus',
+        focusClientId: 'sub-2',
+        focusRequestKey: '1:sub-2',
+        highlightClientId: 'sub-2',
+      }),
+    );
+
+    expect(container.querySelector('[data-subagent-batch-expanded="true"]')).not.toBeNull();
+    const targetCard = container.querySelector('[data-message-client-id="sub-2"]');
+    expect(targetCard).not.toBeNull();
+    expect(targetCard?.closest('[data-subagent-batch-highlighted="true"]')).not.toBeNull();
+  });
 });

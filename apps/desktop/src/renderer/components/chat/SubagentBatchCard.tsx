@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Bot,
@@ -25,6 +25,10 @@ import { formatCompactTokens } from '@/lib/usageFormat';
 import { cn } from '@/lib/utils';
 import { AgentTaskCard } from './AgentTaskCard';
 import {
+  CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
+  CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
+} from './chatChrome';
+import {
   renderItemEndMs,
   renderItemStartMs,
   resolveAgentTaskItemStatus,
@@ -42,6 +46,7 @@ export interface SubagentBatchCardProps {
   subagentModelByToolUseId?: ReadonlyMap<string, string>;
   focusClientId?: string | null;
   focusRequestKey?: string | null;
+  highlightClientId?: string | null;
 }
 
 type ProviderKey = 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -105,6 +110,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
   subagentModelByToolUseId,
   focusClientId,
   focusRequestKey,
+  highlightClientId,
 }: SubagentBatchCardProps) {
   const { t } = useTranslation();
   const blockId = `subagent-batch:${batchKey.startsWith('subagent-batch-') ? batchKey.slice('subagent-batch-'.length) : batchKey}`;
@@ -127,18 +133,30 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
     [items, subagentModelByToolUseId, t],
   );
 
-  const lastFocusRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!focusRequestKey || !focusClientId || lastFocusRef.current === focusRequestKey) return;
-    if (
+  const messageClientIds = useMemo(
+    () =>
+      items
+        .map((item) => item.toolCall?.clientId)
+        .filter((clientId): clientId is string => Boolean(clientId))
+        .join(' '),
+    [items],
+  );
+
+  const [appliedFocusKey, setAppliedFocusKey] = useState<string | null>(null);
+  const focusTargetsFoldedEntry = Boolean(
+    focusRequestKey &&
+      focusClientId &&
+      appliedFocusKey !== focusRequestKey &&
       entries.some(
         (entry) => entry.item.toolCall?.clientId === focusClientId && entry.status !== 'failed',
-      )
-    ) {
-      lastFocusRef.current = focusRequestKey;
-      setExpanded(true);
-    }
-  }, [entries, focusClientId, focusRequestKey, setExpanded]);
+      ),
+  );
+  const effectiveExpanded = expanded || focusTargetsFoldedEntry;
+  useLayoutEffect(() => {
+    if (!focusTargetsFoldedEntry || !focusRequestKey) return;
+    setAppliedFocusKey(focusRequestKey);
+    setExpanded(true);
+  }, [focusTargetsFoldedEntry, focusRequestKey, setExpanded]);
 
   const counts = useMemo(() => {
     let completed = 0;
@@ -265,6 +283,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
     <div
       data-render-item-key={renderItemKey}
       data-subagent-batch="true"
+      data-message-client-ids={messageClientIds || undefined}
       className="flex w-full flex-col gap-1.5"
     >
       <div
@@ -320,7 +339,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
               type="button"
               onClick={toggle}
               data-subagent-batch-toggle="true"
-              aria-expanded={expanded}
+              aria-expanded={effectiveExpanded}
               className={cn(
                 'inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2 py-0.5 text-11 font-medium leading-[1.454545] text-[var(--text-secondary)]',
                 'transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
@@ -328,14 +347,14 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
               )}
             >
               <span>
-                {t(expanded ? 'chat.agentTask.batch.collapseAll' : 'chat.agentTask.batch.expandAll')}
+                {t(effectiveExpanded ? 'chat.agentTask.batch.collapseAll' : 'chat.agentTask.batch.expandAll')}
               </span>
               <ChevronRight
                 size={12}
                 aria-hidden="true"
                 className={cn(
                   'transition-transform duration-[var(--motion-fast,150ms)] motion-reduce:transition-none',
-                  expanded && 'rotate-90',
+                  effectiveExpanded && 'rotate-90',
                 )}
               />
             </button>
@@ -357,7 +376,7 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
           </div>
         </div>
 
-        {!expanded && (
+        {!effectiveExpanded && (
           <div
             data-subagent-batch-chips="true"
             className="mt-2 flex flex-wrap items-center gap-1.5 pl-7"
@@ -395,54 +414,82 @@ export const SubagentBatchCard = memo(function SubagentBatchCard({
           </div>
         )}
 
-        <Collapse open={expanded}>
+        <Collapse open={effectiveExpanded}>
           <div
             data-subagent-batch-expanded="true"
             className="mt-2 flex flex-col gap-1.5 pl-2"
           >
-            {entries.map((entry) => (
-              <AgentTaskCard
-                key={entry.item.key}
-                toolCall={entry.item.toolCall}
-                update={entry.item.update}
-                result={entry.item.result}
-                persistedStatus={entry.item.persistedStatus}
-                durableStatus={entry.item.durableStatus}
-                sessionAgentKind={sessionAgentKind}
-                {...(sessionId ? { sessionId } : {})}
-                subagentModel={
-                  entry.item.toolCall?.toolUseId
-                    ? subagentModelByToolUseId?.get(entry.item.toolCall.toolUseId)
-                    : undefined
-                }
-              />
-            ))}
+            {entries.map((entry) => {
+              const highlighted = Boolean(
+                highlightClientId && entry.item.toolCall?.clientId === highlightClientId,
+              );
+              return (
+                <div
+                  key={entry.item.key}
+                  data-subagent-batch-highlighted={highlighted ? 'true' : undefined}
+                  className={cn(
+                    'rounded-xl',
+                    CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
+                    highlighted && CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
+                  )}
+                >
+                  <AgentTaskCard
+                    toolCall={entry.item.toolCall}
+                    update={entry.item.update}
+                    result={entry.item.result}
+                    persistedStatus={entry.item.persistedStatus}
+                    durableStatus={entry.item.durableStatus}
+                    sessionAgentKind={sessionAgentKind}
+                    {...(sessionId ? { sessionId } : {})}
+                    subagentModel={
+                      entry.item.toolCall?.toolUseId
+                        ? subagentModelByToolUseId?.get(entry.item.toolCall.toolUseId)
+                        : undefined
+                    }
+                  />
+                </div>
+              );
+            })}
           </div>
         </Collapse>
       </div>
 
-      {!expanded && failedEntries.length > 0 && (
+      {!effectiveExpanded && failedEntries.length > 0 && (
         <div
           data-subagent-batch-failed-surfaced="true"
           className="flex flex-col gap-1.5"
         >
-          {failedEntries.map((entry) => (
-            <AgentTaskCard
-              key={entry.item.key}
-              toolCall={entry.item.toolCall}
-              update={entry.item.update}
-              result={entry.item.result}
-              persistedStatus={entry.item.persistedStatus}
-              durableStatus={entry.item.durableStatus}
-              sessionAgentKind={sessionAgentKind}
-              {...(sessionId ? { sessionId } : {})}
-              subagentModel={
-                entry.item.toolCall?.toolUseId
-                  ? subagentModelByToolUseId?.get(entry.item.toolCall.toolUseId)
-                  : undefined
-              }
-            />
-          ))}
+          {failedEntries.map((entry) => {
+            const highlighted = Boolean(
+              highlightClientId && entry.item.toolCall?.clientId === highlightClientId,
+            );
+            return (
+              <div
+                key={entry.item.key}
+                data-subagent-batch-highlighted={highlighted ? 'true' : undefined}
+                className={cn(
+                  'rounded-xl',
+                  CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
+                  highlighted && CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
+                )}
+              >
+                <AgentTaskCard
+                  toolCall={entry.item.toolCall}
+                  update={entry.item.update}
+                  result={entry.item.result}
+                  persistedStatus={entry.item.persistedStatus}
+                  durableStatus={entry.item.durableStatus}
+                  sessionAgentKind={sessionAgentKind}
+                  {...(sessionId ? { sessionId } : {})}
+                  subagentModel={
+                    entry.item.toolCall?.toolUseId
+                      ? subagentModelByToolUseId?.get(entry.item.toolCall.toolUseId)
+                      : undefined
+                  }
+                />
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

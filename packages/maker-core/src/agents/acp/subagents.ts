@@ -35,6 +35,7 @@ interface Child {
   recentActivities: SubagentRecentActivity[];
   lastSubagentMessage?: string;
   wireBridged?: boolean;
+  finishPendingAfterTurn?: boolean;
   cwd?: string;
   directories?: string[];
   confirmedRunning?: boolean;
@@ -138,6 +139,12 @@ export class AcpSubagents {
 
   get hasRunningChild(): boolean {
     return Array.from(this.children.values()).some((child) => child.confirmedRunning);
+  }
+
+  beginTurn() {
+    for (const child of this.children.values()) {
+      child.finishPendingAfterTurn = false;
+    }
   }
 
   private buildUsage(child: Child, kind: 'spawn' | 'progress' | 'terminal') {
@@ -251,6 +258,13 @@ export class AcpSubagents {
       child.directories = Array.isArray(update.additionalDirectories)
         ? update.additionalDirectories.filter((value): value is string => typeof value === 'string')
         : undefined;
+    const state = asRecord(update.state);
+    if (!replay && wasTerminal && (state.state === 'running' || state.state === 'requires_action')) {
+      child.summary = undefined;
+      child.lastSubagentMessage = undefined;
+      child.startedAt = Date.now();
+      child.reportedDurationMs = undefined;
+    }
     this.applyMetadata(child, update);
     if (replay) return;
     if (first)
@@ -268,7 +282,6 @@ export class AcpSubagents {
           },
         },
       ]);
-    const state = asRecord(update.state);
     if ('state' in update) {
       child.confirmedRunning = state.state === 'running' || state.state === 'requires_action';
       if (state.state === 'requires_action') child.reportedActivity = 'requires_action';
@@ -285,10 +298,6 @@ export class AcpSubagents {
         child.summary = clipText(child.lastSubagentMessage, MAX_SUMMARY_CHARS);
       }
     } else if (state.state === 'running' || state.state === 'requires_action') {
-      if (wasTerminal) {
-        child.startedAt = Date.now();
-        child.reportedDurationMs = undefined;
-      }
       child.status = 'running';
     }
     this.update(child, first || child.status === 'running' ? 'spawn' : 'terminal');
@@ -375,6 +384,7 @@ export class AcpSubagents {
             for (const child of this.children.values()) {
               if (!child.wireBridged || child.status !== 'running') continue;
               if (pendingKill.action === 'kill_all' || pendingKill.ids.includes(child.id)) {
+                child.finishPendingAfterTurn = false;
                 this.announce(root, root, {
                   sessionUpdate: 'subagent_update',
                   sessionId: child.id,
@@ -409,11 +419,15 @@ export class AcpSubagents {
       child = this.children.get(childId);
       if (child) child.wireBridged = true;
     } else if (child.wireBridged && !child.confirmedRunning && !replay) {
-      this.announce(root, root, {
-        sessionUpdate: 'subagent_update',
-        sessionId: childId,
-        state: { state: 'running' },
-      });
+      const isExistingTool = Boolean(toolCallId && child.translator.getToolCall(toolCallId));
+      const isTerminalStatus = status === 'completed' || status === 'failed';
+      if (!isExistingTool && !isTerminalStatus) {
+        this.announce(root, root, {
+          sessionUpdate: 'subagent_update',
+          sessionId: childId,
+          state: { state: 'running' },
+        });
+      }
     }
     if (!child) return false;
     if (replay) return true;
@@ -422,6 +436,9 @@ export class AcpSubagents {
 
   handle(root: string, owner: string, update: AcpRecord, replay = false) {
     if (update.sessionUpdate === 'subagent_update') {
+      const targetId = asNonEmptyString(update.sessionId);
+      const existing = targetId ? this.children.get(targetId) : undefined;
+      if (existing) existing.finishPendingAfterTurn = false;
       this.announce(root, owner, update, replay);
       return true;
     }
@@ -553,12 +570,29 @@ export class AcpSubagents {
       }
     }
     this.write(child, entries);
+    if (
+      child.wireBridged
+      && child.finishPendingAfterTurn
+      && child.confirmedRunning
+      && child.translator.openToolCount() === 0
+      && events.some((event) => event.type === 'tool_result_full')
+    ) {
+      this.announce(child.parent, child.parent, {
+        sessionUpdate: 'subagent_update',
+        sessionId: child.id,
+        state: { state: 'idle', stopReason: 'end_turn' },
+      });
+    }
   }
 
   finishTurn(root: string, stopReason: 'end_turn' | 'cancelled' | 'error') {
     for (const child of this.children.values()) {
       if (!child.wireBridged || !child.confirmedRunning) continue;
-      if (stopReason === 'end_turn' && child.translator.openToolCount() > 0) continue;
+      if (stopReason === 'end_turn' && child.translator.openToolCount() > 0) {
+        child.finishPendingAfterTurn = true;
+        continue;
+      }
+      child.finishPendingAfterTurn = false;
       if (stopReason !== 'end_turn' && child.translator.openToolCount() > 0) {
         this.tools(child, child.translator.settleOpenTools('interrupted'));
       }

@@ -21,6 +21,7 @@ import { LIBRARY_READ_ROOT } from '../shared/library-native-read.js';
 import { normalizeAcpToolCallForAutoReview, resolveAcpMcpApprovalTarget } from './auto-review.js';
 import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTransportClosed } from './line-transport.js';
 import {
+  ACP_BACKGROUND_QUIET_MS,
   ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
   AcpActionRequiredError,
@@ -518,6 +519,233 @@ describe('openAcpSession handshake', () => {
       toolPhase: 'end',
       content: 'file contents',
     }));
+  });
+
+  it('preserves turnChangeCapture when AGY wire-bridged child tools mutate files without request_permission', async () => {
+    const beforeKnownFileWrite = vi.fn(async () => {});
+    const recordKnownFilePreimage = vi.fn(async () => {});
+    const noteOpaqueWrite = vi.fn();
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      captureSessionId: 'biz-subagent-capture',
+      turnChangeCapture: { beforeKnownFileWrite, recordKnownFilePreimage, noteOpaqueWrite },
+    });
+    const childUuid = 'aaaaaaaa-1111-2222-3333-444444444444';
+
+    session.send({ type: 'user', content: 'delegate file changes' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_write',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Writer', Prompt: 'Write files' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_create`,
+      title: 'Write',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_create`,
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/created.ts', oldText: null, newText: 'export const x = 1;\n' }],
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_modify`,
+      title: 'Edit',
+      kind: 'edit',
+      status: 'in_progress',
+      rawInput: { file_path: 'src/existing.ts' },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_modify`,
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/existing.ts', oldText: 'old\n', newText: 'new\n' }],
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    expect(recordKnownFilePreimage).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'biz-subagent-capture',
+      provider: 'acp',
+      targetPath: expect.stringMatching(/src\/created\.ts$/),
+      beforeExists: false,
+      beforeText: '',
+    }));
+    expect(noteOpaqueWrite).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'biz-subagent-capture',
+      provider: 'acp',
+    }));
+  });
+
+  it('keeps killed AGY wire-bridged child stopped when its cancelled tool reports trailing failure', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const killedUuid = 'bbbbbbbb-1111-2222-3333-444444444444';
+
+    session.send({ type: 'user', content: 'start and stop worker' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_kill',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Stopped Worker', Prompt: 'Run build' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${killedUuid}:call_exec`,
+      title: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm build' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_manage_kill',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [killedUuid] },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${killedUuid}:call_exec`,
+      status: 'failed',
+      rawOutput: 'aborted by kill',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    const workerUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Stopped Worker');
+    expect(workerUpdates.map(u => u.status)).toEqual(['running', 'running', 'stopped', 'stopped']);
+  });
+
+  it('settles a cross-turn AGY wire-bridged child when its background tools finish after end_turn', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const bgUuid = 'cccccccc-1111-2222-3333-444444444444';
+
+    session.send({ type: 'user', content: 'start background researcher' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_bg',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Background Researcher', Prompt: 'Scan repo' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${bgUuid}:call_scan`,
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { Path: '/repo/README.md' },
+      status: 'in_progress',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${bgUuid}:call_scan`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'scan result' } }],
+    });
+
+    await vi.waitFor(() => {
+      const bgUpdates = events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === 'Background Researcher');
+      expect(bgUpdates.at(-1)).toMatchObject({
+        provider: 'acp',
+        status: 'completed',
+      });
+    });
+    const bgTaskId = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .find(u => u.title === 'Background Researcher')?.taskId;
+    await vi.waitFor(() =>
+      expect(events.some(event => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === bgTaskId)).toBe(true),
+    );
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+  });
+
+  it('clears previous-run cached summary when a child session resumes and finishes without an explicit summary', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-reused',
+      title: 'Reused Worker',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'First round conclusion' },
+    }, 'child-reused');
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-reused',
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-reused',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Second round conclusion' },
+    }, 'child-reused');
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-reused',
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+
+    await session.close();
+    await ended;
+
+    const updates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Reused Worker');
+    const results = events
+      .filter(event => event.type === 'tool_result_full')
+      .map(event => event.data as AcpRecord);
+    expect(updates.at(-1)?.summary).toBe('Second round conclusion');
+    expect(results.map(r => r.fullText)).toEqual(['First round conclusion', 'Second round conclusion']);
   });
 
   it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {

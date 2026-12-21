@@ -7403,6 +7403,7 @@ export function MessageStream({
                           subagentModelByToolUseId={subagentModelByToolUseId}
                           focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
                           focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
+                          highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
                         />
                       );
                       return botReplyColumnSpacer
