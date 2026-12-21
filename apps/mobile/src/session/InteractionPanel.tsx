@@ -1194,9 +1194,9 @@ function PermissionEvidence({
   const { colors } = useTheme();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const fields = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const facts = Object.entries(fields).filter((entry): entry is [string, string] =>
-    typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0]));
-  const fullDetails = Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code;
+  const facts = useMemo(() => Object.entries(fields).filter((entry): entry is [string, string] =>
+    typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0])), [input]);
+  const fullDetails = useMemo(() => (Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code), [input, presentation.code]);
   if (companion) {
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));
     const primary = facts.find(([name]) => name === primaryKey)?.[1] ?? null;

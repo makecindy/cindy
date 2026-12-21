@@ -750,3 +750,28 @@ it('merges cloud companion hits into searchConversations and searchCompanionHist
     db.close();
   }
 });
+
+it('removes a bound remote Worker before applying the search result limit', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  const remoteLead = { leadDeviceId: 'lead-device', leadSessionId: 'lead', workerLabel: 'developer' };
+  try {
+    db.prepare('INSERT INTO sessions (id, title, status, created_at, updated_at, orca_remote_lead) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('entity', 'needle', 'active', 2, 2, JSON.stringify(remoteLead));
+    db.prepare('INSERT INTO sessions (id, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('ordinary', 'needle', 'active', 1, 1);
+    const request = { query: 'needle', limit: 1, sortBy: 'activityDesc' as const };
+    const search = async (status: 'active' | 'all') =>
+      (await searchConversations({ ...request, filters: { status } })).results.map(item => item.session.id);
+    expect(await search('all')).toEqual(['ordinary']);
+    db.prepare('UPDATE sessions SET orca_remote_lead = ? WHERE id = ?')
+      .run(JSON.stringify({ ...remoteLead, releasedAt: 3, runtimeClosed: true }), 'entity');
+    expect(await search('active')).toEqual(['ordinary']);
+    expect(await search('all')).toEqual(['entity']);
+    db.prepare('UPDATE sessions SET orca_remote_lead = NULL WHERE id = ?').run('entity');
+    expect(await search('active')).toEqual(['entity']);
+  } finally {
+    db.close();
+  }
+});
