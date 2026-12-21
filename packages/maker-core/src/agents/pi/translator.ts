@@ -873,9 +873,9 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
   };
 }
 
-function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string }): void {
+function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string; sdkError?: string }): void {
   if (error.reason !== CONTEXT_OVERFLOW_REASON) return;
-  const measured = llamaContextSizeRejection(error.message);
+  const measured = llamaContextSizeRejection(error.sdkError ?? error.message);
   if (!measured) return;
   ctx.contextTokens = measured.promptTokens;
   ctx.contextWindow = measured.contextWindow;

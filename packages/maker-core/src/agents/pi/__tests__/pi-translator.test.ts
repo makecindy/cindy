@@ -1547,6 +1547,25 @@ describe('pi translator', () => {
     });
   });
 
+  it('updates Pi context from structured llama.cpp fields preserved in sdkError', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    ctx.contextWindow = 40960;
+    ctx.contextTokens = 33375;
+    const { queue, events } = makeQueue();
+    const rejection = JSON.stringify({
+      error: { type: 'exceed_context_size_error', n_prompt_tokens: 47011, n_ctx: 40960, message: 'input rejected' },
+    });
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error', errorMessage: '400 ' + rejection,
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+
+    expect(events.filter(e => e.type === 'status').at(-1)?.data)
+      .toMatchObject({ contextTokens: 47011, contextWindow: 40960 });
+    expect(ctx.turnInput).toBe(0);
+  });
   it('updates the current Pi context from a llama.cpp rejection without adding billed usage', () => {
     const ctx = createPiTranslateContext(noopLogger);
     ctx.contextWindow = 40960;
