@@ -89,6 +89,7 @@ function restrictedExporter(input: Snapshot) {
 }
 
 interface Snapshot {
+  move?: { autoContinue: boolean };
   handoffId: string;
   db: DbClient;
   member: SourceSession;
@@ -124,9 +125,10 @@ export async function captureTaskSnapshot(input: Snapshot) {
       if (result.status !== 'ok' || result.fidelity !== 'db-only' || result.missingTranscripts.length ||
           result.mediaMissing || result.mediaDropped || result.orcaWorkers || result.unpackedBytes > maxSession) unsupported();
       current();
-      const manifest = Buffer.from(JSON.stringify({ ...captured.description, contextBytes: result.unpackedBytes }));
+      const manifest = Buffer.from(JSON.stringify({ ...captured.description,
+        ...(input.move && { move: { autoContinue: input.move.autoContinue } }), contextBytes: result.unpackedBytes }));
       if (manifest.length > 8 * 1024 ** 2) unsupported();
-      readPeerWorkspace(manifest, false, input.handoffId);
+      readPeerWorkspace(manifest, !!input.move, input.handoffId);
       const session = await readOwned(result.filePath, maxSession, current);
       const { workspace } = captured;
       const confirm = async () => {

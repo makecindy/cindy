@@ -4,6 +4,9 @@
   "botImConnection:reset-lane": "34a8fffa12597a55",
   "discordBot:set-lifecycle-announcement": "7c09812ba6154516",
   "feishuBot:set-lifecycle-announcement": "c26aff701c639e26",
+  "maker:im-chat-settings:list": "814531c3b2a39c48",
+  "maker:im-chat-settings:resume-members": "6785d982de05a53f",
+  "maker:im-chat-settings:set": "7dbc6912e0e74d39",
   "telegramBot:set-behavior": "3181096f8e7eff10",
   "telegramBot:set-group-activation": "8efe29ebe5bcfcaf",
   "telegramBot:set-persona": "7dac0a48ecab89a8"
