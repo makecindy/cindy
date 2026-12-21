@@ -205,7 +205,7 @@ class ChatConnectionService : Service() {
       markPaused = { prefs.edit().putBoolean("paused", true).apply() },
       clearState = { clear() },
       stopCleanly = { stopSelfCleanly(startId) },
-      startRefresh = { handler.removeCallbacks(refresh); handler.post(refresh) },
+      startRefresh = { running = true; handler.removeCallbacks(refresh); handler.post(refresh) },
     )
     return START_NOT_STICKY
   }

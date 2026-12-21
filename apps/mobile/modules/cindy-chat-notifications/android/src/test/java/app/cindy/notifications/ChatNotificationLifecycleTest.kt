@@ -77,17 +77,30 @@ class ChatNotificationLifecycleTest {
   @Test
   fun activeStartPromotesForegroundAndStartsRefresh() {
     val events = mutableListOf<String>()
+    var running = false
+    handleChatServiceStart(
+      isStopAction = false,
+      hasConfig = true,
+      isPaused = false,
+      promoteForeground = { events.add("promote-fail"); false },
+      markPaused = { events.add("pause") },
+      clearState = { running = false; events.add("clear") },
+      stopCleanly = { events.add("stop") },
+      startRefresh = { running = true; events.add("refresh") },
+    )
+    assertFalse(running)
     handleChatServiceStart(
       isStopAction = false,
       hasConfig = true,
       isPaused = false,
       promoteForeground = { events.add("promote"); true },
       markPaused = { events.add("pause") },
-      clearState = { events.add("clear") },
+      clearState = { running = false; events.add("clear") },
       stopCleanly = { events.add("stop") },
-      startRefresh = { events.add("refresh") },
+      startRefresh = { running = true; events.add("refresh") },
     )
-    assertEquals(listOf("promote", "refresh"), events)
+    assertTrue(running)
+    assertEquals(listOf("promote-fail", "clear", "stop", "promote", "refresh"), events)
   }
 
   @Test
