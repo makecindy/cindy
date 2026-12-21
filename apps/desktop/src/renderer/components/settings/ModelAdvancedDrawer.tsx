@@ -162,18 +162,19 @@ interface Props {
   paymentRequired: boolean;
 }
 
-function BoundByokEngineSupport({ provider, modelId }: { provider: ProviderView; modelId: string }) {
+function BoundByokEngineSupport({ provider, modelId, locked }: { provider: ProviderView; modelId: string; locked: boolean }) {
   const { t } = useTranslation();
   const engines = usePluginEngines();
-  const ready = provider.connected && !provider.suspended &&
+  const ready = !locked && provider.connected && !provider.suspended &&
     provider.byokPluginInstallState !== 'confirmation-required'
     ? matchingHostRoutedPluginHarnesses(engines, { providerId: provider.id, modelId, capabilities: {} }, null, provider)
       .find(engine => engine.boundByokModels !== undefined)
     : undefined;
-  const unavailable = ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
+  const unavailable = locked || ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
   const engine = ready ?? unavailable;
   const name = engine?.name || provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName');
-  const reason = ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
+  const reason = locked ? t('newChat.modelSelector.upstreamApplication.pluginSettingsLocked')
+    : ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
   return (
     <div role="group" aria-label={name} className="border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -403,10 +404,12 @@ export function ModelAdvancedDrawer({
     void ctx.reset();
   }, [ctx, defaultWindow, localConfigurationBlocked]);
 
-  const boundModelId = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
+  const boundModel = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
     ? provider.byokPluginModels?.find(model => model.id === row.id ||
-      row.avail.some(agent => row.byAgent[agent]?.id === model.id))?.id
+      row.avail.some(agent => row.byAgent[agent]?.id === model.id))
     : undefined;
+  const boundModelId = boundModel?.id;
+  const boundModelLocked = boundModel?.upstreamAccess?.state === 'requires_application';
 
   const referencePricing = (model: CatalogModel, agent: AgentKind | null) => {
     const isPlanModel = Boolean(agent && subscriptionPlanModelDetails(provider, agent, model));
@@ -546,7 +549,7 @@ export function ModelAdvancedDrawer({
               left={(
                 <Section id={providersSettings.modelEngines.targetId} title={t(providersSettings.modelEngines.titleKey)}
                   hint={t(providersSettings.modelEngines.descriptionKey)}>
-                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} />
+                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} locked={boundModelLocked} />
                 </Section>
               )}
               right={(
@@ -946,7 +949,7 @@ export function ModelAdvancedDrawer({
                           </div>
                         );
                       })}
-                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} />}
+                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} locked={boundModelLocked} />}
                       {visibilityCustomized && !paymentRequired && selectionAvailable && (
                         <ResetGroupButton
                           onClick={async () => {

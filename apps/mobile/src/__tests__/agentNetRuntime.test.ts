@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { AppState } from 'react-native';
-import { DeviceLinkRegistrationRemovedError, RoutedDeviceLinkClient, sharedTaskHostPeer } from '@cindy/device-link';
+import { DeviceLinkRegistrationRemovedError, PROTOCOL_VERSION, RoutedDeviceLinkClient, sharedTaskHostPeer, type Envelope } from '@cindy/device-link';
+import { AgentNetSessionLinks, routeSessionPeers } from '@cindy/agent-net/portable';
+import { ensureOnlineForRequest } from '@/device-link/connectReady';
 import { createPrivateNetwork, generateIdentity, verifyCertificate } from '../../../../packages/agent-net-relay/src/index.js';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { parseAttachmentOssRef } from '@/session/attachmentOssRef';
@@ -377,6 +379,77 @@ it.each([false, true])('handles an ordinary peer missing a certificate without d
   } else {
     expect(parseAttachmentOssRef((await work).path)?.ossKey).toBe('legacy-note');
     expect(apiFetch).toHaveBeenCalledOnce(); expect(put).toHaveBeenCalledOnce();
+  }
+});
+
+it('sends the first handshake once on the ready primary when the live directory recognizes the target', async () => {
+  vi.useFakeTimers();
+  fake.enabled = true;
+  const known = new Set<string>();
+  const socket = () => Object.assign(new EventEmitter(), {
+    send: vi.fn((_text: string) => {}), close: vi.fn(), bufferedAmount: 0,
+  });
+  const primary = Object.assign(socket(), {
+    knowsPeer: (id: string) => known.has(id), supports: (id: string) => known.has(id),
+    restrictPeers: vi.fn(), pathTo: () => null,
+  });
+  const legacy = socket();
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
+    newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  fake.open.mockResolvedValue(primary);
+  const options = {
+    getWsUrl: () => 'wss://relay.example.test', getToken: async () => 'unit-marker',
+    getHello: () => ({ deviceName: 'Phone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+  };
+  const routed = new RoutedDeviceLinkClient({ ...options, createWebSocket: () => primary }, undefined, {
+    active: () => true, useForPeer: mobileAgentNetShouldUseLegacyPeer, probeForPeer: mobileAgentNetShouldProbeLegacyPeer,
+    options: { ...options, createWebSocket: () => legacy },
+  });
+  const client = routeSessionPeers(routed, new AgentNetSessionLinks({
+    session: () => null, connectionEpoch: peer => routed.connectionFor(peer).getConnectionEpoch(),
+    selfDeviceId: () => routed.getSelfDeviceId(), log: options.logger,
+  }));
+  const ack = (connection: typeof legacy) => {
+    connection.emit('open');
+    connection.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack',
+      payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: 'phone', userId: 'unit-media-owner', capabilities: [] } }));
+  };
+  const opens = (connection: typeof legacy) => connection.send.mock.calls
+    .map(([text]) => JSON.parse(text) as Envelope).filter(frame => frame.kind === 'link-open');
+  try {
+    await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
+    const directory: PortableSocketOptions = fake.open.mock.lastCall![0];
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    ack(primary);
+    expect(client.connectionFor('pc')).toBe(routed.legacyConnection());
+    const opened = ensureOnlineForRequest(client, 'pc').then(() => client.openLink('pc', {}));
+    const publish = (deviceId: string) => {
+      known.add(deviceId);
+      directory.onDirectory?.([...known].map(id => ({
+        certificate: { deviceId: id }, online: true, remoteControlEnabled: true,
+      })) as Parameters<NonNullable<PortableSocketOptions['onDirectory']>>[0]);
+    };
+    publish('other');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(opens(primary)).toHaveLength(0);
+    publish('pc');
+    expect(client.connectionFor('pc')).toBe(client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opens(primary)).toHaveLength(1);
+    primary.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, kind: 'link-accept', id: opens(primary)[0].id,
+      src: 'pc', payload: { appVersion: '1', allowlistHash: 'unit' } }));
+    await expect(opened).resolves.toMatchObject({ allowlistHash: 'unit' });
+    ack(legacy);
+    publish('pc');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(opens(primary)).toHaveLength(1);
+    expect(opens(legacy)).toHaveLength(0);
+  } finally {
+    client.stop();
+    stopMobileAgentNetRuntime();
+    vi.useRealTimers();
   }
 });
 

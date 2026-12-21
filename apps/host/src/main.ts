@@ -58,7 +58,11 @@ import {
   type AttachedHostRemoteDaemonBridge,
 } from './remote-daemon-bridge.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
-import { assembleHostMaintenanceDrain, type MaintenanceHolderRetirer } from './assembly/maintenance-drain.js';
+import type { MaintenanceHolderRetirer } from './assembly/maintenance-drain.js';
+import {
+  assembleWorkspaceMaintenanceSupervision,
+  bootWorkspaceMaintenanceSupervision,
+} from './assembly/workspace-maintenance-supervision.js';
 import { createHostRelaunchActivity } from './relaunch-activity.js';
 import { describeRelaunchTurns } from '../../desktop/src/main/relaunchTurnFacts.js';
 import {
@@ -752,6 +756,7 @@ const managedPhase = process.argv.some(arg => arg.startsWith('--managed-handover
 const cutoverStartup = managedPhase && process.platform === 'win32'
   ? await captureCutoverStartup(profileDir, true, { enabled: true })
   : await captureCutoverStartup(profileDir, process.argv.includes('--handover-to-host'));
+const maintenanceBootstrap = await bootWorkspaceMaintenanceSupervision();
 mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 const serviceLease = acquireHostServiceLease(profileDir);
 if (!serviceLease.held) throw new Error(`Cindy Host profile is busy (${serviceLease.reason}). Use status or stop for this profile.`);
@@ -774,7 +779,7 @@ if (managedPhase === 'preflight') {
 cutoverSignal = profileOccupancy.signal;
 initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });
 setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');
-const instanceId = randomUUID();
+const instanceId = maintenanceBootstrap.instanceId;
 let closeCutoverSocket: (() => void) | undefined;
 let removeEndpoint: (() => void) | undefined;
 const releaseService = () => {
@@ -1442,6 +1447,7 @@ function openHostOwnerDatabase(ownerId: string) {
     drizzleDir: process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || layout.drizzleDir,
     sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim()
       || layout.sqliteVecPath,
+    ...maintenanceSupervision.openDatabasePorts(ownerId),
   });
 }
 async function ensureRuntime(ownerId: string): Promise<void> {
@@ -2632,7 +2638,14 @@ function projectWorktreeProtected(id: string) {
     || fileConfirmation.pendingSnapshots(id).length > 0 || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0;
 }
 
-const { maintenance, lifecycle: maintenanceLifecycle } = assembleHostMaintenanceDrain({
+const { maintenance, lifecycle: maintenanceLifecycle, supervision: maintenanceSupervision } = assembleWorkspaceMaintenanceSupervision({
+  supervision: {
+    bootstrap: maintenanceBootstrap,
+    profileDir,
+    readOwnerStamp: () => readSessionOwnerStamp(),
+    isAuthClosed: () => authClosed,
+    stopThisInstance: () => stop(),
+  },
   readScope: () => ({
     ownerStamp: getActiveDataOwnerPushStamp(),
     sessionMode: getActiveAppSession().mode,
@@ -4002,6 +4015,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   hostProviderSettings, hostSessionStop, hostTaskSummary, hostWriteRefusal, inputQueue,
   peerInbox: () => hostPeerInbox?.inbox() ?? null,
   insertSessionMessage, interactionBroker, isHostCompanionModelVisible, layout, listProviders,
+  maintenanceBridge: maintenanceSupervision.bridge,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
   messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
@@ -5429,8 +5443,8 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
 }) : null;
 
 const service = createHostService(serverDeps);
-const windowKey = createHostWindowKeyBinding(await receiveHostWindowKey(instanceId));
-const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey: windowKey.read,
+const windowKey = createHostWindowKeyBinding(maintenanceSupervision.nativeWindowKey(await receiveHostWindowKey(instanceId)));
+const server = createHostServer({ ...serverDeps, service, nativeWindowPublicKey: windowKey.read, ...maintenanceSupervision.serverHooks(),
   bindNativeWindowKey: (key: KeyObject) => windowKey.bind(key),
   platformClient: () => platformClient, declareStartupResume,
   regionalHandover: hostRegionalIm.attachServer(instanceId, windowKey),
