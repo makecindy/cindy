@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { parsePeerAttachmentRef, parseTaskMigrationRequest, type MigrationFiles } from '@cindy/device-link';
 import { copyDigest } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
+import { maxRepository } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
 import { TaskCopyPeerDiscardError } from '../../device-link/taskCopyPeerAttachmentCore.js';
 import type { OutgoingCopy, TaskSettlement } from './taskSendCore.js';
 
@@ -17,6 +18,7 @@ function checksumFor(record: OutgoingCopy, owner: string, progress: Progress) {
     owner, record.sourceDeviceId, record.targetDeviceId, record.sessionId, record.id, record.workingDir,
     record.peerCopyDigest, progress.files, progress.next, progress.outcome,
     ...(record.move ? [record.peerMove, record.autoContinue] : []),
+    ...(record.peerGit !== undefined ? [record.peerGit] : []),
   ])).digest('hex');
 }
 
@@ -42,6 +44,10 @@ function checkManifest(record: PendingCopy, owner: string) {
       record.targetSessionId !== record.id || !Number.isSafeInteger(next) || next < 0 ||
       (outcome !== undefined && outcome !== 'complete' && outcome !== 'cancelled') || (next && !outcome) ||
       checksum !== checksumFor(record, owner, pending)) invalid();
+  const git = record.peerGit;
+  if (git !== undefined && (!record.move || !git || typeof git !== 'object' || Object.keys(git).length !== 3 ||
+      ![git.stamp, git.recovery].every(value => /^[a-f0-9]{64}$/.test(value ?? '')) || typeof git.database !== 'string' ||
+      (!Array.isArray(files) && !files.repository))) invalid();
   const tickets = new Set<string>();
   const take = (ref: string, sha256?: string, size?: number) => {
     const peer = parsePeerAttachmentRef(ref);
@@ -58,10 +64,11 @@ function checkManifest(record: PendingCopy, owner: string) {
   const receive = parseTaskMigrationRequest({
     action: 'receive', id: record.id, sourceSessionId: record.sessionId, targetProject: record.targetProject, files,
   });
-  if (receive.action !== 'receive' || copyDigest(receive) !== record.peerCopyDigest || Object.keys(files).length !== 3 ||
+  if (receive.action !== 'receive' || copyDigest(receive) !== record.peerCopyDigest ||
+      Object.keys(files).length !== (files.repository ? 4 : 3) || (files.repository && (!git || files.repository.size > maxRepository)) ||
       files.session.size > 32 * 1024 ** 2 || files.workspace.size > 72 * 1024 ** 2 || files.manifest.size > 8 * 1024 ** 2) invalid();
   const refs: string[] = [];
-  for (const file of [files.session, files.workspace, files.manifest]) {
+  for (const file of [files.session, files.workspace, files.manifest, ...(files.repository ? [files.repository] : [])]) {
     const parts = 'parts' in file ? file.parts : [file];
     if (parts.length > 256) invalid();
     for (const part of parts) refs.push(take(part.ref, part.sha256, part.size));

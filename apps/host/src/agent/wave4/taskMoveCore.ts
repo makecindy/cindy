@@ -3,6 +3,9 @@ import { hasOfficialBoundTask } from '../../../../desktop/src/main/hook-control/
 import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbClient.js';
 import { writeMessageRow } from '../../../../desktop/src/main/localDb/messageWrite.js';
 import type { SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
+import {
+  captureTaskRepository, verifyTaskRepository, type RepositoryProof,
+} from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import type { OutgoingCopy } from './taskSendCore.js';
 import { inventoryProject, openTaskProject } from './taskWorkspaceCore.js';
 
@@ -33,9 +36,19 @@ export async function assertUnbound(db: Pick<DbClient, 'queryOne'>, sessionId: s
   if ((await readMoveBindings(db, sessionId, check)).length) throw new Error('MIGRATION_TASK_BOUND');
 }
 
-export async function moveRevision(db: DbClient, profile: string, member: SourceSession, check: () => void, id: string) {
-  const opened = openTaskProject(member.workingDir, profile, false, check);
+export async function moveRevision(
+  db: DbClient, profile: string, member: SourceSession, check: () => void, id: string,
+  git?: { capture(proof: RepositoryProof): void } | { sent: RepositoryProof },
+) {
+  const opened = openTaskProject(member.workingDir, profile, true, check);
   const { entries } = await inventoryProject(opened.project, opened.verify);
+  opened.verify();
+  let { stamp } = opened;
+  if (git && 'sent' in git) {
+    if (!stamp) changed();
+    verifyTaskRepository(db, member.workingDir, git.sent);
+    stamp = git.sent.stamp;
+  } else if (git && stamp) git.capture(captureTaskRepository(db, member.workingDir, stamp));
   opened.verify();
   const size = await db.queryOne<{ bytes: number }>(
     'SELECT sum(length(CAST(content AS blob)) + coalesce(length(CAST(agent_meta AS blob)), 0)) AS bytes FROM messages WHERE session_id = ?',
@@ -49,6 +62,7 @@ export async function moveRevision(db: DbClient, profile: string, member: Source
   if (!messages.length) changed();
   return createHash('sha256').update(JSON.stringify([
     { ...member, updatedAt: undefined }, Array.from(entries).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), messages,
+    ...(stamp ? [stamp] : []),
   ], (_, value) => typeof value === 'bigint' ? value.toString() : value)).digest('hex');
 }
 

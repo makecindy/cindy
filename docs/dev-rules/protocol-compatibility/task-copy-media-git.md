@@ -1,0 +1,13 @@
+# 任务复制的图片与 Git 历史
+
+> 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件只记录这一项能力的协议约定。
+
+- 接收端 Node Host 在 `preflight` 回包追加可选能力位 `peerMedia: 1`，表示它能在导入时核对并登记会话包里的授权图片。
+- 发送端仅当快照含图片、且对端声明 `peerMedia: 1` 时才上传；旧对端缺位时在上传前以 `MIGRATION_UNSUPPORTED` 拒绝，不写记录。
+- 单 ACP 项目的本地 Git 历史只随「移动」传递：`preflight.resources.repositoryBytes` 填实际大小，`receive.files.repository` 携带 bundle，工作区清单携带 `git` 描述。
+- 旧 Node Host 对非零 `repositoryBytes` 在 `preflight` 即返回 `MIGRATION_UNSUPPORTED`，发送端不会上传。普通复制遇到 `.git` 仍在发送前拒绝。
+- 接收端把图片与仓库的核对凭据写进本机回执，在提交入库时和自动续跑开始前核对；仅 Git 索引缓存刷新可以通过，暂存内容、模式或图片引用改变时返回 `MIGRATION_ID_CONFLICT`。任务已在接收端照常使用（未开自动续跑，或续跑已开始）后，`receipt` 不再重新核对，接收端之后的提交、回退或改图不会让源端收尾失败。
+- 带 Git 历史的包只接受「移动」；普通复制携带仓库时接收端在恢复前以 `MIGRATION_UNSUPPORTED` 拒绝。
+- 发送端在重发被打断的移动前做同样核对，只容忍索引缓存刷新。
+- 自建中转按原样透传 `invoke` 载荷；没有数据库迁移。
+- 回归入口：Host `apps/host/src/assembly/task-copy.test.ts` 与 `task-copy-receiver.test.ts`。

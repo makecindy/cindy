@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import sync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,8 @@ import { acpProviderIdForHarness } from '@cindy/maker-core';
 import { TaskCopyPeerDiscardError } from '../device-link/taskCopyPeerAttachmentCore.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createArrivalQueue } from '../test-support/taskArrivalQueue.js';
+import { addTaskImage, taskImage, taskImageContent, taskImageHash, taskImagePath } from '../test-support/taskCopyImage.js';
+import { checkTaskGit, prepareIndexRefresh, refreshTaskIndex, replaceStagedEntry, setupLocalTaskGit } from '../test-support/taskGitFixture.js';
 import { taskCopyHost } from '../test-support/taskCopyHost.js';
 import { captureLinkLogs, copyMaintenance, startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
 
@@ -201,6 +204,7 @@ async function liveCopy(context: TestContext, mode = 'copy') {
       rows: Array<{ id: string; workingDir: string; content: string; clients: string }>; stage: string | null; commitPending: boolean | null;
       move: Record<string, unknown> | null; prompt: string | null; sent: string[];
       modes?: { permissionMode: string; planMode: number }; dispatched: { permissionMode?: string; planMode?: boolean }; project?: string;
+      profile: string; media: string[];
     };
   };
   return { ...f, relay, ask, maintenance };
@@ -865,4 +869,87 @@ test('Host keeps a waiting move here when its receive was lost after the turn an
   await cancel(null, { action: 'status', sessionId: 'task' });
   assert.equal((await cancel(null, { action: 'cancel', sessionId: 'task' })).stage, 'cancelled');
   assert.deepEqual([f.remote.received, f.record()!.finalized], [undefined, undefined]);
+});
+
+test('Host copies an authorized image into a real peer Host, then moves the task with its image and local Git history', { timeout: 120000 }, async t => {
+  const f = await liveCopy(t);
+  await addTaskImage(f.raw, 'task');
+  const copied = await f.open()(null, f.start);
+  assert.equal(copied.stage, 'complete');
+  const copy = await f.ask('inspect', copied.targetSessionId as string);
+  assert.deepEqual([copy.stage, copy.media, copy.rows.find(row => row.id === copied.targetSessionId)?.content.includes(taskImageContent)],
+    ['active', [taskImageHash], true]);
+  assert.deepEqual(await fs.readFile(taskImagePath(copy.profile)), taskImage);
+  setupLocalTaskGit(f.project);
+  await assert.rejects(f.open()(null, f.start), /UNSUPPORTED/);
+  const moved = await f.open()(null, { ...f.start, move: { autoContinue: false } });
+  assert.deepEqual([moved.stage, moved.moving, f.record()!.finalized], ['complete', true, true]);
+  const peer = await f.ask('inspect', moved.targetSessionId as string);
+  const row = peer.rows.find(item => item.id === moved.targetSessionId) ?? assert.fail('move was not imported');
+  assert.deepEqual([peer.stage, peer.media, row.content.includes(taskImageContent)], ['active', [taskImageHash], true]);
+  checkTaskGit(f.project, row.workingDir);
+  assert.equal(await fs.readFile(path.join(row.workingDir, 'note.md'), 'utf8'), 'example');
+  assert.equal(f.relay.actions.filter(action => action === 'receive').length, 2);
+});
+
+for (const fault of ['old-peer', 'foreign', 'missing', 'modified', 'revoked', 'replaced'] as const) {
+  test('Host sends no receive for a copy whose image is ' + fault, async t => {
+    const f = await copyFixture(t);
+    f.remote.plan = fault === 'old-peer' ? { peerCopy: 1, peerMove: 1 } : { peerMedia: 1 };
+    await addTaskImage(f.raw, 'task');
+    const file = taskImagePath(f.profile);
+    if (fault === 'missing') await fs.unlink(file);
+    if (fault === 'modified') await fs.writeFile(file, Buffer.alloc(taskImage.length));
+    if (fault === 'foreign') f.raw.exec("UPDATE media_refs SET ref_id = 'other', origin_session_id = 'other'");
+    const midway = fault === 'revoked' || fault === 'replaced';
+    let uploads = 0;
+    f.remote.onUpload = () => {
+      if (++uploads > 1) return;
+      if (fault === 'revoked') f.raw.exec('DELETE FROM media_refs');
+      if (fault === 'replaced') {
+        sync.renameSync(file, file + '.old');
+        sync.copyFileSync(file + '.old', file);
+      }
+    };
+    await assert.rejects(f.open()(null, f.start),
+      fault === 'old-peer' || fault === 'missing' ? /MIGRATION_UNSUPPORTED/ : /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([uploads, f.remote.received, f.remote.calls.includes('preflight')], [midway ? 1 : 0, undefined, fault === 'old-peer' || midway]);
+    if (!midway) return assert.equal(f.record(), null);
+    const aborted = f.record()!;
+    assert.deepEqual([aborted.stage, Array.isArray(aborted.peerCleanup?.files)], ['transferring', true]);
+    const call = f.open();
+    assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+    assert.equal((await call(null, { action: 'cancel', sessionId: 'task' })).stage, 'cancelled');
+    assert.deepEqual([f.remote.received, f.remote.calls.filter(action => action === 'discard').length], [undefined, 1]);
+  });
+}
+
+test('Host resends an interrupted Git move after only its index cache was refreshed, never after its staged content changed', async t => {
+  const f = await copyFixture(t);
+  setupLocalTaskGit(f.project);
+  prepareIndexRefresh(f.project, 'note.md');
+  f.remote.plan = { peerCopy: 1, peerMove: 1 };
+  f.remote.dropReceive = true;
+  await assert.rejects(f.open()(null, { ...f.start, move: { autoContinue: false } }));
+  f.remote.dropReceive = false;
+  const pending = f.record()!;
+  assert.equal(pending.stage, 'transferring');
+  assert.match(JSON.stringify(pending.peerGit), /"recovery":"[a-f0-9]{64}"/);
+  assert.deepEqual(Object.keys(pending.peerCleanup!.files as object).sort(), ['manifest', 'repository', 'session', 'workspace']);
+  const retry = async () => {
+    const call = f.open();
+    assert.equal((await call(null, { action: 'status', sessionId: 'task' })).cancellable, true);
+    return call(null, { action: 'retry', sessionId: 'task' });
+  };
+  refreshTaskIndex(f.project, 'note.md');
+  for (const change of ['mode', 'content'] as const) {
+    const restore = replaceStagedEntry(f.project, change);
+    await assert.rejects(retry(), /MIGRATION_ID_CONFLICT/);
+    assert.deepEqual([f.remote.received, f.record()], [undefined, pending]);
+    restore();
+  }
+  const settled = await retry();
+  assert.deepEqual([settled.stage, f.record()!.finalized], ['complete', true]);
+  assert.deepEqual(f.remote.received?.files.repository, (pending.peerCleanup!.files as Receive['files']).repository);
+  assert.deepEqual(f.remote.calls.filter(action => action === 'receive'), ['receive', 'receive']);
 });
