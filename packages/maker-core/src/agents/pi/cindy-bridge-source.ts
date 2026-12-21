@@ -3750,10 +3750,15 @@ class CindyMcpGateway {
     const isCindyGatewayServer = tool.serverName === 'cindy' || tool.serverName.startsWith('cindy_');
     if (!isCindyGatewayServer && schema.additionalProperties !== false) return rawArgs;
     const properties = schema.properties;
-    if (!properties || typeof properties !== 'object' || Array.isArray(properties)
-      || properties.args?.type !== 'object') {
-      return rawArgs;
-    }
+    if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return rawArgs;
+    const argsSchema = properties.args;
+    const expectsObjectArgs = argsSchema?.type === 'object'
+      || (isCindyGatewayServer
+        && argsSchema != null
+        && typeof argsSchema === 'object'
+        && !Array.isArray(argsSchema)
+        && argsSchema.type === undefined);
+    if (!expectsObjectArgs) return rawArgs;
     if (Object.prototype.hasOwnProperty.call(properties, 'args2')) return rawArgs;
     if (Object.prototype.hasOwnProperty.call(rawArgs, 'args') && rawArgs.args !== undefined) return rawArgs;
     if (!Object.prototype.hasOwnProperty.call(rawArgs, 'args2') || rawArgs.args2 === undefined) return rawArgs;

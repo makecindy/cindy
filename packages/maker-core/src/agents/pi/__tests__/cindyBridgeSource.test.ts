@@ -3838,6 +3838,18 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
     { name: 'list_tools', inputSchema: { type: 'object' } },
     { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
   ]);
+  gateway.add('cindy_memory', client, [
+    { name: 'call_tool', inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, args: { description: 'preprocessed args' } },
+      required: ['name'],
+    } },
+    { name: 'array_args_tool', inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, args: { type: 'array' } },
+      required: ['name'],
+    } },
+  ]);
   gateway.add('cindy', client, [
     { name: 'ghost_call', inputSchema: {
       type: 'object',
@@ -3883,6 +3895,8 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
   gateway.register({ registerTool: () => undefined });
   for (const [server, tool] of [
     ['cindy_helper', 'call_tool'],
+    ['cindy_memory', 'call_tool'],
+    ['cindy_memory', 'array_args_tool'],
     ['cindy', 'ghost_call'],
     ['third_party', 'call_tool'],
     ['third_party', 'exec'],
@@ -4018,6 +4032,26 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
   expect(calls()[10].params).toEqual({
     name: 'strict_tool',
     arguments: { name: 'run', args: { value: 42 } },
+  });
+
+  await gateway.executeCall({
+    server: 'cindy_memory',
+    tool: 'call_tool',
+    args: { name: 'memory_read', args2: { filename: 'note.md' } },
+  });
+  expect(calls()[11].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'memory_read', args: { filename: 'note.md' } },
+  });
+
+  await gateway.executeCall({
+    server: 'cindy_memory',
+    tool: 'array_args_tool',
+    args: { name: 'run', args2: ['--flag'] },
+  });
+  expect(calls()[12].params).toEqual({
+    name: 'array_args_tool',
+    arguments: { name: 'run', args2: ['--flag'] },
   });
 });
 

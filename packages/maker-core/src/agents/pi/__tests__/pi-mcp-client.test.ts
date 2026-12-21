@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createXdtHelperMcpServer } from '../../../../../lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 import { CINDY_BRIDGE_EXTENSION_SOURCE } from '../cindy-bridge-source.js';
 
 const source = CINDY_BRIDGE_EXTENSION_SOURCE;
@@ -843,5 +846,73 @@ describe('Pi MCP request lifecycle', () => {
         },
       }),
     ]);
+  });
+
+  it('normalizes args2 end-to-end against the real Pi cindy_helper tools/list schema and call_tool handler', async () => {
+    const deliveries: Array<{ targetSessionId?: string; message?: string }> = [];
+    const server = createXdtHelperMcpServer(
+      {
+        sendToSession: async (input) => {
+          deliveries.push({ targetSessionId: input.targetSessionId, message: input.message });
+          return {
+            ok: true,
+            targetSessionId: input.targetSessionId ?? 'session-a',
+            agentKind: 'pi',
+            wakeKind: 'queued',
+            targetTitle: null,
+            targetLastUserSendAt: null,
+          };
+        },
+      },
+      {
+        agentKind: 'pi',
+        workingDir: '/fixture',
+        sessionId: 'bot-session',
+        getSessionContext: () => ({
+          agentKind: 'pi',
+          workingDir: '/fixture',
+          sessionId: 'bot-session',
+          sessionInstanceId: 'bot-instance',
+          mcpCallerKind: 'root',
+          mcpCallerAttested: true,
+        }),
+      },
+    );
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcpClient = new Client({ name: 'pi-mcp-client-test', version: '1.0.0' });
+    await Promise.all([server.connect(serverTransport), mcpClient.connect(clientTransport)]);
+    try {
+      const listed = await mcpClient.listTools();
+      const h = gatewayWithFetch(vi.fn(), 'ask', 'cindy_helper');
+      h.gateway.add('cindy_helper', {
+        request: async (_method: string, params: { name: string; arguments?: Record<string, unknown> }) => (
+          mcpClient.callTool({ name: params.name, arguments: params.arguments })
+        ),
+      }, listed.tools);
+      await h.list({ server: 'cindy_helper', tool: 'call_tool' });
+      const input = {
+        server: 'cindy_helper',
+        tool: 'call_tool',
+        args: { name: 'send_to_session', args2: { target_session_id: 'session-origin', message: 'hello from real pi helper' } },
+      };
+      await h.approveInput(input, 'call-real-pi-helper-args2');
+      expect(h.approvals).toEqual([
+        expect.objectContaining({
+          toolName: 'mcp__cindy_helper__call_tool',
+          input: { name: 'send_to_session', args: { target_session_id: 'session-origin', message: 'hello from real pi helper' } },
+        }),
+      ]);
+      const result = await h.invoke(input, 'call-real-pi-helper-args2');
+      expect(result.isError).not.toBe(true);
+      expect(deliveries).toEqual([
+        { targetSessionId: 'session-origin', message: 'hello from real pi helper' },
+      ]);
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
+        ok: true,
+        target_session_id: 'session-origin',
+      });
+    } finally {
+      await Promise.allSettled([mcpClient.close(), server.close()]);
+    }
   });
 });
