@@ -165,11 +165,12 @@ export interface HostPluginPipeQueryPorts {
 
 export interface HostPluginPipeQueries {
   flushTaskWrites?(id?: string): Promise<unknown> | undefined;
-  handleHostRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): unknown;
+  handleHostRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext, signal: AbortSignal): unknown;
   handleObserveRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleCompanionsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTargetsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTasksRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<PluginTaskResult>;
+  cancelMediaPreferences(id: string): void;
   revalidate(): void;
   invalidateCompanions(): void;
   pause(): void;
@@ -221,6 +222,7 @@ function structuredFailure(code: string, message = code, retryable = false) {
 
 export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): HostPluginPipeQueries {
   let disposed = false;
+  const mediaPreferences = new Map<string, AbortController>();
 
   const taskRevisionOf = (id: string): string | null => {
     const ghost = ports.getGhost(id);
@@ -263,6 +265,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     id: string,
     payload: unknown,
     ctx: HostPluginPipeQueryContext,
+    signal: AbortSignal,
   ): { ok: true; points: GhostControlPointInfo[] } | ReturnType<typeof readOrgImStatus> | { ok: false; errorCode: string }
     | Promise<GhostCindyPreferenceResult | GhostResourceUsageResult> {
     if (ctx.isBoundaryPending() || !ctx.isLive()) throw codedError('PLUGIN_PAGE_UNAVAILABLE');
@@ -283,7 +286,16 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       return { ok: false, errorCode: 'HOST_NOT_READY' };
     }
     const live = () => !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent();
-    if (kind === 'cindy-preference') return ports.hostRequests.cindyPreference(() => ports.getGhost(id), request?.capability, live);
+    if (kind === 'cindy-preference') {
+      let lifecycle = mediaPreferences.get(id);
+      if (!lifecycle) {
+        lifecycle = new AbortController();
+        mediaPreferences.set(id, lifecycle);
+      }
+      return ports.hostRequests.cindyPreference(
+        () => ports.getGhost(id), request?.capability, live, AbortSignal.any([signal, lifecycle.signal]),
+      );
+    }
     if (kind === 'resource-usage') return ports.hostRequests.resourceUsage(() => ports.getGhost(id), live);
     throwIpcError('INVALID_PARAMS', '未知的宿主请求类型');
   }
@@ -708,6 +720,11 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     handleCompanionsRequest,
     handleTargetsRequest,
     handleTasksRequest,
+    cancelMediaPreferences(id) {
+      const lifecycle = mediaPreferences.get(id);
+      mediaPreferences.delete(id);
+      lifecycle?.abort();
+    },
     revalidate() {
       watchHub.revalidate();
     },

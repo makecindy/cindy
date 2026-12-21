@@ -1,11 +1,14 @@
 import type { AgentEvent } from '@cindy/maker-core';
 import type { ModelGroupCandidate } from '../../shared/modelGroups.js';
+import { clearRouteSourceFailure } from './sourceCooldown.js';
 
-type Source = Pick<ModelGroupCandidate, 'agentKind' | 'model' | 'providerId' | 'agentDeviceId'>;
+type Source = Pick<ModelGroupCandidate, 'agentKind' | 'model' | 'providerId' | 'agentDeviceId' | 'accountId'>;
 
 interface Observation {
   generation: number;
-  key: string;
+  scope: string;
+  source: Source;
+  key: string | null;
   startedAt: number;
   firstOutputMs?: number;
   retries: number;
@@ -38,9 +41,16 @@ export function beginRouteObservation(
   source: Source,
   now = Date.now(),
 ): void {
-  if (!source.providerId || !source.model || source.agentDeviceId) return;
+  if (!source.providerId || !source.model) return;
   if (active.get(session)?.generation === generation) return;
-  active.set(session, { key: sourceKey(scope, source), generation, startedAt: now, retries: 0 });
+  active.set(session, {
+    scope,
+    source,
+    key: source.agentDeviceId ? null : sourceKey(scope, source),
+    generation,
+    startedAt: now,
+    retries: 0,
+  });
 }
 
 const upstreamFailures = new Set([
@@ -71,7 +81,8 @@ export function observeRouteEvent(
   } else if (event.type === 'done') {
     if (!successfulDone) return;
     active.delete(session);
-    if (turn.firstOutputMs == null) return;
+    clearRouteSourceFailure(turn.scope, turn.source);
+    if (!turn.key || turn.firstOutputMs == null) return;
   } else {
     if (turn.firstOutputMs === undefined && (event.type === 'tool_use'
       || ((event.type === 'text' || event.type === 'thinking') && typeof data?.text === 'string' && data.text.trim()))) {
@@ -80,6 +91,7 @@ export function observeRouteEvent(
     return;
   }
 
+  if (!turn.key) return;
   const slowStart = Math.min(0.12, Math.max(0, (turn.firstOutputMs ?? 0) - 10_000) / 250_000);
   const sample = event.type === 'error' ? MAX_PENALTY : slowStart + Math.min(2, turn.retries) * 0.08;
   const penalty = (decayedPenalty(turn.key, now) + sample) / 2;
