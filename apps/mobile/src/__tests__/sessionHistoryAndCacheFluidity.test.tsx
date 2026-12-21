@@ -102,6 +102,33 @@ vi.mock('@/session/useRemoteCompanionQuery', () => ({
 }));
 vi.mock('@/session/remoteHistoryDiskCache', async () => {
   const { getMobileAuthOwner, isMobileAuthOwnerCurrent } = await import('@/auth/authOwnerGeneration');
+  let fileSeq = 0;
+  const filesByScoped = new Map<string, string>();
+  const scopedKey = (authority: { deviceId: string; key: string; ownerId: string }) =>
+    `${authority.ownerId}:${authority.deviceId}:${authority.key}`;
+  const readWithResidency = async (authority: { deviceId: string; key: string; ownerId: string; current: () => boolean }) => {
+    h.diskReads += 1;
+    const scoped = scopedKey(authority);
+    const keyedGate = h.diskReadGatesByKey.get(scoped)?.shift();
+    if (keyedGate) await keyedGate.promise;
+    if (h.diskReadGate) await h.diskReadGate.promise;
+    const value = h.disk.get(scoped) ?? null;
+    const file = filesByScoped.get(scoped);
+    if (!value || !file || !authority.current()) return null;
+    return { value, residency: { authority, generation: scoped, file } };
+  };
+  const writeWithResidency = async (authority: { deviceId: string; key: string; ownerId: string; current: () => boolean }, value: unknown) => {
+    const scoped = scopedKey(authority);
+    const keyedGate = h.diskWriteGatesByKey.get(scoped)?.shift();
+    if (keyedGate) await keyedGate.promise;
+    if (!authority.current()) return null;
+    const outcome = h.diskWriteOutcomesByKey.get(scoped)?.shift();
+    if (outcome === false) return null;
+    const file = `view-${++fileSeq}.json`;
+    h.disk.set(scoped, value);
+    filesByScoped.set(scoped, file);
+    return { authority, generation: scoped, file };
+  };
   return {
     historyDiskAuthority: (deviceId: string, key: string) => {
       const captured = getMobileAuthOwner();
@@ -112,33 +139,31 @@ vi.mock('@/session/remoteHistoryDiskCache', async () => {
         current: () => isMobileAuthOwnerCurrent(captured),
       };
     },
-    readConversationDisk: async (authority: { deviceId: string; key: string; ownerId: string }) => {
-      h.diskReads += 1;
-      const scoped = `${authority.ownerId}:${authority.deviceId}:${authority.key}`;
-      const keyedGate = h.diskReadGatesByKey.get(scoped)?.shift();
-      if (keyedGate) await keyedGate.promise;
-      if (h.diskReadGate) await h.diskReadGate.promise;
-      return h.disk.get(scoped) ?? null;
+    isConversationDiskResident: (residency: { authority: { deviceId: string; key: string; ownerId: string; current: () => boolean }; generation: string; file: string } | null | undefined) => {
+      if (!residency || !residency.authority.current()) return false;
+      const scoped = scopedKey(residency.authority);
+      return h.disk.has(scoped) && filesByScoped.get(scoped) === residency.file;
     },
-    writeConversationDisk: async (authority: { deviceId: string; key: string; ownerId: string; current: () => boolean }, value: unknown) => {
-      const scoped = `${authority.ownerId}:${authority.deviceId}:${authority.key}`;
-      const keyedGate = h.diskWriteGatesByKey.get(scoped)?.shift();
-      if (keyedGate) await keyedGate.promise;
-      if (!authority.current()) return false;
-      const outcome = h.diskWriteOutcomesByKey.get(scoped)?.shift();
-      if (outcome === false) return false;
-      h.disk.set(scoped, value);
-      return true;
-    },
+    readConversationDiskWithResidency: readWithResidency,
+    writeConversationDiskWithResidency: writeWithResidency,
+    readConversationDisk: async (authority: { deviceId: string; key: string; ownerId: string; current: () => boolean }) =>
+      (await readWithResidency(authority))?.value ?? null,
+    writeConversationDisk: async (authority: { deviceId: string; key: string; ownerId: string; current: () => boolean }, value: unknown) =>
+      (await writeWithResidency(authority, value)) !== null,
     clearConversationDisk: async (roomId: string) => {
       const currentOwner = getMobileAuthOwner().accountId ?? '';
       for (const key of [...h.disk.keys()]) {
-        if (key.startsWith(`${currentOwner}:`) && key.includes(roomId)) h.disk.delete(key);
+        if (key.startsWith(`${currentOwner}:`) && key.includes(roomId)) {
+          h.disk.delete(key);
+          filesByScoped.delete(key);
+        }
       }
     },
     clearHistoryDisk: async (namespace: string, actorId: string) => {
       const currentOwner = getMobileAuthOwner().accountId ?? '';
-      h.disk.delete(`${currentOwner}:${namespace}:${actorId}`);
+      const scoped = `${currentOwner}:${namespace}:${actorId}`;
+      h.disk.delete(scoped);
+      filesByScoped.delete(scoped);
     },
   };
 });

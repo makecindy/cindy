@@ -2,7 +2,14 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { HISTORY_DISK_ITEM_BYTES, historyValueBytes } from '@/session/historyDiskStore';
 import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
-import { clearConversationDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from '@/session/remoteHistoryDiskCache';
+import {
+  clearConversationDisk,
+  historyDiskAuthority,
+  isConversationDiskResident,
+  readConversationDiskWithResidency,
+  writeConversationDiskWithResidency,
+  type ConversationDiskResidency,
+} from '@/session/remoteHistoryDiskCache';
 import { forgetChatServerMediaRoom } from './chatServerMediaCache';
 import type { ChatActor, ChatMessage, ChatPage, ThreadBackfill } from './chatServerClient';
 
@@ -53,10 +60,11 @@ let owner = getMobileAuthOwner();
 let ownerEpoch = 0;
 export const MAX_CHAT_PAGE_MEMORY_ENTRIES = 16;
 export const MAX_CHAT_REVISIONS = 128;
+type PersistedChatEntry = { revision: number; residency: ConversationDiskResidency };
 const memory = new Map<string, CachedChatPage>();
 const threadIndexMemory = new Map<string, CachedChatThreadIndex>();
 let revisions = new Map<string, number>();
-let persistedRevisions = new Map<string, number>();
+let persistedEntries = new Map<string, PersistedChatEntry>();
 let activeReads = new Map<string, number>();
 let activeWrites = new Map<string, number>();
 let revisionCounter = 0;
@@ -91,35 +99,45 @@ export function releaseIdleChatMessageCaches(): number {
   for (const key of [...memory.keys()]) {
     const roomId = roomIdFromCacheKey(key);
     const currentRev = revisions.get(key) ?? 0;
+    const persisted = persistedEntries.get(key);
     if (
       retainedRooms.has(roomId)
       || queued.has(key)
       || pendingWriteValues.has(key)
       || activeWrites.has(key)
       || activeReads.has(key)
-      || persistedRevisions.get(key) !== currentRev
+      || persisted?.revision !== currentRev
     ) {
       continue;
     }
+    if (!isConversationDiskResident(persisted.residency)) {
+      persistedEntries.delete(key);
+      continue;
+    }
     memory.delete(key);
-    persistedRevisions.delete(key);
+    persistedEntries.delete(key);
     evicted += 1;
   }
   for (const key of [...threadIndexMemory.keys()]) {
     const roomId = roomIdFromCacheKey(key);
     const currentRev = revisions.get(key) ?? 0;
+    const persisted = persistedEntries.get(key);
     if (
       retainedRooms.has(roomId)
       || queued.has(key)
       || pendingWriteValues.has(key)
       || activeWrites.has(key)
       || activeReads.has(key)
-      || persistedRevisions.get(key) !== currentRev
+      || persisted?.revision !== currentRev
     ) {
       continue;
     }
+    if (!isConversationDiskResident(persisted.residency)) {
+      persistedEntries.delete(key);
+      continue;
+    }
     threadIndexMemory.delete(key);
-    persistedRevisions.delete(key);
+    persistedEntries.delete(key);
     evicted += 1;
   }
   if (evicted > 0) pruneRevisions();
@@ -201,7 +219,7 @@ function rememberChatPage(key: string, value: CachedChatPage): void {
     const oldest = memory.keys().next().value;
     if (oldest === undefined) break;
     memory.delete(oldest);
-    persistedRevisions.delete(oldest);
+    persistedEntries.delete(oldest);
     if (queued.has(oldest)) void writeQueued(oldest);
   }
   pruneRevisions();
@@ -223,8 +241,9 @@ function writeQueued(key: string): Promise<boolean> {
   if (writesMap) {
     writesMap.set(key, (writesMap.get(key) ?? 0) + 1);
   }
-  const write = writeConversationDisk(entry.authority, shrinkChatValueForDisk(entry.value)).catch(() => false)
-    .then(saved => {
+  const write = writeConversationDiskWithResidency(entry.authority, shrinkChatValueForDisk(entry.value)).catch(() => null)
+    .then(residency => {
+      const saved = residency !== null;
       if (writesMap) {
         const remaining = (writesMap.get(key) ?? 1) - 1;
         if (remaining <= 0) writesMap.delete(key);
@@ -234,16 +253,16 @@ function writeQueued(key: string): Promise<boolean> {
       if (epoch === ownerEpoch) {
         const inMemory = isThreadIndex ? threadIndexMemory.has(key) : memory.has(key);
         if (
-          saved
+          residency
           && entry.authority.current()
           && !queued.has(key)
           && !activeWrites.has(key)
           && revisions.get(key) === rev
           && inMemory
         ) {
-          persistedRevisions.set(key, rev);
-        } else if (saved) {
-          persistedRevisions.delete(key);
+          persistedEntries.set(key, { revision: rev, residency });
+        } else if (residency) {
+          persistedEntries.delete(key);
         }
         pruneRevisions();
       }
@@ -281,7 +300,7 @@ function own() {
     memory.clear();
     threadIndexMemory.clear();
     revisions = new Map();
-    persistedRevisions = new Map();
+    persistedEntries = new Map();
     activeReads = new Map();
     activeWrites = new Map();
     pendingWriteValues = new Map();
@@ -307,7 +326,7 @@ function rememberThreadIndex(key: string, value: CachedChatThreadIndex): void {
     const oldest = threadIndexMemory.keys().next().value;
     if (oldest === undefined) break;
     threadIndexMemory.delete(oldest);
-    persistedRevisions.delete(oldest);
+    persistedEntries.delete(oldest);
     if (queued.has(oldest)) void writeQueued(oldest);
   }
   pruneRevisions();
@@ -333,14 +352,15 @@ export async function readChatThreadIndex(roomId: string): Promise<CachedChatThr
   try {
     const rev = readRevision(key);
     const authority = historyDiskAuthority(device, key);
-    const v = await readConversationDisk(authority, validThreadIndex);
+    const saved = await readConversationDiskWithResidency(authority, validThreadIndex);
     if (epoch !== ownerEpoch || !authority.current() || rev !== (revisions.get(key) ?? 0)) return null;
-    if (v && v.roomId === roomId) {
+    if (saved && saved.value.roomId === roomId) {
+      const v = saved.value;
       rememberThreadIndex(key, {
         version: 1, roomId: v.roomId, cursor: v.cursor, ...(v.revision !== undefined ? { revision: v.revision } : {}), mentionVersion: v.mentionVersion,
         result: { messages: v.messages, roots: v.roots, retryRoots: v.retryRoots, pendingEdits: new Set(v.pendingEdits) },
       });
-      if (!queued.has(key) && !activeWrites.has(key)) persistedRevisions.set(key, rev);
+      if (!queued.has(key) && !activeWrites.has(key)) persistedEntries.set(key, { revision: rev, residency: saved.residency });
     }
     return peekChatThreadIndex(roomId);
   } finally {
@@ -353,7 +373,7 @@ export function cacheChatThreadIndex(roomId: string, value: CachedChatThreadInde
   const authority = historyDiskAuthority(device, key);
   if (!authority.current()) return;
   const rev = bumpRevision(key);
-  persistedRevisions.delete(key);
+  persistedEntries.delete(key);
   rememberThreadIndex(key, value);
   const serialized: SerializedChatThreadIndex = {
     version: 1, roomId: value.roomId, cursor: value.cursor, ...(value.revision !== undefined ? { revision: value.revision } : {}), mentionVersion: value.mentionVersion,
@@ -375,7 +395,7 @@ export function forgetChatThreadIndex(roomId: string): void {
   const key = threadIndexKeyFor(roomId);
   bumpRevision(key);
   threadIndexMemory.delete(key);
-  persistedRevisions.delete(key);
+  persistedEntries.delete(key);
   pendingWriteValues.delete(key);
   const waiting = queued.get(key);
   if (waiting) { queued.delete(key); clearTimeout(waiting.timer); for (const settle of waiting.settle) settle(false); }
@@ -415,11 +435,11 @@ export async function readChatMessages(roomId: string, threadRootId?: string): P
   try {
     const revision = readRevision(key);
     const authority = historyDiskAuthority(device, key);
-    const value = await readConversationDisk(authority, valid);
+    const saved = await readConversationDiskWithResidency(authority, valid);
     if (epoch !== ownerEpoch || !authority.current() || revision !== (revisions.get(key) ?? 0)) return null;
-    if (value && value.page.snapshot.room.id === roomId && value.page.threadRootId === threadRootId) {
-      rememberChatPage(key, value);
-      if (!queued.has(key) && !activeWrites.has(key)) persistedRevisions.set(key, revision);
+    if (saved && saved.value.page.snapshot.room.id === roomId && saved.value.page.threadRootId === threadRootId) {
+      rememberChatPage(key, saved.value);
+      if (!queued.has(key) && !activeWrites.has(key)) persistedEntries.set(key, { revision, residency: saved.residency });
     }
     return peekChatMessages(roomId, threadRootId);
   } finally {
@@ -432,7 +452,7 @@ export async function cacheChatMessages(roomId: string, value: CachedChatPage, a
   const authority = chatMessageCacheAuthority(roomId, value.page.threadRootId);
   if (!authority.current()) return false;
   const rev = bumpRevision(key);
-  persistedRevisions.delete(key);
+  persistedEntries.delete(key);
   rememberChatPage(key, value);
   return new Promise<boolean>(resolve => {
     const waiting = queued.get(key);
@@ -456,7 +476,7 @@ export async function forgetChatMessages(roomId: string): Promise<void> {
   const keys = new Set([
     ...memory.keys(),
     ...revisions.keys(),
-    ...persistedRevisions.keys(),
+    ...persistedEntries.keys(),
     ...activeReads.keys(),
     ...activeWrites.keys(),
     ...queued.keys(),
@@ -467,7 +487,7 @@ export async function forgetChatMessages(roomId: string): Promise<void> {
     if (JSON.parse(key)[0] !== roomId) continue;
     bumpRevision(key);
     memory.delete(key);
-    persistedRevisions.delete(key);
+    persistedEntries.delete(key);
     pendingWriteValues.delete(key);
     const waiting = queued.get(key);
     if (waiting) { queued.delete(key); clearTimeout(waiting.timer); for (const settle of waiting.settle) settle(false); }

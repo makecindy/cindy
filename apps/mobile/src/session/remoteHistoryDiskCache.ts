@@ -157,20 +157,52 @@ export async function flushParkedHistoryDiskWrites(deviceId?: string, sessionId?
   }
 }
 
-export async function readConversationDisk<T>(authority: Authority, validate: (value: unknown) => value is T): Promise<T | null> {
+export type ConversationDiskResidency = {
+  authority: Authority;
+  generation: string;
+  file: string;
+};
+
+export function isConversationDiskResident(residency: ConversationDiskResidency | null | undefined): boolean {
+  if (!residency || !residency.authority.current()) return false;
+  if (residency.generation !== diskGeneration(residency.authority)) return false;
+  return loadedStore?.isResident(residency.authority.key, residency.file) === true;
+}
+
+export async function readConversationDiskWithResidency<T>(
+  authority: Authority,
+  validate: (value: unknown) => value is T,
+): Promise<{ value: T; residency: ConversationDiskResidency } | null> {
   if (!authority.current()) return null;
+  const generation = diskGeneration(authority);
   try {
-    const text = await (await disk()).read(authority.key, authority.current);
-    const value: unknown = text ? JSON.parse(text) : null;
-    return authority.current() && validate(value) ? value : null;
+    const result = await (await disk()).readWithFile(authority.key, authority.current);
+    const value: unknown = result?.text ? JSON.parse(result.text) : null;
+    if (!result || !authority.current() || !validate(value)) return null;
+    return { value, residency: { authority, generation, file: result.file } };
   } catch { return null; }
 }
 
+export async function writeConversationDiskWithResidency(
+  authority: Authority,
+  value: unknown,
+): Promise<ConversationDiskResidency | null> {
+  if (!authority.current()) return null;
+  if (historyValueBytes(value, HISTORY_DISK_ITEM_BYTES) > HISTORY_DISK_ITEM_BYTES) return null;
+  const generation = diskGeneration(authority);
+  try {
+    const file = await (await disk()).writeWithFile(authority.key, JSON.stringify(value), authority.current);
+    if (!file || !authority.current()) return null;
+    return { authority, generation, file };
+  } catch { return null; }
+}
+
+export async function readConversationDisk<T>(authority: Authority, validate: (value: unknown) => value is T): Promise<T | null> {
+  return (await readConversationDiskWithResidency(authority, validate))?.value ?? null;
+}
+
 export async function writeConversationDisk(authority: Authority, value: unknown): Promise<boolean> {
-  if (!authority.current()) return false;
-  if (historyValueBytes(value, HISTORY_DISK_ITEM_BYTES) > HISTORY_DISK_ITEM_BYTES) return false;
-  try { return await (await disk()).write(authority.key, JSON.stringify(value), authority.current); }
-  catch { return false; }
+  return (await writeConversationDiskWithResidency(authority, value)) !== null;
 }
 
 export function clearConversationDisk(roomId: string): Promise<void> {
@@ -182,7 +214,7 @@ export function clearConversationDisk(roomId: string): Promise<void> {
     catch { return false; }
   };
   for (const [key, value] of keyEpochs) if (matches(key)) keyEpochs.set(key, value + 1);
-  return disk().then(cache => cache.clear(matches)).catch(() => undefined);
+  return (loadedStore ? loadedStore.clear(matches) : disk().then(cache => cache.clear(matches))).catch(() => undefined);
 }
 
 function validSummary(value: unknown, depth = 0): boolean {

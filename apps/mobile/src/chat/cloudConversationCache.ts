@@ -1,7 +1,14 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { HISTORY_DISK_ITEM_BYTES, historyValueBytes } from '@/session/historyDiskStore';
 import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
-import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from '@/session/remoteHistoryDiskCache';
+import {
+  clearHistoryDisk,
+  historyDiskAuthority,
+  isConversationDiskResident,
+  readConversationDiskWithResidency,
+  writeConversationDiskWithResidency,
+  type ConversationDiskResidency,
+} from '@/session/remoteHistoryDiskCache';
 import type { ChatMessage } from './chatServerClient';
 
 export interface CachedCloudConversation { roomId: string; messages: ChatMessage[]; before: string | null; historyRevision?: string; clearedAtMs?: number | null }
@@ -35,11 +42,12 @@ function shrinkCloudConversationForDisk(page: CachedCloudConversation): CachedCl
 export const MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES = 16;
 export const MAX_CLOUD_CONVERSATION_REVISIONS = 128;
 type Authority = ReturnType<typeof historyDiskAuthority>;
+type PersistedCloudEntry = { revision: number; residency: ConversationDiskResidency };
 let owner = getMobileAuthOwner();
 let ownerEpoch = 0;
 const pages = new Map<string, CachedCloudConversation>();
 let revisions = new Map<string, number>();
-let persistedRevisions = new Map<string, number>();
+let persistedEntries = new Map<string, PersistedCloudEntry>();
 let activeReads = new Map<string, number>();
 let activeWrites = new Map<string, number>();
 let pendingWriteValues = new Map<string, { value: CachedCloudConversation; authority: Authority; token: number }>();
@@ -79,17 +87,22 @@ export function releaseIdleCloudConversationCaches(): number {
   let evicted = 0;
   for (const actorId of [...pages.keys()]) {
     const currentRev = revisions.get(actorId) ?? 0;
+    const persisted = persistedEntries.get(actorId);
     if (
       retainedActors.has(actorId)
       || pendingWriteValues.has(actorId)
       || activeWrites.has(actorId)
       || activeReads.has(actorId)
-      || persistedRevisions.get(actorId) !== currentRev
+      || persisted?.revision !== currentRev
     ) {
       continue;
     }
+    if (!isConversationDiskResident(persisted.residency)) {
+      persistedEntries.delete(actorId);
+      continue;
+    }
     pages.delete(actorId);
-    persistedRevisions.delete(actorId);
+    persistedEntries.delete(actorId);
     evicted += 1;
   }
   if (evicted > 0) pruneRevisions();
@@ -146,7 +159,7 @@ function rememberCloudConversation(actorId: string, page: CachedCloudConversatio
     const oldest = pages.keys().next().value;
     if (oldest === undefined) break;
     pages.delete(oldest);
-    persistedRevisions.delete(oldest);
+    persistedEntries.delete(oldest);
   }
   pruneRevisions();
 }
@@ -159,7 +172,7 @@ function own() {
     ownerEpoch += 1;
     pages.clear();
     revisions = new Map();
-    persistedRevisions = new Map();
+    persistedEntries = new Map();
     activeReads = new Map();
     activeWrites = new Map();
     pendingWriteValues = new Map();
@@ -186,7 +199,7 @@ export async function readCloudConversation(actorId: string) {
   const endRead = beginActiveRead(actorId);
   try {
     const rev = readRevision(actorId);
-    const saved = await readConversationDisk(authority, (value): value is CachedCloudConversation => {
+    const saved = await readConversationDiskWithResidency(authority, (value): value is CachedCloudConversation => {
       const page = value as CachedCloudConversation | null;
       return !!page && typeof page.roomId === 'string' && (page.before === null || typeof page.before === 'string')
         && (page.clearedAtMs === undefined || page.clearedAtMs === null
@@ -198,8 +211,8 @@ export async function readCloudConversation(actorId: string) {
     if (epoch !== ownerEpoch || !authority.current()) return null;
     if (rev !== (revisions.get(actorId) ?? 0)) return peekCloudConversation(actorId);
     if (saved && !pages.has(actorId)) {
-      rememberCloudConversation(actorId, saved);
-      if (!activeWrites.has(actorId)) persistedRevisions.set(actorId, rev);
+      rememberCloudConversation(actorId, saved.value);
+      if (!activeWrites.has(actorId)) persistedEntries.set(actorId, { revision: rev, residency: saved.residency });
     }
     return peekCloudConversation(actorId);
   } finally {
@@ -215,13 +228,13 @@ export async function cacheCloudConversation(actorId: string, page: CachedCloudC
   const writesMap = activeWrites;
   const token = ++writeToken;
   const rev = bumpRevision(actorId);
-  persistedRevisions.delete(actorId);
+  persistedEntries.delete(actorId);
   rememberCloudConversation(actorId, page);
   pendingMap.set(actorId, { value: page, authority, token });
   writesMap.set(actorId, (writesMap.get(actorId) ?? 0) + 1);
-  let saved = false;
+  let residency: ConversationDiskResidency | null = null;
   try {
-    saved = await writeConversationDisk(authority, shrinkCloudConversationForDisk(page));
+    residency = await writeConversationDiskWithResidency(authority, shrinkCloudConversationForDisk(page));
   } finally {
     const remaining = (writesMap.get(actorId) ?? 1) - 1;
     if (remaining <= 0) writesMap.delete(actorId);
@@ -229,15 +242,15 @@ export async function cacheCloudConversation(actorId: string, page: CachedCloudC
     if (pendingMap.get(actorId)?.token === token) pendingMap.delete(actorId);
     if (epoch === ownerEpoch) {
       if (
-        saved
+        residency
         && authority.current()
         && !writesMap.has(actorId)
         && revisions.get(actorId) === rev
         && pages.has(actorId)
       ) {
-        persistedRevisions.set(actorId, rev);
-      } else if (saved) {
-        persistedRevisions.delete(actorId);
+        persistedEntries.set(actorId, { revision: rev, residency });
+      } else if (residency) {
+        persistedEntries.delete(actorId);
       }
       pruneRevisions();
     }
@@ -247,7 +260,7 @@ export function forgetCloudConversation(actorId: string) {
   own();
   bumpRevision(actorId);
   pages.delete(actorId);
-  persistedRevisions.delete(actorId);
+  persistedEntries.delete(actorId);
   pendingWriteValues.delete(actorId);
   pruneRevisions();
   invalidated.forEach(listener => listener(actorId));
