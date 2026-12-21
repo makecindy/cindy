@@ -1,11 +1,49 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { isGhostHostUiSettingValue } from '@cindy/plugin-protocol';
 import { createGhostKvStore } from '../../cindy-brain/ghostKvStore';
 import { createAppSettingsService } from '../service';
 import { createPluginSettingsSections } from '../plugins';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
+
+it('limits strict read warnings by failure class across section rebuilds without logging KV details', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+  const write = vi.fn();
+  const fail = async (error: unknown) => {
+    const service = createAppSettingsService(createPluginSettingsSections([{
+      instance: 'local__example', title: 'Example', assertCurrent() {},
+      settings: [{ id: 'enabled', title: 'Enabled', type: 'boolean', default: false }],
+    }], { readStrict: () => { throw error; }, write }));
+    await expect(service({ operation: 'reset', section: 'plugins.local__example' }, async () => {}))
+      .rejects.toThrow('MCP_APP_SETTINGS_UNAVAILABLE');
+  };
+  try {
+    warn.mockClear();
+    await fail(new SyntaxError('private JSON fragment'));
+    await fail(Object.assign(new Error('private filename'), { code: 'EACCES' }));
+    await fail(Object.assign(new Error('private filename'), { code: 'EPERM' }));
+    await fail({ code: 'private code', message: 'private message' });
+    await fail('private thrown value');
+    clock.mockReturnValue(1_800_000_059_999);
+    await fail(new SyntaxError('another fragment'));
+    expect(warn.mock.calls).toEqual([
+      ['pluginSettings.readStrict', { stage: 'parse', code: 'INVALID_JSON' }],
+      ['pluginSettings.readStrict', { stage: 'read', code: 'ACCESS_DENIED' }],
+      ['pluginSettings.readStrict', { stage: 'read', code: 'READ_FAILED' }],
+    ]);
+    clock.mockReturnValue(1_800_000_060_000);
+    await fail(new SyntaxError('private JSON fragment'));
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn.mock.calls[3]).toEqual(warn.mock.calls[0]);
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 it('shares plugin overrides with KV, isolates namesakes and resets only registered fields', async () => {
   const values = new Map<string, Record<string, unknown>>([['local__example', { private: 'keep', size: 14 }]]);

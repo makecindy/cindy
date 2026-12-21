@@ -1,6 +1,22 @@
 import { z } from 'zod';
 import { isGhostHostUiSettingValue, type GhostHostUiSetting } from '@cindy/plugin-protocol';
+import { createLogger } from '../logger.js';
 import type { AppSettingsSection } from './service.js';
+
+const log = createLogger('plugin-settings');
+const lastReadWarning = new Map<string, number>();
+const READ_WARNING_INTERVAL_MS = 60_000;
+
+function warnReadFailure(error: unknown): void {
+  const errno = (error as NodeJS.ErrnoException | null)?.code;
+  const code = error instanceof SyntaxError ? 'INVALID_JSON'
+    : errno === 'EACCES' || errno === 'EPERM' ? 'ACCESS_DENIED' : 'READ_FAILED';
+  const now = Date.now();
+  const last = lastReadWarning.get(code);
+  if (last !== undefined && now >= last && now - last < READ_WARNING_INTERVAL_MS) return;
+  lastReadWarning.set(code, now);
+  log.warn('pluginSettings.readStrict', { stage: code === 'INVALID_JSON' ? 'parse' : 'read', code });
+}
 
 export interface PluginSettingsEntry {
   instance: string;
@@ -28,7 +44,8 @@ export function createPluginSettingsSections(entries: readonly PluginSettingsEnt
     function readSavedSettings(): Record<string, unknown> {
       try {
         return store.readStrict(entry.instance);
-      } catch {
+      } catch (error) {
+        warnReadFailure(error);
         throw new Error('MCP_APP_SETTINGS_UNAVAILABLE');
       }
     }
