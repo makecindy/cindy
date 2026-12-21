@@ -46,6 +46,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { AuthProvider, useAuth, useOptionalAuthDeviceId } from '../AuthContext';
+import { getDataOwnerGeneration } from '../dataOwnerGeneration';
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useLogin } from '@/hooks/useLogin';
 import { prefetchDeviceProviders, useDeviceProviders } from '@/hooks/useDeviceProviders';
@@ -150,11 +151,13 @@ describe('initial auth decision', () => {
     await act(async () => {});
     expect(hook.result.current.isInitializing).toBe(true);
     expect(hook.result.current.ownerBoundaryPending).toBe(true);
+    expect(getDataOwnerGeneration()).toMatchObject({ dataOwnerId: null, boundaryPending: true });
     const stable = { ...signedOut, mode, ownerGeneration: 2,
       dataOwnerId: mode === 'signed-out' ? null : 'owner', canEnterApp: mode !== 'signed-out' };
     act(() => push(stable));
     expect(hook.result.current.isInitializing).toBe(false);
     expect(hook.result.current.ownerBoundaryPending).toBe(false);
+    expect(getDataOwnerGeneration().boundaryPending).toBeUndefined();
     act(() => push({ ...signedOut, ownerGeneration: 2, ownerBoundaryPending: true }));
     expect(hook.result.current.ownerBoundaryPending).toBe(true);
     expect(hook.result.current.isInitializing).toBe(false);

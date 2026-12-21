@@ -3,6 +3,7 @@ import { MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { getRemoteSessionActivity, subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { hasBlockingTurnInteraction } from '@/features/cc-agent/lib/planTurnActivity';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getSideChatLinks, subscribe } from '../../store';
 import type { SideChatState } from './state';
@@ -11,12 +12,8 @@ function useSideChatsRunning(chats: readonly SideChatState[]): boolean {
   const readRunning = useCallback(() => chats.some(({ sessionId, deviceId }) => {
     if (!sessionId) return false;
     if (deviceId) return getRemoteSessionActivity(sessionId, deviceId)?.phase === 'running';
-    const status = makerChatStore.getRunningSnapshot().get(sessionId);
-    return status?.isRunning === true && !(
-      status.hasPendingPermission || status.hasPendingAskUser || status.hasPendingPlanReview
-      || status.hasPendingPluginSetup || status.hasActionableInputHandoff
-      || makerChatStore.hasPendingIssueConfirm(sessionId)
-    );
+    return makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning === true &&
+      !hasBlockingTurnInteraction(makerChatStore.getSnapshot(sessionId));
   }), [chats]);
   const subscribeRunning = useCallback((onChange: () => void) => {
     const stopLocal = chats.some((chat) => chat.sessionId && !chat.deviceId)

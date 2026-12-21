@@ -32,12 +32,13 @@ import { useTabCreationMenu } from '../lib/useTabCreationMenu';
 import '../plugins/side-chat';
 import { ParentSideChatRunningIndicator } from '../plugins/side-chat/SideChatRunningIndicator';
 import {
-  ensureHydrated, getBucket, importTabSnapshot, invalidateSessionCaches,
+  _resetStore, ensureHydrated, getBucket, importTabSnapshot, invalidateSessionCaches,
   refreshSessionFromDb, resetCachesForHostTransition,
 } from '../store';
 import type { TabState } from '../types';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 function StripWithMenu(props: Omit<ComponentProps<typeof TabStrip>, 'creationMenu'>) {
   const menu = useTabCreationMenu({ sessionId: 'task-1', subagentsAvailable: false, onSelect: vi.fn() });
@@ -238,11 +239,58 @@ it('follows the local side chat turn while its tab is inactive', () => {
   expect(screen.queryByRole('img', { name: runningLabel })).toBeNull();
 });
 
-it('hides the local side chat running hints while issue submission awaits confirmation', () => {
-  const parentId = 'issue-confirm-parent';
-  const sessionId = 'issue-confirm-side-chat';
-  const requestId = 'issue-confirm-request';
-  const tab = { id: 'issue-confirm-tab', kind: 'side-chat' as const, state: { sessionId, deviceId: null } };
+const askUser = {
+  kind: 'ask_user_question',
+  questions: [{ question: 'Proceed?', header: 'Proceed', options: [], multiSelect: false }],
+};
+const issueConfirm = {
+  kind: 'issue_confirm',
+  draft: { title: 'Example issue', body: 'Example description', type: 'bug' },
+  env: { appVersion: '1', platform: 'win32', arch: 'x64', osVersion: '1' },
+  submissionIdentity: { kind: 'platform', login: 'cindy-issue' },
+};
+const ghostGrant = {
+  kind: 'ghost_grant_confirm', ghostId: 'files', ghostName: 'Files', lane: 'fs_write',
+  items: [{ name: 'report.txt', absPath: '/workspace/report.txt', size: 12 }],
+};
+const pluginSetup = {
+  kind: 'plugin_setup', revision: 1, ghost: { id: 'calendar', name: 'Calendar' },
+  intro: 'Connect your account', steps: [{ id: 'calendar', title: 'Account', description: 'Authorize access', phase: 'pending' }],
+};
+const inputHandoff = {
+  kind: 'input_handoff', revision: 1, stepNumber: 1, phase: 'reading',
+  purpose: 'Enter the reference', source: { app: 'Browser' }, controls: [],
+};
+
+it.each([
+  { name: 'blocking question', requests: [askUser], running: false },
+  { name: 'async question', requests: [{ ...askUser, delivery: 'async' }], running: true },
+  { name: 'explicitly nonblocking question', requests: [{ ...askUser, isBlocking: false }], running: true },
+  { name: 'nonblocking question selected over a pending blocking question',
+    requests: [askUser, { ...askUser, isBlocking: false }], running: false, resumesOnFirstDismissal: true },
+  { name: 'permission', requests: [{ kind: 'permission', toolName: 'Write' }], running: false },
+  { name: 'plan review', requests: [{ kind: 'plan_review', plan: '# Plan' }], running: false },
+  { name: 'issue confirmation', requests: [issueConfirm], running: false },
+  { name: 'rename confirmation', requests: [{ kind: 'rename_sessions_confirm', changes: [
+    { sessionId: 'renamed-task', newTitle: 'New title', updatedAt: '2026-12-21T00:00:00Z' },
+  ] }], running: false },
+  { name: 'plugin setup', requests: [pluginSetup], running: false },
+  { name: 'terminal plugin setup', requests: [{ ...pluginSetup, terminal: true }], running: true },
+  { name: 'independent interactive-view permission', requests: [{ kind: 'permission', toolName: 'Write',
+    metadata: { mcpApp: { clientId: 'view', serverId: 'calendar', title: 'Calendar' } } }], running: true },
+  { name: 'plugin file grant', requests: [ghostGrant], running: false },
+  { name: 'queued plugin file grants', requests: [ghostGrant, ghostGrant], running: false },
+  { name: 'overlapping permission and issue confirmation',
+    requests: [{ kind: 'permission', toolName: 'Write' }, issueConfirm], running: false },
+  { name: 'input handoff reading', requests: [inputHandoff], running: false },
+  { name: 'input handoff ready', requests: [{ ...inputHandoff, phase: 'ready',
+    controls: [{ kind: 'text', id: 'reference', label: 'Reference' }] }], running: false },
+  { name: 'input handoff finishing', requests: [{ ...inputHandoff, phase: 'finishing' }], running: false },
+  { name: 'terminal input handoff', requests: [{ ...inputHandoff, phase: 'succeeded', terminal: true }], running: true },
+])('projects a local side chat through $name, dismissal and completion', ({ name, requests, running, resumesOnFirstDismissal }) => {
+  const parentId = 'interaction-parent';
+  const sessionId = 'side-chat-' + name;
+  const tab = { id: 'interaction-tab', kind: 'side-chat' as const, state: { sessionId, deviceId: null } };
   const labels = ['ccAgent.sidebar.status.running', 'chat.sideChat.title · ccAgent.sidebar.status.running'];
   const subscribe = () => () => {};
   const onInteractionRequest = vi.fn((_callback: (payload: unknown) => void) => subscribe());
@@ -266,22 +314,24 @@ it('hides the local side chat running hints while issue submission awaits confir
         creationMenu={{ items: [], select: vi.fn() }} />
     </>);
 
+    const expectRunning = (expected: boolean) => {
+      for (const label of labels) expect(Boolean(screen.queryByRole('img', { name: label }))).toBe(expected);
+    };
+    expectRunning(false);
     act(() => update(true));
-    for (const label of labels) expect(screen.getByRole('img', { name: label })).toBeTruthy();
-
-    act(() => receiveRequest({ sessionId, request: {
-      kind: 'issue_confirm', requestId,
-      draft: { title: 'Example issue', body: 'Example description', type: 'bug' },
-      env: { appVersion: '1', platform: 'win32', arch: 'x64', osVersion: '1' },
-      submissionIdentity: { kind: 'platform', login: 'cindy-issue' },
-    } }));
-    expect(makerChatStore.hasPendingIssueConfirm(sessionId)).toBe(true);
-    for (const label of labels) expect(screen.queryByRole('img', { name: label })).toBeNull();
-
-    act(() => dismissRequest({ sessionId, requestId, reason: 'resolved' }));
-    for (const label of labels) expect(screen.getByRole('img', { name: label })).toBeTruthy();
+    expectRunning(true);
+    requests.forEach((request, index) => {
+      act(() => receiveRequest({ sessionId, request: { ...request, requestId: String(index) } }));
+      expectRunning(running);
+    });
+    act(() => dismissRequest({ sessionId, requestId: 'other', reason: 'resolved' }));
+    expectRunning(running);
+    requests.forEach((_, index) => {
+      act(() => dismissRequest({ sessionId, requestId: String(index), reason: 'resolved' }));
+      expectRunning(index === requests.length - 1 || running || resumesOnFirstDismissal === true);
+    });
     act(() => update(false));
-    for (const label of labels) expect(screen.queryByRole('img', { name: label })).toBeNull();
+    expectRunning(false);
   } finally {
     cleanup();
     invalidateSessionCaches();
@@ -326,11 +376,137 @@ it('keeps the parent task running hint when the whole right sidebar detaches', a
     await act(() => earlierRefresh);
     expect(getBucket(parentId).hydrated).toBe(false);
     expect(screen.queryByRole('img', { name: label })).toBeNull();
+
+    await act(() => refreshSessionFromDb(parentId));
+    expect(getBucket(parentId).hydrated).toBe(false);
+    expect(screen.getByRole('img', { name: label })).toBeTruthy();
+    act(() => resetCachesForHostTransition());
+    await act(() => ensureHydrated(parentId));
+    expect(getBucket(parentId).hydrated).toBe(true);
+    expect(screen.getByRole('img', { name: label })).toBeTruthy();
   } finally {
     cleanup();
     invalidateSessionCaches();
     act(() => update(false));
     vi.unstubAllGlobals();
+  }
+});
+
+it.each(['attached', 'detached'] as const)('restores %s side-chat links only when the account boundary rolls back', async (host) => {
+  const parentId = 'account-parent';
+  const sessionId = 'account-side-chat';
+  const tab = { id: 'account-tab', kind: 'side-chat' as const, state: { sessionId, deviceId: null } };
+  const label = 'chat.sideChat.title · ccAgent.sidebar.status.running';
+  const result = { tabs: [tab], activeTabId: tab.id, persistable: true };
+  const list = vi.fn().mockResolvedValue(result);
+  vi.stubGlobal('electronAPI', { localDb: { rightSidebarTabs: { list } } });
+  const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {
+    sessionId, isRunning, status: isRunning ? 'Working' : 'Done', tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+  });
+  try {
+    setDataOwnerGeneration('original', 1);
+    await ensureHydrated(parentId);
+    if (host === 'detached') resetCachesForHostTransition();
+    render(<ParentSideChatRunningIndicator sessionId={parentId} />);
+    act(() => update(true));
+    expect(screen.getByRole('img', { name: label })).toBeTruthy();
+
+    let finishOldRefresh!: (value: typeof result) => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { finishOldRefresh = resolve; }));
+    const stale = refreshSessionFromDb(parentId);
+    act(() => setDataOwnerGeneration(null, 2, true));
+    expect(screen.queryByRole('img', { name: label })).toBeNull();
+    act(() => setDataOwnerGeneration('original', 1));
+    expect(screen.getByRole('img', { name: label })).toBeTruthy();
+
+    act(() => setDataOwnerGeneration(null, 2, true));
+    act(() => setDataOwnerGeneration(null, 2));
+    expect(screen.queryByRole('img', { name: label })).toBeNull();
+    act(() => setDataOwnerGeneration('different', 3));
+    finishOldRefresh(result);
+    await act(() => stale);
+    expect(screen.queryByRole('img', { name: label })).toBeNull();
+
+    list.mockResolvedValue({ tabs: [], activeTabId: null, persistable: true });
+    await act(() => ensureHydrated(parentId));
+    expect(screen.queryByRole('img', { name: label })).toBeNull();
+  } finally {
+    cleanup();
+    invalidateSessionCaches();
+    update(false);
+    setDataOwnerGeneration(null, 0);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('replays a detached tab change received during an account rollback', async () => {
+  const parentId = 'rollback-refresh-parent';
+  const sessionId = 'rollback-refresh-side-chat';
+  const tab = { id: 'rollback-refresh-tab', kind: 'side-chat' as const, state: { sessionId, deviceId: null } };
+  const label = 'chat.sideChat.title · ccAgent.sidebar.status.running';
+  const list = vi.fn().mockResolvedValue({ tabs: [tab], activeTabId: tab.id, persistable: true });
+  const onChanged = vi.fn((_callback: (event: { sessionId: string }) => void) => () => {});
+  const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {
+    sessionId, isRunning, status: isRunning ? 'Working' : 'Done', tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+  });
+  vi.stubGlobal('electronAPI', { localDb: { rightSidebarTabs: { list, onChanged } } });
+  vi.useFakeTimers();
+  try {
+    setDataOwnerGeneration('original', 1);
+    await ensureHydrated(parentId);
+    const [[tabsChanged]] = onChanged.mock.calls;
+    resetCachesForHostTransition();
+    render(<ParentSideChatRunningIndicator sessionId={parentId} />);
+    act(() => update(true));
+    expect(screen.queryByRole('img', { name: label })).toBeTruthy();
+
+    act(() => setDataOwnerGeneration(null, 2, true));
+    list.mockResolvedValue({ tabs: [], activeTabId: null, persistable: true });
+    tabsChanged({ sessionId: parentId });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    act(() => setDataOwnerGeneration('original', 1));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(screen.queryByRole('img', { name: label })).toBeNull();
+  } finally {
+    cleanup();
+    _resetStore();
+    update(false);
+    setDataOwnerGeneration(null, 0);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('aggregates only running remote follow-ups on the parent task device', () => {
+  const parentId = 'remote-parent';
+  const label = 'chat.sideChat.title · ccAgent.sidebar.status.running';
+  importTabSnapshot({ sessionId: parentId, activeTabId: null, persistable: false, tabs: [
+    { id: 'one', kind: 'side-chat', state: { sessionId: 'first', deviceId: 'studio' } },
+    { id: 'two', kind: 'side-chat', state: { sessionId: 'second', deviceId: 'studio' } },
+    { id: 'other', kind: 'side-chat', state: { sessionId: 'first', deviceId: 'laptop' } },
+  ] });
+  const expectRunning = (running: boolean) => {
+    expect(Boolean(screen.queryByRole('img', { name: label }))).toBe(running);
+  };
+  try {
+    render(<ParentSideChatRunningIndicator sessionId={parentId} deviceId="studio" />);
+    act(() => applyRemoteSessionActivity('laptop', { sessionId: 'first', phase: 'running' }));
+    expectRunning(false);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'first', phase: 'running' }));
+    expectRunning(true);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'second', phase: 'running' }));
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'first', phase: 'needs-interaction' }));
+    expectRunning(true);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'second', phase: 'error', attention: true }));
+    expectRunning(false);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'first', phase: 'running' }));
+    expectRunning(true);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'first', phase: 'completed', attention: true }));
+    expectRunning(false);
+  } finally {
+    cleanup();
+    invalidateSessionCaches();
+    clearRemoteSessionActivity();
   }
 });
 
