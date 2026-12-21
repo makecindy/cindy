@@ -39,6 +39,7 @@ struct ComputerQuery: EntityQuery {
 struct AccountEntity: AppEntity {
   let key: AccountKey
   var sourceLogo: String? = nil
+  var subtitle: String? = nil
 
   var id: String { key.encoded }
 
@@ -48,7 +49,7 @@ struct AccountEntity: AppEntity {
   var displayRepresentation: DisplayRepresentation {
     let logo = sourceLogo ?? widgetDisplayLogo(id: key.id, name: key.name, logo: key.logo)
     let image = logo.map { DisplayRepresentation.Image(named: "logo-\($0)") }
-    return DisplayRepresentation(title: "\(key.name)", image: image)
+    return DisplayRepresentation(title: "\(key.name)", subtitle: subtitle.map { "\($0)" }, image: image)
   }
 }
 
@@ -63,12 +64,16 @@ struct AccountQuery: EntityQuery {
     let sources = currentSources()
     return identifiers.map {
       let key = AccountKey(encoded: $0)
-      return AccountEntity(key: key, sourceLogo: key.match(in: sources)?.displayLogo)
+      let source = key.match(in: sources)
+      return AccountEntity(key: key, sourceLogo: (source ?? key.group(in: sources))?.displayLogo,
+                           subtitle: source?.pickerSubtitle)
     }
   }
 
   func suggestedEntities() async throws -> [AccountEntity] {
-    currentSources().map { AccountEntity(key: AccountKey(source: $0), sourceLogo: $0.displayLogo) }
+    currentSources().map {
+      AccountEntity(key: AccountKey(source: $0), sourceLogo: $0.displayLogo, subtitle: $0.pickerSubtitle)
+    }
   }
 
   private func currentSources() -> [WidgetSource] {
@@ -77,7 +82,34 @@ struct AccountQuery: EntityQuery {
     #else
     let computer: String? = nil
     #endif
-    return WidgetState.load(computer: computer).snapshot?.sources ?? []
+    guard let snapshot = WidgetState.load(computer: computer).snapshot else { return [] }
+    return snapshot.overviewSources ?? snapshot.sources
+  }
+}
+
+struct ToggleQuotaGroupIntent: AppIntent {
+  static var title: LocalizedStringResource = "Accounts"
+  static var isDiscoverable = false
+
+  @Parameter(title: "Computer")
+  var computer: String
+
+  @Parameter(title: "Accounts")
+  var path: [String]
+
+  init() {
+    computer = ComputerEntity.autoID
+    path = []
+  }
+
+  init(computer: String, path: [String]) {
+    self.computer = computer
+    self.path = path
+  }
+
+  func perform() async throws -> some IntentResult {
+    WidgetExpansion.set(path, computer: computer)
+    return .result()
   }
 }
 

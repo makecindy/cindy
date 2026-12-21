@@ -23,18 +23,46 @@ class WidgetDayTest {
   }
 
   @Test
-  fun selectsTheMenuOverviewUnlessAccountsArePinnedOrHidden() {
-    val flat = """[{"id":"a","kind":"subscription","name":"A"},{"id":"b","kind":"subscription","name":"B"}]"""
-    val group = """{"id":"team","name":"Team","kind":"subscription","fill":0,"cycleFill":0.7,"accountCount":2}"""
-    val routing = """{"defaultScope":"merged","scopes":[{"id":"merged","sources":[$group]}]}"""
+  fun keepsSameProviderAccountsGroupedWhenAccountsArePinnedOrHidden() {
+    fun source(id: String, name: String, logo: String, extra: String = "") =
+      """{"id":"$id","kind":"subscription","name":"$name","logo":"$logo"$extra}"""
+    val flat = listOf(
+      source("a", "alice", "codex"), source("b", "bob", "codex"), source("k", "kim", "claude"), source("g", "Grok", "grok"),
+    )
+    val team = source("p:codex", "ChatGPT", "codex",
+      ""","fill":0,"cycleFill":0.7,"accountCount":2,"children":[${source("p:codex/a:a", "alice", "codex", ",\"sourceId\":\"a\"")},${source("p:codex/a:b", "bob", "codex", ",\"sourceId\":\"b\"")}]""")
+    val overview = listOf(team, source("a:k", "Claude", "claude", ""","sourceId":"k""""), source("a:g", "Grok", "grok", ""","sourceId":"g""""))
+    val routing = """{"defaultScope":"merged","scopes":[{"id":"merged","sources":[${overview.joinToString(",")}]}]}"""
     val state = WidgetState.parse(JSONObject("""{"kind":"snapshot","receivedAtMs":1,
-      "snapshot":{"usage":{},"sources":$flat,"routing":$routing}}"""))
+      "snapshot":{"usage":{},"sources":[${flat.joinToString(",")}],"routing":$routing}}"""))
+    fun key(id: String, logo: String, name: String) = AccountKey(id, logo, name).encoded
     fun shown(pinned: List<String> = emptyList(), hidden: List<String> = emptyList()) =
-      (state.arranged(pinned, hidden)?.first ?: state).snapshotOrNull!!.sources
-    assertEquals("×2", shown().single().countLabel)
-    assertEquals(0.7, shown().single().cycleFill!!, 0.001)
-    assertEquals(listOf("b", "a"), shown(pinned = listOf("b")).map { it.id })
-    assertEquals("a", shown(hidden = listOf("b")).single().id)
+      (state.arranged(pinned, hidden)?.first ?: state).snapshotOrNull!!.sources.map { it.id }
+
+    val group = state.arranged(emptyList(), emptyList())!!.first.snapshotOrNull!!.sources.first()
+    assertEquals("×2", group.countLabel)
+    assertEquals(0.7, group.cycleFill!!, 0.001)
+    assertEquals("alice · bob", group.pickerSubtitle)
+    assertEquals(listOf("p:codex", "a:k", "a:g"), state.snapshotOrNull!!.pickerSources().map { it.id })
+    assertEquals(listOf("p:codex", "a:k", "a:g"), shown())
+    assertEquals(listOf("a:g", "p:codex", "a:k"), shown(pinned = listOf(key("a:g", "grok", "Grok"))))
+    assertEquals(1, state.arranged(listOf(key("a:g", "grok", "Grok")), emptyList())!!.second)
+    assertEquals(listOf("a:k", "a:g"), shown(hidden = listOf(key("p:codex", "codex", "ChatGPT"))))
+
+    assertEquals(listOf("a:k", "p:codex", "a:g"), shown(pinned = listOf(key("k", "claude", "kim"))))
+    assertEquals(listOf("p:codex", "a:k", "a:g"), shown(pinned = listOf(key("b", "codex", "bob"), key("a", "codex", "alice"))))
+    assertEquals(1, state.arranged(listOf(key("b", "codex", "bob"), key("a", "codex", "alice")), emptyList())!!.second)
+    assertEquals(listOf("p:codex", "a:k", "a:g"), shown(hidden = listOf(key("b", "codex", "bob"))))
+    assertEquals(listOf("a:k", "a:g"), shown(hidden = listOf(key("a", "codex", "alice"), key("b", "codex", "bob"))))
+    assertEquals(listOf("p:codex", "a:k", "a:g"), shown(pinned = listOf(key("gone", "codex", "old"))))
+    assertEquals(true, AccountKey.covers(key("b", "codex", "bob"), group))
+    assertEquals(false, AccountKey.covers(key("k", "claude", "kim"), group))
+
+    val legacy = WidgetState.parse(JSONObject("""{"kind":"snapshot","receivedAtMs":1,
+      "snapshot":{"usage":{},"sources":[${flat.joinToString(",")}]}}"""))
+    assertEquals(listOf("k", "a", "b", "g"),
+      legacy.arranged(listOf(key("k", "claude", "kim")), emptyList())!!.first.snapshotOrNull!!.sources.map { it.id })
+    assertNull(legacy.arranged(emptyList(), emptyList()))
   }
 
   @Test

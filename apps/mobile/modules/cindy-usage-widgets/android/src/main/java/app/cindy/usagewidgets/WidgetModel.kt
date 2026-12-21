@@ -52,6 +52,10 @@ class WidgetSource(json: JSONObject) {
   val accountCount: Int = json.optInt("accountCount", 1)
   val countLabel: String? get() = if (accountCount > 1) "×$accountCount" else null
   val detail: WidgetDetail? = json.optJSONObject("detail")?.let(::WidgetDetail)
+  val sourceId: String? = json.nullableString("sourceId")
+  val children: List<WidgetSource> = json.optJSONArray("children").objects().map(::WidgetSource)
+  val pickerSubtitle: String?
+    get() = children.map { it.name }.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: countLabel
 }
 
 class WidgetRing(json: JSONObject) {
@@ -120,6 +124,8 @@ class WidgetSnapshot(private val json: JSONObject, sources: List<WidgetSource>? 
     return selected?.optJSONArray("sources").objects().map(::WidgetSource)
   }
 
+  fun pickerSources(): List<WidgetSource> = overviewSources().ifEmpty { sources }
+
   fun withSources(sources: List<WidgetSource>) = WidgetSnapshot(json, sources)
 }
 
@@ -136,13 +142,34 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
       return AccountKey(parts[0], parts.getOrNull(1)?.ifEmpty { null }, if (parts.size > 2) parts.drop(2).joinToString(SEPARATOR) else "")
     }
 
+    private fun match(key: AccountKey, sources: List<WidgetSource>): WidgetSource? =
+      sources.firstOrNull { it.id == key.id }
+        ?: sources.firstOrNull { it.sourceId == key.id }
+        ?: sources.firstOrNull { it.logo == key.logo && it.name == key.name }
+
+    private fun group(key: AccountKey, sources: List<WidgetSource>): WidgetSource? =
+      sources.firstOrNull { match(key, it.children) != null }
+
     fun matching(keys: List<String>, sources: List<WidgetSource>): List<WidgetSource> {
       val found = mutableListOf<WidgetSource>()
       for (key in keys.map(::decode)) {
         val open = sources.filter { source -> found.none { it.id == source.id } }
-        (open.firstOrNull { it.id == key.id } ?: open.firstOrNull { it.logo == key.logo && it.name == key.name })?.let(found::add)
+        (match(key, open) ?: group(key, open))?.let(found::add)
       }
       return found
+    }
+
+    fun covers(encoded: String, source: WidgetSource): Boolean {
+      val key = decode(encoded)
+      return match(key, listOf(source)) != null || match(key, source.children) != null
+    }
+
+    fun hidden(keys: List<String>, sources: List<WidgetSource>): Set<String> {
+      val decoded = keys.map(::decode)
+      return sources.filter { source ->
+        decoded.any { match(it, listOf(source)) != null } ||
+          (source.children.isNotEmpty() && source.children.all { child -> decoded.any { match(it, listOf(child)) != null } })
+      }.map { it.id }.toSet()
     }
   }
 }
@@ -156,16 +183,15 @@ sealed class WidgetState {
 
   fun arranged(pinned: List<String>, hidden: List<String>): Pair<WidgetState, Int>? {
     if (this !is Snapshot) return null
-    if (pinned.isEmpty() && hidden.isEmpty()) {
-      val overview = snapshot.overviewSources()
-      return if (overview.isEmpty()) null else Snapshot(receivedAtMs, deviceName, snapshot.withSources(overview)) to 0
-    }
-    val sources = snapshot.sources
-    val hiddenIds = AccountKey.matching(hidden, sources).map { it.id }.toSet()
+    val overview = snapshot.overviewSources()
+    val overviewState = if (overview.isEmpty()) null else Snapshot(receivedAtMs, deviceName, snapshot.withSources(overview)) to 0
+    if (pinned.isEmpty() && hidden.isEmpty()) return overviewState
+    val sources = overview.ifEmpty { snapshot.sources }
+    val hiddenIds = AccountKey.hidden(hidden, sources)
     val first = AccountKey.matching(pinned, sources).filter { it.id !in hiddenIds }
     val firstIds = first.map { it.id }.toSet()
     val shown = first + sources.filter { it.id !in hiddenIds && it.id !in firstIds }
-    if ((first.isEmpty() && hiddenIds.isEmpty()) || shown.isEmpty()) return null
+    if ((first.isEmpty() && hiddenIds.isEmpty()) || shown.isEmpty()) return overviewState
     return Snapshot(receivedAtMs, deviceName, snapshot.withSources(shown)) to first.size
   }
 

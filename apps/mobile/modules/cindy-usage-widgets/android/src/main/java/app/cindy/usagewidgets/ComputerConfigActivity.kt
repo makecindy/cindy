@@ -13,6 +13,10 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
@@ -163,7 +167,7 @@ class ComputerConfigActivity : Activity() {
     }
 
     private fun sources(): List<WidgetSource> =
-      WidgetStore.loadState(ui, computer).snapshotOrNull?.sources ?: emptyList()
+      WidgetStore.loadState(ui, computer).snapshotOrNull?.pickerSources() ?: emptyList()
 
     private fun renderAccounts() {
       accountsBox.removeAllViews()
@@ -198,9 +202,10 @@ class ComputerConfigActivity : Activity() {
 
       accountsBox.addView(header(text("configHidden")))
       if (sources.isEmpty()) accountsBox.addView(hint(text("noSources")))
+      val hiddenIds = AccountKey.hidden(hidden, sources)
       for (source in sources) {
         val switch = Switch(ui).apply {
-          isChecked = AccountKey.matching(hidden, listOf(source)).isNotEmpty()
+          isChecked = source.id in hiddenIds
           thumbTintList = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(pal.plenty, pal.ink3),
           )
@@ -208,11 +213,11 @@ class ComputerConfigActivity : Activity() {
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(withAlpha(pal.plenty, 0.35f), pal.ink4),
           )
           setOnCheckedChangeListener { _, checked ->
-            hidden.removeAll { AccountKey.matching(listOf(it), listOf(source)).isNotEmpty() }
+            hidden.removeAll { AccountKey.covers(it, source) }
             if (checked) hidden.add(AccountKey(source).encoded)
           }
         }
-        accountsBox.addView(row(source.displayLogo, source.name) { addView(switch) })
+        accountsBox.addView(row(source.displayLogo, source.name, source.pickerSubtitle) { addView(switch) })
       }
     }
 
@@ -226,21 +231,27 @@ class ComputerConfigActivity : Activity() {
     private fun pickPinned(addable: List<WidgetSource>) {
       AlertDialog.Builder(ui)
         .setTitle(text("configPinned"))
-        .setItems(addable.map { it.name }.toTypedArray()) { _, which ->
+        .setItems(addable.map { source -> listOfNotNull(source.name, source.pickerSubtitle).joinToString("\n") }.toTypedArray()) { _, which ->
           pinned.add(AccountKey(addable[which]).encoded)
           renderAccounts()
         }
         .show()
     }
 
-    private fun row(logo: String?, name: String, actions: LinearLayout.() -> Unit) = LinearLayout(ui).apply {
+    private fun row(logo: String?, name: String, subtitle: String? = null, actions: LinearLayout.() -> Unit) = LinearLayout(ui).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       minimumHeight = dp(46)
       setPadding(dp(14), 0, dp(8), 0)
       background = shape(pal.tile, pal.line, 14, 1)
       addView(TextView(ui).apply {
-        text = name
+        text = if (subtitle == null) name else SpannableStringBuilder(name).append("\n").apply {
+          val start = length
+          append(subtitle)
+          setSpan(RelativeSizeSpan(0.8f), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          setSpan(ForegroundColorSpan(pal.ink3), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        setPadding(0, dp(6), 0, dp(6))
         textSize = 15f
         setTextColor(pal.ink)
         setCompoundDrawablesRelativeWithIntrinsicBounds(logo(logo, name.take(1).uppercase()), null, null, null)

@@ -38,9 +38,16 @@ struct WidgetSource: Decodable, Identifiable {
   var unusedAtReset: Bool? = nil
   var detail: WidgetDetail? = nil
   var accountCount: Int? = nil
+  var sourceId: String? = nil
+  var children: [WidgetSource]? = nil
   var countLabel: String? {
     guard let count = accountCount, count > 1 else { return nil }
     return "×\(count)"
+  }
+  var expandable: Bool { !(children ?? []).isEmpty }
+  var pickerSubtitle: String? {
+    let names = (children ?? []).map(\.name).filter { !$0.isEmpty }
+    return names.isEmpty ? countLabel : names.joined(separator: " · ")
   }
 }
 
@@ -133,6 +140,12 @@ struct WidgetSnapshot: Decodable {
   var routing: WidgetRouting? = nil
   let usage: WidgetUsage
   let strings: [String: String]
+
+  var overviewSources: [WidgetSource]? {
+    guard let routing, let scope = routing.scopes.first(where: { $0.id == routing.defaultScope }),
+          !scope.sources.isEmpty else { return nil }
+    return scope.sources
+  }
 }
 
 enum WidgetState: Decodable {
@@ -171,14 +184,12 @@ enum WidgetState: Decodable {
 
   func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
-    if pinned?.isEmpty != false, hidden?.isEmpty != false,
-       let routing = snapshot.routing,
-       let overview = routing.scopes.first(where: { $0.id == routing.defaultScope }), !overview.sources.isEmpty {
-      snapshot.sources = overview.sources
-      return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), 0)
-    }
-    let sources = snapshot.sources
-    var hiddenIDs = Set(Self.matching(hidden ?? [], in: sources).map(\.id))
+    let overview = snapshot.overviewSources
+    let sources = overview ?? snapshot.sources
+    let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
+    let hiddenMatch = Self.hidden(hiddenKeys, in: sources)
+    var hiddenIDs = hiddenMatch.groups
+    var hiddenChildren = hiddenMatch.children
     var first = Self.matching(pinned ?? [], in: sources).filter { !hiddenIDs.contains($0.id) }
     func ordered() -> [WidgetSource] {
       let firstIDs = Set(first.map(\.id))
@@ -187,21 +198,63 @@ enum WidgetState: Decodable {
     var shown = ordered()
     if shown.isEmpty {
       hiddenIDs = []
+      hiddenChildren = []
       first = Self.matching(pinned ?? [], in: sources)
       shown = ordered()
     }
-    if first.isEmpty && hiddenIDs.isEmpty { return nil }
-    snapshot.sources = shown
+    if first.isEmpty && hiddenIDs.isEmpty && hiddenChildren.isEmpty {
+      guard let overview else { return nil }
+      snapshot.sources = overview
+      return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), 0)
+    }
+    snapshot.sources = shown.map { source in
+      guard let children = source.children, !hiddenChildren.isEmpty else { return source }
+      var pruned = source
+      pruned.children = children.filter { !hiddenChildren.contains($0.id) }
+      return pruned
+    }
     return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), first.count)
+  }
+
+  func expanded(path: [String]) -> (state: WidgetState, parent: WidgetSource)? {
+    guard !path.isEmpty, case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
+    var rows = snapshot.sources
+    var parent: WidgetSource?
+    for id in path {
+      guard let node = rows.first(where: { $0.id == id }), let children = node.children, !children.isEmpty else { return nil }
+      parent = node
+      rows = children
+    }
+    guard let parent else { return nil }
+    snapshot.sources = rows
+    return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), parent)
   }
 
   private static func matching(_ keys: [String], in sources: [WidgetSource]) -> [WidgetSource] {
     var found: [WidgetSource] = []
     for key in keys.map(AccountKey.init(encoded:)) {
-      let source = key.match(in: sources)
+      let source = key.match(in: sources) ?? key.group(in: sources)
       if let source, !found.contains(where: { $0.id == source.id }) { found.append(source) }
     }
     return found
+  }
+
+  private static func hidden(_ keys: [AccountKey], in sources: [WidgetSource]) -> (groups: Set<String>, children: Set<String>) {
+    var groups = Set<String>()
+    var children = Set<String>()
+    for key in keys {
+      if let source = key.match(in: sources) {
+        groups.insert(source.id)
+      } else if let group = key.group(in: sources), let child = key.match(in: group.children ?? []) {
+        children.insert(child.id)
+      }
+    }
+    for source in sources {
+      if let members = source.children, !members.isEmpty, members.allSatisfy({ children.contains($0.id) }) {
+        groups.insert(source.id)
+      }
+    }
+    return (groups, children)
   }
 }
 
@@ -229,7 +282,39 @@ struct AccountKey {
 
   func match(in sources: [WidgetSource]) -> WidgetSource? {
     sources.first(where: { $0.id == id && $0.logo == logo && $0.name == name })
+      ?? sources.first(where: { $0.sourceId == id })
       ?? sources.first(where: { $0.logo == logo && $0.name == name })
+  }
+
+  func group(in sources: [WidgetSource]) -> WidgetSource? {
+    sources.first(where: { $0.children.map { match(in: $0) != nil } ?? false })
+  }
+}
+
+struct WidgetExpansion {
+  static let lifetime: TimeInterval = 10 * 60
+  private static let key = "usageWidgetExpansion"
+
+  let path: [String]
+  let until: Date
+
+  static func current(computer: String, now: Date) -> WidgetExpansion? {
+    guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group),
+          let stored = defaults.dictionary(forKey: key),
+          stored["computer"] as? String == computer,
+          let path = stored["path"] as? [String], !path.isEmpty,
+          let at = stored["at"] as? Double else { return nil }
+    let until = Date(timeIntervalSince1970: at + lifetime)
+    return until > now ? WidgetExpansion(path: path, until: until) : nil
+  }
+
+  static func set(_ path: [String], computer: String, now: Date = Date()) {
+    guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return }
+    if path.isEmpty {
+      defaults.removeObject(forKey: key)
+    } else {
+      defaults.set(["computer": computer, "path": path, "at": now.timeIntervalSince1970], forKey: key)
+    }
   }
 }
 
