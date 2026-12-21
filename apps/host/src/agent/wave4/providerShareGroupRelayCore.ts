@@ -117,23 +117,50 @@ export function createProviderShareGroupRelayCore(ports: ShareGroupRelayPorts) {
       },
     };
   }
+  type Connection = ReturnType<Relay['connect']>;
+  type Poller = Connection['poller'];
+  const guardedPollers = new WeakMap<Poller, Poller>();
+  function guardInvoke(invoke: Connection['invoke']): Connection['invoke'] {
+    return async (args, options) => {
+      admit();
+      try {
+        return await invoke(args, {
+          ...options,
+          preSend() { options?.preSend?.(); admit(); },
+          beforeDispatch() { options?.beforeDispatch?.(); admit(); },
+        });
+      } finally {
+        current();
+      }
+    };
+  }
+  function guardPoller(raw: Poller) {
+    const existing = guardedPollers.get(raw);
+    if (existing) return existing;
+    const invoke = guardInvoke(raw.invoke);
+    const register = (run: Parameters<Poller['register']>[0]) => {
+      current();
+      raw.register(run, { current, admit });
+    };
+    const view = new Proxy(raw, {
+      get(target, key) {
+        if (key === 'invoke') return invoke;
+        if (key === 'register') return register;
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    guardedPollers.set(raw, view);
+    return view;
+  }
   const connect: Relay['connect'] = device => {
     if (!device) denied();
     admit();
     const connection = ports.connect(device, admit);
     current();
     return {
-      poller: connection.poller,
-      async invoke(args, options) {
-        admit();
-        const result = await connection.invoke(args, {
-          ...options,
-          preSend() { options?.preSend?.(); admit(); },
-          beforeDispatch() { options?.beforeDispatch?.(); admit(); },
-        });
-        current();
-        return result;
-      },
+      poller: guardPoller(connection.poller),
+      invoke: guardInvoke((args, options) => connection.invoke(args, options)),
     };
   };
   const relay = createProviderGroupGuestRelay({
