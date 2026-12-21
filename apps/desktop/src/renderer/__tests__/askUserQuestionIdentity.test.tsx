@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import i18n from '@/i18n';
@@ -114,6 +114,58 @@ describe('AskUserQuestionPrompt identity', () => {
     expect(props.onAnswer).toHaveBeenCalledExactlyOnceWith('req-preview', {
       'Send this group message?': 'Send (Recommended)',
     });
+  });
+
+  it.each(['click', 'number', 'escape'])('keeps the confirmed answer during a slide despite a late %s', async (action) => {
+    const props = makeProps();
+    props.pending.questions = [
+      { question: 'First', options: [{ label: 'A' }, { label: 'B' }] },
+      { question: 'Second', options: [{ label: 'C' }] },
+    ];
+    const view = render(createElement(AskUserQuestionPrompt, props));
+    fireEvent.click(view.getByText('A'));
+    if (action === 'click') fireEvent.click(view.getByText('B'));
+    else fireEvent.keyDown(document.body, { key: action === 'number' ? '2' : 'Escape' });
+    await view.findByRole('button', { name: /Back/ });
+    fireEvent.click(view.getByText('C'));
+    expect(props.onAnswer).toHaveBeenCalledExactlyOnceWith('request-1', { First: 'A', Second: 'C' });
+  });
+
+  it('does not let the previous animation frame unlock the next slide', () => {
+    vi.useFakeTimers();
+    try {
+      const props = makeProps();
+      props.pending.questions = [
+        { question: 'First', options: [{ label: 'A' }] },
+        { question: 'Second', options: [{ label: 'B' }, { label: 'Wrong' }] },
+        { question: 'Third', options: [{ label: 'C' }] },
+      ];
+      const view = render(createElement(AskUserQuestionPrompt, props));
+      fireEvent.click(view.getByText('A'));
+      act(() => { vi.advanceTimersByTime(200); });
+      fireEvent.click(view.getByText('B'));
+      act(() => { vi.advanceTimersByTime(20); });
+      fireEvent.click(view.getByText('Wrong'));
+      act(() => { vi.advanceTimersByTime(220); });
+      fireEvent.click(view.getByText('C'));
+      expect(props.onAnswer).toHaveBeenCalledExactlyOnceWith('request-1', { First: 'A', Second: 'B', Third: 'C' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not submit the outgoing question after pressing Back', async () => {
+    const props = makeProps();
+    props.pending.questions = [
+      { question: 'First', options: [{ label: 'A' }] },
+      { question: 'Second', options: [{ label: 'B' }] },
+    ];
+    const view = render(createElement(AskUserQuestionPrompt, props));
+    fireEvent.click(view.getByText('A'));
+    fireEvent.click(await view.findByRole('button', { name: /Back/ }));
+    fireEvent.click(view.getByText('B'));
+    await view.findByText('A');
+    expect(props.onAnswer).not.toHaveBeenCalled();
   });
 
   it('submits distinct ids for two identical question titles', async () => {
