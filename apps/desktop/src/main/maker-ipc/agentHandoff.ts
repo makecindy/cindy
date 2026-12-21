@@ -10,6 +10,7 @@ import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { formatOrcaReportNoticeBody, normalizeOrcaReportOutcome, safeOrcaReportId, shouldSendOrcaReportNotice } from '@cindy/orca-workflow';
 import {
@@ -590,7 +591,7 @@ function failedPathHintFromLine(line: string): string | undefined {
       const markerAt = useTest ? testAt : specAt;
       if (markerAt >= tokenEnd) break;
       const suffixStart = markerAt + 6;
-      if (suffixStart < tokenEnd && isWordCharacter(line[suffixStart])) {
+      if (markerAt > tokenStart && suffixStart < tokenEnd && isWordCharacter(line[suffixStart])) {
         let suffixEnd = suffixStart + 1;
         while (suffixEnd < tokenEnd && isWordCharacter(line[suffixEnd])) suffixEnd++;
         lastPathEnd = Math.max(lastPathEnd, suffixEnd);
@@ -647,10 +648,21 @@ function isFailedOutcome(outcome: string | undefined): boolean {
   return true;
 }
 
-function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
+function persistedPowerShellErrorBody(content: unknown): string | undefined {
+  const open = '<tool_use_error>';
+  const close = '</tool_use_error>';
+  if (typeof content !== 'string' || !content.startsWith(open)) return;
+  if (content.endsWith(close)) return content.slice(open.length, -close.length);
+  if (!content.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX) ||
+      content.length < TOOL_RESULT_PERSIST_CONTENT_LIMIT - 1 || content.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return;
+  const footer = content.lastIndexOf('\n\n[tool result diagnostics: ');
+  if (footer >= open.length && extractToolResultDiagnostics(content)?.isError === true) return content.slice(open.length, footer);
+}
+
+function extractWorkState(messages: HandoffSourceMessage[], crossEngine: boolean): WorkState {
   const files = new Set<string>();
   const commands: Array<{ command: string; outcome?: string }> = [];
-  const commandByToolUseId = new Map<string, number>();
+  const commandByToolUseId = new Map<string, { index: number; toolName: string }>();
   const failedPaths: string[] = [];
   for (const msg of messages) {
     const parsedContent = parseJsonObjectString(msg.content);
@@ -677,25 +689,27 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
         const entry = { command: truncate(oneLine(cmd), COMMAND_LINE_CAP) };
         const index = commands.push(entry) - 1;
         const toolUseId = toolUseIdOf(msg, objectContent);
-        if (toolUseId) commandByToolUseId.set(toolUseId, index);
+        if (toolUseId) commandByToolUseId.set(toolUseId, { index, toolName: lowerName });
       }
       continue;
     }
     if (msg.role !== 'tool_result') continue;
     const toolUseId = toolUseIdOf(msg, objectContent);
-    const index = toolUseId ? commandByToolUseId.get(toolUseId) : undefined;
-    if (index === undefined) continue;
+    const call = commandByToolUseId.get(toolUseId);
+    if (!call) continue;
+    const { index, toolName } = call;
     const outcomeSource =
       objectContent ??
       (typeof msg.content === 'string' ? { fullText: msg.content } : undefined);
     if (!outcomeSource) continue;
-    const outcome = extractCommandOutcome(outcomeSource);
+    const errorBody = crossEngine && toolName === 'powershell' ? persistedPowerShellErrorBody(msg.content) : undefined;
+    const outcome = extractCommandOutcome(outcomeSource) ?? (errorBody !== undefined ? 'failed' : undefined);
     if (!outcome) continue;
     commands[index] = { ...commands[index]!, outcome };
     if (isFailedOutcome(outcome)) {
       const rawText =
         typeof msg.content === 'string'
-          ? msg.content
+          ? errorBody ?? msg.content
           : extractPlainText(outcomeSource.fullText ?? outcomeSource.output ?? outcomeSource);
       const hints = extractFailedPathHints(rawText);
       if (hints.length > 0) failedPaths.push(...hints);
@@ -2229,7 +2243,7 @@ function assembleHandoffSections(
   const workSource = opts.mode === 'delta' && opts.reason === 'agent-switch'
     ? messages
     : opts.workStateMessages ?? messages;
-  const work = extractWorkState(workSource);
+  const work = extractWorkState(workSource, isCrossEngineHandoff(opts));
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];
