@@ -518,6 +518,7 @@ export function isProviderRecoveryCode(value: unknown): boolean {
   return typeof value === 'string' && (
     billingCodes.has(value) || /^billing_error$/i.test(value) || matchesProviderAuthenticationText(value)
     || matchesProviderOverloadText(value) || matchesProviderUsageLimitText(value)
+    || matchesDeterministicUsageExhaustionText(value)
   );
 }
 

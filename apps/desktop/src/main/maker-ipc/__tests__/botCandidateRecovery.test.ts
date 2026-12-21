@@ -105,7 +105,18 @@ describe('Bot candidate recovery', () => {
         { type: 'invalid_request_error', code: 'billing_error', error: { code: 'payment_required', message: 'Account unavailable' } },
         { type: 'invalid_request_error', message: JSON.stringify({ type: 'billing_error', code: 'payment_required' }) },
         { type: 'billing_error', message: JSON.stringify({ type: 'invalid_request_error', code: 'payment_required' }) },
+        { type: 'invalid_request_error', error: { type: 'insufficient_balance_error', message: 'Insufficient Balance' } },
+        { type: 'invalid_request_error', code: 'insufficient_balance_error', message: 'Account unavailable' },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: { code: 'spending_cap', message: 'Account unavailable' } }) },
+        { type: 'invalid_request_error', message: 'Insufficient funds' },
+        { type: 'invalid_request_error', error: { message: 'Account unavailable', detail: '账户余额不足' } },
       ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body) }, true, null, null] as const),
+      [400, { raw: '400 {"type":"invalid_request_error","param":"insufficient_balance_error","message":"Invalid field"}' }, false, null, null],
+      [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
+        error: { param: 'insufficient_balance_error', message: 'Invalid field' },
+      }) }) }, false, null, null],
+      [400, { raw: '400 {"type":"invalid_request_error","message":"Retry budget exhausted"}' }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","code":"insufficient_balance_error"}' }, false, null, null],
       [400, { raw: '400 {"type":"invalid_request_error","param":"billing_error","message":"Invalid field"}' }, false, null, null],
       [undefined, {
         raw: '400 {"type":"invalid_request_error","code":"credit_balance_exhausted","message":"Account unavailable"}',

@@ -810,13 +810,15 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   let detail: string | undefined;
   for (let depth = 0; body; depth++) {
     const error = piErrorObject(body.error);
-    preserveRecovery ||= [body.code, body.type, error?.code, error?.type].some(isProviderRecoveryCode);
     code = error?.code ?? body.code ?? code;
     type = (error ?? body).type ?? type;
     invalidRequest ||= body.type === 'invalid_request_error' || type === 'invalid_request_error';
 
-    const text = [error?.message, body.message, error?.detail, body.detail]
-      .find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
+    const details = [error?.message, body.message, error?.detail, body.detail];
+    preserveRecovery ||= [body.code, body.type, error?.code, error?.type].some(isProviderRecoveryCode)
+      || details.some(value => typeof value === 'string'
+        && !value.trimStart().startsWith('{') && matchesDeterministicUsageExhaustionText(value));
+    const text = details.find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
     detail = text ?? detail;
     if (depth === 2 || (!text && !error?.error)) break;
     body = text ? parsePiErrorObject(text) : error;
