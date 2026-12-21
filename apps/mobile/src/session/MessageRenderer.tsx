@@ -525,7 +525,7 @@ import {
   type MermaidDiagramWebViewHandle,
 } from '@/session/mermaidWebView';
 import { MathFormulaWebView } from '@/session/mathWebView';
-import { OversizedMarkdownRowContext, useMarkdownBlockViewport, useOversizedMarkdownRow } from '@/session/useMarkdownBlockViewport';
+import { MarkdownViewportRowContext, useMarkdownBlockViewport, useMarkdownViewportRow } from '@/session/useMarkdownBlockViewport';
 import { getMobileMessageWebViewMetrics } from '@/session/mobileMessageWebViewMetrics';
 import {
   getMobileMarkdownRenderMetrics,
@@ -4360,7 +4360,7 @@ const RenderListItemView = memo(function RenderListItemView({
   const historyActive = useMessageHistoryActive();
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
-  const oversizedRow = useOversizedMarkdownRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
+  const viewportRow = useMarkdownViewportRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
   const openPayloadFromItem = actions.onOpenPayloadFromItem;
   const itemActions = useMemo(() => ({
     ...actions,
@@ -4371,7 +4371,7 @@ const RenderListItemView = memo(function RenderListItemView({
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible}>
-    <OversizedMarkdownRowContext.Provider value={oversizedRow}>
+    <MarkdownViewportRowContext.Provider value={viewportRow}>
     <GeneratedImagesShownOutsideContext.Provider value>
     <FullscreenVideoRow.Provider value={item.key}>
     <TableDocumentRow rowKey={item.key}>
@@ -4379,7 +4379,7 @@ const RenderListItemView = memo(function RenderListItemView({
     </TableDocumentRow>
     </FullscreenVideoRow.Provider>
     </GeneratedImagesShownOutsideContext.Provider>
-    </OversizedMarkdownRowContext.Provider>
+    </MarkdownViewportRowContext.Provider>
     </MessageHeavyContentVisibilityContext.Provider>
     </MessageListItemViewableContext.Provider>
     </LegendListRowContext.Provider>

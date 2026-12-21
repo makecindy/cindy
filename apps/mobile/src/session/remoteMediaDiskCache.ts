@@ -40,6 +40,7 @@ export interface RemoteMediaDiskCache {
 
 const DEFAULT_MAX_BYTES = Infinity;
 const INDEX_VERSION = 1;
+const ACCESS_PERSIST_DELAY_MS = 1_000;
 const protectedFiles = new Map<string, { count: number; retired?: () => void }>();
 
 interface IndexEntry {
@@ -64,6 +65,8 @@ export function createRemoteMediaDiskCache(
 
   let entries: Map<string, IndexEntry> | null = null;
   let initPromise: Promise<void> | null = null;
+  let accessWriteTimer: ReturnType<typeof setTimeout> | undefined;
+  let indexWrites: Promise<unknown> = Promise.resolve();
   const downloading = new Map<string, { downloadUrl: string; task: Promise<boolean> }>();
 
   function init(): Promise<void> {
@@ -89,9 +92,24 @@ export function createRemoteMediaDiskCache(
   }
 
   async function persistIndex(): Promise<void> {
+    if (accessWriteTimer !== undefined) {
+      clearTimeout(accessWriteTimer);
+      accessWriteTimer = undefined;
+    }
     if (!entries) return;
     const shape: IndexShape = { version: INDEX_VERSION, entries: Object.fromEntries(entries) };
-    await io.writeIndexText(JSON.stringify(shape));
+    const text = JSON.stringify(shape);
+    const write = indexWrites.then(() => io.writeIndexText(text));
+    indexWrites = write.catch(() => undefined);
+    await write;
+  }
+
+  function deferAccessWrite(): void {
+    if (accessWriteTimer !== undefined) return;
+    accessWriteTimer = setTimeout(() => {
+      accessWriteTimer = undefined;
+      void persistIndex().catch(() => undefined);
+    }, ACCESS_PERSIST_DELAY_MS);
   }
 
   async function retire(name: string) {
@@ -216,7 +234,7 @@ export function createRemoteMediaDiskCache(
         return null;
       }
       entry.lastUsedAt = now();
-      if (options.persistAccess) await persistIndex().catch(() => undefined);
+      if (options.persistAccess) deferAccessWrite();
       return { uri: io.fileUri(entry.name), mimeType: entry.mimeType, size: entry.size,
         ...(entry.version ? { version: entry.version } : {}) };
     },

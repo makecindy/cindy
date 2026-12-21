@@ -22,7 +22,7 @@ type View =
   | { kind: 'loading' | 'offline' | 'failed' | 'update' | 'invalid' | 'self' | 'uncertain' }
   | { kind: 'choose'; computers: Computer[] }
   | { kind: 'preview' | 'accepting'; owner: string; provider: string; computer: Computer }
-  | { kind: 'pending'; code: string; computer: Computer; requestId: string; deadline: number }
+  | { kind: 'pending'; code: string; computer: Computer; requestId: string; deadline: number; allowed: (deviceId: string) => boolean }
   | { kind: 'approved' | 'member'; computer: Computer };
 
 const SHARE_APPROVAL_CHECK_MS = 5_000;
@@ -36,7 +36,7 @@ function recordFailure(stage: 'devices' | 'preview' | 'accept' | 'catalog' | 'st
   return code;
 }
 
-export function useProviderShareInvitation(link: string, sequence: number, relay: number) {
+export function useProviderShareInvitation(link: string, sequence: number, relay: number, focused = true) {
   const { readDeviceList, invoke } = useDeviceLinkActions();
   const revoked = useRevokedDevices();
   const [owner] = useState(getMobileAuthOwner);
@@ -45,6 +45,10 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
   const [selection, setSelection] = useState<Computer>();
   const accepting = useRef(false);
   const active = useRef(false);
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  const nextCheckAt = useRef(0);
+  const pollControl = useRef<{ pause(): void; resume(): void } | null>(null);
 
   const current = useCallback(() => active.current && isMobileAuthOwnerCurrent(owner)
     && getSelfHostedRelayRouteGeneration() === relay && getProviderShareLinkIntentSequence() === sequence,
@@ -83,9 +87,10 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
         const expiresAt = typeof reply.expiresAt === 'string' ? Date.parse(reply.expiresAt) : NaN;
         if (typeof reply.requestId === 'string' && reply.requestId.length > 0 && reply.requestId.length <= 128
           && Number.isFinite(expiresAt)) {
+          nextCheckAt.current = Date.now() + SHARE_APPROVAL_CHECK_MS;
           setView({
             kind: 'pending', code: reply.pairingCode, computer, requestId: reply.requestId,
-            deadline: expiresAt + SHARE_APPROVAL_GRACE_MS,
+            deadline: expiresAt + SHARE_APPROVAL_GRACE_MS, allowed,
           });
         } else {
           setView({ kind: 'uncertain' });
@@ -104,18 +109,23 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
     }
   }, [invoke, link, refreshCatalog]);
 
-  const pendingDeviceRevoked = view.kind === 'pending' && revoked.has(view.computer.deviceId);
+  const pendingDeviceRevoked = view.kind === 'pending'
+    && (revoked.has(view.computer.deviceId) || !view.allowed(view.computer.deviceId));
   useEffect(() => {
-    if (view.kind !== 'pending') return;
+    if (view.kind !== 'pending') {
+      pollControl.current = null;
+      return;
+    }
     if (pendingDeviceRevoked) {
+      pollControl.current = null;
       setView({ kind: 'uncertain' });
       return;
     }
-    const { computer, deadline, requestId } = view;
+    const { computer, deadline, requestId, allowed } = view;
     const { deviceId } = computer;
-    const allowed = revokedDevicesStore.captureRevocationCheck();
     let watching = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let delayed = false;
     const valid = () => watching && current() && allowed(deviceId);
     const canReadResult = () => {
@@ -127,11 +137,24 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
     const preSend = () => {
       if (!valid()) throw new Error('SHARE_DEVICE_CHANGED');
     };
+    function clearTimer() {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    }
     function schedule(delay = SHARE_APPROVAL_CHECK_MS) {
-      timer = setTimeout(() => { void readStatus(); }, Math.max(0, Math.min(delay, deadline - Date.now())));
+      clearTimer();
+      const clamped = Math.max(0, Math.min(delay, deadline - Date.now()));
+      nextCheckAt.current = Date.now() + clamped;
+      if (!watching || !focusedRef.current || inFlight) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void readStatus();
+      }, clamped);
     }
     async function readStatus() {
-      if (!watching || !current()) return;
+      if (!watching || !focusedRef.current || inFlight || !current()) return;
       if (!allowed(deviceId) || Date.now() >= deadline) {
         setView({ kind: 'uncertain' });
         return;
@@ -140,9 +163,11 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
         schedule();
         return;
       }
+      inFlight = true;
       try {
         const reply = await invoke<Record<string, unknown>>(deviceId, PROVIDER_GROUP_REMOTE_CHANNEL,
           [{ action: 'receive-share', operation: 'status', requestId }], { preSend, noResultCache: true });
+        inFlight = false;
         if (!canReadResult()) return;
         delayed = false;
         if (reply.status === 'pending') schedule();
@@ -157,15 +182,32 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
           setView({ kind: 'uncertain' });
         }
       } catch (error) {
+        inFlight = false;
         if (!canReadResult()) return;
         if (!delayed) recordFailure('status', error);
         delayed = true;
         schedule(3 * SHARE_APPROVAL_CHECK_MS);
       }
     }
-    schedule();
-    return () => { watching = false; clearTimeout(timer); };
+    pollControl.current = {
+      pause: clearTimer,
+      resume: () => {
+        if (!watching || inFlight || timer !== undefined) return;
+        schedule(Math.max(0, nextCheckAt.current - Date.now()));
+      },
+    };
+    if (focusedRef.current) schedule(Math.max(0, nextCheckAt.current - Date.now()));
+    return () => {
+      watching = false;
+      clearTimer();
+      pollControl.current = null;
+    };
   }, [current, invoke, pendingDeviceRevoked, refreshCatalog, view]);
+
+  useEffect(() => {
+    if (focused) pollControl.current?.resume();
+    else pollControl.current?.pause();
+  }, [focused]);
 
   useEffect(() => {
     active.current = true;
@@ -198,7 +240,7 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
   }, [current, readDeviceList, request, revoked, round, selection]);
 
   function accept() {
-    if (view.kind !== 'preview' || accepting.current || !current()) return;
+    if (view.kind !== 'preview' || accepting.current || !focused || !current()) return;
     accepting.current = true;
     setView({ ...view, kind: 'accepting' });
     void request(view.computer, 'accept', current);

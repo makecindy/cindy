@@ -735,6 +735,7 @@ src/plugins/plugin-storage-lock.test.ts	7074	7304	9678
 src/plugins/pluginCindyImageCore.test.ts	10048	10731	18167
 src/plugins/pluginCindySearchCore.test.ts	10369	11514	15267
 src/plugins/pluginCindyVideoCore.test.ts	13114	15897	21459
+src/plugins/pluginDeviceSync.test.ts	11000	13000	18000
 src/plugins/pluginNativeUiCore.test.ts	550	655	887
 src/plugins/pluginOneshotTextCore.test.ts	483	579	794
 src/plugins/pluginPipeCore.test.ts	12151	15440	20678
