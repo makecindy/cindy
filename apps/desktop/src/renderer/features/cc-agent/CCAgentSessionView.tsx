@@ -1895,6 +1895,8 @@ function CCAgentSessionContent({
     taskUpdates,
     agentStatus,
     isStreaming,
+    isPlanTurnWorking,
+    showComposerPlan,
     isAgentBusy,
     sendMessage,
     compactSession,
@@ -4575,6 +4577,20 @@ function CCAgentSessionContent({
       }
       if (!slashMatch) return { handled: false, accepted: false, message };
       if (!allowDesktopDispatch) return { handled: false, accepted: false, message };
+      if (hit.name === 'clear' && !remoteDeviceId && !isRemoteSession) {
+        const owner = { dataOwnerId, generation: dataOwnerGeneration };
+        if (!sessionId || session?.id !== sessionId || readOnly || window.electronAPI?.hostClientMode
+          || !isDataOwnerGenerationCurrent(owner) || getStickySessionDeviceId(sessionId)) {
+          return { handled: true, accepted: false, message };
+        }
+        try {
+          await makerChatStore.clearSession(sessionId);
+          return { handled: true, accepted: isDataOwnerGenerationCurrent(owner), message };
+        } catch {
+          if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
+          return { handled: true, accepted: false, message };
+        }
+      }
       if (hit.name === 'side') {
         if (!sessionId || sideChatBlockedKey) {
           toast.info(t(sideChatBlockedKey ?? 'chat.sideChat.mainTaskOnly'));
@@ -4641,6 +4657,9 @@ function CCAgentSessionContent({
     [
       preparePiRuntimeForDispatch,
       getHelpCommandsSnapshot,
+      dataOwnerId,
+      dataOwnerGeneration,
+      readOnly,
       isRemoteSession,
       agentDeviceId,
       session?.agentKind,
@@ -7156,6 +7175,7 @@ function CCAgentSessionContent({
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
       isSessionStreaming={isStreaming || pluginEngineBackgroundWork}
+      isPlanTurnWorking={isPlanTurnWorking}
       continuationTurnClientId={continuationTurnClientId}
       continuationInFlightProjectionCapability={continuationInFlightProjectionCapability}
       onLoadMore={handleLoadMoreMessages}
@@ -7212,14 +7232,12 @@ function CCAgentSessionContent({
       <PinnedPlanPanel
         sessionId={sessionId ?? null}
         messages={sideChatMessages}
-        animated={isStreaming}
+        animated={isPlanTurnWorking}
         streaming={isStreaming}
         width={inputWidth}
         inlinePlanVisibility={inlinePlanVisibility}
         taskHistoryMayBeIncomplete={!historyLoaded || hasMoreMessages || historyWindowHasIsland}
-        visible={!(pendingPlanReview || pendingPermission || pendingAskUser || pendingPluginSetup ||
-          pendingIssueConfirm || pendingRenameSessionsConfirm || pendingGhostGrantConfirm ||
-          pendingRemoteDesktopConfirmation || pendingInputHandoff)}
+        visible={showComposerPlan}
         className="mb-0"
       />
     </>

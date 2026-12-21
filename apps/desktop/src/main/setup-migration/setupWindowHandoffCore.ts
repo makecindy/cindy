@@ -4,7 +4,7 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 4;
+export const SETUP_HOST_EXECUTION_VERSION = 5;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
 
@@ -14,7 +14,10 @@ export const SETUP_HOST_SETTINGS_GROUPS = [
   'subagentModels',
 ] as const;
 
+export const SETUP_HOST_V5_SETTINGS_GROUPS = ['auxiliaryModels', 'collaboration', 'memory', 'silentStopAutoResume'] as const;
+
 const HOST_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_SETTINGS_GROUPS.map(id => `settings:${id}`));
+const HOST_V5_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_V5_SETTINGS_GROUPS.map(id => `settings:${id}`));
 
 export function isSetupHostSkill(item: { state: string; localTransfer?: true },
   version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
@@ -22,7 +25,7 @@ export function isSetupHostSkill(item: { state: string; localTransfer?: true },
 }
 
 export function isSetupHostSettingsKey(key: string, version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
-  return version >= 4 && HOST_SETTINGS_KEYS.has(key);
+  return (version >= 4 && HOST_SETTINGS_KEYS.has(key)) || (version >= 5 && HOST_V5_SETTINGS_KEYS.has(key));
 }
 
 export function isSetupHostSettings(item: { key: string; state: string },
@@ -31,7 +34,7 @@ export function isSetupHostSettings(item: { key: string; state: string },
 }
 
 export function isSetupHostExecutionKey(key: unknown): key is string {
-  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key));
+  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key) || HOST_V5_SETTINGS_KEYS.has(key));
 }
 
 export type SetupHostExecutionRequest = {
@@ -55,6 +58,7 @@ export function createSetupWindowHandoff(input: {
   fence: Pick<ReturnType<typeof createSetupApplyFence>, 'seal'>;
   binding: SetupWriterBinding;
   request: SetupHostExecutionRequest;
+  deferToDesktop(keys: readonly string[]): void;
   current(): void;
   sameRoot(root: unknown, profile: unknown): void;
   progress(progress: SetupMigrationProgress): void;
@@ -62,6 +66,7 @@ export function createSetupWindowHandoff(input: {
   const { request } = input;
   if (!request.keys.length || new Set(request.keys).size !== request.keys.length ||
       request.keys.some(key => !isSetupHostExecutionKey(key))) expired();
+  let version: number | undefined;
   let offer: string | undefined;
   let finished: SetupMigrationResult[] | undefined;
   const offered = (op: Op) => {
@@ -73,10 +78,18 @@ export function createSetupWindowHandoff(input: {
     async answer(op: Op): Promise<unknown> {
       input.current();
       switch (op.action) {
-        case 'capabilities':
-          return { setupHostExecution: SETUP_HOST_EXECUTION_VERSION };
+        case 'capabilities': {
+          if (version !== undefined) expired();
+          const newer = request.keys.filter(key => HOST_V5_SETTINGS_KEYS.has(key));
+          const maximum = typeof op.maxVersion === 'number' ? op.maxVersion : 4;
+          if (newer.length && newer.length < request.keys.length && maximum < SETUP_HOST_EXECUTION_VERSION) {
+            input.deferToDesktop(newer);
+          }
+          version = request.keys.some(key => HOST_V5_SETTINGS_KEYS.has(key)) ? SETUP_HOST_EXECUTION_VERSION : 4;
+          return { setupHostExecution: version };
+        }
         case 'handoff': {
-          if (offer || op.planId !== request.planId || op.version !== SETUP_HOST_EXECUTION_VERSION ||
+          if (!version || offer || op.planId !== request.planId || op.version !== version ||
               (request.keys.length > 1 && op.selection !== SETUP_HOST_EXECUTION_SELECTION)) expired();
           input.sameRoot(op.root, op.profile);
           input.current();

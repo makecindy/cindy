@@ -6,6 +6,7 @@
   "offline": "Offline",
   "searchPlaceholder": "Search automations",
   "partialLoadError": "Could not load automations from {{devices}}.",
+  "expiredRetention": "Cindy removes this automation and its run history 7 days after it expires. Unread failures delay cleanup. Linked sessions are kept.",
   "projectManagedHint": "Managed by this repository’s project configuration. Edit it in the project file on your computer.",
   "a11y": {
     "chooseComputer": "Filter by computer",
