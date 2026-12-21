@@ -6,6 +6,7 @@
     "loading": "불러오는 중…",
     "count_one": "{{count}}개",
     "count_other": "{{count}}개",
+    "countMore": "{{count}}+개",
     "attachments_one": "첨부 {{count}}개",
     "attachments_other": "첨부 {{count}}개",
     "all": "전체",

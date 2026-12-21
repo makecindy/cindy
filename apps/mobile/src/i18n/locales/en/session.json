@@ -6,6 +6,7 @@
     "loading": "Loading…",
     "count_one": "{{count}} question",
     "count_other": "{{count}} questions",
+    "countMore": "{{count}}+ questions",
     "attachments_one": "{{count}} attachment",
     "attachments_other": "{{count}} attachments",
     "all": "All",

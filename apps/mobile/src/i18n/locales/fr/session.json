@@ -6,6 +6,7 @@
     "loading": "Chargement…",
     "count_one": "{{count}} question",
     "count_other": "{{count}} questions",
+    "countMore": "{{count}}+ questions",
     "attachments_one": "{{count}} pièce jointe",
     "attachments_other": "{{count}} pièces jointes",
     "count_many": "{{count}} questions",

@@ -46,7 +46,7 @@ describe('mobile session composer desktop-first surface', () => {
   it('keeps local send and queue activity out of message grouping', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     expect(source).toContain('const isMessageListStreaming = remoteSessionRunning || currentTurnStreaming;');
-    expect(source).toContain('isSessionStreaming: isMessageListStreaming,');
+    expect(source).toContain('isSessionStreaming: !detachedReading && isMessageListStreaming,');
     expect(source).toContain('() => sending || canStopQueue || remoteSessionRunning || currentTurnStreaming');
     const renderStart = source.indexOf('const renderWindow = useMemo(');
     const renderEnd = source.indexOf(

@@ -7146,6 +7146,7 @@ export type GhostDidEventName =
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
+  | 'did-session-updated'
   | GhostActivityEventName;
 
 export interface GhostEventTurnStartData {
@@ -7195,6 +7196,12 @@ export interface GhostEventSessionData {
   workdir?: string;
 }
 
+export interface GhostEventSessionUpdatedData extends GhostEventSessionData {
+  changes: {
+    title?: string;
+  };
+}
+
 export interface GhostEventThinkingData {
   sessionId: string;
   blockId: string;
@@ -7208,8 +7215,8 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
-  GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventSessionUpdatedData |
+  GhostEventActivityData | GhostTaskEventData | GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
   engine: 'claude-code' | 'codex' | 'pi';
