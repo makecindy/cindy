@@ -7,6 +7,7 @@ import type { ModelRegistry } from '@cindy/model-providers';
 import { MODEL_PRICES_SERVER, resolvePluginModelPrices, type PluginModelPriceOverrideSource } from './modelPricesSlot.js';
 import type { HostToolCaller, HostToolRuntime } from '@cindy/mcps';
 import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghost.js';
+import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
@@ -167,6 +168,120 @@ export class SharedGuestInflightTracker implements PendingGhostBackgroundLookup 
     }
     if (active.size === 0) this.inflight.delete(ghostId);
     return false;
+  }
+}
+
+export class RuntimeGuestTaintTracker<Scope> {
+  private readonly states = new Map<string, GhostRuntimeState>();
+  private readonly generations = new Map<string, number>();
+  private readonly accepted = new Map<string, { scope: Scope; runtimeGen: number }>();
+  private readonly pending = new Map<string, Map<symbol, { scope: Scope; runtimeGen: number }>>();
+
+  constructor(private readonly isScopeUsable: (scope: Scope) => boolean) {}
+
+  onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
+    const prev = this.states.get(ghostId);
+    this.states.set(ghostId, state);
+    if (state === 'off' || state === 'crashed' || state === 'fused') {
+      this.accepted.delete(ghostId);
+      this.pending.delete(ghostId);
+      if (prev !== state) {
+        this.generations.set(ghostId, (this.generations.get(ghostId) ?? 0) + 1);
+      }
+    } else if (state === 'starting' && (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused')) {
+      this.accepted.delete(ghostId);
+      this.pending.delete(ghostId);
+      this.generations.set(ghostId, (this.generations.get(ghostId) ?? 0) + 1);
+    }
+  }
+
+  hasTaint(ghostId: string): boolean {
+    const currentGen = this.generations.get(ghostId) ?? 0;
+    const accepted = this.accepted.get(ghostId);
+    if (accepted) {
+      if (accepted.runtimeGen === currentGen && this.isScopeUsable(accepted.scope)) return true;
+      this.accepted.delete(ghostId);
+    }
+    const inflight = this.pending.get(ghostId);
+    if (inflight) {
+      for (const [token, info] of inflight) {
+        if (info.runtimeGen === currentGen && this.isScopeUsable(info.scope)) return true;
+        inflight.delete(token);
+      }
+      if (inflight.size === 0) this.pending.delete(ghostId);
+    }
+    return false;
+  }
+
+  dispatch<T extends boolean | Promise<boolean> | void>(
+    ghostId: string,
+    guestScope: { scope: Scope } | null,
+    send: () => T,
+  ): void {
+    const state = this.states.get(ghostId);
+    const runtimeStopped = state === 'off' || state === 'crashed' || state === 'fused';
+    const runtimeGen = this.generations.get(ghostId) ?? 0;
+    const existing = this.accepted.get(ghostId);
+    const alreadyAccepted = existing !== undefined
+      && existing.runtimeGen === runtimeGen
+      && this.isScopeUsable(existing.scope);
+    let token: symbol | null = null;
+    if (guestScope && !runtimeStopped && !alreadyAccepted && this.isScopeUsable(guestScope.scope)) {
+      token = Symbol('guest-event');
+      const inflight = this.pending.get(ghostId) ?? new Map<symbol, { scope: Scope; runtimeGen: number }>();
+      inflight.set(token, { scope: guestScope.scope, runtimeGen });
+      this.pending.set(ghostId, inflight);
+    }
+    const dropPending = () => {
+      if (!token) return;
+      const inflight = this.pending.get(ghostId);
+      if (inflight?.delete(token) && inflight.size === 0) {
+        this.pending.delete(ghostId);
+      }
+    };
+    const promoteAccepted = () => {
+      if (!token || !guestScope) return;
+      dropPending();
+      const latestState = this.states.get(ghostId);
+      if (latestState === 'off' || latestState === 'crashed' || latestState === 'fused') return;
+      if ((this.generations.get(ghostId) ?? 0) !== runtimeGen) return;
+      if (!this.isScopeUsable(guestScope.scope)) return;
+      this.accepted.set(ghostId, { scope: guestScope.scope, runtimeGen });
+    };
+    let delivery: T;
+    try {
+      delivery = send();
+    } catch (error) {
+      dropPending();
+      throw error;
+    }
+    if (delivery === false) {
+      dropPending();
+    } else if (delivery && typeof (delivery as Promise<boolean>).then === 'function') {
+      void (delivery as Promise<boolean>).then(
+        (accepted) => {
+          if (accepted === false) dropPending();
+          else promoteAccepted();
+        },
+        () => {
+          promoteAccepted();
+        },
+      );
+    } else {
+      promoteAccepted();
+    }
+  }
+
+  delete(ghostId: string): void {
+    this.accepted.delete(ghostId);
+    this.pending.delete(ghostId);
+  }
+
+  clear(): void {
+    this.accepted.clear();
+    this.pending.clear();
+    this.states.clear();
+    this.generations.clear();
   }
 }
 

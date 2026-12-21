@@ -3879,6 +3879,81 @@ it('retains guest provenance for forwarded Node notifications, Node status event
       } finally {
         asyncDeliveryBroker.destroyAll();
       }
+
+      const uncertainWorkers: Array<EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; pid: number; killed: boolean; kill: () => boolean }> = [];
+      let uncertainMode: 'throw' | 'accept' = 'throw';
+      const uncertainBroker = new GhostNodeRuntimeBroker({
+        getGhost: id => (id === 'dashboard' ? f.ghost : null),
+        isSharedGuestCall: () => false,
+        sendToGhost: async () => {
+          if (uncertainMode === 'throw') throw new Error('PLUGIN_DELIVERY_UNKNOWN');
+          return true;
+        },
+        spawnProcess: () => {
+          const w = Object.assign(new EventEmitter(), {
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+            stderr: new PassThrough(),
+            pid: 4860 + uncertainWorkers.length,
+            killed: false,
+            kill: () => { w.killed = true; return true; },
+          });
+          let buf = '';
+          w.stdin.on('data', chunk => {
+            buf += String(chunk);
+            for (;;) {
+              const nl = buf.indexOf('\n');
+              if (nl < 0) break;
+              const line = buf.slice(0, nl);
+              buf = buf.slice(nl + 1);
+              if (line.trim()) {
+                const msg = JSON.parse(line) as { id: string | number };
+                queueMicrotask(() => w.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } })}\n`));
+              }
+            }
+          });
+          uncertainWorkers.push(w);
+          queueMicrotask(() => w.emit('spawn'));
+          return w as unknown as NodeWorkerProcess;
+        },
+      });
+      try {
+        uncertainBroker.onRuntimeState('dashboard', 'running');
+        expect((await uncertainBroker.handleRequest('dashboard', { type: 'node-request', method: 'taint_uncertain', params: {} }, { sharedGuest: true })).ok).toBe(true);
+        uncertainBroker.onRuntimeState('dashboard', 'crashed');
+        uncertainBroker.onRuntimeState('dashboard', 'starting');
+        uncertainBroker.onRuntimeState('dashboard', 'running');
+        uncertainWorkers[0]!.emit('exit', 0, null);
+        uncertainWorkers[0]!.stderr.end();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(uncertainBroker.stateOf('dashboard')).toBe('off');
+        expect(uncertainBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+        uncertainBroker.onRuntimeState('dashboard', 'off');
+        expect(uncertainBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+
+        uncertainMode = 'accept';
+        uncertainBroker.onRuntimeState('dashboard', 'starting');
+        uncertainBroker.onRuntimeState('dashboard', 'running');
+        expect((await uncertainBroker.handleRequest('dashboard', { type: 'node-request', method: 'burst_taint', params: {} }, { sharedGuest: true })).ok).toBe(true);
+        for (let i = 0; i < 200; i += 1) {
+          uncertainWorkers[1]!.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'guest/burst', params: { i } })}\n`);
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        const tracker = (uncertainBroker as unknown as {
+          guestEventTaint: { accepted: Map<string, unknown>; pending: Map<string, Map<symbol, unknown>> };
+        }).guestEventTaint;
+        expect(tracker.accepted.size).toBe(1);
+        expect(tracker.pending.size).toBe(0);
+        expect(uncertainBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(true);
+        uncertainWorkers[1]!.emit('exit', 0, null);
+        uncertainWorkers[1]!.stderr.end();
+        await new Promise(resolve => setImmediate(resolve));
+        uncertainBroker.onRuntimeState('dashboard', 'off');
+        expect(tracker.accepted.size).toBe(0);
+        expect(uncertainBroker.hasPendingSharedGuestRpcFor('dashboard')).toBe(false);
+      } finally {
+        uncertainBroker.destroyAll();
+      }
     } finally {
       disableBroker.destroyAll();
     }

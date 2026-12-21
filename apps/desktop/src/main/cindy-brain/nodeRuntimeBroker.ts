@@ -24,6 +24,7 @@ import type {
   InstalledGhost,
 } from '../../shared/ghost.js';
 import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
+import { RuntimeGuestTaintTracker } from './hostToolSlot.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../shared/pluginAccountReuse.js';
 import {
@@ -524,12 +525,9 @@ export class GhostNodeRuntimeBroker {
   private readonly secretInputCalls = new Set<string>();
   private readonly workers = new Map<string, WorkerEntry>();
   private readonly pendingSharedGuestRpcs = new Map<string, Set<{ ownerScopeSnapshot: unknown }>>();
-  private readonly logicRuntimeStates = new Map<string, GhostRuntimeState>();
-  private readonly logicRuntimeGenerations = new Map<string, number>();
-  private readonly unacknowledgedGuestEvents = new Map<
-    string,
-    Map<symbol, { ownerScopeSnapshot: unknown; runtimeGen: number }>
-  >();
+  private readonly guestEventTaint = new RuntimeGuestTaintTracker<unknown>(
+    (scope) => this.isOwnerScopeUsableReadOnly(scope),
+  );
   private readonly appRunId: string;
 
   constructor(private readonly deps: GhostNodeRuntimeBrokerDeps) {
@@ -643,63 +641,15 @@ export class GhostNodeRuntimeBroker {
   ): void {
     const send = this.deps.sendToGhost;
     if (!send) return;
-    const state = this.logicRuntimeStates.get(ghostId);
-    const runtimeStopped = state === 'off' || state === 'crashed' || state === 'fused';
-    const runtimeGen = this.logicRuntimeGenerations.get(ghostId) ?? 0;
-    let token: symbol | null = null;
-    if (
-      guestInfo?.isGuest &&
-      !runtimeStopped &&
-      this.isOwnerScopeUsableReadOnly(guestInfo.ownerScopeSnapshot)
-    ) {
-      token = Symbol('guest-event');
-      const events = this.unacknowledgedGuestEvents.get(ghostId) ?? new Map<
-        symbol,
-        { ownerScopeSnapshot: unknown; runtimeGen: number }
-      >();
-      events.set(token, { ownerScopeSnapshot: guestInfo.ownerScopeSnapshot, runtimeGen });
-      this.unacknowledgedGuestEvents.set(ghostId, events);
-    }
-    const dropToken = () => {
-      if (!token) return;
-      const events = this.unacknowledgedGuestEvents.get(ghostId);
-      if (events?.delete(token) && events.size === 0) {
-        this.unacknowledgedGuestEvents.delete(ghostId);
-      }
-    };
-    let delivery: boolean | Promise<boolean> | void;
-    try {
-      delivery = send(ghostId, payload);
-    } catch (error) {
-      dropToken();
-      throw error;
-    }
-    if (delivery === false) {
-      dropToken();
-    } else if (delivery && typeof (delivery as Promise<boolean>).then === 'function') {
-      void (delivery as Promise<boolean>).then(
-        (accepted) => {
-          if (accepted === false) dropToken();
-        },
-        () => {
-          dropToken();
-        },
-      );
-    }
+    this.guestEventTaint.dispatch(
+      ghostId,
+      guestInfo?.isGuest ? { scope: guestInfo.ownerScopeSnapshot } : null,
+      () => send(ghostId, payload),
+    );
   }
 
   onRuntimeState(ghostId: string, state: GhostRuntimeState): void {
-    const prev = this.logicRuntimeStates.get(ghostId);
-    this.logicRuntimeStates.set(ghostId, state);
-    if (state === 'off' || state === 'crashed' || state === 'fused') {
-      this.unacknowledgedGuestEvents.delete(ghostId);
-      if (prev !== state) {
-        this.logicRuntimeGenerations.set(ghostId, (this.logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
-      }
-    } else if (state === 'starting' && (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused')) {
-      this.unacknowledgedGuestEvents.delete(ghostId);
-      this.logicRuntimeGenerations.set(ghostId, (this.logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
-    }
+    this.guestEventTaint.onRuntimeState(ghostId, state);
   }
 
   private isSharedGuestWorkerWork(entry: WorkerEntry, ghostId: string, rpcId?: string): boolean {
@@ -723,17 +673,7 @@ export class GhostNodeRuntimeBroker {
         if (this.isOwnerScopeUsableReadOnly(token.ownerScopeSnapshot)) return true;
       }
     }
-    const unackedEvents = this.unacknowledgedGuestEvents.get(ghostId);
-    if (unackedEvents) {
-      const currentGen = this.logicRuntimeGenerations.get(ghostId) ?? 0;
-      for (const [token, info] of [...unackedEvents]) {
-        if (info.runtimeGen === currentGen && this.isOwnerScopeUsableReadOnly(info.ownerScopeSnapshot)) {
-          return true;
-        }
-        unackedEvents.delete(token);
-      }
-      if (unackedEvents.size === 0) this.unacknowledgedGuestEvents.delete(ghostId);
-    }
+    if (this.guestEventTaint.hasTaint(ghostId)) return true;
     for (const entry of this.workers.values()) {
       if (GhostNodeRuntimeBroker.instanceId(entry.ghost) !== ghostId) continue;
       if (entry.sharedGuestTainted && this.isOwnerScopeUsableReadOnly(entry.ownerScopeSnapshot)) {
@@ -2332,9 +2272,7 @@ export class GhostNodeRuntimeBroker {
       for (const harness of [...processes]) this.stopHarnessProcess(harness);
     }
     for (const [key, entry] of [...this.workers]) this.stopWorker(key, entry);
-    this.unacknowledgedGuestEvents.clear();
-    this.logicRuntimeStates.clear();
-    this.logicRuntimeGenerations.clear();
+    this.guestEventTaint.clear();
   }
 
   private readonly startControllers = new Map<string, { id: string; scope: unknown; controller: AbortController }>();

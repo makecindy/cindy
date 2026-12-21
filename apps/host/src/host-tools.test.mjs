@@ -2265,6 +2265,74 @@ test('Node Host retains guest provenance for forwarded Node notifications, downl
       stopOrderWorkers[1].stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: stopOrderInbox[1].id, result: { ok: true } })}\n`);
       assert.equal((await reenabledRpc).ok, true);
       assert.equal(stopOrderBroker.hasPendingSharedGuestRpcFor('tavern'), false);
+
+      let listenerThrowsOnDelivery = true;
+      const uncertainInbox = [];
+      const uncertainWorkers = [];
+      const uncertainBroker = new GhostNodeRuntimeBroker({
+        getGhost: id => (id === 'tavern' ? ghost : null),
+        isSharedGuestCall: () => false,
+        sendToGhost: async () => {
+          if (listenerThrowsOnDelivery) throw new Error('PLUGIN_DELIVERY_UNKNOWN');
+          return true;
+        },
+        spawnProcess: () => {
+          const w = Object.assign(new EventEmitter(), {
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+            stderr: new PassThrough(),
+            pid: 5150 + uncertainWorkers.length,
+            killed: false,
+            kill: () => { w.killed = true; return true; },
+          });
+          let buf = '';
+          w.stdin.on('data', chunk => {
+            buf += String(chunk);
+            for (;;) {
+              const nl = buf.indexOf('\n');
+              if (nl < 0) break;
+              const line = buf.slice(0, nl);
+              buf = buf.slice(nl + 1);
+              if (line.trim()) uncertainInbox.push(JSON.parse(line));
+            }
+          });
+          uncertainWorkers.push(w);
+          queueMicrotask(() => w.emit('spawn'));
+          return w;
+        },
+      });
+      try {
+        uncertainBroker.onRuntimeState('tavern', 'running');
+        const taintedRpc = uncertainBroker.handleRequest('tavern', { type: 'node-request', method: 'taint_listener_throw', params: {} }, { sharedGuest: true });
+        while (uncertainInbox.length < 1) await new Promise(resolve => setImmediate(resolve));
+        uncertainWorkers[0].stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: uncertainInbox[0].id, result: { ok: true } })}\n`);
+        assert.equal((await taintedRpc).ok, true);
+        uncertainBroker.onRuntimeState('tavern', 'crashed');
+        uncertainBroker.onRuntimeState('tavern', 'starting');
+        uncertainBroker.onRuntimeState('tavern', 'running');
+        uncertainWorkers[0].emit('exit', 0, null);
+        uncertainWorkers[0].stderr.end();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(uncertainBroker.hasPendingSharedGuestRpcFor('tavern'), true);
+        uncertainBroker.onRuntimeState('tavern', 'off');
+        assert.equal(uncertainBroker.hasPendingSharedGuestRpcFor('tavern'), false);
+
+        listenerThrowsOnDelivery = false;
+        uncertainBroker.onRuntimeState('tavern', 'starting');
+        uncertainBroker.onRuntimeState('tavern', 'running');
+        const burstRpc = uncertainBroker.handleRequest('tavern', { type: 'node-request', method: 'burst_host_notif', params: {} }, { sharedGuest: true });
+        while (uncertainInbox.length < 2) await new Promise(resolve => setImmediate(resolve));
+        uncertainWorkers[1].stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: uncertainInbox[1].id, result: { ok: true } })}\n`);
+        assert.equal((await burstRpc).ok, true);
+        for (let i = 0; i < 200; i += 1) {
+          uncertainWorkers[1].stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'guest/burst', params: { i } })}\n`);
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(uncertainBroker.guestEventTaint.accepted.size, 1);
+        assert.equal(uncertainBroker.guestEventTaint.pending.size, 0);
+      } finally {
+        uncertainBroker.destroyAll();
+      }
     } finally {
       stopOrderBroker.destroyAll();
     }

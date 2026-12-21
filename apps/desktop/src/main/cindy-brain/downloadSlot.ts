@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { GHOST_CONFIRM_BODY_MAX_CHARS, GHOST_CONFIRM_BUTTON_MAX_CHARS, ghostNetworkHostMatches, type GhostDownloadConfirmText, type InstalledGhost } from '../../shared/ghost.js';
 import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
+import { RuntimeGuestTaintTracker } from './hostToolSlot.js';
 import type { DownloadOptions, DownloadRequest, DownloadResult } from '../downloader/index.js';
 import { DownloadError } from '../downloader/types.js';
 import type { createOutboundTransport } from '../maker-host/outbound-fetch.js';
@@ -99,34 +100,14 @@ export class PluginDownloadSlot {
     string,
     { controller: AbortController; promise: Promise<unknown>; fingerprint: string; kind: 'confirm' | 'start'; confirmationKey: string; current: () => boolean; sharedGuest?: boolean }
   >();
-  private logicRuntimeStates = new Map<string, GhostRuntimeState>();
-  private logicRuntimeGenerations = new Map<string, number>();
-  private unacknowledgedGuestEvents = new Map<string, Map<symbol, { scope: string; runtimeGen: number }>>();
+  private guestEventTaint = new RuntimeGuestTaintTracker<string>((scope) => scope === this.deps.scope());
   constructor(private deps: PluginDownloadDeps) {}
   onRuntimeState(id: string, state: GhostRuntimeState): void {
-    const prev = this.logicRuntimeStates.get(id);
-    this.logicRuntimeStates.set(id, state);
-    if (state === 'off' || state === 'crashed' || state === 'fused') {
-      this.unacknowledgedGuestEvents.delete(id);
-      if (prev !== state) {
-        this.logicRuntimeGenerations.set(id, (this.logicRuntimeGenerations.get(id) ?? 0) + 1);
-      }
-    } else if (state === 'starting' && (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused')) {
-      this.unacknowledgedGuestEvents.delete(id);
-      this.logicRuntimeGenerations.set(id, (this.logicRuntimeGenerations.get(id) ?? 0) + 1);
-    }
+    this.guestEventTaint.onRuntimeState(id, state);
   }
   hasPendingSharedGuestWorkFor(id: string): boolean {
+    if (this.guestEventTaint.hasTaint(id)) return true;
     const scope = this.deps.scope();
-    const unacked = this.unacknowledgedGuestEvents.get(id);
-    if (unacked) {
-      const currentGen = this.logicRuntimeGenerations.get(id) ?? 0;
-      for (const [token, info] of [...unacked]) {
-        if (info.runtimeGen === currentGen && info.scope === scope) return true;
-        unacked.delete(token);
-      }
-      if (unacked.size === 0) this.unacknowledgedGuestEvents.delete(id);
-    }
     for (const [key, item] of this.active) {
       if (item.sharedGuest !== true) continue;
       const parts = JSON.parse(key) as [string, string, string];
@@ -143,7 +124,7 @@ export class PluginDownloadSlot {
     this.stopped = true;
     this.abortAll();
     await Promise.allSettled([...this.active.values()].map((item) => item.promise));
-    this.unacknowledgedGuestEvents.clear();
+    this.guestEventTaint.clear();
   }
   revokeConfirmations(id: string, scope = this.deps.scope()) {
     for (const [grant, { key }] of this.confirmations) {
@@ -159,7 +140,7 @@ export class PluginDownloadSlot {
     });
     for (const [, item] of work) item.controller.abort();
     await Promise.allSettled(work.map(([, item]) => item.promise));
-    this.unacknowledgedGuestEvents.delete(id);
+    this.guestEventTaint.delete(id);
     try {
       const parent = await fs.realpath(path.dirname(root));
       assertCurrent?.();
@@ -369,46 +350,15 @@ export class PluginDownloadSlot {
       const emit = (data: Record<string, unknown>) => {
         if (current()) {
           const isGuest = sharedGuest || this.active.get(key)?.sharedGuest === true;
-          const state = this.logicRuntimeStates.get(id);
-          const runtimeStopped = state === 'off' || state === 'crashed' || state === 'fused';
-          const runtimeGen = this.logicRuntimeGenerations.get(id) ?? 0;
-          let token: symbol | null = null;
-          if (isGuest && !runtimeStopped) {
-            token = Symbol('download-guest-event');
-            const events = this.unacknowledgedGuestEvents.get(id) ?? new Map<symbol, { scope: string; runtimeGen: number }>();
-            events.set(token, { scope, runtimeGen });
-            this.unacknowledgedGuestEvents.set(id, events);
-          }
-          const dropToken = () => {
-            if (!token) return;
-            const events = this.unacknowledgedGuestEvents.get(id);
-            if (events?.delete(token) && events.size === 0) {
-              this.unacknowledgedGuestEvents.delete(id);
-            }
-          };
-          let delivery: boolean | Promise<boolean> | void;
-          try {
-            delivery = this.deps.send(id, {
+          this.guestEventTaint.dispatch(
+            id,
+            isGuest ? { scope } : null,
+            () => this.deps.send(id, {
               type: 'event',
               name: 'download-progress',
               data: { id: p.id, ...data },
-            });
-          } catch (error) {
-            dropToken();
-            throw error;
-          }
-          if (delivery === false) {
-            dropToken();
-          } else if (delivery && typeof (delivery as Promise<boolean>).then === 'function') {
-            void (delivery as Promise<boolean>).then(
-              (accepted) => {
-                if (accepted === false) dropToken();
-              },
-              () => {
-                dropToken();
-              },
-            );
-          }
+            }),
+          );
         }
       };
       const promise = (async () => {

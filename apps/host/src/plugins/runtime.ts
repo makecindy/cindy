@@ -690,13 +690,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return pluginPauseFailure() ?? (request.op === 'fetch'
         ? network.handleFetchRequest(id, request) : network.handleNetworkRequest(id, request));
     },
-    sendToGhost: (id, payload) => sandbox.deliver(id, payload), log,
+    sendToGhost: (id, payload) => sandbox.deliver(id, payload, { failOnUncertain: true }), log,
   }, options.maintenance?.assertAccepting);
   const download = new PluginDownloadSlot({ getGhost,
     isSharedGuestCall: (id, callId) =>
       isPluginHostToolSharedGuestCaller(id, callId, pendingCallLookup, isSharedGuestTurnActive),
     root: id => root('plugin-downloads', id), scope: () => owner,
-    send: (id, event) => sandbox.deliver(id, event), download: createDownloader(), guardedFetch: hostOutbound.guardedOutboundFetch });
+    send: (id, event) => sandbox.deliver(id, event, { failOnUncertain: true }), download: createDownloader(), guardedFetch: hostOutbound.guardedOutboundFetch });
   const cleanupUninstalledData = createGhostUninstallDataCleanup({
     withCredentialMutation: (id, remove) => authorization.withMutationLock(id, remove),
     removeSecrets: id => secret.removeGhostSecrets(id, { requireRemoved: true }),
