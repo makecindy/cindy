@@ -7,6 +7,7 @@ import {
   DL_REMOTE_TERMINAL_CHANNEL,
   type RemoteTerminalPushPayload,
 } from '@cindy/device-link';
+import { darkColors, fontWeight, lightColors } from '@/theme/tokens';
 import {
   AnsiTerminalBuffer,
   TERMINAL_SHORTCUT_SEQUENCES,
@@ -21,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   eventListeners: new Set<(deviceId: string, payload: RemoteTerminalPushPayload) => void>(),
   disconnectListeners: new Set<(deviceId: string) => void>(),
   back: vi.fn(),
+  rowRenders: 0,
+  themeColors: null as unknown,
 }));
 
 vi.mock('react-native', async () => {
@@ -153,12 +156,28 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 vi.mock('@/components/AppText', async () => {
   const React = await import('react');
   return {
-    Text: ({ children, testID, style }: { children?: React.ReactNode; testID?: string; style?: unknown }) =>
-      React.createElement(
+    Text: ({
+      children,
+      testID,
+      style,
+      selectable,
+    }: {
+      children?: React.ReactNode;
+      testID?: string;
+      style?: unknown;
+      selectable?: boolean;
+    }) => {
+      if (selectable) mocks.rowRenders += 1;
+      return React.createElement(
         'span',
-        { 'data-testid': testID, 'data-style': style !== undefined ? JSON.stringify(style) : undefined },
+        {
+          'data-testid': testID,
+          'data-style': style !== undefined ? JSON.stringify(style) : undefined,
+          'data-selectable': selectable ? '' : undefined,
+        },
         children,
-      ),
+      );
+    },
     TextInput: React.forwardRef(
       (
         {
@@ -263,9 +282,23 @@ vi.mock('@/utils/backGuard', () => ({
 vi.mock('@/theme', async () => {
   const { lightColors, fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } =
     await import('@/theme/tokens');
+  const sheets = new WeakMap<object, Map<unknown, unknown>>();
+  mocks.themeColors = lightColors;
   return {
-    useTheme: () => ({ colors: lightColors, mode: 'light' }),
-    useThemedStyles: (fn: (c: typeof lightColors) => unknown) => fn(lightColors),
+    useTheme: () => ({ colors: mocks.themeColors, mode: 'light' }),
+    useThemedStyles: (fn: (c: typeof lightColors) => unknown) => {
+      let byPalette = sheets.get(fn);
+      if (!byPalette) {
+        byPalette = new Map();
+        sheets.set(fn, byPalette);
+      }
+      let sheet = byPalette.get(mocks.themeColors);
+      if (!sheet) {
+        sheet = fn(mocks.themeColors as typeof lightColors);
+        byPalette.set(mocks.themeColors, sheet);
+      }
+      return sheet;
+    },
     monoFont: 'monospace',
     fontWeight,
     iconSize,
@@ -370,6 +403,8 @@ describe('RemoteTerminalScreen', () => {
     mocks.eventListeners.clear();
     mocks.disconnectListeners.clear();
     mocks.params = { deviceId: 'pc-1', deviceName: 'Work Mac' };
+    mocks.rowRenders = 0;
+    mocks.themeColors = lightColors;
   });
 
   afterEach(async () => {
@@ -378,6 +413,60 @@ describe('RemoteTerminalScreen', () => {
     });
     container.remove();
   });
+
+  const mountRunningSession = async (sessionId: string) => {
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string };
+      if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/work/app' };
+      if (req.op === 'open') {
+        return {
+          version: 1,
+          sessionId,
+          generation: 'gen-1',
+          shellId: 'zsh',
+          shellDisplayName: 'zsh',
+          pid: 1012,
+          cwd: '/work/app',
+          cols: 80,
+          rows: 24,
+          cursor: 0,
+          status: 'running',
+          exit: null,
+          reattached: false,
+        };
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+  };
+
+  const pushOutput = (sessionId: string, seq: number, chunk: string) =>
+    act(async () => {
+      for (const listener of mocks.eventListeners) {
+        listener('pc-1', { sessionId, generation: 'gen-1', event: { type: 'data', seq, chunk } });
+      }
+    });
+
+  const rowRendersDuring = async (run: () => Promise<void>) => {
+    const before = mocks.rowRenders;
+    await run();
+    return mocks.rowRenders - before;
+  };
+
+  const renderedRows = () => container.querySelectorAll('[data-selectable]');
+
+  const typeDraft = (value: string) => {
+    const input = container.querySelector('[data-testid="remoteTerminal.input"]') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    return act(async () => {
+      setter?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
 
   it('shows desktop upgrade prompt when older host returns CHANNEL_NOT_ALLOWED', async () => {
     mocks.invoke.mockRejectedValueOnce(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'not allowed'));
@@ -1503,5 +1592,69 @@ describe('RemoteTerminalScreen', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('re-renders only the appended rows on an output push, not the whole scrollback', async () => {
+    await mountRunningSession('term_rows_1');
+    const lines = Array.from({ length: 40 }, (_, index) => `line-${index}`);
+
+    await pushOutput('term_rows_1', 1, lines.join('\n'));
+    expect(renderedRows()).toHaveLength(40);
+    expect(renderedRows()[39]!.textContent).toBe('line-39');
+
+    expect(await rowRendersDuring(() => pushOutput('term_rows_1', 2, '\nline-40'))).toBe(1);
+    expect(renderedRows()).toHaveLength(41);
+    expect(renderedRows()[40]!.textContent).toBe('line-40');
+
+    expect(await rowRendersDuring(() => pushOutput('term_rows_1', 3, '\nline-41\nline-42'))).toBe(2);
+    expect(renderedRows()).toHaveLength(43);
+    expect(container.textContent).toContain('line-42');
+
+    expect(await rowRendersDuring(() => pushOutput('term_rows_1', 4, '\x1b[0m'))).toBe(0);
+    expect(renderedRows()).toHaveLength(43);
+  });
+
+  it('re-renders a row whose line changes in place and leaves the other rows alone', async () => {
+    await mountRunningSession('term_rows_2');
+    await pushOutput('term_rows_2', 1, 'alpha\nbeta\ngamma');
+    const spanStyle = (row: number) =>
+      (
+        JSON.parse(renderedRows()[row]!.firstElementChild!.getAttribute('data-style') ?? '[]') as unknown[]
+      )[1];
+
+    expect(await rowRendersDuring(() => pushOutput('term_rows_2', 2, '\r\x1b[31mX\x1b[0m'))).toBe(1);
+    expect(renderedRows()).toHaveLength(3);
+    expect(renderedRows()[0]!.textContent).toBe('alpha');
+    expect(renderedRows()[2]!.textContent).toBe('Xamma');
+    expect(spanStyle(2)).toMatchObject({ color: lightColors.toolError });
+
+    expect(await rowRendersDuring(() => pushOutput('term_rows_2', 3, '\x1b[2A\r\x1b[1mB\x1b[0m'))).toBe(1);
+    expect(renderedRows()[0]!.textContent).toBe('Blpha');
+    expect(spanStyle(0)).toMatchObject({ color: lightColors.textPrimary, fontWeight: fontWeight.bold });
+    expect(renderedRows()[2]!.textContent).toBe('Xamma');
+  });
+
+  it('does not re-render rows when the screen re-renders without new output', async () => {
+    await mountRunningSession('term_rows_3');
+    await pushOutput('term_rows_3', 1, 'one\ntwo\nthree');
+
+    expect(await rowRendersDuring(() => typeDraft('ls -la'))).toBe(0);
+    expect(renderedRows()).toHaveLength(3);
+    expect(container.textContent).toContain('three');
+  });
+
+  it('re-renders every row when the theme colors change', async () => {
+    await mountRunningSession('term_rows_4');
+    await pushOutput('term_rows_4', 1, 'one\ntwo\nthree');
+    const firstSpanColor = () =>
+      (
+        JSON.parse(renderedRows()[0]!.firstElementChild!.getAttribute('data-style') ?? '[]') as unknown[]
+      )[1];
+    expect(firstSpanColor()).toMatchObject({ color: lightColors.textPrimary });
+
+    mocks.themeColors = darkColors;
+    expect(await rowRendersDuring(() => typeDraft('theme'))).toBe(3);
+    expect(firstSpanColor()).toMatchObject({ color: darkColors.textPrimary });
+    expect(renderedRows()).toHaveLength(3);
   });
 });

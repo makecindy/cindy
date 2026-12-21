@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -8,6 +8,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  type TextStyle,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -74,6 +75,7 @@ import {
   encodeCtrlKey,
   type AnsiTone,
   type TerminalBufferSnapshot,
+  type TerminalLine,
 } from './terminalBuffer';
 import {
   classifyRemoteTerminalError,
@@ -133,6 +135,43 @@ function toneColor(tone: AnsiTone, colors: ThemeColors): string {
       return colors.textPrimary;
   }
 }
+
+const TerminalRow = memo(function TerminalRow({
+  line,
+  colors,
+  lineStyle,
+  spanStyle,
+}: {
+  line: TerminalLine;
+  colors: ThemeColors;
+  lineStyle: TextStyle;
+  spanStyle: TextStyle;
+}) {
+  return (
+    <Text selectable style={lineStyle}>
+      {line.spans.length === 0
+        ? ' '
+        : line.spans.map((span, idx) => (
+            <Text
+              key={idx}
+              style={[
+                spanStyle,
+                {
+                  color: span.inverse ? colors.ctaText : toneColor(span.tone, colors),
+                  backgroundColor: span.inverse ? colors.cta : undefined,
+                  fontWeight: span.bold ? fontWeight.bold : fontWeight.regular,
+                  fontStyle: span.italic ? 'italic' : 'normal',
+                  textDecorationLine: span.underline ? 'underline' : 'none',
+                  opacity: span.dim ? 0.65 : 1,
+                },
+              ]}
+            >
+              {span.text}
+            </Text>
+          ))}
+    </Text>
+  );
+});
 
 export default function RemoteTerminalScreen() {
   const params = useLocalSearchParams<{
@@ -1033,28 +1072,13 @@ export default function RemoteTerminalScreen() {
                   testID="remoteTerminal.outputScroll"
                 >
                   {snapshot.lines.map((line) => (
-                    <Text key={line.id} selectable style={styles.terminalLine}>
-                      {line.spans.length === 0 ? ' ' : line.spans.map((span, idx) => (
-                        <Text
-                          key={idx}
-                          style={[
-                            styles.terminalSpan,
-                            {
-                              color: span.inverse
-                                ? colors.ctaText
-                                : toneColor(span.tone, colors),
-                              backgroundColor: span.inverse ? colors.cta : undefined,
-                              fontWeight: span.bold ? fontWeight.bold : fontWeight.regular,
-                              fontStyle: span.italic ? 'italic' : 'normal',
-                              textDecorationLine: span.underline ? 'underline' : 'none',
-                              opacity: span.dim ? 0.65 : 1,
-                            },
-                          ]}
-                        >
-                          {span.text}
-                        </Text>
-                      ))}
-                    </Text>
+                    <TerminalRow
+                      key={line.id}
+                      line={line}
+                      colors={colors}
+                      lineStyle={styles.terminalLine}
+                      spanStyle={styles.terminalSpan}
+                    />
                   ))}
                 </ScrollView>
               )}
