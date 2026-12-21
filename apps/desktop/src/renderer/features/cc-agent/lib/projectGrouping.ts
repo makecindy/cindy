@@ -62,8 +62,10 @@ export function attachArchivedWorkerSearchSessionIds(
   if (projects.length === 0 || sessions.length === 0) return projects as ProjectNode[];
   const extraIdsByComparisonKey = new Map<string, string[]>();
   for (const session of sessions) {
+    const isArchivedSearchOnlyWorker = isArchivedOrcaWorkerSession(session) ||
+      (session.status === 'archived' && session.orcaRemoteLead != null);
     if (
-      !isArchivedOrcaWorkerSession(session) ||
+      !isArchivedSearchOnlyWorker ||
       session.deviceLinkDeviceId != null ||
       (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir)
     ) {

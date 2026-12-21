@@ -34,6 +34,10 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { withPluginWindowOpens } from '../assembly/wave4-plugin-confirmations-window.js';
+import { issueHostPickedDirectory, type HostPluginPickPlatform } from '../agent/wave4/pluginPickDialogsCore.js';
+import type { HostPluginWorkspacePlatform } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
+import { getDirDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
+import { getGhostPickedDirectory, isGhostPickedDir } from '../../../desktop/src/main/cindy-brain/pickGrantsStore.js';
 import { dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
 import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
@@ -161,6 +165,8 @@ async function createRuntimeFixture(
     windowOpens?: boolean;
     media?: boolean;
     oneshot?: HostPluginOneshotAgent['requestUtilityText'];
+    pickPlatform?: HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>;
+    workspace?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -224,6 +230,8 @@ async function createRuntimeFixture(
       : {}),
     ...(opts.changeChecks ? { agent: { checks: true } } : {}),
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
+    ...(opts.pickPlatform ? { pick: true } : {}),
+    ...(opts.workspace ? { workspace: true } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
   const installed = await manager.install(archive, {
@@ -247,6 +255,7 @@ async function createRuntimeFixture(
   }
 
   let desktopHeld = false;
+  const workspaceCreated: string[] = [];
   const pushes: Array<{ channel: string; payload: unknown }> = [];
   const clock = { now: 100_000 };
   const broker = opts.windowOpens ? createHostConfirmations({ current: () => true, onRegistered() {} }) : null;
@@ -260,7 +269,12 @@ async function createRuntimeFixture(
   const pluginWindowPrompts = broker
     ? withPluginWindowOpens(createHostPluginWindowPrompts({
       confirmations: broker, admission, lease: () => null, readOwnerStamp: getActiveDataOwnerPushStamp,
-    }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now })
+    }), broker, { readOwnerStamp: getActiveDataOwnerPushStamp, now: () => clock.now,
+      ...(opts.pickPlatform ? { platform: () => opts.pickPlatform } : {}),
+      ...(opts.workspace ? { admission, drafts: {
+        emitSessionCreated: (sessionId: string) => { workspaceCreated.push(sessionId); },
+        notifyPluginSessionCreated: ({ sessionId }: { sessionId: string }) => { workspaceCreated.push(sessionId); },
+      } } : {}) })
     : undefined;
   const oneshotGraph = opts.oneshot
     ? { maker: { fixture: 'maker' } as never, autoReview: { oneShot: { requestUtilityText: opts.oneshot } } }
@@ -322,6 +336,7 @@ async function createRuntimeFixture(
     providerId,
     pushes,
     windowPushes,
+    workspaceCreated,
     openWindow,
     clock,
     setHeld(next: boolean) { desktopHeld = next; },
@@ -1584,6 +1599,8 @@ test('plugin schedule, task view and preview requests open once in the original 
   f.runtime.noteDocumentFocus('doc-side', 'sess-archived');
   f.runtime.noteDocumentFocus('doc-main', 'sess-active');
 
+  assert.deepEqual(await bridge.api.liveScreenView({ op: 'screens', deviceId: 'peer' }),
+    { ok: false, errorCode: 'PERMISSION_DENIED' });
   assert.deepEqual(await bridge.api.taskView({ peek: true }), { ok: true, sessionId: 'sess-active' });
   assert.equal(f.windowPushes.length, 0, 'peeking reads the original window focus without opening anything');
   assert.deepEqual(await bridge.api.taskView(), { ok: true, sessionId: 'sess-active' });
@@ -2063,4 +2080,170 @@ test('a Desktop handover aborts an in-flight plugin oneshot so the pause cleanup
   assert.equal(f.runtime.isPluginBusy(f.id), false);
   assert.equal(chain.calls.filter(call => call.dispatched).length, 1);
   assertSlowFsObserved(t);
+});
+
+function pickPlatformFake(target: string) {
+  const requests: Array<Parameters<HostPluginPickPlatform['requestPluginPickDialog']>[0]> = [];
+  const signals: AbortSignal[] = [];
+  const desktop = { supports: true, hang: false, gate: null as null | { entered(): void; release: Promise<void> } };
+  const platform: HostPluginPickPlatform = {
+    canPickPluginDirectory: () => desktop.supports,
+    async requestPluginPickDialog(request, signal) {
+      requests.push(request);
+      signals.push(signal);
+      if (desktop.hang) return new Promise<never>(() => {});
+      if (desktop.gate) {
+        desktop.gate.entered();
+        await desktop.gate.release;
+      }
+      signal.throwIfAborted();
+      return { cancelled: false, directory: target, assertCurrent() { signal.throwIfAborted(); } };
+    },
+  };
+  return { platform, requests, signals, desktop };
+}
+
+async function pickRuntime(t: TestContext) {
+  const browser = installSandboxSubstitute(t);
+  const target = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pick-target-')));
+  t.after(() => fs.rm(target, { recursive: true, force: true }));
+  await fs.writeFile(path.join(target, 'README.md'), 'project\n');
+  const fake = pickPlatformFake(target);
+  const f = await createRuntimeFixture(t, { windowOpens: true, pickPlatform: fake.platform });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const pickSurface = async () =>
+    ((await page.send('send', { type: 'host-request', kind: 'capabilities' })) as { surfaces?: { pick?: unknown } }).surfaces?.pick;
+  const pick = (extra: Record<string, unknown> = {}) => {
+    f.clock.now += 10_000;
+    return page.send('send', { type: 'pick-request', mode: 'directory', deposit: true, ...extra })
+      .then(value => value as { ok?: boolean; errorCode?: string; name?: string; path?: string; dir_deposit?: { token: string } },
+        error => ({ ok: false, error: String(error) }) as { ok?: boolean; errorCode?: string; name?: string; path?: string; dir_deposit?: { token: string } });
+  };
+  return { f, target, ...fake, pickSurface, pick };
+}
+
+test('a plugin pick-request on the Host opens one folder dialog in the original main window and hands over a deposit ticket', async t => {
+  const { f, target, requests, desktop, pickSurface, pick } = await pickRuntime(t);
+  const unavailable = { ok: false, errorCode: 'UNSUPPORTED', message: 'The original Cindy window is unavailable' };
+
+  assert.equal(await pickSurface(), false, 'without an original main window the Host offers no picker');
+  f.openWindow('doc-side', 'secondary');
+  const stamp = getActiveDataOwnerPushStamp();
+  f.openWindow('doc-other-account', 'main', { dataOwnerId: 'someone-else', ownerGeneration: stamp.ownerGeneration });
+  assert.equal(await pickSurface(), false, 'a secondary window or another account main window never stands in');
+  assert.deepEqual(await pick(), unavailable);
+  f.openWindow('doc-main', 'main');
+  assert.equal(await pickSurface(), true);
+
+  const picked = await pick({ title: 'Repo' });
+  assert.equal(picked.ok, true);
+  assert.equal(picked.name, path.basename(target));
+  assert.equal(picked.path, undefined, 'a plugin without node only gets the deposit ticket');
+  assert.ok(picked.dir_deposit && getDirDepositVault().take(f.id, picked.dir_deposit.token));
+  assert.equal(isGhostPickedDir(f.id, target), true, 'the picked folder is recorded for this plugin in the owner store');
+  assert.deepEqual(requests, [{ documentId: 'doc-main', ownerGeneration: stamp.ownerGeneration, ghostName: 'Pipe Plugin',
+    purpose: 'Repo', fileAccess: false }]);
+
+  f.setHeld(true);
+  assert.notEqual((await pick()).ok, true, 'a held profile never opens the picker');
+  f.setHeld(false);
+  desktop.supports = false;
+  assert.equal(await pickSurface(), false);
+  assert.deepEqual(await pick(), unavailable);
+  assert.equal(requests.length, 1, 'every refused request stopped before the Desktop');
+
+  await assert.rejects(issueHostPickedDirectory(f.profile, f.id, f.profile, () => {}), /HOST_STORAGE_PROTECTED/);
+  const ref = await issueHostPickedDirectory(f.profile, f.id, target, () => {});
+  assert.equal(getGhostPickedDirectory(f.id, ref)?.path, target);
+});
+
+test('a plugin workspace-request on the Host asks the original main window and stops at cancel, hold, a missing bridge or disable', async t => {
+  const browser = installSandboxSubstitute(t);
+  const requests: Array<Parameters<HostPluginWorkspacePlatform['requestPluginPickDialog']>[0]> = [];
+  const signals: AbortSignal[] = [];
+  const desktop = { workspace: true, hang: false };
+  const platform: HostPluginPickPlatform & HostPluginWorkspacePlatform = {
+    canPickPluginDirectory: () => true,
+    canOpenPluginWorkspace: () => desktop.workspace,
+    async requestPluginPickDialog(request, signal) {
+      requests.push(request);
+      signals.push(signal);
+      if (desktop.hang) return new Promise<never>(() => {});
+      return { cancelled: true, directory: null, assertCurrent() { signal.throwIfAborted(); } };
+    },
+    async focusPluginTask() { throw new Error('focus is not expected'); },
+  };
+  const f = await createRuntimeFixture(t, { windowOpens: true, pickPlatform: platform, workspace: true });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const ask = (extra: Record<string, unknown> = {}) => {
+    f.clock.now += 10_000;
+    return page.send('send', { type: 'workspace-request', kind: 'ensure-session', mode: 'pick', ...extra })
+      .then(value => value as { ok?: boolean; errorCode?: string; message?: string },
+        error => ({ ok: false, error: String(error) }) as { ok?: boolean; errorCode?: string; message?: string });
+  };
+  const unavailable = { ok: false, errorCode: 'HOST_NOT_READY', message: 'The original Cindy window is unavailable' };
+
+  assert.deepEqual(await ask(), unavailable, 'without an original main window nothing is asked');
+  f.openWindow('doc-main', 'main');
+  assert.deepEqual(await ask({ title: 'Repo' }), { ok: false, errorCode: 'CANCELLED', message: '用户取消了选择' });
+  assert.deepEqual(requests, [{ documentId: 'doc-main', ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration,
+    ghostName: 'Pipe Plugin', purpose: 'Repo', fileAccess: false, lane: 'workspace' }]);
+  assert.deepEqual(await ask({ mode: 'dir' }), { ok: false, errorCode: 'INVALID_REQUEST',
+    message: 'mode:"dir" 必须携带 1–1024 字符的 dir 绝对路径' });
+
+  f.setHeld(true);
+  assert.notEqual((await ask()).ok, true, 'a held profile never asks the user');
+  f.setHeld(false);
+  desktop.workspace = false;
+  assert.deepEqual(await ask(), unavailable, 'a Desktop without the workspace bridge is never asked');
+  desktop.workspace = true;
+  assert.equal(requests.length, 1, 'every refused request stopped before the Desktop');
+
+  desktop.hang = true;
+  const abandoned = ask();
+  while (signals.length < 2) await new Promise(resolve => setImmediate(resolve));
+  const timer = Promise.withResolvers<'timeout'>();
+  // real-wait: bound the disable so a hang fails the test instead of the run
+  const handle = setTimeout(() => timer.resolve('timeout'), 10_000);
+  const disabled = await Promise.race([f.runtime.setEnabled(f.id, false).then(() => 'done' as const), timer.promise]);
+  clearTimeout(handle);
+  assert.equal(disabled, 'done', 'disabling the plugin finishes while the native dialog is still open');
+  assert.equal(signals[1]!.aborted, true, 'the Desktop request is cancelled when the plugin is retired');
+  assert.notEqual((await abandoned).ok, true);
+  assert.deepEqual(f.workspaceCreated, []);
+});
+
+test('a hold during the pick dialog records nothing, and disabling the plugin never waits for a dialog the Desktop leaves open', async t => {
+  const { f, target, signals, desktop, pick } = await pickRuntime(t);
+  f.openWindow('doc-main', 'main');
+
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  desktop.gate = { entered: entered.resolve, release: release.promise };
+  const held = pick();
+  await entered.promise;
+  f.setHeld(true);
+  release.resolve();
+  const heldResult = await held;
+  assert.equal(heldResult.ok, false, 'a hold that starts while the dialog is open delivers nothing');
+  assert.equal(isGhostPickedDir(f.id, target), false);
+  f.setHeld(false);
+  desktop.gate = null;
+
+  desktop.hang = true;
+  const abandoned = pick();
+  while (signals.length < 2) await new Promise(resolve => setImmediate(resolve));
+  const timer = Promise.withResolvers<'timeout'>();
+  // real-wait: bound the disable so a hang fails the test instead of the run
+  const handle = setTimeout(() => timer.resolve('timeout'), 10_000);
+  const disabled = await Promise.race([f.runtime.setEnabled(f.id, false).then(() => 'done' as const), timer.promise]);
+  clearTimeout(handle);
+  assert.equal(disabled, 'done', 'disabling the plugin finishes while the native dialog is still open');
+  assert.equal(signals[1]!.aborted, true, 'the Desktop request is cancelled when the plugin is retired');
+  assert.equal((await abandoned).ok, false);
+  assert.equal(isGhostPickedDir(f.id, target), false);
 });
