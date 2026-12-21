@@ -383,7 +383,7 @@ function isSafePathSegment(value: string): boolean {
 
 function rewritePiAgentMetaForImport(
   agentMeta: string | null,
-  transcriptTargets: ReadonlyMap<string, string>,
+  resolveTarget: (portableId: string) => string | null,
 ): string | null {
   if (!agentMeta) return agentMeta;
   try {
@@ -391,7 +391,7 @@ function rewritePiAgentMetaForImport(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const meta = parsed as Record<string, unknown>;
     if (typeof meta.sdkSessionId !== 'string') return agentMeta;
-    const target = transcriptTargets.get(meta.sdkSessionId);
+    const target = resolveTarget(meta.sdkSessionId);
     if (target) meta.sdkSessionId = target;
     else delete meta.sdkSessionId;
     return JSON.stringify(meta);
@@ -1116,39 +1116,44 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         ports.piSessionsRoot(),
     );
     const piTranscriptTargets = new Map<string, string>();
-    const registerPiTargets = (bundled: BundledTranscript[]): void => {
+    const piKey = (portableId: string, prefix: string) =>
+      runtimeScope.migration ? prefix + portableId : portableId;
+    const registerPiTargets = (bundled: BundledTranscript[], prefix: string): void => {
       for (const transcript of bundled) {
         if (transcriptSource(transcript.path)) {
-          piTranscriptTargets.set(
-            transcript.sdkSessionId,
-            path.join(piSessionsRoot, ...(runtimeScope.migration ? [runtimeScope.migration.sessionId] : []), transcript.sdkSessionId),
-          );
+          const key = piKey(transcript.sdkSessionId, prefix);
+          piTranscriptTargets.set(key, runtimeScope.migration
+            ? path.join(piSessionsRoot, newId, key)
+            : path.join(piSessionsRoot, key));
         }
       }
     };
-    if (manifest.agentKind === 'pi') registerPiTargets(bundledTranscripts);
+    if (manifest.agentKind === 'pi') registerPiTargets(bundledTranscripts, '');
     for (const plan of workerPlans) {
-      if (plan.manifest.agentKind === 'pi') registerPiTargets(plan.bundledTranscripts ?? []);
+      if (plan.manifest.agentKind === 'pi') registerPiTargets(plan.bundledTranscripts ?? [], plan.prefix);
     }
     const resolveActiveSdkSessionId = (
       agentKind: XdtshareAgentKind,
       portableId: string | null,
+      prefix: string,
     ): string | null =>
       agentKind === 'acp'
         ? null
         : agentKind === 'pi'
           ? portableId
-            ? (piTranscriptTargets.get(portableId) ?? null)
+            ? (piTranscriptTargets.get(piKey(portableId, prefix)) ?? null)
             : null
           : portableId ? migratedContext?.id(portableId) ?? portableId : null;
     const activeSdkSessionId = resolveActiveSdkSessionId(
       manifest.agentKind,
       portableActiveSdkSessionId,
+      '',
     );
     for (const plan of workerPlans) {
       plan.activeSdkSessionId = resolveActiveSdkSessionId(
         plan.manifest.agentKind,
         plan.manifest.activeSdkSessionId,
+        plan.prefix,
       );
     }
     const conflictExisting: Array<{ id: string; status: 'active' | 'archived' }> = [];
@@ -1268,7 +1273,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           );
         }
         const baseRepo = detect.repoRoot;
-        let wtName = (await guarded(() => ports.suggestWorktreeName(baseRepo).catch(() => ''))).trim();
+        const wtName = (await guarded(() => ports.suggestWorktreeName(baseRepo).catch(() => ''))).trim();
         assertStillValid();
         const resp = await ports.createWorktree({
           sessionId: newId,
@@ -1398,16 +1403,23 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         }
       }
 
+      const piContext = migratedContext && migrationNativeContext(newId, [...piTranscriptTargets.keys()]);
       const piTargetsWritten = new Set<string>();
       for (const restore of restorePlans) {
         if (restore.agentKind !== 'pi') continue;
         for (const transcript of restore.bundled) {
-          const target = piTranscriptTargets.get(transcript.sdkSessionId);
+          const key = piKey(transcript.sdkSessionId, restore.prefix);
+          const target = piTranscriptTargets.get(key);
           const source = transcriptSource(transcript.path);
           if (!target || !source || piTargetsWritten.has(target)) continue;
           piTargetsWritten.add(target);
-          if (migratedContext) {
-            await writeMigratedTranscript(source(), target, null, assertStillValid);
+          if (piContext) {
+            await writeMigratedTranscript(
+              source(),
+              target,
+              { agent: 'pi', sessionId: piContext.id(key), cwd: restore.workingDir },
+              assertStillValid,
+            );
             rememberTranscript(target);
             assertStillValid();
           } else {
@@ -1485,6 +1497,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       const toDbMessages = (
         rows: BundleMessageRow[],
         agentKind: XdtshareAgentKind,
+        prefix: string,
       ): SessionImportShareMessageRow[] =>
         rows.map((m) => ({
           id: randomUUID(),
@@ -1495,7 +1508,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           toolUseId: m.toolUseId,
           agentMeta:
             agentKind === 'pi'
-              ? rewritePiAgentMetaForImport(m.agentMeta, piTranscriptTargets)
+              ? rewritePiAgentMetaForImport(m.agentMeta, (id) => resolveActiveSdkSessionId(agentKind, id, prefix))
               : agentKind === 'acp'
                 ? m.agentMeta
                 : migratedContext ? migratedContext.metadata(m.agentMeta) : m.agentMeta,
@@ -1503,7 +1516,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           createdAt: m.createdAt,
           rewindAt: m.rewindAt,
         }));
-      const rawLeadDbMessages = toDbMessages(messages, manifest.agentKind);
+      const rawLeadDbMessages = toDbMessages(messages, manifest.agentKind, '');
       const draftPrefs = opts.draftPrefs ?? null;
       const hasDraftModel = (prefs: ShareImportDraftPrefs | null | undefined, apply: boolean) =>
         apply && typeof prefs?.model === 'string' && prefs.model.length > 0;
@@ -1598,7 +1611,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 activeSdkSessionId: plan.activeSdkSessionId,
                 now,
               });
-              const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind);
+              const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind, plan.prefix);
               const workerMessages =
                 plan.manifest.agentKind === 'acp'
                   ? appendAcpHandoffMarker(rawWorkerMessages, {
@@ -1642,7 +1655,11 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       );
       const bundledKeys = new Set(
         restorePlans.flatMap((restore) =>
-          restore.bundled.map((transcript) => `${restore.agentKind}:${transcript.sdkSessionId}`),
+          restore.bundled.map(({ sdkSessionId }) =>
+            restore.agentKind === 'pi'
+              ? `pi:${piKey(sdkSessionId, restore.prefix)}`
+              : `${restore.agentKind}:${sdkSessionId}`,
+          ),
         ),
       );
       const fidelity = resolveFinalFidelity({
@@ -1661,12 +1678,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
               hasMissingBuiltinTranscript ||
               !transcriptsPlaceable ||
               notes.includes('codexStateSkipped') ||
-              transcriptsWritten <
-                new Set(
-                  restorePlans.flatMap((restore) =>
-                    restore.bundled.map((transcript) => `${restore.agentKind}:${transcript.sdkSessionId}`),
-                  ),
-                ).size)
+              transcriptsWritten < bundledKeys.size)
           ) {
             throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
           }
