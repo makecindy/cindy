@@ -10,7 +10,9 @@ import { and, inArray } from 'drizzle-orm';
 import { ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES } from '../worker/opHandlers/toolResultCompactionTx.js';
 import {
   BOT_CANONICAL_ROTATION_STATS_SQL,
+  clearPendingHandoffIfUnchanged,
   evaluateBotCanonicalRotation,
+  type BotCanonicalPendingHandoffPorts,
   type BotCanonicalRotationOutcome,
   type BotCanonicalRotationPolicy,
   type BotCanonicalRotationPorts,
@@ -271,7 +273,7 @@ async function compactArchivedSessionChunked(
 }
 
 export async function rotateOversizedBotGroupMainLanes(
-  ports: BotSessionSlimmingPorts,
+  ports: BotSessionSlimmingPorts & BotCanonicalPendingHandoffPorts,
 ): Promise<BotCanonicalRotationOutcome[]> {
   ports.assertCurrent();
   const now = (ports.now ?? Date.now)();
@@ -333,6 +335,7 @@ export async function rotateOversizedBotGroupMainLanes(
     try {
       const outcome = await coordinateBotCanonicalReplacement(row.sessionId, async () => {
         ports.assertCurrent();
+        const pendingHandoffGeneration = ports.pendingHandoff.readGeneration(row.sessionId);
         const [current] = await ports.client.drizzle
           .select({
             id: sessions.id,
@@ -392,6 +395,7 @@ export async function rotateOversizedBotGroupMainLanes(
           },
         );
         ports.assertCurrent();
+        clearPendingHandoffIfUnchanged(ports.pendingHandoff, row.sessionId, pendingHandoffGeneration);
 
         ports.onSessionPatched?.(row.sessionId, {
           sdkSessionId: null,
@@ -666,7 +670,7 @@ export async function compactBotActiveSessionPrefixes(
 }
 
 export async function maintainBotSessionsSlimming(
-  ports: BotSessionSlimmingPorts,
+  ports: BotSessionSlimmingPorts & BotCanonicalPendingHandoffPorts,
   watermarks?: Map<string, BotActivePrefixCompactionWatermark>,
 ): Promise<BotSessionsSlimmingOutcome> {
   const rotatedGroupMainLanes = await rotateOversizedBotGroupMainLanes(ports);

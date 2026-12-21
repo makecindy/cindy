@@ -368,6 +368,7 @@ describeWithDb('botSessionSlimmingCore', () => {
         });
 
         const rotated = await rotateOversizedBotGroupMainLanes({
+          pendingHandoff: { readGeneration: () => 0, clear: vi.fn() },
           client,
           assertCurrent: () => {},
           closeSession,

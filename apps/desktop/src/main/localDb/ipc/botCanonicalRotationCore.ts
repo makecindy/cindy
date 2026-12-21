@@ -129,6 +129,20 @@ export interface BotCanonicalRotationPorts {
   };
 }
 
+export type BotCanonicalPendingHandoffPorts = {
+  pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'clear'>;
+};
+
+export function clearPendingHandoffIfUnchanged(
+  pendingHandoff: BotCanonicalPendingHandoffPorts['pendingHandoff'],
+  sessionId: string,
+  generation: number,
+): void {
+  if (isSessionClearInProgress(sessionId)) return;
+  if (pendingHandoff.readGeneration(sessionId) !== generation) return;
+  pendingHandoff.clear(sessionId);
+}
+
 type NativeRotationPorts = BotCanonicalRotationPorts & {
   pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set' | 'clear'>;
 };
@@ -332,7 +346,7 @@ async function resolveRestoreChain(
   };
 }
 
-type BotCanonicalRestorePorts = BotCanonicalRotationPorts & ScheduleOriginRestorePorts & {
+type BotCanonicalRestorePorts = BotCanonicalRotationPorts & BotCanonicalPendingHandoffPorts & ScheduleOriginRestorePorts & {
   ensureQueueRestored(sessionId: string): Promise<boolean>;
   hasPendingInput(sessionId: string): boolean;
 };
@@ -411,6 +425,10 @@ export async function restoreRotatedBotCanonicalSessions(
         async () => {
           ports.assertCurrent();
           if (ports.hasPendingInput(candidate.currentSessionId)) return null;
+          const handoffGenerations = new Map<string, number>();
+          for (const id of new Set([chain.targetSessionId, ...chain.transientSessionIds])) {
+            handoffGenerations.set(id, ports.pendingHandoff.readGeneration(id));
+          }
           const [targetRow] = await ports.client.drizzle
             .select({
               id: sessions.id,
@@ -494,6 +512,10 @@ export async function restoreRotatedBotCanonicalSessions(
           for (const id of txResult.retargetedScheduleIds ?? []) changedSchedules.add(id);
 
           ports.assertCurrent();
+          for (const id of new Set([txResult.canonicalSessionId, ...chain.transientSessionIds])) {
+            const generation = handoffGenerations.get(id);
+            if (generation !== undefined) clearPendingHandoffIfUnchanged(ports.pendingHandoff, id, generation);
+          }
           const effectiveUpdatedIso = new Date(txResult.updatedAt ?? now).toISOString();
           const baseRestoredPatch = txResult.restoredPatch ?? {};
           try {
