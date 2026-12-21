@@ -490,7 +490,19 @@ test('all seven reads return the saved account view over real HTTP IPC and leave
   assert.equal(fs.existsSync(f.owner.root) && fs.readdirSync(f.owner.root).some(name => !SQLITE_FILE.test(name)), false);
 });
 
-test('personal Telegram groups follow the prepared binding, never revive a disconnected legacy bot and refuse unsafe credential files', async context => {
+function linkFile(t: TestContext, target: string, link: string) {
+  try {
+    fs.symlinkSync(target, link, 'file');
+    return true;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes(code ?? '')) throw error;
+    t.diagnostic(`file symlinks unavailable (${code}); symlink refusal not exercised`);
+    return false;
+  }
+}
+
+test('personal Telegram groups follow the prepared binding, never revive a disconnected legacy bot, ignore an unmigrated token only another owner can claim and refuse unsafe credential files', async context => {
   const f = await createFixture(context);
   const win = await f.connectWindow();
   for (const id of ['21', '31']) {
@@ -529,19 +541,50 @@ test('personal Telegram groups follow the prepared binding, never revive a disco
   assert.ok(store.secrets.prepareTelegramBinding?.(`21:${randomUUID()}`, 'telegram-owner')?.());
   await expectRead('21');
   f.codec.decryptions = 0;
-  const unscoped = path.join(path.dirname(binding), 'telegram-bot-binding.enc');
-  for (const sibling of [`${binding}.bak`, unscoped, `${unscoped}.bak`]) {
-    fs.writeFileSync(sibling, 'unsettled');
-    await expectRead('refused');
-    fs.unlinkSync(sibling);
+  fs.writeFileSync(`${binding}.bak`, 'unsettled');
+  await expectRead('refused');
+  fs.unlinkSync(`${binding}.bak`);
+  assert.equal(f.codec.decryptions, 0);
+
+  const ownerKey = dataOwnerStorageKey(f.owner.ownerId);
+  const imMarker = path.join(f.profile, 'im-legacy-owner.json');
+  const claimMarker = path.join(f.profile, '.owner-namespace-claim-v1.json');
+  const savedClaim = fs.existsSync(claimMarker) ? fs.readFileSync(claimMarker) : null;
+  const unmigrated = ['telegram-bot-token.enc', 'telegram-bot-token.enc.bak', 'telegram-bot-binding.enc']
+    .map(name => path.join(path.dirname(binding), name));
+  for (const file of unmigrated) fs.writeFileSync(file, 'unmigrated');
+  const cases: [string | null, { ownerKey: string; complete: boolean } | null, '21' | 'refused'][] = [
+    [null, null, '21'],
+    ['other-owner', null, '21'],
+    [ownerKey, null, 'refused'],
+    [null, { ownerKey: 'other-owner', complete: true }, '21'],
+    [null, { ownerKey, complete: false }, '21'],
+    [null, { ownerKey, complete: true }, 'refused'],
+    ['other-owner', { ownerKey, complete: true }, '21'],
+  ];
+  for (const [imOwner, claim, expected] of cases) {
+    fs.rmSync(imMarker, { force: true });
+    fs.rmSync(claimMarker, { force: true });
+    if (imOwner) fs.writeFileSync(imMarker, JSON.stringify({ ownerKey: imOwner }));
+    if (claim) fs.writeFileSync(claimMarker, JSON.stringify({ version: 1, ...claim }));
+    const decryptedBefore: number = f.codec.decryptions;
+    await expectRead(expected);
+    if (expected === 'refused') assert.equal(f.codec.decryptions, decryptedBefore);
   }
+  fs.rmSync(imMarker, { force: true });
+  fs.rmSync(claimMarker, { force: true });
+  if (savedClaim) fs.writeFileSync(claimMarker, savedClaim);
+  for (const file of unmigrated) fs.unlinkSync(file);
+
+  f.codec.decryptions = 0;
   const other = `${binding}.other`;
   fs.linkSync(binding, other);
   await expectRead('refused');
   fs.unlinkSync(binding);
-  fs.symlinkSync(other, binding);
-  await expectRead('refused');
-  fs.unlinkSync(binding);
+  if (linkFile(context, other, binding)) {
+    await expectRead('refused');
+    fs.unlinkSync(binding);
+  }
   fs.writeFileSync(binding, '{}');
   await expectRead('refused');
   assert.equal(f.codec.decryptions, 0);

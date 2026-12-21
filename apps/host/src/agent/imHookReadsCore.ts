@@ -23,8 +23,7 @@ import {
   type HookWorkspaceProviderSourceEntry,
   type TelegramHookBehaviorState,
 } from '../../../desktop/src/shared/hookControlIpc.js';
-import { dataOwnerStorageKey } from '../../../desktop/src/main/appSessionState.js';
-import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { dataOwnerStorageKey, ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import {
   throwHookPrefsError,
   type OfficialBindingManager,
@@ -32,13 +31,22 @@ import {
 import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { isBotImConnectionId, secretKeyPrefixFor } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import {
+  OWNER_NAMESPACE_CLAIM_MARKER,
+  parseOwnerNamespaceClaim,
+  readLegacyImOwnerKey,
+} from '../../../desktop/src/main/legacyOwnerMarkersCore.js';
+import {
   inspectTelegramBehavior,
   inspectTelegramPersona,
   type TelegramPersonaConfig,
 } from '../../../desktop/src/main/im/telegram/behaviorStore.js';
 import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { hookGroupMessages } from '../../../desktop/src/main/localDb/schema.js';
-import { isSettingsRecord, type SettingsJsonInspection } from '../../../desktop/src/main/maker-host/inspect-settings-json.js';
+import {
+  inspectSettingsJson,
+  isSettingsRecord,
+  type SettingsJsonInspection,
+} from '../../../desktop/src/main/maker-host/inspect-settings-json.js';
 import { locateDirectory, matchesPhysicalDirectory } from '../../../desktop/src/main/ownerDirectoryReadCore.js';
 import { requireObject, requireString, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
@@ -292,6 +300,17 @@ function refuseWrite(): never {
   throwIpcError('PRECONDITION_FAILED', 'Read-only credential access cannot write');
 }
 
+function legacySecretsClaimableBy(profile: ProfileRoot, ownerKey: string): boolean {
+  const imOwner = readLegacyImOwnerKey(profile.physical);
+  if (imOwner !== undefined) return imOwner === ownerKey;
+  const claim = inspectSettingsJson(
+    path.join(profile.physical, OWNER_NAMESPACE_CLAIM_MARKER),
+    raw => parseOwnerNamespaceClaim(raw),
+    4096,
+  );
+  return claim.status === 'ready' && claim.value?.ownerKey === ownerKey && claim.value.complete;
+}
+
 function readOwnerSecret(
   profile: ProfileRoot,
   ownerId: string,
@@ -321,12 +340,14 @@ function readOwnerSecret(
     encrypt: refuseWrite,
     decrypt,
   });
+  const legacyClaimable = legacySecretsClaimableBy(profile, ownerKey);
   const inspect = (store: ReturnType<typeof openStore>) => {
     const inspectFile = (name: string) => {
       const file = store.scopedSecretPath(name);
       if (!file) throwIpcError('PRECONDITION_FAILED', 'Invalid credential path');
       const legacy = path.join(path.dirname(file), `${name}.enc`);
-      for (const sibling of [`${file}.bak`, legacy, `${legacy}.bak`]) {
+      const unsettled = legacyClaimable ? [`${file}.bak`, legacy, `${legacy}.bak`] : [`${file}.bak`];
+      for (const sibling of unsettled) {
         if (lstatSync(sibling, { bigint: true, throwIfNoEntry: false })) {
           throwIpcError('PRECONDITION_FAILED', 'Unsettled credential backup detected');
         }
