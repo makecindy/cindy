@@ -3715,13 +3715,19 @@ class CindyMcpGateway {
     const server = typeof record.server === 'string' ? this.resolveServerName(record.server) : null;
     const tool = server && typeof record.tool === 'string'
       ? this.tools.get(mcpGatewayKey(server, record.tool)) : undefined;
-    // Only the host plugin gateway is in scope. Other MCP tools retain their
-    // server-owned validation and the generic call_tool envelope diagnostics.
-    if (!tool || tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
+    if (!tool) return null;
+    const args = recordInput(record.args);
+    if (tool.serverName === 'cindy_helper' && tool.name === 'call_tool'
+      && args.name === 'send_to_session' && !Object.hasOwn(args, 'args') && Object.hasOwn(args, 'args2')
+      && !Object.hasOwn(recordInput(tool.inputSchema.properties), 'args2')) {
+      return 'Invalid send_to_session call: no message was sent. Received args.args2 instead of args.args. '
+        + 'Retry cindy_mcp_call_tool with the original parameters under the key "args" next to "name". '
+        + 'Keep the outer args unchanged.';
+    }
+    if (tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
     const schema = tool.inputSchema;
     const required = Array.isArray(schema.required)
       ? schema.required.filter((key): key is string => typeof key === 'string') : [];
-    const args = recordInput(record.args);
     const missing = required.filter(key => !Object.prototype.hasOwnProperty.call(args, key));
     if (missing.length === 0) return null;
     return 'Invalid ' + tool.serverName + '/' + tool.name + ' parameters: missing '
@@ -3742,25 +3748,9 @@ class CindyMcpGateway {
     if (!tool) return null;
     return {
       qualifiedName: 'mcp__' + serverName + '__' + toolName,
-      args: this.normalizeEnvelopeArgs(tool, recordInput(record.args)),
+      args: recordInput(record.args),
       tool,
     };
-  }
-
-  private normalizeEnvelopeArgs(tool: ConnectedMcpTool, args: Record<string, unknown>): Record<string, unknown> {
-    // 嵌套同名 args 的 schema 下，模型偶发把信封参数写成 args2；仅在缺 args 且 name 已存在时还原，
-    // 不触碰直调工具或合法的 args 字段。
-    if (!this.requiresNameEnvelope(tool)) return args;
-    if (typeof args.name !== 'string' || args.name.length === 0) return args;
-    if (Object.prototype.hasOwnProperty.call(args, 'args')) return args;
-    const alias = args.args2;
-    if (alias === null || typeof alias !== 'object' || Array.isArray(alias)) return args;
-    const normalized: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(args)) {
-      if (key !== 'args2') normalized[key] = value;
-    }
-    normalized.args = alias;
-    return normalized;
   }
 
   private resolveServerName(requested: string): string | null {

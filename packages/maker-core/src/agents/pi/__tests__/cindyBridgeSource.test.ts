@@ -3629,14 +3629,14 @@ it('intercepts a double-wrapped envelope and an entry-tool name before they reac
   });
 });
 
-it('recovers an args2 envelope alias before forwarding the inner tool call', async () => {
+it('rejects misplaced args2 before approval only for helper send_to_session', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const compiled = ts.transpileModule(
     source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
       + '\n(globalThis as any).Gateway = CindyMcpGateway;',
     { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
   ).outputText;
-  const context: Record<string, unknown> = {
+  const context: Record<string, any> = {
     createHash,
     recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
     mcpContentToPi: (content: unknown) => content,
@@ -3659,29 +3659,29 @@ it('recovers an args2 envelope alias before forwarding the inner tool call', asy
     tool: 'call_tool',
     args: { name: 'send_to_session', args2: { target_session_id: 'session-a', message: 'finished' } },
   };
-  const expected = {
-    name: 'send_to_session',
-    args: { target_session_id: 'session-a', message: 'finished' },
-  };
-  expect(gateway.resolveHookedCall('cindy_mcp_call_tool', malformed)?.args).toEqual(expected);
-  await gateway.executeCall(malformed);
-  expect(requests).toHaveLength(1);
-  expect(requests[0].params).toEqual({ name: 'call_tool', arguments: expected });
-  await gateway.executeCall({
-    server: 'cindy_helper',
-    tool: 'call_tool',
-    args: { name: 'send_to_session', args: expected.args, args2: { message: 'ignored' } },
-  });
-  expect(requests[1].params).toEqual({
-    name: 'call_tool',
-    arguments: { name: 'send_to_session', args: expected.args, args2: { message: 'ignored' } },
-  });
-  gateway.add('acme_tools', client, [
-    { name: 'run', inputSchema: { type: 'object', properties: { args2: { type: 'object' } } } },
-  ]);
-  await gateway.listResult({ server: 'acme_tools', tool: 'run' });
-  await gateway.executeCall({ server: 'acme_tools', tool: 'run', args: { args2: { keep: true } } });
-  expect(requests[2].params).toEqual({ name: 'run', arguments: { args2: { keep: true } } });
+  expect(gateway.resolveHookedCall('cindy_mcp_call_tool', malformed)).toBeNull();
+  await expect(gateway.executeCall(malformed)).rejects.toThrow(/send_to_session.*args2.*args[.]args/);
+  expect(requests).toHaveLength(0);
+
+  const valid = { name: 'send_to_session', args: malformed.args.args2 };
+  for (const args of [valid, { ...valid, args2: { message: 'ignored' } }, { name: 'another_tool', args2: {} }]) {
+    await gateway.executeCall({ ...malformed, args });
+    expect(requests.at(-1)?.params).toEqual({ name: 'call_tool', arguments: args });
+  }
+
+  for (const server of ['acme_tools', 'cindy_helper']) {
+    gateway.add(server, client, [{
+      name: 'call_tool',
+      inputSchema: {
+        type: 'object', required: ['name', 'args2'],
+        properties: { name: { type: 'string' }, args: { type: 'object' }, args2: { type: 'object' } },
+      },
+    }]);
+    await gateway.listResult({ server, tool: 'call_tool' });
+    await gateway.executeCall({ ...malformed, server });
+    expect(requests.at(-1)?.params).toEqual({ name: 'call_tool', arguments: malformed.args });
+  }
+  expect(requests).toHaveLength(5);
 });
 
 it('passes through inner tools that legitimately declare an args parameter, repeatedly', async () => {
