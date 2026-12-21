@@ -45,6 +45,14 @@ const wecomRegistrationBeginResult = object({
 
 const okResult = object({ ok: { ...flag, literal: true } });
 
+const wechatChannelSettings = object({
+  version: integer,
+  workingDir: nullable,
+  companionBotId: optional(text),
+  workingDirAvailable: flag,
+});
+const startedResult = object({ started: { ...flag, literal: true } });
+
 const optionalRunIdParam: HostIpcSchema = {
   ...object({ runId: optional(integer) }),
   optional: true,
@@ -80,6 +88,25 @@ export const WAVE4_IM_REGIONAL_REGISTRATION_IPC = [
     access: 'write',
     params: [optionalRunIdParam],
     result: okResult,
+  },
+  {
+    ...regionalMutation,
+    channel: 'wechatBot:authorize',
+    params: [],
+    result: startedResult,
+  },
+  {
+    ...native,
+    channel: 'wechatBot:cancel-authorization',
+    access: 'write',
+    params: [],
+    result: okResult,
+  },
+  {
+    ...regionalMutation,
+    channel: 'wechatBot:set-working-directory',
+    params: [{ ...id, maxLength: 4096 }],
+    result: wechatChannelSettings,
   },
   {
     ...regionalMutation,
