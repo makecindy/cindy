@@ -55,6 +55,10 @@ export default {
       about: '#11312/#11631: unbroken inline-code tokens wrap inside the assistant bubble instead of overflowing it',
       viewport: { width: 420, height: 900 },
     },
+    'long-plain-text': {
+      about: '#22851: unbroken ordinary Markdown text wraps inside the assistant bubble and remains copyable',
+      viewport: { width: 420, height: 900 },
+    },
   },
   async check(page, ui) {
     if (ui.case === 'numbered-paste') {
@@ -300,6 +304,78 @@ export default {
       assert.ok(lines.run !== null && lines.run >= 2, `service-name run must wrap into several lines, got ${lines.run}`);
       assert.ok(lines.long !== null && lines.long >= 2, `long-name run must wrap into several lines, got ${lines.long}`);
       await ui.capture('long-inline-code');
+      return;
+    }
+    if (ui.case === 'long-plain-text') {
+      const section = page.getByTestId('long-plain-text');
+      const paragraph = section.locator('.msg-markdown > p').first();
+      await paragraph.waitFor();
+      const metrics = await paragraph.evaluate((element) => {
+        const bubble = element.closest('[data-plugin-appearance-speaker="assistant"]');
+        if (!bubble) throw Error('assistant bubble not found');
+        const bubbleStyle = getComputedStyle(bubble);
+        const bubbleRect = bubble.getBoundingClientRect();
+        const limit = bubbleRect.right - parseFloat(bubbleStyle.paddingRight) - parseFloat(bubbleStyle.borderRightWidth);
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const textRects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+        return {
+          overflow: Math.max(0, ...textRects.map(rect => rect.right - limit)),
+          pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          paragraphOverflow: element.scrollWidth - element.clientWidth,
+          lines: textRects.length,
+          rects: textRects.map(rect => ({ left: rect.left, right: rect.right })),
+        };
+      });
+      assert.ok(metrics.lines >= 4, `long ordinary text must wrap into several lines: ${JSON.stringify(metrics)}`);
+      assert.ok(metrics.overflow <= 1, `ordinary text paints ${metrics.overflow.toFixed(1)}px past the bubble edge`);
+      assert.ok(metrics.pageOverflow <= 1, `chat page has horizontal overflow: ${JSON.stringify(metrics)}`);
+      assert.ok(metrics.paragraphOverflow <= 1, `paragraph has horizontal overflow: ${JSON.stringify(metrics)}`);
+      const text = await paragraph.textContent();
+      assert.ok(text?.includes('"end":"END"}'), 'ordinary JSON text must keep its END suffix and closing brace');
+      let parsed;
+      try {
+        parsed = JSON.parse(text ?? '');
+      } catch (error) {
+        throw Error(`rendered JSON parse failed (${text?.length ?? 0} chars): ${JSON.stringify(text?.slice(-100))}`, { cause: error });
+      }
+      assert.equal(parsed.details.length, 450);
+      assert.equal(parsed.longDetails.length, 800);
+      assert.equal(parsed.end, 'END');
+      const selected = await paragraph.evaluate((element) => {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        const text = selection?.toString() ?? '';
+        selection?.removeAllRanges();
+        return text;
+      });
+      let copiedParsed;
+      try {
+        copiedParsed = JSON.parse(selected);
+      } catch (error) {
+        throw Error(`selected JSON parse failed (${selected.length} chars): ${JSON.stringify(selected.slice(-100))}`, { cause: error });
+      }
+      assert.deepEqual(copiedParsed, parsed, 'selected ordinary JSON must remain parseable and complete for copy');
+      const url = section.locator('.msg-markdown > p').nth(1);
+      const urlOverflow = await url.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+        return Math.max(...rects.map(rect => rect.right)) - element.getBoundingClientRect().right;
+      });
+      assert.ok(urlOverflow <= 1, `long URL paints ${urlOverflow.toFixed(1)}px past its paragraph`);
+      const fenced = section.locator('.msg-markdown pre');
+      assert.equal(await fenced.count(), 1, 'fenced code block must remain rendered');
+      const fencedMetrics = await fenced.evaluate((element) => ({
+        overflow: element.scrollWidth - element.clientWidth,
+        text: element.textContent ?? '',
+      }));
+      assert.ok(fencedMetrics.overflow <= 1, `fenced code block has horizontal overflow: ${JSON.stringify(fencedMetrics)}`);
+      assert.ok(fencedMetrics.text.includes('z'.repeat(800)));
+      await ui.capture('long-plain-text');
       return;
     }
     if (ui.case === 'context') {
