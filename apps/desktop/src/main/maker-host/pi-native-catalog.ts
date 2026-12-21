@@ -651,6 +651,10 @@ export function buildPiNativeProvidersFromConfigs(
             spec.compat = { ...spec.compat, maxToolCallIdLength: resolved.maxToolCallIdLength };
           }
         }
+        if (resolvedProvider?.routing.pi?.usagePresetId === 'magpie' &&
+          (modelApi === 'openai-completions' || modelApi === 'anthropic-messages')) {
+          spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
+        }
         return managedOllama && shouldApplyQwen38Overlay(m.id)
           ? applyQwen38NativeOverlay(spec, resolved?.reasoningOverride)
           : spec;

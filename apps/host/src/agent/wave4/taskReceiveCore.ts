@@ -1,5 +1,5 @@
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -55,7 +55,7 @@ export function assertCopyRequest(request: Receive, peer: string, self: string) 
 
 export async function receiveDeviceCopy(
   scope: Scope, receiver: Receiver, request: Receive, peer: string, self: string,
-  signal: AbortSignal, delivery: () => void, checkJournal: () => void,
+  signal: AbortSignal, delivery: () => void, checkJournal: () => void, canContinue: boolean,
 ): Promise<IncomingMigration> {
   const { files, id, sourceSessionId } = request;
   assertCopyRequest(request, peer, self);
@@ -163,8 +163,10 @@ export async function receiveDeviceCopy(
     } finally { await handle.close(); }
   }
   try {
-    const workspace = readPeerWorkspace(await copy(files.manifest, 'workspace.json'), false, id);
-    if (workspace.git || workspace.move) unsupported();
+    const workspace = readPeerWorkspace(await copy(files.manifest, 'workspace.json'), true, id);
+    const autoContinue = workspace.move?.autoContinue === true;
+    if (workspace.git || (autoContinue && !canContinue)) unsupported();
+    const dividerId = workspace.move ? randomUUID() : undefined;
     check();
     await receiver.checkTargetResources(scope, null, scope.root, {
       ...resources, unpackedBytes: workspace.unpackedBytes, entries: Object.keys(workspace.archive.files).length,
@@ -204,15 +206,17 @@ export async function receiveDeviceCopy(
           migration: {
             sessionId: id, workingDir: dir, availableAcpProviders: providers(),
             peerCopy: {
-              sourceSessionId,
+              sourceSessionId, ...(dividerId && { dividerId }),
               prepare(messageId, provider) {
                 validate();
                 if (pending || !providers().has(provider)) conflict();
                 pending = {
                   kind: 'incoming', id, sessionId: id, sourceDeviceId: peer, sourceSessionId, receiverDeviceId: self,
                   stage: 'receiving', workingDir: dir, commitPending: false,
+                  ...(dividerId && { move: { autoContinue, divided: true as const } }),
                   copyProof: {
                     digest: copyDigest(request), directory: copyDirectory(dir), messageId, provider,
+                    ...(dividerId && { dividerId }), ...(autoContinue && { autoContinue: true }),
                   },
                 };
                 scope.save(pending);

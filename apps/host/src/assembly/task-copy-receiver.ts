@@ -56,7 +56,7 @@ export function captureTaskCopyReceiver(link: TaskCopyReceiverLink): TaskMigrati
 
 export function attachTaskCopyReceiver(input: {
   owner: string; profile: string; signal: AbortSignal;
-  source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority' | 'taskLink'>;
+  source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority' | 'taskLink' | 'taskArrival'>;
   verify(): void; captureWritable(): () => void; track(job: Promise<unknown>): void;
 }) {
   const { source } = input;
