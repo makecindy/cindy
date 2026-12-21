@@ -630,6 +630,25 @@ describe('OpenCode bundled recommendations', () => {
 });
 
 describe('mergeWithBundled presets 兜底', () => {
+  it.each([
+    ['opencode', 'amazon-ergo-1.0', 1_048_576, 131_072, false],
+    ['opencode-go', 'deepseek-v4-pro', 1_000_000, 384_000, false],
+    ['vercel-ai-gateway', 'anthropic/claude-sonnet-4.6', 1_000_000, 128_000, true],
+  ] as const)('keeps verified specs in the %s preset for %s', (id, modelId, context, output, image) => {
+    const catalog = mergeWithBundled(minimalCatalog());
+    const preset = catalog.presets!.find(candidate => candidate.id === id)!;
+    const runtime = preset.runtimes.pi!;
+    const model = runtime.models.find(candidate => candidate.id === modelId)!;
+    const provider = buildUserProvider({
+      id: 'custom-provider', name: 'Custom provider',
+      runtimes: { pi: { ...runtime, catalogPresetId: id, models: [model] } },
+    }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+    expect(provider.models.pi?.[0]).toMatchObject({
+      id: modelId, contextWindowMax: context, maxOutput: output,
+      supportsImageInput: image, supportsToolCalls: true,
+    });
+  });
+
   it('远端 xAI 目录缺少 Pi 时不在 bundled 合并层复活静态成员', () => {
     const bundledXai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'xai')!;
     const remoteXai = {
