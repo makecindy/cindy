@@ -237,6 +237,7 @@ import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js
 import {
   applyAgentSwitchToSessionRow,
   broadcastSessionPatched,
+  clearSessionContextInDb,
   deleteBotProfileAndDetachSessionsInDb,
   patchSessionMetaInDb,
   promoteSideChatLeadInDb,
@@ -791,6 +792,17 @@ it('archives only still-eligible project members from a complete project preview
 });
 
 describe('local-db:sessions:update handler wiring', () => {
+  it('drops the cached list count on every clear so rows removed by the clear trigger are recounted', async () => {
+    const seed = h.sqlite!.prepare("UPDATE sessions SET list_preview = 'old', list_message_count = 4 WHERE id = ?");
+    const read = h.sqlite!.prepare('SELECT cleared_at, list_preview, list_message_count FROM sessions WHERE id = ?');
+    seed.run('codex-local');
+    await updateSessionInDb('codex-local', { clearedAt: new Date(500).toISOString(), sdkSessionId: null });
+    expect(read.get('codex-local')).toEqual({ cleared_at: 500, list_preview: null, list_message_count: null });
+    seed.run('cc-local');
+    await clearSessionContextInDb('cc-local', 700);
+    expect(read.get('cc-local')).toEqual({ cleared_at: 700, list_preview: null, list_message_count: null });
+  });
+
   it('blocks the renderer fallback clear during handover without changing the stored boundary', async () => {
     const release = tryBeginSessionWrite('codex-local', 'handover');
     const patch = { clearedAt: new Date(500).toISOString(), sdkSessionId: null };
