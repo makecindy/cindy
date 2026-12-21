@@ -170,7 +170,9 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     createSqliteTableFromDrizzle(sqlite!, schema.sessionImports);
     await seedSourceSession('history', { workingDir: directory, projectDir: null });
     await seedSourceSession('caller', { workingDir: directory, projectDir: directory, permissionMode: 'ask' });
-    sqlite!.prepare('INSERT INTO session_imports (session_id, status) VALUES (?, ?)').run('history', 'ready');
+    sqlite!.prepare('INSERT INTO session_imports (session_id, source, status) VALUES (?, ?, ?)').run('history', 'shared', 'ready');
+    expect(await resolveSessionProject({ callerSessionId: 'caller' })).toMatchObject({ ok: false });
+    sqlite!.prepare("UPDATE session_imports SET source = 'codex' WHERE session_id = 'history'").run();
     const harness = makeHarness({ resolveSessionProject });
     const result = await harness.provision({ sourceSessionId: 'caller', title: 'Follow up', useWorktree: false });
     const db = drizzle(sqlite!, { schema });

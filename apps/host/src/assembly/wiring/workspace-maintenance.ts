@@ -31,6 +31,7 @@ import { createWorkspaceMigrationWriteCoordinator } from '../../agent/wave4/work
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { WorkspaceMaintenancePickersPort } from '../workspace-maintenance-pickers.js';
 import type { WorkspaceMaintenanceWritesPort } from '../workspace-maintenance-writes.js';
+import { armMaintenanceReplyCommit } from '../maintenance-reply-commit.js';
 import type { SharedWiringServices } from './services.js';
 
 export type WorkspaceMaintenanceServices = Pick<
@@ -196,29 +197,7 @@ export function wireWorkspaceMaintenance(ports: WorkspaceMaintenanceServices) {
   }
 
   function armReplyCommit(request: HostIpcHandlerContext, attemptId: symbol, shouldCommit: () => boolean): void {
-    const bridge = ports.maintenanceBridge;
-    if (!bridge) return;
-    const ownerAtArm = ports.taskWriteAdmission.readOwnerStamp();
-    request.onReplyFinished?.((reply?: { readonly delivered?: boolean }) => {
-      if (!bridge.hasPendingCommit(attemptId)) return;
-      const liveOwner = ports.taskWriteAdmission.readOwnerStamp();
-      const sameOwner =
-        Boolean(ownerAtArm.dataOwnerId) &&
-        liveOwner.dataOwnerId === ownerAtArm.dataOwnerId &&
-        liveOwner.ownerGeneration === ownerAtArm.ownerGeneration;
-      if (
-        reply?.delivered === true &&
-        shouldCommit() &&
-        sameOwner &&
-        !request.signal.aborted &&
-        !ports.hostWriteRefusal() &&
-        !ports.taskWriteAdmission.isOwnerBoundaryPending()
-      ) {
-        bridge.flushPendingCommit(attemptId);
-      } else {
-        bridge.cancelPendingCommit(attemptId);
-      }
-    });
+    armMaintenanceReplyCommit(ports, request, attemptId, shouldCommit);
   }
 
   function withReplyCommit<T extends { relaunching: boolean; restartAttempt?: string }>(

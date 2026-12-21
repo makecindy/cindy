@@ -53,6 +53,7 @@
     "expandPrompt": "Show full prompt",
     "collapsePrompt": "Show less",
     "loadMoreRuns": "Load more runs",
+    "runsCapped": "Showing the latest {{count}} runs only",
     "loadConfigError": "Could not load full automation settings. Try again.",
     "groupDelivery": "Send to group",
     "groupSenderAssistant": "@{{appName}}",

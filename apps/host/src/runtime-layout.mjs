@@ -79,6 +79,8 @@ export function hostRuntimeLayout() {
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
     wechatSilkWorker: release ? path.join(root, 'bin', 'silk-worker.mjs') : path.join(desktop, 'src', 'main', 'im', 'wechat', 'silkWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    dbSlimmingWorker: release ? path.join(root, 'bin', 'db-slimming-worker.mjs')
+      : path.join(root, 'apps', 'host', 'src', 'agent', 'wave4', 'databaseSlimmingWorkerEntry.ts'),
     windowsProcessJobAddon: process.platform !== 'win32' ? null : release
       ? resource('windows-process-job', 'cindy-windows-process-job.node')
       : path.join(desktop, 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node'),
