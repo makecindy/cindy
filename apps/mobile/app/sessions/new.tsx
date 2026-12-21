@@ -8617,6 +8617,7 @@ function NewSessionComposerInput({
       voiceStartPending,
       sending: creating,
     }),
+    focused: isShareTargetFocused,
     tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending,
     inputFocused: firstMessageInputFocused,
     onHoldStart: () => {
