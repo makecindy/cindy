@@ -152,6 +152,14 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     const previous = route(kind, resourceId);
     if (previous?.memberId && !previous.retired) remember({ ...previous, retired: true });
   }
+  function seedPersisted(version: Version) {
+    load(version);
+    return ciphertexts.get(version) !== null;
+  }
+  function persistSeed(version: Version) {
+    const doc = load(version);
+    if (ciphertexts.get(version) === null) save(doc);
+  }
   function identity(version: Version) {
     return identityFromSeed('cindy-agent-net/sharing-business/2', load(version).seed, device);
   }
@@ -240,5 +248,5 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
   }
 
   return { routes, route, alias, services, remember, rememberService, rememberGuest, retireGuest, pinnedMember, ownsRoute,
-    identity, business, request, invitationRoute, linkFor, providerShareAliasPorts };
+    seedPersisted, persistSeed, identity, business, request, invitationRoute, linkFor, providerShareAliasPorts };
 }
