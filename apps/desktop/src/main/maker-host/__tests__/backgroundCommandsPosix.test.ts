@@ -18,7 +18,7 @@ it('fails closed when the POSIX launcher is missing', async () => {
   const spawn = vi.spyOn(scoped, 'spawnPosixScopedProcess');
   const service = createBackgroundCommandService({ resolveLogDir: () => dir, enqueueReport: vi.fn(), logger: noopLogger });
   try {
-    expect(await service.start({ sessionId: 's', command: 'echo test', cwd: dir })).toMatchObject({ ok: false, errorCode: 'SPAWN_FAILED' });
+    expect(await service.start({ sessionId: 's', program: { command: '/bin/sh', args: ['-c', 'echo test'] }, cwd: dir })).toMatchObject({ ok: false, errorCode: 'SPAWN_FAILED' });
     expect(spawn).not.toHaveBeenCalled();
     expect(service.ownedCount()).toBe(0);
   } finally {
@@ -43,7 +43,7 @@ it('preserves natural descendant lifetime and the slot after root exit', async (
   const enqueueReport = vi.fn(async () => ({ clientId: 'queued' }));
   const service = createBackgroundCommandService({ resolveLogDir: () => dir, enqueueReport, logger: noopLogger, posixScopeLauncher: '/launcher', startGraceMs: 0 });
   try {
-    const started = await service.start({ sessionId: 's', command: 'echo test', cwd: dir });
+    const started = await service.start({ sessionId: 's', program: { command: '/bin/sh', args: ['-c', 'echo test'] }, cwd: dir });
     expect(started.ok).toBe(true);
     if (!started.ok) throw new Error(started.message);
     expect(await readFile(started.logPath, 'utf8')).toBe('stdout and stderr\n');
@@ -84,7 +84,7 @@ it.each(['deadline', 'log cap'])('returns the root result in grace and still enf
   });
   vi.useFakeTimers();
   try {
-    const starting = service.start({ sessionId: 's', command: 'gate', cwd: dir, timeoutMs: 2000 });
+    const starting = service.start({ sessionId: 's', program: { command: '/bin/sh', args: ['-c', 'gate'] }, cwd: dir, timeoutMs: 2000 });
     child.emit('exit', 0, null);
     child.emit('close', 0, null);
     await vi.advanceTimersByTimeAsync(0);
@@ -121,7 +121,7 @@ it('keeps spawn failures owned until the POSIX scope is confirmed empty', async 
   vi.spyOn(scoped, 'spawnPosixScopedProcess').mockReturnValue({ child, scopeEmpty: () => empty, terminate });
   const service = createBackgroundCommandService({ resolveLogDir: () => dir, enqueueReport: vi.fn(), logger: noopLogger, posixScopeLauncher: '/launcher', startGraceMs: 0 });
   try {
-    await service.start({ sessionId: 's', command: 'echo test', cwd: dir });
+    await service.start({ sessionId: 's', program: { command: '/bin/sh', args: ['-c', 'echo test'] }, cwd: dir });
     child.emit('error', new Error('exec failed'));
     await vi.waitFor(() => expect(terminate).toHaveBeenCalled());
     expect(service.ownedCount()).toBe(1);
@@ -146,7 +146,7 @@ it('reports an unconfirmed release without returning its slot', async () => {
   });
   const service = createBackgroundCommandService({ resolveLogDir: () => dir, enqueueReport: vi.fn(), logger: noopLogger, posixScopeLauncher: '/launcher', startGraceMs: 7000 });
   try {
-    const starting = service.start({ sessionId: 's', command: 'echo test', cwd: dir });
+    const starting = service.start({ sessionId: 's', program: { command: '/bin/sh', args: ['-c', 'echo test'] }, cwd: dir });
     child.emit('exit', 7, null);
     const result = await starting;
     expect(result).toMatchObject({ ok: true, completed: { code: 7, treeUnconfirmed: true } });
@@ -173,7 +173,7 @@ it.each(['nonzero', 'timeout', 'dispose'])('uses scoped termination for %s', asy
   vi.spyOn(scoped, 'spawnPosixScopedProcess').mockReturnValue({ child, scopeEmpty: () => empty, terminate });
   const service = createBackgroundCommandService({ resolveLogDir: () => dir, enqueueReport: vi.fn(), logger: noopLogger, posixScopeLauncher: '/launcher', startGraceMs: 0 });
   try {
-    expect((await service.start({ sessionId: 's', command: 'sleep 30', cwd: dir, timeoutMs: 1000 })).ok).toBe(true);
+    expect((await service.start({ sessionId: 's', program: { command: '/bin/sh', args: ['-c', 'sleep 30'] }, cwd: dir, timeoutMs: 1000 })).ok).toBe(true);
     if (reason === 'nonzero') child.emit('exit', 7, null);
     if (reason === 'dispose') await service.dispose();
     await vi.waitFor(() => expect(terminate).toHaveBeenCalledTimes(1), { timeout: 3000 });

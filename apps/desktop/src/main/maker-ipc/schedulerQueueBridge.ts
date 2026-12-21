@@ -38,6 +38,7 @@ export interface QueuedRoutinePermissions {
 
 export interface SchedulerQueuedPromptRequest {
   sessionId: string;
+  clientId?: string;
   explicitModelRoute?: boolean;
   inheritTargetPlanMode?: boolean;
   text: string;
@@ -224,7 +225,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       ) {
         return { duplicate: true as const };
       }
-      const clientId = deps.createId();
+      const clientId = req.clientId ?? deps.createId();
       const queuedBehindBusy = deps.isSessionBusy(req.sessionId);
       const onAccepted = trackPrompt(clientId, req);
       try {

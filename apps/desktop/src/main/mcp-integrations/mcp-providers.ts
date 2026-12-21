@@ -117,7 +117,7 @@ import type { createBotCapabilityService } from '../maker-ipc/botCapabilityServi
 import { join as pathJoin } from 'node:path';
 import { homedir } from 'node:os';
 import { app } from 'electron';
-import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 
 import {
   createLiziMcpProviders,
@@ -201,6 +201,7 @@ import {
 } from '../maker-ipc/register.js';
 import { onQuit } from '../lifecycle.js';
 import { createBackgroundCommandService, type BackgroundCommandService } from '../maker-host/background-commands.js';
+import { inlineDeliveryId } from '../maker-host/backgroundCommandReceipts.js';
 import { createBackgroundCommandRetirement } from '../maker-host/background-command-retirement.js';
 import { createBotProfile } from '../localDb/ipc/bots.js';
 import { readTeammateDirectory } from '../localDb/teammateDirectory.js';
@@ -265,7 +266,8 @@ import {
 } from './remoteChatHistory.js';
 import { selectVisiblePluginSessionStatusIds } from '../localDb/sessionVisibility.js';
 import { SESSION_STATUS_PROJECTION } from '../../shared/pluginObserve.js';
-import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
+import { botProfiles, botSessionLinks, messages, sessions } from '../localDb/schema.js';
+import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
@@ -424,6 +426,17 @@ function getBackgroundCommandService(): BackgroundCommandService {
         ? pathJoin(process.resourcesPath, 'posix-scope-launcher', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')
         : pathJoin(app.getAppPath(), 'native', 'posix-scope-launcher', 'dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')) : undefined,
       logger: createLogger('mcp/background-commands'),
+      hasDelivered: async (sessionId, deliveryId) => {
+        assertCurrent();
+        const [receipt] = await readInputDeliveryReceipts(sessionId, [deliveryId], { readOnly: true });
+        assertCurrent();
+        if (receipt.state !== 'unknown') return true;
+        const results = await db!.client.drizzle.select({ content: messages.content }).from(messages)
+          .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'tool_result'),
+            sql`instr(${messages.content}, ${deliveryId}) > 0`));
+        assertCurrent();
+        return results.some(row => inlineDeliveryId(row.content) === deliveryId);
+      },
       enqueueReport: async (req) => {
         assertCurrent();
         const result = await enqueueSchedulerPrompt(req);
@@ -1451,7 +1464,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       storage: createStorageToolExecutor(getGhostStorageService, getPluginHostToolCaller),
       terminal: createTerminalToolExecutor({ service: getDesktopHostTerminalService(), owner: getActiveDataOwnerPushStamp,
         pending: isAppSessionBoundaryPending, pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId,
-        getSession: getTaskActionSession, pluginDirectory: id => ownerScopedUserDataPath('ghost-fs', id), defaultShell: getDefaultShellPref }),
+        getSession: getTaskActionSession, pluginDirectory: id => ownerScopedUserDataPath('ghost-fs', id), defaultShell: getDefaultShellPref,
+        startJob: request => {
+          if (backgroundCommandQuitting || isAppSessionBoundaryPending() || !tryGetDbClient() ||
+            !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) {
+            throw new Error('STALE_CALLER');
+          }
+          return getBackgroundCommandService().start(request);
+        },
+      }),
       github: { call: (sessionId, method, args) => withAccountDataAccess(sessionId, async () => {
         const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
         const historyRemote = deps.historyRemote;
@@ -1542,13 +1563,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             throw new Error('Stale Grok login caller');
           return cancelGrokDeviceLogin();
         },
-      },
-      backgroundCommands: async (request) => {
-        if (backgroundCommandQuitting || isAppSessionBoundaryPending() || !tryGetDbClient() ||
-          !deps.isCurrentLocalSessionInstance?.(request.sessionId, request.sessionInstanceId)) {
-          return { ok: false, errorCode: 'STALE_CALLER', message: 'This task instance is no longer current.' };
-        }
-        return getBackgroundCommandService().start(request);
       },
       sessionTags: async (callerSessionId, request) => {
         const plugin = getPluginHostToolCaller();

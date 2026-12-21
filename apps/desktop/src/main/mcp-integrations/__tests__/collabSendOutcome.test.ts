@@ -1,4 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { startCodexHttpBridge, withMcpRouteIdentity, type CodexHttpBridge } from '../codexHttpBridge.desktop.js';
+import { notePersistedJobResult } from '../../maker-host/backgroundCommandReceipts.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { InvokeResultPayload } from '@cindy/device-link';
@@ -32,7 +35,7 @@ const mockState = vi.hoisted(() => ({
   ) => ({ ok: true as const })),
   capturedProvidersConfig: null as null | Record<string, unknown>,
   afterSelectCompanion: null as null | (() => void),
-  invitationSession: null as null | { instanceId: string; stablePermissionModeState: { mode: string; generation: number } },
+  invitationSession: null as null | { instanceId: string; workDir?: string; onStatusChange?: () => () => void; stablePermissionModeState: { mode: string; generation: number } },
   invitationInput: null as null | { key: string; boundary: string; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
   invitationOwner: true,
   directSend: vi.fn(async () => ({ messageId: 'bridge-guid' })),
@@ -92,6 +95,8 @@ vi.mock('../../task-migration/moveFence.js', async (importOriginal) => ({
 vi.mock('@cindy/mcps', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/mcps')>();
   return {
+    getLiziMcpSessionContext: actual.getLiziMcpSessionContext,
+    runWithLiziMcpSessionContext: actual.runWithLiziMcpSessionContext,
     resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
     createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
@@ -248,43 +253,100 @@ it.each(['darwin', 'win32', 'linux'])('advertises input handoff only from a capa
   }
 });
 
-it('runs background commands only from the current local task through Desktop providers', async () => {
+it.each(['claude-code', 'codex', 'pi'] as const)('runs background commands only from the current local task through Desktop providers for %s', async (agentKind) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-background-provider-'));
   const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
   const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
-  const { createXdtHelperMcpServer } = await vi.importActual<typeof import('@cindy/mcps')>('@cindy/mcps');
+  const { createLiziMcpProviders, getLiziMcpSessionContext } = await vi.importActual<typeof import('@cindy/mcps')>('@cindy/mcps');
+  let bridge: CodexHttpBridge | undefined;
   const client = new Client({ name: 'background-provider', version: '1' });
   let server: McpServer | undefined;
   try {
     commitVolatileAppSession('local');
     setCurrentDbClient(db, 'local');
     let current = false;
+    mockState.invitationSession = {
+      instanceId: 'instance', workDir: root, onStatusChange: () => () => {},
+      stablePermissionModeState: { mode: 'auto', generation: 1 },
+    };
     createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
       pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn(),
       isCurrentLocalSessionInstance: (id, instance) => current && id === 'task' && instance === 'instance',
     });
     const deps = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
-    server = createXdtHelperMcpServer({ backgroundCommands: deps.backgroundCommands }, {
-      agentKind: 'pi', workingDir: root, sessionId: 'task',
-      getSessionContext: () => ({ agentKind: 'pi', workingDir: root, sessionId: 'task', sessionInstanceId: 'instance' }),
+    const [provider] = createLiziMcpProviders({ enabled: ['cindy_helper'], xdtHelper: { terminal: deps.terminal } });
+    const context = { agentKind, workingDir: root, sessionId: 'task', sessionInstanceId: 'instance' };
+    const meta = agentKind === 'codex' ? { _meta: { threadId: 'thread' } } : {};
+    if (agentKind === 'claude-code') {
+      server = (provider.toClaudeSdkConfig(context) as { instance: McpServer }).instance;
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(st), client.connect(ct)]);
+    } else {
+      bridge = await startCodexHttpBridge({
+        serverFactories: { cindy_helper: () => (provider.toClaudeSdkConfig({
+          agentKind, workingDir: '', getSessionContext: getLiziMcpSessionContext,
+        }) as { instance: McpServer }).instance },
+        logger: { ...mockState.logger, child() { return this; } },
+      });
+      if (agentKind === 'codex') bridge.registerThreadContext('thread', context);
+      else {
+        bridge.registerSessionCtx('task', context);
+        bridge.registerSessionToken('task', 'test-session-token');
+      }
+      const url = withMcpRouteIdentity(bridge.url('cindy_helper'), {
+        sessionInstanceId: 'instance', ...(agentKind === 'pi' ? { sessionId: 'task' } : {}),
+      });
+      await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+        requestInit: { headers: { Authorization: 'Bearer ' + (agentKind === 'pi' ? 'test-session-token' : bridge.token) } },
+      }));
+    }
+    const listing = await client.listTools();
+    expect(listing.tools.find(tool => tool.name === 'list_tools')?.description).toContain('后台命令');
+    const result = await client.callTool({ name: 'list_tools', arguments: { query: '后台作业' }, ...meta });
+    expect(JSON.parse((result.content as { text: string }[])[0].text).items)
+      .toContainEqual(expect.objectContaining({ key: 'native.terminal_start' }));
+    const invoke = async (name: string, args: Record<string, unknown>) => {
+      const response = await client.callTool({ name: 'call_tool', arguments: { name, args }, ...meta });
+      return JSON.parse((response.content as { text: string }[])[0].text);
+    };
+    const start = (script: string) => invoke('terminal_start', {
+      mode: 'job', program: { command: process.execPath, args: ['-e', script] },
     });
-    const [ct, st] = InMemoryTransport.createLinkedPair();
-    await Promise.all([server.connect(st), client.connect(ct)]);
-    const call = () => client.callTool({ name: 'call_tool', arguments: { name: 'run_command_background',
-      args: { command: 'echo background-provider-ok' } } });
-    expect(JSON.stringify(await call())).toContain('STALE_CALLER');
+    expect(await start('console.log("blocked")')).toMatchObject({ errorCode: 'STALE_CALLER' });
     current = true;
-    expect(JSON.stringify(await call())).toContain('background-provider-ok');
+    await expect(deps.terminal!.call({ ...context, sessionInstanceId: undefined }, 'terminal_start', {
+      mode: 'job', program: { command: process.execPath, args: ['-v'] },
+    })).rejects.toThrow('STALE_CALLER');
     const { enqueueSchedulerPrompt } = await import('../../maker-ipc/register.js');
-    const started = await client.callTool({ name: 'call_tool', arguments: { name: 'run_command_background',
-      args: { command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => console.log('background-report-ok'), 4100)"` } } });
-    expect(JSON.stringify(started)).toContain('run_id');
+    vi.mocked(enqueueSchedulerPrompt).mockClear();
+    const fast = await start('console.log("background-provider-ok"); process.exit(7)');
+    expect(fast).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED', data: { job: {
+      status: 'exited', exit: { code: 7 }, tail: expect.stringContaining('background-provider-ok'),
+    } } });
+    expect(enqueueSchedulerPrompt).not.toHaveBeenCalled();
+    const id = fast.data.job.id;
+    expect(fast.data.job.deliveryId).toBe('bgcmd:' + id);
+    const receipt = fast.data.job.logPath + '.meta.json';
+    expect(fs.existsSync(receipt)).toBe(true);
+    notePersistedJobResult({ role: 'tool_result', sessionId: 'task', content: JSON.stringify(fast) });
+    await vi.waitFor(() => expect(fs.existsSync(receipt)).toBe(false));
+    expect((await invoke('terminal_list', {})).jobs).toContainEqual(expect.objectContaining({ id, status: 'exited' }));
+    const read = await invoke('terminal_read', { id });
+    expect(read).toMatchObject({ exit: { code: 7 }, chunks: [{ data: expect.stringContaining('background-provider-ok') }] });
+    expect(await invoke('terminal_read', { id, generation: read.generation, cursor: read.cursor })).toMatchObject({ chunks: [] });
+    await vi.waitFor(async () => expect(await invoke('terminal_forget', { id })).toMatchObject({ ok: true }));
+    expect((await invoke('terminal_list', {})).jobs).toHaveLength(0);
+    const started = await start("setTimeout(() => console.log('background-report-ok'), 4100)");
+    expect(started).toMatchObject({ ok: true, job: { status: 'running', id: expect.any(String) } });
     await vi.waitFor(() => expect(enqueueSchedulerPrompt).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'task', text: expect.stringContaining('background-report-ok'),
+      sessionId: 'task', clientId: 'bgcmd:' + started.job.id, text: expect.stringContaining('background-report-ok'),
     })), { timeout: 8_000 });
+    expect(enqueueSchedulerPrompt).toHaveBeenCalledTimes(1);
   } finally {
+    mockState.invitationSession = null;
     await client.close();
     await server?.close();
+    await bridge?.shutdown();
     resetBackgroundCommandService();
     clearCurrentDbClient(db);
     commitVolatileAppSession('signed-out');
@@ -293,6 +355,49 @@ it('runs background commands only from the current local task through Desktop pr
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 15_000);
+
+it('recovers only background reports without a durable receipt in the originating task', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-background-recovery-'));
+  const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
+  const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  try {
+    commitVolatileAppSession('local');
+    setCurrentDbClient(db, 'local');
+    const { enqueueSchedulerPrompt } = await import('../../maker-ipc/register.js');
+    vi.mocked(enqueueSchedulerPrompt).mockClear();
+    await db.exec('CREATE TABLE sessions(id TEXT, cleared_at INTEGER)');
+    await db.exec('CREATE TABLE agent_input_queue_snapshots(session_id TEXT, payload TEXT)');
+    await db.exec('CREATE TABLE messages(id TEXT, session_id TEXT, role TEXT, client_id TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');
+    await db.exec(`INSERT INTO messages VALUES
+      ('1', 'task', 'tool_result', 'call', '{"deliveryId":"bgcmd:bg-inline"}', 1, NULL),
+      ('2', 'task', 'user', 'bgcmd:bg-queued', 'queued', 2, NULL),
+      ('3', 'other', 'tool_result', 'other-call', 'bgcmd:bg-missing', 3, NULL)`);
+    const dir = ownerScopedUserDataPath('background-commands');
+    fs.mkdirSync(dir, { recursive: true });
+    const stale = new Date(Date.now() - 60_000);
+    const receipts = ['bg-inline', 'bg-queued', 'bg-missing'].map(runId => {
+      const logPath = path.join(dir, runId + '.log');
+      const file = logPath + '.meta.json';
+      fs.writeFileSync(file, JSON.stringify({ sessionId: 'task', runId, logPath, command: 'test', state: 'settled',
+        report: { text: runId, persistedContent: runId } }));
+      fs.utimesSync(file, stale, stale);
+      return file;
+    });
+    createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
+    await vi.waitFor(() => expect(receipts.filter(file => fs.existsSync(file))).toEqual([]), { timeout: 5_000 });
+    expect(enqueueSchedulerPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'task', clientId: 'bgcmd:bg-missing', text: 'bg-missing',
+    }));
+  } finally {
+    resetBackgroundCommandService();
+    clearCurrentDbClient(db);
+    commitVolatileAppSession('signed-out');
+    await db.dispose();
+    userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it('records the same safe iLink rejection reason in the text result and log', async () => {
   mockState.wechat.sendText.mockRejectedValueOnce(

@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { WebContents } from 'electron';
+import type { BackgroundCommandService, BackgroundJob } from '../maker-host/background-commands.js';
 import { PtyManager, type CreateOptions, type DataPayload, type ExitPayload, type PtyEventSink, type PtyOwner, type PtySnapshot } from './ptyManager.js';
 import type { PtySpawnFn } from './ptyFactory.js';
 
@@ -24,9 +26,51 @@ export interface HostTerminalScope {
 
 export type HostTerminalStart = Pick<CreateOptions, 'cwd' | 'program' | 'cols' | 'rows' | 'shellPref'> & { id?: string };
 
+type JobStart = {
+  cwd?: string;
+  program: NonNullable<HostTerminalStart['program']>;
+  mode: 'job';
+  timeoutMs?: number;
+  sessionId: string;
+  sessionInstanceId: string;
+  startJob: BackgroundCommandService['start'];
+};
+
+function jobSnapshot(job: BackgroundJob) {
+  return {
+    id: job.id, generation: job.id, mode: 'job' as const, startedAt: job.startedAt, pid: job.pid,
+    logPath: job.logPath, status: job.exit ? 'exited' as const : 'running' as const,
+    exit: job.exit, released: !job.stop,
+  };
+}
+
+type JobSnapshot = ReturnType<typeof jobSnapshot> & { deliveryId?: string; tail?: string };
+
+function readJob(job: BackgroundJob, cursor: number, generation?: string) {
+  if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('INVALID_TERMINAL_CURSOR');
+  const fd = openSync(job.logPath, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const resetRequired = cursor > size || (generation !== undefined && generation !== job.id);
+    const start = resetRequired ? 0 : cursor;
+    const buffer = Buffer.alloc(Math.min(64 * 1024 + 1, size - start));
+    const count = readSync(fd, buffer, 0, buffer.length, start);
+    let end = Math.min(count, 64 * 1024);
+    while (end > 0 && end < count && (buffer[end] & 0xc0) === 0x80) end--;
+    if (end === 0 && count) end = Math.min(count, 64 * 1024);
+    const data = buffer.toString('utf8', 0, end);
+    const next = start + end;
+    return { generation: job.id, resetRequired, cursor: next, hasMore: next < size,
+      chunks: data ? [{ sequence: next, data }] : [], exit: job.exit, released: !job.stop };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 class ProcessOwner extends EventEmitter implements PtyOwner {
   private destroyed = false;
   readonly settled = new Map<string, string>();
+  readonly jobs = new Map<string, BackgroundJob>();
   isDestroyed() { return this.destroyed; }
   destroy() { if (!this.destroyed) { this.destroyed = true; this.settled.clear(); this.emit('destroyed'); } }
 }
@@ -85,20 +129,21 @@ export class HostTerminalService {
         emitExit: (owner, payload) => {
           if (isWindow(owner)) this.uiSink?.emitExit(owner, payload);
           else {
-            if (owner instanceof ProcessOwner && payload.generation) {
-              owner.settled.set(payload.id, payload.generation);
-              if (owner.settled.size > MAX_SETTLED_JOBS_PER_OWNER) {
-                const [id, generation] = owner.settled.entries().next().value!;
-                owner.settled.delete(id);
-                this.manager.dispose(id, generation);
-              }
-            }
+            if (owner instanceof ProcessOwner && payload.generation) this.retainExit(owner, payload.id, payload.generation);
             this.ownerSinks.get(owner)?.emitExit(payload);
           }
         },
       },
       resolveFallbackOwner: owner => isWindow(owner) ? this.fallback?.(owner) ?? null : null,
     });
+  }
+
+  private retainExit(owner: ProcessOwner, id: string, generation: string) {
+    owner.settled.set(id, generation);
+    if (owner.settled.size <= MAX_SETTLED_JOBS_PER_OWNER) return;
+    const [oldest, previousGeneration] = owner.settled.entries().next().value!;
+    owner.settled.delete(oldest);
+    if (!owner.jobs.delete(oldest)) this.manager.dispose(oldest, previousGeneration);
   }
 
   bindUi(sink: PtyEventSink, fallback?: (owner: WebContents) => WebContents | null): void {
@@ -117,6 +162,8 @@ export class HostTerminalService {
     if (this.scopes.get(key) !== entry) return;
     this.scopes.delete(key);
     entry.unsubscribeClose?.();
+    for (const job of entry.owner.jobs.values()) job.stop?.();
+    entry.owner.jobs.clear();
     this.ownerSinks.delete(entry.owner);
     entry.owner.destroy();
   }
@@ -147,7 +194,9 @@ export class HostTerminalService {
     return entry;
   }
 
-  async start(scope: HostTerminalScope, input: Partial<HostTerminalStart>, signal?: AbortSignal, admit?: () => void): Promise<PtySnapshot> {
+  start(scope: HostTerminalScope, input: JobStart, signal?: AbortSignal): Promise<JobSnapshot>;
+  start(scope: HostTerminalScope, input: Partial<HostTerminalStart>, signal?: AbortSignal, admit?: () => void): Promise<PtySnapshot>;
+  async start(scope: HostTerminalScope, input: Partial<HostTerminalStart> & Partial<JobStart>, signal?: AbortSignal, admit?: () => void): Promise<PtySnapshot | JobSnapshot> {
     scope.assertCurrent(); signal?.throwIfAborted();
     const id = input.id ?? randomUUID();
     const existingEntry = scope.reattachExisting && this.manager.has(id) ? this.resolve(scope) : undefined;
@@ -161,7 +210,8 @@ export class HostTerminalService {
     if (!path.isAbsolute(requested) || requested.includes('\0')) throw new Error('INVALID_TERMINAL_CWD');
     this.deps.assertNewWork?.();
     const entry = this.resolve(scope, true)!;
-    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
+    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length
+      + [...entry.owner.jobs.values()].filter(job => job.stop).length;
     if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
     const pending = { id, startedAt: Date.now(), cancelled: false };
     entry.pendingStarts.add(pending);
@@ -181,6 +231,36 @@ export class HostTerminalService {
       const worktreeEnvironment = scope.environmentForCwd?.(requested);
       const env = worktreeEnvironment ? { ...scope.environment, ...worktreeEnvironment } : scope.environment;
       this.deps.assertNewWork?.();
+      if (input.mode === 'job') {
+        if (!input.startJob || !input.program || !input.sessionId || !input.sessionInstanceId || scope.pluginId) {
+          throw new Error('INVALID_TERMINAL_JOB');
+        }
+        const result = await input.startJob({
+          program: input.program, cwd, environment: env, timeoutMs: input.timeoutMs, signal,
+          sessionId: input.sessionId, sessionInstanceId: input.sessionInstanceId,
+          onStarted: job => {
+            entry.pendingStarts.delete(pending);
+            this.activePendingStarts.delete(pending);
+            entry.owner.jobs.set(job.id, job);
+            void job.released.then(() => {
+              if (entry.owner.jobs.has(job.id)) this.retainExit(entry.owner, job.id, job.id);
+            });
+          },
+        });
+        if (!result.ok) throw new Error(result.errorCode);
+        try {
+          scope.assertCurrent();
+          signal?.throwIfAborted();
+          const job = entry.owner.jobs.get(result.runId);
+          if (!job) throw new TerminalNotFoundError();
+          return result.completed
+            ? { deliveryId: result.deliveryId, ...jobSnapshot(job), tail: result.completed.tail }
+            : { ...jobSnapshot(job), status: 'running' as const, exit: null };
+        } catch (error) {
+          result.deferInline?.();
+          throw error;
+        }
+      }
       this.manager.create({ ...input, id, cwd, owner: entry.owner, inheritEnv: false, env, retainOutput: true });
       const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
       if (!existing) createdGeneration = snapshot?.generation;
@@ -199,12 +279,14 @@ export class HostTerminalService {
   maintenanceActiveCount(): number | null {
     const unexited = this.manager.unexitedCount();
     if (unexited === null) return null;
-    return this.activePendingStarts.size + unexited;
+    let active = this.activePendingStarts.size + unexited;
+    for (const entry of this.scopes.values()) for (const job of entry.owner.jobs.values()) if (job.stop) active++;
+    return active;
   }
 
-  list(scope: HostTerminalScope): PtySnapshot[] {
+  list(scope: HostTerminalScope) {
     const entry = this.resolve(scope);
-    return entry ? this.manager.list(entry.owner) : [];
+    return entry ? [...this.manager.list(entry.owner), ...Array.from(entry.owner.jobs.values(), jobSnapshot)] : [];
   }
 
   private require(scope: HostTerminalScope, id: string): ScopeEntry {
@@ -214,6 +296,8 @@ export class HostTerminalService {
   }
 
   read(scope: HostTerminalScope, id: string, cursor = 0, generation?: string, includeSession = false) {
+    const job = this.resolve(scope)?.owner.jobs.get(id);
+    if (job) return readJob(job, cursor, generation);
     this.require(scope, id);
     return this.manager.read(id, cursor, generation, includeSession);
   }
@@ -233,6 +317,8 @@ export class HostTerminalService {
 
   stop(scope: HostTerminalScope, id: string): void {
     const entry = this.resolve(scope);
+    const job = entry?.owner.jobs.get(id);
+    if (job) { job.stop?.(); return; }
     if (entry && this.cancelPending(entry, pending => pending.id === id) && !this.manager.isOwned(id, entry.owner)) return;
     this.require(scope, id);
     this.manager.stop(id);
@@ -250,22 +336,37 @@ export class HostTerminalService {
     const entry = this.resolve(scope);
     if (!entry) return { stopped: 0, complete: true };
     this.cancelPending(entry, pending => before === undefined || pending.startedAt <= before);
+    const jobs = [...entry.owner.jobs.values()].filter(job => job.stop && (before === undefined || job.startedAt <= before));
+    for (const job of jobs) job.stop?.();
     const sessions = this.manager.list(entry.owner).filter(item => item.status !== 'exited'
       && (before === undefined || item.startedAt <= before));
     for (const session of sessions) this.manager.stop(session.id);
     const targets = new Set(sessions.map(session => session.generation));
-    const complete = () => !this.manager.list(entry.owner).some(
+    const complete = () => jobs.every(job => !job.stop) && !this.manager.list(entry.owner).some(
       item => targets.has(item.generation) && item.status !== 'exited',
     );
     const deadline = Date.now() + timeoutMs;
     while (!complete() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
-    return { stopped: sessions.length, complete: complete() };
+    return { stopped: sessions.length + jobs.length, complete: complete() };
   }
 
   async dispose(scope: HostTerminalScope, id: string, timeoutMs = 2500): Promise<void> {
     const entry = this.resolve(scope);
     if (!entry) throw new TerminalNotFoundError();
     const cancelled = this.cancelPending(entry, pending => pending.id === id);
+    const job = entry.owner.jobs.get(id);
+    if (job) {
+      job.stop?.();
+      if (job.stop) {
+        const released = await new Promise<boolean>(resolve => {
+          const timeout = setTimeout(() => resolve(false), timeoutMs);
+          void job.released.then(() => { clearTimeout(timeout); resolve(true); });
+        });
+        if (!released) throw new Error('TERMINAL_STOP_UNKNOWN');
+      }
+      this.forget(scope, id);
+      return;
+    }
     const current = this.manager.list(entry.owner).find(item => item.id === id);
     if (!current) {
       if (cancelled) return;
@@ -283,9 +384,17 @@ export class HostTerminalService {
   }
 
   forget(scope: HostTerminalScope, id: string): void {
-    const entry = this.require(scope, id);
-    if (this.manager.list(entry.owner).find(item => item.id === id)?.status !== 'exited') throw new Error('TERMINAL_STILL_RUNNING');
-    this.manager.dispose(id);
+    const entry = this.resolve(scope);
+    if (!entry) throw new TerminalNotFoundError();
+    const job = entry.owner.jobs.get(id);
+    if (job) {
+      if (job.stop) throw new Error('TERMINAL_STILL_RUNNING');
+      entry.owner.jobs.delete(id);
+    } else {
+      this.require(scope, id);
+      if (this.manager.list(entry.owner).find(item => item.id === id)?.status !== 'exited') throw new Error('TERMINAL_STILL_RUNNING');
+      this.manager.dispose(id);
+    }
     entry.owner.settled.delete(id);
     this.releaseEmptyScope(scope.key, entry);
   }
@@ -301,7 +410,7 @@ export class HostTerminalService {
   }
 
   private releaseEmptyScope(key: string, entry: ScopeEntry): void {
-    if (!entry.pendingStarts.size && !this.manager.list(entry.owner).length) this.disposeEntry(key, entry);
+    if (!entry.pendingStarts.size && !entry.owner.jobs.size && !this.manager.list(entry.owner).length) this.disposeEntry(key, entry);
   }
 
   disposePlugin(id: string): void {

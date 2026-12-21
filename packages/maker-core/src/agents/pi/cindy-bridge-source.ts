@@ -5748,7 +5748,7 @@ export default async function cindyBridge(piApi: any) {
       CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS +
       's default and a ' +
       CINDY_PI_BASH_MAX_TIMEOUT_SECONDS +
-      's maximum.';
+      's maximum. For long local commands, discover cindy_helper terminal_start (mode="job") via list_tools, category terminal.';
   }
   pi.registerTool({
     ...bashTool,
@@ -5797,7 +5797,7 @@ export default async function cindyBridge(piApi: any) {
         CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS +
         's default and a ' +
         CINDY_PI_BASH_MAX_TIMEOUT_SECONDS +
-        's maximum.';
+        's maximum. For long local commands, discover cindy_helper terminal_start (mode="job") via list_tools, category terminal.';
     }
     pi.registerTool({
       ...powershellTool,

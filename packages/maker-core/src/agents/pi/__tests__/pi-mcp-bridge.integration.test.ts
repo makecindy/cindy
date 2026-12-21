@@ -192,6 +192,19 @@ function scriptedAnthropicTurn(requestBody: string): string {
       ? anthropicToolTurn(1, 'request_input_handoff', { purpose: 'Scan to sign in', image: 'simulator-qr.png' })
       : anthropicTextTurn(2, 'Handoff requested');
   }
+  if (requestBody.includes('discover managed terminal jobs')) {
+    const inspect = (tool: string) => ({ name: 'cindy_mcp_list_tools', input: { server: 'cindy_helper', tool } });
+    const call = (tool: string, args: Record<string, unknown>) => ({ name: 'cindy_mcp_call_tool', input: { server: 'cindy_helper', tool, args } });
+    const step = [
+      { name: 'cindy_mcp_list_tools', input: { query: '后台命令' } },
+      inspect('list_tools'),
+      call('list_tools', { query: '后台执行' }),
+      call('list_tools', { name: 'terminal_start' }),
+      inspect('call_tool'),
+      call('call_tool', { name: 'terminal_start', args: { mode: 'job', program: { command: 'node', args: ['-v'] } } }),
+    ][toolResultCount];
+    return step ? anthropicToolTurn(toolResultCount + 1, step.name, step.input) : anthropicTextTurn(toolResultCount + 1, 'Job dispatched');
+  }
   if (requestBody.includes('discover Cindy controls')) {
     const call = (tool: string, args: Record<string, unknown>) => ({ name: 'cindy_mcp_call_tool', input: { server: 'cindy_helper', tool, args } });
     const missingQuery = 'qzv10721xkfj982none';
@@ -439,6 +452,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   let agentHome = '';
   const orcaCalls: Array<Record<string, unknown>> = [];
   const controlCalls: Array<Record<string, unknown>> = [];
+  const terminalCalls: unknown[] = [];
   const buddyReferenceDeliveries: Array<{ targetSessionId: string; message: string }> = [];
   const handoffCalls: Array<Record<string, unknown>> = [];
   const pluginWireCalls: Array<{ name: string; arguments: unknown }> = [];
@@ -692,6 +706,13 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
       }
       if (req.url?.includes('/controls')) {
         const server = createXdtHelperMcpServer({
+          terminal: {
+            supportsJobs: true,
+            call: async (context, name, args) => {
+              terminalCalls.push({ sessionId: context.sessionId, name, args });
+              return { scope: 'local', job: { id: 'bg-pi', status: 'running', exit: null } };
+            },
+          },
           sendToSession: async input => {
             if (!input.targetSessionId?.startsWith('buddy-reference-fixture-')) throw new Error('Unexpected fixture recipient');
             buddyReferenceDeliveries.push({ targetSessionId: input.targetSessionId, message: input.message });
@@ -1249,6 +1270,23 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     })));
     expect(approvals).toEqual(Array.from({ length: recipients }, () => 'mcp__cindy_helper__call_tool'));
     if (recipients) expect(latestToolResultContent(requests.at(-1)!)).toContain('queued');
+  });
+
+  it('discovers and dispatches a managed terminal job through the real Pi gateway', { timeout: 90_000 }, async () => {
+    terminalCalls.length = 0;
+    const approvals: string[] = [];
+    const { requests } = await runOneTurn('ask', async request => {
+      if (request.kind === 'permission') approvals.push(request.toolName);
+      return { kind: 'permission', behavior: 'allow' };
+    }, 'controls', 'discover managed terminal jobs', false, 'terminal-job');
+    expect(latestToolResultContent(requests[1])).toContain('list_tools');
+    expect(JSON.parse(latestToolResultContent(requests[3])).items)
+      .toContainEqual(expect.objectContaining({ key: 'native.terminal_start' }));
+    expect(JSON.parse(latestToolResultContent(requests[4])).tool.inputSchema.properties.mode.const).toBe('job');
+    expect(terminalCalls).toEqual([{ sessionId: 'control-owner', name: 'terminal_start',
+      args: { mode: 'job', program: { command: 'node', args: ['-v'] } } }]);
+    expect(approvals).toContain('mcp__cindy_helper__call_tool');
+    expect(JSON.parse(latestToolResultContent(requests.at(-1)!))).toMatchObject({ ok: true, job: { id: 'bg-pi', status: 'running' } });
   });
 
   it('discovers and calls Cindy controls through the real Pi gateway', { timeout: 90_000 }, async () => {

@@ -684,161 +684,96 @@ function parsePayload(result: unknown): Record<string, unknown> {
 }
 
 describe("cindy_helper MCP server", () => {
-  it('runs a background command for a local task and rejects remote or unbound callers', async () => {
-    const start = vi.fn(async () => ({ ok: true as const, runId: 'bg-1', logPath: '/tmp/bg-1.log', pid: 4321 }));
-    let context: Record<string, unknown> | undefined = {
-      agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task', sessionInstanceId: 'instance-1',
-    };
-    const server = createXdtHelperMcpServer({ backgroundCommands: start }, {
-      agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task',
-      getSessionContext: () => context as never,
-    });
-    const client = new Client({ name: 'bg-command-test', version: '1' });
-    const [ct, st] = InMemoryTransport.createLinkedPair();
-    await Promise.all([server.connect(st), client.connect(ct)]);
-    try {
-      const topTool = (await client.listTools()).tools.find(tool => tool.name === 'run_command_background');
-      expect(topTool?.inputSchema).toMatchObject({
-        required: ['command'],
-        properties: { command: { type: 'string' }, shell: { enum: ['bash', 'powershell'] } },
-      });
-      const callDirect = () => client.callTool({
-        name: 'run_command_background',
-        arguments: { command: 'pnpm test', timeout_seconds: 600 },
-      });
-      const call = () => client.callTool({
-        name: 'call_tool',
-        arguments: { name: 'run_command_background', args: { command: 'pnpm test', timeout_seconds: 600 } },
-      });
-      expect(parsePayload(await callDirect())).toMatchObject({
-        ok: true, run_id: 'bg-1', log_path: '/tmp/bg-1.log', pid: 4321,
-      });
-      expect(parsePayload(await call())).toMatchObject({
-        ok: true, run_id: 'bg-1', log_path: '/tmp/bg-1.log', pid: 4321,
-      });
-      expect(start).toHaveBeenCalledWith({
-        sessionId: 'current-task', sessionInstanceId: 'instance-1',
-        command: 'pnpm test', cwd: '/repo', timeoutMs: 600_000,
-      });
-      await client.callTool({
-        name: 'call_tool',
-        arguments: { name: 'run_command_background', args: { command: 'Get-Content x', shell: 'powershell' } },
-      });
-      expect(start).toHaveBeenLastCalledWith({
-        sessionId: 'current-task', sessionInstanceId: 'instance-1',
-        command: 'Get-Content x', shell: 'powershell', cwd: '/repo',
-      });
-      context = { agentKind: 'pi', workingDir: '/remote', sessionId: 'ssh-task', remoteHostId: 'host-1' };
-      expect(parsePayload(await call())).toMatchObject({ ok: false, errorCode: 'REMOTE_SESSION_NOT_SUPPORTED' });
-      context = undefined;
-      expect(parsePayload(await call())).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
-      expect(parsePayload(await callDirect())).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
-      expect(start).toHaveBeenCalledTimes(3);
-    } finally { await client.close(); await server.close(); }
-  });
-
+  const jobArgs = { mode: 'job', program: { command: 'node', args: ['-e', 'console.log("a b")'] }, timeoutMs: 60000 };
   it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind => [
     { agentKind, state: 'local', remoteHostId: undefined, surface: 'default' as const, available: true },
     { agentKind, state: 'remote', remoteHostId: 'ssh-host', surface: 'default' as const, available: false },
     { agentKind, state: 'restricted', remoteHostId: undefined, surface: 'restricted' as const, available: false },
-  ]))('lists run_command_background at top level only when local and permitted ($agentKind, $state)', async ({ agentKind, remoteHostId, surface, available }) => {
-    const start = vi.fn(async () => ({ ok: true as const, runId: 'bg-top', logPath: '/tmp/bg-top.log', pid: 42 }));
+  ]))('discovers and dispatches managed terminal jobs only on authorized local tasks ($agentKind, $state)', async ({ agentKind, remoteHostId, surface, available }) => {
+    const call = vi.fn(async () => ({ scope: 'local', job: { id: 'bg-top', status: 'running', exit: null } }));
     const context: LiziMcpSessionContext = {
       agentKind, workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance', remoteHostId,
     };
     const server = createXdtHelperMcpServer({
-      backgroundCommands: start, resolveSurface: async () => surface,
+      terminal: { call, supportsJobs: true }, resolveSurface: async () => surface,
     }, { agentKind, workingDir: '/repo', getSessionContext: () => context });
-    const client = new Client({ name: 'bg-surface-test', version: '1' });
+    const client = new Client({ name: 'terminal-surface-test', version: '1' });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(st), client.connect(ct)]);
     try {
       const listing = await client.listTools();
-      expect(listing.tools.some(tool => tool.name === 'run_command_background')).toBe(available);
-      if (available) {
-        expect(parsePayload(await client.callTool({ name: 'run_command_background', arguments: { command: 'echo ok' } })))
-          .toMatchObject({ ok: true, run_id: 'bg-top' });
-        expect(start).toHaveBeenCalledTimes(1);
-      } else {
-        const direct = parsePayload(await client.callTool({ name: 'run_command_background', arguments: { command: 'echo no' } }));
-        expect(direct).toMatchObject({
-          ok: false,
-          errorCode: remoteHostId && agentKind === 'pi' ? 'REMOTE_SESSION_NOT_SUPPORTED' : 'CAPABILITY_NOT_AVAILABLE',
-        });
-        expect(start).not.toHaveBeenCalled();
+      expect(listing.tools.map(tool => tool.name)).not.toContain('run_command_background');
+      expect(listing.tools.map(tool => tool.name)).not.toContain('terminal_start');
+      const discover = async (args: Record<string, string>) =>
+        parsePayload(await client.callTool({ name: 'list_tools', arguments: args }));
+      const invoke = async () => parsePayload(await client.callTool({
+        name: 'call_tool', arguments: { name: 'terminal_start', args: jobArgs },
+      }));
+      const schema = await discover({ name: 'terminal_start' });
+      if (!available) {
+        expect(listing.tools.find(tool => tool.name === 'list_tools')?.description).not.toContain('后台命令');
+        expect(schema.ok).toBe(false);
+        expect((await invoke()).ok).toBe(false);
+        expect(call).not.toHaveBeenCalled();
+        return;
       }
+      expect(listing.tools.find(tool => tool.name === 'list_tools')?.description).toContain('后台命令');
+      expect((await discover({ category: 'terminal' })).tools).toContainEqual(expect.objectContaining({ name: 'terminal_start' }));
+      for (const query of ['后台命令', '后台作业', '后台运行', '后台执行']) {
+        expect((await discover({ query })).items).toContainEqual(expect.objectContaining({ key: 'native.terminal_start' }));
+      }
+      expect(schema.tool).toMatchObject({ inputSchema: { properties: { mode: { const: 'job' }, timeoutMs: { minimum: 1000 } } } });
+      expect(await invoke()).toMatchObject({ ok: true, job: { id: 'bg-top', status: 'running' } });
+      expect(call).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(context), 'terminal_start', jobArgs, expect.any(AbortSignal));
     } finally { await client.close(); await server.close(); }
   });
 
-  it('maps in-grace completion to synchronous payloads instead of follow-up reports', async () => {
-    const start = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true as const,
-        runId: 'bg-2',
-        logPath: '/tmp/bg-2.log',
-        pid: 7,
-        completed: { code: 3, signal: null, timedOut: false, tail: 'bash: cd: /e/nope: No such file or directory' },
-      })
-      .mockResolvedValueOnce({
-        ok: true as const,
-        runId: 'bg-3',
-        logPath: '/tmp/bg-3.log',
-        pid: 8,
-        completed: { code: 0, signal: null, timedOut: false, tail: 'done' },
-      })
-      .mockResolvedValueOnce({
-        ok: true as const,
-        runId: 'bg-4',
-        logPath: '/tmp/bg-4.log',
-        pid: 9,
-        completed: { code: 1, signal: null, timedOut: false, outputCapped: true, tail: 'xxxx' },
-      })
-      .mockResolvedValueOnce({
-        ok: true as const, runId: 'bg-5', logPath: '/tmp/bg-5.log', pid: 10,
-        completed: { code: null, signal: null, timedOut: true, outputCapped: false, treeUnconfirmed: true, tail: '' },
-      })
-      .mockResolvedValueOnce({
-        ok: true as const, runId: 'bg-6', logPath: '/tmp/bg-6.log', pid: 11,
-        completed: { code: 0, signal: null, timedOut: false, outputCapped: false, treeUnconfirmed: true, logState: 'snapshot', tail: 'gate passed' },
-      });
-    const server = createXdtHelperMcpServer({ backgroundCommands: start }, {
-      agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task',
-      getSessionContext: () => ({ agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task' } as never),
+  it('rejects missing programs, invalid job options and unbound callers before dispatch', async () => {
+    let sessionId: string | undefined = 'task';
+    const call = vi.fn();
+    const server = createXdtHelperMcpServer({ terminal: { call, supportsJobs: true } }, {
+      agentKind: 'pi', workingDir: '/repo', getSessionContext: () => ({ agentKind: 'pi', workingDir: '/repo', sessionId }),
     });
-    const client = new Client({ name: 'bg-command-grace-test', version: '1' });
+    const client = new Client({ name: 'terminal-arguments', version: '1' });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(st), client.connect(ct)]);
     try {
-      const call = () => client.callTool({
-        name: 'call_tool',
-        arguments: { name: 'run_command_background', args: { command: 'cd /e/nope && make' } },
-      });
-      const failed = parsePayload(await call()) as { ok: boolean; errorCode?: string; data?: { hint?: string } };
-      expect(failed).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED' });
-      expect(failed.data?.hint).toContain('exit 3');
-      expect(failed.data?.hint).toContain('/e/nope');
-      expect(failed.data?.hint).toContain('/tmp/bg-2.log');
-      const ok = parsePayload(await call()) as { ok: boolean; run_id?: string; log_tail?: string; note?: string };
-      expect(ok).toMatchObject({ ok: true, run_id: 'bg-3', log_tail: 'done' });
-      expect(ok.note).toContain('不会再有');
-      const capped = parsePayload(await call()) as { ok: boolean; data?: { hint?: string } };
-      expect(capped).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED' });
-      expect(capped.data?.hint).toContain('输出超过宿主上限');
-      expect(parsePayload(await call())).toMatchObject({
-        ok: false, errorCode: 'COMMAND_TIMED_OUT',
-        data: { run_id: 'bg-5', log_path: '/tmp/bg-5.log', exit_code: null, signal: null, tree_unconfirmed: true },
-      });
-      const pending = parsePayload(await client.callTool({
-        name: 'run_command_background', arguments: { command: 'gate' },
+      const invoke = async (args: Record<string, unknown>) => parsePayload(await client.callTool({
+        name: 'call_tool', arguments: { name: 'terminal_start', args },
       }));
-      expect(pending).toMatchObject({
-        ok: true, run_id: 'bg-6', exit_code: 0, tree_unconfirmed: true, log_state: 'snapshot',
-        log_tail: 'gate passed', note: expect.stringContaining('根进程已退出'),
-      });
+      for (const args of [{ mode: 'job' }, { ...jobArgs, shell: 'bash' }, { ...jobArgs, timeoutMs: 999 }, { timeoutMs: 3000 }]) {
+        expect(await invoke(args)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      }
+      sessionId = undefined;
+      expect((await invoke(jobArgs)).ok).toBe(false);
+      expect(call).not.toHaveBeenCalled();
     } finally { await client.close(); await server.close(); }
   });
 
+  it('returns fast terminal outcomes directly with the exit status, output and release state', async () => {
+    const run = async (exit: Record<string, unknown>) => {
+      const job = { id: 'bg-test', logPath: '/tmp/bg.log', exit, tail: 'gate output' };
+      const server = createXdtHelperMcpServer({
+        terminal: { call: async () => ({ scope: 'local', job }), supportsJobs: true },
+      }, { agentKind: 'pi', workingDir: '/repo', sessionId: 'task' });
+      try {
+        return parsePayload(await server.hostTools.call('terminal_start', jobArgs));
+      } finally { await server.close(); }
+    };
+    expect(await run({ code: 3 })).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED', data: {
+      hint: expect.stringContaining('exit 3'), job: { exit: { code: 3 }, logPath: '/tmp/bg.log', tail: 'gate output' },
+    } });
+    expect(await run({ code: 0 })).toMatchObject({ ok: true, job: { exit: { code: 0 }, tail: 'gate output' }, note: expect.stringContaining('不会再有') });
+    expect(await run({ code: 1, outputCapped: true })).toMatchObject({
+      ok: false, errorCode: 'COMMAND_FAILED', data: { hint: expect.stringContaining('输出超过宿主上限') },
+    });
+    expect(await run({ code: null, timedOut: true, treeUnconfirmed: true })).toMatchObject({
+      ok: false, errorCode: 'COMMAND_TIMED_OUT', data: { job: { exit: { code: null, treeUnconfirmed: true } } },
+    });
+    expect(await run({ code: 0, treeUnconfirmed: true })).toMatchObject({
+      ok: true, job: { exit: { treeUnconfirmed: true } }, note: expect.stringContaining('根进程已退出'),
+    });
+  });
 
   it('discovers shared progress and checks the live history scope before reading the link', async () => {
     const context = { agentKind: 'codex' as const, workingDir: '', sessionId: 'mine', sessionInstanceId: 'instance' };

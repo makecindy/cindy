@@ -1,9 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
   closeSync,
-  existsSync,
   mkdirSync,
   openSync,
   readSync,
@@ -19,6 +17,7 @@ import { spawnPosixScopedProcess } from '../scheduler-host/posix-scoped-process.
 import { spawnWindowsBackgroundProcess } from '../scheduler-host/windows-background-process.js';
 import { ownChildProcess, type ObservedProcess, type ProcessExit } from '../utils/process-observation.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+import { awaitingInlineResult, backgroundDeliveryId, watchInlineResult } from './backgroundCommandReceipts.js';
 import {
   isShellDesktopInputCommand,
   SHELL_DESKTOP_INPUT_DENIAL_CODE,
@@ -38,102 +37,40 @@ const TAIL_CAP_BYTES = 64 * 1024;
 const REPORT_RETRY_DELAY_MS = 60_000;
 const REPORT_RETRY_MAX_DELAY_MS = 300_000;
 const LOG_RETENTION_DAYS = 14;
-const SETTLE_READ_DELAY_MS = 200;
 export const BACKGROUND_COMMAND_START_GRACE_MS = 3_000;
 
 export interface BackgroundCommandStartInput {
   sessionId: string;
   sessionInstanceId?: string;
-  command: string;
-  shell?: BackgroundCommandShell;
+  program: { command: string; args: string[] };
+  environment?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  onStarted?(job: BackgroundJob): void;
   cwd: string;
   timeoutMs?: number;
 }
 
-export type BackgroundCommandShell = 'bash' | 'powershell';
-
-let cachedGitBash: string | null = null;
-function resolveGitBash(): string {
-  if (process.platform !== 'win32') return '/bin/bash';
-  if (cachedGitBash !== null) return cachedGitBash;
-  const fromEnv = process.env['CINDY_GIT_BASH'];
-  if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  const fromClaudeEnv = process.env['CLAUDE_CODE_GIT_BASH_PATH'];
-  if (fromClaudeEnv && existsSync(fromClaudeEnv)) return fromClaudeEnv;
-  const candidates: string[] = [];
-  const where = (name: string): string[] => {
-    try {
-      return execFileSync('where.exe', [name], { encoding: 'utf8' })
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-    } catch {
-      return [];
-    }
-  };
-  for (const git of where('git')) {
-    const lower = git.toLowerCase();
-    const root = lower.includes('\\mingw64\\bin\\git.exe')
-      ? path.dirname(path.dirname(path.dirname(git)))
-      : lower.includes('\\cmd\\git.exe') || lower.includes('\\bin\\git.exe')
-        ? path.dirname(path.dirname(git))
-        : null;
-    if (!root) continue;
-    candidates.push(path.join(root, 'bin', 'bash.exe'), path.join(root, 'usr', 'bin', 'bash.exe'));
-  }
-  for (const bash of where('bash')) {
-    const lower = bash.toLowerCase();
-    if (lower.includes('\\system32\\') || lower.includes('\\windowsapps\\')) continue;
-    candidates.push(bash);
-  }
-  const roots = [
-    process.env['ProgramFiles'],
-    process.env['ProgramFiles(x86)'],
-    process.env['LOCALAPPDATA'] && path.join(process.env['LOCALAPPDATA'], 'Programs'),
-  ];
-  for (const root of roots) {
-    if (!root) continue;
-    candidates.push(path.join(root, 'Git', 'bin', 'bash.exe'));
-  }
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return (cachedGitBash = candidate);
-  }
-  return (cachedGitBash = '');
+export interface BackgroundJob {
+  id: string;
+  pid?: number;
+  startedAt: number;
+  logPath: string;
+  exit: Omit<CompletedCommand, 'tail'> | null;
+  released: Promise<true>;
+  stop?: () => void;
 }
 
-function buildShellInvocation(
-  shell: BackgroundCommandShell,
-  command: string,
-): { file: string; args: string[] } | { error: string } {
-  if (shell === 'powershell') {
-    let file = 'pwsh';
-    if (process.platform === 'win32') {
-      const pwsh = path.join(
-        process.env['ProgramFiles'] ?? 'C:\\Program Files',
-        'PowerShell',
-        '7',
-        'pwsh.exe',
-      );
-      file = existsSync(pwsh) ? pwsh : path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    }
-    const text = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ${command}`;
-    return {
-      file,
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-EncodedCommand',
-        Buffer.from(text, 'utf16le').toString('base64'),
-      ],
-    };
+function resolveProgram(command: string, cwd: string, env: NodeJS.ProcessEnv): string {
+  if (process.platform !== 'win32' || path.isAbsolute(command)) return command;
+  const file = path.extname(command) ? command : command + '.exe';
+  if (/[\\/]/.test(command)) return path.resolve(cwd, file);
+  for (const directory of (env.Path ?? env.PATH ?? '').split(path.delimiter)) {
+    const dir = directory.trim().replace(/^"|"$/g, '');
+    if (!path.isAbsolute(dir)) continue;
+    const candidate = path.join(dir, file);
+    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
   }
-  const bash = resolveGitBash();
-  if (!bash) {
-    return {
-      error: '未找到 Git Bash:请安装 Git for Windows,或设 CINDY_GIT_BASH 环境变量指向 bash.exe,或改用 shell:"powershell"',
-    };
-  }
-  return { file: bash, args: ['-lc', command] };
+  throw new Error('PROGRAM_NOT_FOUND');
 }
 
 type CommandExit = ProcessExit & {
@@ -153,6 +90,8 @@ export type BackgroundCommandStartResult =
       logPath: string;
       pid: number | undefined;
       completed?: CompletedCommand;
+      deliveryId?: string;
+      deferInline?: () => void;
     }
   | {
       ok: false;
@@ -169,6 +108,7 @@ export interface BackgroundCommandServiceDeps {
     req: BackgroundCommandReportRequest,
   ) => Promise<{ clientId: string } | { duplicate: true } | { retry: true }>;
   resolveLogDir: () => string;
+  hasDelivered?: (sessionId: string, deliveryId: string) => Promise<boolean>;
   reportRetryDelayMs?: number;
   reportRetryMaxDelayMs?: number;
   reconcileRecheckDelayMs?: number;
@@ -334,9 +274,10 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
   function enqueueReport(identity: CommandIdentity, report: CommandReport, persisted: () => void, discarded?: () => void, assertDispatchCurrent?: () => void) {
     return deps.enqueueReport({
       sessionId: identity.sessionId,
+      clientId: backgroundDeliveryId(identity.runId),
       ...report,
       inheritTargetPlanMode: true,
-      origin: { kind: 'scheduler', scheduleId: `bgcmd:${identity.runId}`, scheduleName: '后台命令' },
+      origin: { kind: 'scheduler', scheduleId: backgroundDeliveryId(identity.runId), scheduleName: '后台命令' },
       onAccepted: () => {},
       ...(discarded ? { onDiscarded: discarded } : {}),
       onSnapshotPersisted: persisted,
@@ -471,8 +412,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
   }
 
   function ownsReceipt(full: string): boolean {
-    const runId = path.basename(full, '.meta.json');
-    return running.has(runId) || pendingReports.has(runId);
+    const runId = path.basename(full, '.log.meta.json');
+    return running.has(runId) || pendingReports.has(runId) || awaitingInlineResult(runId);
   }
 
   function reconcileInterruptedRuns(): void {
@@ -497,8 +438,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
                 return;
               }
               await reconcileOne(full, now);
-            } catch {
-              return;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') deferred.push({ full, seenMtimeMs: 0 });
             }
           }),
         );
@@ -515,8 +456,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
                   return { full: item.full, seenMtimeMs: info.mtimeMs };
                 }
                 await reconcileOne(item.full, Date.now());
-              } catch {
-                return;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return item;
               }
             })).then(next => recheck(next.filter(item => item !== undefined)));
           }, deps.reconcileRecheckDelayMs ?? BACKGROUND_COMMAND_RECONCILE_RECHECK_MS);
@@ -538,14 +479,20 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       state?: string;
       report?: { text?: string; persistedContent?: string };
     };
+    const contents = await readFile(full, 'utf8');
     try {
-      meta = JSON.parse(await readFile(full, 'utf8'));
+      meta = JSON.parse(contents);
     } catch {
-      meta = {};
+      return;
     }
     if (!meta.sessionId || !meta.command || !meta.runId || !meta.logPath) {
       return void unlink(full).catch(() => {});
     }
+    if (await deps.hasDelivered?.(meta.sessionId, backgroundDeliveryId(meta.runId))) {
+      await unlink(full).catch(() => {});
+      return;
+    }
+    if (disposed || ownsReceipt(full)) return;
     const durationMs = Math.max(0, now - (meta.startedAt ?? now));
     const preset:
       | { text: string; persistedContent: string }
@@ -593,23 +540,13 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           message: 'service disposed (account boundary); a fresh service is created on next use',
         };
       }
-      const command = input.command?.trim();
-      if (!command || !input.sessionId || !input.cwd) {
-        return {
-          ok: false,
-          errorCode: 'INVALID_ARGS',
-          message: 'command, sessionId and cwd are required',
-        };
+      const { program } = input;
+      if (!program?.command.trim() || !input.sessionId || !input.cwd ||
+        [program.command, ...program.args].some(value => value.includes('\0'))) {
+        return { ok: false, errorCode: 'INVALID_ARGS', message: 'program, sessionId and cwd are required' };
       }
-      const shell = input.shell ?? 'bash';
-      if (shell !== 'bash' && shell !== 'powershell') {
-        return { ok: false, errorCode: 'INVALID_ARGS', message: `unknown shell: ${shell}` };
-      }
-      const invocation = buildShellInvocation(shell, command);
-      if ('error' in invocation) {
-        return { ok: false, errorCode: 'SPAWN_FAILED', message: invocation.error };
-      }
-      if (isShellDesktopInputCommand(command)) {
+      const command = [program.command, ...program.args].join(' ');
+      if (isShellDesktopInputCommand(command) || program.args.some(arg => isShellDesktopInputCommand(arg))) {
         return {
           ok: false,
           errorCode: 'DESKTOP_INPUT_BLOCKED',
@@ -631,7 +568,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         Math.max(input.timeoutMs ?? BACKGROUND_COMMAND_MAX_MS, 1000),
         BACKGROUND_COMMAND_MAX_MS,
       );
-      const runId = `bg-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+      const runId = 'bg-' + randomUUID();
       const logDir = deps.resolveLogDir();
       const logPath = path.join(logDir, `${runId}.log`);
       const startedAt = Date.now();
@@ -685,20 +622,19 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       let posixSpawnError: Error | undefined;
       let posixScope: ReturnType<typeof spawnPosixScopedProcess> | undefined;
       let windowsJob: ReturnType<typeof spawnWindowsBackgroundProcess> | undefined;
-      const env = {
-        ...process.env,
-        PYTHONUTF8: process.env.PYTHONUTF8 ?? '1',
-        PYTHONIOENCODING: process.env.PYTHONIOENCODING ?? 'utf-8',
-      };
+      const env = { ...(input.environment ?? process.env) };
+      env.PYTHONUTF8 ??= '1';
+      env.PYTHONIOENCODING ??= 'utf-8';
       try {
+        const file = resolveProgram(program.command, input.cwd, env);
         if (process.platform === 'win32') {
-          windowsJob = spawnWindowsBackgroundProcess(invocation.file, invocation.args, input.cwd, env, logFd, deps.windowsProcessJobAddon);
+          windowsJob = spawnWindowsBackgroundProcess(file, program.args, input.cwd, env, logFd, deps.windowsProcessJobAddon);
           child = windowsJob.child;
           closeHostFd();
         } else {
           posixScope = spawnPosixScopedProcess({
-            file: invocation.file,
-            args: invocation.args,
+            file,
+            args: program.args,
             cwd: input.cwd,
             stdio: ['ignore', logFd, logFd],
             env,
@@ -755,8 +691,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         },
       });
 
-      let returnedInline = false;
-
       const releaseSlot = () => {
         const entry = running.get(runId);
         if (entry) entry.active = false;
@@ -777,8 +711,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       const requestTermination = () => {
         if (terminationAttempt) return terminationAttempt;
         if (!terminalWait) {
-          terminalWait = owner.waitForRelease(TERMINATION_WAIT_MS).then(async released => {
-            if (!released) await settle({
+          terminalWait = owner.waitForRelease(TERMINATION_WAIT_MS).then(released => {
+            if (!released) settle({
               code: owner.exit?.code ?? null,
               signal: owner.exit?.signal ?? null,
               timedOut,
@@ -836,10 +770,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       }, 500);
       capPoll.unref?.();
 
-      let notifySettled: ((exit: CompletedCommand) => void) | null = null;
-      const settledWithinGrace = new Promise<CompletedCommand>((resolve) => {
-        notifySettled = resolve;
-      });
+      let completed: CompletedCommand | undefined;
+      let resolveTerminal!: (report: CommandReport) => void;
+      const terminal = new Promise<CommandReport>(resolve => { resolveTerminal = resolve; });
       const persistReport = (exit: CompletedCommand, durationMs: number) => {
         const preset = buildReport({
           runId,
@@ -866,36 +799,14 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         }
         return preset;
       };
-      const settle = async (exit: ObservedExit) => {
+      const settle = (exit: ObservedExit) => {
         if (entry.terminalRecorded) return;
         entry.terminalRecorded = true;
-        if (entry.terminationDelivered) return;
-        const durationMs = Date.now() - startedAt;
-        const completed = {
-          ...exit, hostKilled, treeUnconfirmed: !owner.treeConfirmed,
-          ...readLogSnapshot(logPath, owner.treeConfirmed, exit.outputCapped),
-        };
-        const preset = persistReport(completed, durationMs);
-        const handoff = entry.terminationHandoff;
-        if (handoff) await handoff;
-        if (entry.terminationDelivered) return;
-        if (!hostKilled && !handoff) notifySettled?.(completed);
-        const grace = setTimeout(() => {
-          if (returnedInline) return;
-          let report = preset;
-          if (completed.treeUnconfirmed && (completed.code !== null || completed.signal !== null)) {
-            owner.checkScopeRelease();
-            if (owner.treeConfirmed) {
-              checkLogCap();
-              report = persistReport({
-                ...completed, treeUnconfirmed: false,
-                ...readLogSnapshot(logPath, true, outputCapped),
-              }, durationMs);
-            }
-          }
-          void deliverReport({ ...identity, report, metaPath });
-        }, SETTLE_READ_DELAY_MS);
-        grace.unref?.();
+        job.exit = { ...exit, hostKilled, treeUnconfirmed: !owner.treeConfirmed,
+          logState: owner.treeConfirmed ? 'final' : 'snapshot' };
+        completed = { ...job.exit, ...readLogSnapshot(logPath, owner.treeConfirmed, exit.outputCapped) };
+        job.exit.logState = completed.logState;
+        if (!entry.terminationDelivered) resolveTerminal(persistReport(completed, Date.now() - startedAt));
       };
 
       const entry: NonNullable<ReturnType<typeof running.get>> = {
@@ -912,8 +823,14 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         },
         active: true,
       };
+      const job: BackgroundJob = {
+        id: runId, pid: child.pid, logPath, startedAt, exit: null,
+        released: owner.ownershipReleased,
+        stop: () => { void entry.killTree(); },
+      };
       running.set(runId, entry);
       void owner.ownershipReleased.then(() => {
+        job.stop = undefined;
         releaseSlot();
         endGovernance();
         if (entry.terminalRecorded) {
@@ -926,7 +843,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         deps.logger.warn?.('[background-command] spawn error', { runId, error: physical.error.message });
         closeHostFd();
       });
-      void owner.physicalCompletion.then(async (result) => {
+      void owner.physicalCompletion.then((result) => {
         checkLogCap();
         const exit = posixSpawnError
           ? { code: null, signal: null, timedOut, outputCapped, spawnError: posixSpawnError.message }
@@ -934,31 +851,47 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             ? { code: result.code, signal: result.signal, timedOut, outputCapped }
             : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
         if ((exit.code !== 0 || outputCapped) && !owner.treeConfirmed) void requestTermination();
-        await settle(exit);
+        settle(exit);
       });
-      const graceMs = Math.min(
-        Math.max(deps.startGraceMs ?? BACKGROUND_COMMAND_START_GRACE_MS, 0),
-        30_000,
-      );
-      const outcome = await Promise.race([
-        settledWithinGrace.then((exit) => ({ kind: 'exit' as const, exit })),
-        new Promise<{ kind: 'grace' }>((resolve) => {
-          const timer = setTimeout(() => resolve({ kind: 'grace' }), graceMs);
-          timer.unref?.();
-        }),
-      ]);
-      if (outcome.kind === 'exit') {
-        returnedInline = true;
-        void unlink(metaPath).catch(() => {});
-        return {
-          ok: true,
-          runId,
-          logPath,
-          pid: child.pid,
-          completed: outcome.exit,
-        };
+      input.onStarted?.(job);
+      const budgetMs = Math.min(Math.max(deps.startGraceMs ?? BACKGROUND_COMMAND_START_GRACE_MS, 0), 30_000);
+      if (budgetMs > 0 && !input.signal?.aborted) {
+        await new Promise<void>(resolve => {
+          const finish = () => {
+            clearTimeout(deadline);
+            input.signal?.removeEventListener('abort', finish);
+            resolve();
+          };
+          const deadline = setTimeout(finish, budgetMs);
+          deadline.unref?.();
+          input.signal?.addEventListener('abort', finish, { once: true });
+          void terminal.then(finish);
+        });
       }
-      return { ok: true, runId, logPath, pid: child.pid };
+      const accepted = { ok: true as const, runId, logPath, pid: child.pid };
+      const defer = () => {
+        void terminal.then(async report => {
+          if (entry.terminationHandoff) await entry.terminationHandoff;
+          if (!entry.terminationDelivered && (!disposed || !owner.exit)) await deliverReport({ ...identity, report, metaPath });
+        });
+      };
+      if (completed && !disposed && !input.signal?.aborted && !hostKilled && !entry.terminationHandoff && !entry.terminationDelivered) {
+        const deliveryId = backgroundDeliveryId(runId);
+        const detach = () => {
+          activeDeliveryTouches.delete(detach);
+          input.signal?.removeEventListener('abort', deferInline);
+          return unwatch();
+        };
+        const deferInline = () => { if (detach()) defer(); };
+        const unwatch = watchInlineResult(input.sessionId, deliveryId, () => {
+          if (detach()) void unlink(metaPath).catch(() => {});
+        });
+        activeDeliveryTouches.add(detach);
+        input.signal?.addEventListener('abort', deferInline, { once: true });
+        return { ...accepted, completed, deliveryId, deferInline };
+      }
+      defer();
+      return accepted;
     },
 
     runningCount(): number {

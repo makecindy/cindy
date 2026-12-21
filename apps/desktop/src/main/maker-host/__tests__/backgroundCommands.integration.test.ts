@@ -4,11 +4,12 @@ import { closeSync, openSync, readFileSync } from 'node:fs';
 import { access, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-
+import { findGitBashExecutableOnWindows } from '../../terminal/shellResolver.js';
 import {
   BACKGROUND_COMMAND_LOG_CAP_BYTES,
   BACKGROUND_COMMAND_MAX_CONCURRENT,
 } from '../background-commands.js';
+import { notePersistedJobResult } from '../backgroundCommandReceipts.js';
 import { buildService, createTestLogDir, removeTestLogDir } from './backgroundCommandsTestHarness.js';
 import * as processTree from '../../scheduler-host/proc-util.js';
 import * as windowsProcess from '../../scheduler-host/windows-background-process.js';
@@ -51,7 +52,7 @@ afterEach(async () => {
   await removeTestLogDir(logDir);
 });
 
-const longRunningCommand = `${JSON.stringify(process.execPath)} -e "console.log('child-ready'); setTimeout(() => process.exit(0), 30_000)"`;
+const longRunningProgram = { command: process.execPath, args: ['-e', "console.log('child-ready'); setTimeout(() => process.exit(0), 30_000)"] };
 
 async function waitForChildReady(result: Awaited<ReturnType<ReturnType<typeof buildService>['start']>>) {
   if (!result.ok) throw new Error('start should succeed');
@@ -84,7 +85,7 @@ it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler
   const service = buildService(capture, logDir);
   const result = await service.start({
     sessionId: 'sess-1',
-    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { console.log('gate-output-line'); console.log('\\u001b[32mgate-tail-line\\u001b[0m'); process.exit(3) }, 500)"`,
+    program: { command: process.execPath, args: ['-e', `setTimeout(() => { console.log('gate-output-line'); console.log('\\u001b[32mgate-tail-line\\u001b[0m'); process.exit(3) }, 500)`] },
     cwd: logDir,
   });
   expect(result.ok).toBe(true);
@@ -114,7 +115,7 @@ it('宿主中断遗言：flushTerminationReports 投「宿主中断」报告，�
   const service = buildService(capture, logDir);
   const started = await service.start({
     sessionId: 'sess-flush',
-    command: longRunningCommand,
+    program: longRunningProgram,
     cwd: logDir,
   });
   await waitForChildReady(started);
@@ -140,7 +141,7 @@ it('dispose 停投递心跳：已受理未落盘的报告不再续写 mtime（�
   const service = buildService(capture, logDir);
   const started = await service.start({
     sessionId: 'sess-dispose-hb',
-    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 300)"`,
+    program: { command: process.execPath, args: ['-e', `setTimeout(() => process.exit(0), 300)`] },
     cwd: logDir,
     timeoutMs: 10_000,
   });
@@ -169,7 +170,7 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   });
   const started = await service.start({
     sessionId: 'sess-pause',
-    command: longRunningCommand,
+    program: longRunningProgram,
     cwd: logDir,
   });
   await waitForChildReady(started);
@@ -213,7 +214,7 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
   try {
     const started = await service.start({
       sessionId: 'handoff-race',
-      command: `${JSON.stringify(process.execPath)} -e "const t = setInterval(() => { if (require('fs').existsSync('finish')) { clearInterval(t); console.log('observed-tail'); process.exit(7) } }, 20)"`,
+      program: { command: process.execPath, args: ['-e', `const t = setInterval(() => { if (require('fs').existsSync('finish')) { clearInterval(t); console.log('observed-tail'); process.exit(7) } }, 20)`] },
       cwd: logDir,
     });
     if (!started.ok) throw new Error('start should succeed');
@@ -260,7 +261,7 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   });
   const started = await service.start({
     sessionId: 'sess-ledger',
-    command: `${JSON.stringify(process.execPath)} -e "console.log('ledger-tail-line'); process.exit(7)"`,
+    program: { command: process.execPath, args: ['-e', `console.log('ledger-tail-line'); process.exit(7)`] },
     cwd: logDir,
   });
   if (!started.ok) throw new Error('start should succeed');
@@ -324,7 +325,7 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
   const service = buildService(capture, logDir, { startGraceMs: 0 });
   const started = await service.start({
     sessionId: 'sess-persist',
-    command: `${JSON.stringify(process.execPath)} -e "console.log('persist-tail'); process.exit(0)"`,
+    program: { command: process.execPath, args: ['-e', `console.log('persist-tail'); process.exit(0)`] },
     cwd: logDir,
   });
   if (!started.ok) throw new Error('start should succeed');
@@ -346,7 +347,7 @@ it('投递责任凭证：内存受理不删 meta，落盘确认才删；用户�
   const service2 = buildService(capture2, logDir, { startGraceMs: 0 });
   const second = await service2.start({
     sessionId: 'sess-discard',
-    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    program: { command: process.execPath, args: ['-e', `process.exit(0)`] },
     cwd: logDir,
   });
   if (!second.ok) throw new Error('start should succeed');
@@ -368,7 +369,7 @@ it('会话不可逆接受也算持久交接：空闲会话当场派发的补投�
   const service = buildService(capture, logDir, { startGraceMs: 0 });
   const started = await service.start({
     sessionId: 'sess-commit',
-    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    program: { command: process.execPath, args: ['-e', `process.exit(0)`] },
     cwd: logDir,
   });
   if (!started.ok) throw new Error('start should succeed');
@@ -387,7 +388,7 @@ it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注�
   const service = buildService(capture, logDir, { startGraceMs: 2_000 });
   const failed = await service.start({
     sessionId: 'sess-grace',
-    command: `${JSON.stringify(process.execPath)} -e "console.log('grace-out'); process.exit(3)"`,
+    program: { command: process.execPath, args: ['-e', `console.log('grace-out'); process.exit(3)`] },
     cwd: logDir,
   });
   if (!failed.ok || !failed.completed) throw new Error('expected in-grace completion');
@@ -397,9 +398,41 @@ it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注�
   expect(capture).not.toHaveBeenCalled();
   await service.whenReleased();
   expect(service.runningCount()).toBe(0);
+  const content = JSON.stringify({ job: { deliveryId: failed.deliveryId } });
+  notePersistedJobResult({ sessionId: 'other', role: 'tool_result', content });
+  notePersistedJobResult({ sessionId: 'sess-grace', role: 'user', content });
+  notePersistedJobResult({ sessionId: 'sess-grace', role: 'tool_result', content: 'echo ' + failed.deliveryId });
+  expect(readSettledReport(failed.logPath + '.meta.json').text).toContain('grace-out');
+  notePersistedJobResult({ sessionId: 'sess-grace', role: 'tool_result', content: { text: content } });
+  failed.deferInline?.();
   await vi.waitFor(() => expect(access(`${failed.logPath}.meta.json`)).rejects.toThrow(), {
     timeout: 2_000,
   });
+  expect(capture).not.toHaveBeenCalled();
+  await service.dispose();
+});
+
+it('returns responsibility to the queue once when inline delivery is cancelled', async () => {
+  const capture = vi.fn();
+  const service = buildService(capture, logDir, { startGraceMs: 3_000 });
+  const controller = new AbortController();
+  try {
+    const result = await service.start({
+      sessionId: 'cancel-inline', signal: controller.signal, cwd: logDir,
+      program: { command: process.execPath, args: ['-e', 'console.log("inline-aborted")'] },
+    });
+    if (!result.ok || !result.completed) throw new Error('expected inline result');
+    expect(capture).not.toHaveBeenCalled();
+    controller.abort();
+    result.deferInline?.();
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
+    expect(capture.mock.calls[0][0]).toMatchObject({
+      clientId: result.deliveryId, text: expect.stringContaining('inline-aborted'),
+    });
+    await vi.waitFor(() => expect(access(result.logPath + '.meta.json')).rejects.toThrow());
+  } finally {
+    await service.dispose();
+  }
 });
 
 it('受理宽限窗内被体量巡检杀树：同步结果带 outputCapped，不回注', async () => {
@@ -407,7 +440,7 @@ it('受理宽限窗内被体量巡检杀树：同步结果带 outputCapped，不
   const service = buildService(capture, logDir, { startGraceMs: 2_000 });
   const result = await service.start({
     sessionId: 'sess-grace-cap',
-    command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('x'.repeat(6 * 1024 * 1024)); setInterval(() => {}, 10_000)"`,
+    program: { command: process.execPath, args: ['-e', `process.stdout.write('x'.repeat(6 * 1024 * 1024)); setInterval(() => {}, 10_000)`] },
     cwd: logDir,
   });
   if (!result.ok || !result.completed) throw new Error('expected in-grace completion');
@@ -422,7 +455,7 @@ it('受理宽限窗内被超时硬顶杀树：timedOut 原因随同步结果带�
   const service = buildService(capture, logDir, { startGraceMs: 2_000 });
   const result = await service.start({
     sessionId: 'sess-grace-timeout',
-    command: `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 10_000)"`,
+    program: { command: process.execPath, args: ['-e', `setInterval(() => {}, 10_000)`] },
     cwd: logDir,
     timeoutMs: 300,
   });
@@ -439,7 +472,7 @@ it('秒死命令不堵名额：满额退出后第 9 条立即起得来（2026-11
   const start = () =>
     service.start({
       sessionId: 'sess-1',
-      command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 1500)"`,
+      program: { command: process.execPath, args: ['-e', `setTimeout(() => process.exit(0), 1500)`] },
       cwd: logDir,
     });
   const receipts = await Promise.all(
@@ -467,7 +500,7 @@ it('根进程退出时立即回报，后代仍占名额，释放和关闭时不�
   const service = buildService(capture, logDir);
   const started = await service.start({
     sessionId: 'sess-descendant-slot',
-    command: `${JSON.stringify(process.execPath)} -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', detached: ${process.platform === "win32"} }); setTimeout(() => { console.log('root-ready'); process.exit(0) }, 500)"`,
+    program: { command: process.execPath, args: ['-e', `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', detached: ${process.platform === "win32"} }); setTimeout(() => { console.log('root-ready'); process.exit(0) }, 500)`] },
     cwd: logDir,
   });
   expect(started).toMatchObject({ ok: true });
@@ -502,7 +535,7 @@ it('natural root completion retires Windows governance without a later tree kill
   const service = buildService(capture, logDir, { startGraceMs: 0, logger: { info: () => {}, warn } });
   const started = await service.start({
     sessionId: 'sess-1',
-    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    program: { command: process.execPath, args: ['-e', `process.exit(0)`] },
     cwd: logDir,
     timeoutMs: 3_000,
   });
@@ -510,6 +543,7 @@ it('natural root completion retires Windows governance without a later tree kill
   if (!started.ok) throw new Error('start should succeed');
   expect(started.completed).toBeUndefined();
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+  await service.whenReleased();
   expect(service.runningCount()).toBe(0);
   const kill = vi.spyOn(processTree, 'killProcessTree');
   try {
@@ -530,7 +564,7 @@ it('in-grace completion preserves observed exit independently of termination con
   try {
     const result = await service.start({
       sessionId: 'finalized-result',
-      command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { console.log('final-tail'); process.exit(3) }, 1600)"`,
+      program: { command: process.execPath, args: ['-e', `setTimeout(() => { console.log('final-tail'); process.exit(3) }, 1600)`] },
       cwd: logDir,
       timeoutMs: 1_000,
     });
@@ -554,7 +588,7 @@ it('reports a bounded timeout once even when process release is delayed', async 
   try {
     const result = await service.start({
       sessionId: 'late-result',
-      command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { console.log('late-tail'); process.exit(7) }, 8000)"`,
+      program: { command: process.execPath, args: ['-e', `setTimeout(() => { console.log('late-tail'); process.exit(7) }, 8000)`] },
       cwd: logDir,
       timeoutMs: 1_000,
     });
@@ -585,7 +619,7 @@ it('reports abnormal root exit even when descendants prevent scope release', asy
   try {
     const result = await service.start({
       sessionId: 'failed-root',
-      command: `${JSON.stringify(process.execPath)} -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'ignore', detached: ${process.platform === 'win32'} }); setTimeout(() => process.exit(7), 500)"`,
+      program: { command: process.execPath, args: ['-e', `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'ignore', detached: ${process.platform === 'win32'} }); setTimeout(() => process.exit(7), 500)`] },
       cwd: logDir,
       timeoutMs: 60_000,
     });
@@ -611,7 +645,7 @@ it('投递诊断：运行中条目可见，dispose 丢弃的回注进入诊断�
   const service = buildService(capture, logDir, { logger: { info: () => {}, warn } });
   const result = await service.start({
     sessionId: 'sess-1',
-    command: longRunningCommand,
+    program: longRunningProgram,
     cwd: logDir,
   });
   await waitForChildReady(result);
@@ -644,7 +678,7 @@ it('投递诊断：回注 retry 对快照可见，受理后收尾；首次 retry
   });
   const result = await service.start({
     sessionId: 'sess-1',
-    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 250)"`,
+    program: { command: process.execPath, args: ['-e', `setTimeout(() => process.exit(0), 250)`] },
     cwd: logDir,
   });
   expect(result.ok).toBe(true);
@@ -672,7 +706,7 @@ it('投递诊断：滞留报告遇 dispose 落 discarded 诊断态', async () =>
   });
   const result = await service.start({
     sessionId: 'sess-1',
-    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 250)"`,
+    program: { command: process.execPath, args: ['-e', `setTimeout(() => process.exit(0), 250)`] },
     cwd: logDir,
   });
   expect(result.ok).toBe(true);
@@ -699,7 +733,7 @@ it('队列暂停 retry 不按次数丢弃:退避轮询直到投递成功', async
   });
   const result = await service.start({
     sessionId: 'sess-1',
-    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 500)"`,
+    program: { command: process.execPath, args: ['-e', `setTimeout(() => process.exit(0), 500)`] },
     cwd: logDir,
   });
   expect(result.ok).toBe(true);
@@ -717,7 +751,7 @@ it('exit 0 如实报码并只回注一次（空命令拒绝在 unit 层覆盖）
 
   const okRun = await service.start({
     sessionId: 'sess-2',
-    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => process.exit(0), 500)"`,
+    program: { command: process.execPath, args: ['-e', `setTimeout(() => process.exit(0), 500)`] },
     cwd: logDir,
   });
   expect(okRun.ok).toBe(true);
@@ -731,7 +765,7 @@ it('超上限的输出:体量巡检杀树,文件有界,报告标记超限(fd 直
   const service = buildService(capture, logDir);
   const result = await service.start({
     sessionId: 'sess-3',
-    command: `${JSON.stringify(process.execPath)} -e "setInterval(() => process.stdout.write('x'.repeat(256 * 1024)), 20)"`,
+    program: { command: process.execPath, args: ['-e', `setInterval(() => process.stdout.write('x'.repeat(256 * 1024)), 20)`] },
     cwd: logDir,
   });
   expect(result.ok).toBe(true);
@@ -753,7 +787,7 @@ it('长输出命令:报告尾部取自文件末尾,结论行不丢(fd 直写后�
   const service = buildService(capture, logDir);
   const result = await service.start({
     sessionId: 'sess-tail',
-    command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => { for(let i=1;i<=10000;i++)console.log('line-'+String(i).padStart(5,'0'));console.log('final-tail-line') }, 300)"`,
+    program: { command: process.execPath, args: ['-e', `setTimeout(() => { for(let i=1;i<=10000;i++)console.log('line-'+String(i).padStart(5,'0'));console.log('final-tail-line') }, 300)`] },
     cwd: logDir,
   });
   expect(result.ok).toBe(true);
@@ -770,7 +804,7 @@ it('dispose(账号边界):释放并发名额、丢弃在途报告、拒绝新启
   const service = buildService(capture, logDir);
   const started = await service.start({
     sessionId: 'sess-boundary',
-    command: longRunningCommand,
+    program: longRunningProgram,
     cwd: logDir,
   });
   await waitForChildReady(started);
@@ -784,7 +818,7 @@ it('dispose(账号边界):释放并发名额、丢弃在途报告、拒绝新启
   expect(service.runningCount()).toBe(0);
   const again = await service.start({
     sessionId: 'sess-boundary',
-    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    program: { command: process.execPath, args: ['-e', `process.exit(0)`] },
     cwd: logDir,
   });
   expect(again).toMatchObject({ ok: false, errorCode: 'DISPOSED' });
@@ -799,7 +833,7 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
   const capture = vi.fn();
   const service = buildService(capture, logDir, { logger: { warn } });
   const kill = interceptTermination();
-  const started = await service.start({ sessionId: 'sess-retry-kill', command: longRunningCommand, cwd: logDir });
+  const started = await service.start({ sessionId: 'sess-retry-kill', program: longRunningProgram, cwd: logDir });
   await waitForChildReady(started);
   if (!started.ok) throw new Error('start should succeed');
   let pendingCallback: ((confirmed: boolean) => void) | undefined;
@@ -858,7 +892,7 @@ it('重启后孤儿日志:巡检把不在册的超限日志截回上限(体量�
   try {
     await service.start({
       sessionId: 'sess-orphan',
-      command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+      program: { command: process.execPath, args: ['-e', `process.exit(0)`] },
       cwd: logDir,
     });
     await vi.waitFor(
@@ -884,26 +918,28 @@ it('重启后孤儿日志:巡检把不在册的超限日志截回上限(体量�
 
 const isWindows = process.platform === 'win32';
 
-(isWindows ? it : it.skip)('默认 bash 落在 Git Bash 而非 WSL(2026-11-14 口径事故回归)', async () => {
+(isWindows ? it : it.skip)('显式 Git Bash 程序 落在 Git Bash 而非 WSL(2026-11-14 口径事故回归)', async () => {
   const capture = vi.fn();
   const service = buildService(capture, logDir, { startGraceMs: 2_000 });
-  const result = await service.start({ sessionId: 'sess-bash', command: 'uname -s', cwd: logDir });
+  const result = await service.start({ sessionId: 'sess-bash', program: {
+    command: findGitBashExecutableOnWindows()!, args: ['-lc', 'uname -s'],
+  }, cwd: logDir });
   if (!result.ok || !result.completed) throw new Error('expected in-grace completion');
   expect(result.completed.tail).toContain('MINGW');
   expect(result.completed.code).toBe(0);
   expect(capture).not.toHaveBeenCalled();
 });
 
-(isWindows ? it : it.skip)('shell=powershell:命令由 PowerShell 解释,退出码与输出如实回注', async () => {
+(isWindows ? it : it.skip)('显式 PowerShell 程序：命令由 PowerShell 解释,退出码与输出如实回注', async () => {
   const capture = vi.fn();
   const service = buildService(capture, logDir);
   const result = await service.start({
     sessionId: 'sess-ps',
-    shell: 'powershell',
-    command: 'Write-Output ps-shell-line; exit 3',
+    program: { command: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-Command', 'Write-Output ps-shell-line; exit 3'] },
     cwd: logDir,
   });
-  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(result.message);
 
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   expect(firstReport(capture).text).toContain('状态：exit 3');

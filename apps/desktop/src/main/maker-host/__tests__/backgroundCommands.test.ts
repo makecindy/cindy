@@ -47,6 +47,30 @@ it('启动对账：心跳过期的孤儿 meta 补投「宿主中断」报告并�
   await vi.waitFor(() => expect(access(staleMeta)).rejects.toThrow(), { timeout: 5_000 });
 });
 
+it.each([false, true])('rechecks the durable receipt before recovering a result after restart (delivered=%s)', async delivered => {
+  const runId = 'bg-restart';
+  const logPath = path.join(logDir, runId + '.log');
+  const metaPath = logPath + '.meta.json';
+  await writeFile(metaPath, JSON.stringify({
+    sessionId: 'task', runId, logPath, command: 'test', state: 'settled',
+    report: { text: 'original exit', persistedContent: 'completed' },
+  }));
+  const stale = new Date(Date.now() - 60_000);
+  await utimes(metaPath, stale, stale);
+  const capture = vi.fn();
+  const hasDelivered = vi.fn().mockRejectedValueOnce(new Error('DB busy')).mockResolvedValue(delivered);
+  const service = buildService(capture, logDir, { hasDelivered, reconcileRecheckDelayMs: 10 });
+  try {
+    await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow());
+    expect(hasDelivered).toHaveBeenCalledTimes(2);
+    expect(hasDelivered).toHaveBeenCalledWith('task', 'bgcmd:' + runId);
+    expect(capture).toHaveBeenCalledTimes(delivered ? 0 : 1);
+    if (!delivered) expect(capture.mock.calls[0][0]).toMatchObject({ clientId: 'bgcmd:' + runId, text: 'original exit' });
+  } finally {
+    await service.dispose();
+  }
+});
+
 
 it('对账的新鲜记录延后复查：活写者 mtime 前进=跳过，死残留=接管补投', async () => {
   const liveLog = path.join(logDir, 'bg-freshlive.log');
@@ -211,6 +235,7 @@ it.each(['before retry', 'during retry lookup'] as const)('committed delivery ca
     }
     expect(queued).toBeDefined();
     const original = queued!;
+    expect(original.clientId).toBe('bgcmd:' + runId);
     await accepted.run(sessionId, original);
     await accepted.settle(sessionId, { persistUserMessage: { clientId: original.clientId, content: original.persistedContent, delivery: 'turn' } },
       { kind: 'session-dispatch', source: 'test', dispatched: true });
@@ -235,7 +260,7 @@ it('桌面键鼠模拟命令直接拒绝且不 spawn（与 Bash PreToolUse 守�
 
   const blocked = await service.start({
     sessionId: 'sess-desktop-input',
-    command: "osascript -e 'tell application \"System Events\" to keystroke \"x\"'",
+    program: { command: 'osascript', args: ['-e', 'tell application "System Events" to keystroke "x"'] },
     cwd: logDir,
   });
   expect(blocked).toMatchObject({ ok: false, errorCode: 'DESKTOP_INPUT_BLOCKED' });
@@ -251,7 +276,7 @@ it('日志目录建不出来:拒绝启动且不回注', async () => {
 
   const result = await service.start({
     sessionId: 'sess-log-fail',
-    command: `${JSON.stringify(process.execPath)} -e "process.exit(0)"`,
+    program: { command: process.execPath, args: ['-e', 'process.exit(0)'] },
     cwd: logDir,
   });
   expect(result).toMatchObject({ ok: false, errorCode: 'LOG_FAILED' });
@@ -262,7 +287,7 @@ it('空命令直接拒绝且不回注（INVALID_ARGS 在 spawn 之前拦截）',
   const capture = vi.fn();
   const service = buildService(capture, logDir);
 
-  await expect(service.start({ sessionId: 's', command: '   ', cwd: logDir })).resolves.toMatchObject({
+  await expect(service.start({ sessionId: 's', program: { command: '   ', args: [] }, cwd: logDir })).resolves.toMatchObject({
     ok: false,
     errorCode: 'INVALID_ARGS',
   });

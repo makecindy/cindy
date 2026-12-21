@@ -105,7 +105,7 @@ it.skipIf(process.platform !== 'win32')('really releases descendants after root 
       ].join('\n'), 'utf8');
       const started = await service.start({
         sessionId: 'retirement-' + index,
-        command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`,
+        program: { command: process.execPath, args: [script] },
         cwd: dir,
       });
       expect(started.ok).toBe(true);

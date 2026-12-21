@@ -1,13 +1,25 @@
-# Background command lifecycle
+# Managed terminal jobs
 
-In `apps/desktop/src/main/maker-host/background-commands.ts`:
+Local tasks discover `terminal_start` through the `terminal` category of `cindy_helper.list_tools`. For a non-interactive job, call `cindy_helper.call_tool` with `name: "terminal_start"` and `args: { mode: "job", program: { command, args }, timeoutMs? }`. The command receives an argument vector. To run shell syntax, select a shell explicitly as the program. Omitting `mode` preserves interactive PTY behavior.
+
+`HostTerminalService` owns admission, working directory resolution, task isolation, listing, reading, stopping and forgetting. Each task can read only its own jobs. `terminal_read` uses a byte cursor for job logs. Interactive input and resizing apply only to PTYs. A job continues to occupy its slot after root exit until the native scope is released.
+
+## Delivery
+
+The host waits up to three seconds for a terminal result. This budget is independent of the execution deadline. A synchronous decision assigns the result to the current tool call or to the task queue. A completed call includes the exit status and log tail, including on failure. A pending call returns a running job ID and defers delivery. The caller can finish its turn without polling.
+
+The stable delivery ID is `bgcmd:<runId>`. The desktop retains the terminal receipt until the tool result is persisted for that task or the task queue confirms durable acceptance. Cancellation before acknowledgement returns responsibility to the queue. On startup the host checks persisted tool results and input delivery receipts before replay. These records establish delivery to Cindy. They cannot establish whether a model consumed a response before a crash.
+
+## Process ownership
+
+`apps/desktop/src/main/maker-host/background-commands.ts` implements the execution backend.
 
 - Disposed commands leave the active/status inventory, but remain governed in the same ownership inventory until the managed scope is empty. Retired services remain tracked across account and runtime resets; existing per-command governance continues bounded termination retries with unconfirmed-release diagnostics. Normal shutdown waits within a bounded drain budget for both retired and current services.
 - Windows background commands reuse the native Job Object with kill-on-close and inherited log handles. Root exit alone does not release ownership: the live Job must report zero active processes and release successfully. POSIX commands check process-group emptiness immediately on root exit and continue checking while descendants remain.
 - Root exit determines the command result. Report the code or signal once, even if descendants are still running. A zero exit code does not attest to artifacts produced by descendants. A termination request with no observed exit still produces a bounded, explicit unknown result.
 - Capture the log tail independently for the receipt. Inherited file handles have no observable pipe EOF. A tail is a snapshot while the managed scope may still write, even if the launcher emitted `close`. Only label a readable, uncapped log final after confirming release. Report capped or unreadable logs explicitly.
 - Keep the original deadline, output cap, shutdown handling and concurrency slot until scope release. A successful root exit alone does not request termination. Later cleanup updates the live inventory and diagnostics without rewriting a delivered result or waking the task again.
-- The synchronous receipt includes the run ID, log path and observed result, including failure and unconfirmed release. For a late result, atomically replace the existing ownership receipt with its terminal report before handing it to the task queue. Keep the receipt until durable handoff; a host interruption report already durably handed off also suppresses subsequent terminal delivery.
+- Atomically replace the ownership receipt with the observed terminal report before delivery. A host interruption report already durably handed off suppresses subsequent terminal delivery.
 - On a same-owner runtime reset, reconcile fresh ownership receipts again while their prior owner is still updating them. A terminal receipt cannot be skipped forever merely because the first recheck found an active writer. Delivery stays within the captured account.
 
 The background command integration tests wait for the descendant's readiness marker before exercising Windows tree termination.

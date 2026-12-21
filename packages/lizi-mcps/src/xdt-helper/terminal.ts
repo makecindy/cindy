@@ -4,6 +4,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { errorPayload, okPayload } from './_payload.js';
 
 export interface TerminalToolCallbacks {
+  supportsJobs?: boolean;
   call(context: LiziMcpSessionContext, method: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>>;
 }
 
@@ -13,11 +14,41 @@ const shell = z.enum(['auto', 'zsh', 'bash', 'fish', 'sh', 'pwsh', 'powershell',
 
 export function registerTerminalTools(registry: XdtHelperToolRegistry, callbacks: TerminalToolCallbacks,
   current: () => LiziMcpSessionContext): void {
+  const describeJob = (result: Record<string, unknown>) => {
+    const job = result.job as { id: string; logPath: string; tail?: string; exit: {
+      code: number | null; signal: string | null; timedOut: boolean; outputCapped: boolean;
+      spawnError?: string; hostKilled: boolean; treeUnconfirmed: boolean;
+    } | null };
+    const exit = job.exit;
+    if (!exit) return okPayload({ ...result, note: '作业结束后自动回报原任务。可以结束本轮，无需轮询。' });
+    const release = exit.treeUnconfirmed ? '宿主仍在确认进程树释放，日志是当前快照。' : '';
+    if (exit.spawnError) return errorPayload('SPAWN_FAILED', '程序启动失败。' + release, result);
+    if (exit.timedOut) return errorPayload('COMMAND_TIMED_OUT', '后台作业超时，请先核实执行结果。' + release, result);
+    if (exit.outputCapped || exit.code !== 0 || exit.hostKilled || exit.signal) {
+      const reason = exit.outputCapped ? '输出超过宿主上限' : exit.hostKilled ? '宿主请求终止' :
+        exit.signal ? '信号 ' + exit.signal : 'exit ' + exit.code;
+      return errorPayload('COMMAND_FAILED', reason + '。' + release, result);
+    }
+    return okPayload({ ...result, note: '根进程已退出，结果已直接返回，不会再有完成回报。' + release });
+  };
+
   function register(name: string, description: string, inputShape: z.ZodRawShape) {
     registry.register({ name, category: 'terminal', description, inputShape,
       handler: async (args, signal) => {
-        try { return okPayload(await callbacks.call(current(), name, args, signal)); }
-        catch (error) {
+        const context = current();
+        if (context.remoteHostId) return errorPayload('REMOTE_TERMINAL_UNSUPPORTED', '宿主终端仅可在本机使用。');
+        const job = name === 'terminal_start' && args.mode === 'job';
+        if (job && (!callbacks.supportsJobs || !context.sessionId || context.hostCaller)) {
+          return errorPayload('CAPABILITY_NOT_AVAILABLE', '后台命令仅可在支持作业回报的本机任务里启动。');
+        }
+        if (job && (!args.program || args.shell || args.cols || args.rows)) {
+          return errorPayload('INVALID_ARGS', '后台作业需要 program，不能同时指定交互终端参数。');
+        }
+        if (!job && args.timeoutMs !== undefined) return errorPayload('INVALID_ARGS', 'timeoutMs 仅用于后台作业。');
+        try {
+          const result = await callbacks.call(context, name, args, signal);
+          return job ? describeJob(result) : okPayload(result);
+        } catch (error) {
           const code = error instanceof Error && /^[A-Z][A-Z0-9_]{0,79}$/.test(error.message) ? error.message : 'TERMINAL_OPERATION_FAILED';
           const capacity = code === 'TERMINAL_JOB_LIMIT' && error instanceof Error &&
             'current' in error && typeof error.current === 'number' && 'limit' in error && typeof error.limit === 'number'
@@ -27,7 +58,15 @@ export function registerTerminalTools(registry: XdtHelperToolRegistry, callbacks
       },
     });
   }
-  register('terminal_start', '在运行工具的本机启动宿主管理的交互终端或程序，立即返回作业 id；输出用 terminal_read。程序的 command 与 args 直接传给进程，不做 shell 拼接。省略 program 为交互 shell；命令字符串请显式指定 shell 程序及其 -c 参数。作业不随本次读取结束，断开后可按 id 续读。本工具不在 SSH 工作区对应的本机代跑远程命令。', {
+  const jobOptions: z.ZodRawShape = callbacks.supportsJobs ? {
+    mode: z.literal('job').optional().describe('非交互后台作业，必须提供 program。省略 mode 使用原有交互终端。'),
+    timeoutMs: z.number().int().min(1000).max(86_400_000).optional().describe('后台作业执行时限（毫秒），默认 24 小时。'),
+  } : {};
+  const jobHint = callbacks.supportsJobs
+    ? '后台执行构建、测试或门禁请用 mode="job"。后台命令由宿主管理，3 秒内退出直接返回结果，否则返回后台作业 id，继续在后台运行，退出后自动回报原任务一次，无需轮询。'
+    : '';
+  register('terminal_start', jobHint + '在运行工具的本机启动宿主管理的交互终端或程序，返回作业 id；输出用 terminal_read。程序的 command 与 args 直接传给进程，不做 shell 拼接。省略 program 为交互 shell；命令字符串请显式指定 shell 程序及其 -c 参数。作业不随本次读取结束，断开后可按 id 续读。本工具不在 SSH 工作区对应的本机代跑远程命令。', {
+    ...jobOptions,
     cwd: z.string().min(1).max(4096).optional(), cols: size.optional(), rows: size.optional(), shell: shell.optional(),
     program: z.object({ command: z.string().min(1).max(4096), args: z.array(z.string().max(16384)).max(256) }).strict().optional(),
   });

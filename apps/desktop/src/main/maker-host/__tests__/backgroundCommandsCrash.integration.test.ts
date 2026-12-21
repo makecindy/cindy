@@ -66,7 +66,7 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
       alias: { '@cindy/maker-core': path.resolve(process.cwd(), '../../packages/maker-core/src/agents/shared/desktop-input-shell.ts') },
     });
     host = fork(hostScript,
-      [logDir, `${JSON.stringify(process.execPath)} ${JSON.stringify(childScript)}`],
+      [logDir, childScript],
       { execArgv: [] });
     const hostExited = once(host, 'exit');
     const started = await Promise.race([
