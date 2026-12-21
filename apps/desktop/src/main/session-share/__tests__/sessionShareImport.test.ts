@@ -1695,6 +1695,27 @@ describe('sessionShareImport', () => {
     };
   }
 
+  it('rebuilds only the paginated Codex session that depends on unbundled history', async () => {
+    const zip = await JSZip.loadAsync(await buildBundle({ agentKind: 'codex', orcaWorker: { agentKind: 'codex' } }));
+    const base = { thread_id: 'cccccccc-1111-2222-3333-666666666666', end_ordinal_exclusive: 2, end_byte_offset: 512 };
+    const header = (id: string, historyBase: typeof base | null) => JSON.stringify({
+      type: 'session_meta', payload: { id, history_mode: 'paginated', history_base: historyBase },
+    });
+    zip.file(`transcripts/codex/rollout-x-${SID}.jsonl`, header(SID, base));
+    zip.file(`orca/workers/0/transcripts/codex/rollout-w-${WORKER_SID}.jsonl`, header(WORKER_SID, null) + '\r\n');
+    const draft = await inspectShareFile(await writeBundleFile(await zip.generateAsync({ type: 'nodebuffer' })));
+    if (draft.encrypted) throw Error('unexpected encrypted fixture');
+    const result = await commitShareImport({ draftId: draft.draftId, workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot, sharedMediaRootOverride: sharedMediaRoot });
+
+    expect(result.fidelity).toBe('partial');
+    expect(codexMock.importCalls).toMatchObject([{ threadId: sharedId(WORKER_SID) }]);
+    const tx = dbMock.txCalls[0].args as OrcaTxArgs;
+    expect(tx.session).toMatchObject({ sdkSessionId: null, shareOriginId: `codex:${sharedId(SID)}` });
+    expect(tx.messages.at(-1)).toMatchObject({ role: 'context_rebuild' });
+    expect(tx.orca!.workers[0].session.sdkSessionId).toBe(sharedId(WORKER_SID));
+  });
+
   it('orca bundle: lead + codex Worker + team graph land in one tx, running→idle', async () => {
     const filePath = await writeBundleFile(
       await buildBundle({ orcaWorker: { agentKind: 'codex', status: 'running' } }),

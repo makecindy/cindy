@@ -648,6 +648,16 @@ function buildSessionRow(params: {
   };
 }
 
+function requiresCodexHistoryAncestor(rollout: Buffer): boolean {
+  const end = rollout.indexOf(0x0a);
+  try {
+    const meta = JSON.parse(rollout.toString('utf8', 0, end === -1 ? rollout.length : end));
+    return meta?.type === 'session_meta' && meta.payload?.history_mode === 'paginated' && meta.payload.history_base != null;
+  } catch {
+    return false;
+  }
+}
+
 function resolveFinalFidelity(params: {
   exportFidelity: XdtshareFidelity;
   bundledCount: number;
@@ -1442,6 +1452,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           ? await guarded(() => pipeline(rolloutSource(), new TranscriptLines({ context: nativeContext, agent: 'codex' }), collectBuffer))
           : null;
         assertStillValid();
+        if (rolloutBuffer && requiresCodexHistoryAncestor(rolloutBuffer)) continue;
         const scopedRows = nativeContext.stateRows(stateRows);
         if (!runtimeScope.migration) {
           scopedRows.threads = scopedRows.threads.filter((row) => row.id === threadId);
