@@ -447,6 +447,15 @@ function SettingsViewContent() {
     startTransition(() => replaceSettingsSearch(next));
   }, [searchParams, replaceSettingsSearch]);
 
+  const handleOpenMemoryPanel = useCallback(() => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'personalization');
+    next.set('openPanel', MEMORY_ENTRIES_PANEL);
+    next.delete('section');
+    for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
+
   const handleMemoryPanelBack = useCallback(async () => {
     if (await memoryBackRef.current?.()) return;
     const next = new URLSearchParams(searchParams);
@@ -789,7 +798,7 @@ function SettingsViewContent() {
                     <UserPromptSection />
                   </section>
                   <section id={personalizationDetailsSettings.memoryMakerLabel.targetId} aria-label={t(personalizationSettings.memory.titleKey)}>
-                    <MemorySection />
+                    <MemorySection onOpenEntries={handleOpenMemoryPanel} />
                   </section>
                   <section id={personalizationSettings.codexCompaction.targetId} aria-label={t(personalizationSettings.codexCompaction.titleKey)}>
                     <CompactionSection key={`codex-compaction:${mode}:${dataOwnerId ?? 'none'}`} />

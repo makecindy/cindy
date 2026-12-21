@@ -8,7 +8,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate, type Location } 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiffPanelShell } from '@/components/diff-panel/DiffPanelShell';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SettingsView } from '../SettingsView';
 import '../VoiceInputSection';
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
@@ -44,6 +44,7 @@ vi.mock('@/features/cloud-settings/CloudInstanceAccess', () => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: auth.mode, dataOwnerId: auth.dataOwnerId, user: auth.user }),
+  useOptionalDataOwnerGeneration: () => getDataOwnerGeneration().generation,
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn().mockResolvedValue(false) }),
@@ -116,7 +117,6 @@ vi.mock('../AboutSection', () => ({ AboutSection: Stub }));
 vi.mock('../WorktreeRecycleCard', () => ({ WorktreeRecycleCard: Stub }));
 vi.mock('../StorageManagementCard', () => ({ StorageManagementCard: Stub }));
 vi.mock('../UserPromptSection', () => ({ UserPromptSection: Stub }));
-vi.mock('../MemorySection', () => ({ MemorySection: Stub }));
 vi.mock('../CompactionSection', () => ({ CompactionSection: Stub }));
 vi.mock('../TerminalShellSection', () => ({ TerminalShellSection: Stub }));
 vi.mock('../LinkOpenSection', () => ({ LinkOpenSection: Stub }));
@@ -248,6 +248,11 @@ beforeEach(() => {
     disconnect() {}
   });
   vi.stubGlobal('electronAPI', { platform: 'darwin', osRelease: '23.0.0', appVersion: '1.0.0',
+    maker: {
+      memoryGet: async () => ({ enabled: false }),
+      memoryGetSettings: async () => ({ maker: true, claudeCode: false, codex: false }),
+      memoryGetSettingsState: async () => ({ isCustomized: false }),
+    },
     agentIsland: { setEnabled: vi.fn(async () => ({ ok: true })), setSoundSettings: vi.fn(async () => ({ ok: true })) }, voiceInput: {
     getModelSelection: vi.fn(async () => ({ selection: { serviceMode: 'cindy', asrProvider: 'openai' } })),
     onDataChanged: () => () => {},
@@ -283,6 +288,25 @@ describe('SettingsView Escape', () => {
     else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
     await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
     expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(returnState));
+  });
+
+  it.each(['team', 'ordinary'] as const)('closes saved memories before leaving %s settings', async entry => {
+    setDataOwnerGeneration('settings-owner');
+    const owner = getDataOwnerGeneration();
+    const returnState = { restoreOrcaTeam: { kind: 'enable-team', leadSessionId: 'team', owner } };
+    renderSettings({
+      pathname: '/settings', search: '?section=collaboration',
+      state: entry === 'team' ? { returnTo: '/task/team?kept=1', returnState, returnOwner: owner } : null,
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.personalization' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.memory.entries.open' }));
+    await screen.findByText(/Saved memories/);
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/settings?tab=personalization'));
+    expect(screen.queryByText(/Saved memories/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    await waitFor(() => expect(location()).toBe(entry === 'team' ? '/task/team?kept=1' : '/'));
+    expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(entry === 'team' ? returnState : null));
   });
 
   it.each(['external replacement', 'owner changed'] as const)('drops the previous return target when %s', async scenario => {

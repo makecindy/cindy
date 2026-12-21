@@ -3095,6 +3095,16 @@ describe('CreateWorkerPopover', () => {
     onTestFinished(() => setDataOwnerGeneration(null));
     const leadSessionId = 'restore-enable-lead';
     const target = kind === 'new-task' ? { kind, draftKey: NEW_MAKER_DRAFT_KEY } : { kind, leadSessionId };
+    const owner = getDataOwnerGeneration();
+    const scope = kind === 'new-task' ? newTaskWorkerTeamDraftScope(owner, NEW_MAKER_DRAFT_KEY)!
+      : workerTeamDraftScope(owner, leadSessionId)!;
+    const draft: WorkerTeamDraft = {
+      members: [{ id: 'pending', values: { ...createWorkerDraft(false), selectedRole: 'developer', initialTask: 'Review changes' } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    const seed = renderHook(() => useWorkerTeamDraftMemory(scope));
+    act(() => seed.result.current[1](() => ({ draft })));
+    seed.unmount();
     function NewTaskPlanner() {
       const [opened, setOpened] = useState(false);
       useOrcaTeamSettingsRestore(
@@ -3106,7 +3116,7 @@ describe('CreateWorkerPopover', () => {
     }
     render(<MemoryRouter initialEntries={[{
       pathname: kind === 'new-task' ? '/cc-agent/new' : '/cc-agent/restore-enable-lead',
-      state: { restoreOrcaTeam: { ...target, owner: getDataOwnerGeneration() } },
+      state: { restoreOrcaTeam: { ...target, owner } },
     }]}>
       {kind === 'new-task' ? <NewTaskPlanner /> : <OrcaTeamEnableDialog
         viewId="restored-plan" eligible leadSessionId={leadSessionId} leadName="Lead"
@@ -3115,6 +3125,9 @@ describe('CreateWorkerPopover', () => {
     </MemoryRouter>);
     const team = await screen.findByRole('radio', { name: 'orca.teamMode.team' });
     await waitFor(() => expect(team.getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    expect(await screen.findByDisplayValue('Review changes')).toBeTruthy();
+    expect(readWorkerTeamDraftMemory(scope).draft?.members).toEqual(draft.members);
   });
 
   it.each(['running', 'finished', 'stopped'] as const)('only restores the identified progress run while running (%s)', async scenario => {
