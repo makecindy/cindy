@@ -86,7 +86,16 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
   const staticBlurTintOpacity = useStaticAndroidBlur
     ? androidStaticWallpaperBlurTintOpacity(appearance.blur, mode)
     : 0;
-  const contentLeft = useStaticAndroidBlur
+  const canRenderStaticAndroidImage =
+    useStaticAndroidBlur &&
+    size.width > 0 &&
+    size.height > 0 &&
+    Number.isFinite(aspect) &&
+    aspect > 0 &&
+    Number.isFinite(width) &&
+    width > 0 &&
+    Number.isFinite(left);
+  const contentLeft = canRenderStaticAndroidImage
     ? resolveHorizontalContentPosition(size.width, width, left, focus)
     : null;
   const contentPosition = useMemo(
@@ -100,17 +109,19 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
         { width: layout.width, height: layout.height })}>
     {ExpoImage ? (
       <>
-        <ExpoImage
-          accessible={false}
-          allowDownscaling
-          blurRadius={staticBlurRadius}
-          cachePolicy="memory-disk"
-          contentFit="cover"
-          contentPosition={contentPosition}
-          source={image}
-          style={StyleSheet.absoluteFill}
-          transition={0}
-        />
+        {canRenderStaticAndroidImage && (
+          <ExpoImage
+            accessible={false}
+            allowDownscaling
+            blurRadius={staticBlurRadius}
+            cachePolicy="memory-disk"
+            contentFit="cover"
+            contentPosition={contentPosition}
+            source={image}
+            style={StyleSheet.absoluteFill}
+            transition={0}
+          />
+        )}
         {staticBlurTintOpacity > 0 && (
           <View
             testID="wallpaper.staticBlurTint"

@@ -13,7 +13,14 @@ import { androidWallpaperBlurTint, palettes, type ThemeMode } from '@/theme/toke
 import { type WallpaperChoice, useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, withReadingWallpaper } from '@/theme/wallpaper';
 import { contrastRatio, compositeColor, compositeFill, hexToRgb } from './wallpaperContrast';
 
-const theme = vi.hoisted(() => ({ mode: 'dark' as ThemeMode, os: 'android', localTopInset: 0, windowY: 0, pressed: false }));
+const theme = vi.hoisted(() => ({
+  mode: 'dark' as ThemeMode,
+  os: 'android',
+  localTopInset: 0,
+  windowY: 0,
+  pressed: false,
+  layout: { width: 390, height: 844 } as { width: number; height: number } | null,
+}));
 vi.mock('@/theme/ThemeProvider', () => ({ useTheme: () => ({ mode: theme.mode, colors: palettes[theme.mode] }) }));
 vi.mock('@/theme', async () => ({
   ...await import('@/theme/tokens'),
@@ -48,8 +55,14 @@ vi.mock('react-native', () => ({
   Platform: { get OS() { return theme.os; } },
   StyleSheet: { absoluteFill: {}, create: (styles: object) => styles }, Image: () => <div data-image="rn" />,
   View: ({ ref, style, children, onLayout, testID, accessible, accessibilityElementsHidden, importantForAccessibility, pointerEvents }: any) => {
+    const layoutWidth = theme.layout?.width ?? null;
+    const layoutHeight = theme.layout?.height ?? null;
     useImperativeHandle(ref, () => ({ measureInWindow: (read: (x: number, y: number) => void) => read(0, theme.windowY) }), []);
-    useEffect(() => { onLayout?.({ nativeEvent: { layout: { width: 390, height: 844 } } }); }, [onLayout]);
+    useEffect(() => {
+      if (layoutWidth !== null && layoutHeight !== null) {
+        onLayout?.({ nativeEvent: { layout: { width: layoutWidth, height: layoutHeight } } });
+      }
+    }, [onLayout, layoutWidth, layoutHeight]);
     const props = Object.assign({}, ...[style].flat());
     return (
       <div
@@ -357,6 +370,59 @@ it.each([
     expect(veil.compareDocumentPosition(bar)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   } finally {
     theme.localTopInset = 0;
+    view.unmount();
+  }
+});
+
+it('waits for valid layout before mounting non-centered cindy-whisper ExpoImage and updates crop on layout changes', () => {
+  theme.os = 'android';
+  theme.mode = 'dark';
+  theme.layout = null;
+  const choice: WallpaperChoice = {
+    selected: 'cindy-whisper',
+    custom: null,
+    dynamic: false,
+    appearance: { visibility: 100, blur: 10 },
+  };
+  const view = render(<WallpaperBackdrop choice={choice} />);
+  try {
+    expect(view.container.querySelector('[data-image="expo"]')).toBeNull();
+    expect(view.container.querySelector('[data-image="rn"]')).toBeNull();
+    expect(view.container.querySelector('[data-blur-target]')).toBeNull();
+    expect(view.container.querySelector('[data-blur]')).toBeNull();
+
+    for (const invalid of [{ width: 390, height: 0 }, { width: 0, height: 844 }]) {
+      theme.layout = invalid;
+      view.rerender(<WallpaperBackdrop choice={choice} />);
+      expect(view.container.querySelector('[data-image="expo"]')).toBeNull();
+    }
+
+    theme.layout = { width: 390, height: 844 };
+    view.rerender(<WallpaperBackdrop choice={choice} />);
+    let image = view.container.querySelector<HTMLElement>('[data-image="expo"]')!;
+    expect(image).not.toBeNull();
+    expect(image.dataset.contentLeft).toBe('72.97%');
+    expect(image.dataset.contentTop).toBe('50%');
+    expect(image.dataset.blurRadius).toBe('13');
+    const tint = view.queryByTestId('wallpaper.staticBlurTint') as HTMLElement;
+    expect(image.compareDocumentPosition(tint)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    theme.layout = { width: 420, height: 844 };
+    view.rerender(<WallpaperBackdrop choice={choice} />);
+    image = view.container.querySelector<HTMLElement>('[data-image="expo"]')!;
+    expect(image.dataset.contentLeft).toBe('73.61%');
+
+    theme.layout = { width: 844, height: 390 };
+    view.rerender(<WallpaperBackdrop choice={choice} />);
+    image = view.container.querySelector<HTMLElement>('[data-image="expo"]')!;
+    expect(image.dataset.contentLeft).toBe('67%');
+
+    theme.layout = { width: 390, height: 844 };
+    view.rerender(<WallpaperBackdrop choice={choice} />);
+    image = view.container.querySelector<HTMLElement>('[data-image="expo"]')!;
+    expect(image.dataset.contentLeft).toBe('72.97%');
+  } finally {
+    theme.layout = { width: 390, height: 844 };
     view.unmount();
   }
 });
