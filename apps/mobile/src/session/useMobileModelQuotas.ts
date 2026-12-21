@@ -1042,6 +1042,19 @@ export function useMobileModelQuotas(
 
 const EMPTY_PLUGIN_QUOTAS: Readonly<Record<string, GhostHarnessUsage>> = {};
 
+function samePluginUsage(a: GhostHarnessUsage | undefined, b: GhostHarnessUsage | undefined): boolean {
+  return a === b || (a !== undefined && b !== undefined && JSON.stringify(a) === JSON.stringify(b));
+}
+
+function samePluginUsageValues(
+  previous: Record<string, GhostHarnessUsage> | undefined,
+  next: Record<string, GhostHarnessUsage>,
+): boolean {
+  if (!previous) return false;
+  const keys = Object.keys(next);
+  return keys.length === Object.keys(previous).length && keys.every((key) => samePluginUsage(previous[key], next[key]));
+}
+
 function useMobilePluginEngineQuotas(
   scope: string,
   visible: boolean,
@@ -1139,30 +1152,75 @@ function useMobilePluginEngineQuotas(
     if (!owner.accountId) return;
     const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
     let active = true;
+    let inFlight = 0;
     const items = JSON.parse(targets) as [string, string, string][];
-    void Promise.all(
-      items.map(async ([choiceKey, targetDeviceId, key]) => {
-        const usage = await pluginUsageReader.read(owner, targetDeviceId, key, () =>
-          isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
-            ? invoke<unknown>(targetDeviceId, "maker:get-plugin-engine-usage", [key])
-            : undefined,
-        ).result;
-        return [choiceKey, targetDeviceId, key, usage] as const;
-      }),
-    ).then((entries) => {
-      if (!active || !isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration) return;
-      const nowMs = Date.now();
-      const values: Record<string, GhostHarnessUsage> = {};
-      for (const [choiceKey, targetDeviceId, key, usage] of entries) {
-        if (usage) {
-          values[choiceKey] = usage;
-          putCachedPluginEngineUsage(owner, capturedRelayGeneration, targetDeviceId, key, usage, nowMs);
-        }
+    const loadAll = (force: boolean) => {
+      if (!active || inFlight > 0) return;
+      inFlight += 1;
+      void Promise.all(
+        items.map(async ([choiceKey, targetDeviceId, key]) => {
+          const usage = await pluginUsageReader.read(
+            owner,
+            targetDeviceId,
+            key,
+            () =>
+              isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+                ? invoke<unknown>(targetDeviceId, "maker:get-plugin-engine-usage", [key])
+                : undefined,
+            force ? { force: true } : undefined,
+          ).result;
+          return [choiceKey, targetDeviceId, key, usage] as const;
+        }),
+      ).then(
+        (entries) => {
+          inFlight -= 1;
+          if (!active || !isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration) return;
+          const nowMs = Date.now();
+          const values: Record<string, GhostHarnessUsage> = {};
+          for (const [choiceKey, targetDeviceId, key, usage] of entries) {
+            if (!usage) continue;
+            values[choiceKey] = usage;
+            putCachedPluginEngineUsage(owner, capturedRelayGeneration, targetDeviceId, key, usage, nowMs);
+          }
+          setState((previous) =>
+            samePluginUsageValues(previous?.binding === displayBinding ? previous.values : undefined, values)
+              ? previous
+              : { binding: displayBinding, values },
+          );
+        },
+        () => {
+          inFlight -= 1;
+        },
+      );
+    };
+    loadAll(false);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const startTimer = () => {
+      if (timer === undefined) {
+        timer = setInterval(() => {
+          if (AppState.currentState === "active") loadAll(true);
+        }, 30000);
       }
-      setState({ binding: displayBinding, values });
+    };
+    const stopTimer = () => {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    startTimer();
+    const app = AppState.addEventListener("change", (value) => {
+      if (value !== "active") {
+        stopTimer();
+        return;
+      }
+      loadAll(false);
+      startTimer();
     });
     return () => {
       active = false;
+      stopTimer();
+      app.remove();
     };
   }, [fetchBinding, displayBinding, visible, status, targets, invoke]);
 
