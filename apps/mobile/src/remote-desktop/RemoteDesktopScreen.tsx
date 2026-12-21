@@ -861,7 +861,9 @@ export function RemoteDesktopSession({
       if (outcome.kind === "result") return outcome.value as T;
       if (
         outcome.kind === "relay" ||
-        (message.op === "switchDisplay" && outcome.code === "INVALID_REQUEST")
+        (message.op === "switchDisplay" &&
+          (outcome.code === "INVALID_REQUEST" ||
+            outcome.code === "DESKTOP_CHANNEL_UNSUPPORTED"))
       )
         return relay();
       throw Object.assign(new Error(outcome.code), { code: outcome.code });

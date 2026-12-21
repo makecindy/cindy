@@ -896,10 +896,18 @@ export class DesktopInputHost {
         this.pausedLeaseDisplays.delete(lease);
         if (this.pausedLeaseDisplays.size > 0) return;
       } else {
-        this.leaseDisplays.delete(lease);
+        const hadLease = this.leaseDisplays.delete(lease);
         if (this.leaseDisplays.size > 0) {
           if (displayId && this.displayId === displayId) {
             this.displayId = this.leaseDisplays.values().next().value ?? this.displayId;
+          }
+          if (
+            hadLease &&
+            this.startedReady &&
+            !this.privacyPaused &&
+            (this.child || this.windows || this.linuxX11)
+          ) {
+            void this.write([{ kind: 'release' }]);
           }
           return;
         }

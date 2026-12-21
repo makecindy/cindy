@@ -766,7 +766,7 @@ export class RemoteViewerConnection {
     if (
       request.op === 'switchDisplay' &&
       outcome.kind === 'error' &&
-      outcome.code === 'INVALID_REQUEST'
+      (outcome.code === 'INVALID_REQUEST' || outcome.code === 'DESKTOP_CHANNEL_UNSUPPORTED')
     )
       return relay();
     if (outcome.kind === 'error') throw new Error(outcome.code);

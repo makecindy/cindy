@@ -594,8 +594,26 @@ rl.on('line', (line) => {
       await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(true);
       await expect(bridge.inject([{ kind: 'move', x: 0.5, y: 0.5 }], 'missing')).resolves.toBe(false);
 
+      const logAfterLease2Stop = (await fs.readFile(logFile, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Array<{ kind: string }>);
+      const releaseCountAfterLease2Stop = logAfterLease2Stop.filter(
+        (batch) => batch.length === 1 && batch[0]?.kind === 'release',
+      ).length;
+      expect(releaseCountAfterLease2Stop).toBe(1);
+
       bridge.stop('view-only-lease', '2');
       await expect(bridge.inject([{ kind: 'key', code: 'KeyB', down: true }], '1')).resolves.toBe(true);
+      const logAfterViewOnlyStop = (await fs.readFile(logFile, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Array<{ kind: string }>);
+      expect(
+        logAfterViewOnlyStop.filter((batch) => batch.length === 1 && batch[0]?.kind === 'release').length,
+      ).toBe(1);
 
       const handleChannel = (
         service as unknown as {

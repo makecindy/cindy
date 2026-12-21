@@ -1568,7 +1568,7 @@
       "mergeAllDisplays": "Tout fusionner dans cette fenêtre",
       "mergeIntoWindow": "Fusionner",
       "dragToDetachHint": "Relâchez pour ouvrir {{display}} dans une nouvelle fenêtre",
-      "confirmDisconnectAllHint": "Toutes les fenêtres d’écran séparées seront fermées et la connexion au bureau à distance prendra fin. Les applications continueront de fonctionner.",
+      "confirmDisconnectAllHint": "Toutes les fenêtres d’écran séparées seront fermées et la connexion au bureau à distance prendra fin. Les applications de l’ordinateur resteront en cours d'exécution.",
       "returnToMainWindow": "Ramener dans la fenêtre principale",
       "detachToNewWindow": "Détacher dans une nouvelle fenêtre",
       "dropToMergeSlot": "Relâchez pour fusionner ici",

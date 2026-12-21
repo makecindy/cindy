@@ -490,8 +490,15 @@ export class NativeInputBridge {
   stop(lease?: string, displayId?: string): void {
     if (lease !== undefined) {
       const releasedDisplay = this.leaseDisplays.get(lease);
-      this.leaseDisplays.delete(lease);
+      const hadLease = this.leaseDisplays.delete(lease);
       if (this.leaseDisplays.size > 0) {
+        if (hadLease && this.childStarted && this.child && !this.child.stdin.destroyed) {
+          const releaseTarget = releasedDisplay ?? displayId;
+          void this.inject(
+            [{ kind: 'release' }],
+            releaseTarget && this.displays.has(releaseTarget) ? releaseTarget : undefined,
+          );
+        }
         const target = displayId ?? releasedDisplay;
         if (target && ![...this.leaseDisplays.values()].includes(target)) {
           this.displays.delete(target);

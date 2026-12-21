@@ -1344,3 +1344,46 @@ it('blocks secondary lease start during pauseForPrivacy and restores surviving l
     query.mockRestore();
   }
 });
+
+it('releases held input when a controlling lease departs while another lease stays active', async () => {
+  const c = childProcess();
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => c.child.stdout.emit('data', Buffer.from('ready\n')));
+    return c.typed;
+  });
+  const displays = [
+    { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 1, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const query = vi.spyOn(screen, 'getAllDisplays').mockReturnValue(displays as any);
+  const host = new DesktopInputHost(vi.fn(), {
+    platform: 'darwin',
+    resolveBinary: async () => '/test/input',
+    spawn,
+  });
+  try {
+    await host.start('1', undefined, 'lease-1');
+    await host.start('2', undefined, 'lease-2');
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    host.input([{ kind: 'key', code: 'ShiftLeft', down: true }], undefined, '2');
+    await flush();
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+
+    host.stop('lease-2', '2');
+    await flush();
+    expect(c.child.stdin.write.mock.calls.at(-1)?.[0]).toBe('[{"kind":"release"}]\n');
+    c.child.stdout.emit('data', Buffer.from('ok\n'));
+    await flush();
+
+    const writesBeforeViewOnlyStop = c.child.stdin.write.mock.calls.length;
+    host.stop('view-only-lease', '2');
+    await flush();
+    expect(c.child.stdin.write).toHaveBeenCalledTimes(writesBeforeViewOnlyStop);
+  } finally {
+    host.stop();
+    c.exit();
+    query.mockRestore();
+  }
+});
