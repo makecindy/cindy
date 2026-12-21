@@ -1120,7 +1120,7 @@ import {
   getCindyVideoProviderRegistry,
   withCindyMediaBillingSession,
 } from '../mcp-integrations/cindyProxyMedia.js';
-import { getCindyProxySearchService } from '../mcp-integrations/cindyProxySearch.js';
+import { getCindyProxySearchService } from '../mcp-integrations/cindyProxySearch.desktop.js';
 import { normalizeImageParameters } from '../cindy-media/imageParameters.js';
 import { ImageChannelRegistry, decodeImageResponse } from './imageChannelRegistry.js';
 import { getCustomProvider } from '../maker-host/custom-provider-store.js';

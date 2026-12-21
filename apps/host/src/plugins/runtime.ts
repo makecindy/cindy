@@ -130,6 +130,7 @@ import { createHostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginOneshotTextPorts } from './pluginOneshotTextCore.js';
 import { pluginTaskSourceSessionId, type HostPluginCindyImagePorts } from './pluginCindyImageCore.js';
+import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 import type { HostPluginCindyVideoService } from './pluginCindyVideoCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
@@ -184,6 +185,7 @@ interface PluginRuntimeOptions {
   oneshotText?: Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'>;
   cindyImages?: HostPluginCindyImagePorts;
   cindyVideos?: HostPluginCindyVideoService;
+  cindySearch?: Omit<HostPluginCindySearchPorts, 'claims'>;
 }
 
 const DEFERRED_RESTART_CHECK_MS = 5_000;
@@ -754,6 +756,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       ...options.cindyVideos,
       holdCall: (id: string, callId: string, budgetMs: number) => dispatcher.holdCall(id, callId, budgetMs),
       releaseCall: (id: string, callId: string) => dispatcher.releaseCall(id, callId),
+    } } : {}),
+    ...(options.cindySearch ? { search: {
+      ...options.cindySearch,
+      claims: {
+        claim: (...call: Parameters<GhostPipeDispatcher['claimPendingCall']>) => dispatcher.claimPendingCall(...call),
+        settle: (...call: Parameters<GhostPipeDispatcher['settlePendingCallClaim']>) => dispatcher.settlePendingCallClaim(...call),
+      },
+      pendingCallSignal: (id: string, callId: string) => dispatcher.getPendingCallSignal(id, callId),
     } } : {}),
     log,
   });

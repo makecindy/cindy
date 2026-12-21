@@ -26,6 +26,7 @@ export interface TaskCopyHostOptions {
   deviceId?: string;
   remote?: string;
   taskLink?: () => unknown;
+  queue?: (raw: Database.Database, admission: NonNullable<Awaited<ReturnType<typeof admitHostProfile>>['admission']>) => object;
 }
 
 export async function taskCopyHost(context: TestContext, peer: object = {}, options: TaskCopyHostOptions = {}) {
@@ -95,7 +96,7 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
     agentGraph: { maker: { getSession: () => undefined } }, currentGateway: () => null, busy: new Set<string>(),
     captureWave4: owners.capture, currentDeviceId: deviceId,
     runtime: { state: 'ready', owner: owner.dataOwnerId }, profileDir: profile, admission: lease,
-    taskWriteAdmission: authority, assertHostIpcWritable: assertWritable, inputQueue: {
+    taskWriteAdmission: authority, assertHostIpcWritable: assertWritable, inputQueue: options.queue?.(raw, lease) ?? {
       profileHoldGeneration, isTurnRunning: (id: string) => services.busy.has(id), hasPendingQueuedWork: () => false,
       drainHistories: async () => {},
     },
@@ -119,5 +120,6 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
   const harness = { key: 'example:agent', availability: { state: 'available' } };
   context.mock.method(getPluginHarnessRegistry(), 'list', () => [harness]);
   const hold = () => { state.held = true; ++state.generation; };
-  return { root, profile, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner, confirmations, owners, busy: services.busy };
+  return { root, profile, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner, confirmations, owners, busy: services.busy,
+    maker: services.agentGraph.maker as { getSession(id: string): unknown } };
 }
