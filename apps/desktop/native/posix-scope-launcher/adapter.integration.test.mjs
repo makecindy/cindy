@@ -55,6 +55,7 @@ test('redirects output directly to the provided log descriptor', { timeout: 8000
     assert.equal(handle.child.stdout, null);
     assert.equal(handle.child.stderr, null);
     assert.deepEqual(await once(handle.child, 'exit'), [0, null]);
+    assert.equal(handle.scopeEmpty(), true);
     assert.equal(await stop(handle), true);
     assert.equal(readFileSync(file, 'utf8'), 'stdoutstderr');
   } finally {

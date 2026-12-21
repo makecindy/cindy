@@ -91,6 +91,34 @@ it('accepts output ending before a signal status and maps the signal', () => {
   expect(events).toEqual([['exit', null, 'SIGTERM'], ['close', null, 'SIGTERM']]);
 });
 
+it('publishes a final root status after control closure and observes release at exit', async () => {
+  const probe = vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(), { code: 'ESRCH' }); });
+  const { anchor, control, handle, events } = setup();
+  const owner = ownChildProcess(handle.child, { scopeEmpty: handle.scopeEmpty, terminate: handle.terminate });
+  control.emit('data', Buffer.from('spawn 4567\nexit 3 emp'));
+  control.emit('data', Buffer.from('ty\n'));
+  anchor.stdout.emit('end'); anchor.stderr.emit('end');
+  control.emit('end');
+  expect(events).toEqual([]);
+  expect(handle.scopeEmpty()).toBe(false);
+  expect(probe).not.toHaveBeenCalled();
+  control.emit('close');
+  expect(await owner.physicalCompletion).toEqual({ kind: 'exit', code: 3, signal: null });
+  expect(owner.treeConfirmed).toBe(true);
+  expect(probe).toHaveBeenCalledWith(-2345, 0);
+  expect(events).toEqual([['exit', 3, null], ['close', 3, null]]);
+});
+
+it('keeps ownership if a final signal status is followed by a visible group', () => {
+  const probe = vi.spyOn(process, 'kill').mockReturnValue(true);
+  const { control, handle, events } = setup();
+  control.emit('data', Buffer.from(`spawn 4567\nsignal ${constants.signals.SIGTERM} empty\n`));
+  control.emit('close');
+  expect(events).toEqual([['exit', null, 'SIGTERM']]);
+  expect(handle.scopeEmpty()).toBe(false);
+  expect(probe).toHaveBeenCalledWith(-2345, 0);
+});
+
 it('does not consider a live root empty and only probes with signal zero', () => {
   const kill = vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(), { code: 'ESRCH' }); });
   const { control, handle } = setup();

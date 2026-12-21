@@ -241,7 +241,7 @@ def main():
         subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', '-O2', str(HERE / 'launcher.c'), '-o', binary], check=True)
         pid, anchor, sock, out = generic_start(binary, ['/bin/sh', '-c', 'read x; echo "$x"; echo err >&2; test ! -e /dev/fd/3'], b'input\n')
         assert line(sock).startswith('spawn ')
-        assert line(sock) == 'exit 0'
+        assert line(sock) == 'exit 0 empty'
         output = b''
         while len(output) < len(b'input\nerr\n'):
             assert select.select([out], [], [], 5)[0]
@@ -256,7 +256,7 @@ def main():
         pid, anchor, sock, out = generic_start(binary, ['/bin/sh', '-c', 'exit 0'], close_stdin=True)
         spawn_line = line(sock)
         assert spawn_line.startswith('spawn '), spawn_line
-        assert line(sock) == 'exit 0'
+        assert line(sock) == 'exit 0 empty'
         assert os.WIFEXITED(wait_for(pid))
         sock.close()
         os.close(out)
@@ -269,7 +269,7 @@ def main():
 
         pid, anchor, sock, out = generic_start(binary, ['/bin/sh', '-c', 'kill -TERM $$'])
         assert line(sock).startswith('spawn ')
-        assert line(sock) == 'signal 15'
+        assert line(sock) == 'signal 15 empty'
         assert os.WIFEXITED(wait_for(pid))
         sock.close()
         os.close(out)
@@ -283,7 +283,7 @@ def main():
 
         pid, anchor, sock, out = generic_start(binary, ['/definitely-not-a-real-executable'])
         assert line(sock).startswith('exec-error ')
-        assert line(sock) == 'exit 127'
+        assert line(sock) == 'exit 127 empty'
         assert os.WIFEXITED(wait_for(pid))
         sock.close()
         os.close(out)

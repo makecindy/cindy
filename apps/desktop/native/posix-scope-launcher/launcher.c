@@ -27,6 +27,19 @@ static void send_line(const char *line) {
     }
 }
 
+static int group_empty(pid_t home) {
+    if (setpgid(0, home) == 0) {
+        int probe = kill(-getpid(), 0);
+        int probe_error = probe < 0 ? errno : 0;
+        if (probe_error == ESRCH) return 1;
+        if (setpgid(0, 0) < 0 || getpgrp() != getpid()) _exit(125);
+        if (probe_error && probe_error != EPERM) terminate_group();
+    } else if (getpgrp() != getpid()) {
+        _exit(125);
+    }
+    return 0;
+}
+
 static int run_anchor(void) {
     char line[96];
     char command[16];
@@ -121,25 +134,17 @@ int main(int argc, char **argv) {
             send_line(line);
             reported = 1;
         }
-        if (child != -1 && reaped && reported) {
-            if (WIFEXITED(status)) snprintf(line, sizeof(line), "exit %d\n", WEXITSTATUS(status));
-            else if (WIFSIGNALED(status)) snprintf(line, sizeof(line), "signal %d\n", WTERMSIG(status));
-            else terminate_group();
-            send_line(line);
-            reaped = 0;
-            child = -1;
-        }
-        if (child == -1) {
-            reaped = 1;
-            if (setpgid(0, home) == 0) {
-                int probe = kill(-getpid(), 0);
-                int probe_error = probe < 0 ? errno : 0;
-                if (setpgid(0, 0) < 0 || getpgrp() != getpid()) _exit(125);
-                if (probe_error == ESRCH) return 0;
-                if (probe_error && probe_error != EPERM) terminate_group();
-            } else if (getpgrp() != getpid()) {
-                _exit(125);
+        if (reaped && reported) {
+            int empty = group_empty(home);
+            if (child != -1) {
+                const char *suffix = empty ? " empty" : "";
+                if (WIFEXITED(status)) snprintf(line, sizeof(line), "exit %d%s\n", WEXITSTATUS(status), suffix);
+                else if (WIFSIGNALED(status)) snprintf(line, sizeof(line), "signal %d%s\n", WTERMSIG(status), suffix);
+                else terminate_group();
+                send_line(line);
+                child = -1;
             }
+            if (empty) return 0;
         }
         fds[1].fd = exec_open ? exec_pipe[0] : -1;
         n = poll(fds, 2, 100);

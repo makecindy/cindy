@@ -18,6 +18,8 @@ const signals = new Map<number, NodeJS.Signals>(
   Object.entries(constants.signals).map(([name, number]) => [number, name as NodeJS.Signals]),
 );
 
+type RootStatus = [number | null, NodeJS.Signals | null];
+
 export function spawnPosixScopedProcess(options: PosixScopedProcessOptions): SchedulerProcessHandle {
   const stdio = options.stdio ?? ['pipe', 'pipe', 'pipe'];
   if (stdio.length !== 3 || stdio.some(value => value !== 'pipe' && value !== 'ignore' && !(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0))) {
@@ -32,7 +34,8 @@ export function spawnPosixScopedProcess(options: PosixScopedProcessOptions): Sch
   });
   let pgid: number | undefined;
   let state: 'initial' | 'running' | 'not-executed' | 'exited' | 'unknown' = 'initial';
-  let result: [number | null, NodeJS.Signals | null] | undefined;
+  let result: RootStatus | undefined;
+  let exitOnControlClose: RootStatus | undefined;
   let unidentifiedErrorReported = false;
   let buffer = '';
   let outputClosed = 0;
@@ -66,10 +69,8 @@ export function spawnPosixScopedProcess(options: PosixScopedProcessOptions): Sch
     if (!stream) finish();
     else { stream.once('end', finish); stream.once('close', finish); }
   }
-  const reportUnknownExit = (): void => {
-    if (!controlClosed || result || state === 'not-executed') return;
-    state = 'unknown';
-    result = [null, null];
+  const reportExit = (status: RootStatus): void => {
+    result = status;
     if (!unidentifiedErrorReported) child.emit('exit', ...result);
     maybeClose();
   };
@@ -123,7 +124,7 @@ export function spawnPosixScopedProcess(options: PosixScopedProcessOptions): Sch
       return;
     }
     if (pgid === undefined && line !== 'error fork' && line !== 'error setpgid') { fail(new Error('Invalid launcher protocol')); return; }
-    const match = /^(spawn|exit|signal|exec-error) ([0-9]+)$/.exec(line);
+    const match = /^(spawn|exit|signal|exec-error) ([0-9]+)( empty)?$/.exec(line);
     if (line === 'error pipe' || line === 'error fcntl' || line === 'error fork' || (pgid === undefined && line === 'error setpgid')) {
       if (state !== 'initial') { fail(new Error('Invalid launcher protocol')); return; }
       preAnchorFailure = pgid === undefined;
@@ -134,7 +135,7 @@ export function spawnPosixScopedProcess(options: PosixScopedProcessOptions): Sch
       maybeClose();
       return;
     }
-    if (!match) { fail(new Error('Invalid launcher protocol')); return; }
+    if (!match || (match[3] && match[1] !== 'exit' && match[1] !== 'signal')) { fail(new Error('Invalid launcher protocol')); return; }
     const value = Number(match[2]);
     if (!Number.isSafeInteger(value)) { fail(new Error('Invalid launcher protocol')); return; }
     if (match[1] === 'spawn' && state === 'initial' && value > 1) {
@@ -152,9 +153,9 @@ export function spawnPosixScopedProcess(options: PosixScopedProcessOptions): Sch
       const signal = match[1] === 'signal' ? signals.get(value) : undefined;
       if ((match[1] === 'exit' && value > 255) || (match[1] === 'signal' && !signal)) { fail(new Error('Invalid launcher status')); return; }
       state = 'exited';
-      result = match[1] === 'exit' ? [value, null] : [null, signal!];
-      child.emit('exit', ...result);
-      maybeClose();
+      const status: RootStatus = match[1] === 'exit' ? [value, null] : [null, signal!];
+      if (match[3]) exitOnControlClose = status;
+      else reportExit(status);
     } else if (state !== 'not-executed' || (match[1] !== 'exit' && match[1] !== 'signal')) {
       fail(new Error('Invalid launcher protocol'));
     }
@@ -177,10 +178,14 @@ export function spawnPosixScopedProcess(options: PosixScopedProcessOptions): Sch
     }
   };
   control?.on('end', controlEnded);
-  control?.on('close', () => {
+  control?.once('close', () => {
     controlClosed = true;
     controlEnded();
-    reportUnknownExit();
+    if (exitOnControlClose) reportExit(exitOnControlClose);
+    else if (!result && state !== 'not-executed') {
+      state = 'unknown';
+      reportExit([null, null]);
+    }
   });
   anchor.on('exit', () => { outerExited = true; });
   anchor.on('error', error => {
