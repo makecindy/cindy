@@ -51,8 +51,6 @@ import {
   PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   REMOTE_AGENT_CHANNEL,
-  isProviderAccessDeniedError,
-  DeviceLinkError,
   parseProviderSharePeer,
   providerShareGuestPeer,
   scrubProviderShareLabel,
@@ -67,7 +65,7 @@ import {
   type ProviderShareOwnerState,
 } from '../../shared/providerShare.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId } from '../authManager.js';
-import { type ProviderShareInsights, parseProviderShareInsights, PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
+import type { ProviderShareInsights } from '../../shared/providerShareInsights.js';
 import {
   pluginEngineKeyFromProviderId,
 } from '../../shared/pluginEngines.js';
@@ -103,7 +101,6 @@ import { captureProviderManagementScope } from '../provider-group/managementScop
 import { readProviderManagementShares } from '../provider-group/managementClient.js';
 import type { ProviderShareManagementCommand } from '../../shared/providerManagement.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import {
   abortProviderShareReshareRuns,
   getControllerDisplayName,
@@ -127,7 +124,6 @@ import {
   leaveProviderShare,
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
-  parseProviderShareAgentDeviceId,
   refreshReceivedShares,
   resolveRemoteAgentTargetWhenReady,
   sendProviderShareRequest,
@@ -147,6 +143,7 @@ import {
   isProviderShareCredentialConsentSkipped,
 } from './providerShareGuestPrefs.js';
 import { parseProviderShareGuestRequestCommand } from './providerShareGuestRequestCore.js';
+import { createProviderShareGuestReads, parseProviderShareGuestReadCommand } from './providerShareGuestReadCore.js';
 import {
   applyLocalLinkRevocation,
   applyLocalMemberChange,
@@ -702,8 +699,7 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       if (!isShareableProviderId(value.providerId)) throwIpcError('INVALID_PARAMS', 'Invalid providerId');
       return { action: value.action, providerId: value.providerId };
     case 'insights':
-      if (typeof value.includeUsage !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid insights scope');
-      return { action: 'insights', shareId: text(value.shareId, 'shareId', 128), includeUsage: value.includeUsage };
+      return parseProviderShareGuestReadCommand(value);
     case 'get-run-limits':
     case 'reset-run-limits':
     case 'set-run-limits':
@@ -736,25 +732,10 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
     }
     case 'reshare-decide':
       return parseProviderShareReshareDecideCommand(value);
-    case 'retry-model-catalog': {
-      const agentDeviceId = text(value.agentDeviceId, 'agentDeviceId', 128);
-      if (!parseProviderShareAgentDeviceId(agentDeviceId)) throwIpcError('INVALID_PARAMS', 'Invalid shared provider');
-      return { action: value.action, agentDeviceId };
-    }
+    case 'retry-model-catalog':
     case 'received':
-      return { action: 'received' };
-    case 'received-snapshot': {
-      if (value.favoriteRecovery === undefined) return { action: 'received-snapshot' };
-      const recovery = value.favoriteRecovery as Record<string, unknown> | null;
-      if (!recovery || !isDataOwnerPushStamp(recovery.ownerStamp) || !Array.isArray(recovery.regions) ||
-          recovery.regions.length > 2 || !recovery.regions.every((region) => region === 'cn' || region === 'global'))
-        throwIpcError('INVALID_PARAMS', 'Invalid favorite recovery');
-      const revision = recovery.cleanedLeftMemberRevision;
-      if (revision !== undefined && (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1))
-        throwIpcError('INVALID_PARAMS', 'Invalid favorite cleanup receipt');
-      return { action: 'received-snapshot', favoriteRecovery: { ownerStamp: recovery.ownerStamp, regions: recovery.regions,
-        ...(revision !== undefined ? { cleanedLeftMemberRevision: revision } : {}) } };
-    }
+    case 'received-snapshot':
+      return parseProviderShareGuestReadCommand(value);
     case 'preview':
     case 'send-request':
     case 'get-request':
@@ -766,6 +747,18 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       throwIpcError('INVALID_PARAMS', 'Unknown command');
   }
 }
+
+const guestReads = createProviderShareGuestReads({
+  running: () => running,
+  findReceivedShare: shareId => findReceivedShare(shareId),
+  accessEpoch: shareId => providerShareAccessEpoch(shareId),
+  invoke: () => shareInvoke,
+  received: () => getReceivedShares(),
+  refresh: reason => refreshReceivedShares(reason),
+  snapshot: recovery => getReceivedSharesSnapshot(recovery),
+  changeSequence: () => providerShareReceivedChangeSequence(),
+  resolveWhenReady: (agentDeviceId, options) => resolveRemoteAgentTargetWhenReady(agentDeviceId, options),
+});
 
 const ownerViews = createProviderShareOwnerViews({
   running: () => running,
@@ -852,18 +845,6 @@ async function createLink(
   void refreshProviderShareHost('link');
   const link = providerShareLinkFor(created.invitation);
   return { link, expiresAt: created.expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
-}
-
-function insightsFailureCode(error: { code: unknown; message?: string }): IpcErrorCode {
-  const code = typeof error.code === 'string' ? error.code : '';
-  return code === 'CHANNEL_NOT_ALLOWED' ? 'UNSUPPORTED_CAPABILITY'
-    : code === 'BACKPRESSURE' ? 'DEVICE_LINK_BUSY'
-    : code === 'DEVICE_UNRESPONSIVE' ? 'DEVICE_LINK_DEVICE_UNRESPONSIVE'
-    : code === 'DEVICE_OFFLINE' ? 'DEVICE_LINK_DEVICE_OFFLINE'
-    : code === 'INVOKE_TIMEOUT' ? 'DEVICE_LINK_TIMEOUT'
-    : ['NOT_CONNECTED', 'LINK_NOT_OPEN', 'PEER_RESET'].includes(code) ? 'DEVICE_LINK_NOT_CONNECTED'
-    : isProviderAccessDeniedError(error) || code === 'REMOTE_DISABLED' ? 'PERMISSION_DENIED'
-    : 'DEVICE_LINK_UNAVAILABLE';
 }
 
 function requireCompleteProviderShareSnapshot() {
@@ -989,38 +970,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     }
     case 'quota-account':
       return readProviderShareQuotaAccountResult(command.providerId);
-    case 'insights': {
-      const assertOwner = captureProviderManagementScope();
-      const share = findReceivedShare(command.shareId);
-      const revision = providerShareAccessEpoch(command.shareId);
-      if (!share || share.status !== 'active') throwIpcError('PERMISSION_DENIED', 'Provider share is not available');
-      if (!shareInvoke) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share connection is not ready');
-      const assertShare = () => {
-        assertOwner();
-        const latest = findReceivedShare(command.shareId);
-        if (providerShareAccessEpoch(command.shareId) !== revision || !latest || latest.memberId !== share.memberId || latest.status !== 'active') {
-          throwIpcError('PERMISSION_DENIED', 'Provider share changed');
-        }
-      };
-      const response = await shareInvoke(`share:${command.shareId}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [{ version: 1, includeUsage: command.includeUsage }], { preSend: assertShare })
-        .catch(error => {
-          assertShare();
-          if (error instanceof DeviceLinkError
-            || (error instanceof Error && 'code' in error && error.code === 'DEVICE_UNRESPONSIVE')) {
-            throwIpcError(insightsFailureCode(error), 'Provider share insights are not available');
-          }
-          throw error;
-        });
-      assertShare();
-      if (!response.ok) {
-        throwIpcError(insightsFailureCode(response.error), 'Provider share insights are not available');
-      }
-      const result = parseProviderShareInsights(response.result);
-      if (!result || (command.includeUsage && result.status.usage === 'not-requested') || (!command.includeUsage && (result.usage !== null || !['disabled', 'not-requested'].includes(result.status.usage)))) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'Provider share insights require an update');
-      }
-      return result;
-    }
+    case 'insights':
+      return guestReads.execute(command, captureProviderManagementScope());
     case 'get-run-limits':
     case 'set-run-limits':
     case 'reset-run-limits':
@@ -1081,17 +1032,10 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'reshare-decide': {
       return executeProviderShareReshareDecideCommand(command, reshareDecidePorts, assertCurrent);
     }
-    case 'retry-model-catalog': {
-      const previousSequence = providerShareReceivedChangeSequence();
-      await resolveRemoteAgentTargetWhenReady(command.agentDeviceId, { retryDirectory: true });
-      const receivedChangeSequence = providerShareReceivedChangeSequence();
-      return previousSequence === receivedChangeSequence ? { ok: true } : { ok: true, receivedChangeSequence };
-    }
+    case 'retry-model-catalog':
     case 'received':
-      if (running) void refreshReceivedShares('ui');
-      return getReceivedShares();
     case 'received-snapshot':
-      return getReceivedSharesSnapshot(command.favoriteRecovery);
+      return guestReads.execute(command, assertCurrent);
     case 'preview':
       return previewProviderShare(command.link);
     case 'send-request':
