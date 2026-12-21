@@ -16,6 +16,7 @@ import type { Wave4Scope } from './runtimeOwners.js';
 import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
+import { assertUnbound, checkMoveSource, finishPeerMove, moveRevision, readMoveBindings } from './taskMoveCore.js';
 import { assertCopyableSource, assertTextOnly } from './taskSnapshotCore.js';
 import { openTaskProject } from './taskWorkspaceCore.js';
 
@@ -39,6 +40,15 @@ function peerUnavailable(error: unknown) {
 
 function denied(): never { throw new Error('MIGRATION_ACCESS_REVOKED'); }
 function unsupported(): never { throw new Error('MIGRATION_UNSUPPORTED'); }
+function changed(): never { throw new Error('MIGRATION_WORKSPACE_CHANGED'); }
+
+function errorCode(error: unknown) {
+  return (error instanceof Error && /^MIGRATION_[A-Z_]+/.exec(error.message)?.[0]) || 'MIGRATION_UNSUPPORTED';
+}
+
+function sentReceive(record: OutgoingCopy & Pick<PendingCopy, 'peerCleanup'>) {
+  return !!record.move && (!record.peerCleanup || !Array.isArray(record.peerCleanup.files));
+}
 
 function directory(dir: string) {
   const info = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
@@ -57,7 +67,7 @@ function fileIdentity(file: string) {
 function snapshot(deviceId: string, record: OutgoingCopy): TaskMigrationView {
   return {
     supported: true, deviceId, stage: record.stage, targetDeviceId: record.targetDeviceId, targetSessionId: record.targetSessionId,
-    ...(record.error && { error: record.error }),
+    ...(record.move && { moving: true }), ...(record.error && { error: record.error }),
   };
 }
 
@@ -133,10 +143,10 @@ export function createTaskCopySource(input: {
         if (!link() || !source.version) return { ...local, copyEstimate: true };
         return { ...local, copyEstimate: true, agents: acpProviders.length ? ['acp'] : [], acpProviders };
       }
-      if (action.action === 'start' && (action.move || action.targetProject || action.targetDeviceId === source.device ||
+      if (action.action === 'start' && (action.move?.whenRunning || action.targetProject || action.targetDeviceId === source.device ||
           !source.version)) unsupported();
       if (action.action !== 'estimate' && action.action !== 'status' && action.action !== 'cancel' &&
-          action.action !== 'retry' && action.action !== 'start') unsupported();
+          action.action !== 'retry' && action.action !== 'start' && action.action !== 'move-info') unsupported();
       const id = action.sessionId;
       const observation = observed.get(document);
       if (action.action !== 'estimate') observed.delete(document);
@@ -182,7 +192,9 @@ export function createTaskCopySource(input: {
           return null;
         }
         const record = journal.read(id) as PendingCopy | null;
-        if (record?.kind !== 'outgoing' || record.sourceDeviceId !== source.device || record.move || record.workers ||
+        if (record?.kind !== 'outgoing' || record.sourceDeviceId !== source.device || record.workers ||
+            (record.move ? record.move !== true || typeof record.autoContinue !== 'boolean' ||
+              (record.stage === 'complete') !== !!record.finalized : record.finalized || record.peerMove) ||
             record.targetDeviceId === source.device || isSharedTaskPeer(record.targetDeviceId) ||
             record.workingDir !== members[0].workingDir || fileIdentity(file) !== revision) denied();
         const outgoing = path.join(root, 'outgoing');
@@ -190,13 +202,39 @@ export function createTaskCopySource(input: {
         const transferring = record.stage === 'transferring' && !staged && !source.busy(id) && !!link();
         return { record, revision, transferring, finished: record.stage === 'complete' || record.stage === 'cancelled' };
       }
+      const finishMove = (saved: OutgoingCopy, guard: () => void) => finishPeerMove(saved, db.client, guard);
+
+      if (action.action === 'move-info') {
+        const running = source.busy(id);
+        const bindings = await readMoveBindings(db.client, id, check);
+        let blocked: string | undefined;
+        try {
+          assertCopyableSource(members[0], source.version);
+          const prior = read();
+          if (prior?.record.move && prior.record.stage === 'complete') throw new Error('MIGRATION_TASK_MOVED');
+          if (!link()) throw new Error('MIGRATION_HOST_NOT_READY');
+          checkMoveSource(members[0]);
+          openTaskProject(members[0].workingDir, source.profile, false, check);
+          await assertTextOnly(db.client, id, check);
+          if (bindings.length) throw new Error('MIGRATION_TASK_BOUND');
+          if (running) throw new Error('MIGRATION_TASK_RUNNING');
+        } catch (error) {
+          check();
+          blocked = errorCode(error);
+        }
+        await recheck();
+        return { ...local, moveInfo: { running, bindings, ...(blocked && { blocked }) } };
+      }
 
       if (action.action === 'start') {
         const target = action.targetDeviceId;
         const member = members[0];
+        const { move } = action;
         assertCopyableSource(member, source.version);
+        if (move) checkMoveSource(member);
         openTaskProject(member.workingDir, source.profile, false, check);
         await assertTextOnly(db.client, id, check);
+        if (move) await assertUnbound(db.client, id, check);
         const caps = await remoteCaps(target);
         check();
         if (!member.providerId || !caps.agents?.includes('acp') || !caps.acpProviders?.includes(member.providerId)) unsupported();
@@ -204,12 +242,14 @@ export function createTaskCopySource(input: {
         const record: OutgoingCopy = {
           kind: 'outgoing', id: copyId, sessionId: id, workingDir: member.workingDir,
           sourceDeviceId: source.device, targetDeviceId: target, targetSessionId: copyId, targetProject: null, stage: 'transferring',
+          ...(move && { move: true, autoContinue: move.autoContinue }),
         };
         const authority = captureTaskSettlement(record, link);
         settlement = authority;
         authority.writable();
         const prior = read();
         if (prior && !prior.finished) throw new Error('MIGRATION_ALREADY_STARTED');
+        if (prior?.record.move && prior.record.stage === 'complete') throw new Error('MIGRATION_TASK_MOVED');
         let original = prior?.revision;
         let expected: OutgoingCopy | undefined = prior?.record;
         const version = source.version ?? unsupported();
@@ -228,14 +268,25 @@ export function createTaskCopySource(input: {
               if (source.busy(id) || fileIdentity(file + '.bak') || fileIdentity(file) !== original ||
                   !isDeepStrictEqual(original ? journal.read(id) : null, expected ?? null))
                 throw new Error('MIGRATION_ALREADY_STARTED');
+              if (move) checkMoveSource(member);
+            };
+            const settled = async () => {
+              await recheck();
+              if (move) await assertUnbound(db.client, id, exact);
+              exact();
             };
             const idle = async () => {
-              await recheck();
-              exact();
+              if (move && record.peerMove && await moveRevision(db.client, source.profile, member, exact, record.id) !== record.peerMove)
+                changed();
+              await settled();
             };
             exact();
             await source.drain();
-            await idle();
+            await settled();
+            if (move) {
+              record.peerMove = await moveRevision(db.client, source.profile, member, exact, record.id);
+              await settled();
+            }
             const publish = (next: OutgoingCopy) => {
               exact();
               journal.save(next, exact);
@@ -247,7 +298,9 @@ export function createTaskCopySource(input: {
             const result = await sendTaskCopy({
               owner, member, root, profile: source.profile, version, db: db.client,
               signal: grant.signal, settlement: authority, check: exact, recheck: idle, record, publish,
-              settle: pending => settleTaskCopy({ owner, record: pending, settlement: authority, cancel: false, signal: grant.signal, check: exact, publish }),
+              settle: pending => settleTaskCopy({
+                owner, record: pending, settlement: authority, cancel: false, signal: grant.signal, check: exact, publish, finishMove,
+              }),
             });
             publish(result);
             return snapshot(source.device, result);
@@ -278,7 +331,7 @@ export function createTaskCopySource(input: {
           throw new Error('MIGRATION_CANNOT_CANCEL');
         return found.record;
       }
-      const peerGone = (error: unknown) => action.action === 'cancel' && peerUnavailable(error);
+      const peerGone = (error: unknown) => action.action === 'cancel' && peerUnavailable(error) && !sentReceive(expected);
       let authority: TaskSettlement | undefined;
       try {
         authority = captureTaskSettlement(pending(), link);
@@ -318,7 +371,16 @@ export function createTaskCopySource(input: {
             result = await settleTaskCopy({
               owner, record: pending(), settlement: peer, cancel: action.action === 'cancel', retry: action.action === 'retry',
               signal: grant.signal,
-              check: pending, publish,
+              check: pending, publish, finishMove,
+              beforeResend: expected.move ? async () => {
+                const member = members[0];
+                if (await moveRevision(db.client, source.profile, member, pending, expected.id) !== expected.peerMove) changed();
+                await recheck();
+                await assertUnbound(db.client, id, pending);
+                checkMoveSource(member);
+                if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
+                guard();
+              } : undefined,
             });
           } catch (error) {
             if (!peerGone(error)) throw error;

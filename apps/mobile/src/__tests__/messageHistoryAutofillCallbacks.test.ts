@@ -37,6 +37,7 @@ function fixture() {
     queuedLoadEarlierRef: { current: false },
     userScrollForOlderRef: { current: false },
     listRevealed: true,
+    detachedReading: false,
     initialHistoryAutofillRemainingRef: { current: 3 },
     regroupedHistoryContinuationRef: { current: false },
     firstItemKey: 'local-notice',
@@ -44,6 +45,9 @@ function fixture() {
     lastAutoLoadEarlierKeyRef: { current: null as string | null },
     listRef: { current: { getState: () => ({ isAtEnd: true, isAtStart: true, isNearStart: true }) } },
     loadEarlierAction: { visible: true, disabled: false },
+    reopeningAnchorRef: { current: null as { source?: string } | null },
+    programmaticScrollInFlightRef: { current: false },
+    focusedItemKeyRef: { current: null as string | null },
     shouldAutoLoadEarlier,
     requestLoadEarlier,
   };
@@ -69,6 +73,35 @@ describe('history autofill production callback', () => {
     attempt();
     expect(requestLoadEarlier).toHaveBeenCalledTimes(1);
   });
+  it('leaves a detached reading window alone until the user scrolls toward older messages', () => {
+    const { bindings, attempt, requestLoadEarlier } = fixture();
+    bindings.detachedReading = true;
+    attempt();
+    expect(requestLoadEarlier).not.toHaveBeenCalled();
+    expect(bindings.initialHistoryAutofillRemainingRef.current).toBe(3);
+    bindings.userScrollForOlderRef.current = true;
+    attempt();
+    expect(requestLoadEarlier).toHaveBeenCalledOnce();
+  });
+
+  it('defers automatic load-earlier while a focus jump or focus anchor calibration is active', () => {
+    const { bindings, attempt, requestLoadEarlier } = fixture();
+    bindings.userScrollForOlderRef.current = true;
+    bindings.reopeningAnchorRef.current = { source: 'focus' };
+    attempt();
+    expect(requestLoadEarlier).not.toHaveBeenCalled();
+
+    bindings.reopeningAnchorRef.current = null;
+    bindings.programmaticScrollInFlightRef.current = true;
+    bindings.focusedItemKeyRef.current = 'target-q';
+    attempt();
+    expect(requestLoadEarlier).not.toHaveBeenCalled();
+
+    bindings.programmaticScrollInFlightRef.current = false;
+    attempt();
+    expect(requestLoadEarlier).toHaveBeenCalledOnce();
+  });
+
   it('continues through host pages behind an unchanged first rendered row, within the cold-open budget', () => {
     const { bindings, attempt, requestLoadEarlier } = fixture();
     attempt();

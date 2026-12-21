@@ -146,7 +146,6 @@ export function useConversationSearch({
     }
 
     setStatus('searching');
-    setResults([]);
     const seq = ++requestSeq.current;
     const isCurrent = () => seq === requestSeq.current;
     const publishResults = (page: ConversationSearchResponse) => {

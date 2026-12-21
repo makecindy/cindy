@@ -208,6 +208,7 @@ export interface CommitShareImportRuntimeScope {
     availableAcpProviders?: ReadonlySet<string>;
     beforeCommit?: () => void;
     peerCopy?: {
+      dividerId?: string;
       sourceSessionId: string;
       prepare(messageId: string, provider: string): void;
     };
@@ -1672,6 +1673,22 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           if (peerCopy) {
             if (conflictExisting.length || !leadSessionRow.providerId || !dbMessages[0]?.id)
               throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
+            if (peerCopy.dividerId) {
+              const clientId = `task-move:${newId}:in`;
+              if (dbMessages.some((row) => row.clientId === clientId))
+                throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_ID_CONFLICT');
+              dbMessages.push({
+                id: peerCopy.dividerId,
+                clientId,
+                role: 'assistant',
+                content: JSON.stringify(''),
+                agentMeta: JSON.stringify({ taskMove: { direction: 'in', from: '', to: '' } }),
+                toolUseId: null,
+                agentKind: 'acp',
+                createdAt: dbMessages.reduce((max, row) => Math.max(max, row.createdAt + 1), Date.now()),
+                rewindAt: null,
+              });
+            }
             peerCopy.prepare(dbMessages[0].id, leadSessionRow.providerId);
           }
           runtimeScope.migration?.beforeCommit?.();
