@@ -228,7 +228,9 @@ export class HybridAsrProvider implements AsrProvider {
     if (token !== this.runToken || this.stopped) return;
 
     const cloudMayBeBehind = this.cloudLatest?.type === 'partial' || this.cloudLatest === priorCloud;
-    if (this.cloudFailed || cloudOutcome !== 'ok' || !this.cloudLatest
+    const localMayCatchUp = this.preferLocalFinalOnSlowStart && this.cloudLatest?.type === 'partial'
+      && (!this.localLatest || isTranscriptPrefix(this.localLatest, this.cloudLatest));
+    if (this.cloudFailed || cloudOutcome !== 'ok' || !this.cloudLatest || localMayCatchUp
       || (cloudMayBeBehind && cloudBehindLocal(this.cloudLatest, this.localLatest))) {
       await localFlush;
       if (token !== this.runToken || this.stopped) return;
