@@ -4,12 +4,16 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isProviderVideoApi, type AgentKind, type MediaCapability } from '@cindy/model-providers';
 import type { CindyMediaToolRequest } from 'cindy-tools';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import type {
   MediaAsyncPollGuide,
+  MediaErrorRule,
   MediaInvocationBinding,
+  MediaLocalMediaInput,
   MediaMultipartFileGuide,
   PreparedMediaInvocationGuide,
   MediaResultExtractor,
+  MediaResultFilter,
   MediaResultKind,
   ResolvedMediaInvocationGuide,
 } from '../../shared/mediaInvocation.js';
@@ -151,6 +155,13 @@ class MediaInvocationError extends Error {
   ) {
     super(message);
     this.name = 'MediaInvocationError';
+  }
+}
+
+class MediaUpstreamFailure extends MediaInvocationError {
+  constructor(code: 'UPSTREAM_REJECTED' | 'UPSTREAM_TASK_FAILED', message: string, httpStatus: number, readonly payload: unknown) {
+    super(code, message, false, httpStatus);
+    this.name = 'MediaUpstreamFailure';
   }
 }
 
@@ -329,7 +340,8 @@ async function resolveInvocationConnection(invocation: StoredMediaInvocation): P
     beforeSubmit: () => {
       const current = resolveProviderMediaModel(binding.providerId, invocation.modelId, invocation.capability);
       if (!current || (binding.sourceAgent &&
-          !(current.sourceAgents ?? (current.sourceAgent ? [current.sourceAgent] : [])).includes(binding.sourceAgent))) {
+          !(current.sourceAgents ?? (current.sourceAgent ? [current.sourceAgent] : [])).includes(binding.sourceAgent)) ||
+          ('guideProtocol' in binding && binding.guideProtocol !== undefined && current.guideProtocol !== binding.guideProtocol)) {
         throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用或不再支持本次能力，本次生成未发出');
       }
     },
@@ -400,6 +412,28 @@ async function readBoundedResponse(response: Response, maxBytes: number): Promis
   );
 }
 
+function redactProviderMessage(message: string, managedHeaders: Record<string, string>): string {
+  let redacted = message;
+  const credentials = Object.values(managedHeaders)
+    .flatMap((value) => [value, value.replace(/^Bearer\s+/i, '')])
+    .filter(Boolean).sort((a, b) => b.length - a.length);
+  for (const credential of credentials) redacted = redacted.replaceAll(credential, '[已脱敏凭证]');
+  return replaceInlineBase64DataUrls(
+    redacted,
+    {
+      caseInsensitive: true,
+      headerPattern: /^[^\s,]{1,128}$/,
+      maxHeaderLength: 128,
+      payloadMode: 'loose-whitespace',
+    },
+    () => '[已脱敏 data URL]',
+  )
+    .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, '[已脱敏 URL]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}\b/gi, 'Bearer [已脱敏]')
+    .replace(/\b[A-Za-z0-9+/_-]{80,}={0,2}\b/g, '[已脱敏长值]')
+    .slice(0, 500);
+}
+
 function providerErrorMessage(buffer: Buffer, managedHeaders: Record<string, string>): string {
   const text = buffer.toString('utf8').slice(0, 2_000);
   try {
@@ -410,28 +444,51 @@ function providerErrorMessage(buffer: Buffer, managedHeaders: Record<string, str
     };
     const message = value.error?.message ?? value.message ?? value.msg;
     if (typeof message !== 'string' || !message.trim()) return '上游拒绝请求';
-    let redacted = message;
-    const credentials = Object.values(managedHeaders)
-      .flatMap((value) => [value, value.replace(/^Bearer\s+/i, '')])
-      .filter(Boolean).sort((a, b) => b.length - a.length);
-    for (const credential of credentials) redacted = redacted.replaceAll(credential, '[已脱敏凭证]');
-    return replaceInlineBase64DataUrls(
-      redacted,
-      {
-        caseInsensitive: true,
-        headerPattern: /^[^\s,]{1,128}$/,
-        maxHeaderLength: 128,
-        payloadMode: 'loose-whitespace',
-      },
-      () => '[已脱敏 data URL]',
-    )
-      .replace(/\bhttps?:\/\/[^\s"'<>]+/gi, '[已脱敏 URL]')
-      .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}\b/gi, 'Bearer [已脱敏]')
-      .replace(/\b[A-Za-z0-9+/_-]{80,}={0,2}\b/g, '[已脱敏长值]')
-      .slice(0, 500);
+    return redactProviderMessage(message, managedHeaders);
   } catch {
     return '上游拒绝请求';
   }
+}
+
+function valueAtObjectPath(value: unknown, path: readonly string[]): unknown {
+  let cursor = value;
+  for (const segment of path) {
+    if (!cursor || typeof cursor !== 'object' || !Object.hasOwn(cursor, segment)) return undefined;
+    cursor = (cursor as Record<string, unknown>)[segment];
+  }
+  return cursor;
+}
+
+function isScalarValue(value: unknown): value is string | number | boolean {
+  return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean';
+}
+
+function matchErrorRule(
+  rule: MediaErrorRule,
+  status: number,
+  buffer: Buffer,
+  managedHeaders: Record<string, string>,
+): { payload: unknown; message: string } | null {
+  const statusMatches = rule.status ? rule.status.includes(status) : status >= 200 && status < 300;
+  if (!statusMatches) return null;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(buffer.toString('utf8')) as unknown;
+  } catch {
+    return null;
+  }
+  const value = valueAtObjectPath(payload, rule.path);
+  const matched = rule.missing === true
+    ? value === undefined
+    : rule.equals !== undefined
+      ? isScalarValue(value) && String(value) === String(rule.equals)
+      : rule.notEquals !== undefined && isScalarValue(value) && String(value) !== String(rule.notEquals);
+  if (!matched) return null;
+  const declared = rule.messagePath ? valueAtObjectPath(payload, rule.messagePath) : undefined;
+  const message = isScalarValue(declared) && String(declared).trim()
+    ? redactProviderMessage(String(declared), managedHeaders)
+    : providerErrorMessage(buffer, managedHeaders);
+  return { payload, message };
 }
 
 function multipartRequestBody(
@@ -518,6 +575,7 @@ async function dispatchRequest(input: {
   timeoutMs: number;
   maxResponseBytes: number;
   operation: 'submit' | 'poll';
+  errorRule?: MediaErrorRule;
   recordBilling?(response: Response): Promise<void>;
   authRetried?: boolean;
 }): Promise<unknown> {
@@ -602,6 +660,12 @@ async function dispatchRequest(input: {
     }
     const buffer = body.value;
     if (input.operation === 'poll') input.connection.assertCurrent?.();
+    const terminal = input.errorRule ? matchErrorRule(input.errorRule, response.status, buffer, managedHeaders) : null;
+    if (terminal) {
+      throw input.operation === 'poll'
+        ? new MediaUpstreamFailure('UPSTREAM_TASK_FAILED', `上游媒体任务失败（HTTP ${response.status}）：${terminal.message}`, response.status, terminal.payload)
+        : new MediaUpstreamFailure('UPSTREAM_REJECTED', `上游返回 HTTP ${response.status}: ${terminal.message}`, response.status, terminal.payload);
+    }
     if (!response.ok) {
       if (input.providerId === 'xd' && input.operation === 'submit' && input.method === 'POST'
         && input.capability.startsWith('video.') && isVideoBudgetExceeded(response.status, buffer)) {
@@ -708,9 +772,18 @@ function setObjectPath(
   }
 }
 
-function valuesAtPath(value: unknown, path: readonly string[]): unknown[] {
+function matchesResultFilters(value: unknown, filters: readonly MediaResultFilter[]): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return filters.every(({ field, equals, startsWith }) => {
+    const candidate = Object.hasOwn(value, field) ? (value as Record<string, unknown>)[field] : undefined;
+    return typeof candidate === 'string' &&
+      (equals !== undefined ? candidate === equals : startsWith !== undefined && candidate.startsWith(startsWith));
+  });
+}
+
+function valuesAtPath(value: unknown, path: readonly string[], filters: readonly MediaResultFilter[] = []): unknown[] {
   let values = [value];
-  for (const segment of path) {
+  for (const [index, segment] of path.entries()) {
     const next: unknown[] = [];
     for (const candidate of values) {
       if (segment === '*') {
@@ -723,15 +796,29 @@ function valuesAtPath(value: unknown, path: readonly string[]): unknown[] {
         if (child !== undefined) next.push(child);
       }
     }
-    values = next;
+    const predicates = segment === '*' ? filters.filter((filter) => filter.at === index) : [];
+    values = predicates.length ? next.filter((item) => matchesResultFilters(item, predicates)) : next;
   }
   return values;
 }
 
-async function localMediaDataUrl(
+function taskIdFrom(values: readonly unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.length > 0) return value;
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+  }
+  return undefined;
+}
+
+function upstreamStatus(value: unknown): string {
+  if (typeof value === 'string') return value;
+  return (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean' ? String(value) : '';
+}
+
+async function readLocalMediaRef(
   ref: string,
   state: { localInputs: number; localBytes: number },
-): Promise<string | null> {
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
   let buffer: Buffer;
   let mimeType: string;
   if (ref.startsWith('cindy-media://')) {
@@ -764,13 +851,32 @@ async function localMediaDataUrl(
       `本地参考媒体必须是 ${MAX_LOCAL_MEDIA_INPUT_BYTES} 字节以内的受支持文件`,
     );
   }
-  return `data:${mimeType};base64,${buffer.toString('base64')}`;
+  return { buffer, mimeType };
+}
+
+async function localMediaDataUrl(
+  ref: string,
+  state: { localInputs: number; localBytes: number },
+): Promise<string | null> {
+  const local = await readLocalMediaRef(ref, state);
+  return local ? `data:${local.mimeType};base64,${local.buffer.toString('base64')}` : null;
+}
+
+function isLocalMediaRef(value: unknown): value is string {
+  return typeof value === 'string' && (value.startsWith('cindy-media://') || value.startsWith('xdt-image://'));
+}
+
+function localMediaRuleFor(rules: readonly MediaLocalMediaInput[], path: readonly string[]): MediaLocalMediaInput | undefined {
+  return rules.find((rule) => rule.path.length === path.length &&
+    rule.path.every((segment, index) => segment === '*' || segment === path[index]));
 }
 
 async function expandLocalMediaRefs(
   value: unknown,
   state: { nodes: number; localInputs: number; localBytes: number },
   depth = 0,
+  rules: readonly MediaLocalMediaInput[] = [],
+  path: readonly string[] = [],
 ): Promise<unknown> {
   state.nodes += 1;
   if (depth > 24 || state.nodes > 10_000) {
@@ -779,17 +885,33 @@ async function expandLocalMediaRefs(
   if (typeof value === 'string') return (await localMediaDataUrl(value, state)) ?? value;
   if (Array.isArray(value)) {
     const output: unknown[] = [];
-    for (const item of value) output.push(await expandLocalMediaRefs(item, state, depth + 1));
+    for (const [index, item] of value.entries()) {
+      const itemPath = [...path, String(index)];
+      if (isLocalMediaRef(item) && localMediaRuleFor(rules, itemPath)) {
+        throw new MediaInvocationError('REQUEST_INVALID', `本地参考媒体 ${itemPath.join('.')} 必须放在对象字段中`);
+      }
+      output.push(await expandLocalMediaRefs(item, state, depth + 1, rules, itemPath));
+    }
     return output;
   }
   if (value && typeof value === 'object') {
     const output: Record<string, unknown> = {};
+    const mimeTypes: Array<[string, string]> = [];
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
       if (FORBIDDEN_PATH_SEGMENTS.has(key)) {
         throw new MediaInvocationError('REQUEST_INVALID', `请求 body 包含非法字段 ${key}`);
       }
-      output[key] = await expandLocalMediaRefs(child, state, depth + 1);
+      const childPath = [...path, key];
+      const rule = isLocalMediaRef(child) ? localMediaRuleFor(rules, childPath) : undefined;
+      const local = rule ? await readLocalMediaRef(child as string, state) : null;
+      if (rule && local) {
+        output[key] = local.buffer.toString('base64');
+        if (rule.mimeTypeField) mimeTypes.push([rule.mimeTypeField, local.mimeType]);
+        continue;
+      }
+      output[key] = await expandLocalMediaRefs(child, state, depth + 1, rules, childPath);
     }
+    for (const [field, mimeType] of mimeTypes) output[field] = mimeType;
     return output;
   }
   return value;
@@ -799,7 +921,8 @@ async function prepareRequestBody(
   body: Record<string, unknown>,
   guide: PreparedMediaInvocationGuide,
 ): Promise<Record<string, unknown>> {
-  const expanded = await expandLocalMediaRefs(body, { nodes: 0, localInputs: 0, localBytes: 0 });
+  const expanded = await expandLocalMediaRefs(body, { nodes: 0, localInputs: 0, localBytes: 0 }, 0,
+    guide.request.localMedia ?? []);
   if (!expanded || typeof expanded !== 'object' || Array.isArray(expanded)) {
     throw new MediaInvocationError('REQUEST_INVALID', '请求 body 必须是 JSON 对象');
   }
@@ -962,6 +1085,28 @@ async function mediaBytes(
       await downloaded.dispose();
       throw error;
     }
+  } else if (extractor.encoding === 'hex') {
+    const encoded = raw.replace(/\s/g, '');
+    if (encoded.length > maxResultBytes(extractor.kind) * 2 + 16) {
+      throw new MediaInvocationError('MEDIA_RESULT_TOO_LARGE', '上游 hex 媒体超过大小限制');
+    }
+    if (encoded.length === 0 || encoded.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(encoded)) {
+      throw new MediaInvocationError('MEDIA_RESULT_INVALID', '上游 hex 媒体编码不合法');
+    }
+    buffer = Buffer.from(encoded, 'hex');
+  } else if (extractor.encoding === 'base64url') {
+    const encoded = raw.replace(/\s/g, '');
+    if (encoded.length > Math.ceil((maxResultBytes(extractor.kind) * 4) / 3) + 16) {
+      throw new MediaInvocationError('MEDIA_RESULT_TOO_LARGE', '上游 base64url 媒体超过大小限制');
+    }
+    const unpadded = encoded.replace(/={1,2}$/, '');
+    const standard = unpadded.replaceAll('-', '+').replaceAll('_', '/');
+    const padded = standard.padEnd(Math.ceil(standard.length / 4) * 4, '=');
+    if (!/^[A-Za-z0-9_-]+$/.test(unpadded) || unpadded.length % 4 === 1 ||
+        (encoded !== unpadded && encoded.length % 4 !== 0) || !isCanonicalBase64(padded)) {
+      throw new MediaInvocationError('MEDIA_RESULT_INVALID', '上游 base64url 媒体编码不合法');
+    }
+    buffer = Buffer.from(padded, 'base64');
   } else {
     const dataUrl = parseBase64DataUrl(raw, /^data:([^;,]+);base64$/, {
       allowLineTerminators: true,
@@ -997,7 +1142,7 @@ async function materializeResults(
   const found: Array<{ raw: string; extractor: MediaResultExtractor }> = [];
   const seen = new Set<string>();
   for (const extractor of extractors) {
-    for (const value of valuesAtPath(payload, extractor.path)) {
+    for (const value of valuesAtPath(payload, extractor.path, extractor.filters)) {
       if (typeof value !== 'string' || value.length === 0 || seen.has(value)) continue;
       seen.add(value);
       found.push({ raw: value, extractor });
@@ -1395,7 +1540,7 @@ async function prepareInvocation(
   );
   if (!providerId && matchingModels.length === 0 && !modelId.includes('/')) {
     const legacyMatches = models.filter(
-      (candidate) => candidate.id.slice(candidate.id.lastIndexOf('/') + 1) === modelId,
+      (candidate) => candidate.providerId === 'xd' && candidate.id.slice(candidate.id.lastIndexOf('/') + 1) === modelId,
     );
     if (new Set(legacyMatches.map((candidate) => candidate.id)).size === 1) {
       matchingModels = legacyMatches;
@@ -1460,10 +1605,13 @@ async function prepareInvocation(
       }
       assertAuthScope(scope);
       connection.assertCurrent();
+      if (!resolved && providerModel.guideProtocol) return failure('MODEL_NOT_AVAILABLE', '该企业媒体模型的官方调用说明暂不可用，本次生成未发出；请稍后重试或联系管理员', false,
+        { outcomeKnown: true, allowedActions: ['choose_another_model', 'use_another_tool'] });
       if (!resolved) return failure('GUIDE_NOT_AVAILABLE', '没有适用 Guide。请通过 manage_media_guide 根据用户文档、cURL 或提示补齐，再重新 prepare', false,
         { outcomeKnown: true, allowedActions: ['get_or_complete_media_guide'], target: { providerId: model.providerId, agent, modelId: resolvedModelId } });
       selectedGuide = { modelId: resolvedModelId, guide: resolved.value };
-      binding = { providerId: model.providerId, executor: 'provider-http', connectionRevision: connection.revision, sourceAgent: agent, guideSource: resolved.source };
+      binding = { providerId: model.providerId, executor: 'provider-http', connectionRevision: connection.revision, sourceAgent: agent, guideSource: resolved.source,
+        ...(providerModel.guideProtocol ? { guideProtocol: providerModel.guideProtocol } : {}) };
       if (resolved.source === 'official' && resolved.protocol === 'gemini' && connection.imageProtocol === 'gemini') {
         binding = { providerId: model.providerId, executor: 'provider-image', connectionRevision: connection.revision,
           sourceAgent: agent, guideSource: 'official' };
@@ -1544,6 +1692,12 @@ async function prepareInvocation(
   const operation = resolvedGuide.guide.operations.find(
     (candidate) => candidate.capability === capability,
   );
+  if (!operation && resolvedGuide.guide.unsupportedCapabilities?.includes(capability)) {
+    return failure('CLIENT_UPGRADE_REQUIRED', '当前 Cindy 版本不支持该模型这项能力的调用协议，请升级客户端或更换模型。', false, {
+      outcomeKnown: true,
+      allowedActions: GUIDE_FALLBACK_ACTIONS,
+    });
+  }
   if (!operation) {
     return failure('CAPABILITY_NOT_SUPPORTED', '该模型的调用协议当前不支持请求的媒体能力', false, {
       outcomeKnown: true,
@@ -1643,12 +1797,12 @@ async function preparePaidReceipt(guide: PreparedMediaInvocationGuide, sourceId:
     const submission = receipt.submission !== undefined ? receipt.submission
       : source.guide.response.mode === 'sync' ? receipt.result : undefined;
     taskId = submission !== undefined
-      ? valuesAtPath(submission, guide.response.taskIdPath).find((value): value is string => typeof value === 'string' && value.length > 0)
+      ? taskIdFrom(valuesAtPath(submission, guide.response.taskIdPath))
       : source.taskId;
     if (!taskId) throw new MediaInvocationError('RECOVERY_NOT_AVAILABLE', '修正后的 Guide 仍未从原回执取得任务编号，请继续补齐 Guide；不要重新生成');
     const poll = taskId === source.taskId ? receipt.result ?? receipt.poll : undefined;
-    const status = valuesAtPath(poll, guide.response.poll.statusPath)[0];
-    const result = typeof status === 'string' && guide.response.poll.successValues.includes(status) ? poll : undefined;
+    const status = upstreamStatus(valuesAtPath(poll, guide.response.poll.statusPath)[0]);
+    const result = status && guide.response.poll.successValues.includes(status) ? poll : undefined;
     responseJson = serializeMediaInvocationReceipt({ submission, poll: result === undefined ? poll : undefined, result });
   }
   return { taskId, responseJson };
@@ -1719,6 +1873,8 @@ async function submitInvocation(
     assertAuthScope(scope, invocation.owner);
     return failure('INVOCATION_EXPIRED', '调用准备已超过 5 分钟，请重新查询模型并 prepare');
   }
+  const inputIssue = strictInputIssue(invocation.guide, body);
+  if (inputIssue) return inputIssue;
   if (isClientProviderInvocation(invocation)) {
     return submitProviderInvocation(invocation, body, scope, db);
   }
@@ -1809,6 +1965,7 @@ async function submitInvocation(
         timeoutMs: invocation.guide.request.timeoutMs,
         maxResponseBytes: invocation.guide.request.maxResponseBytes,
         operation: 'submit',
+        errorRule: invocation.guide.response.errorPath,
         recordBilling,
       });
       observeResponse?.(response);
@@ -1864,9 +2021,7 @@ async function submitInvocation(
       }
       const providerReceipt = usesProviderReceipt(invocation)
         ? serializeMediaInvocationReceipt({ submission: response }) : undefined;
-      const taskId = valuesAtPath(response, invocation.guide.response.taskIdPath).find(
-        (value): value is string => typeof value === 'string' && value.length > 0,
-      );
+      const taskId = taskIdFrom(valuesAtPath(response, invocation.guide.response.taskIdPath));
       if (!taskId) {
         await transitionMediaInvocation(
           {
@@ -2131,6 +2286,7 @@ async function pollInvocation(
           timeoutMs: guide.timeoutMs,
           maxResponseBytes: guide.maxResponseBytes,
           operation: 'poll',
+          errorRule: guide.errorPath,
           ...(settlementTask && taskSettlementObserver ? { recordBilling: async (response: Response) => {
             assertAuthScope(scope, invocation.owner);
             await taskSettlementObserver.observe(settlementTask, readGatewayVideoBilling(response));
@@ -2148,8 +2304,7 @@ async function pollInvocation(
     }
     assertAuthScope(scope, invocation.owner);
     observeResponse?.(response);
-    const rawStatus = valuesAtPath(response, guide.statusPath)[0];
-    const status = typeof rawStatus === 'string' ? rawStatus : '';
+    const status = upstreamStatus(valuesAtPath(response, guide.statusPath)[0]);
     if (guide.successValues.includes(status)) {
       if (hasSavedResult) {
         return materializeAsyncInvocation(invocation, response, scope, db);
@@ -2233,11 +2388,53 @@ async function pollInvocation(
   } catch (error) {
     assertAuthScope(scope, invocation.owner);
     if (error instanceof MediaDownloadError) return failure(error.code, error.message, false);
+    if (error instanceof MediaUpstreamFailure && error.code === 'UPSTREAM_TASK_FAILED') {
+      if (hasSavedResult) {
+        return failure('MEDIA_DOWNLOAD_FAILED', '暂时无法刷新下载地址，已保留原生成结果', false, {
+          invocation_id: invocation.id,
+        });
+      }
+      await transitionMediaInvocation(
+        {
+          id: invocation.id,
+          owner: invocation.owner,
+          from: 'pending',
+          to: 'failed',
+          responseJson: usesProviderReceipt(invocation)
+            ? serializeMediaInvocationReceipt({ submission: receipt.submission, poll: error.payload }) : undefined,
+        },
+        db,
+        ledgerFence(scope, invocation.owner),
+      );
+      assertAuthScope(scope, invocation.owner);
+      return failure('UPSTREAM_TASK_FAILED', error.message, false, {
+        invocation_id: invocation.id,
+        ...(error.httpStatus !== undefined ? { http_status: error.httpStatus } : {}),
+      });
+    }
     if (error instanceof MediaInvocationError) {
       return failure(error.code, error.message, error.code !== 'CONNECTION_CHANGED' && !hasSavedResult);
     }
     return failure('POLL_UNAVAILABLE', '媒体任务状态查询失败', !hasSavedResult);
   }
+}
+
+function strictInputIssue(guide: PreparedMediaInvocationGuide, body: Record<string, unknown>): Record<string, unknown> | null {
+  if (guide.strictInput !== true) return null;
+  let validate: ReturnType<ReturnType<typeof getSharedMcpJsonSchemaValidator>['getValidator']>;
+  try {
+    validate = getSharedMcpJsonSchemaValidator().getValidator(guide.inputSchema);
+  } catch {
+    return failure('GUIDE_INVALID', '调用说明的 input_schema 无法编译，本次请求未发出、不产生费用', false, {
+      outcomeKnown: true,
+      allowedActions: GUIDE_FALLBACK_ACTIONS,
+    });
+  }
+  const result = validate(body);
+  if (result.valid) return null;
+  return failure('REQUEST_INVALID', `请求 body 不符合 input_schema：${result.errorMessage}；本次请求未发出、不产生费用，按 input_schema 修改后可用同一 invocation_id 再次 request`, false, {
+    outcomeKnown: true,
+  });
 }
 
 export async function callCindyMedia(

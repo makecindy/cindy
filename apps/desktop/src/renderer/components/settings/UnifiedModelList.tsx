@@ -221,6 +221,10 @@ export function buildUnionRows(provider: ProviderView,
     defaultEnabled?: boolean;
   }> = [
     ...(provider.evaluationModels ?? []).map(m => ({ ...m, group: m.mode === 'rerank' ? 'rerank' as const : 'decision' as const })),
+    ...(provider.byokMediaModels ?? []).map(({ id, name, mode, modalities }) => ({
+      id, name, mode, modalities, defaultEnabled: true,
+      group: mode === 'image_generation' ? 'image' as const : mode === 'audio_speech' ? 'tts' as const : 'video' as const,
+    })),
     ...(provider.imageModels ?? []).map((m) => ({ ...m, group: 'image' as const })),
     ...(provider.videoModels ?? []).map((m) => ({ ...m, group: 'video' as const })),
     ...(provider.audioModels ?? []).map((m) => ({
@@ -488,7 +492,7 @@ export function UnifiedModelList({
   readOnly?: boolean;
   modelPanel?: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const visibilityControls = offersVisibilityControls && !readOnly;
   const modelPanel = offersModelPanel && !readOnly;
   const source = useModelSettingsSource();
@@ -1015,6 +1019,7 @@ export function UnifiedModelList({
 
   const renderModelRow = (row: UnionModelRow) => {
     const rep = row.byokOnlyModel ?? row.byAgent[row.avail[0]]!;
+    const managedMedia = provider.byokMediaModels?.find(model => model.id === row.id);
     const capability = isCapabilityRow(row, provider.source === 'user');
     const state = rowState(row);
     const anyOn = state.selected;
@@ -1091,7 +1096,15 @@ export function UnifiedModelList({
           </div>
         ) : renderModelName(row, (capability ? capabilityOn && state.ready : state.ready && anyOn)
           ? 'var(--settings-section-title)' : 'var(--text-tertiary)')}
-        {(() => {
+        {managedMedia ? managedMedia.currency && managedMedia.inputCostPerToken ? (
+          <span className="shrink-0 text-12 tabular-nums text-[var(--text-secondary)]">
+            {t('settings.providers.models.advanced.mediaPrice', {
+              price: new Intl.NumberFormat(i18n.language, {
+                style: 'currency', currency: managedMedia.currency, maximumFractionDigits: 6,
+              }).format(1_000_000 * managedMedia.inputCostPerToken * (1 - (managedMedia.costDiscount ?? 0))),
+            })}
+          </span>
+        ) : null : (() => {
           if (
             rep.displayPricing &&
             rep.currency &&
@@ -1182,8 +1195,8 @@ export function UnifiedModelList({
             </>
           );
         })()}
-        {rowAdvancedButton(row)}
-        {!visibilityControls ? null : row.byokOnlyModel ? (
+        {!managedMedia && rowAdvancedButton(row)}
+        {!visibilityControls || managedMedia ? null : row.byokOnlyModel ? (
           <Switch
             data-setting-id={providersSettings.providers.id}
             disabled={paymentRequired || (pluginModelDisabled && !canReenableRow(row))}

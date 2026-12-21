@@ -203,3 +203,22 @@ test('polls recover from a locked backend on the same account without a file cha
   assert.equal(status.providers[0]?.state, 'ready');
   await assert.rejects(runtime.sync());
 });
+
+test('shared Host accepts a negotiated media-only Desktop snapshot without creating engine routes', async () => {
+  const snapshot = JSON.parse(record());
+  snapshot.capabilities = ['byok_media_passthrough'];
+  Object.assign(snapshot.catalog, { schemaVersion: 3, capabilities: snapshot.capabilities });
+  Object.assign(snapshot.catalog.providers[0], { models: [], mediaModels: [{
+    id: 'byok-a/clip', name: 'Video', nativeApi: 'tokenhub-vega-videos',
+    mode: 'video_generation', modalities: { input: ['text'], output: ['video'] },
+  }] });
+  const runtime = createByokProjection('member-a', {
+    readSnapshot: async () => JSON.stringify(snapshot),
+    observeSnapshot: () => () => {},
+  });
+  runtime.setOwner('member-a', 'cn', 'org-a', 1);
+  assert.deepEqual(await runtime.getStatus(), { state: 'idle', providers: [{ providerId: 'byok-a', state: 'ready' }] });
+  const [display] = await runtime.getDisplayProviders();
+  assert.deepEqual(display?.agents, []);
+  assert.deepEqual(display?.models, {});
+});
