@@ -22,7 +22,7 @@ import type { MakerScheduleRunner, SchedulerQueueDeps } from './runner';
 import type { ScriptScheduleRunner } from './script-runner';
 import { setSilencedRunProbe } from './silent-output';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
-import { canConfirmSkippedPreRunCheck, screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
+import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
 import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
@@ -181,6 +181,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
                 await ctx.onPreRunHookCompleted?.({
                   status: 'failed',
                   decision: 'block',
+                  checkSource: 'pr-status',
                   exitCode: null,
                   durationMs: Math.max(0, Date.now() - reconciliationStartedAt),
                   stdout: '',
@@ -225,25 +226,23 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           }
           if (reconciliation) {
             const hasPreRunHook = Boolean(schedule.preRunHook?.command.trim());
-            const checkSucceeded = canConfirmSkippedPreRunCheck(schedule, 'pr-status');
-            if (checkSucceeded) {
-              await ctx.onPreRunHookCompleted?.({
-                status: 'skipped',
-                decision: 'skip',
-                exitCode: null,
-                durationMs: Math.max(0, Date.now() - reconciliationStartedAt),
-                checkSucceeded: true,
-                stdout: '',
-                stderr: '',
-                stdoutTruncated: false,
-                stderrTruncated: false,
-                timedOut: false,
-                aborted: false,
-              });
-            }
+            await ctx.onPreRunHookCompleted?.({
+              status: 'skipped',
+              decision: 'skip',
+              checkSource: 'pr-status',
+              exitCode: null,
+              durationMs: Math.max(0, Date.now() - reconciliationStartedAt),
+              checkSucceeded: true,
+              stdout: '',
+              stderr: '',
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              timedOut: false,
+              aborted: false,
+            });
             return {
               sessionId: '', skipped: true,
-              ...(checkSucceeded ? { preRunCheckSucceeded: true } : {}),
+              preRunCheckSucceeded: true,
               ...(hasPreRunHook && isGithubPrTriggerUrl(trigger.url) && trigger.change !== 'any'
                 ? { resultText: '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.' }
                 : {}),

@@ -146,8 +146,11 @@ describe('scheduler queue wiring', () => {
     const onPreRunHookCompleted = vi.fn(async () => {});
     const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal, onPreRunHookCompleted };
     const runner = mocks.schedulerOptions!.runner;
-    expect(await runner.fire(schedule as never, { ...ctx, timed: true })).toEqual({ sessionId: '', skipped: true });
-    expect(onPreRunHookCompleted).not.toHaveBeenCalled();
+    expect(await runner.fire(schedule as never, { ...ctx, timed: true }))
+      .toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      checkSource: 'pr-status', checkSucceeded: true,
+    }));
     expect(refreshSchedulePr).toHaveBeenCalledExactlyOnceWith(schedule.prTrigger.url, schedule);
     expect(readPrMergedAt).not.toHaveBeenCalled();
     expect(mocks.runnerFire).not.toHaveBeenCalled();
@@ -156,7 +159,7 @@ describe('scheduler queue wiring', () => {
     expect(mocks.runnerFire).toHaveBeenCalledTimes(1);
   });
 
-  it('records PR reconciliation failure and healthy skip recovery while keeping status-only skips unattested', async () => {
+  it('records PR reconciliation failure and healthy skip recovery while scoping status-only skips to the PR lookup', async () => {
     const refreshSchedulePr = vi.fn<() => Promise<number | null>>()
       .mockRejectedValueOnce(new Error('gh auth expired'))
       .mockResolvedValue(null);
@@ -188,10 +191,12 @@ describe('scheduler queue wiring', () => {
     onPreRunHookCompleted.mockClear();
     const statusOnly = await runner.fire({ ...schedule, preRunHook: { command: 'check' } } as never, ctx);
     expect(statusOnly).toMatchObject({ skipped: true, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\]/) });
-    expect(statusOnly).not.toHaveProperty('preRunCheckSucceeded');
-    expect(onPreRunHookCompleted).not.toHaveBeenCalled();
+    expect(statusOnly).toHaveProperty('preRunCheckSucceeded', true);
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      checkSource: 'pr-status', checkSucceeded: true,
+    }));
   });
-  it('keeps partial PR and plugin checks from attesting recovery for the same schedule', async () => {
+  it('records distinct results for PR and plugin checks on the same schedule', async () => {
     const refreshSchedulePr = vi.fn<() => Promise<number | null>>()
       .mockRejectedValueOnce(new Error('gh auth expired'))
       .mockResolvedValue(null);
@@ -214,27 +219,28 @@ describe('scheduler queue wiring', () => {
     await expect(runner.fire(schedule as Schedule, { ...ctx, runId: 'failed-poll', timed: true }))
       .rejects.toThrow('gh auth expired');
     expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      status: 'failed', decision: 'block', error: 'gh auth expired',
+      status: 'failed', decision: 'block', checkSource: 'pr-status', error: 'gh auth expired',
     }));
     expect(screenControlPoint).not.toHaveBeenCalled();
     onPreRunHookCompleted.mockClear();
 
     expect(await runner.fire(schedule as Schedule, ctx)).toEqual({
-      sessionId: '', skipped: true, resultText: 'Stopped by plugin "Gate": off hours',
+      sessionId: '', skipped: true, resultText: 'Stopped by plugin "Gate": off hours', preRunCheckSucceeded: true,
     });
     expect(refreshSchedulePr).toHaveBeenCalledTimes(1);
     expect(screenControlPoint).toHaveBeenCalledTimes(1);
     expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      status: 'skipped', decision: 'skip',
+      status: 'skipped', decision: 'skip', checkSource: 'plugin', checkSucceeded: true,
     }));
-    expect(onPreRunHookCompleted.mock.calls[0]?.[0]).not.toHaveProperty('checkSucceeded');
     onPreRunHookCompleted.mockClear();
 
     expect(await runner.fire(schedule as Schedule, { ...ctx, runId: 'healthy-poll', timed: true }))
-      .toEqual({ sessionId: '', skipped: true });
+      .toEqual({ sessionId: '', skipped: true, preRunCheckSucceeded: true });
     expect(refreshSchedulePr).toHaveBeenCalledTimes(2);
     expect(screenControlPoint).toHaveBeenCalledTimes(1);
-    expect(onPreRunHookCompleted).not.toHaveBeenCalled();
+    expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      checkSource: 'pr-status', checkSucceeded: true,
+    }));
     expect(mocks.runnerFire).not.toHaveBeenCalled();
   });
   it.each([
