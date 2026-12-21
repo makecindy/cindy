@@ -50,7 +50,7 @@ import { RemoteTaskSuggestions } from '@/session/RemoteTaskSuggestions';
 import { isTaskSuggestionsSyncPending, useRemoteTaskSuggestionsPresentation } from '@/session/useRemoteTaskSuggestionsPresentation';
 import { countHomeSuggestionSessions, remoteTaskSuggestionsMode, type RemoteTaskSuggestionId } from '@/session/remoteTaskSuggestionsModel';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
-import { canBrowseMobileHomeDevice } from '@/session/mobileHome';
+import { canBrowseMobileHomeDevice, isOrcaLeadInHomeScope } from '@/session/mobileHome';
 import { Stack, useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { useHandheldVoiceKey } from '@/handheld/handheldMode';
 import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
@@ -2818,7 +2818,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return remoteSessionStore.getSessionListMessagePreviewIndex(sessions);
   }, [messageSearchVersion, normalizedSearchQuery, sessions]);
   const messagePreviewIndex = useStableValue(messagePreviewIndexRaw, mapContentEqual);
-  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = useOrcaQuestionRows(sessions, homeStatusVersion);
+  const isOrcaLeadVisible = useCallback((row: RemoteSession) =>
+    isOrcaLeadInHomeScope(row, selectedDeviceId, projectFilter), [selectedDeviceId, projectFilter]);
+  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } =
+    useOrcaQuestionRows(sessions, homeStatusVersion, isOrcaLeadVisible);
   const orcaLeadFollowingKeysRaw = useMemo(
     () => collectMobileOrcaLeadFollowingKeys(sessions, id => scheduleIndex.get(id)?.hasActiveFollowUp === true),
     [sessions, scheduleIndex],

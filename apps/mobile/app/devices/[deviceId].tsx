@@ -189,7 +189,11 @@ function DeviceDetailScreenContent() {
   const allSessions = useRemoteSessions();
   const projectAliases = useRemoteProjectAliases();
   const homeStatusVersion = useRemoteHomeStatusVersion();
-  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = useOrcaQuestionRows(allSessions, homeStatusVersion);
+  const isOrcaLeadVisible = useCallback((row: RemoteSession) =>
+    (row.canonicalDeviceId ?? row.deviceLinkDeviceId) === deviceId
+    && (!projectWorkingDir || sessionMatchesProjectDir(row, projectWorkingDir)), [deviceId, projectWorkingDir]);
+  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } =
+    useOrcaQuestionRows(allSessions, homeStatusVersion, isOrcaLeadVisible);
   const sessions = useMemo(
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],

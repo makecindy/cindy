@@ -1287,7 +1287,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   const staleCache = new Promise(resolve => { releaseCache = resolve; });
   const lists = [];
   app.cache = { read: async key => key[1] === 'b' && key[3] === 'tasks' ? staleCache : saved.get(JSON.stringify(key)),
-    forget: async (owner, host) => saved.delete(JSON.stringify([owner,host,'','tasks'])), write: async (key, value) => saved.set(JSON.stringify(key), value) };
+    forget: async (owner, host) => saved.delete(JSON.stringify([owner,host,'','tasks-v2'])), write: async (key, value) => saved.set(JSON.stringify(key), value) };
   app.client = { openLink: async () => {}, closeLink() {}, async invoke(host, { channel, args }, _, options) {
     options.beforeDispatch();
     const rows = peers.get(host);
@@ -1349,7 +1349,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   await archive(true);
   await app.changeHomeTask('a', 'same', 'restore');
   await app.changeHomeTask('a', 'same', 'rename', 'Changed');
-  const result = saved.get(JSON.stringify(['owner', 'a', '', 'tasks'])).find(row => row.id === 'same');
+  const result = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])).find(row => row.id === 'same');
   assert.deepEqual([result.title, result.status, result.pinnedAt], ['Changed', 'active', '']);
   assert.deepEqual(peers.get('b')[0], { id: 'same', title: 'b', workingDir: '/work', status: 'active' });
   assert.deepEqual(writes, ['a', 'a', 'a', 'a']);
@@ -1391,7 +1391,7 @@ test('group home tasks by computer and apply row actions only to their owning pe
   releaseList();
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(app.state.homeIndex.every(row => row.host !== 'b'));
-  assert.ok(!saved.has(JSON.stringify(['owner','b','','tasks'])));
+  assert.ok(!saved.has(JSON.stringify(['owner','b','','tasks-v2'])));
   delete globalThis.harmonyPorts;
 });
 
@@ -1438,7 +1438,15 @@ test('home resumes just the affected computer and never opens a peer from presen
             if (frame.dst === 'c' && firstRead) return reply('invoke-result', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'test timeout' } });
           }
           const result = channel === 'local-db:sessions:list'
-            ? [{ id: 'task', title: titles[frame.dst], status: 'active' }] : [];
+            ? [
+              { id: 'remote-worker', title: 'Worker entity', status: 'active', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer' } },
+              { id: 'released-worker', title: 'Worker released', status: 'active', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer', releasedAt: 1 } },
+              { id: 'archived-worker', title: 'Worker archived', status: 'archived', orcaRole: null,
+                orcaRemoteLead: { leadDeviceId: 'b', leadSessionId: 'lead', workerLabel: 'developer' } },
+              { id: 'task', title: titles[frame.dst], status: 'active' },
+            ] : [];
           reply('invoke-result', { ok: true, result });
         });
       };
@@ -1457,6 +1465,13 @@ test('home resumes just the affected computer and never opens a peer from presen
   t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
   const title = host => app.state.homeIndex?.find(row => row.host === host)?.title;
   await until(() => title('a') === titles.a && app.state.linked);
+  assert.ok(app.home.peers.get('a').rows.has('remote-worker'));
+  assert.ok(!app.state.homeIndex.some(row => row.id.endsWith('-worker')));
+  assert.deepEqual(app.historicalWorkerRows('all', '', 'a'), []);
+  assert.deepEqual(app.historicalWorkerRows('active', 'worker', 'a'), []);
+  assert.deepEqual(app.historicalWorkerRows('all', 'worker', 'a').map(row => row.id).sort(),
+    ['archived-worker', 'released-worker']);
+
   directory.push({ ...directory[0], deviceId: 'b', name: 'B' });
   presence('unlisted');
   presence('b');
@@ -1491,7 +1506,7 @@ test('home resumes just the affected computer and never opens a peer from presen
   receive('push', { channel: 'local-db:sessions:patched', payload: { sessionId: 'task', patch: { title: 'Before sleep' } } }, 'a');
   receive('presence-changed', { deviceId: 'a', platform: 'darwin', online: false, remoteControlEnabled: true });
   await until(() => app.state.devices.find(row => row.id === 'a')?.offline &&
-    saved.get(JSON.stringify(['owner', 'a', '', 'tasks']))?.[0]?.title === 'Before sleep');
+    saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2']))?.[0]?.title === 'Before sleep');
   assert.equal(title('a'), 'Before sleep');
 });
 

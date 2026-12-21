@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import type { RemoteSession } from '@/session/types';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -13,9 +14,22 @@ import {
   type MobileHomeNoDeviceContext,
   type MobileHomeOptions,
   type MobileHomePresentation,
+  mobileHomeSessionProjectKey,
 } from '@cindy/maker-shared/mobile-home';
 
+import { HOME_DIALOGUE_FILTER_KEY, projectFilterIncludes, type HomeProjectFilter } from './homeDisplaySettings';
+
 export * from '@cindy/maker-shared/mobile-home';
+
+export function isOrcaLeadInHomeScope(
+  session: RemoteSession,
+  selectedDeviceId: string | null,
+  projectFilter: HomeProjectFilter,
+): boolean {
+  const device = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
+  return (!selectedDeviceId || isSharedTaskPeer(selectedDeviceId) || selectedDeviceId === device)
+    && (!!session.pinnedAt || projectFilterIncludes(projectFilter, mobileHomeSessionProjectKey(session) ?? HOME_DIALOGUE_FILTER_KEY));
+}
 
 function localizedProjectLabels(
   project: Pick<MobileHomePresentation['projects'][number], 'deviceId' | 'deviceName' | 'workingDir' | 'kind' | 'title'>
@@ -127,15 +141,15 @@ function formatDeviceNames(names: readonly string[]): string {
   }
 }
 
-export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole'>>(
+export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead'>>(
   sessions: readonly T[],
   visibleWorkers?: ReadonlySet<string>,
 ): T[] {
-  return sessions.filter((session) => session.orcaRole !== 'worker' || visibleWorkers?.has(session.id));
+  return sessions.filter((session) => isTaskListSession(session) || visibleWorkers?.has(session.id));
 }
 
 export function selectVisibleDeviceSessions<
-  T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
+  T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead' | 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'workingDir' | 'projectDir'>,
 >(
   sessions: readonly T[],
   deviceId: string,

@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { applyRemoteScheduleTimingsToIndex } from '@/scheduler/remoteScheduleEvents';
 import {
@@ -14,7 +15,8 @@ import {
   readOrcaPersistedSource,
 } from '@/session/orcaCollab';
 import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
-import { excludeOrcaWorkerSessions, selectVisibleDeviceSessions } from '@/session/mobileHome';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { excludeOrcaWorkerSessions, isOrcaLeadInHomeScope, selectVisibleDeviceSessions } from '@/session/mobileHome';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { __test_internals as expansion } from '@/session/expandedBlockMemory';
@@ -423,5 +425,145 @@ describe('MessageRenderer wires the orca card', () => {
       act(() => root.unmount());
       expansion.reset();
     }
+  });
+});
+
+describe('remote Worker pending rows on mobile task lists', () => {
+  const lead = session({ id: 'lead', orcaRole: 'lead', deviceLinkDeviceId: 'a', workingDir: '/lead-project', workspaceKind: 'project' });
+  const worker = session({
+    id: 'worker', orcaRole: null, deviceLinkDeviceId: 'b', workingDir: '/worker-project', workspaceKind: 'project',
+    orcaHasPendingQuestion: false,
+    orcaRemoteLead: { leadDeviceId: 'a', leadDeviceName: 'A', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+  });
+
+  afterEach(() => remoteSessionStore.clear());
+
+  function pushActivity(phase: string, interactionKind?: string) {
+    remoteSessionStore.applyRemotePush('b', SESSION_ACTIVITY_CHANNEL, { sessionId: worker.id, phase, interactionKind });
+  }
+
+  function listRows(leadAvailable: boolean) {
+    const currentWorker = remoteSessionStore.getDeviceSessions('b').find(row => row.id === worker.id)!;
+    return projectOrcaQuestionRows([lead, currentWorker], remoteSessionStore, undefined, true, () => leadAvailable);
+  }
+
+  it.each(['permission', 'plan_review', 'input_handoff', 'ask_user_question'])(
+    'suppresses a repeated answered %s summary but accepts it again after running',
+    kind => {
+      remoteSessionStore.setDeviceSessions('b', 'B', [worker]);
+      pushActivity('needs-interaction', kind);
+      remoteSessionStore.setPendingInteractions(worker.id, [{ request: { kind, requestId: 'first' } }], { deviceId: 'b' });
+      expect(listRows(false).visibleWorkers.has(worker.id)).toBe(true);
+      remoteSessionStore.dismissInteraction(worker.id, 'first');
+      pushActivity('needs-interaction', kind);
+      expect(remoteSessionStore.hasKnownPendingInteractions(worker.id, 'b')).toBe(true);
+      expect(listRows(false).visibleWorkers.has(worker.id)).toBe(false);
+
+      pushActivity('running');
+      expect(remoteSessionStore.hasKnownPendingInteractions(worker.id, 'b')).toBe(false);
+      pushActivity('needs-interaction', kind);
+      expect(remoteSessionStore.getPendingInteractions(worker.id, 'b')).toEqual([]);
+      expect(listRows(false).visibleWorkers.has(worker.id)).toBe(true);
+      if (kind === 'ask_user_question') {
+        expect(listRows(false).pendingCounts.get(worker.id)).toBe(1);
+        const reachable = listRows(true);
+        expect(reachable.visibleWorkers.has(worker.id)).toBe(false);
+        expect(reachable.workerTargets.get(lead.id)?.id).toBe(worker.id);
+        expect(reachable.pendingCounts.get(lead.id)).toBe(1);
+      }
+    },
+  );
+
+  it('accepts a new interaction directly from idle and a later changed interaction kind', () => {
+    remoteSessionStore.setDeviceSessions('b', 'B', [worker]);
+    pushActivity('idle');
+    remoteSessionStore.setPendingInteractions(worker.id, [], { deviceId: 'b' });
+    expect(remoteSessionStore.hasKnownPendingInteractions(worker.id, 'b')).toBe(true);
+    pushActivity('needs-interaction', 'permission');
+    expect(listRows(false).visibleWorkers.has(worker.id)).toBe(true);
+
+    remoteSessionStore.setPendingInteractions(worker.id, [], { deviceId: 'b' });
+    expect(listRows(false).visibleWorkers.has(worker.id)).toBe(false);
+    pushActivity('needs-interaction', 'ask_user_question');
+    expect(listRows(false).visibleWorkers.has(worker.id)).toBe(true);
+    expect(listRows(true).workerTargets.get(lead.id)?.id).toBe(worker.id);
+  });
+
+  it('accepts a newly reported pending question even without a phase or kind transition', () => {
+    remoteSessionStore.setDeviceSessions('b', 'B', [worker]);
+    pushActivity('needs-interaction', 'ask_user_question');
+    remoteSessionStore.setPendingInteractions(worker.id, [], { deviceId: 'b' });
+    expect(listRows(false).visibleWorkers.has(worker.id)).toBe(false);
+    remoteSessionStore.applySessionPatch('b', worker.id, { orcaHasPendingQuestion: true });
+    expect(remoteSessionStore.hasKnownPendingInteractions(worker.id, 'b')).toBe(false);
+    expect(listRows(false).visibleWorkers.has(worker.id)).toBe(true);
+    expect(listRows(true).workerTargets.get(lead.id)?.id).toBe(worker.id);
+  });
+
+  it.each(['permission', 'plan_review', 'input_handoff'])('shows %s while the online Lead cannot handle it', kind => {
+    let pending = true;
+    let pendingIsKnown = false;
+    const signals = {
+      getPendingInteractions: (id: string) => pending && id === worker.id ? [{ request: { kind } }] : [],
+      getSessionLiveActivity: (id: string) => id === worker.id
+        ? { sessionId: id, phase: 'needs-interaction' as const, compactDetail: '', interactionKind: kind } : null,
+      hasKnownPendingInteractions: () => pendingIsKnown,
+    };
+    const rows = () => projectOrcaQuestionRows([lead, worker], signals, undefined, true, () => true);
+    expect(rows().visibleWorkers.has(worker.id)).toBe(true);
+    expect(rows().pendingCounts.get(worker.id)).toBe(1);
+    expect(rows().workerTargets.has(lead.id)).toBe(false);
+    expect(projectOrcaQuestionRows([lead, worker], signals).visibleWorkers.size).toBe(0);
+    pending = false;
+    expect(rows().visibleWorkers.has(worker.id)).toBe(true);
+    pendingIsKnown = true;
+    expect(rows().visibleWorkers.size).toBe(0);
+    expect(rows().pendingCounts.size).toBe(0);
+  });
+
+  it.each(['device', 'project', 'offline', 'missing'])('keeps a question reachable when the Lead is %s', scope => {
+    let waiting = true;
+    const signals = {
+      getPendingInteractions: (id: string) =>
+        waiting && id === worker.id ? [{ request: { kind: 'ask_user_question' } }] : [],
+      getSessionLiveActivity: () => null,
+    };
+    const isLeadAvailable = (row: RemoteSession) => scope !== 'offline'
+      && isOrcaLeadInHomeScope(row, scope === 'device' ? 'b' : null, scope === 'project' ? ['device:b:/worker-project'] : 'all');
+    const sessions = scope === 'missing' ? [worker] : [lead, worker];
+    const rows = () => projectOrcaQuestionRows(sessions, signals, undefined, true, isLeadAvailable);
+    expect(excludeOrcaWorkerSessions(sessions, rows().visibleWorkers)).toContain(worker);
+    expect(rows().pendingCounts.get(worker.id)).toBe(1);
+    expect(rows().workerTargets.has(lead.id)).toBe(false);
+    expect(projectOrcaQuestionRows([lead, worker], signals, undefined, true, () => true).workerTargets.get(lead.id)).toBe(worker);
+    waiting = false;
+    expect(rows().visibleWorkers.size).toBe(0);
+  });
+
+  it('keeps the Lead’s own pending question ahead of a remote Worker question', () => {
+    const localLead = { ...lead, orcaHasPendingQuestion: false };
+    const signals = {
+      getPendingInteractions: () => [{ request: { kind: 'ask_user_question' } }],
+      getSessionLiveActivity: () => null,
+    };
+    const rows = projectOrcaQuestionRows([localLead, worker], signals, undefined, true, () => true);
+    expect(rows.pendingCounts.get(lead.id)).toBe(2);
+    expect(rows.workerTargets.has(lead.id)).toBe(false);
+  });
+
+  it('shows an unread error without adding a pending interaction count', () => {
+    const failedWorker = { ...worker, orcaHasPendingQuestion: true };
+    let attention = true;
+    const signals = {
+      getPendingInteractions: () => [],
+      getSessionLiveActivity: (id: string) => id === worker.id
+        ? { sessionId: id, phase: 'error' as const, compactDetail: '', attention } : null,
+    };
+    const rows = () => projectOrcaQuestionRows([failedWorker], signals, undefined, true, () => false);
+    expect(rows().visibleWorkers.has(worker.id)).toBe(true);
+    expect(rows().pendingCounts.has(worker.id)).toBe(false);
+    attention = false;
+    expect(rows().visibleWorkers.size).toBe(0);
+    expect(rows().pendingCounts.size).toBe(0);
   });
 });

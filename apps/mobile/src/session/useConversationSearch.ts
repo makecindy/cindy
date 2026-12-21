@@ -185,6 +185,7 @@ export function useConversationSearch({
           isCurrent,
           onProgress: publishResults,
           getCachedSessions: () => remoteSessionStore.getSessions(),
+          listKnownSessions: deviceId => remoteSessionStore.getDeviceSessions(deviceId),
           projectAliases,
           isDeviceUnresponsive: (deviceId) => unresponsiveDevicesStore.has(deviceId),
         },

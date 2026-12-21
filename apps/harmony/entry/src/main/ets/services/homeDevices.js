@@ -6,7 +6,7 @@ import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
 import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
 import { ProjectSettings } from './taskActions';
-import { homeTask } from './homeList';
+import { isHomeTaskListSession, homeTask } from './homeList';
 
 function scheduleIndex(bindings, snapshot) {
   const schedules = new Map(normalizeScheduleList(bindings).map(row => [row.id, row]));
@@ -47,8 +47,9 @@ const sameScheduleInfo = (a, b) => a === b || (!!a && !!b &&
   (a.unreadRunIds || []).every((id, index) => id === b.unreadRunIds?.[index]));
 
 const isDetailOnlyRow = row => row.source === 'side-chat' || (row.source === 'bot' && !isTeammateTask(row));
-const isHiddenHomeRow = row => !row?.id || row.status === 'deleted' || !!row.hiddenAt ||
-  row.orcaRole === 'worker' || isDetailOnlyRow(row) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(row.source));
+const isExcludedHomeRow = row => !row?.id || row.status === 'deleted' || !!row.hiddenAt ||
+  isDetailOnlyRow(row) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(row.source));
+const isHiddenHomeRow = row => isExcludedHomeRow(row) || !isHomeTaskListSession(row);
 
 const LIST_LIMIT = 200;
 const rowStatus = row => row.status === 'archived' ? 'archived' : 'active';
@@ -370,7 +371,7 @@ export class HomeDevices {
       const patch = payload.patch;
       this.metadata(host, id, patch);
       if (row) this.cacheSoon(peer);
-      const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' && patch.orcaRole !== 'worker' &&
+      const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' && isHomeTaskListSession(patch) &&
         !isDetailOnlyRow(patch) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(patch.source)) &&
         (!patch.status || this.listStatus === 'all' || this.listStatus === patch.status) &&
         (patch.status || patch.updatedAt || patch.pinnedAt);
@@ -522,6 +523,22 @@ export class HomeDevices {
     else previous.push(mapped);
     this.app.putHomeRows(peer.id, previous);
   }
+  historicalWorkerRows(status, query, scope) {
+    if (status !== 'all' || !query.trim()) return [];
+    const rows = [];
+    for (const { id } of this.app.state.devices) {
+      if (scope && scope !== id) continue;
+      const peer = this.peers.get(id);
+      if (!peer) continue;
+      for (const row of peer.rows.values()) {
+        if (isExcludedHomeRow(row) || isHomeTaskListSession(row)) continue;
+        if (row.status === 'archived' || (row.orcaRole !== 'worker' && row.orcaRemoteLead?.releasedAt != null)) {
+          rows.push({ ...this.item(peer, row), host: id });
+        }
+      }
+    }
+    return rows;
+  }
   mergeCached(peer, rows) {
     const other = rows.filter(row => !peer.fetched.has(rowStatus(row)) && !peer.rows.has(row.id));
     const workerIndex = this.activeWorkerIndex();
@@ -535,7 +552,7 @@ export class HomeDevices {
     clearTimeout(peer.cacheTimer);
     peer.cacheTimer = null;
     const tasks = this.app.state.homeIndex.filter(row => row.host === peer.id);
-    this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks).catch(error => {
+    this.app.cache.write([peer.owner, peer.id, '', 'tasks-v2'], tasks).catch(error => {
       if (this.peers.get(peer.id) === peer) this.app.report(error);
     });
   }
@@ -543,6 +560,6 @@ export class HomeDevices {
     const cached = (this.app.state.homeIndex || []).filter(row => row.host === peer.id);
     const tasks = this.mergeCached(peer, cached);
     this.app.putHomeRows(peer.id, tasks);
-    return this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks);
+    return this.app.cache.write([peer.owner, peer.id, '', 'tasks-v2'], tasks);
   }
 }
