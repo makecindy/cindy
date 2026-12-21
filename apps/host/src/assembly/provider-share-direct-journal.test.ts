@@ -907,3 +907,74 @@ test('a disarm acknowledgement does not apply to another session', async t => {
   await f.journal.reconcile();
   assert.deepEqual(f.calls, ['disarm', 'disarm']);
 });
+
+async function protectedFallback(t: TestContext, expiresAt: number) {
+  let tick = performance.now();
+  t.mock.method(performance, 'now', () => tick);
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.save({ ...f.route, generation: randomUUID() }, false);
+  const pairs: string[] = [];
+  const pending: string[] = [];
+  const renew = f.scope.transport.renew;
+  f.scope.transport.revokePair = async (row, guard) => {
+    guard.check();
+    pairs.push(row.generation);
+  };
+  Object.assign(f.scope.transport, { async renew() {
+    const generation = randomUUID();
+    pending.push(generation);
+    return { generation, expiresAt };
+  } });
+  const retry = () => {
+    tick += 400_000;
+    return f.journal.reconcile();
+  };
+  await assert.rejects(f.journal.reconcile());
+  assert.equal(pending.length, 1);
+  assert.equal(await f.journal.restore(f.route), null);
+  assert.equal(pairs.length, 0);
+  return { ...f, pending, pairs, renew, retry };
+}
+
+for (const expiry of ['future', 'nonfinite']) {
+  test('protected cleanup permits fresh recovery with ' + expiry + ' expiry', async t => {
+    const f = await protectedFallback(t, expiry === 'future' ? Date.now() + 600_000 : Infinity);
+    f.scope.transport.renew = f.renew;
+    await f.retry();
+    const restored = await f.journal.restore(f.route);
+    assert.ok(restored?.committedAt);
+    assert.notEqual(restored.generation, f.route.generation);
+    assert.notEqual(restored.generation, f.pending[0]);
+    assert.equal(f.calls.filter(c => c.startsWith('grant-')).length, 1);
+    assert.equal(f.pairs.length, 0);
+    for (const row of f.active()) await f.open().markDirectReceiptRouteRevoked(row);
+    await f.journal.reconcile();
+    await f.journal.reconcile();
+    assert.deepEqual(f.pairs, f.pending);
+  });
+}
+
+test('distinct missing tickets survive recovery until the protected pair retires', async t => {
+  const f = await protectedFallback(t, Date.now() + 600_000);
+  await assert.rejects(f.retry());
+  assert.equal(f.pending.length, 2);
+  f.scope.transport.renew = f.renew;
+  await f.retry();
+  assert.ok((await f.journal.restore(f.route))?.committedAt);
+  assert.equal(f.pairs.length, 0);
+  for (const row of f.active()) await f.open().markDirectReceiptRouteRevoked(row);
+  await f.journal.reconcile();
+  await f.journal.reconcile();
+  assert.deepEqual(f.pairs, f.pending);
+});
+
+test('recovery refuses a generation still awaiting protected cleanup', async t => {
+  const f = await protectedFallback(t, Date.now() + 600_000);
+  f.scope.transport.renew = async () => f.issue(f.pending[0]);
+  await assert.rejects(f.retry());
+  assert.deepEqual([...f.tickets], f.pending);
+  assert.equal(await f.journal.restore(f.route), null);
+  assert.equal(f.pairs.length, 0);
+  assert.ok(!f.calls.some(c => c.startsWith('grant-')));
+});

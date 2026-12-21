@@ -250,16 +250,16 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     };
     const pin = { ...guard, check };
     check();
-    const key = directTaskKey(previous);
-    requireCurrent(!unregistered.has(key) && unregistered.size < 512);
+    requireCurrent(unregistered.size < 512);
     const owner = scope.captureOwner();
     const lease = await transport.renew(previous, pin);
     const next: Route = {
       ...previous, generation: lease.generation, expiresAt: lease.expiresAt,
       linkedShareAgentNet: lease.linkedShareAgentNet, createdAt: undefined, committedAt: undefined,
     };
+    const key = generationKey(next);
     const fresh = lease.generation && lease.generation !== previous.generation &&
-      lease.generation !== provisional.generation;
+      lease.generation !== provisional.generation && !unregistered.has(key);
     let registered = false;
     let epoch: number;
     try {
