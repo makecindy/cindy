@@ -1,6 +1,6 @@
 import type { ViewInstance } from 'react-native';
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { StyleSheet, View, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { spacing } from '@/theme/tokens';
 import { updateConnectionNoticeVisibility } from './connectionNoticeDelay';
@@ -39,7 +39,10 @@ export function ConnectionNoticeProvider({ children }: { children: ReactNode }) 
   </NoticeContext.Provider>;
 }
 
-export function ConnectionNoticeOverlay({ children }: { children: ReactNode }) {
+export function ConnectionNoticeOverlay({ children, announcement = null }: {
+  children: ReactNode;
+  announcement?: string | null;
+}) {
   const context = useContext(NoticeContext);
   const id = useId();
   const anchor = useRef<ViewInstance>(null);
@@ -62,6 +65,9 @@ export function ConnectionNoticeOverlay({ children }: { children: ReactNode }) {
     else context?.publish(id, null);
     return () => context?.publish(id, null);
   }, [children, focused, id, context, frame]);
+  useEffect(() => {
+    if (focused && announcement) AccessibilityInfo.announceForAccessibility(announcement);
+  }, [focused, announcement]);
   return <View ref={anchor} collapsable={false} pointerEvents="none" onLayout={measure} style={styles.anchor} />;
 }
 
