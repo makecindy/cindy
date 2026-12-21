@@ -1399,11 +1399,21 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         const owner = findReceivedShare(shareId);
         return owner?.status === 'active' && (owner.hostDeviceOnline ?? owner.hostOnline);
       };
-      const renew = () => {
+      let renewTimer: ReturnType<typeof setTimeout> | undefined;
+      const scheduleRenewal = (delay?: number) => {
+        if (stopped) return;
+        if (renewTimer) clearTimeout(renewTimer);
+        const wait = delay ?? Math.min(RENEWAL_TICK_MS, Math.max(1_000, nextRenewAt - Date.now()));
+        renewTimer = setTimeout(() => {
+          void renew().finally(() => scheduleRenewal());
+        }, Math.max(1, Math.ceil(wait)));
+        renewTimer.unref?.();
+      };
+      const renew = async (): Promise<void> => {
         if (stopped || !grantRenewable || changingModel || renewing || Date.now() < nextRenewAt || !canRenew()) return;
         renewing = true;
         let attempted = false;
-        void serializeGrant(async () => {
+        await serializeGrant(async () => {
           if (stopped || changingModel || !grantRenewable || !canRenew() || Date.now() < nextRenewAt) return;
           if (reusedHistory && !openingDirectRoute?.standby) {
             const authorized = captureSharedTaskAuthorizationCheck(input.deviceId, sessionId, agentKind, authorizedModel, target);
@@ -1422,18 +1432,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (attempted && nextRenewAt <= Date.now()) nextRenewAt = Date.now() + RENEWAL_TICK_MS;
         });
       };
-      let renewTimer: ReturnType<typeof setTimeout> | undefined;
       if (deps.renewSharedProviderLink) {
-        const tick = () => {
-          renew();
-          renewTimer = setTimeout(tick, RENEWAL_TICK_MS);
-          renewTimer.unref?.();
-        };
         const phase = statusBatch || openingDirectRoute?.standby
           ? Math.min(nextRenewAt - Date.now(), createHash('sha256').update(sessionId).digest().readUInt32BE(0) % RENEWAL_TICK_MS)
           : RENEWAL_TICK_MS;
-        renewTimer = setTimeout(tick, Math.max(1, phase));
-        renewTimer.unref?.();
+        scheduleRenewal(phase);
       }
       if (handle.requiresModelSwitchRebuild) {
         const requiresModelSwitchRebuild = handle.requiresModelSwitchRebuild.bind(handle);

@@ -5677,6 +5677,26 @@ describe('shared startup lease budget', () => {
     }
   });
 
+  it('renews before a lease deadline when the renewal window falls between ticks', async () => {
+    const f = fixture(); f.state.ready = true; f.state.duration = 180_000;
+    const handle = await f.open();
+    try {
+      f.state.duration = 115_000;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+
+      f.state.duration = 1_800_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(17_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
+      expect(f.disposed).toEqual([]);
+    } finally {
+      await handle.close({ reason: 'account-boundary' });
+    }
+  });
+
   it('keeps the changing model grant until its RPC settles before renewing again', async () => {
     const f = fixture(); f.state.ready = true; f.state.duration = 360_000; f.state.holdModel = true;
     const handle = await f.open();
