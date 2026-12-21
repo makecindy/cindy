@@ -1,20 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
-import { BellRing, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react-native';
+import { BellRing, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
   botGroupDeletedThreadRootIds,
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   botGroupThreadTailMutationCursor,
+  botGroupThreadMentionReads,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
+  type BotGroupMessageView,
+  type BotGroupRoundView,
   type BotGroupThreadSummary,
 } from '@cindy/maker-shared/botGroupChat';
 import { chatRateLimitDeadline, type ChatThreadListOptions, type ChatThreadListPage } from '@/chat/chatServerClient';
 import {
   botGroupCodeRefLabel,
   botGroupThreadActivityAt,
+  botGroupThreadPreview,
+  includeRunningThreadRoots,
+  runningBotGroupThreadIds,
   filterBotGroupThreads,
   formatBotGroupThreadRootTitle,
   isBotGroupThreadActionable,
@@ -43,19 +49,28 @@ function formatCompactTime(at: number, t: (k: string, o?: Record<string, unknown
 
 function ThreadRow({
   thread,
+  preview,
+  running,
   identityFor,
-  onPress,
+  onOpen,
 }: {
   thread: BotGroupThreadSummary;
+  preview: ReturnType<typeof botGroupThreadPreview>;
+  running: boolean;
   identityFor: BotGroupIdentityLookup;
-  onPress(): void;
+  onOpen(rootId: string, focusMessageId?: string): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const actionable = isBotGroupThreadActionable(thread);
+  const openThread = () => onOpen(thread.rootId, preview?.focusMessageId);
+  const runningLabel = t('groupChat.task.live.running');
+  const snippet = preview
+    ? [preview.authorName, preview.text || t(key('emptyReply'))].filter(Boolean).join(' · ')
+    : running ? runningLabel : t(key('replyCount'), { count: thread.replyCount });
   const activityAt = botGroupThreadActivityAt(thread);
-  const timeText = formatCompactTime(activityAt, t);
+  const timeText = actionable ? '' : formatCompactTime(activityAt, t);
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
   const rootTitle = thread.rootDeleted ? t('groupChat.thread.rootDeletedReadOnly') : formatBotGroupThreadRootTitle(thread, {
     kinds: {
@@ -75,42 +90,41 @@ function ThreadRow({
       <Pressable
         accessibilityRole="button"
         testID={`botGroup.threadIndex.row.${thread.rootId}`}
-        onPress={onPress}
+        onPress={openThread}
         style={({ pressed }) => [styles.rowBody, pressed && styles.rowPressed]}
       >
         <View style={styles.rowHeader}>
-          <BotGroupAvatar
+          {running ? (
+            <ActivityIndicator size="small" color={colors.textSecondary} accessibilityLabel={runningLabel} />
+          ) : <BotGroupAvatar
             deviceId=""
             online
             identity={identityFor(thread.rootAuthorBotId ?? '', thread.rootAuthorName || '?')}
             size={iconSize.lg}
-          />
+          />}
           <Text numberOfLines={1} style={[styles.rootText, actionable && styles.rootTextUnread]}>
             {rootTitle}
           </Text>
+          {thread.following ? <BellRing size={iconSize.xs} color={colors.textTertiary} /> : null}
+          {thread.locked ? <Lock size={iconSize.xs} color={colors.textTertiary} testID={`botGroup.threadIndex.locked.${thread.rootId}`} /> : null}
+          {actionable ? (
+            <View style={styles.unreadWrap}>
+              {thread.unread.mentioned ? <Text style={styles.unreadText}>{t(key('mentioned'))}</Text> : null}
+              <View style={styles.unreadDot} />
+              <Text accessibilityLabel={t(key('newReplies'), { count: thread.unread.count })} style={styles.unreadText}>
+                {thread.unread.count}
+              </Text>
+            </View>
+          ) : null}
           {timeText ? <Text style={styles.timeText}>{timeText}</Text> : null}
         </View>
       </Pressable>
 
       <View style={styles.metaRow}>
-        <Pressable accessibilityRole="button" onPress={onPress} style={styles.metaMain}>
-          <Text style={styles.metaText}>{t(key('replyCount'), { count: thread.replyCount })}</Text>
-          {thread.unread.mentioned && actionable ? (
-            <View style={styles.tagPill}>
-              <Text style={[styles.tagText, styles.tagTextStrong]}>{t(key('mentioned'))}</Text>
-            </View>
-          ) : thread.mentionedMe ? (
-            <View style={styles.tagPill}>
-              <Text style={styles.tagText}>{t(key('indexMentionedTag'))}</Text>
-            </View>
-          ) : thread.participated ? (
-            <Text style={styles.metaText}>· {t(key('indexParticipatedTag'))}</Text>
-          ) : null}
-          {thread.following ? (
-            <BellRing size={iconSize.xs} color={colors.textTertiary} />
-          ) : null}
+        <Pressable accessibilityRole="button" onPress={openThread} style={styles.metaMain}>
+          <Text numberOfLines={1} style={styles.snippet}>{snippet}</Text>
         </Pressable>
-        {(issue || pr || actionable) ? (
+        {(issue || pr) ? (
           <View style={styles.trailingMeta}>
             {issue ? (
               <Pressable
@@ -138,12 +152,6 @@ function ThreadRow({
                 <Text style={styles.codeRefText}>{botGroupCodeRefLabel(pr)}</Text>
               </Pressable>
             ) : null}
-            {actionable ? (
-              <View style={styles.unreadWrap}>
-                <View style={styles.unreadDot} />
-                <Text style={styles.unreadText}>{t(key('newReplies'), { count: thread.unread.count })}</Text>
-              </View>
-            ) : null}
           </View>
         ) : null}
       </View>
@@ -161,6 +169,9 @@ export function BotGroupThreadListSheet({
   threadReadSignature,
   threadMutationSignature,
   threads,
+  messages,
+  selfActorId,
+  round,
   filter,
   onFilterChange,
   syncing = false,
@@ -176,6 +187,9 @@ export function BotGroupThreadListSheet({
   threadReadSignature?: string;
   threadMutationSignature?: string;
   threads: readonly BotGroupThreadSummary[];
+  messages?: readonly BotGroupMessageView[];
+  selfActorId?: string;
+  round?: BotGroupRoundView;
   filter: BotGroupThreadFilter;
   onFilterChange(next: BotGroupThreadFilter): void;
   syncing?: boolean;
@@ -593,7 +607,7 @@ export function BotGroupThreadListSheet({
 
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
-    if (serverState.items.length > 0) {
+    if (serverState.items.length > 0 || serverState.status === 'ready') {
       return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, undefined, threadMutationSignature);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
@@ -602,12 +616,20 @@ export function BotGroupThreadListSheet({
     return [];
   }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
 
+  const mentionReads = useMemo(
+    () => filter === 'mine' && visible ? botGroupThreadMentionReads(threadReadSignature, threads) : undefined,
+    [filter, visible, threadReadSignature, threads],
+  );
+  const runningIds = useMemo(() => runningBotGroupThreadIds(visible ? round : undefined), [visible, round]);
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {
       return filterBotGroupThreads(effectiveThreads, 'all', '');
     }
-    return filterBotGroupThreads(effectiveThreads, filter, query);
-  }, [debouncedQuery, effectiveThreads, filter, query, serverIndexEnabled]);
+    const rows = includeRunningThreadRoots(effectiveThreads, runningIds, messages, {
+      selfActorId, threadReadSignature,
+    });
+    return filterBotGroupThreads(rows, filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, selfActorId, serverIndexEnabled, threadReadSignature]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery
@@ -617,13 +639,6 @@ export function BotGroupThreadListSheet({
     : filter === 'mine'
       ? 'indexEmptyMine'
       : 'indexEmptyAll';
-
-  const openThread = (thread: BotGroupThreadSummary) => {
-    const focusId = filter === 'mine' && (thread.unread.mentioned || thread.mentionedMe)
-      ? thread.lastMention?.messageId
-      : undefined;
-    onSelect(thread.rootId, focusId);
-  };
 
   return (
     <CompanionSheet
@@ -710,7 +725,9 @@ export function BotGroupThreadListSheet({
                     key={thread.rootId}
                     thread={thread}
                     identityFor={identityFor}
-                    onPress={() => openThread(thread)}
+                    preview={botGroupThreadPreview(thread, filter, mentionReads)}
+                    running={runningIds.has(thread.rootId)}
+                    onOpen={onSelect}
                   />
                 ))}
               </>
@@ -723,7 +740,9 @@ export function BotGroupThreadListSheet({
                     key={thread.rootId}
                     thread={thread}
                     identityFor={identityFor}
-                    onPress={() => openThread(thread)}
+                    preview={botGroupThreadPreview(thread, filter, mentionReads)}
+                    running={runningIds.has(thread.rootId)}
+                    onOpen={onSelect}
                   />
                 ))}
               </>
@@ -823,12 +842,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.xs,
   },
   rowPressed: { backgroundColor: colors.surfaceChip },
-  metaMain: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing.xs + 2,
-    flexShrink: 1,
+  metaMain: { flex: 1, minWidth: 0 },
+  snippet: {
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    color: colors.textSecondary,
   },
   rowHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   rootText: {
@@ -849,29 +867,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing.xs + 2,
-    paddingLeft: 26,
+    gap: spacing.xs,
+    paddingLeft: iconSize.lg + spacing.sm,
   },
   metaText: {
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     color: colors.textTertiary,
-  },
-  tagPill: {
-    borderRadius: radius.pill,
-    backgroundColor: colors.surfaceChip,
-    paddingHorizontal: spacing.xs + 2,
-    paddingVertical: 1,
-  },
-  tagText: {
-    fontSize: typeScale.caption,
-    lineHeight: lineHeight.caption,
-    color: colors.textSecondary,
-  },
-  tagTextStrong: {
-    fontWeight: fontWeight.medium,
-    color: colors.textPrimary,
   },
   trailingMeta: {
     marginLeft: 'auto',
@@ -908,6 +910,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.botUnread,
   },
   unreadText: {
+    fontVariant: ['tabular-nums'],
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium,

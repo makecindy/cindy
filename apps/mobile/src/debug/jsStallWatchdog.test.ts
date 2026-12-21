@@ -52,7 +52,8 @@ describe('severe JS stall monitor', () => {
     expect(env.report).toHaveBeenCalledWith(7_000);
     env.tickAfter(9_000);
     expect(env.report).toHaveBeenCalledTimes(1);
-    env.tickAfter(SEVERE_JS_STALL_COOLDOWN_MS);
+    for (let i = 0; i < 60; i += 1) env.tickAfter(1_000);
+    env.tickAfter(8_000);
     expect(env.report).toHaveBeenCalledTimes(2);
   });
 
@@ -62,6 +63,32 @@ describe('severe JS stall monitor', () => {
     env.setActive(true);
     env.tickAfter(200_000);
     expect(env.report).not.toHaveBeenCalled();
+  });
+
+  it('suppresses gaps at 45s or when wall clock jumps ahead of monotonic time', () => {
+    let mono = 0;
+    let wall = 100_000;
+    const report = vi.fn();
+    const monitor = createSevereJsStallMonitor({
+      now: () => mono,
+      wallNow: () => wall,
+      isActive: () => true,
+      report,
+    });
+    mono += 46_000;
+    wall += 46_000;
+    monitor.tick();
+    expect(report).not.toHaveBeenCalled();
+
+    mono += 8_000;
+    wall += 25_000;
+    monitor.tick();
+    expect(report).not.toHaveBeenCalled();
+
+    mono += 8_000;
+    wall += 8_000;
+    monitor.tick();
+    expect(report).toHaveBeenCalledExactlyOnceWith(7_000);
   });
 });
 
@@ -128,4 +155,29 @@ describe('severe JS stall monitor lifecycle', () => {
     expect(report).toHaveBeenCalledWith(8_000);
     stop();
   });
+});
+
+it('detects repeated foreground stalls below five seconds, isolating suspends and limiting reports', () => {
+  let now = 0;
+  const report = vi.fn();
+  const reportHealth = vi.fn();
+  const monitor = createSevereJsStallMonitor({ now: () => now, report, reportHealth, isActive: () => true });
+  const tick = (stall: number) => { now += 1_000 + stall; monitor.tick(); };
+  tick(1100);
+  tick(1300);
+  monitor.resetBaseline();
+  tick(1250);
+  tick(50_000);
+  tick(1100);
+  tick(1200);
+  expect(reportHealth).not.toHaveBeenCalled();
+  tick(2900);
+  expect(reportHealth).toHaveBeenCalledExactlyOnceWith({ code: 'JS_STALL_BURST', durationMs: 2900,
+    stallCount: 3, foregroundElapsedMs: 8200 });
+  tick(5000);
+  tick(2000);
+  tick(2000);
+  tick(2000);
+  expect(report).toHaveBeenCalledExactlyOnceWith(5000);
+  expect(reportHealth).toHaveBeenCalledTimes(1);
 });

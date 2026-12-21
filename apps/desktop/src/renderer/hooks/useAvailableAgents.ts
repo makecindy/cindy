@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useReducer, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -453,9 +454,11 @@ export interface UseAvailableAgentsResult {
   availableVendors: ReadonlySet<MakerVendor>;
   loaded: boolean;
   loading: boolean;
+  retry?: () => void;
 }
 
-export function useAvailableAgents(deviceId?: string | null, enabled = true): UseAvailableAgentsResult {
+export function useAvailableAgents(deviceId?: string | null, requested = true): UseAvailableAgentsResult {
+  const enabled = requested && !(deviceId && isSharedTaskPeer(modelCatalogTransportDeviceId(deviceId)));
   const key = cacheKeyOf(deviceId);
   const cached = enabled ? agentsCache.get(key) : undefined;
   const [ownerKey, setOwnerKey] = useState<string | null>(() => (enabled ? key : null));
@@ -464,6 +467,7 @@ export function useAvailableAgents(deviceId?: string | null, enabled = true): Us
   );
   const [loaded, setLoaded] = useState(() => cached !== undefined);
   const [loading, setLoading] = useState(() => enabled && cached === undefined);
+  const [attempt, retry] = useReducer((value: number) => value + 1, 0);
 
   useEffect(() => {
     if (!enabled) {
@@ -537,7 +541,7 @@ export function useAvailableAgents(deviceId?: string | null, enabled = true): Us
       window.removeEventListener('focus', onFocus);
       offRosterChanged();
     };
-  }, [deviceId, enabled]);
+  }, [deviceId, enabled, attempt]);
 
   if (!enabled) {
     return { availableVendors: EMPTY_VENDORS, loaded: false, loading: false };
@@ -548,6 +552,7 @@ export function useAvailableAgents(deviceId?: string | null, enabled = true): Us
     availableVendors: ownsSelection ? availableVendors : (syncHit?.vendors ?? EMPTY_VENDORS),
     loaded: ownsSelection ? loaded : syncHit !== undefined,
     loading: ownsSelection ? loading : syncHit === undefined,
+    ...(ownsSelection && !loaded && !loading ? { retry } : {}),
   };
 }
 

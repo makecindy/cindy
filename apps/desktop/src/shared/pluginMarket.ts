@@ -33,6 +33,7 @@ export interface PluginMarketItem {
   namespace?: string | null;
   name: string;
   description: string | null;
+  whenToUse?: string | null;
   author: string | null;
   marketCategory?: string;
   publisherKind?: 'official' | 'personal' | null;

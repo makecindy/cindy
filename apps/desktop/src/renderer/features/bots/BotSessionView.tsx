@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import { SessionEntryError, sessionEntryFailure } from '@/features/cc-agent/SessionEntryError';
 import { Spinner } from '@/components/ui/spinner';
+import { useTabGroupHost } from '@/features/right-sidebar/tabGroupHost';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { useCompanionCloud } from './companionCloudStore';
@@ -126,6 +127,13 @@ function BotSessionGateView() {
     && !!cloudCompanionAt(cloud, cloud.selfDeviceId ?? undefined, botId)
     && !localCompanionNeedsRecovery(cloud, botId);
   const verifiedLocalHome = canonicalHomeHere && gate.verified;
+  const setCompanionVerificationPending = useTabGroupHost()?.setCompanionVerificationPending;
+  const verifying = !shadowed && (gate.kind === 'loading' || (gate.kind === 'ready' && !gate.verified));
+  useLayoutEffect(() => {
+    if (!verifying || !setCompanionVerificationPending) return;
+    setCompanionVerificationPending(true);
+    return () => setCompanionVerificationPending(false);
+  }, [setCompanionVerificationPending, verifying]);
   const oldRemoteOrigin = useStickyRemoteSessionDeviceId(canonicalHomeHere ? sessionId : undefined);
   useLayoutEffect(() => {
     if (verifiedLocalHome && sessionId) remoteProjectsStore.claimLocalCompanionSessionOrigin(sessionId);
@@ -272,7 +280,7 @@ function BotSessionGateView() {
   const readOnly = !gate.verified || (shadowed && gate.isCanonical);
   return (
     <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
-      <BotDmThreadHost enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
+      <BotDmThreadHost key={JSON.stringify([botId, sessionId])} enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
         rootSessionId={sessionId} mentions={mentions}>
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
         <div className="min-h-0 flex-1">

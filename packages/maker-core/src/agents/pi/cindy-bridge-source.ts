@@ -27,6 +27,7 @@ import { shellInputRedirectionParserSource } from "../shared/shell-input-redirec
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
+import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -204,6 +205,10 @@ function permissionDenialReason(decision: string | undefined): string {
     return label + ' (' + detail + '). ' + PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE;
   }
   return detail ? label + ': ' + detail : label + '.';
+}
+const PROTECTED_RUNTIME_WRITE_GUIDANCE = ' This path is inside the protected per-session runtime directory, which holds read-only copies of your instructions and skills; the originals in the project or working directory stay editable. Write working files in the task working directory or a system temporary directory instead.';
+function withProtectedRuntimeGuidance(reason: string, protectedRuntimeWrite: boolean): string {
+  return protectedRuntimeWrite ? reason + PROTECTED_RUNTIME_WRITE_GUIDANCE : reason;
 }
 const READONLY_BUILTINS = new Set(['read', 'grep', 'find', 'ls']);
 const FILE_WRITE_BUILTINS = new Set(['edit', 'write']);
@@ -4827,6 +4832,15 @@ function reserveLargeCompletionHeadroom(payload, model, ctx) {
   return { ...payload, [field]: ceiling };
 }
 
+function lunaChatToolPayload(payload, model) {
+  if (model?.api !== 'openai-completions' || !Array.isArray(payload?.tools)
+      || typeof payload.reasoning_effort !== 'string' || !payload.reasoning_effort || payload.reasoning_effort === 'none') return payload;
+  const id = payload.model ?? model.id;
+  if (typeof id !== 'string' || !/(^|\/)gpt-6-luna(?:\[1m\])?$/.test(id)
+      || !payload.tools.some(tool => tool?.type === 'function')) return payload;
+  return { ...payload, reasoning_effort: 'none' };
+}
+
 // A completed stream can still leave Pi with an empty tool id/name (#14523).
 // The native transcript remains the source of truth; project only the outgoing
 // Chat history, without guessing names, re-executing tools or changing schemas.
@@ -5134,6 +5148,24 @@ function registerCindyHostedTools(
   });
 }
 
+function createSubagentControlEchoFinalizer() {
+  const runDir = process.env[SUBAGENT_RUN_DIR_ENV];
+  if (!runDir) return undefined;
+  let key: string | undefined;
+  const marker = ${createControlRequestMarker.toString()}({
+    key: () => {
+      if (!key) {
+        try {
+          key = ${isControlMarkerKey.toString()}(readFileSync(path.join(runDir, ${JSON.stringify(CONTROL_MARKER_KEY_FILENAME)}), 'utf8').trim());
+        } catch (_) {}
+      }
+      return key;
+    },
+    sign: (secret: string, requestId: string) => createHmac('sha256', secret).update(requestId).digest('hex').slice(0, 16),
+  });
+  return (message: any) => marker.finalizeEchoMessage(message);
+}
+
 export default async function cindyBridge(piApi: any) {
   const localHostToolsOnly = process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1';
   // 受邀者：只放行 Cindy 扩展注册的工具(本扩展经下面的 pi 注册的，加上子代理扩展的工具)。
@@ -5264,19 +5296,262 @@ export default async function cindyBridge(piApi: any) {
     pi.registerTool({
       name: 'cindy_request_worktree',
       label: 'Request worktree',
-      description: 'Call only when the user request requires changing project files or running a build. End the read-only turn immediately after calling. The host will prepare an isolated worktree and continue the request.',
+      description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
         if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params
           || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new Error('Worktree request unavailable');
         ctx.ui.notify('cindy:request-worktree:' + imWorktreeToken, 'info');
-        return { content: [{ type: 'text', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }], details: {} };
+        return { content: [{ type: 'text', text: 'End this read-only turn immediately without writing a reply. The host will prepare a worktree and continue the request.' }], details: {} };
       },
     });
   }
   if (!currentPermissionState().reviewOnly) {
     registerCindyQuestionTool(pi);
     if (!localHostToolsOnly) registerCindyPlanTool(pi);
+  }
+
+  const REJECTED_TOOL_CALL_TEXT = 'Validation failed for tool "';
+  const GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
+  const googleThoughtSignatureRepairIds = new Set<string>();
+  let googleMergeRejectedRecovery = false;
+  const substantiveUserEntry = (message: any): boolean => {
+    if (!message || typeof message !== 'object') return false;
+    if (message.role === 'bashExecution') return message.excludeFromContext !== true;
+    if (message.role === 'custom' || message.role === 'branchSummary' || message.role === 'compactionSummary') {
+      return true;
+    }
+    if (message.role !== 'user') return false;
+    if (typeof message.content === 'string') return message.content.trim().length > 0;
+    if (!Array.isArray(message.content)) return false;
+    return message.content.some((block: any) => block?.type === 'image'
+      || (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0));
+  };
+  const substantiveAssistantEntry = (message: any): boolean => {
+    if (message?.role !== 'assistant') return false;
+    if (message.stopReason === 'error' || message.stopReason === 'aborted') return false;
+    if (typeof message.content === 'string') return message.content.trim().length > 0;
+    if (!Array.isArray(message.content)) return false;
+    return message.content.some((block: any) =>
+      (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0)
+      || block?.type === 'thinking' || block?.type === 'toolCall');
+  };
+  const rejectedToolCallText = (content: any): string => (Array.isArray(content) ? content : [])
+    .filter((block: any) => block && block.type === 'text' && typeof block.text === 'string')
+    .map((block: any) => block.text)
+    .join('\n')
+    .trim();
+  const isValidatorRejectionText = (text: string, toolName: unknown): boolean => {
+    if (typeof text !== 'string' || !text || typeof toolName !== 'string') return false;
+    if (!text.startsWith(REJECTED_TOOL_CALL_TEXT + toolName + '":')) return false;
+    const tailAt = text.indexOf('\n\nReceived arguments:\n');
+    if (tailAt < 0) return false;
+    try {
+      JSON.parse(text.slice(tailAt + '\n\nReceived arguments:\n'.length));
+    } catch {
+      return false;
+    }
+    return true;
+  };
+  const rejectedToolCallRecoveryText = (name: unknown, detail?: string): string => {
+    const label = typeof name === 'string' && name ? 'The previous ' + name + ' call' : 'A previous tool call';
+    const raw = typeof detail === 'string' ? detail.trim() : '';
+    const normalized = raw
+      .replace(/Validation failed for tool "([^"]+)":/g, 'The validator rejected tool "$1":')
+      .slice(0, 4000);
+    return label + ' was rejected by client-side argument validation and removed from this request.'
+      + (normalized ? '\n\n' + normalized : '')
+      + '\n\nRetry the call with arguments that satisfy the tool schema.';
+  };
+  function filterRejectedToolCallsInContext(messages: any[]): {
+    messages: any[];
+    googleThoughtSignatureRepairIds: Set<string>;
+    googleMerge: boolean;
+  } | undefined {
+    if (!Array.isArray(messages) || !messages.length) return undefined;
+    if (!messages.some((message) => message?.role === 'toolResult' && message.isError === true)) return undefined;
+    const pendingCalls = new Map<string, Array<{ msgIndex: number; blockIndex: number; block: any }>>();
+    const removedBlocksByMsg = new Map<number, Set<number>>();
+    const removedResultMsgs = new Set<number>();
+    const rejectedBatches = new Map<number, { notes: Set<string>; lastIndex: number }>();
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i];
+      if (!message || typeof message !== 'object') continue;
+      if (message.role === 'user') {
+        pendingCalls.clear();
+        continue;
+      }
+      if (message.role === 'assistant') {
+        pendingCalls.clear();
+        if (message.stopReason === 'error' || message.stopReason === 'aborted' || !Array.isArray(message.content)) {
+          continue;
+        }
+        for (let b = 0; b < message.content.length; b++) {
+          const block = message.content[b];
+          if (block?.type !== 'toolCall' || typeof block.id !== 'string') continue;
+          let queue = pendingCalls.get(block.id);
+          if (!queue) pendingCalls.set(block.id, queue = []);
+          queue.push({ msgIndex: i, blockIndex: b, block });
+        }
+        continue;
+      }
+      if (message.role !== 'toolResult') continue;
+      const call = typeof message.toolCallId === 'string'
+        ? pendingCalls.get(message.toolCallId)?.shift()
+        : undefined;
+      if (message.isError !== true) continue;
+      const text = rejectedToolCallText(message.content);
+      if (!isValidatorRejectionText(text, message.toolName)) continue;
+      removedResultMsgs.add(i);
+      const batchKey = call ? call.msgIndex : i;
+      if (call) {
+        let removed = removedBlocksByMsg.get(call.msgIndex);
+        if (!removed) removedBlocksByMsg.set(call.msgIndex, removed = new Set());
+        removed.add(call.blockIndex);
+      }
+      let batch = rejectedBatches.get(batchKey);
+      if (!batch) {
+        rejectedBatches.set(batchKey, batch = { notes: new Set(), lastIndex: i });
+      }
+      batch.notes.add(rejectedToolCallRecoveryText(message.toolName ?? call?.block?.name, text));
+      batch.lastIndex = Math.max(batch.lastIndex, i);
+    }
+    if (!removedResultMsgs.size) return undefined;
+    let latestBatchKey = -1;
+    for (const key of rejectedBatches.keys()) {
+      if (key > latestBatchKey) latestBatchKey = key;
+    }
+    const latestBatch = rejectedBatches.get(latestBatchKey)!;
+    let resolved = false;
+    for (let i = latestBatch.lastIndex + 1; i < messages.length; i++) {
+      if (substantiveUserEntry(messages[i]) || substantiveAssistantEntry(messages[i])) {
+        resolved = true;
+        break;
+      }
+    }
+    const repairSignatureIds = new Set<string>();
+    const rebuilt: any[] = [];
+    const lostToolCallTurns = new Set<number>();
+    for (let i = 0; i < messages.length; i++) {
+      if (removedResultMsgs.has(i)) continue;
+      const message = messages[i];
+      const removed = removedBlocksByMsg.get(i);
+      if (!removed || !Array.isArray(message?.content)) {
+        rebuilt.push(message);
+        continue;
+      }
+      const lostThoughtSignature = [...removed].some((idx) => {
+        const block = message.content[idx];
+        return block?.type === 'toolCall' && typeof block.thoughtSignature === 'string'
+          && block.thoughtSignature.length > 0;
+      });
+      const filtered = message.content.filter((_: unknown, idx: number) => !removed.has(idx));
+      let hasFollowingOutput = false;
+      const keptReversed: any[] = [];
+      for (let idx = filtered.length - 1; idx >= 0; idx--) {
+        const block = filtered[idx];
+        if (block?.type === 'thinking') {
+          if (hasFollowingOutput) keptReversed.push(block);
+          continue;
+        }
+        if (block?.type === 'text') {
+          const substantive = (typeof block.text === 'string' && block.text.trim().length > 0)
+            || Boolean(block.textSignature);
+          if (!substantive) continue;
+          hasFollowingOutput = true;
+          keptReversed.push(block);
+          continue;
+        }
+        if (block?.type === 'toolCall' || (block && typeof block === 'object')) {
+          hasFollowingOutput = true;
+        }
+        keptReversed.push(block);
+      }
+      const keptContent = keptReversed.reverse();
+      if (!keptContent.length) continue;
+      const firstCallIdx = keptContent.findIndex((block: any) => block?.type === 'toolCall');
+      if (lostThoughtSignature && firstCallIdx >= 0 && !keptContent[firstCallIdx].thoughtSignature) {
+        const survivingId = keptContent[firstCallIdx].id;
+        if (typeof survivingId === 'string' && survivingId) {
+          repairSignatureIds.add(survivingId);
+          repairSignatureIds.add(survivingId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64));
+        }
+      }
+      if (firstCallIdx < 0) lostToolCallTurns.add(rebuilt.length);
+      rebuilt.push({ ...message, content: keptContent });
+    }
+    const willAppendRecovery = !resolved && latestBatch.notes.size > 0;
+    const keptMessages = lostToolCallTurns.size
+      ? rebuilt.filter((_entry, index) => {
+        if (!lostToolCallTurns.has(index)) return true;
+        const next = rebuilt[index + 1];
+        return next ? next.role !== 'assistant' : willAppendRecovery;
+      })
+      : rebuilt;
+    if (willAppendRecovery) {
+      const note = [...latestBatch.notes].join('\n\n');
+      const last = keptMessages[keptMessages.length - 1];
+      if (last?.role === 'user') {
+        const nextContent = typeof last.content === 'string'
+          ? (last.content ? last.content + '\n\n' + note : note)
+          : Array.isArray(last.content)
+            ? [...last.content, { type: 'text', text: note }]
+            : note;
+        keptMessages[keptMessages.length - 1] = { ...last, content: nextContent };
+      } else {
+        keptMessages.push({
+          role: 'user',
+          content: [{ type: 'text', text: note }],
+          timestamp: Date.now(),
+        });
+      }
+    }
+    return {
+      messages: keptMessages,
+      googleThoughtSignatureRepairIds: repairSignatureIds,
+      googleMerge: true,
+    };
+  }
+  function repairGoogleRejectedTurnPayload(
+    payload: any,
+    signatureIds?: Set<string>,
+    mergeSameRole?: boolean,
+  ): any {
+    if (!Array.isArray(payload?.contents)) return payload;
+    let contents = payload.contents;
+    if (signatureIds?.size) {
+      let updated = false;
+      const repaired = contents.map((entry: any) => {
+        if (entry?.role !== 'model' || !Array.isArray(entry.parts)) return entry;
+        const firstCall = entry.parts.findIndex((part: any) => part?.functionCall);
+        if (firstCall < 0 || entry.parts[firstCall].thoughtSignature) return entry;
+        const id = entry.parts[firstCall].functionCall?.id;
+        if (typeof id !== 'string' || !signatureIds.has(id)) return entry;
+        updated = true;
+        const nextParts = entry.parts.slice();
+        nextParts[firstCall] = {
+          ...nextParts[firstCall],
+          thoughtSignature: GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER,
+        };
+        return { ...entry, parts: nextParts };
+      });
+      if (updated) contents = repaired;
+    }
+    if (mergeSameRole) {
+      const merged: any[] = [];
+      let mergedAny = false;
+      for (const entry of contents) {
+        const last = merged[merged.length - 1];
+        if (last && last?.role === entry?.role && Array.isArray(last.parts) && Array.isArray(entry.parts)) {
+          merged[merged.length - 1] = { ...last, parts: [...last.parts, ...entry.parts] };
+          mergedAny = true;
+        } else {
+          merged.push(entry);
+        }
+      }
+      if (mergedAny) contents = merged;
+    }
+    return contents === payload.contents ? payload : { ...payload, contents };
   }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
@@ -5285,6 +5560,15 @@ export default async function cindyBridge(piApi: any) {
     const payload = astraResponsesPayload(event.payload, model) ?? event.payload;
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
+    const repairSignatureIds = googleThoughtSignatureRepairIds.size
+      ? new Set(googleThoughtSignatureRepairIds)
+      : undefined;
+    const mergeGoogle = googleMergeRejectedRecovery;
+    googleThoughtSignatureRepairIds.clear();
+    googleMergeRejectedRecovery = false;
+    if ((repairSignatureIds || mergeGoogle) && Array.isArray(next?.contents)) {
+      next = repairGoogleRejectedTurnPayload(next, repairSignatureIds, mergeGoogle);
+    }
     if (modelRequestControlActive) {
       const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
       const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
@@ -5299,6 +5583,7 @@ export default async function cindyBridge(piApi: any) {
     }
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
+    next = lunaChatToolPayload(next, model);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
@@ -5317,9 +5602,25 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
+  pi.on('context', (event: any) => {
+    googleThoughtSignatureRepairIds.clear();
+    googleMergeRejectedRecovery = false;
+    const filtered = filterRejectedToolCallsInContext(event?.messages);
+    if (!filtered) return undefined;
+    for (const id of filtered.googleThoughtSignatureRepairIds) googleThoughtSignatureRepairIds.add(id);
+    googleMergeRejectedRecovery = filtered.googleMerge;
+    return { messages: filtered.messages };
+  });
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
+  const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
+  if (finalizeSubagentControlEcho) {
+    pi.on('message_end', (event: any) => {
+      const echoMessage = finalizeSubagentControlEcho(event && event.message);
+      return echoMessage ? { message: echoMessage } : undefined;
+    });
+  }
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
@@ -5627,7 +5928,24 @@ export default async function cindyBridge(piApi: any) {
       try {
         const branch = entryId === undefined ? null
           : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)});
-        result = { leafId, branch };
+        const entries = manager.getBranch();
+        const lastAssistantIndex = entries.findLastIndex((entry: any) =>
+          entry.type === 'message' && entry.message?.role === 'assistant');
+        const lastAssistant = entries[lastAssistantIndex];
+        const usage = ctx.getContextUsage?.();
+        const outputLimited = lastAssistant?.message?.stopReason === 'length';
+        const measured = lastAssistant?.message?.usage;
+        const compacted = entries.slice(lastAssistantIndex + 1).some((entry: any) => entry.type === 'compaction');
+        const requestTokens = outputLimited && !compacted
+          ? ['input', 'cacheRead', 'cacheWrite', 'output'].reduce((sum, key) =>
+            sum + (Number.isFinite(measured?.[key]) && measured[key] >= 0 ? measured[key] : 0), 0) : 0;
+        const projectedTokens = outputLimited && compacted && usage?.tokens == null
+            && typeof piCodingAgent.estimateTokens === 'function' && typeof manager.buildSessionContext === 'function'
+          ? manager.buildSessionContext().messages.reduce((sum: number, message: any) => sum + piCodingAgent.estimateTokens(message), 0)
+          : undefined;
+        const tokens = requestTokens > 0 ? Math.max(usage?.tokens ?? 0, requestTokens) : usage?.tokens ?? projectedTokens;
+        result = { leafId, branch, outputLimited,
+          contextUsage: { tokens, contextWindow: usage?.contextWindow ?? ctx.model?.contextWindow } };
       } catch (error) {
         // Only these two retry decisions are safe to return across the bridge.
         if (error?.message !== 'Pi retry would discard output or session state' &&
@@ -5925,7 +6243,7 @@ export default async function cindyBridge(piApi: any) {
     if (decision !== PERMISSION_ALLOW) {
       return {
         block: true,
-        reason: permissionDenialReason(decision),
+        reason: withProtectedRuntimeGuidance(permissionDenialReason(decision), controlPlaneWrite),
       };
     }
     if (approvedDefinition !== undefined) mcpGateway.rememberApproval(event.toolCallId, approvedDefinition);

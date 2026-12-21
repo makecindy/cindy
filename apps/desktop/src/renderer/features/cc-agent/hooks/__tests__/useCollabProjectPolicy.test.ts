@@ -39,6 +39,31 @@ describe('useCollabProjectPolicy', () => {
     expect(getState).toHaveBeenCalledWith('collab', 'C:/projects/cindy');
   });
 
+  it('keeps a shared-task host policy unavailable without asking the host or this computer', async () => {
+    const { sharedTaskHostPeer } = await import('@cindy/device-link');
+    const getState = vi.fn().mockResolvedValue({ effectiveEnabled: true });
+    const invoke = vi.fn().mockResolvedValue({ effectiveEnabled: true });
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      maker: { plugins: { getState } },
+      deviceLink: { invoke },
+    };
+
+    const { result } = renderHook(() => useCollabProjectPolicy('/host/project', true, {
+      deviceId: sharedTaskHostPeer('shared-task', 'host-device'),
+      workspaceKind: 'project',
+    }));
+    await waitFor(() => expect(result.current.unavailable).toBe(true));
+    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => window.dispatchEvent(new Event('cindy:project-plugin-state-changed')));
+    await act(async () => {
+      await expect(result.current.refresh()).resolves.toEqual({ enabled: false, unavailable: true, unsupported: false });
+    });
+
+    expect(result.current).toMatchObject({ enabled: false, loading: false, unavailable: true, unsupported: false });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(getState).not.toHaveBeenCalled();
+  });
+
   it('refreshes the project policy when the window regains focus', async () => {
     const getState = vi
       .fn()

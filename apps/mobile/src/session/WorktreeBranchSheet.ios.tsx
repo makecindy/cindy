@@ -4,6 +4,7 @@ import {
   Button,
   HStack,
   Image,
+  Picker,
   ProgressView,
   Spacer,
   Text,
@@ -25,12 +26,15 @@ import {
   font,
   foregroundStyle,
   frame,
+  labelsHidden,
   lineLimit,
   listRowInsets,
   onSubmit,
   padding,
+  pickerStyle,
   shapes,
   submitLabel,
+  tag,
   textFieldStyle,
   textInputAutocapitalization,
 } from '@expo/ui/swift-ui/modifiers';
@@ -59,6 +63,7 @@ export function WorktreeBranchSheet({
   onClose,
   onClosed,
   worktreeEnabled,
+  creationMode,
   supportsCheckout = true,
   activeBranch,
   remoteDefaultBranch,
@@ -124,9 +129,11 @@ export function WorktreeBranchSheet({
     onClose();
   };
 
-  const title = worktreeEnabled || !supportsCheckout
-    ? t('session.new.worktreeSourceBranch')
-    : t('session.checkout.switchBranchTitle');
+  const title = creationMode
+    ? t('session.new.branchAndWorkspace')
+    : worktreeEnabled || !supportsCheckout
+      ? t('session.new.worktreeSourceBranch')
+      : t('session.checkout.switchBranchTitle');
 
   const showSyncCard = !sync.unsupported && Boolean(activeBranch) && activeBranch !== 'HEAD';
   const showSearch = !loading && !failed && (count > 6 || query.length > 0);
@@ -310,6 +317,24 @@ export function WorktreeBranchSheet({
                 </HStack>
               </Button>
             </HStack>
+          </Section>
+        ) : null}
+
+        {creationMode ? (
+          <Section
+            title={t('session.new.worktreeShortLabel')}
+            footer={<Text>{creationMode.hint}</Text>}
+          >
+            <Picker<'on-demand' | 'immediate'>
+              label={t('session.new.worktreeShortLabel')}
+              selection={creationMode.onDemand ? 'on-demand' : 'immediate'}
+              onSelectionChange={(mode) => creationMode.onChange(mode === 'on-demand')}
+              modifiers={[pickerStyle('segmented'), labelsHidden(), disableModifier(creationMode.disabled)]}
+              testID="newSession.worktreeMode"
+            >
+              <Text modifiers={[tag('on-demand')]}>{t('session.new.isolateOnDemand')}</Text>
+              <Text modifiers={[tag('immediate')]}>{t('session.new.isolateNow')}</Text>
+            </Picker>
           </Section>
         ) : null}
 

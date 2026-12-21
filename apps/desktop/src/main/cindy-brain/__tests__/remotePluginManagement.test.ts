@@ -1474,13 +1474,14 @@ describe('interactive page consent transactions', () => {
     expect(f.ghosts[0].uiCapabilityApproved).toBeUndefined();
     expect(await f.invoke('operation', { operationId: f.input.operationId })).toMatchObject({ phase: 'failed', errorCode: 'NOT_FOUND' });
   });
-  it.each([false, true])('ordinary install carries negotiated page approval=%s into the existing prompt', async negotiated => {
+  it.each([undefined, 1, 2])('ordinary install negotiates page and pet consent separately (version=%s)', async version => {
     const f = pages();
     f.deps.market.install = vi.fn(async (_id, _options, prompt) => {
-      expect(prompt.uiCapabilityApproval).toBe(negotiated);
+      expect(prompt.uiCapabilityApproval).toBe(version !== undefined);
+      expect(prompt.composerPetApproval).toBe(version === 2);
       return { ghost: f.ghosts[0] };
     });
-    await f.invoke('begin', { operationId: 'install-page', kind: 'install', pluginId: 'weather', expectedReleaseId: 'r1', ...(negotiated ? { uiConsentVersion: 1 } : {}) });
+    await f.invoke('begin', { operationId: 'install-page', kind: 'install', pluginId: 'weather', expectedReleaseId: 'r1', ...(version ? { uiConsentVersion: version } : {}) });
     await flush(); expect(f.deps.market.install).toHaveBeenCalledOnce();
   });
 });
@@ -1510,14 +1511,15 @@ it('prepares on the target host and binds submission and status to the preparing
     .resolves.toEqual({ errorCode: 'CONTRIBUTION_PACKAGE_CHANGED' });
   expect(prepare).not.toHaveBeenCalled();
   await expect(f.invoke('publish-prepare', input, 'desktop-a', target)).resolves.toMatchObject({ preview: prepared });
-  expect(prepare).toHaveBeenCalledWith(target, { directory: ghost.dir, approvalToken: input.expectedInstalledApproval });
+  expect(prepare).toHaveBeenCalledWith(target, { directory: ghost.dir, approvalToken: input.expectedInstalledApproval },
+    expect.objectContaining({ peer: 'desktop-a' }));
   await expect(f.invoke('publish-submit', handle, 'another-desktop')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect(submit).not.toHaveBeenCalled();
   await expect(f.invoke('publish-submit', handle)).resolves.toEqual({ stage: 'pending' });
   f.disconnect();
   await expect(f.invoke('publish-status', handle)).resolves.toEqual({ stage: 'submitted' });
   expect(submit).toHaveBeenCalledTimes(1);
-  expect(status).toHaveBeenCalledWith('host-transfer');
+  expect(status).toHaveBeenCalledWith('host-transfer', expect.objectContaining({ peer: 'desktop-a' }));
   status.mockImplementationOnce(() => {
     f.switchOwner();
     return { stage: 'complete', operation: { status: 'succeeded', receipt: {} } };

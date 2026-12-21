@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { createHash } from 'node:crypto';
 import type { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from './cindy-media/taskMediaProvenance.js';
@@ -7,6 +8,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { readAcpUsageLimitAttribution } from '../shared/usageLimitRecovery.js';
 
 import {
   isAskUserDecisionCancelled,
@@ -97,7 +99,7 @@ export interface MessagePersistencePorts {
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -406,6 +408,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     );
   }
 
+  const MAX_CLEAR_BOUNDARY_SESSIONS = 1024;
   const clearBoundaryBySession = new Map<string, number>();
 
   function noteSessionClearBoundary(
@@ -423,7 +426,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     assistantItemPersistIds.delete(sessionId);
     pendingSamplingItems.delete(sessionId);
     clearSessionThinkingSnapshots(sessionId);
+    clearBoundaryBySession.delete(sessionId);
     clearBoundaryBySession.set(sessionId, parsed);
+    while (clearBoundaryBySession.size > MAX_CLEAR_BOUNDARY_SESSIONS) {
+      const oldest = clearBoundaryBySession.keys().next().value;
+      if (oldest === undefined) break;
+      clearBoundaryBySession.delete(oldest);
+    }
     sealedAssistantLateFinalBySession.delete(sessionId);
     lastBoundaryFlushedAssistantBySession.delete(sessionId);
     clearPluginProgressState(sessionId);
@@ -2207,6 +2216,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         agentMeta: meta,
         createdAt,
       });
+      if (req.delivery === 'async') rememberPendingAsyncQuestion(sessionId, requestId, persistId, req.questions ?? []);
       notePersistedMessage(sessionId, 'ask_user', persistId);
       return persistId;
     }
@@ -2230,6 +2240,30 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   const finalizedInteractionPersistIdsBySession = new Map<string, Set<string>>();
+  const pendingAsyncQuestionPersistIdsBySession = new Map<string, Map<string, {
+    persistId: string;
+    request: { requestId: string; questions: unknown; delivery: 'async' };
+  }>>();
+
+  function rememberPendingAsyncQuestion(
+    sessionId: string,
+    requestId: string,
+    persistId: string,
+    questions: unknown,
+  ): void {
+    let entries = pendingAsyncQuestionPersistIdsBySession.get(sessionId);
+    if (!entries) {
+      entries = new Map();
+      pendingAsyncQuestionPersistIdsBySession.set(sessionId, entries);
+    }
+    entries.set(requestId, { persistId, request: { requestId, questions, delivery: 'async' } });
+  }
+
+  function forgetPendingAsyncQuestion(sessionId: string, requestId: string): void {
+    const entries = pendingAsyncQuestionPersistIdsBySession.get(sessionId);
+    entries?.delete(requestId);
+    if (entries?.size === 0) pendingAsyncQuestionPersistIdsBySession.delete(sessionId);
+  }
 
   function claimInteractionPersistId(sessionId: string, persistId: string): boolean {
     let claimed = finalizedInteractionPersistIdsBySession.get(sessionId);
@@ -2249,10 +2283,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     request: { requestId?: unknown; questions?: unknown; delivery?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
     replyClientId?: string,
+    planCancellationSource?: import('./maker-ipc/sessionExecutionActions').PlanDecisionSource,
   ): void {
     if (!persistId) return;
     const requestId = typeof request.requestId === 'string' ? request.requestId : '';
     if (!requestId) return;
+    if (kind === 'ask_user_question') forgetPendingAsyncQuestion(sessionId, requestId);
     if (!claimInteractionPersistId(sessionId, persistId)) return;
     const acceptedAt = Date.now();
 
@@ -2352,9 +2388,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
               : dismissed
                 ? ''
                 : (feedback ?? ''),
+          ...(planCancellationSource ? { planCancellationSource } : {}),
         },
       );
       if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
+    });
+  }
+
+  function reconcileAsyncQuestionNotPending(sessionId: string, requestId: string): void {
+    const entries = pendingAsyncQuestionPersistIdsBySession.get(sessionId);
+    const entry = entries?.get(requestId);
+    if (!entry) return;
+    forgetPendingAsyncQuestion(sessionId, requestId);
+    onInteractionResolved(sessionId, entry.persistId, 'ask_user_question', entry.request, {
+      answers: {},
+      dismissed: true,
     });
   }
 
@@ -2879,8 +2927,19 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     persistId?: string;
   }
 
+  const MAX_RECENT_ERROR_PERSIST_KEYS = 1024;
+  const MAX_CONSUMED_TURN_ERROR_IDS = 1024;
   const _recentErrorPersistKeys = new Map<string, RecentTurnErrorPersistClaim>();
   const DEDUP_WINDOW_MS_MESSAGE = 300;
+  function setRecentErrorPersistKey(dedupKey: string, claim: RecentTurnErrorPersistClaim): void {
+    _recentErrorPersistKeys.delete(dedupKey);
+    _recentErrorPersistKeys.set(dedupKey, claim);
+    while (_recentErrorPersistKeys.size > MAX_RECENT_ERROR_PERSIST_KEYS) {
+      const oldest = _recentErrorPersistKeys.keys().next().value;
+      if (oldest === undefined) break;
+      _recentErrorPersistKeys.delete(oldest);
+    }
+  }
 
   interface TurnErrorPersistWaiter {
     promise: Promise<void>;
@@ -2956,7 +3015,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     ) {
       return false;
     }
-    _recentErrorPersistKeys.set(dedupKey, { capturedAt });
+    setRecentErrorPersistKey(dedupKey, { capturedAt });
     return true;
   }
 
@@ -2972,7 +3031,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       last.persistId = persistId;
       return;
     }
-    _recentErrorPersistKeys.set(dedupKey, { capturedAt: Date.now(), persistId });
+    setRecentErrorPersistKey(dedupKey, { capturedAt: Date.now(), persistId });
   }
 
   function lookupTurnErrorPersistId(
@@ -3012,7 +3071,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function releaseReservedTurnErrorPersistId(sessionId: string, persistId: string): void {
     const key = turnErrorPersistKey(sessionId, persistId);
     _reservedTurnErrorPersistIds.delete(key);
+    _consumedTurnErrorPersistIds.delete(key);
     _consumedTurnErrorPersistIds.add(key);
+    while (_consumedTurnErrorPersistIds.size > MAX_CONSUMED_TURN_ERROR_IDS) {
+      const oldest = _consumedTurnErrorPersistIds.values().next().value;
+      if (oldest === undefined) break;
+      _consumedTurnErrorPersistIds.delete(oldest);
+    }
     resolveTurnErrorWaiter(sessionId, persistId);
   }
 
@@ -3090,6 +3155,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
     if (typeof data?.reason === 'string' && data.reason) content.reason = data.reason;
+    if (data?.reason === ACP_ACTION_REQUIRED_REASON) {
+      content.actionRequired = readAcpActionRequiredDetails(data.actionRequired);
+    }
     if (typeof data?.sdkError === 'string' && data.sdkError) {
       content.sdkError = redactSensitiveText(data.sdkError);
     }
@@ -3101,6 +3169,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
     if (toolLoop) content.toolLoop = toolLoop satisfies ToolLoopErrorDetails;
     if (outputLimit) content.outputLimit = outputLimit satisfies OutputLimitDetails;
+    if (data?.reason === 'acp-usage-limit') {
+      return { ...content, ...readAcpUsageLimitAttribution(data) };
+    }
     const providerIdAtError = getSessionProvider(sessionId);
     if (providerIdAtError) content.providerId = providerIdAtError;
     return content;
@@ -3223,6 +3294,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clearPluginProgressState(sessionId);
     lastAssistantTranscriptUuidBySession.delete(sessionId);
     finalizedInteractionPersistIdsBySession.delete(sessionId);
+    pendingAsyncQuestionPersistIdsBySession.delete(sessionId);
     dbAgentKindBySession.delete(sessionId);
     _turnStartedAtBySession.delete(sessionId);
     _turnAttemptTokenBySession.delete(sessionId);
@@ -3276,6 +3348,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onToolResultFullEvent,
     onInteractionMessage,
     onInteractionResolved,
+    reconcileAsyncQuestionNotPending,
     flushOrphanToolResults,
     resetTurnPersistState,
     onStandaloneTextEvent,

@@ -16,6 +16,7 @@ export default tseslint.config(
       'src/main/watcher-host/**/*.{ts,tsx}',
       'src/main/mcp-integrations/forgeIconConversionHost.ts',
       'src/main/reviewer/reviewPdfProcess.ts',
+      'src/main/windowsBadgeRenderHost.ts',
       'src/main/skillhub/customizationScanHost.ts',
       'src/main/cindy-brain/nodeRuntimeBroker.ts',
       'src/main/cindy-brain/piSubagentRunnerHost.ts',

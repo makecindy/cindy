@@ -149,3 +149,31 @@ it('loads the root message of an old thread from its creating computer', async (
   expect(container.textContent).toContain('Design Bot');
   expect(container.textContent).toContain('Original root answer');
 });
+
+it('clears busy when an ensure call settles while AppState is inactive', async () => {
+  const { AppState } = await import('react-native');
+  let resolveEnsure!: (value: { ok: boolean; sessionId: string }) => void;
+  h.invoke.mockImplementationOnce(
+    () => new Promise<{ ok: boolean; sessionId: string }>((resolve) => {
+      resolveEnsure = resolve;
+    }),
+  );
+  await render();
+  await act(async () => {
+    result!.open(message);
+  });
+  expect(result!.busy).toBe(true);
+
+  const previousState = AppState.currentState;
+  Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'inactive' });
+  try {
+    await act(async () => {
+      resolveEnsure({ ok: true, sessionId: 'thread-inactive' });
+      await Promise.resolve();
+    });
+    expect(result!.busy).toBe(false);
+    expect(h.push).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: previousState });
+  }
+});

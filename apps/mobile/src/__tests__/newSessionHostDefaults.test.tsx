@@ -47,7 +47,7 @@ function usePageDefaults(bindings: Parameters<typeof useNewSessionHostDefaults>[
     pending: isNewSessionRuntimePending({
       settled: settledDeviceId === bindings.selectedDeviceId,
       selectedDeviceId: bindings.selectedDeviceId, userTouched: userTouchedRuntimeRef.current,
-      remoteAgentPicked: false, catalogReady: deviceProviders.ready, catalogFailed: false, modelRowCount: 0,
+      remoteAgentPicked: false, catalogReady: deviceProviders.ready, catalogFailed: false, modelRowCount: flattenProviderSections(modelSections.sections).length,
     }),
     choose: (mark: boolean) => {
       userTouchedRuntimeRef.current = true;
@@ -232,6 +232,24 @@ it('caches a confirmed empty default but retries an unready host without discard
   expect(second.bindings.maker.getNewMakerDefaults).toHaveBeenCalledTimes(9);
   expect(mount().state.settled).toBe(true);
   await act(async () => {});
+});
+
+it('does not substitute Grok while restoring a saved engine from an xAI-only startup catalog', async () => {
+  const xai: ProviderView = {
+    id: 'xai', name: 'xAI', source: 'builtin', agents: ['codex'], connected: true,
+    auth: { method: 'oauth', native: 'xai' },
+    access: { kind: 'subscription', product: 'xai' },
+    routing: { codex: { upstream: 'https://example.test', authStrategy: 'api-key-header' } },
+    models: { codex: [{ id: 'grok-4.7', name: 'Grok', contextWindow: 200_000, efforts: [], defaultEffort: null }] },
+  };
+  const page = mount('startup', 'claude-code', undefined, 'codex', [], [xai]);
+  await act(async () => {});
+  expect(page.state.pending).toBe(true);
+  expect(page.state.draft).toMatchObject({ agentKind: 'codex', model: '', providerId: null });
+  await act(async () => page.read.resolve({ ...defaults('gpt-5.4'), providerId: 'openai' }));
+  expect(page.state.pending).toBe(false);
+  expect(page.state.draft).toMatchObject({ model: 'gpt-5.4', providerId: 'openai' });
+  expect(page.bindings.maker.applyNewMakerDraftPref).not.toHaveBeenCalled();
 });
 
 it.each([null, 'pi'] as const)('旧号池没有模型行时按完整目录跟随 Auto（保存的引擎：%s）', async (storedAgent) => {

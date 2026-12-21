@@ -6,6 +6,7 @@ import {
   isPinnedProjectEntryId,
   pinnedProjectEntryId,
   pinnedProjectDisplaySessions,
+  pinnedProjectRow,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
   sortPinnedSidebarEntries,
@@ -20,6 +21,29 @@ import {
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
 describe('pinned sidebar mixed project/conversation order', () => {
+  it('restores a hidden pinned project as soon as a child can be displayed', () => {
+    const task = {
+      id: 'new', workingDir: '/repo', workspaceKind: 'project', status: 'active',
+      updatedAt: '2026-12-09T00:00:00Z', _count: { messages: 1 },
+    } as Session;
+    const pin = { ...task, id: 'own-pin', pinnedAt: task.updatedAt };
+    const archived = { ...task, id: 'old', status: 'archived' as const };
+    const groups = groupSessions([pin], { includePinnedInProjects: true });
+    const project = groups.projects[0];
+    const empty = { ...project, sessions: [] };
+    for (const mode of ['tasks', 'inbox'] as const) {
+      expect(pinnedProjectRow(empty, mode, false)).toEqual({ project: empty, displaySessions: [] });
+      expect(pinnedProjectRow(empty, mode, true)).toBeNull();
+      expect(pinnedProjectRow(project, mode, true)).toBeNull();
+      const restored = { ...project, sessions: [pin, task] };
+      expect(pinnedProjectRow(restored, mode, true)).toEqual({ project: restored, displaySessions: [task] });
+    }
+    const history = { ...project, sessions: [archived] };
+    expect(pinnedProjectRow(history, 'inbox', true)).toBeNull();
+    expect(pinnedProjectRow(history, 'tasks', true)?.displaySessions).toEqual([archived]);
+    expect(groups.pinned).toEqual([pin]);
+  });
+
   it('shows only active non-Worker project children in inbox mode without losing archived history or explicit pins', () => {
     const task = (id: string, patch: Partial<Session> = {}): Session => ({
       id,

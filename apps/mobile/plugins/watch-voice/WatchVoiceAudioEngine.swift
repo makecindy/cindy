@@ -29,6 +29,7 @@ final class WatchVoiceAudioEngine {
   private var negotiatedCodec: CindyWatchAudioCodec = .imaAdpcm
   private var inputGeneration: UInt32 = 0
   private var uplinkSeq: UInt32 = 0
+  private var outputVolume: Float = 1.0
   private var callStartedAt = Date()
   private var activePlaybackFormat: AVAudioFormat?
   private var inputConverter: AVAudioConverter?
@@ -60,6 +61,16 @@ final class WatchVoiceAudioEngine {
   func setInputGeneration(_ generation: UInt32) {
     queue.async { [weak self] in
       self?.inputGeneration = generation
+    }
+  }
+
+  func setOutputVolume(_ volume: Double) {
+    let clamped = Float(max(0.0, min(1.0, volume)))
+    queue.async { [weak self] in
+      guard let self else { return }
+      self.outputVolume = clamped
+      self.player.volume = clamped
+      self.engine.mainMixerNode.outputVolume = clamped
     }
   }
 
@@ -157,6 +168,8 @@ final class WatchVoiceAudioEngine {
     )!
     activePlaybackFormat = playbackFormat
     engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+    player.volume = outputVolume
+    engine.mainMixerNode.outputVolume = outputVolume
 
     inputNode.removeTap(onBus: 0)
     inputNode.installTap(onBus: 0, bufferSize: 1_024, format: hwFormat) { [weak self] buffer, _ in

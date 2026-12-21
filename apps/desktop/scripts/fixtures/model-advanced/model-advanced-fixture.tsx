@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { applyReasoningOverride, type ReasoningOverride } from '../../../src/shared/modelReasoningOverride';
 import { MemoryRouter } from 'react-router-dom';
 import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import { mountPage, subscription } from '../../ui-page/harness';
@@ -88,6 +90,27 @@ function droidEngine(pluginOnly: boolean): PluginEngineView {
   };
 }
 
+let saveReasoning: ((value: ReasoningOverride | null) => void) | undefined;
+
+function CustomReasoningDrawer() {
+  const [value, setValue] = useState<ReasoningOverride | null>(null);
+  useEffect(() => {
+    saveReasoning = setValue;
+    return () => { saveReasoning = undefined; };
+  }, []);
+  const initial: CatalogModel = { id: 'local-32b', name: 'Local 32B', contextWindow: 32768,
+    efforts: [], defaultEffort: null, userModelConfig: { id: 'local-32b', name: 'Local 32B' } };
+  const model = value ? applyReasoningOverride(initial, value) : initial;
+  const provider: ProviderView = {
+    id: 'local', name: 'Local', source: 'user', connected: true, auth: { method: 'none' },
+    routing: { pi: { upstream: 'http://127.0.0.1:11434/v1', wireProtocol: 'openai-chat', authStrategy: 'none' } },
+    agents: ['pi'], models: { pi: [model] },
+  };
+  return <ModelAdvancedDrawer provider={provider} row={buildUnionRows(provider)[0]}
+    open onOpenChange={()=>{}} pricePresentationOf={()=>null} onDisable={()=>{}}
+    disabled={false} paymentRequired={false}/>;
+}
+
 void mountPage({
   host: ctx => {
     if (ctx.case === 'owner-repair') setDataOwnerGeneration('fixture-owner', 1);
@@ -134,6 +157,10 @@ void mountPage({
     resetModelPriceOverride: async (target: ModelPriceOverrideTarget) => {
       priceOverride = null;
       return priceView(target);
+    },
+    setModelReasoningOverride: async (_target: unknown, value: ReasoningOverride | null) => {
+      saveReasoning?.(value);
+      return { ok: true };
     },
     getModelImageInputOverride: async () => ({
       value: imageInput ?? (ctx.case === 'image-inherited' ? true : null),
@@ -203,6 +230,7 @@ void mountPage({
         open onOpenChange={()=>{}} pricePresentationOf={()=>null} onDisable={()=>{}}
         disabled={false} paymentRequired={false}/>;
     }
+    if (ctx.case === 'custom-reasoning') return <CustomReasoningDrawer />;
     const id = ctx.case === 'sol' ? 'gpt-6.1-sol' : ctx.case === 'legacy-sol' ? 'gpt-6-sol' : 'gpt-6-astra';
     const models = Object.fromEntries((['codex', 'claude-code', 'pi'] as const).map(agent => {
       const meta = resolveModelMetadata(BUNDLED_CATALOG.modelRegistry, 'openai', id, undefined, undefined, agent);

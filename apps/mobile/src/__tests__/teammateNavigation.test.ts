@@ -10,7 +10,14 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
 } }));
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { __testing, normalizeHomeNavigationPreferences, readHomeNavigationPreferences, saveHomeNavigationPreferences } from '@/session/homeViewPreferenceStore';
-import { homeDismissCount, orderedTeammates, teammateIdentity, teammateResourceRoute } from '@/session/teammateNavigation';
+import { comparePinnedTeammateRows, homeDismissCount, hostSupportsTeammatePin, hostTeammatePinState, orderedTeammates, shouldOpenCloudCompanionRoute, teammateIdentity, teammateResourceRoute } from '@/session/teammateNavigation';
+import {
+  __testing as pinStoreTesting,
+  botPinFallbackKey,
+  setMobileBotFallbackPinned,
+  setMobileBotGroupPinned,
+  unpinMobileBotGroup,
+} from '@/session/teammatePinStore';
 import { StackRouter, StackActions } from 'expo-router/build/react-navigation/routers/StackRouter';
 const row = (deviceId = 'mac', id = 'writer', title = 'Writer', timestamp = 100): HostedRemoteCollectionItem => ({
   key: `${deviceId}:${id}`, host: { deviceId, deviceName: deviceId },
@@ -18,7 +25,7 @@ const row = (deviceId = 'mac', id = 'writer', title = 'Writer', timestamp = 100)
     display: { title, preview: 'Real reply', timestamp },
     links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'obsolete-session' } }] },
 });
-beforeEach(() => { disk.clear(); vi.clearAllMocks(); });
+beforeEach(() => { disk.clear(); pinStoreTesting.reset(); vi.clearAllMocks(); });
 
 describe('account-scoped home navigation overrides', () => {
   it('does not migrate an unscoped identity or write defaults on read', async () => {
@@ -192,4 +199,76 @@ it('does not reuse an existing nested thread as a top-level sidebar conversation
   const params = { groupId: 'group', deviceId: 'mac', threadRootId: 'topic' };
   const state = stackState({ routeNames: [name], routeParamList: { [name]: params }, routeGetIdList: {} }, name);
   expect(existingDrawerConversationState(state, { pathname: '/companions/groups/[groupId]', params })).toBeNull();
+});
+
+describe('mobile teammate and group pin ordering and persistence', () => {
+  it('orders pinned rows by pinnedAt descending regardless of newer message activity', () => {
+    const pinnedOlder: HostedRemoteCollectionItem = {
+      ...row('mac', 'a', 'Alpha', 900),
+      item: { ...row('mac', 'a', 'Alpha', 900).item, display: { title: 'Alpha', timestamp: 900, pinned: true, pinnedAt: 100 } },
+    };
+    const pinnedNewer: HostedRemoteCollectionItem = {
+      ...row('mac', 'b', 'Beta', 10),
+      item: { ...row('mac', 'b', 'Beta', 10).item, display: { title: 'Beta', timestamp: 10, pinned: true, pinnedAt: 500 } },
+    };
+    const activeUnpinned = row('mac', 'c', 'Gamma', 1000);
+    expect(orderedTeammates([activeUnpinned, pinnedOlder, pinnedNewer], '', 'en').map((entry) => entry.item.ref.id))
+      .toEqual(['b', 'a', 'c']);
+    expect(hostSupportsTeammatePin(pinnedOlder)).toBe(true);
+    expect(hostSupportsTeammatePin(activeUnpinned)).toBe(false);
+    expect(hostTeammatePinState(pinnedNewer)).toEqual({ pinned: true, pinnedAt: 500 });
+
+    const groupRow: HostedRemoteCollectionItem = {
+      key: 'chat:g1',
+      host: { deviceId: '', deviceName: '' },
+      item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, revision: '1', display: { title: 'Team', timestamp: 5 }, links: [] },
+    };
+    const entries = [
+      { kind: 'bot' as const, row: activeUnpinned },
+      { kind: 'bot' as const, row: pinnedOlder },
+      { kind: 'group' as const, row: groupRow },
+      { kind: 'bot' as const, row: pinnedNewer },
+    ];
+    entries.sort((left, right) => comparePinnedTeammateRows(left, right, (entry) => (
+      entry.kind === 'group' ? { pinned: true, pinnedAt: 300 } : hostTeammatePinState(entry.row)
+    )));
+    expect(entries.map((entry) => entry.row.item.ref.id)).toEqual(['b', 'g1', 'a', 'c']);
+  });
+
+  it('persists group and legacy-bot pins per account, rolls back on write failure, and clears on unpin', async () => {
+    const botKey = botPinFallbackKey('old-mac', 'bot-1');
+    await expect(setMobileBotGroupPinned('owner-a', 'grp-1', true, 1_000)).resolves.toBe(true);
+    await expect(setMobileBotFallbackPinned('owner-a', botKey, true, 2_000)).resolves.toBe(true);
+    await expect(setMobileBotGroupPinned('owner-b', 'grp-1', true, 3_000)).resolves.toBe(true);
+
+    const savedA = JSON.parse(disk.get(pinStoreTesting.storagePrefix + 'owner-a')!);
+    const savedB = JSON.parse(disk.get(pinStoreTesting.storagePrefix + 'owner-b')!);
+    expect(savedA).toEqual({ groups: { 'grp-1': 1_000 }, bots: { [botKey]: 2_000 } });
+    expect(savedB).toEqual({ groups: { 'grp-1': 3_000 }, bots: {} });
+
+    vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error('disk full'));
+    await expect(setMobileBotGroupPinned('owner-a', 'grp-2', true, 4_000)).resolves.toBe(false);
+    expect(JSON.parse(disk.get(pinStoreTesting.storagePrefix + 'owner-a')!)).toEqual(savedA);
+
+    await expect(unpinMobileBotGroup('owner-a', 'grp-1')).resolves.toBe(true);
+    expect(JSON.parse(disk.get(pinStoreTesting.storagePrefix + 'owner-a')!)).toEqual({ groups: {}, bots: { [botKey]: 2_000 } });
+  });
+});
+
+describe('shouldOpenCloudCompanionRoute', () => {
+  it('keeps cached live conversations on the session route while the host is still syncing', () => {
+    const cached = row('mac', 'writer', 'Writer');
+    expect(shouldOpenCloudCompanionRoute(cached, { cloudSupported: true, hasCloudActor: true, online: true, pending: false })).toBe(false);
+    expect(shouldOpenCloudCompanionRoute(cached, { cloudSupported: true, hasCloudActor: true, online: false, pending: true })).toBe(false);
+    expect(shouldOpenCloudCompanionRoute(cached, { cloudSupported: true, hasCloudActor: true, online: false, pending: false })).toBe(true);
+    expect(shouldOpenCloudCompanionRoute(cached, { cloudSupported: true, hasCloudActor: true, online: false })).toBe(true);
+    expect(shouldOpenCloudCompanionRoute(cached, { cloudSupported: false, hasCloudActor: true, online: false, pending: false })).toBe(false);
+    expect(shouldOpenCloudCompanionRoute(cached, { cloudSupported: true, hasCloudActor: false, online: false, pending: false })).toBe(false);
+
+    const noConversation: HostedRemoteCollectionItem = { ...cached, item: { ...cached.item, links: [] } };
+    expect(shouldOpenCloudCompanionRoute(noConversation, { cloudSupported: true, hasCloudActor: true, online: false, pending: true })).toBe(true);
+
+    const cloudPlaceholder: HostedRemoteCollectionItem = { ...cached, item: { ...cached.item, revision: 'cloud' } };
+    expect(shouldOpenCloudCompanionRoute(cloudPlaceholder, { cloudSupported: true, hasCloudActor: true, online: true, pending: true })).toBe(true);
+  });
 });

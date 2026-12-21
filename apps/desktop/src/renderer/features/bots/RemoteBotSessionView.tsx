@@ -20,6 +20,7 @@ import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDevice
 import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { useBotProfilesLoadState } from './botStore';
+import { PartnerTaskDoneVisitScope } from './partnerTaskDoneAckStore';
 const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView')
   .then((module) => ({ default: module.CloudCompanionOfflineView })));
 
@@ -62,7 +63,9 @@ export function RemoteBotSessionView() {
       }
     }
   }
-  return <RemoteBotSessionGate key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])} />;
+  return <PartnerTaskDoneVisitScope key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])}>
+    <RemoteBotSessionGate />
+  </PartnerTaskDoneVisitScope>;
 }
 
 function RemoteBotSessionGate() {

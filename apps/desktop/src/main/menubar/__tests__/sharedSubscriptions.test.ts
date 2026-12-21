@@ -22,6 +22,24 @@ function quota(): ProviderShareInsights {
 }
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
+it.each([false, true])('preserves original scope exclusions in cached shared windows after expiry (resolved=%s)', resolved => {
+  const now = Date.now();
+  const value = quota();
+  value.quota!.accounts[0]!.windows = [
+    { kind: 'session', label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: now - 1, windowMinutes: 300, models: resolved ? ['gemini-4-neon'] : [] },
+    { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 86_400_000, windowMinutes: 10080, models: [] },
+    { kind: 'week', label: 'Account · weekly', remainingPercent: 70, resetsAt: now + 86_400_000, windowMinutes: 10080 },
+  ];
+  const source = sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now);
+  expect(source?.windows.map(window => window.label)).toEqual(resolved
+    ? ['Account · weekly']
+    : ['Claude and GPT models · weekly', 'Account · weekly']);
+  if (resolved) {
+    value.quota!.accounts[0]!.windows.pop();
+    expect(sharedSubscription({ ...share, providerId: 'acp-plugin:antigravity:agy' }, value, now)).toBeNull();
+  }
+});
+
 it('maps authorized weekly allowance without leaking identities, balances or reset controls', () => {
   expect(sharedSubscription(share, quota(), Date.now())).toMatchObject({
     id: 'share:one', brand: 'Claude', account: null, credits: null,
@@ -435,6 +453,28 @@ function harness() {
     },
   };
 }
+
+it.each(['openai', 'openai-sub-123456ab', 'openai-123456ab'])('republishes %s when a non-representative account expires without polling again', async providerId => {
+  const h = harness();
+  const value = quota();
+  const first = value.quota!.accounts[0]!;
+  value.quota!.accounts.push({ ...first, windows: [
+    { ...first.windows[0]!, remainingPercent: 12, resetsAt: Date.now() + 1000 },
+  ] });
+  h.changeShares([{ ...share, providerId, providerLabel: 'OpenAI' }]);
+  h.read.mockResolvedValue(value);
+  try {
+    h.reader.setOpen(true);
+    await h.reader.settled();
+    expect(h.sources[0]?.sharedAccountWindows).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.sources[0]?.sharedAccountWindows).toBeUndefined();
+    expect(h.sources[0]?.windows[0]?.usedPercent).toBe(54);
+    expect(h.read).toHaveBeenCalledTimes(1);
+  } finally {
+    h.reader.setOpen(false);
+  }
+});
 
 it('retains authorized shared balance and windows independently of weekly card eligibility', async () => {
   const h = harness();

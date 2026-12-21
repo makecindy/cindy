@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import chalk from 'chalk';
 import { findRepoRoot } from '../git.js';
-import { loadConfig, migrateLegacyContextRoot, resolvePaths } from '../config.js';
+import { loadConfig, migrateLegacyContextRoot, resolvePaths, resolveReadOnlyPaths } from '../config.js';
 import { readKnowledgeFile, writeKnowledgeFile } from '../knowledge.js';
 import { readManifest, rebuildManifestFromDisk, writeManifest } from '../manifest.js';
 import { makeAdapter } from '../adapters/factory.js';
+import type { AgentAdapter } from '../adapters/types.js';
 import { writeToc } from '../toc.js';
 import type { ManifestEntry } from '../types.js';
 
@@ -43,9 +44,10 @@ Avoid:
 
 export async function runRefresh(options: RefreshOptions): Promise<RefreshResult> {
   const cwd = options.cwd ?? process.cwd();
+  const { checkOnly } = options;
   const repoRoot = await findRepoRoot(cwd);
-  migrateLegacyContextRoot(repoRoot);
-  const paths = resolvePaths(repoRoot);
+  if (!checkOnly) migrateLegacyContextRoot(repoRoot);
+  const paths = checkOnly ? resolveReadOnlyPaths(repoRoot) : resolvePaths(repoRoot);
 
   if (!fs.existsSync(paths.contextDir)) {
     throw new Error(
@@ -65,34 +67,13 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     return { refreshed: [], skipped: [], failed: [] };
   }
 
-  const lockHandle = tryAcquireLock(paths.lockPath);
-  if (!lockHandle) {
-    console.log(chalk.dim('refresh: another instance is running (lock held). Skipping.'));
-    return { refreshed: [], skipped: [], failed: [] };
-  }
-
-  console.log(chalk.bold(`project-context refresh`));
-  console.log(`  targets: ${targets.length} (${describeScope(options)})`);
-  if (options.checkOnly) {
-    console.log(chalk.dim('  (check-only: no LLM calls, no files written)'));
-    for (const t of targets) console.log(`    ? ${t.id}${t.stale ? chalk.yellow(' [stale]') : ''}`);
-    releaseLock(paths.lockPath, lockHandle);
-    return {
-      refreshed: [],
-      skipped: targets.map((t) => ({ id: t.id, reason: 'check-only' })),
-      failed: [],
-    };
-  }
-
-  const adapter = makeAdapter(config);
   const refreshed: string[] = [];
   const skipped: { id: string; reason: string }[] = [];
   const failed: { id: string; error: string }[] = [];
 
-  const concurrency = Math.max(1, options.parallel ?? 1);
   let completed = 0;
 
-  const refreshOne = async (entry: ManifestEntry): Promise<void> => {
+  const refreshOne = async (entry: ManifestEntry, adapter: AgentAdapter): Promise<void> => {
     const filePath = path.join(paths.contextDir, entry.path.replace(/\//g, path.sep));
     const knowledge = readKnowledgeFile(filePath);
 
@@ -131,11 +112,31 @@ export async function runRefresh(options: RefreshOptions): Promise<RefreshResult
     }
   };
 
+  const lockHandle = checkOnly ? null : tryAcquireLock(paths.lockPath);
   try {
+    if (checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
+      console.log(chalk.dim('refresh: another instance is running (lock held). Skipping.'));
+      return { refreshed: [], skipped: [], failed: [] };
+    }
+
+    console.log(chalk.bold(`project-context refresh`));
+    console.log(`  targets: ${targets.length} (${describeScope(options)})`);
+    if (checkOnly) {
+      console.log(chalk.dim('  (check-only: no LLM calls, no files written)'));
+      for (const t of targets) console.log(`    ? ${t.id}${t.stale ? chalk.yellow(' [stale]') : ''}`);
+      return {
+        refreshed: [],
+        skipped: targets.map((t) => ({ id: t.id, reason: 'check-only' })),
+        failed: [],
+      };
+    }
+
+    const concurrency = Math.max(1, options.parallel ?? 1);
+    const adapter = makeAdapter(config);
     if (concurrency > 1) {
       console.log(chalk.dim(`  (parallel=${concurrency})`));
     }
-    await runWithConcurrency(targets, refreshOne, concurrency);
+    await runWithConcurrency(targets, (entry) => refreshOne(entry, adapter), concurrency);
 
     writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
     writeToc(paths);

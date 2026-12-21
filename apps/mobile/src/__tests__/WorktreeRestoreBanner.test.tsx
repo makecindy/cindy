@@ -31,6 +31,8 @@ const archived = { state: 'restorable', worktreePath: '/repo/archive', hasSnapsh
 it.each([
   [Object.assign(new Error('Could not verify worktree references'), { code: 'WORKTREE_REFERENCES_UNVERIFIED' }), 'referencesUnverified'],
   [new Error('[WORKTREE_REFERENCES_UNVERIFIED] Could not verify worktree references'), 'referencesUnverified'],
+  [Object.assign(new Error('Another session is still using this worktree'), { code: 'WORKTREE_IN_USE' }), 'inUse'],
+  [new Error('[WORKTREE_STATE_CHANGED] Worktree no longer matches its saved state'), 'stateChanged'],
   [new Error('[NOT_CONNECTED] Device offline'), 'unknown'],
 ] as const)('shows the retry feedback for %s', async (error, reason) => {
   invoke.mockResolvedValueOnce(archived).mockRejectedValueOnce(error);

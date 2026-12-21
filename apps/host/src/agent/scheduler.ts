@@ -13,6 +13,7 @@ import {
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
@@ -35,7 +36,8 @@ import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-grou
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { resolveRemoteProviderRoute } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
-import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { visibleDiscoveryProviders, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { shouldApplyExclusiveProviderRerouteLive, verdictForModelRouteWithProviders } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
@@ -429,6 +431,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
               advancePersistentBinding: delivery.advancePersistentBinding,
             };
           },
+          didSystemSuspendSince: () => undefined,
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
           remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),
@@ -481,6 +484,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           fireProviders.exit(() =>
             runOutsideDeviceLinkInvokeContext(work)))),
     canTick: () => !stopping && !ports.profileHold() && !ports.maintenance?.closed,
+    didSystemSuspendSince: () => undefined,
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
       const guarded = guardTeammateProject(runner);
@@ -627,7 +631,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
     };
     if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [], ...routesPayload };
-    return { ok: true, agentDeviceId: null, locations, ...deviceAvailableModelCatalog(views, ports.agents(), agent), ...routesPayload };
+    return { ok: true, agentDeviceId: null, locations, ...deviceAvailableModelCatalog(visibleDiscoveryProviders(views, readHostModelVisibility), ports.agents(), agent), ...routesPayload };
   };
 
   const hookScript = {
@@ -772,6 +776,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     migrateCompanionProjectSchedules(...args: Parameters<ReturnType<typeof host.getProjectAutomationLoader>['migrateProjectSchedules']>) {
       assertActive();
       return host.getProjectAutomationLoader().migrateProjectSchedules(...args);
+    },
+    async assertCompanionProjectSchedulesMovable(dir: string) {
+      assertActive();
+      const key = (value: string) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+      for (const schedule of await host.getScheduleStorage().list()) {
+        if (!schedule.workingDir || key(schedule.workingDir) !== key(dir)) continue;
+        if (!projects && schedule.source === 'project')
+          throwIpcError('INVALID_PARAMS', unsupportedScheduleMessage('project automations'));
+        assertSupportedSchedule(schedule);
+      }
+      assertActive();
     },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();

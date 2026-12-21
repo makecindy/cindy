@@ -117,30 +117,39 @@ if (process.argv.includes('--early-dispose')) {
   let output = '';
   let shellExits = 0;
   let exitDeadline: ReturnType<typeof setTimeout> | undefined;
-  const manager = new PtyManager<typeof owner>({ sink: {
-    emitData: (_owner, { chunk }) => {
-      output += chunk;
-      if (shellExits === 0 && !exitDeadline && output.includes(token)) {
-        exitDeadline = setTimeout(() => assert.fail('PowerShell exit notification missing with a background child'), 4000);
-        manager.write(id, 'exit 0\r');
-      }
+  const manager = new PtyManager<typeof owner>({
+    spawn: (command, args, options) => defaultPtySpawn(command, ['-NoProfile', ...args], {
+      ...options,
+      env: {
+        ...Object.fromEntries(Object.entries(options.env ?? {}).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH')),
+        PSModulePath: path.join(path.dirname(command), 'Modules'),
+      },
+    }),
+    sink: {
+      emitData: (_owner, { chunk }) => {
+        output += chunk;
+        if (shellExits === 0 && !exitDeadline && output.includes(token)) {
+          exitDeadline = setTimeout(() => assert.fail('PowerShell exit notification missing with a background child'), 4000);
+          manager.write(id, 'exit 0\r');
+        }
+      },
+      emitExit: (_owner, { exit }) => {
+        assert.equal(exit.code, 0);
+        assert.equal(manager.list(owner)[0]?.status, 'exited');
+        shellExits++;
+        if (shellExits === 1) {
+          assert.ok(output.includes(token), 'background command did not complete');
+          clearTimeout(exitDeadline);
+          queueMicrotask(() => {
+            manager.restart(id, owner);
+            manager.write(id, "Write-Output ('CINDY_PTY_' + 'RESTARTED'); exit 0\r");
+          });
+        } else {
+          assert.ok(output.includes('CINDY_PTY_RESTARTED'), 'missing output from restarted PowerShell');
+        }
+      },
     },
-    emitExit: (_owner, { exit }) => {
-      assert.equal(exit.code, 0);
-      assert.equal(manager.list(owner)[0]?.status, 'exited');
-      shellExits++;
-      if (shellExits === 1) {
-        assert.ok(output.includes(token), 'background command did not complete');
-        clearTimeout(exitDeadline);
-        queueMicrotask(() => {
-          manager.restart(id, owner);
-          manager.write(id, "Write-Output ('CINDY_PTY_' + 'RESTARTED'); exit 0\r");
-        });
-      } else {
-        assert.ok(output.includes('CINDY_PTY_RESTARTED'), 'missing output from restarted PowerShell');
-      }
-    },
-  } });
+  });
   const result = manager.create({ id, cwd: process.cwd(), owner, shellPref: 'powershell' });
   assert.equal(result.shellId, 'powershell');
   manager.write(id, 'cmd /c "start /b ping -n 10 127.0.0.1 >nul"; if ($LASTEXITCODE -eq 0) { Write-Output (\'CINDY_PTY_\' + \'BACKGROUND_READY\') }\r');

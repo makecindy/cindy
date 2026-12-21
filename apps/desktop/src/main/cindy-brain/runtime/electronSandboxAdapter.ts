@@ -19,6 +19,8 @@ import {
   ghostPanelLoopbackEmbedAllowed,
 } from '../../../shared/ghost.js';
 import { getActiveAppSession, type ActiveAppSession } from '../../appSessionState.js';
+import { isHostClientMode } from '../../host-client-mode.js';
+import { assertEmbeddedPluginPipeOwner } from '../pluginPipeOwnershipCore.js';
 import { ownerScopedGhostPartition, ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { GHOST_BOOT_PATH, GHOST_MAIL_SDK_PATH, ghostBootHtml, ghostFileMime, mediaTypeForLibraryPath, resolveGhostFilePath } from './ghostFiles.js';
@@ -63,14 +65,23 @@ export function registerGhostWebContents(id: number): void {
 const logicWebContentsToGhost = new Map<number, string>();
 
 export function ghostIdForLogicWebContents(webContentsId: number): string | null {
-  return logicWebContentsToGhost.get(webContentsId) ?? null;
+  return isHostClientMode() ? null : (logicWebContentsToGhost.get(webContentsId) ?? null);
 }
 
 export function sendToGhostLogic(ghostId: string, payload: unknown): boolean {
+  return sendToGhostLogicSession(ghostId, payload);
+}
+
+export function sendToCurrentGhostLogic(ghost: InstalledGhost, payload: unknown): boolean {
+  const partition = ownerScopedGhostPartitionForInstalledGhost(ghost, getActiveAppSession());
+  return !!partition && sendToGhostLogicSession(installedGhostStoragePart(ghost), payload, session.fromPartition(partition));
+}
+
+function sendToGhostLogicSession(ghostId: string, payload: unknown, target?: Electron.Session): boolean {
   for (const [wcId, gid] of logicWebContentsToGhost) {
     if (gid !== ghostId) continue;
     const wc = webContents.fromId(wcId);
-    if (wc && !wc.isDestroyed()) {
+    if (wc && !wc.isDestroyed() && (!target || wc.session === target)) {
       wc.send('ghost-pipe:message', payload);
       return true;
     }
@@ -580,8 +591,9 @@ class ElectronSandboxHandle implements SandboxHandle {
     registerGhostProtocol(partition, ghost, ghostProtocolOwnerSnapshot(activeOwner));
     this.win = new BrowserWindow({
       show: false,
-      width: 480,
-      height: 320,
+      frame: false,
+      width: 1,
+      height: 1,
       webPreferences: createSecureWebPreferences({
         partition,
         preload: GHOST_PRELOAD_PATH,
@@ -610,6 +622,7 @@ class ElectronSandboxHandle implements SandboxHandle {
     this.destroyed = true;
     const win = this.win;
     this.win = null;
+    ghostWebContentsIds.delete(this.logicWebContentsId);
     logicWebContentsToGhost.delete(this.logicWebContentsId);
     if (win && !win.isDestroyed()) win.destroy();
   }
@@ -631,6 +644,7 @@ export function setGhostSandboxDevToolsDisabled(disabled: boolean): void {
 
 export const electronSandboxAdapter: SandboxHostAdapter = {
   create(ghost: InstalledGhost): SandboxHandle {
+    assertEmbeddedPluginPipeOwner(isHostClientMode());
     log.info('spawn ghost sandbox', { id: ghost.manifest.id });
     return new ElectronSandboxHandle(ghost);
   },

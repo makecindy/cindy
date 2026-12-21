@@ -268,6 +268,99 @@ describe('mobileRealtimeAudio', () => {
     expect(removeRouteListener).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { label: 'HFP/SCO', supported: true, enabled: true, info: { inputPortTypes: ['BluetoothHFP'] }, plays: true },
+    { label: 'Bluetooth LE', supported: true, enabled: true, info: { inputPortTypes: ['BluetoothLE'] }, plays: true },
+    { label: 'CarAudio', supported: true, enabled: true, info: { routeInputs: [{ portType: 'CarAudio' }] }, plays: true },
+    { label: 'built-in despite available HFP', supported: true, enabled: true, info: {
+      inputPortTypes: ['MicrophoneBuiltIn'], availableInputPortTypes: ['BluetoothHFP'],
+    }, plays: false },
+    { label: 'missing ports', supported: true, enabled: true, info: undefined, plays: false },
+    { label: 'off', supported: true, enabled: false, info: { inputPortTypes: ['BluetoothHFP'] }, plays: false },
+    { label: 'old native', supported: false, enabled: true, info: { inputPortTypes: ['BluetoothHFP'] }, plays: false },
+  ])('only plays the cue for a supported active input: $label', async ({ supported, enabled, info, plays }) => {
+    const playDictationStartCue = vi.fn(async () => true);
+    let sendChunk!: (event: unknown) => void;
+    let captureId = '';
+    const native = {
+      ...(supported ? { playDictationStartCue } : {}),
+      addListener: vi.fn((event: string, listener: (event: unknown) => void) => {
+        if (event === 'onAudioChunk') sendChunk = listener;
+        return { remove: vi.fn() };
+      }),
+      start: vi.fn(async (options: { captureId: string }) => { captureId = options.captureId; return info; }),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const onChunk = vi.fn<(chunk: import('@/session/mobileRealtimeAudio').MobileRealtimeAudioChunk) => void>();
+    const stop = await startMobileRealtimeAudio({ enableStartCue: enabled, onChunk });
+    expect(native.start.mock.calls[0][0]).toEqual(expect.objectContaining({
+      captureId, ...(supported && enabled ? { enableStartCue: true } : {}),
+    }));
+    sendChunk({ captureId, chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, durationMs: .125, sampleRate: 16000 });
+    const cue = onChunk.mock.calls[0][0].playStartCue;
+    if (plays) {
+      expect(await cue?.()).toBe(true);
+      expect(await cue?.()).toBe(false);
+      expect(playDictationStartCue).toHaveBeenCalledExactlyOnceWith(captureId);
+    } else {
+      expect(cue).toBeUndefined();
+      expect(playDictationStartCue).not.toHaveBeenCalled();
+    }
+    await stop();
+    if (plays) expect(await cue?.()).toBe(false);
+  });
+
+  it.each([false, true])('delivers an early frame immediately and bounds the route wait (late=%s)', async late => {
+    vi.useFakeTimers();
+    try {
+      let sendChunk!: (event: unknown) => void;
+      let captureId = '';
+      let revealRoute!: (value: { inputPortTypes: string[] }) => void;
+      let startCalled!: () => void;
+      const starting = new Promise<void>(resolve => { startCalled = resolve; });
+      const playDictationStartCue = vi.fn(async () => true);
+      const native = {
+        addListener: vi.fn((event: string, listener: (event: unknown) => void) => {
+          if (event === 'onAudioChunk') sendChunk = listener;
+          return { remove: vi.fn() };
+        }),
+        start: vi.fn((options: { captureId: string }) => {
+          captureId = options.captureId;
+          return new Promise<{ inputPortTypes: string[] }>(resolve => {
+            revealRoute = resolve;
+            startCalled();
+          });
+        }),
+        playDictationStartCue,
+        stop: vi.fn(async () => undefined),
+      };
+      vi.mocked(requireNativeModule).mockReturnValue(native);
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      const onChunk = vi.fn<(chunk: import('@/session/mobileRealtimeAudio').MobileRealtimeAudioChunk) => void>();
+      const opening = startMobileRealtimeAudio({ enableStartCue: true, onChunk });
+      await starting;
+      sendChunk({ captureId, chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, durationMs: .125, sampleRate: 16000 });
+      expect([...new Int16Array(onChunk.mock.calls[0][0].pcm16)]).toEqual([1000, 1000]);
+      const onPlaybackRequested = vi.fn();
+      const play = onChunk.mock.calls[0][0].playStartCue!(onPlaybackRequested);
+      expect(playDictationStartCue).not.toHaveBeenCalled();
+      if (late) {
+        await vi.advanceTimersByTimeAsync(200);
+        await expect(play).resolves.toBe(false);
+      }
+      revealRoute({ inputPortTypes: ['BluetoothHFP'] });
+      const stop = await opening;
+      await expect(play).resolves.toBe(!late);
+      expect(playDictationStartCue).toHaveBeenCalledTimes(late ? 0 : 1);
+      expect(onPlaybackRequested).toHaveBeenCalledTimes(late ? 0 : 1);
+      await stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('waits for the previous singleton recorder to finish starting and stopping before reuse', async () => {
     let finishStart!: () => void;
     let finishStop!: () => void;
@@ -303,6 +396,33 @@ describe('mobileRealtimeAudio', () => {
     expect(startsWhileStopping).toBe(1);
     expect(native.start).toHaveBeenCalledTimes(2);
     expect(stopsAfterOldCleanup).toBe(1);
+    expect(native.stop).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts a queued capture without blocking subsequent captures or starting native audio', async () => {
+    const native = {
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => undefined),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+
+    const stopFirst = await startMobileRealtimeAudio({ onChunk: vi.fn() });
+    const abortController = new AbortController();
+    const abortedSecond = startMobileRealtimeAudio({
+      onChunk: vi.fn(),
+      signal: abortController.signal,
+    });
+    abortController.abort();
+    await expect(abortedSecond).rejects.toThrow('aborted');
+
+    const third = startMobileRealtimeAudio({ onChunk: vi.fn() });
+    expect(native.start).toHaveBeenCalledTimes(1);
+    await stopFirst();
+    const stopThird = await third;
+    expect(native.start).toHaveBeenCalledTimes(2);
+    await stopThird();
     expect(native.stop).toHaveBeenCalledTimes(2);
   });
 

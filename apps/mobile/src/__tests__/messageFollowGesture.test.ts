@@ -11,6 +11,7 @@ import { createMobileTailFollower } from '@/session/messageTailFollower';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { mobileDebugEnabled, mobileDebugLog, setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
+import { spacing } from '@/theme/tokens';
 
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
@@ -21,7 +22,7 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand', 'checkTurnTopAnchor',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
@@ -59,9 +60,14 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
   const ref = <T>(current: T) => ({ current });
   const listContentLength = ref<number | undefined>(undefined);
   const state = {
+    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined),
     historyActiveRef: ref(true),
     historyPositioningRef: ref(true),
     nearBottomRef: ref(true), readingOlderRef: ref(false),
+    focusedItemKeyRef: ref<string | null>(null),
+    disclosureResizePendingRef: ref(new Map<string, boolean>()),
+    disclosureFollowSuspendedRef: ref(false),
+    disclosureViewportRef: ref<scrollModel.MessageScrollMetrics | null>(null),
     inlineEditorCountRef: ref(0),
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false),
     pendingViewportExpandPreviousHeightRef: ref(0),
@@ -106,6 +112,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
     ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog,
+    Platform: { OS: 'android' }, spacing,
     sampleScrollDebug: createScrollDebugSampler(),
     initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
     listRef: ref({
@@ -162,6 +169,17 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer));
 });
 afterEach(() => { setMobileDebugSink(undefined); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('notifies the session when the user drags the message list without history positioning', () => {
+  const h = harness();
+  const onUserScrollBegin = vi.fn();
+  h.state.onUserScrollBeginRef.current = onUserScrollBegin;
+  h.state.historyPositioningRef.current = false;
+
+  h.handleScrollBeginDrag(h.scrollEvent(1200));
+
+  expect(onUserScrollBegin).toHaveBeenCalledTimes(1);
+});
 
 describe('late native positioning after task reentry', () => {
   it.each(['touch', 'drag', 'momentum'] as const)('releases an interrupted %s when the task hides', (kind) => {
@@ -818,10 +836,20 @@ describe('streaming follow yields to the reader', () => {
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
 
+  it('reveals an Android history at the native end when the virtual height includes the last row gap', () => {
+    const h = harness();
+    h.state.scrollMetricsRef.current = { contentHeight: 1702.48, offsetY: 788.19, viewportHeight: 914.29 };
+    h.listContentLength.current = 1718.375;
+    h.runStickToLatestVerify();
+    vi.advanceTimersByTime(64);
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.setListRevealed).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('recovers when a delayed short-layout onScroll arrives after LegendList has already expanded', () => {
     const h = harness();
     h.state.scrollMetricsRef.current = { contentHeight: 141834, offsetY: 140878, viewportHeight: 956 };
-    h.listContentLength.current = 141834;
+    h.listContentLength.current = 141834 + spacing.lg;
     h.handleScroll({ nativeEvent: { contentSize: { height: 18618 },
       contentOffset: { y: 17662 }, layoutMeasurement: { height: 956 } } });
     settle();
@@ -861,6 +889,18 @@ describe('streaming follow yields to the reader', () => {
     expect(h.tailScroll).not.toHaveBeenCalled();
     expect(h.state.scrollMetricsRef.current.offsetY).toBe(1680);
     expect(h.state.userScrollForOlderRef.current).toBe(true);
+  });
+
+  it.each([
+    { gap: scrollModel.MOBILE_FOLLOW_REPIN_END_TOLERANCE, repin: true },
+    { gap: scrollModel.MOBILE_FOLLOW_REPIN_END_TOLERANCE + 1, repin: false },
+  ])('excludes the Android last row spacing from a $gap pt gap after viewport expansion', ({ gap, repin }) => {
+    const h = readHistory(2400, 420, 1680);
+    h.listContentLength.current = 2400 + spacing.lg + gap;
+    h.handleListLayout({ nativeEvent: { layout: { height: 800 } } });
+    h.handleScroll(h.scrollEvent(1600, 2400));
+    expect(h.state.nearBottomRef.current).toBe(repin);
+    expect(h.state.userScrollForOlderRef.current).toBe(!repin);
   });
 
   it('accepts a real clamp after a delayed short list sample', () => {

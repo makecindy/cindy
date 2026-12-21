@@ -132,6 +132,21 @@ it('checks account-scoped plugin reads before any other window dispatch', () => 
     + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
 });
 
+it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
+  const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');
+  const proxyEnd = bootstrap.indexOf('claimProxiedChannels(ipcMain,', proxyStart);
+  assert.ok(proxyStart > 0 && proxyEnd > proxyStart);
+  const proxyBlock = bootstrap.slice(proxyStart, proxyEnd);
+  expect(proxyBlock).toContain("if (entry.channel === 'cindy-media:chat-attachments-clear')");
+  expect(proxyBlock).toContain('runHostChatAttachmentsClear(args, {');
+  expect(proxyBlock).toContain('projectWindowOwnerStamp()');
+  expect(proxyBlock).toContain('ipcProxy.invoke(entry, [], document)');
+  expect(proxyBlock).not.toContain('getActiveAppSession().dataOwnerId');
+  const embeddedStart = bootstrap.indexOf("ipcMain.handle('cindy-media:chat-attachments-clear'");
+  expect(embeddedStart).toBeGreaterThan(proxyEnd);
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -205,6 +220,7 @@ describe('Host main.ts wiring', () => {
   it('loads boot-env first and boot-settings right after it', () => {
     const imports = read(path.join(hostSrc, 'main.ts')).split('\n').filter(line => line.startsWith('import '));
     assert.deepEqual(imports.slice(0, 2), ["import './boot-env.js';", "import './boot-settings.js';"]);
+    assert.equal(imports[2], "import './boot-cli.js';");
   });
 
   it('builds every Cindy auth client on hostAuthFetch', () => {
@@ -230,7 +246,7 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
     assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
-    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));"));
+    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
     assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
@@ -697,7 +713,7 @@ describe('shared turn files moved out of register.ts', () => {
     const start = silentStopTurnEndSource.indexOf('export async function handleSilentStopTurnEndWithPorts(');
     const continuation = silentStopTurnEndSource.slice(start);
     const first = continuation.indexOf('productTurnWallClockTracker.preserveForContinuation(session.id);');
-    const second = continuation.indexOf('const sendResult = await session.sendHostTurnContinuation(');
+    const second = continuation.indexOf('await session.sendHostTurnContinuation(');
     expect(first).toBeGreaterThanOrEqual(0);
     expect(second).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThan(second);
@@ -720,7 +736,7 @@ describe('shared turn files moved out of register.ts', () => {
     expect(end).toBeGreaterThan(start);
     const resumeBlock = silentStopTurnEndSource.slice(start, end);
     expect(resumeBlock).toContain('bindSilentStopContinuationGeneration(session.id');
-    expect(resumeBlock).toContain('...binding.sendOpts,');
+    expect(resumeBlock).toContain('binding.sendOpts.onTurnReserved(reserved);');
     expect(resumeBlock.match(/binding\.rollbackBinding\(\);/g)).toHaveLength(2);
   });
 });
@@ -774,7 +790,7 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     'codex/usage_receipt': {
       host: 'usage-recording.ts records account_usage receipts via the shared sessionCodexTurnUsageCore.ts',
     },
-    compact_boundary: { host: 'turn-executor.mjs wireNotes.reset' },
+    compact_boundary: { host: 'turn-executor.mjs wireNotes.compact' },
     done: {
       host: 'turn-executor.mjs finish: flush, Codex plan, change record, Git savepoint, turn end',
       gaps: ['A9 turn-end seal', 'A10 last activity', 'A13 list preview and pinned summary', 'checkpoint 4 and 5 (auto-resume)'],
@@ -1504,4 +1520,71 @@ describe('desktop modules the Host loads that read the build region, classified 
     expect([...collected].filter(key => !keys.includes(key)).sort(), 'region readers missing from desktop-region-readers.ts').toEqual([]);
     expect(keys.filter(key => !collected.has(key)), 'entries that no longer read the region').toEqual([]);
   }, 60_000);
+});
+
+describe('Desktop provider writers', () => {
+  const source = (file: string) => read(path.resolve(hostSrc, '../../desktop/src/main', file + '.ts'));
+  const group = (name: string) => source('provider-group/' + name);
+
+  it('share the subscription writer for settings, remote decisions, reshare and binding mutations', () => {
+    for (const name of ['ipc', 'reshareRuntime']) assert.match(group(name), /withWriter: withDesktopSubscriptionWriter/);
+    assert.match(group('commandDispatchCore'), /return ports.withWriter\(run\)/);
+    assert.match(group('management'), /'manage-group' \? withDesktopSubscriptionWriter\(execute\)/);
+    assert.equal(group('remoteRegistration').match(/=> withDesktopSubscriptionWriter\(/g)?.length, 2);
+    assert.match(group('store'), /desktopSubscriptionMutation\(view.writeProviderGroup\)/);
+    assert.match(group('bindings.desktop'), /desktopSubscriptionMutation\(bindings.writeProviderGroupBinding\)/);
+    assert.match(source('subscription-accounts/service'), /return withDesktopSubscriptionWriter\(execute\)/);
+    assert.match(source('subscription-accounts/existingLogins'), /attach: .* => withDesktopSubscriptionWriter\(/);
+  });
+
+  it('route every provider file write through the drainable barrier', () => {
+    for (const name of ['sessionPrefs', 'coolingStore']) assert.doesNotMatch(group(name), /await store\.updateAtomic\(|return store\.updateAtomic\(\(/);
+    for (const file of ['subscription-accounts/store', 'subscription-accounts/apiKeyMembers']) {
+      assert.doesNotMatch(source(file), /await store\.updateAtomic\(/);
+      assert.match(source(file), /runDesktopProviderWork\(\(\) => store\.updateAtomic\(\.\.\.args\)\)/);
+    }
+    assert.match(group('ipc'), /runDesktopProviderWork\(\(\) => dispatch\(raw\)\)/);
+    assert.match(group('remoteRegistration'), /handle: \(controller, raw\) => runDesktopProviderWork\(/);
+    assert.match(group('management'), /await runDesktopProviderWork\(/);
+    assert.match(source('subscription-accounts/runtime'), /requireProviderIdle\('subscription'/);
+    assert.match(group('reshareRuntime'), /requireProviderIdle\('reshare'/);
+    const writer = source('subscription-accounts/quotaWriterCore');
+    assert.match(writer, /side === 'desktop' \? holdDesktopProviderWork\(\)/);
+    assert.match(writer, /if \(side === 'desktop'\) assertDesktopProviderOpen\(\)/);
+  });
+
+  it('cover placement, repair, plugin engine, usage sequence, account hold and fast policy files with the same barrier', () => {
+    for (const file of ['subscription-accounts/placement', 'plugin-engine-accounts/store']) {
+      assert.doesNotMatch(source(file), /await (file|store)\.updateAtomic\(/);
+      assert.match(source(file), /runDesktopProviderWork\(\(\) => (file|store)\.updateAtomic\(\.\.\.args\)\)/);
+    }
+    assert.match(source('subscription-accounts/upgradeSplitRepair'), /runDesktopProviderWork\(\(\) => file\.updateAtomic\(/);
+    for (const name of ['usageSeqStore', 'localOpenAiAccountsCore']) assert.match(group(name), /runDesktopProviderWork\(\(\) => store\.updateAtomic\(/);
+    assert.match(group('coolingStore'), /runDesktopProviderWork\(\(\) => pluginEngineAccountStore\.updateAtomic\(/);
+    const fast = group('fastPolicyStore');
+    assert.equal(fast.match(/createOverrideSettingsFile</g)?.length, fast.match(/barred\(createOverrideSettingsFile</g)?.length);
+    assert.match(source('subscription-accounts/service'), /isPluginEngineProviderIdShape\(command\.providerId\)\) return runDesktopProviderWork\(execute\)/);
+    assert.doesNotMatch(source('subscription-accounts/runtime'), /function currentRuntime\(\): OwnerRuntime \{\n\s*assertDesktopProviderOpen/);
+    const shared = new Set(['provider-group/storeCore.ts', 'provider-group/bindings.ts']);
+    const unguarded: string[] = [];
+    for (const root of ['provider-group', 'subscription-accounts', 'plugin-engine-accounts']) {
+      const dir = path.resolve(hostSrc, '../../desktop/src/main', root);
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.ts') || shared.has(`${root}/${name}`)) continue;
+        const text = read(path.join(dir, name));
+        if (/createOverrideSettingsFile[<(]/.test(text) && !/from '(\.\.\/provider-group)?\.?\/?writeBarrierCore\.js'/.test(text)) unguarded.push(`${root}/${name}`);
+      }
+    }
+    assert.deepEqual(unguarded, []);
+  });
+
+  it('keep Host provider group writes behind one storage assembly', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    assert.match(main, /= createHostGroupStorage\(\(\) => null\);/);
+    assert.doesNotMatch(main, /createProviderGroupStore\(|createProviderGroupBindings\(/);
+    assert.match(read(path.join(hostSrc, 'assembly/provider-group-storage.ts')), /acquireSubscriptionWriter\('host', current\)/);
+    const storage = read(path.join(hostSrc, 'assembly/provider-group-storage.ts'));
+    for (const name of ['completeProviderGroupBindingCleanup', 'completeProviderGroupReshareCleanup']) assert.match(storage, new RegExp(`${name}: guarded\\(store\\.${name}\\)`));
+    for (const name of ['writeProviderGroupBinding', 'markProviderGroupReleased', 'pruneProviderGroupBindings']) assert.match(storage, new RegExp(`${name}: guarded\\(raw\\.${name}\\)`));
+  });
 });

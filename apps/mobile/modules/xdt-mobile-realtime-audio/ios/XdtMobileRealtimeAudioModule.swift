@@ -151,6 +151,13 @@ public class XdtMobileRealtimeAudioModule: Module {
       }
     }
 
+    AsyncFunction("playDictationStartCue") { (captureId: String) -> Bool in
+      self.sessionStateQueue.sync {
+        guard self.isCapturing, !self.ownedVoiceProcessing, self.captureId == captureId else { return false }
+        return self.capture.playDictationStartCue()
+      }
+    }
+
     AsyncFunction("stopAndDrain") { (afterIndex: Int, stoppedAt: Double) in
       return try self.sessionStateQueue.sync { () -> [[String: Any]] in
         self.stopCaptureLocked(deactivateImmediately: false)
@@ -296,6 +303,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       targetSampleRate = sampleRate
     }
     let voiceProcessing = (options?["voiceProcessing"] as? Bool) ?? false
+    capture.dictationStartCueEnabled = !voiceProcessing && (options?["enableStartCue"] as? Bool == true)
     let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)
     let playbackSampleRate = numericOption(options, key: "playbackSampleRate") ?? 24_000.0
     voicePlaybackSampleRate = playbackSampleRate

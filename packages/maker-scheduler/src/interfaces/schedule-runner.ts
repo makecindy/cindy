@@ -20,6 +20,7 @@ export interface ChildRunInput {
 export interface FireContext {
   runId: string;
   firedAt: number;
+  sleepCatchUpPlannedAt?: number;
   timed?: boolean;
   assertFireContext?: () => void;
   resumeSessionId?: string;

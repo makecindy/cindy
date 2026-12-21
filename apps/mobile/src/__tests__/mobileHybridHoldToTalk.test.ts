@@ -1,0 +1,95 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
+import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
+
+vi.mock('react-native', () => ({ AppState: { currentState: 'active' } }));
+vi.mock('expo-audio', () => ({ getRecordingPermissionsAsync: vi.fn(), requestRecordingPermissionsAsync: vi.fn() }));
+vi.mock('@/i18n', () => ({ i18n: { language: 'en' } }));
+vi.mock('@/session/mobileCindyVoiceSession', () => ({}));
+vi.mock('@/session/mobileRealtimeAudio', () => ({ isMobileRealtimeAudioAvailable: () => true }));
+vi.mock('@/session/mobileVoiceInput', () => ({}));
+vi.mock('@/session/mobileSpeakerFilter', () => ({ createMobileSpeakerGate: vi.fn(), warmMobileSpeakerFilter: vi.fn() }));
+vi.mock('@/session/mobileSpokenLocaleStore', () => ({
+  hydrateMobileSpokenLocale: vi.fn(),
+  resolveMobileOnDeviceSpeechLocale: () => 'en-US',
+}));
+vi.mock('@/session/mobileVoiceController', () => ({ createMobileVoiceControllerSession: vi.fn() }));
+vi.mock('@/session/mobileVoiceDictionaryCache', () => ({ hydrateMobileVoiceDictionary: async () => undefined }));
+vi.mock('@/session/mobileVoiceHistoryStore', () => ({ getMobileVoiceInputHistoryForHost: async () => [] }));
+vi.mock('@/session/mobileVoiceLanguage', () => ({}));
+vi.mock('@/session/mobileVoicePrewarm', () => ({
+  prewarmMobileVoiceStart: vi.fn(),
+  takePrewarmedMobileVoiceAsr: async () => ({ credential: { asr: {} }, voiceContext: {} }),
+  discardPendingPrewarm: vi.fn(),
+}));
+vi.mock('@/session/mobileVoiceStartup', () => ({ resolveMobileVoiceRecordingPermission: async () => 'granted' }));
+vi.mock('@/session/mobileVoiceCue', () => ({}));
+vi.mock('@/session/mobileOnDeviceAsrProvider', () => ({
+  createMobileOnDeviceAsrProvider: vi.fn(),
+  warmOnDeviceSpeechAssets: vi.fn(),
+}));
+
+async function recording(currentDraft = 'draft', pending = 'preview') {
+  const stop = vi.fn<() => Promise<string>>();
+  vi.mocked(createMobileVoiceControllerSession).mockImplementationOnce((options) => ({
+    start: async () => options.onLiveTranscript?.({ settled: '', pending, source: 'local' }),
+    currentDraft: () => currentDraft,
+    stop,
+    cancel: async () => undefined,
+  }));
+  const driver = createMobileHybridHoldToTalkDriver({
+    getDeviceId: () => 'host',
+    getAccessToken: async () => null,
+    refreshAccessToken: async () => null,
+    apiFetch: async () => { throw new Error('Unexpected network request'); },
+  });
+  expect(await driver.start({ update: vi.fn(), dismiss: vi.fn() })).toBeNull();
+  return { driver, stop };
+}
+
+describe('mobile hybrid hold to talk', () => {
+  describe.each([false, true])('paused at limit: %s', (atLimit) => {
+    it('keeps recoverable text editable when stopping fails', async () => {
+      const { driver, stop } = await recording();
+      stop.mockRejectedValueOnce(new Error('capture failed'));
+      if (atLimit) await driver.pauseForLimit?.();
+      expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'draft' });
+      expect(stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('never sends a live preview if the final transcript is empty', async () => {
+      const { driver, stop } = await recording('');
+      stop.mockResolvedValueOnce(' ');
+      if (atLimit) await driver.pauseForLimit?.();
+      expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'preview' });
+    });
+
+    it('sends a successful final transcript even when release races the limit', async () => {
+      const { driver, stop } = await recording();
+      stop.mockResolvedValueOnce('final');
+      const pause = atLimit ? driver.pauseForLimit?.() : undefined;
+      expect(await driver.finish('send')).toEqual({ kind: 'send', text: 'final' });
+      await pause;
+      expect(stop).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('preserves restoration on interruption and reports failure without text', async () => {
+    const interrupted = await recording();
+    interrupted.stop.mockRejectedValueOnce(new Error('interrupted'));
+    expect(await interrupted.driver.finish('interrupted')).toEqual({ kind: 'interrupted', text: 'draft' });
+    const empty = await recording('', '');
+    empty.stop.mockRejectedValueOnce(new Error('failed'));
+    expect(await empty.driver.finish('send')).toEqual({ kind: 'failed', reason: 'recognition' });
+  });
+
+  it('does not send a remaining preview when a second release has no session', async () => {
+    const { driver, stop } = await recording();
+    let resolveStop!: (text: string) => void;
+    stop.mockReturnValueOnce(new Promise((resolve) => { resolveStop = resolve; }));
+    const first = driver.finish('interrupted');
+    expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'preview' });
+    resolveStop('final');
+    await first;
+  });
+});

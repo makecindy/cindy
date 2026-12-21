@@ -4,7 +4,7 @@ import { messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source'
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import type { CompanionCloudState } from './state.js';
-import { chatRejection, errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionLog } from './types.js';
+import { chatRejection, errorCode, isTransientAttachmentFailure, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 
 export interface CompanionMirrorRow {
   id: string;
@@ -123,6 +123,10 @@ export function mirrorMessageText(row: CompanionMirrorRow, options: { placeholde
   return options.placeholders === false ? text.trim() : result;
 }
 
+function mirrorUploadText(text: string): string {
+  return text.replaceAll('\0', '\uFFFD');
+}
+
 export function splitMirrorText(text: string): string[] {
   const parts: string[] = [];
   let rest = text;
@@ -134,6 +138,44 @@ export function splitMirrorText(text: string): string[] {
     rest = rest.slice(size);
   }
   return parts;
+}
+
+export function partialMirrorUploadTail(row: CompanionMirrorRow, uploaded: readonly { name: string }[]): string | null {
+  if (row.role !== 'user' || !uploaded.length) return null;
+  const names = attachmentNames(parse(row.content));
+  if (uploaded.length >= names.length) return null;
+  const available = mirrorAttachments(row).filter(file => file.size <= MIRROR_ATTACHMENT_MAX_BYTES);
+  for (const { name } of uploaded) {
+    const index = available.findIndex(file => mirrorUploadText(file.name).trim() === name);
+    if (index < 0) return null;
+    const [file] = available.splice(index, 1);
+    const at = names.indexOf(file!.name);
+    if (at < 0) return null;
+    names.splice(at, 1);
+  }
+  const text = mirrorMessageText(row, { placeholders: false });
+  if (text === null) return null;
+  const body = [text, ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
+  return splitMirrorText(mirrorUploadText(body)).at(-1)?.trim() ?? null;
+}
+
+export function mirrorUploadTextPieces(row: CompanionMirrorRow): string[] {
+  const full = mirrorMessageText(row);
+  if (full === null) return [];
+  const pieces = new Set<string>();
+  const addPieces = (text: string) => {
+    for (const piece of splitMirrorText(mirrorUploadText(text))) {
+      const trimmed = piece.trim();
+      if (trimmed) pieces.add(trimmed);
+    }
+  };
+  addPieces(full);
+  const textOnly = mirrorMessageText(row, { placeholders: false }) ?? '';
+  if (textOnly !== full) {
+    if (textOnly) addPieces(textOnly);
+    else pieces.add('');
+  }
+  return [...pieces];
 }
 
 interface ImportMessage {
@@ -160,6 +202,7 @@ export function createCompanionMirror(deps: {
   uploadMedia?: CompanionMediaUpload;
   replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
   syncSince?: (botId: string) => number | undefined;
+  sessionClearedAt?: (sessionId: string) => Promise<number | null>;
   log?: CompanionLog;
 }) {
   async function ensureRoom(botId: string, actorId: string, name: string, assertWritable?: () => void, request = deps.api): Promise<string> {
@@ -171,13 +214,17 @@ export function createCompanionMirror(deps: {
     const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [actorId], sourceId: actorId };
     let room: { id: string };
     try {
-      assertWritable?.();
-      room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body });
+      room = await withCompanionRequestGuard(
+        assertWritable,
+        () => request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body }),
+      );
     } catch (error) {
       if (!chatRejection(error, 409, 'OPERATION_CONFLICT')) throw error;
       const suffix = createHash('sha256').update(body.name).digest('hex').slice(0, 12);
-      assertWritable?.();
-      room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
+      room = await withCompanionRequestGuard(
+        assertWritable,
+        () => request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body }),
+      );
     }
     if (assertWritable && (typeof room?.id !== 'string' || !/^[0-9a-f-]{1,64}$/i.test(room.id))) throw new Error('INVALID_ROOM_ID');
     assertWritable?.();
@@ -200,8 +247,11 @@ export function createCompanionMirror(deps: {
     const safeCount = pendingAt < 0 ? rows.length : pendingAt;
     const recent = new Set(deps.state.bot(botId)?.mirror?.recent ?? []);
     const since = deps.syncSince?.(botId);
+    const clearedAt = deps.sessionClearedAt ? await deps.sessionClearedAt(sessionId) : null;
+    await guard();
     for (const [index, row] of rows.entries()) {
-      if (recent.has(row.id) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)) continue;
+      if (recent.has(row.id) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)
+        || (clearedAt !== null && row.createdAt <= clearedAt)) continue;
       const sourceId = `cindy:${sessionId}:${row.id}`;
       const authorId = row.role === 'user' ? deps.humanActorId() : actorId;
       const media: Array<{ type: string; mediaId?: string; caption?: string }> = [];
@@ -215,8 +265,11 @@ export function createCompanionMirror(deps: {
       for (const file of deps.uploadMedia ? [...mirrorAttachments(row), ...replyFiles] : []) {
         if (file.size > MIRROR_ATTACHMENT_MAX_BYTES) continue;
         await guard();
-        try { media.push(...await deps.uploadMedia!(roomId, sourceId, [file], authorId)); uploaded.push(file.name); }
-        catch (error) {
+        try {
+          const attachment = { ...file, name: mirrorUploadText(file.name) };
+          media.push(...await deps.uploadMedia!(roomId, sourceId, [attachment], authorId));
+          uploaded.push(file.name);
+        } catch (error) {
           if (isTransientAttachmentFailure(error)) throw error;
           deps.log?.warn('Companion attachment upload skipped; name only', { code: errorCode(error) });
         }
@@ -226,7 +279,7 @@ export function createCompanionMirror(deps: {
       const text = media.length
         ? [mirrorMessageText(row, { placeholders: false }) ?? '', ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n')
         : mirrorMessageText(row) ?? '';
-      const pieces = text ? splitMirrorText(text) : [''];
+      const pieces = text ? splitMirrorText(mirrorUploadText(text)) : [''];
       pieces.forEach((piece, n) => {
         const last = n === pieces.length - 1;
         const message: ImportMessage = {

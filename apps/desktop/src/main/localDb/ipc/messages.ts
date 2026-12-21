@@ -32,8 +32,8 @@ import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
 import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
-import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
+import { parseNavIndexPageOptions, readSessionNavIndex } from '../messageNavIndex';
 import { finishMessageEdit, publishMessagePreview } from './messageEditExecutionCore.js';
 import { dailySessionUsage, messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
@@ -95,7 +95,7 @@ import { hasTaskChangeListener, publishTaskChange } from '../taskEvents.js';
 import { createMessageClearRecovery } from '../messageClearRecovery.js';
 import { markLatestAgentHandoffConsumedWithPorts } from '../agentHandoffPendingQueries.js';
 
-export { listMessagesForAgentHandoff, readAgentHandoffHistoryPage, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
+export { listMessagesForAgentHandoff, readAgentHandoffHistoryPage, readReplayHistoryPage, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
 export { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../contextRebuildQueries.js';
 export { findForkParentSessionId, findPendingAgentHandoff, findPendingForkOrigin } from '../agentHandoffPendingQueries.js';
 
@@ -380,6 +380,12 @@ export function registerMessageIpc(
       return capReferenceMessageRows(rows, contentCharLimit);
     },
   );
+
+  ipcMain.handle('local-db:messages:nav-index', async (event, sessionId: unknown, opts?: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    const sid = requireString(sessionId, 'sessionId');
+    return readSessionNavIndex(sid, parseNavIndexPageOptions(opts));
+  });
 
   ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown, options?: { includeBreakdown?: boolean; clientId?: unknown }) => {
     const sid = requireString(sessionId, 'sessionId');
@@ -861,22 +867,7 @@ export async function commitMessageDeletion(
 export function commitContextRebuild(
   sessionId: string,
   handoff: string,
-  meta: {
-    reason:
-      | 'context-overflow'
-      | 'model-window-switch'
-      | 'pi-prompt-timeout'
-      | 'native-session-recovery'
-      | 'idle-gap';
-    sourceUserClientId: string | null;
-    handoffCoverage?: HandoffCoverage;
-    sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
-    sourceModel?: string | null;
-    sourceProviderId?: string | null;
-    expectedClearedAt?: number | null;
-    expectedSdkSessionId?: string;
-    replacementRoute?: ContextRebuildArgs['replacementRoute'];
-  },
+  meta: Parameters<typeof commitContextRebuildWithPorts>[3],
 ): Promise<{ updatedAt: number }> {
   return commitContextRebuildWithPorts({
     now: () => Date.now(),

@@ -1605,7 +1605,7 @@ SECTION 2: npm packages (605 packages)
 - sandbox-cli-detector@0.2.0 — MIT — https://github.com/davidmokos/sandbox-cli-detector
 - sax@1.6.0 — BlueOak-1.0.0 — https://github.com/isaacs/sax-js
 - scheduler@0.28.0 — MIT — https://github.com/react/react
-- semver@6.3.1 — ISC — https://github.com/npm/node-semver
+- semver@6.3.2 — ISC — https://github.com/npm/node-semver
 - semver@7.8.5 — ISC — https://github.com/npm/node-semver
 - send@0.19.2 — MIT — https://github.com/pillarjs/send
 - serialize-error@2.1.0 — MIT — https://github.com/sindresorhus/serialize-error
@@ -5856,7 +5856,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[124] Applies to: npm:isexe@2.0.0, npm:lru-cache@5.1.1, npm:semver@6.3.1, npm:semver@7.8.5, npm:which@2.0.2, npm:yallist@3.1.1
+[124] Applies to: npm:isexe@2.0.0, npm:lru-cache@5.1.1, npm:semver@6.3.2, npm:semver@7.8.5, npm:which@2.0.2, npm:yallist@3.1.1
 ------------------------------------------------------------------------------
 The ISC License
 

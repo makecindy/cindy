@@ -3,6 +3,7 @@ import type { AgentKind, Effort } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import type { OrcaRemoteWorkerModelsRequest } from '@cindy/device-link';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
@@ -21,7 +22,8 @@ import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-grou
 import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
-import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
+import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -75,6 +77,36 @@ export function createHostSessionHandoff(ports: {
     };
   }
 
+  async function capturePrivateTopicDelivery(sender: string, target: string) {
+    const assertOwner = captureOwner(true);
+    const client = getCurrentDbClientSnapshot()?.client;
+    if (!client || sender === target) return null;
+    const read = async () => {
+      assertOwner();
+      const [source, topic] = await Promise.all([
+        client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sender]),
+        client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [target]),
+      ]);
+      assertOwner();
+      return source && topic && target !== topic.rootSessionId && source.botId === topic.botId &&
+        source.rootSessionId === topic.rootSessionId && source.clearedAt === topic.clearedAt ? source : null;
+    };
+    const authority = await read();
+    if (!authority) return null;
+    return {
+      botId: authority.botId,
+      targetId: target,
+      async assertCurrent() {
+        const current = await read();
+        if (!current || current.botId !== authority.botId || current.rootSessionId !== authority.rootSessionId ||
+            current.clearedAt !== authority.clearedAt)
+          throwIpcError('PRECONDITION_FAILED', 'Private topic authority changed before delivery');
+      },
+    };
+  }
+
+  type PrivateTopicDelivery = NonNullable<Awaited<ReturnType<typeof capturePrivateTopicDelivery>>>;
+
   async function readSendTarget(id: string) {
     const [target] = await getDbClient().drizzle.select({
       row: sessions,
@@ -90,21 +122,23 @@ export function createHostSessionHandoff(ports: {
     return target;
   }
 
-  const canonicalBuddyId = (target: Awaited<ReturnType<typeof readSendTarget>>) =>
+  const deliverableBuddyId = (target: Awaited<ReturnType<typeof readSendTarget>>, privateTopic?: PrivateTopicDelivery) =>
     target && target.row.source === 'bot' && target.row.status === 'active' && target.row.hiddenAt == null &&
-      target.buddyRole === 'canonical' && target.buddyArchivedAt == null && target.buddyStatus === 'active' &&
+      (privateTopic ? target.buddyRole === 'thread' && target.buddyId === privateTopic.botId : target.buddyRole === 'canonical') &&
+      target.buddyArchivedAt == null && target.buddyStatus === 'active' &&
       isBotVisibleRemotely({ status: target.buddyStatus, hiddenAt: target.buddyHiddenAt })
       ? target.buddyId : null;
 
   async function validateSendTarget(id: string, assertOwner: () => void, companion:
-    { id: string; assertCurrent: () => void } | null): Promise<SessionHandoffSendResult> {
+    { id: string; assertCurrent: () => void } | null, privateTopic?: PrivateTopicDelivery): Promise<SessionHandoffSendResult> {
     assertOwner();
     const target = await readSendTarget(id);
     assertOwner();
     const notFound = { ok: false as const, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
     if (!target || target.row.hiddenAt != null) return notFound;
     const { row, buddyStatus, buddyHiddenAt, buddyRole, buddyId } = target;
-    const canDeliver = !!companion && canonicalBuddyId(target) === companion.id;
+    await privateTopic?.assertCurrent();
+    const canDeliver = !!companion && deliverableBuddyId(target, privateTopic) === companion.id;
     if (row.source === 'bot' || buddyRole != null) {
       if (buddyRole === 'group' || !buddyStatus ||
           !isBotVisibleRemotely({ status: buddyStatus, hiddenAt: buddyHiddenAt })) return notFound;
@@ -131,10 +165,10 @@ export function createHostSessionHandoff(ports: {
       targetLastUserSendAt: row.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
   }
 
-  async function send(params: SessionHandoffSendParams, onFirstGroupInputAccepted?: () => void): Promise<SessionHandoffSendResult> {
+  async function send(params: SessionHandoffSendParams, onFirstGroupInputAccepted?: () => void, privateTopic?: PrivateTopicDelivery): Promise<SessionHandoffSendResult> {
     const { targetSessionId: id, clientId, message, taskActionDeliveryGuard: guard } = params;
     const assertOwner = captureOwner(true);
-    if (!clientId || !guard)
+    if (!clientId || !guard || (privateTopic && privateTopic.targetId !== id))
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required.' };
     let queueAcceptanceStarted = false;
     try {
@@ -142,7 +176,7 @@ export function createHostSessionHandoff(ports: {
       await withSessionPermissionChange(id, async () => undefined);
       let companion: { id: string; assertCurrent: () => void } | null = null;
       if (ports.captureCompanionDelivery) {
-        const buddyId = canonicalBuddyId(await readSendTarget(id));
+        const buddyId = deliverableBuddyId(await readSendTarget(id), privateTopic);
         assertOwner();
         if (buddyId) {
           let assertCurrent: (() => void) | null;
@@ -158,6 +192,7 @@ export function createHostSessionHandoff(ports: {
       const deliveryGuard: TaskActionDeliveryGuard = Object.assign(async () => {
         assertOwner();
         await guard();
+        await privateTopic?.assertCurrent();
         assertOwner();
         companion?.assertCurrent();
       }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected });
@@ -166,7 +201,8 @@ export function createHostSessionHandoff(ports: {
         ...params,
         onFirstGroupInputAccepted,
         companion: companion !== null,
-        validateTarget: () => validateSendTarget(id, assertOwner, companion),
+        ...(privateTopic ? { privateTopic: true } : {}),
+        validateTarget: () => validateSendTarget(id, assertOwner, companion, privateTopic),
         taskActionDeliveryGuard: deliveryGuard,
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
@@ -261,13 +297,19 @@ export function createHostSessionHandoff(ports: {
       ports.assertProviderExecutionSupported('', execution.providerId);
       return execution;
     },
-    prepareWorktree: async (id, directory, baseRef) => {
+    prepareWorktree: async (id, directory, baseRef, signal) => {
       const assertOwner = captureOwner(true);
       const prepared = await prepareHandoffWorktree({
         getForSession, listAll, detectCwd: ports.worktree.detect, listBranches: ports.worktree.listBranches,
         suggestName: ports.worktree.suggestName, createId: () => id, ...hostHandoffSourceResolvers, resolveCommit: revParseCommit,
-        createWorktree: request => ports.worktree.createWorktree(request, { awaitFullCheckout: true, assertWriteAllowed: assertOwner }),
-      }, undefined, directory, baseRef ? { sourceRef: baseRef } : undefined);
+        createWorktree: (request, opts) => ports.worktree.createWorktree(request, {
+          awaitFullCheckout: true,
+          assertWriteAllowed: assertOwner,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        }),
+      }, undefined, directory, baseRef || signal
+        ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(signal ? { signal } : {}) }
+        : undefined);
       return prepared.ok
         ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch,
           ...(prepared.staleBaseReason ? { staleBaseReason: prepared.staleBaseReason } : {}) }
@@ -287,19 +329,25 @@ export function createHostSessionHandoff(ports: {
           ? { ok: true as const, baseRepo: res.baseRepo }
           : { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
       },
-      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir }: { sessionId: string; baseRepo: string; workingDir: string }) => {
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir, sourceRef, signal }: {
+        sessionId: string;
+        baseRepo: string;
+        workingDir: string;
+        sourceRef?: string;
+        signal?: AbortSignal;
+      }) => {
         const outcome = await ports.provisioning!.beginProvisioning({
           sessionId,
           baseRepo,
           workingDir,
+          ...(sourceRef ? { sourceRef } : {}),
+          ...(signal ? { callerSignal: signal } : {}),
         });
         if (outcome.state === 'ready') return { state: 'ready' as const, path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
-        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message };
+        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message, ...(outcome.cancelled ? { cancelled: true as const } : {}) };
         return { state: 'provisioning' as const };
       },
-      rollbackUnsentSession: async (id: string) => {
-        await deleteUnsentSessionRow(id);
-      },
+      rollbackUnsentSession: async (id: string) => Boolean(await deleteUnsentSessionRow(id)),
     } : {}),
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
@@ -310,7 +358,10 @@ export function createHostSessionHandoff(ports: {
     broadcastCreated: ports.broadcastCreated,
   });
   return {
-    send, sendFirstGroupTaskInput, create, listProjects,
+    send: (params: SessionHandoffSendParams) => send(params),
+    sendFirstGroupTaskInput, create, listProjects,
+    capturePrivateTopicDelivery,
+    sendPrivateTopic: (params: SessionHandoffSendParams, proof: PrivateTopicDelivery) => send(params, undefined, proof),
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
     ...(ports.modelGroupStart ? { supportsModelGroupCreate: true as const } : {}),
     ...(ports.hostDiagnostics ? { hostDiagnostics: ports.hostDiagnostics } : {}),
@@ -325,7 +376,7 @@ export function createHostSessionHandoff(ports: {
       const available = ports.agents();
       const pluginEngineViews = listPluginEngineViews();
       const allPluginEngines = pluginEngineDescriptors(pluginEngineViews);
-      await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+      if (!request.snapshotOnly) await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
       const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
         providers: views,
         pluginEngines: pluginEngineViews,
@@ -338,7 +389,7 @@ export function createHostSessionHandoff(ports: {
         return { agentDeviceId: null, pluginEngines: allPluginEngines, ...routesPayload };
       }
       const pluginEngines = !request.agent ? allPluginEngines : [];
-      return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
+      return { agentDeviceId: null, ...deviceAvailableModelCatalog(visibleDiscoveryProviders(views, readHostModelVisibility), available, request.agent),
         ...(pluginEngines.length ? { pluginEngines } : {}),
         ...routesPayload };
     },

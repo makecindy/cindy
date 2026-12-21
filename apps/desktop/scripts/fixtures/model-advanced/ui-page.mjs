@@ -10,6 +10,7 @@ export default {
     pricing:{about:'Inline API price editing through the unchanged quote API'},
     'pricing-narrow':{about:'Inline API prices at phone width', viewport:{width:320,height:800}},
     'pricing-switch':{about:'The model dialog holds its geometry while the next harness quote is pending', viewport:{width:1200,height:1200}},
+    'custom-reasoning':{about:'Custom model without declared reasoning levels offers automatic, two manual presets and omission'},
     'image-unknown':{about:'Undeclared image input: two explicit choices, no default'},
     'image-unsupported':{about:'Unsupported catalog default restores inheritance'},
     'image-mixed':{about:'Different engine defaults require an explicit common choice'},
@@ -25,6 +26,24 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case === 'custom-reasoning') {
+      if (ui.role === 'before') return;
+      await page.getByText(await ui.t('settings.providers.models.advanced.reasoningUnknownHint')).waitFor();
+      const trigger = page.getByRole('combobox', { name: await ui.t('newChat.modelSelector.effortLabel'), exact: true });
+      await trigger.click();
+      await page.getByRole('option', { name: await ui.t('settings.providers.models.advanced.reasoningOmit') }).waitFor();
+      if (await page.getByRole('option').count() !== 4) throw Error('Missing manual reasoning choices');
+      await ui.capture('reasoning-options');
+      await page.getByRole('option').nth(1).click();
+      const defaults = page.getByText(await ui.t('settings.providers.models.advanced.defaultEffort'), { exact: true });
+      await defaults.waitFor();
+      await ui.capture('reasoning-enabled');
+      await trigger.click();
+      await page.getByRole('option', { name: await ui.t('settings.providers.connection.modelTypeAutomatic'), exact: true }).click();
+      await defaults.waitFor({ state: 'hidden' });
+      await page.getByText(await ui.t('settings.providers.models.advanced.reasoningUnknownHint')).waitFor();
+      return;
+    }
     if (ui.case === 'byok-plugin-only-list') {
       if (ui.role === 'before') return;
       const name = 'Sonnet 5.5 · Droid';

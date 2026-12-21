@@ -36,7 +36,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       : Promise.resolve();
     const controller = { start: vi.fn(() => startReady), cancel: vi.fn(async () => {}) };
     const createController = vi.fn((_options: Record<string, unknown>) => controller);
-    const prewarmed = { credential: { settings: {} }, voiceContext: {}, asr: { stop: vi.fn(async () => {}) } };
+    const prewarmed = { credential: { settings: {}, asr: {} }, voiceContext: {}, asr: { stop: vi.fn(async () => {}) } };
     const startupSeq = { current: 0 };
     const setVoiceError = vi.fn();
     const bindings: Record<string, unknown> = {
@@ -57,6 +57,10 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       voiceStopGestureSelectionGuardRef: { current: false }, voiceSelectionUserOwnedRef: { current: false },
       voicePendingSelectionEchoesRef: { current: [] },
       deviceId: 'fixture-host', selectedDeviceId: 'fixture-host',
+      getLocales: () => [{ languageTag: 'en-NZ' }], i18n: { language: 'en' },
+      hydrateMobileSpokenLocale: async () => {}, recordObservedSpokenText: () => {},
+      resolveMobileOnDeviceSpeechLocale: () => 'en-NZ', warmOnDeviceSpeechAssets: () => {},
+      createMobileOnDeviceAsrProvider: () => ({}),
       setVoiceError, setVoiceState: vi.fn(), setVoiceReleaseToSendActive: vi.fn(),
       clearVoiceSpeakerFiltered: vi.fn(), showVoiceSpeakerFiltered: vi.fn(),
       isMobileRealtimeAudioAvailable: () => true,

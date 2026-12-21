@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync, copyFileSync, linkSync, mkdtempSync, mkdirSync, lstatSync, readdirSync, readFileSync,
@@ -16,7 +16,9 @@ import {
   WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE, type HandoverGate,
 } from '@cindy/maker-core/handover-gate';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
-import { admitHostProfile } from './handover-admission.js';
+import { admitHostProfile, type LockedWalIndex } from './handover-admission.js';
+import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
+import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
 
 function fixture(t: TestContext) {
   const appData = mkdtempSync(join(tmpdir(), 'writer-admission-'));
@@ -236,24 +238,19 @@ test('a live helper or unconfirmed IM connection blocks the Host even when the D
 
 test('checking the import source preserves stale Desktop registrations and their backups', { timeout: 15_000 }, async t => {
   const { profile, drizzle, proof } = fixture(t);
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60_000)'], { stdio: 'ignore' });
-  const exited = once(child, 'exit');
-  try {
-    await once(child, 'spawn');
-    const directory = join(proof.importSource, '.dev-instances');
-    mkdirSync(directory);
-    const file = join(directory, child.pid + '.json');
-    const old = JSON.stringify({ schemaVersion: 1, instanceId: 'previous', startedAtMs: 1, pid: child.pid,
-      userDataDir: realpathSync(proof.importSource) });
-    writeFileSync(file, old);
-    writeFileSync(file + '.bak', old);
-    (await admitHostProfile(profile, drizzle, proof)).release();
-    assert.equal(readFileSync(file, 'utf8'), old);
-    assert.equal(readFileSync(file + '.bak', 'utf8'), old);
-  } finally {
-    child.kill();
-    await exited;
-  }
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  assert.deepEqual(await once(child, 'exit'), [0, null]);
+  assert.ok(child.pid);
+  const directory = join(proof.importSource, '.dev-instances');
+  mkdirSync(directory);
+  const file = join(directory, child.pid + '.json');
+  const old = JSON.stringify({ schemaVersion: 1, instanceId: 'previous', startedAtMs: 1, pid: child.pid,
+    userDataDir: realpathSync(proof.importSource) });
+  writeFileSync(file, old);
+  writeFileSync(file + '.bak', old);
+  (await admitHostProfile(profile, drizzle, proof)).release();
+  assert.equal(readFileSync(file, 'utf8'), old);
+  assert.equal(readFileSync(file + '.bak', 'utf8'), old);
 });
 
 test('a legacy writer born during the migration fence leaves the handover pending', async t => {
@@ -704,3 +701,266 @@ test('in-place WAL overwrite while holding a zero-byte shared lease fails closed
     legacy.release();
   }
 });
+
+
+type FenceScenario = 'delete' | 'wal' | 'stale shm' | 'before lock' | 'after first check' | 'unlocked shm' | 'settings'
+  | 'missing shm' | 'symlink' | 'hardlink' | 'replaced database' | 'nonempty wal';
+
+function openWalInChild(file: string, kill: boolean) {
+  const script = `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.prepare('SELECT body FROM messages').get();
+    if (process.argv[2] === 'kill') process.kill(process.pid, 'SIGKILL');
+    db.close();
+  `;
+  const result = spawnSync(process.execPath, ['-e', script, file, kill ? 'kill' : 'close'], { timeout: 5000 });
+  assert.ifError(result.error);
+  if (kill) assert.equal(result.signal, 'SIGKILL');
+  else assert.equal(result.status, 0);
+}
+
+function changeDuringFence(scenario: FenceScenario, profile: string, database: string) {
+  const shm = database + '-shm';
+  if (scenario === 'missing shm' || scenario === 'symlink' || scenario === 'hardlink' || scenario === 'replaced database') {
+    const file = scenario === 'replaced database' ? database : shm;
+    const saved = join(profile, '..', 'original');
+    renameSync(file, saved);
+    if (scenario === 'missing shm') return () => renameSync(saved, file);
+    if (scenario === 'symlink') symlinkSync(saved, file);
+    if (scenario === 'hardlink') linkSync(saved, file);
+    if (scenario === 'replaced database') copyFileSync(saved, file);
+    return () => { unlinkSync(file); renameSync(saved, file); };
+  }
+  const added = scenario === 'unlocked shm' ? join(profile, 'cindy-foreign.db-shm')
+    : scenario === 'settings' ? join(profile, 'settings.json') : undefined;
+  if (added) {
+    writeFileSync(added, 'changed');
+    return () => unlinkSync(added);
+  }
+  if (scenario === 'nonempty wal') {
+    const wal = database + '-wal';
+    assert.equal(lstatSync(wal).size, 0);
+    writeFileSync(wal, 'changed');
+    return () => truncateSync(wal, 0);
+  }
+}
+
+const fenceScenarios: FenceScenario[] = ['delete', 'wal', 'stale shm', 'before lock', 'after first check', 'unlocked shm',
+  'settings', 'missing shm', 'symlink', 'hardlink', 'replaced database', 'nonempty wal'];
+for (const scenario of fenceScenarios) {
+  test('account fencing after one reboot: ' + scenario, { skip: process.platform !== 'darwin' }, async t => {
+    const { profile, dbPath, drizzle } = fixture(t);
+    const journal = scenario === 'delete' ? 'delete' : 'wal';
+    const db = new DatabaseSync(dbPath);
+    try {
+      assert.equal(db.prepare('PRAGMA journal_mode=' + journal).get()?.journal_mode, journal);
+      db.exec("CREATE TABLE messages(body TEXT); INSERT INTO messages VALUES ('saved before shutdown')");
+    } finally { db.close(); }
+    const bytes = readFileSync(dbPath);
+    const canonical = realpathSync(dbPath);
+    if (scenario === 'stale shm') {
+      openWalInChild(dbPath, true);
+      assert.ok(lstatSync(dbPath + '-shm').size > 0);
+    }
+    await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+    const original = await captureCutoverStartup(profile, true);
+    assert.ok(original && !('linux' in original));
+    const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
+    let observed: LockedWalIndex | undefined;
+    let invalidDatabaseRejected = false;
+    let checks = 0;
+    const attempt = async (snapshot: typeof original, checkpoint = false) => {
+      const runtime = await openProductionCutover(profile, snapshot, barrier, async () => new Map());
+      assert.ok(runtime?.cutover);
+      try {
+        const proof = runtime.cutover;
+        const occupancy = await admitHostProfile(profile, drizzle, {
+          ...proof,
+          async verifyRetirement(root, held) {
+            assert.ok(held);
+            const second = ++checks === 2;
+            assert.equal(Boolean(held(canonical)), second && journal === 'wal');
+            observed = held;
+            const restore = second && changeDuringFence(scenario, profile, dbPath);
+            try {
+              if (scenario === 'replaced database' && second) {
+                try { held(canonical); } catch (error) {
+                  invalidDatabaseRejected = error instanceof AdmissionError && error.code === 'HANDOVER_UNVERIFIED';
+                }
+              }
+              const evidence = await proof.verifyRetirement(root, held);
+              if (scenario === 'after first check' && !second) openWalInChild(dbPath, true);
+              return evidence;
+            } finally { if (restore) restore(); }
+          },
+        });
+        try {
+          occupancy.admission!.assertCurrent();
+          if (checkpoint) {
+            await runtime.checkpoint();
+            await runtime.finishClean(occupancy.release);
+          }
+        } finally { occupancy.release(); }
+      } finally { await runtime.release(); }
+    };
+    await assert.rejects(attempt(original), { code: 'WRITER_RESTART_REQUIRED' });
+    if (scenario === 'before lock') openWalInChild(dbPath, true);
+    checks = 0;
+    const reboot = { ...original, boot: { ...original.boot, boot: 'next-boot' }, quietSinceBoot: true };
+    const succeeds = ['delete', 'wal', 'stale shm'].includes(scenario);
+    if (succeeds) await attempt(reboot, scenario === 'wal');
+    else {
+      const code = ['missing shm', 'symlink', 'hardlink', 'replaced database'].includes(scenario) ? 'HANDOVER_UNVERIFIED' : 'WRITER_RESTART_REQUIRED';
+      await assert.rejects(attempt(reboot), { code });
+    }
+    assert.equal(checks, scenario === 'before lock' ? 1 : 2);
+    assert.equal(observed?.(canonical), undefined);
+    assert.equal(invalidDatabaseRejected, scenario === 'replaced database');
+    if (scenario === 'wal') {
+      checks = 0;
+      await attempt({ ...reboot, revision: String(lstatSync(profile, { bigint: true }).ctimeNs) });
+      assert.equal(checks, 2);
+      assert.equal(observed?.(canonical), undefined);
+    }
+    assert.deepEqual(readFileSync(dbPath), bytes);
+    if (scenario !== 'before lock') {
+      const ledger = new DatabaseSync(join(profile, WRITER_ADMISSION_LEDGER_FILE), { readOnly: true });
+      try { assert.equal(ledger.prepare('SELECT state FROM handover').get()?.state, succeeds ? 'host' : 'pending'); }
+      finally { ledger.close(); }
+      assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
+      if (!succeeds) {
+        const receipt = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
+        try { assert.equal(receipt.prepare('SELECT boot FROM reboot').get()?.boot, original.boot.boot); }
+        finally { receipt.close(); }
+      }
+    }
+  });
+}
+
+async function openMatrixBoot(profile: string, boot?: string) {
+  const startup = await captureCutoverStartup(profile, true);
+  assert.ok(startup && !('linux' in startup));
+  const snapshot = boot ? { ...startup, boot: { ...startup.boot, boot }, quietSinceBoot: true } : startup;
+  const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
+  const runtime = await openProductionCutover(profile, snapshot, barrier, async () => new Map());
+  assert.ok(runtime?.cutover);
+  return runtime;
+}
+
+for (const mode of ['delete', 'wal', 'hot WAL']) {
+  test('switchover matrix preserves committed messages through two boots: ' + mode,
+    { skip: process.platform !== 'darwin' }, async t => {
+      const { profile, dbPath, drizzle } = fixture(t);
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec('PRAGMA journal_mode=' + (mode === 'delete' ? 'delete' : 'wal'));
+        db.exec("CREATE TABLE messages(body TEXT); INSERT INTO messages VALUES ('archived')");
+      } finally { db.close(); }
+      const expected = ['archived'];
+      if (mode === 'hot WAL') {
+        const main = readFileSync(dbPath);
+        const child = spawnSync(process.execPath, ['-e', [
+          "const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);",
+          "db.exec(\"PRAGMA wal_autocheckpoint=0; INSERT INTO messages VALUES ('committed before crash')\");",
+          "process.kill(process.pid, 'SIGKILL');",
+        ].join('\n'), dbPath], { timeout: 5000 });
+        assert.ifError(child.error);
+        assert.equal(child.signal, 'SIGKILL');
+        assert.deepEqual(readFileSync(dbPath), main);
+        assert.ok(lstatSync(dbPath + '-wal').size > 32);
+        assert.ok(lstatSync(dbPath + '-shm').size > 0);
+        expected.push('committed before crash');
+      }
+      await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+      const start = async (boot?: string) => {
+        const runtime = await openMatrixBoot(profile, boot);
+        try {
+          const host = await admitHostProfile(profile, drizzle, runtime.cutover);
+          try {
+            assert.ok(isHostProfileAdopted(profile));
+            host.admission!.assertCurrent();
+            await assert.rejects(admitHostProfile(profile, drizzle, runtime.cutover), { code: 'WRITER_STILL_RUNNING' });
+            assert.throws(() => enterLegacyWriter(profile), { code: 'WRITER_STILL_RUNNING' });
+            const reader = new DatabaseSync(dbPath, { readOnly: true });
+            try {
+              assert.deepEqual(reader.prepare('SELECT body FROM messages ORDER BY rowid').all().map(row => row.body), expected);
+            } finally { reader.close(); }
+            await runtime.checkpoint();
+            await runtime.finishClean(host.release);
+            assert.throws(() => host.admission!.assertCurrent());
+          } finally { host.release(); }
+        } finally { await runtime.release(); }
+      };
+      await assert.rejects(start(), { code: 'WRITER_RESTART_REQUIRED' });
+      await start('matrix-second');
+      await start('matrix-third');
+      if (mode === 'wal') {
+        const settings = join(profile, 'settings.json');
+        writeFileSync(settings, '{"external":true}');
+        await assert.rejects(start('matrix-fourth'), { code: 'WRITER_RESTART_REQUIRED' });
+        assert.equal(readFileSync(settings, 'utf8'), '{"external":true}');
+        assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
+      }
+    });
+}
+
+for (const journal of ['delete', 'wal']) {
+  test('switchover matrix recovers a fenced account after Host power loss: ' + journal,
+  { skip: process.platform !== 'darwin' }, async t => {
+    const { profile, dbPath, drizzle, manifest } = fixture(t);
+    const db = new DatabaseSync(dbPath);
+    try { db.exec("PRAGMA journal_mode=" + journal + "; CREATE TABLE messages(body); INSERT INTO messages VALUES ('saved')"); }
+    finally { db.close(); }
+    await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+    const runtime = await openMatrixBoot(profile);
+    try { await assert.rejects(admitHostProfile(profile, drizzle, runtime.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
+    finally { await runtime.release(); }
+    const child = spawnSync(process.execPath, ['--import', './src/loaders/test-region.mjs', '--import', 'tsx',
+      '--import', './src/loaders/register-raw.mjs', '--input-type=module', '-e', `
+        import { captureCutoverStartup, openProductionCutover } from './src/agent/production-cutover.ts';
+        import { admitHostProfile } from './src/agent/handover-admission.ts';
+        import { writeSync } from 'node:fs';
+        const [profile, drizzle] = process.argv.slice(1);
+        const first = await captureCutoverStartup(profile, true);
+        const next = { ...first, boot: { ...first.boot, boot: 'before-power-loss' }, quietSinceBoot: true };
+        const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
+        const runtime = await openProductionCutover(profile, next, barrier, async () => new Map());
+        let count = 0;
+        await admitHostProfile(profile, drizzle, { ...runtime.cutover, async verifyRetirement(...args) {
+          const result = await runtime.cutover.verifyRetirement(...args);
+          if (++count === 2) { writeSync(1, 'final retirement verified'); process.kill(process.pid, 'SIGKILL'); }
+          return result;
+        } });
+      `, profile, drizzle], { encoding: 'utf8', timeout: 15000, cwd: new URL('../../', import.meta.url) });
+    assert.ifError(child.error);
+    assert.equal(child.signal, 'SIGKILL', child.stderr);
+    assert.match(child.stdout, /final retirement verified/);
+    const ledger = new DatabaseSync(join(profile, WRITER_ADMISSION_LEDGER_FILE), { readOnly: true });
+    try { assert.equal(ledger.prepare('SELECT state FROM handover').get()?.state, 'pending'); }
+    finally { ledger.close(); }
+    assert.equal(JSON.parse(readFileSync(manifest, 'utf8')).version, 2);
+    const indexSize = lstatSync(dbPath + '-shm', { throwIfNoEntry: false })?.size ?? 0;
+    const walSize = lstatSync(dbPath + '-wal', { throwIfNoEntry: false })?.size ?? 0;
+    assert.equal(indexSize > 0, journal === 'wal');
+    t.diagnostic('Host killed after final retirement verification; pending ledger, v2 fence; shm=' + indexSize + ' wal=' + walSize);
+    if (journal === 'wal') {
+      const retry = await openMatrixBoot(profile, 'after-power-loss');
+      try { await assert.rejects(admitHostProfile(profile, drizzle, retry.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
+      finally { await retry.release(); }
+      const witness = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
+      try { assert.equal(witness.prepare('SELECT boot FROM reboot').get()?.boot, 'after-power-loss'); }
+      finally { witness.close(); }
+      assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
+    }
+    const next = await openMatrixBoot(profile, journal === 'wal' ? 'after-witness-refresh' : 'after-power-loss');
+    try {
+      const recovered = await admitHostProfile(profile, drizzle, next.cutover);
+      try {
+        recovered.admission!.assertCurrent();
+        const messages = new DatabaseSync(dbPath, { readOnly: true });
+        try { assert.equal(messages.prepare('SELECT body FROM messages').get()?.body, 'saved'); }
+        finally { messages.close(); }
+      } finally { recovered.release(); }
+    } finally { await next.release(); }
+  });
+}
