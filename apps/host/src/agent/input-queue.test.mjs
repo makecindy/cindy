@@ -1158,6 +1158,57 @@ test('remote task handoff inherits the target Plan intent only for plugin delega
   }
 });
 
+test('pluginTaskQueue enqueueInput and enqueueAgentInput inherit target Plan mode from the stored session', async t => {
+  const planBySession = new Map([
+    ['task-plan-on', true],
+    ['task-plan-off', false],
+    ['agent-plan-on', true],
+    ['agent-plan-off', false],
+  ]);
+  const persisted = new Map();
+  const h = createHarness({
+    readSession: async id => ({
+      id, status: 'active', agentKind: 'codex', model: 'stored-model',
+      workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask',
+      planModeEnabled: planBySession.get(id) ?? false,
+    }),
+    persistQueueSnapshot: (id, snapshot) => { persisted.set(id, snapshot); return true; },
+    loadQueueSnapshot: id => persisted.get(id) ?? [],
+    getPersistedClientIds: id => {
+      const saved = persisted.get(id);
+      const items = Array.isArray(saved) ? saved : (saved?.items ?? saved?.pendingQueue ?? []);
+      return new Set(items.map(entry => entry.clientId));
+    },
+  });
+  t.after(() => h.queue.dispose());
+  h.queue.bindPluginTaskLifecycle({ onAccepted: async () => {}, onDiscarded() {}, onSettled() {} });
+  const pluginQueue = h.queue.pluginTaskQueue(() => true);
+
+  for (const [id, expected] of [['task-plan-on', true], ['task-plan-off', false]]) {
+    const receipt = await pluginQueue.enqueueInput(id, `plugin-task:${id}`, 'continue task', 'test-plugin', async () => {}, {
+      files: [], contextFiles: [], assertPending() {}, onQueueAcceptanceStarted() {},
+    });
+    assert.deepEqual(receipt, { ok: true });
+    await waitFor(() => h.maker.getSession(id)?.sendOptions.length === 1);
+    assert.equal(h.maker.getSession(id).options.planMode, expected);
+    assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, expected);
+  }
+
+  for (const [id, expected] of [['agent-plan-on', true], ['agent-plan-off', false]]) {
+    const receipt = await pluginQueue.enqueueAgentInput(id, {
+      clientId: `plugin-agent:${id}`,
+      text: 'continue agent task',
+      persistedContent: 'continue agent task',
+      sourcePlugin: { pluginId: 'test-plugin' },
+      onQueueAcceptanceStarted() {},
+    }, async () => {});
+    assert.equal(receipt.ok, true);
+    await waitFor(() => h.maker.getSession(id)?.sendOptions.length === 1);
+    assert.equal(h.maker.getSession(id).options.planMode, expected);
+    assert.equal(h.maker.getSession(id).sendOptions.at(-1).planMode, expected);
+  }
+});
+
 test('valid App messages keep source metadata and escape native commands', async () => {
   const owner = {};
   const h = createHarness({ getOwner: () => owner, loadClearBoundary: async () => null });

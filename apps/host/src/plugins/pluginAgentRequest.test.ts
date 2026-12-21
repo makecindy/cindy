@@ -658,3 +658,42 @@ for (const column of ['agent_device_id', 'remote_host_id']) {
     assert.deepEqual(f.sessionIds(), [source, bound].sort());
   });
 }
+
+test('a card click continuing a Plan-mode task preserves planMode while mode new starts with planMode false', async t => {
+  const f = await setup(t);
+  const target = await f.task('Planned task');
+  f.db.prepare("UPDATE sessions SET permission_mode = 'ask', plan_mode_enabled = 1 WHERE id = ?").run(target);
+
+  const firstToken = await f.click(target);
+  assert.deepEqual(await f.agent({ userActionToken: firstToken, userMessage: 'first plan turn' }),
+    { ok: true, sessionId: target, mode: 'continue', disposition: 'resumed' });
+  assert.equal(await f.started(1), target);
+  const session = f.live(target)!;
+  assert.equal(session.options.planMode, true);
+  assert.equal(session.sendOptions.at(-1)?.planMode, true);
+
+  finish(session, 'plan draft');
+  await f.idle(target);
+
+  const secondToken = await f.click(target);
+  assert.deepEqual(await f.agent({ userActionToken: secondToken, userMessage: 'second plan turn' }),
+    { ok: true, sessionId: target, mode: 'continue', disposition: 'active' });
+  assert.equal(await f.started(2), target);
+  assert.equal(session.sendOptions.at(-1)?.planMode, true);
+
+  finish(session, 'refined plan');
+  await f.idle(target);
+
+  const newToken = await f.click(target);
+  const fresh = await f.agent({ userActionToken: newToken, mode: 'new', title: 'Fresh card task', userMessage: 'start fresh' }) as {
+    ok: boolean; sessionId?: string;
+  };
+  assert.equal(fresh.ok, true);
+  assert.ok(fresh.sessionId && fresh.sessionId !== target);
+  assert.equal(await f.started(3), fresh.sessionId);
+  const freshRow = f.db.prepare('SELECT plan_mode_enabled FROM sessions WHERE id = ?').get(fresh.sessionId) as { plan_mode_enabled: number };
+  assert.equal(freshRow.plan_mode_enabled, 0);
+  const freshSession = f.live(fresh.sessionId)!;
+  assert.equal(freshSession.options.planMode, false);
+  assert.equal(freshSession.sendOptions.at(-1)?.planMode, false);
+});
