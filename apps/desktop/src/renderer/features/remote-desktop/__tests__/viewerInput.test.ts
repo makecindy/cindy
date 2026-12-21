@@ -416,6 +416,46 @@ it.each(['control', 'meta'])('orders file copy and paste and replays ordinary %s
   expect(messages.some(m => m.type === 'clipboardIntent' && m.action === 'copy')).toBe(true);
 });
 
+it.each([true, false])('uses the local paste event once on an input-only Mac with desktopFiles=%s', desktopFiles => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteAsInput: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  const key = (code: string, down: boolean, repeat = false) =>
+    input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      code, ctrlKey: down || code === 'KeyV', bubbles: true, repeat, cancelable: true,
+    }));
+  const paste = (files: unknown[]) => input.dispatchEvent(Object.assign(
+    new Event('paste', { bubbles: true, cancelable: true }),
+    { clipboardData: { files, getData: (type: string) => type === 'text/plain' ? '示例\u200b!😀' : '' } },
+  ));
+  key('ControlLeft', true);
+  expect(key('KeyV', true)).toBe(true);
+  expect(paste([])).toBe(false);
+  expect(key('KeyV', true, true)).toBe(false);
+  key('KeyV', false);
+  key('ControlLeft', false);
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'key' || e.kind === 'text')).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ControlLeft', down: false },
+    { kind: 'text', text: '示例\u200b!😀' },
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ControlLeft', down: false },
+  ]);
+  expect(messages.filter(m => m.type === 'fileIntent' || m.type === 'clipboardIntent')).toEqual([]);
+  paste([{}]);
+  vi.advanceTimersByTime(100);
+  expect(messages.filter(m => m.type === 'fileIntent')).toHaveLength(desktopFiles ? 1 : 0);
+  viewer.receive({ type: 'control', enabled: false });
+  paste([]);
+  vi.advanceTimersByTime(100);
+  expect(events().filter(e => e.kind === 'text')).toHaveLength(1);
+});
+
 it.each([true, false])('queues one Windows Ctrl+V for a Mac with desktopFiles=%s', desktopFiles => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles,
     fileClipboard: true, clipboardModifier: 'meta', ctrlPasteOnHost: true });

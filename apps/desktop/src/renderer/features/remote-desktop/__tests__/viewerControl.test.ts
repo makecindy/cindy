@@ -695,6 +695,29 @@ it('tells the picture when the controller keyboard follows macOS Command rules',
   }
 });
 
+it.each([true, false])('uses input when a Mac offers no clipboard service with desktopFiles=%s', async desktopFiles => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    const files = vi.fn(async () => false);
+    await fixture(undefined, false, {
+      caps: { platform: 'darwin', desktopFiles, clipboardSync: false, clipboardContent: false, clipboardText: false },
+      api: { files },
+    });
+    present();
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      ctrlPasteAsInput: true, ctrlPasteOnHost: false, desktopFiles,
+    });
+    if (desktopFiles) {
+      runtime.post?.({ type: 'fileIntent', action: 'paste', pasteId: 3, epoch: 'lease' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(files).toHaveBeenCalledExactlyOnceWith(1, 'paste');
+      expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 3, pasteText: false });
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each([true, false])('waits for the Mac to write and paste once with desktopFiles=%s', async desktopFiles => {
   vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
   try {

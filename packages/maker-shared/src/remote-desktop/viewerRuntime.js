@@ -302,6 +302,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clipboardModifier = "control",
     pasteOnHost = false,
     ctrlPasteOnHost = false,
+    ctrlPasteAsInput = false,
     desktopFiles = false,
     fileClipboard = false,
     uploadingFiles = false,
@@ -366,9 +367,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     queue({ kind: "key", code, down: false });
     flush();
   }
-  function commitKeyboard() {
+  function commitKeyboard(pastedText) {
     if (!keyboardEnabled || !control || composing) return;
-    const text = keyboardInput.value.replace(keyboardSentinel, "");
+    const text = pastedText ?? keyboardInput.value.replace(keyboardSentinel, "");
     if (text) {
       let chunk = "";
       let encodedLength = 0;
@@ -2270,6 +2271,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       post({ type: "clipboardIntent", action: "copy" });
     return false;
   }
+  listen(keyboardInput, "paste", (e) => {
+    if (!ctrlPasteAsInput || !fileClipboard) return;
+    e.preventDefault();
+    if (!control || !keyboardEnabled || composing || uploadingFiles || document.activeElement !== keyboardInput) return;
+    const data = e.clipboardData;
+    const text = data && !data.files.length && data.getData("text/plain");
+    if (!text) {
+      if (desktopFiles) queueHostPaste("paste");
+      return;
+    }
+    const held = hardwareKeys.has("ControlLeft");
+    if (held) queue({ kind: "key", code: "ControlLeft", down: false });
+    commitKeyboard(text);
+    if (held) queue({ kind: "key", code: "ControlLeft", down: true });
+    flush();
+  });
   listen(document, "keydown", (e) => {
     if (config.desktop) {
       if (e.ctrlKey && e.altKey && e.code === "Escape") {
@@ -2295,6 +2312,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     )
       return;
     if (control && validKeys.has(normalizedKey(e.code))) {
+      if (ctrlPasteAsInput && fileClipboard && !uploadingFiles && e.ctrlKey && !e.altKey &&
+          !e.metaKey && !e.shiftKey && e.code === "KeyV") {
+        if (e.repeat) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       if (uploadingFiles) return;
       const code = normalizedKey(e.code);
@@ -3485,6 +3507,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           message.clipboardModifier === "meta" ? "meta" : "control";
         pasteOnHost = config.desktop && message.pasteOnHost === true;
         ctrlPasteOnHost = config.desktop && message.ctrlPasteOnHost === true;
+        ctrlPasteAsInput = config.desktop && message.ctrlPasteAsInput === true;
         desktopFiles = config.desktop && !pasteOnHost && message.desktopFiles === true;
         fileClipboard = message.fileClipboard === true;
         uploadingFiles = false;

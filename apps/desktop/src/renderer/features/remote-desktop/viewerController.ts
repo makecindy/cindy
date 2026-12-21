@@ -632,6 +632,7 @@ export class DesktopViewerController {
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
         pasteOnHost: !!this.scope.target?.handoff,
         ctrlPasteOnHost: this.ctrlPasteOnHost,
+        ctrlPasteAsInput: this.ctrlPasteAsInput,
         fileClipboard: this.state.preferences.clipboardSync,
         desktopFiles: caps.desktopFiles === true && !!this.api.files && !lease.screen &&
           !lease.window && !this.scope.target?.handoff && typeof window !== 'undefined' &&
@@ -1726,11 +1727,17 @@ export class DesktopViewerController {
       if (presented !== null) this.present(presented);
     }
   }
-  private get ctrlPasteOnHost(): boolean {
+  private get windowsToMacDesktop(): boolean {
     const { caps, screen, window: hostWindow } = this.state;
     return typeof window !== 'undefined' && window.electronAPI?.platform === 'win32' &&
-      caps?.platform === 'darwin' && !!(caps.clipboardContent || caps.clipboardText) &&
-      !screen && !hostWindow && !this.scope.target?.handoff;
+      caps?.platform === 'darwin' && !screen && !hostWindow && !this.scope.target?.handoff;
+  }
+  private get ctrlPasteOnHost(): boolean {
+    const caps = this.state.caps;
+    return this.windowsToMacDesktop && !!(caps?.clipboardContent || caps?.clipboardText);
+  }
+  private get ctrlPasteAsInput(): boolean {
+    return this.windowsToMacDesktop && !this.ctrlPasteOnHost && !this.state.caps?.clipboardSync;
   }
   private async transferFiles(
     action: Parameters<NonNullable<RemoteDesktopViewerApi['files']>>[1],
@@ -1752,7 +1759,7 @@ export class DesktopViewerController {
           return;
         }
         if (this.state.caps.clipboardSync) await this.syncClipboard(action);
-        pasteText = action === 'paste' && current();
+        pasteText = action === 'paste' && !this.ctrlPasteAsInput && current();
         return;
       }
       const key = !transferred ? 'fileFailed' :
