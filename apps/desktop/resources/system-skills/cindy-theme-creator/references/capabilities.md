@@ -16,6 +16,7 @@ overrides through that same owner. Plugins do not register or supply themes.
 | Message geometry | `appearance.contentStyle` | Gap, padding and radius inside the Host's existing message regions. No unrestricted component layout. |
 | Density | `appearance.density` | 0.75–1.25 multiplier for existing spacing tokens; 1 preserves default geometry. Fixed platform/editor measurements remain independent. |
 | Motion | `appearance.motion` | 0–2 duration multiplier; 1 preserves defaults, 0 reduces motion. System “Reduce motion” always wins. Wallpaper playback also follows its own static/dynamic field. |
+| Running indicator | `appearance.runningIndicatorStyle` | Recommend `sparkle`, `orb`, `matrix`, `cat` or `ink` for the status animation. The **Theme default** setting follows the active variant; an explicit user choice always wins. |
 | Row hover/selected ornaments | `decorations.row` | Vector underline or frame on sidebar and settings navigation rows, with optional draw-in or fade; the selected ornament can glide between rows. Path data, numbers and colors only. |
 | Composer frame | `decorations.composer` | 9-slice vector border around the message composer, at rest and focused. |
 | Text selection style | `decorations.selection` | Wavy/straight underline or highlight for selected text; input fields keep the palette highlight. |

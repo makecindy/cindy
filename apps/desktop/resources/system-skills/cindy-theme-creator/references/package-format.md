@@ -58,6 +58,7 @@ separate persisted palette or plugin theme registration is created.
 | Wallpaper `visibility`, `blur`, `motion` | 0–1, 0–20px, `static` or `dynamic`. Visibility is artwork visibility, not veil opacity. |
 | `reading` | `bodyLineHeight` 1.2–2.4; `codeLineHeight` 1.1–2.4; `maxWidth` 320–1400px. |
 | `contentStyle` | `messageGap` 0–48px; `messagePadding` / `messageRadius` 0–32px. |
+| `runningIndicatorStyle` | Recommended activity style: `sparkle`, `orb`, `matrix`, `cat` or `ink`. |
 | `density`, `motion` | 0.75–1.25 and 0–2. Neutral 1; motion 0 requests reduced motion. System reduced motion remains authoritative. |
 
 Objects contain only these fields. A font/reading/contentStyle/wallpaper object
