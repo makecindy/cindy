@@ -5636,19 +5636,19 @@ describe('main group timeline unread divider', () => {
       messages: tail, messageUpdates, hasMoreBefore: true, pageOldestSequence: 1101,
     });
     const row = (id: string) => inReadingTimeline('botGroup.row.' + id);
-    const texts = (id: string) => [...row(id)?.querySelectorAll('[data-testid="botGroup.topicCard.latestReply"]') ?? []].map(line => line.textContent);
+    const texts = (id: string) => [...row(id)?.querySelectorAll('[data-testid="botGroup.topicCard.latestReply"]') ?? []].map(line => Array.from(line.children, child => child.textContent).join(' '));
     await render(data([]), 'ready', undefined, '');
-    expect(texts('msg201')).toEqual(['Leo · Older reply', 'Leo · Newest reply']);
-    expect(texts('msg202')).toEqual(['Leo · Another topic']);
+    expect(texts('msg201')).toEqual(['Leo Older reply', 'Leo Newest reply']);
+    expect(texts('msg202')).toEqual(['Leo Another topic']);
 
     await render(data([{ ...readingRows[1]!, threadPreview: undefined }]), 'ready', undefined, '');
     expect(texts('msg202')).toEqual([]);
     expect(row('msg202')?.textContent).not.toContain('Another topic');
     await render(data([{ ...readingRows[0]!, reactions: [{ emoji: '👍', count: 1, me: true }] }]), 'ready', undefined, '');
-    expect(texts('msg201')).toEqual(['Leo · Older reply', 'Leo · Newest reply']);
+    expect(texts('msg201')).toEqual(['Leo Older reply', 'Leo Newest reply']);
 
     await render(data([message('r-new', 0, { threadRootId: 'msg201', deleted: true })]), 'ready', undefined, '');
-    expect(texts('msg201')).toEqual(['Leo · First reply', 'Leo · Older reply']);
+    expect(texts('msg201')).toEqual(['Leo First reply', 'Leo Older reply']);
     expect(texts('msg202')).toEqual([]);
     expect(row('msg201')?.textContent).not.toContain('Newest reply');
 
@@ -5658,8 +5658,8 @@ describe('main group timeline unread divider', () => {
     expect(row('msg201')?.textContent).not.toContain('Older reply');
     expect(row('msg201')?.textContent).toContain('groupChat.thread.replies(count=3)');
 
-    expect(texts('msg203')).toEqual(['Leo · Fresh reply']);
-    expect(texts('msg204')).toEqual(['Leo · Doomed reply']);
+    expect(texts('msg203')).toEqual(['Leo Fresh reply']);
+    expect(texts('msg204')).toEqual(['Leo Doomed reply']);
     await render(data([{ ...readingRows[2]!, replyCount: 3, threadPreview: undefined }, { ...readingRows[3]!, replyCount: 1, threadPreview: undefined }]), 'ready', undefined, '');
     expect(texts('msg203')).toEqual([]);
     expect(row('msg203')?.textContent).toContain('groupChat.thread.replies(count=3)');
@@ -7503,23 +7503,23 @@ describe('Topic Mode interactive UI flows', () => {
     });
     const bar = (id: string) => byId('botGroup.row.' + id)?.querySelector<HTMLButtonElement>('[data-testid="botGroup.topicCard.replyBar"]') ?? null;
     const lines = (id: string) => [...bar(id)?.querySelectorAll<HTMLElement>('[data-testid="botGroup.topicCard.latestReply"]') ?? []];
-    const texts = (id: string) => lines(id).map(line => line.textContent);
+    const texts = (id: string) => lines(id).map(line => Array.from(line.children, child => child.textContent).join(' '));
 
     await render(data(topics()), 'ready', undefined, '');
-    expect(texts('t-text')).toEqual(['Leo · Earlier reply', 'Ada · Line one line two']);
+    expect(texts('t-text')).toEqual(['Leo Earlier reply', 'Ada Line one line two']);
     expect(bar('t-text')?.textContent).not.toContain('Oldest hidden');
     expect(bar('t-text')?.getAttribute('aria-label')).toBe('groupChat.thread.open(count=3)');
     expect(bar('t-text')?.getAttribute('aria-description')).toBe('Leo: Earlier reply · Ada: Line one line two');
     expect(bar('t-text')?.querySelector('[data-testid="botGroup.topicCard.unreadMention"]')).not.toBeNull();
     expect(bar('t-text')?.querySelector('[data-testid="botGroup.topicCard.unreadCount"]')?.textContent).toBe('groupChat.thread.newReplies(count=1)');
     expect(bar('t-text')?.textContent).toContain('groupChat.thread.replies(count=3)');
-    expect(texts('t-image')).toEqual(['Leo · groupChat.thread.rootKind.image']);
+    expect(texts('t-image')).toEqual(['Leo groupChat.thread.rootKind.image']);
     expect(bar('t-image')?.textContent).not.toContain('shot.png');
     expect(texts('t-blank')).toEqual([]);
     expect(bar('t-blank')?.getAttribute('aria-description')).toBeNull();
     expect(texts('t-none')).toEqual([]);
     expect(bar('t-none')?.getAttribute('aria-label')).toBe('groupChat.topicCard.replyTopic');
-    expect(texts('t-locked')).toEqual(['Leo · Closed note']);
+    expect(texts('t-locked')).toEqual(['Leo Closed note']);
     expect(byId('botGroup.row.t-locked')?.querySelector('[data-testid="botGroup.topicCard.lockedBadge"]')).not.toBeNull();
     expect(texts('t-plain')).toEqual([]);
     expect(bar('t-plain')?.textContent).toContain('groupChat.thread.replies(count=3)');
@@ -7530,12 +7530,12 @@ describe('Topic Mode interactive UI flows', () => {
     expect(h.push).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ threadRootId: 't-text' }) }));
 
     await render(data(topics([...initialReplies, reply('r-9', 'Leo', 'Newest answer')], 4)), 'ready', undefined, '');
-    expect(texts('t-text')).toEqual(['Ada · Line one line two', 'Leo · Newest answer']);
+    expect(texts('t-text')).toEqual(['Ada Line one line two', 'Leo Newest answer']);
     expect(bar('t-text')?.getAttribute('aria-description')).toBe('Ada: Line one line two · Leo: Newest answer');
     expect(bar('t-text')?.textContent).toContain('groupChat.thread.replies(count=4)');
 
     await render(data(topics([initialReplies[1]!], 1)), 'ready', undefined, '');
-    expect(texts('t-text')).toEqual(['Leo · Earlier reply']);
+    expect(texts('t-text')).toEqual(['Leo Earlier reply']);
     expect(bar('t-text')?.textContent).not.toContain('Line one');
     expect(bar('t-text')?.textContent).not.toContain('Newest answer');
 

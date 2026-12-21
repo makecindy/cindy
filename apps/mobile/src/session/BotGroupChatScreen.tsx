@@ -3231,7 +3231,7 @@ function BotGroupTimelineItem({
           >
             {latestReplies.length ? <View style={styles.topicCardLatestReplies}>
               {latestReplies.map(reply => <View key={reply.id} style={styles.topicCardLatestReply} testID="botGroup.topicCard.latestReply">
-                {reply.author ? <Text numberOfLines={1} style={styles.topicCardLatestReplyAuthor}>{`${reply.author} · `}</Text> : null}
+                {reply.author ? <Text numberOfLines={1} style={styles.topicCardLatestReplyAuthor}>{reply.author}</Text> : null}
                 <Text numberOfLines={1} style={styles.topicCardLatestReplyText}>{reply.summary}</Text>
               </View>)}
             </View> : null}
@@ -3468,7 +3468,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicCardReplyBar: { paddingHorizontal: spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   topicCardReplyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
   topicCardLatestReplies: { gap: 2, paddingTop: spacing.sm },
-  topicCardLatestReply: { flexDirection: 'row', alignItems: 'baseline' },
+  topicCardLatestReply: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
   topicCardLatestReplyText: { flex: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   topicCardLatestReplyAuthor: { maxWidth: '40%', fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textPrimary, fontWeight: fontWeight.medium },
   topicCardFooterLeft: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs, flexShrink: 1 },
