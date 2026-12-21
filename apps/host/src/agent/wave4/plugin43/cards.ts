@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isGhostCardPendingLocking, GHOST_CARD_ACTION_ACK_TYPE } from '@cindy/maker-shared/ghost-card-action';
-import { parseMailAttachmentItems, readMailCard, type MailAttachmentItem } from '@cindy/maker-shared/ghost-card-form';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import { GhostCardActionDispatcher, type CardActionDispatchDeps } from '../../../../../desktop/src/main/cindy-brain/cardActionDispatch.js';
@@ -19,6 +18,7 @@ import type { InstalledGhost, GhostPipeEventPush } from '../../../../../desktop/
 import { installedGhostMutationTargetToken, installedGhostStoragePart } from '../../../../../desktop/src/shared/pluginIdentity.js';
 import { getHostDocumentLifetime } from '../../../ipc/document-lifetime.js';
 import type { SessionRequestPorts, SessionRequestScope } from '../helpAskRuntime.js';
+import { MailAttachmentConfirmations, type MailAttachmentConfirmation } from './mailAttachmentConfirmation.js';
 
 type Check = () => void;
 type Registration = SessionRequestScope['registration'];
@@ -57,39 +57,8 @@ export interface PluginCardPorts extends SessionRequestPorts {
 type Flight = {
   id: string; generation: object; click: string; spawn: string; session: string | null;
   verify: Check; write: Check; resolve(value: boolean): void; accepted: boolean; stop?: Check;
-  attachmentAdded?: (html: string) => boolean;
+  attachment?: MailAttachmentConfirmation;
 };
-
-const MAX_UNCONFIRMED_ATTACHMENTS = 512;
-
-function createAttachmentMatcher(
-  html: string, event: Extract<GhostPipeEventPush, { name: 'card-action' }>, expectedCounts: Map<string, number>,
-) {
-  const mail = readMailCard(html);
-  const field = mail?.fields.find(f => f.kind === 'mail-attachments');
-  if (!mail || !field || !event.mailAttachment || !event.formValues) return;
-  const before = parseMailAttachmentItems(field.value);
-  const sent = parseMailAttachmentItems(event.formValues[field.name]);
-  if (!before || !sent) return;
-  const { filename, bytes, contentId } = event.mailAttachment;
-  const matchesFile = (item: MailAttachmentItem) => item.filename === filename &&
-    (item.bytes === undefined || item.bytes === bytes) && item.contentId?.replace(/^<|>$/g, '') === contentId;
-  const existing = new Set([...before, ...sent].map(item => item.key));
-  const key = JSON.stringify([event.callId, mail.key, filename, contentId]);
-  const count = Math.max(before.filter(matchesFile).length, sent.filter(matchesFile).length, expectedCounts.get(key) ?? 0);
-  if (expectedCounts.size >= MAX_UNCONFIRMED_ATTACHMENTS) return () => false;
-  expectedCounts.set(key, count + 1);
-  return (nextHtml: string) => {
-    const next = readMailCard(nextHtml);
-    if (!next || next.key !== mail.key || next.draftId !== mail.draftId || next.accountId !== mail.accountId ||
-        next.supersededBy || !['draft', 'syncing'].includes(next.state)) return false;
-    const updated = next.fields.find(f => f.kind === 'mail-attachments' && f.name === field.name);
-    const added = updated && parseMailAttachmentItems(updated.value)?.filter(matchesFile);
-    if (!added || added.length <= count || !added.some(item => !existing.has(item.key))) return false;
-    if (expectedCounts.size < MAX_UNCONFIRMED_ATTACHMENTS) expectedCounts.delete(key);
-    return true;
-  };
-}
 
 function requireCard(value: unknown): asserts value {
   if (!value) throwIpcError('PRECONDITION_FAILED', 'Plugin card expired');
@@ -116,10 +85,11 @@ export function createPluginCards(ports: PluginCardPorts) {
   };
   current();
   const flights = new Map<string, Flight>();
-  const attachmentCounts = new WeakMap<object, Map<string, number>>();
+  const attachmentConfirmations = new WeakMap<object, MailAttachmentConfirmations>();
   const notices = new Map<string, Pick<Flight, 'id' | 'generation' | 'click' | 'spawn' | 'verify'>>();
   function finish(call: string, flight: Flight) {
     flights.delete(call);
+    if (!flight.accepted) flight.attachment?.unconfirmed();
     flight.resolve(false);
     if (flight.stop) valid(flight.stop);
   }
@@ -187,13 +157,14 @@ export function createPluginCards(ports: PluginCardPorts) {
         f.resolve(true);
         valid(() => usage.recordAccepted(id, 'card-action', { origin: 'user', id: f.click, sessionId: f.session ?? undefined }));
       }
+      if (status === 'rejected') f.attachment = undefined;
       return tracker.acknowledge(id, payload);
     }
     return false;
   }
 
   function updated(id: string, generation: object, call: string, html: string) {
-    if (flights.get(call)?.attachmentAdded) return;
+    if (flights.get(call)?.attachment) return;
     const affected = [...flights, ...notices].filter(([key, f]) => key === call || f.spawn === call);
     if (!affected.length || !affected.every(([, f]) => matches(f, id, generation))) return;
     for (const [key] of affected) {
@@ -207,13 +178,13 @@ export function createPluginCards(ports: PluginCardPorts) {
 
   function captureMailUpdate(id: string, generation: object, call: string) {
     const flight = flights.get(call);
-    if (!flight?.attachmentAdded || !matches(flight, id, generation)) return;
-    const { attachmentAdded } = flight;
+    if (!flight?.attachment || !matches(flight, id, generation)) return;
+    const { attachment } = flight;
     return async () => {
       if (flights.get(call) !== flight || !valid(flight.write)) return;
       const row = await getGhostCard(call, client.drizzle);
       if (!row || row.ghostId !== id || row.sessionId !== flight.session || flights.get(call) !== flight ||
-          !matches(flight, id, generation) || !valid(flight.write) || !attachmentAdded(row.html)) return;
+          !matches(flight, id, generation) || !valid(flight.write) || !attachment.observe(row.html)) return;
       flight.resolve(true);
       tracker.cancel(call, flight.click);
     };
@@ -328,14 +299,14 @@ export function createPluginCards(ports: PluginCardPorts) {
         requireCard(typeof spawnCallId === 'string' && (!click || (view?.clickId === click && isGhostCardPendingLocking(view))));
         requireCard(ports.send(id, generation, event));
         sent = true;
-        let attachmentAdded: Flight['attachmentAdded'];
-        if (click && event.name === 'card-action' && event.mailAttachment && persistedHtml) {
-          const counts = attachmentCounts.get(generation) ?? new Map<string, number>();
-          attachmentCounts.set(generation, counts);
-          attachmentAdded = createAttachmentMatcher(persistedHtml, event, counts);
+        let attachment: MailAttachmentConfirmation | undefined;
+        if (click && event.name === 'card-action' && event.mailAttachment && event.formValues && persistedHtml) {
+          const confirmations = attachmentConfirmations.get(generation) ?? new MailAttachmentConfirmations();
+          attachmentConfirmations.set(generation, confirmations);
+          attachment = confirmations.begin(persistedHtml, call, event.formValues, event.mailAttachment);
         }
         if (click) flights.set(call, { id, generation, click, spawn: spawnCallId, session: sessionId ?? null,
-          verify: identity, write, accepted: false, resolve: result.resolve, attachmentAdded });
+          verify: identity, write, accepted: false, resolve: result.resolve, attachment });
       },
       onActivityStart(key, session, id) {
         const f = flights.get(call);

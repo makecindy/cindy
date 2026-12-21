@@ -30,6 +30,7 @@ import { renderMailCard } from '../../../../../desktop/src/main/cindy-brain/mail
 import { uploadRemoteMailAttachment } from '../../../../../desktop/src/main/cindy-brain/remoteMailAttachment.js';
 import { PluginInvocations } from '../../../../../desktop/src/main/plugin-usage/invocations.js';
 import { createPluginCards, type PluginCardPorts } from './cards.js';
+import { MailAttachmentConfirmations } from './mailAttachmentConfirmation.js';
 
 const channel = 'ghosts:cards-test';
 const entry: HostIpcEntry = {
@@ -357,12 +358,25 @@ for (const fault of ['hold', 'db', 'lease', 'owner', 'window']) test('after ACK 
   assert.equal(f.sent.length, 1);
 });
 
-function attachmentDraft(items: { key: string; filename: string; bytes: number }[] = []) {
+function attachmentDraft(items: { key: string; filename: string; bytes?: number }[] = []) {
   return { accountId: 'a', draftId: 'd', key: randomUUID(), from: 'a@example.test',
     fields: [...['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name })),
       { name: 'attachmentItems', label: 'Attachments', value: JSON.stringify(items), kind: 'mail-attachments' as const }],
     attachments: items.map(item => item.filename), state: 'draft' as const, status: 'Synced', sendLabel: 'Send', fromLabel: 'From' };
 }
+
+test('unconfirmed picks stay bounded without disabling confirmation for other drafts', () => {
+  const confirmations = new MailAttachmentConfirmations(), mail = attachmentDraft();
+  const html = renderMailCard(mail), values = Object.fromEntries(mail.fields.map(v => [v.name, v.value]));
+  const pick = (call: string, bytes: number) => confirmations.begin(html, call, values, { filename: 'note.txt', bytes })!;
+  for (let i = 0; i < 513; i++) pick('card-' + i, 4).unconfirmed();
+  const saved = (bytes?: number) => renderMailCard({ ...attachmentDraft([{ key: 'added', filename: 'note.txt', bytes }]), key: mail.key });
+  assert.equal(pick('other', 4).observe(saved(4)), true);
+  assert.equal(pick('card-512', 4).observe(saved(4)), false);
+  const retry = pick('card-512', 5);
+  assert.equal(retry.observe(saved()), false);
+  assert.equal(retry.observe(saved(5)), true);
+});
 
 for (const mode of ['local', 'upload', 'corrupt', 'cancel', 'wrong', 'hold', 'failed']) test('attachment ' + mode, async t => {
   const f = await fixture(t), a = await f.window();
@@ -462,5 +476,37 @@ for (const outcome of ['rejected', 'both saved']) test('a late first addition ca
   else await publish('first', 'second');
   assert.deepEqual((await second).result, { ok: outcome === 'both saved' });
   assert.equal(f.state.activities, 0);
+  assert.equal(f.state.used, 0);
+});
+
+for (const firstOutcome of ['rejected', 'error', 'different size']) test('a saved retry succeeds after ' + firstOutcome, async t => {
+  const f = await fixture(t), a = await f.window();
+  const mail = attachmentDraft();
+  await f.save(renderMailCard(mail));
+  const pick = () => a.call('mail:attach:' + mail.key, null, Object.fromEntries(mail.fields.map(v => [v.name, v.value])));
+  const first = pick(), { clickId } = await f.wait(first);
+  if (firstOutcome === 'rejected') assert.ok(f.ack(clickId, 'rejected'));
+  else {
+    if (firstOutcome === 'error') {
+      const confirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+      assert.ok(confirm);
+      await f.save(renderMailCard({ ...mail, state: 'error' }));
+      await confirm();
+    }
+    f.tick(8000);
+  }
+  assert.deepEqual((await first).result, { ok: false });
+  const differentSize = firstOutcome === 'different size';
+  if (differentSize) fs.writeFileSync(f.file, 'five!');
+  const second = pick();
+  await f.wait(second);
+  const confirm = f.api.captureMailUpdate(id, f.state.run, 'call');
+  assert.ok(confirm);
+  const items = [{ key: 'retry', filename: 'note.txt', bytes: differentSize ? 5 : 4 }];
+  if (differentSize) items.unshift({ key: 'first', filename: 'note.txt', bytes: 4 });
+  await f.save(renderMailCard({ ...attachmentDraft(items), key: mail.key }));
+  await confirm();
+  f.tick(8000);
+  assert.deepEqual((await second).result, { ok: true });
   assert.equal(f.state.used, 0);
 });
