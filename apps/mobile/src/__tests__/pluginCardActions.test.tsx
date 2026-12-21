@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { Keyboard } from 'react-native';
 import { GHOST_CARD_PENDING_UNCONFIRMED_MS } from '@cindy/maker-shared/ghost-card-action';
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useTaskPluginShortcuts } from "../plugins/useTaskPluginShortcuts";
+import { __resetTaskPluginShortcutsForTest, useTaskPluginShortcuts } from "../plugins/useTaskPluginShortcuts";
 import { PluginCardActions } from "../plugins/PluginCardActions";
 import { pluginCardPlainText } from "../plugins/pluginCardText";
 import { pendingGhostCardFormDelivery } from "@cindy/maker-shared/ghost-card-form";
@@ -27,7 +27,7 @@ vi.mock('react-native-webview', () => ({ WebView: forwardRef((props: any, ref) =
   useImperativeHandle(ref, () => ({ injectJavaScript: h.inject }));
   return createElement('div', { 'data-testid': 'html-preview', 'data-html': props.source.html });
 }) }));
-vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ getAccessToken: async () => 'test-token' }) }));
+vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ getAccessToken: async () => 'test-token', accountGeneration: h.accountGeneration }) }));
 vi.mock("../plugins/mobileMailAttachment", () => ({ pickMobileMailAttachment: (...args: unknown[]) => h.pick(...args) }));
 vi.mock("@/session/useBotGroupRemoteMedia", () => ({ useBotGroupRemoteMedia: () => h.resolve }));
 vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
@@ -37,7 +37,23 @@ vi.mock('lucide-react-native', async () => {
   return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock', 'Bell', 'ChevronRight', 'CircleCheck', 'CircleDashed', 'CirclePause', 'CircleSlash', 'Copy', 'FileText', 'LoaderCircle', 'RefreshCw', 'CircleAlert', 'Info', 'WifiOff'].map((name) => [name, icon(name)]));
 });
 
-const h = vi.hoisted(() => ({ invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', epoch: 1, appStateChange: (_state: string) => {} }));
+const h = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  pick: vi.fn(),
+  resolve: vi.fn(),
+  inject: vi.fn(),
+  web: {} as any,
+  preview: {} as any,
+  mode: 'light',
+  focused: true,
+  status: 'online',
+  epoch: 1,
+  peerEpoch: 0,
+  accountGeneration: 1,
+  authOwner: { accountKey: 'owner', generation: 0, switching: false },
+  authListeners: new Set<() => void>(),
+  appStateChange: (_state: string) => {},
+}));
 vi.mock("react-native", () => {
   const View = ({ children, accessibilityLabel, accessibilityRole }: { children?: ReactNode; accessibilityLabel?: string; accessibilityRole?: string }) =>
     createElement("div", { 'aria-label': accessibilityLabel, role: accessibilityRole }, children);
@@ -151,13 +167,36 @@ const changes = vi.hoisted(() => ({
   unsubscribe: vi.fn(async () => {}),
 }));
 vi.mock("@/device-link/DeviceLinkContext", () => ({
-  useDeviceLink: () => ({ invoke: h.invoke, status: h.status, connectionEpoch: h.epoch, onRemoteResourceChanged: changes.listen,
-    subscribe: changes.subscribe, unsubscribe: changes.unsubscribe }),
+  useDeviceLink: () => ({
+    invoke: h.invoke,
+    status: h.status,
+    connectionEpoch: h.epoch,
+    getConnectionEpoch: () => h.epoch,
+    getDevicePresenceEpoch: () => h.peerEpoch,
+    onRemoteResourceChanged: changes.listen,
+    subscribe: changes.subscribe,
+    unsubscribe: changes.unsubscribe,
+  }),
 }));
 vi.mock("@/auth/authOwnerGeneration", () => ({
-  getMobileAuthOwner: () => ({ accountKey: "owner" }),
-  isMobileAuthOwnerCurrent: () => true,
+  getMobileAuthOwner: () => h.authOwner,
+  isMobileAuthOwnerCurrent: (owner: unknown) => owner === h.authOwner,
+  subscribeMobileAuthOwner: (listener: () => void) => {
+    h.authListeners.add(listener);
+    return () => { h.authListeners.delete(listener); };
+  },
 }));
+const parseFormSpy = vi.hoisted(() => ({ calls: [] as unknown[][] }));
+vi.mock("@cindy/maker-shared/ghost-card-form", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@cindy/maker-shared/ghost-card-form")>();
+  return {
+    ...actual,
+    parseGhostCardForm: (...args: Parameters<typeof actual.parseGhostCardForm>) => {
+      parseFormSpy.calls.push(args);
+      return actual.parseGhostCardForm(...args);
+    },
+  };
+});
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let unmount: (() => void) | undefined;
 afterEach(() => {
@@ -168,7 +207,11 @@ afterEach(() => {
   h.mode = 'light';
   h.focused = true;
   h.epoch = 1;
+  h.peerEpoch = 0;
+  h.accountGeneration = 1;
+  h.authOwner = { accountKey: 'owner', generation: 0, switching: false };
   h.status = 'online';
+  __resetTaskPluginShortcutsForTest();
   previewModule.retainsPreviewOnBackground = false;
   vi.clearAllMocks();
 });
@@ -1894,6 +1937,148 @@ it('keeps transient shortcut retries and ignores old link failures after reconne
   expect(h.invoke).toHaveBeenCalledTimes(3);
 });
 
+it('reuses peer-level shortcut cooldown across task switches on a legacy peer until reconnect, peer reset, or TTL expiry', async () => {
+  vi.useFakeTimers();
+  const item = { id: 'play', label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title: 'Moon' } };
+  const block = { id: 'call', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision: 'rev', items: [item] } };
+  const shortcutsReply = (id: string) => ({
+    ref: { collectionId: 'plugin-results', kind: 'card', id },
+    display: { title: 'Games' },
+    revision: '1',
+    blocks: [block],
+  });
+  h.invoke.mockRejectedValue(new Error('[NOT_FOUND] Card does not exist'));
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const show = (id: string) => act(async () => root.render(<ShortcutTask id={id} />));
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await show('task-a');
+  await show('task-b');
+  await show('task-a');
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  await tick(5 * 60_000 - 1);
+  await show('task-b');
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  await tick(1);
+  await show('task-c');
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+
+  h.invoke.mockResolvedValueOnce(shortcutsReply('task-c'));
+  h.peerEpoch += 1;
+  await show('task-c');
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+  expect(container.textContent).toBe('Play · Moon');
+
+  h.invoke.mockRejectedValueOnce(new Error('[NOT_FOUND] Task shortcuts unavailable'));
+  await show('task-d');
+  await show('task-e');
+  expect(h.invoke).toHaveBeenCalledTimes(4);
+
+  h.invoke.mockResolvedValueOnce(shortcutsReply('task-e'));
+  h.epoch += 1;
+  await show('task-e');
+  expect(h.invoke).toHaveBeenCalledTimes(5);
+  expect(container.textContent).toBe('Play · Moon');
+
+  h.invoke.mockRejectedValue(new Error('[NOT_FOUND] Card does not exist'));
+  h.epoch -= 1;
+  await show('task-f');
+  await show('task-g');
+  expect(h.invoke).toHaveBeenCalledTimes(6);
+});
+
+it('drops late legacy shortcut refusals after peer reset or account switch and excludes task-specific or transient failures', async () => {
+  vi.useFakeTimers();
+  const item = { id: 'play', label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title: 'Moon' } };
+  const block = { id: 'call', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision: 'rev', items: [item] } };
+  const shortcutsReply = (id: string) => ({
+    ref: { collectionId: 'plugin-results', kind: 'card', id },
+    display: { title: 'Games' },
+    revision: '1',
+    blocks: [block],
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const show = (id: string) => act(async () => root.render(<ShortcutTask id={id} />));
+
+  const oldPeerReq = Promise.withResolvers<unknown>();
+  h.invoke.mockReturnValueOnce(oldPeerReq.promise)
+    .mockResolvedValueOnce(shortcutsReply('task-b'));
+  await show('task-a');
+  h.peerEpoch += 1;
+  oldPeerReq.reject(new Error('[NOT_FOUND] Card does not exist'));
+  await act(async () => { await Promise.resolve(); });
+  await show('task-b');
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toBe('Play · Moon');
+
+  h.invoke.mockRejectedValueOnce(new Error('[NOT_FOUND] Card does not exist'))
+    .mockResolvedValueOnce(shortcutsReply('task-c'));
+  await show('task-c');
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+  h.accountGeneration += 1;
+  h.authOwner = { accountKey: 'owner-2', generation: 1, switching: false };
+  await act(async () => { for (const fn of h.authListeners) fn(); });
+  await show('task-c');
+  expect(h.invoke).toHaveBeenCalledTimes(4);
+  expect(container.textContent).toBe('Play · Moon');
+
+  const oldAccountReq = Promise.withResolvers<unknown>();
+  h.invoke.mockReturnValueOnce(oldAccountReq.promise)
+    .mockResolvedValueOnce({ ref: { collectionId: 'plugin-results', kind: 'card', id: 'task-d' }, display: { title: 'Games' }, revision: '1', blocks: [] })
+    .mockResolvedValueOnce(shortcutsReply('task-e'));
+  await show('task-d');
+  h.accountGeneration += 1;
+  h.authOwner = { accountKey: 'owner-3', generation: 2, switching: false };
+  await act(async () => { for (const fn of h.authListeners) fn(); });
+  oldAccountReq.reject(new Error('[NOT_FOUND] Card does not exist'));
+  await act(async () => { await Promise.resolve(); });
+  await show('task-e');
+  expect(h.invoke).toHaveBeenCalledTimes(7);
+  expect(container.textContent).toBe('Play · Moon');
+
+  h.invoke.mockRejectedValueOnce(new Error('[NOT_FOUND] Task unavailable'))
+    .mockRejectedValueOnce(new Error('[TIMEOUT] read failed'))
+    .mockResolvedValueOnce(shortcutsReply('task-h'));
+  await show('task-f');
+  await show('task-g');
+  await show('task-h');
+  expect(h.invoke).toHaveBeenCalledTimes(10);
+  expect(container.textContent).toBe('Play · Moon');
+});
+
+it('does not let a late refusal from a switched-away task override a newer success on the same peer', async () => {
+  vi.useFakeTimers();
+  const item = { id: 'play', label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title: 'Moon' } };
+  const block = { id: 'call', primitive: 'plugin-card-actions', fallbackMarkdown: '',
+    data: { pluginId: 'studio', revision: 'rev', items: [item] } };
+  const shortcutsReply = (id: string) => ({
+    ref: { collectionId: 'plugin-results', kind: 'card', id },
+    display: { title: 'Games' },
+    revision: '1',
+    blocks: [block],
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const show = (id: string) => act(async () => root.render(<ShortcutTask id={id} />));
+  const late = Promise.withResolvers<unknown>();
+  h.invoke.mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce(shortcutsReply('task-b'))
+    .mockResolvedValueOnce(shortcutsReply('task-c'));
+  await show('task-a');
+  await show('task-b');
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toBe('Play · Moon');
+  late.reject(new Error('[NOT_FOUND] Card does not exist'));
+  await act(async () => { await Promise.resolve(); });
+  expect(container.textContent).toBe('Play · Moon');
+  await show('task-c');
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+  expect(container.textContent).toBe('Play · Moon');
+});
+
 it('keeps cancel outside the scrolling shortcut title and multi-line notice', async () => {
   vi.stubEnv('EXPO_PUBLIC_CINDY_PLUGIN_DEMOS', '1');
   h.invoke.mockImplementation(async (_device, channel, args) => pluginPreviewFixture(channel, args));
@@ -1994,4 +2179,27 @@ it('opens the current task shortcut once through the card lease and removes stop
   running = true;
   await act(async () => root.render(<ShortcutTask id="other" />));
   expect(container.textContent).toBe('');
+});
+
+it('parses an unchanged card payload once across re-renders', async () => {
+  parseFormSpy.calls.length = 0;
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return { effects: [] };
+    return { result: { confirms: [] } };
+  });
+  const data = {
+    pluginId: 'practice',
+    revision: 'one',
+    form: [{ name: 'body', label: 'Message', value: 'Initial', multiline: true }],
+    items: [{ id: 'send', label: 'Send', disabled: false, submit: true }],
+  };
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = () => act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 'session', callId: 'call', data,
+  })));
+  await render();
+  await render();
+  await render();
+  expect(parseFormSpy.calls.filter(([form]) => form === data.form)).toHaveLength(1);
 });

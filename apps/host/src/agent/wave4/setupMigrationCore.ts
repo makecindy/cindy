@@ -59,6 +59,7 @@ export function createSetupMigrationHost(input: {
 }) {
   const running = new WeakMap<object, Plan>();
   const pending = new WeakMap<object, Plan[]>();
+  const continuations = new WeakSet<Plan>();
   const retiring = new Map<string, { retire: SetupWriterRetire; running?: Promise<void> }>();
   const settle = async (root: string, admission: () => void) => {
     const entry = retiring.get(root);
@@ -101,8 +102,10 @@ export function createSetupMigrationHost(input: {
       const execute = input.execute ?? expired();
       const link = input.link?.() ?? expired();
       const list = pending.get(registration) ?? [];
-      const selected = list.find(item => item.planId === body.planId && item.peer === peer) ?? expired();
+      const selected = list.find(item => item.planId === body.planId && item.peer === peer && !continuations.has(item)) ??
+        expired();
       if (!body.ticket || !peer || !req.nativeHostInstance) expired();
+      let continues = false;
       checkSource = () => {
         original();
         selected.check(committed);
@@ -112,10 +115,11 @@ export function createSetupMigrationHost(input: {
       const answer = await execute({
         root, profile: captureProfileDirectory(input.profile).identity, planId: selected.planId, senderId, source: peer, admission: write,
         binding: { owner, profile: root, instance: req.nativeHostInstance, document: registration.document },
-        accept() {
+        accept(next) {
           const index = list.indexOf(selected);
           if (index < 0) expired();
           list.splice(index, 1);
+          continues = next;
         },
         retain(retire) { retiring.set(root, { retire }); },
         window: async op => await bridge.call({ ...op, channel, ticket: body.ticket, document: registration.document,
@@ -123,6 +127,10 @@ export function createSetupMigrationHost(input: {
       }, { link, peer, owner });
       committed = true;
       delivery();
+      if (continues) {
+        continuations.add(selected);
+        pending.set(registration, [...(pending.get(registration) ?? []), selected]);
+      }
       return answer;
     }
     if (!guide && body.consume) {

@@ -2134,6 +2134,22 @@ it('finishes account removal when clearing its custom name fails', async () => {
 });
 
 describe('read-only subscription usage', () => {
+  it('keeps catalog, cooling and usage reads available while provider writes are frozen', async () => {
+    h.pools.anthropic = { strategy: 'rotate', accounts: [account('default')] };
+    h.pools.openai = { strategy: 'rotate', accounts: [account('default')] };
+    const { freezeDesktopProviders, runDesktopProviderWork } = await import('../../provider-group/writeBarrierCore.js');
+    const freeze = freezeDesktopProviders();
+    try {
+      expect(() => isSubscriptionPoolAccountCooling('anthropic', 'default')).not.toThrow();
+      expect(() => readSubscriptionPoolCodexModels('openai')).not.toThrow();
+      expect(() => readSubscriptionPoolClaudeModels('anthropic')).not.toThrow();
+      await expect(readSubscriptionPoolResetAt('anthropic', { agentKind: 'claude-code' })).resolves.toSatisfy(value => value === null || typeof value === 'number');
+      await expect(runDesktopProviderWork(async () => 'write')).rejects.toThrow(/Provider writer not drained/);
+    } finally {
+      freeze.resume();
+    }
+  });
+
   it.each(['anthropic', 'openai'] as const)('projects each %s account without native identity or secret fields', async provider => {
     h.pools[provider] = { strategy: 'rotate', accounts: [account('default'), account('second')] };
     h.read.mockImplementation(async (_kind: string, directory: string) => ({ authenticated: true,

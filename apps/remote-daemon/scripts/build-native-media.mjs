@@ -22,7 +22,46 @@ export function resolveNativeMediaCargoTarget(
 export function macNativeMediaTargets(arch, env = process.env) {
   const cpu = arch === 'x64' ? 'x86_64' : arch;
   const deploymentTarget = env.MACOSX_DEPLOYMENT_TARGET || '12.0';
-  return { cpu, swiftTarget: ['-target', `${cpu}-apple-macos${deploymentTarget}`] };
+  return {
+    cpu,
+    deploymentTarget,
+    clangTarget: ['-arch', cpu, `-mmacosx-version-min=${deploymentTarget}`],
+    swiftTarget: ['-target', `${cpu}-apple-macos${deploymentTarget}`],
+  };
+}
+
+export function macH264CaptureClangArgs(arch, macSrc, macDest, env = process.env) {
+  const { clangTarget } = macNativeMediaTargets(arch, env);
+  return [
+    'clang',
+    ...clangTarget,
+    macSrc,
+    '-fobjc-arc',
+    '-fblocks',
+    '-O2',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'AppKit',
+    '-framework',
+    'CoreGraphics',
+    '-framework',
+    'CoreImage',
+    '-framework',
+    'ImageIO',
+    '-framework',
+    'CoreMedia',
+    '-framework',
+    'CoreVideo',
+    '-framework',
+    'IOKit',
+    '-framework',
+    'VideoToolbox',
+    '-weak_framework',
+    'ScreenCaptureKit',
+    '-o',
+    macDest,
+  ];
 }
 
 export function resolveCargoExecutable(
@@ -170,41 +209,12 @@ function main() {
   if (process.platform !== 'win32') fs.chmodSync(dest, 0o755);
 
   if (process.platform === 'darwin') {
-    const { cpu, swiftTarget } = macNativeMediaTargets(arch);
+    const { swiftTarget } = macNativeMediaTargets(arch);
     const macSrc = path.join(root, 'native-macos', 'cindy-macos-h264-capture.m');
     const macDest = path.join(outNativeDir, 'cindy-macos-h264-capture');
     execFileSync(
       'xcrun',
-      [
-        'clang',
-        '-arch', cpu,
-        macSrc,
-        '-fobjc-arc',
-        '-fblocks',
-        '-O2',
-        '-framework',
-        'Foundation',
-        '-framework',
-        'AppKit',
-        '-framework',
-        'CoreGraphics',
-        '-framework',
-        'CoreImage',
-        '-framework',
-        'ImageIO',
-        '-framework',
-        'CoreMedia',
-        '-framework',
-        'CoreVideo',
-        '-framework',
-        'IOKit',
-        '-framework',
-        'VideoToolbox',
-        '-weak_framework',
-        'ScreenCaptureKit',
-        '-o',
-        macDest,
-      ],
+      macH264CaptureClangArgs(arch, macSrc, macDest),
       { stdio: 'inherit' },
     );
     fs.chmodSync(macDest, 0o755);

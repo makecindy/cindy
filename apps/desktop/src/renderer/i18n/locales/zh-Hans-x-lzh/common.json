@@ -1609,6 +1609,8 @@
     "standbyControlPurpose": "于「辅助功能」中许遥控键鼠。",
     "standbyFullControl": "须许控整机。若仅许数款应用，则键鼠皆不可遥控。",
     "standbyDragHint": "于系统设置中寻「{{app}}」而授权。未列者，按住浮窗中有框之应用，拖入其列再授权。",
+    "standbyPickerHint": "请于系统设置中许「{{app}}」录屏。若未列，点列下「＋」，拖浮窗中 App 至选档窗，再点「打开」。",
+    "standbyControlHint": "点「＋」选「{{app}}」。若已在列，点右侧 ⓘ 查其权限。",
     "standbyAutoCheck": "授权毕，自验之。",
     "standbySteps": "详阅步骤",
     "revealCurrentApp": "于访达中显示 {{app}}",
@@ -17833,7 +17835,10 @@
         "customTitle": "用前须知",
         "customHint": "欲用先请，点此阅详",
         "provider": "供应商：{{provider}}",
-        "destination": "将往 {{domain}}"
+        "destination": "将往 {{domain}}",
+        "pluginPreparation": "资格既定，Cindy 自备所需法器。初用或须下载工具并登录。",
+        "pluginPreparationMixed": "资格既定，若用配套法器，Cindy 自备之。初用或须下载工具并登录。",
+        "pluginSettingsLocked": "先获访问资格，方可配置配套法器。"
       },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {
@@ -24837,6 +24842,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "自定",
+        "roleName": "自定角色之名",
+        "customRoleRequired": "请输入自定角色之名",
+        "identityConflict": "此项已于他处更改。舍弃此改，即可用新值。",
+        "saveChanges": "存改",
+        "saving": "存改中…",
+        "saved": "已存",
+        "saveAndContinue": "存改而后继续",
+        "editingMember": "正修 {{name}}",
+        "remainingChanges": "部分已存，请再试余项。",
+        "deferred-engine": "引擎已换，请核权限模式后再存。",
+        "clearPendingMembers": "清除待增成员",
         "contextConfirmationRequired": "新模型之上下文窗口较小。请入此成员差事更换模型，所改已留。",
         "runtime": "运行之设",
         "saveRuntime": "存运行之设",

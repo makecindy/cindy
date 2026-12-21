@@ -4,9 +4,35 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 1;
+export const SETUP_HOST_EXECUTION_VERSION = 4;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
+
+export const SETUP_HOST_SETTINGS_GROUPS = [
+  'agentResource', 'compaction', 'gitSafety', 'modelCatalogOverrides', 'modelPriceOverrides',
+  'modelVisibility', 'pluginEnginePrefs', 'providerOrder', 'sessionRuntimeFallback', 'silentEncryptedRetry',
+  'subagentModels',
+] as const;
+
+const HOST_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_SETTINGS_GROUPS.map(id => `settings:${id}`));
+
+export function isSetupHostSkill(item: { state: string; localTransfer?: true },
+  version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return item.state === 'ready' && (item.localTransfer === true || version >= 3);
+}
+
+export function isSetupHostSettingsKey(key: string, version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return version >= 4 && HOST_SETTINGS_KEYS.has(key);
+}
+
+export function isSetupHostSettings(item: { key: string; state: string },
+  version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
+  return item.state === 'ready' && isSetupHostSettingsKey(item.key, version);
+}
+
+export function isSetupHostExecutionKey(key: unknown): key is string {
+  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key));
+}
 
 export type SetupHostExecutionRequest = {
   planId: string;
@@ -14,6 +40,7 @@ export type SetupHostExecutionRequest = {
   name: string;
   snapshot: SetupSnapshot;
   keys: readonly string[];
+  continues: boolean;
 };
 
 type Op = Record<string, unknown>;
@@ -34,7 +61,7 @@ export function createSetupWindowHandoff(input: {
 }) {
   const { request } = input;
   if (!request.keys.length || new Set(request.keys).size !== request.keys.length ||
-      request.keys.some(key => !key.startsWith('skill:'))) expired();
+      request.keys.some(key => !isSetupHostExecutionKey(key))) expired();
   let offer: string | undefined;
   let finished: SetupMigrationResult[] | undefined;
   const offered = (op: Op) => {
@@ -57,7 +84,7 @@ export function createSetupWindowHandoff(input: {
           offer = sealed.offer;
           input.current();
           return { offer, token: sealed.token, deviceId: request.deviceId, name: request.name,
-            snapshot: request.snapshot, keys: [...request.keys] };
+            snapshot: request.snapshot, keys: [...request.keys], continues: request.continues };
         }
         case 'check':
           offered(op);

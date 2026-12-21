@@ -345,6 +345,11 @@ export function WatchVoiceBridge({
     let watchWristState: WatchWristState = 'raised';
     let lastPublishedCallSig = '';
     let lastPublishedTranscriptSig = '';
+    let lastTranscriptSource: {
+      callId: string;
+      transcript: string;
+      callRecord: MobileVoiceCallSnapshot['callRecord'];
+    } | null = null;
     let lastPublishedSessionsSig = '';
     let lastPublishedApprovalsSig = '';
     let lastPublishedQuestionsSig = '';
@@ -711,16 +716,29 @@ export function WatchVoiceBridge({
       const live = Boolean(storeState.target && isLivePhase(storeState.snapshot.phase));
       const callId = storeState.snapshot.callId;
       if (live && callId && watchWristState === 'raised') {
-        const transcript = buildWatchTranscriptItems(storeState.snapshot, true);
-        const transcriptSig = JSON.stringify({ callId, ...transcript });
-        if (force || transcriptSig !== lastPublishedTranscriptSig) {
-          lastPublishedTranscriptSig = transcriptSig;
-          void sendEvent({
-            type: 'transcript',
+        const transcriptUnchanged =
+          !force &&
+          lastTranscriptSource !== null &&
+          lastTranscriptSource.callId === callId &&
+          lastTranscriptSource.transcript === storeState.snapshot.transcript &&
+          lastTranscriptSource.callRecord === storeState.snapshot.callRecord;
+        if (!transcriptUnchanged) {
+          lastTranscriptSource = {
             callId,
-            liveDraft: transcript.liveDraft,
-            items: transcript.items,
-          });
+            transcript: storeState.snapshot.transcript,
+            callRecord: storeState.snapshot.callRecord,
+          };
+          const transcript = buildWatchTranscriptItems(storeState.snapshot, true);
+          const transcriptSig = JSON.stringify({ callId, ...transcript });
+          if (force || transcriptSig !== lastPublishedTranscriptSig) {
+            lastPublishedTranscriptSig = transcriptSig;
+            void sendEvent({
+              type: 'transcript',
+              callId,
+              liveDraft: transcript.liveDraft,
+              items: transcript.items,
+            });
+          }
         }
       }
     };
@@ -1010,6 +1028,11 @@ export function WatchVoiceBridge({
           releaseResolve();
         }
       }
+      publishCallAndTranscript(false);
+    });
+
+    const unsubStoreLevel = mobileVoiceCallStore.subscribeLevel(() => {
+      if (!mounted || settlingFailedStart) return;
       publishCallAndTranscript(false);
     });
 
@@ -1721,6 +1744,7 @@ export function WatchVoiceBridge({
       presenceRefreshRef.current = null;
       authSyncRef.current = null;
       unsubStore();
+      unsubStoreLevel();
       unsubWake();
       unsubRemoteSessions();
       unsubHistoryRefresh();

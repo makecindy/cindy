@@ -5,9 +5,11 @@ import { wireAutomation, type AutomationServices } from './automation.js';
 import { wireCatalogsCredentials, type CatalogsCredentialsServices } from './catalogs-credentials.js';
 import { wireCore, type CoreServices } from './core.js';
 import { wireDatabaseMaintenance, type DatabaseMaintenanceServices } from './database-maintenance.js';
+import { wireDeviceLinkSettingsObservation, type DeviceLinkSettingsObservationServices } from './device-link-settings-observation.js';
 import { wireDevicesOrca, type DevicesOrcaServices } from './devices-orca.js';
 import { wireGroupChat, type GroupChatServices } from './group-chat.js';
 import { wireImConnections, type ImConnectionsServices } from './im-connections.js';
+import { wireImHookReads, type ImHookReadsServices } from './im-hook-reads.js';
 import { wireIm, type ImServices } from './im.js';
 import { wireLocalAgent, type LocalAgentWiringServices } from './local-agent.js';
 import { wirePluginOperations, type PluginOperationsServices } from './plugin-operations.js';
@@ -65,8 +67,10 @@ type HostWiringServices =
   & AccountsCompanionsServices
   & CatalogsCredentialsServices
   & DatabaseMaintenanceServices
+  & DeviceLinkSettingsObservationServices
   & DevicesOrcaServices
   & ImConnectionsServices
+  & ImHookReadsServices
   & PluginOperationsServices
   & SafeStorageServices
   & SessionHistoryOpsServices
@@ -113,8 +117,10 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireAnalytics(ports),
     ...wireCatalogsCredentials(ports),
     ...wireDatabaseMaintenance(ports),
+    ...wireDeviceLinkSettingsObservation(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
+    ...wireImHookReads(ports),
     ...wireLocalAgent(ports),
     ...wirePluginOperations(ports),
     ...wirePluginTaskRecovery(ports),

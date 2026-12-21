@@ -469,21 +469,24 @@ export function providerRoutingForModel(
         })
       : undefined;
   if (agent === 'pi' && piRoute === null) return null;
+  const inherited = { ...routing };
+  const effectiveWireProtocol = modelRoute?.wireProtocol
+    ?? routing.wireProtocol
+    ?? (agent === 'codex' ? 'openai-responses' : undefined);
+  if (agent === 'codex' && provider.source === 'user'
+    && effectiveWireProtocol === 'openai-responses'
+    && routing.authStrategy !== 'oauth-passthrough'
+    && inherited.supportsResponsesCustomTools === undefined) {
+    inherited.supportsResponsesCustomTools = false;
+  }
   if (
     !modelRoute &&
     (agent !== 'pi' ||
       (piRoute?.baseUrl === routing.upstream && piRoute.wireProtocol === routing.wireProtocol))
   )
-    return routing;
+    return inherited;
 
-  const inherited = { ...routing };
   delete inherited.requestPath;
-  if (agent === 'codex' && provider.source === 'user'
-    && modelRoute?.wireProtocol === 'openai-responses'
-    && routing.authStrategy !== 'oauth-passthrough'
-    && inherited.supportsResponsesCustomTools === undefined) {
-    inherited.supportsResponsesCustomTools = false;
-  }
   return {
     ...inherited,
     ...(model?.selectedInterface ? { modelInterface: model.selectedInterface } : {}),
