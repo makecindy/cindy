@@ -33,7 +33,7 @@ function fakePeer() {
   const providerId = acpProviderIdForHarness('example:agent');
   const stored = new Map<string, Buffer>();
   const state = {
-    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
+    calls: [] as string[], uploads: 0, revoked: false, authGeneration: 1, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
     onUpload: undefined as (() => void) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
   };
@@ -44,7 +44,10 @@ function fakePeer() {
     captureRemoteAgentAccess(peer: string, readOnly: boolean) {
       assert.equal(peer, 'peer');
       assert.equal(readOnly, false);
-      return () => { if (state.revoked) throw new Error('MIGRATION_ACCESS_REVOKED'); };
+      const capturedGeneration = state.authGeneration;
+      return () => {
+        if (state.revoked || state.authGeneration !== capturedGeneration) throw new Error('MIGRATION_ACCESS_REVOKED');
+      };
     },
     async invokeTaskMigration(device: string, channel: string, [request]: [TaskMigrationRequest], options: { preSend(): void }) {
       assert.equal(device, 'peer');
@@ -865,4 +868,90 @@ test('Host keeps a waiting move here when its receive was lost after the turn an
   await cancel(null, { action: 'status', sessionId: 'task' });
   assert.equal((await cancel(null, { action: 'cancel', sessionId: 'task' })).stage, 'cancelled');
   assert.deepEqual([f.remote.received, f.record()!.finalized], [undefined, undefined]);
+});
+
+test('Host allows cancelling a waiting move and settles it to MIGRATION_KEPT_HERE when held or normal queued input arrives', async t => {
+  const cancelledFixture = await runningTask(t);
+  await cancelledFixture.offer('wait');
+  await cancelledFixture.queue.enqueue('task', { clientId: 'held-cancel', text: 'held-cancel', createOpts: { agentKind: 'acp', workingDir: cancelledFixture.project } });
+  await cancelledFixture.queue.setHold('task', 'held-cancel');
+  assert.ok(cancelledFixture.raw.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE session_id = 'task'").get());
+  const runningStatus = await cancelledFixture.status();
+  assert.deepEqual([runningStatus.stage, runningStatus.waitingForTurn, runningStatus.cancellable], ['preparing', true, true]);
+  const cancelled = await cancelledFixture.call(null, { action: 'cancel', sessionId: 'task' });
+  assert.deepEqual([cancelled.stage, cancelledFixture.remote.uploads, cancelledFixture.remote.calls], ['cancelled', 0, ['caps', 'preflight']]);
+  cancelledFixture.end();
+  await until(() => !cancelledFixture.queue.isTurnRunning('task'), 'cancelled fixture turn end');
+
+  const heldFixture = await runningTask(t);
+  await heldFixture.offer('wait');
+  await heldFixture.queue.enqueue('task', { clientId: 'held-keep', text: 'held-keep', createOpts: { agentKind: 'acp', workingDir: heldFixture.project } });
+  await heldFixture.queue.setHold('task', 'held-keep');
+  heldFixture.remote.revoked = true;
+  heldFixture.end();
+  await until(() => heldFixture.record()?.stage === 'cancelled', 'held queued input settles waiting move');
+  assert.deepEqual(
+    [heldFixture.record()!.error, heldFixture.remote.uploads, heldFixture.remote.calls],
+    ['MIGRATION_KEPT_HERE', 0, ['caps', 'preflight']],
+  );
+  const heldStatus = await heldFixture.status();
+  assert.deepEqual([heldStatus.stage, heldStatus.error], ['cancelled', 'MIGRATION_KEPT_HERE']);
+
+  const multiFixture = await runningTask(t);
+  await multiFixture.offer('wait');
+  await multiFixture.queue.enqueue('task', { clientId: 'queued-1', text: 'queued-1', createOpts: { agentKind: 'acp', workingDir: multiFixture.project } });
+  await multiFixture.queue.enqueue('task', { clientId: 'queued-2', text: 'queued-2', createOpts: { agentKind: 'acp', workingDir: multiFixture.project } });
+  assert.equal((await multiFixture.status()).cancellable, true);
+  multiFixture.remote.revoked = true;
+  multiFixture.end();
+  await until(() => multiFixture.record()?.stage === 'cancelled', 'multiple queued inputs settle waiting move');
+  assert.deepEqual(
+    [multiFixture.record()!.error, multiFixture.remote.uploads, multiFixture.remote.calls],
+    ['MIGRATION_KEPT_HERE', 0, ['caps', 'preflight']],
+  );
+  await until(() => multiFixture.session.sent.includes('queued-1'), 'queued turn 2 started');
+  multiFixture.end();
+  await until(() => multiFixture.session.sent.includes('queued-2'), 'queued turn 3 started');
+  multiFixture.end();
+  await until(() => !multiFixture.queue.isTurnRunning('task'), 'queued turn 3 end');
+
+  const persistedFixture = await runningTask(t);
+  await persistedFixture.offer('wait');
+  persistedFixture.hold();
+  persistedFixture.state.held = false;
+  persistedFixture.end();
+  await until(() => !persistedFixture.queue.isTurnRunning('task'), 'persisted fixture turn end');
+  for (let i = 0; i < 200; i++) {
+    if (!(await persistedFixture.open()(null, { action: 'status', sessionId: 'task' })).waitingForTurn) break;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal((await persistedFixture.open()(null, { action: 'status', sessionId: 'task' })).waitingForTurn, undefined);
+  persistedFixture.raw.prepare(
+    'INSERT OR REPLACE INTO agent_input_queue_snapshots (session_id, payload, updated_at) VALUES (?, ?, ?)',
+  ).run('task', JSON.stringify([{ clientId: 'persisted-only', text: 'later', enqueuedAt: Date.now() }]), Date.now());
+  persistedFixture.remote.revoked = true;
+  await assert.rejects(persistedFixture.open()(null, { action: 'estimate', sessionId: 'task' }), /MIGRATION_TASK_QUEUED/);
+  await assert.rejects(persistedFixture.open()(null, persistedFixture.start), /MIGRATION_TASK_QUEUED/);
+  const call = persistedFixture.open();
+  const persistedStatus = await call(null, { action: 'status', sessionId: 'task' });
+  assert.deepEqual([persistedStatus.stage, persistedStatus.cancellable], ['preparing', true]);
+  const retried = await call(null, { action: 'retry', sessionId: 'task' });
+  assert.deepEqual(
+    [retried.stage, retried.error, persistedFixture.remote.uploads, persistedFixture.remote.calls],
+    ['cancelled', 'MIGRATION_KEPT_HERE', 0, ['caps', 'preflight']],
+  );
+  persistedFixture.raw.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'task'").run();
+  await assert.rejects(persistedFixture.open()(null, { action: 'status', sessionId: 'task' }), /MIGRATION_TASK_UNSUPPORTED/);
+
+  const reauthFixture = await runningTask(t);
+  const waitingReauth = await reauthFixture.offer('wait');
+  reauthFixture.remote.authGeneration += 1;
+  const reauthStatus = await waitedOut(reauthFixture);
+  assert.deepEqual(
+    [reauthStatus.stage, reauthStatus.cancellable, reauthFixture.remote.uploads, reauthFixture.remote.calls],
+    ['preparing', true, 0, ['caps', 'preflight']],
+  );
+  const reauthRetry = await reauthFixture.call(null, { action: 'retry', sessionId: 'task' });
+  assert.deepEqual([reauthRetry.stage, reauthRetry.targetSessionId], ['complete', waitingReauth.targetSessionId]);
+  assert.equal(reauthFixture.remote.calls.filter(action => action === 'receive').length, 1);
 });

@@ -19,9 +19,13 @@ export function taskTurns(input: Partial<Queue>, maker: () => Maker | null | und
       typeof input.stop !== 'function') return;
   const queue = input as Queue;
   const live = (id: string) => maker()?.getSession(id);
-  const pending = (id: string) => queue.hasPendingQueuedWork(id) || queue.isTurnContinuationPending(id);
-  const busy = (id: string) => queue.isTurnRunning(id) || queue.isTurnSettling(id) || pending(id) || !!live(id)?.isTurnRunning();
+  const queued = (id: string) => queue.hasPendingQueuedWork(id);
+  const active = (id: string) =>
+    queue.isTurnRunning(id) || queue.isTurnSettling(id) || queue.isTurnContinuationPending(id) || !!live(id)?.isTurnRunning();
+  const pending = (id: string) => queued(id) || queue.isTurnContinuationPending(id);
+  const busy = (id: string) => active(id) || queued(id);
   return {
+    queued,
     pending,
     busy,
     capture(id: string, workingDir: string) {
@@ -52,7 +56,7 @@ export function taskTurns(input: Partial<Queue>, maker: () => Maker | null | und
           try {
             for (;;) {
               check();
-              if (!same() || !busy(id)) return;
+              if (!same() || !active(id)) return;
               const timer = new AbortController();
               try {
                 await Promise.race([ended, delay(1000, undefined, { signal: AbortSignal.any([signal, timer.signal]) })]);
