@@ -18,6 +18,7 @@ export interface SessionNotificationPreview {
   teammateName?: string;
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
+  linkToTeammate?: boolean;
   reply?: { clientId: string; text: string };
   eventId?: string;
   suppress?: boolean;
@@ -99,15 +100,15 @@ function hostBotName(bot: HostNotificationBotSnapshot): string {
 function matchHostBotForSession(
   bots: readonly HostNotificationBotSnapshot[],
   sessionId: string,
-): HostNotificationBotSnapshot | undefined {
-  let fallback: HostNotificationBotSnapshot | undefined;
+): { bot: HostNotificationBotSnapshot; canonical: boolean } | undefined {
+  let fallback: { bot: HostNotificationBotSnapshot; canonical: boolean } | undefined;
   for (const bot of bots) {
     if (bot.status === 'deleting') continue;
-    if (bot.canonicalSessionId === sessionId) return bot;
+    if (bot.canonicalSessionId === sessionId) return { bot, canonical: true };
     const link = bot.sessions?.find(row => row.id === sessionId && row.threadLinkArchived !== true);
     if (!link) continue;
-    if (link.role === 'canonical') return bot;
-    fallback ??= bot;
+    if (link.role === 'canonical') return { bot, canonical: true };
+    fallback ??= { bot, canonical: false };
   }
   return fallback;
 }
@@ -154,7 +155,7 @@ export async function readScheduleNotificationTeammate(input: {
     const bots = (await hostPreviewReader.listBots()).filter(bot => bot.status !== 'deleting');
     for (const sid of sessionIds) {
       const matched = matchHostBotForSession(bots, sid);
-      if (matched) return encodeTeammateIdentity({ id: matched.id, avatar: matched.avatar ?? '' });
+      if (matched) return encodeTeammateIdentity({ id: matched.bot.id, avatar: matched.bot.avatar ?? '' });
     }
     if (input.workingDir?.trim()) {
       const targetDir = normalizeWorkspaceDir(input.workingDir);
@@ -211,11 +212,16 @@ async function readSessionNotificationPreviewFromHost(
 ): Promise<SessionNotificationPreview> {
   const current = await reader.readSession(sessionId);
   if (!current) return {};
-  let profile: { id: string; name: string; avatar: string } | undefined;
+  let profile: { id: string; name: string; avatar: string; canonical: boolean } | undefined;
   if (current.source === 'bot') {
     const matched = matchHostBotForSession(await reader.listBots(), sessionId);
     if (matched) {
-      profile = { id: matched.id, name: hostBotName(matched), avatar: matched.avatar ?? '' };
+      profile = {
+        id: matched.bot.id,
+        name: hostBotName(matched.bot),
+        avatar: matched.bot.avatar ?? '',
+        canonical: matched.canonical,
+      };
     }
   }
   const avatar = profile && includeAvatar ? await notificationAvatar(profile.avatar) : undefined;
@@ -223,6 +229,7 @@ async function readSessionNotificationPreviewFromHost(
     ...(profile.name ? { teammateName: profile.name } : {}),
     teammateBotId: profile.id,
     ...(avatar ? { teammateAvatar: avatar } : {}),
+    ...(profile.canonical ? {} : { linkToTeammate: false }),
   } : {};
   const startedAt = current.activeTurnStartedAt ?? 0;
   const endedAt = current.lastTurnEndedAt ?? 0;
@@ -238,7 +245,7 @@ async function readSessionNotificationPreviewFromHost(
     } else if (row.agentMeta && typeof row.agentMeta === 'object') {
       meta = row.agentMeta;
     }
-    const rawContent = typeof row.content === 'string' ? row.content : JSON.stringify(row.content ?? '');
+    const rawContent = JSON.stringify(row.content ?? '');
     return {
       clientId: row.clientId ?? '',
       role: row.role,
@@ -276,6 +283,7 @@ export async function readSessionNotificationPreview(sessionId: string, includeR
   const teammate = profile ? {
     teammateName: profile.name, teammateBotId: profile.id,
     ...(avatar ? { teammateAvatar: avatar } : {}),
+    ...(profile.role === 'canonical' ? {} : { linkToTeammate: false }),
   } : {};
   const timing = getSilentContinuationTiming(sessionId, current.activeTurnStartedAt, client);
   const startedAt = (timing ? timing.startedAt : current.activeTurnStartedAt) ?? 0;

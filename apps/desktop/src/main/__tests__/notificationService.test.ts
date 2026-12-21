@@ -1082,6 +1082,37 @@ describe('notificationService — channels 分发', () => {
     expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', teammateBotId: 'bot-1', teammateAvatar: { kind: 'preset', value: 'cindy' } }));
   });
 
+  it('preserves noncanonical session routing when forwarding teammate identity and avatar', async () => {
+    const { initNotificationService } = await freshService();
+    initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
+    readSessionNotificationPreview.mockImplementation(async (_id, includeReply = true) => ({
+      teammateName: 'Cindy',
+      teammateBotId: 'bot-1',
+      teammateAvatar: { kind: 'preset', value: 'cindy' },
+      linkToTeammate: false,
+      eventId: 'turn:100:200',
+      ...(includeReply ? { reply: { clientId: 'final-2', text: 'Done' } } : {}),
+    }));
+    await invokeHandler({ sessionId: 'thread-1', title: 'Topic', kind: 'done', channels: { desktop: false, feishu: false, mobile: true } });
+    await flushAsync();
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'thread-1',
+      teammateBotId: 'bot-1',
+      teammateAvatar: { kind: 'preset', value: 'cindy' },
+      linkToTeammate: false,
+    }));
+
+    sendMobileSessionNotify.mockClear();
+    await invokeHandler({ sessionId: 'thread-1', title: 'Topic', kind: 'needs-reply', channels: { desktop: false, feishu: false, mobile: true } });
+    await flushAsync();
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'thread-1',
+      teammateBotId: 'bot-1',
+      teammateAvatar: { kind: 'preset', value: 'cindy' },
+      linkToTeammate: false,
+    }));
+  });
+
   it.each(['error', 'needs-reply'] as const)('routes teammate %s with its actual identity and state, never an older answer', async (kind) => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm('ou_owner')));

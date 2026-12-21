@@ -159,6 +159,7 @@ it('resolves teammate identity and avatar for companion DM thread and routine se
     teammateName: 'Cindy',
     teammateBotId: 'bot-1',
     teammateAvatar: { kind: 'preset', value: 'cindy' },
+    linkToTeammate: false,
     reply: { clientId: 't-msg', text: '话题已处理完成' },
     eventId: 'turn:100:200',
   });
@@ -166,6 +167,7 @@ it('resolves teammate identity and avatar for companion DM thread and routine se
     teammateName: 'Cindy',
     teammateBotId: 'bot-1',
     teammateAvatar: { kind: 'preset', value: 'cindy' },
+    linkToTeammate: false,
     eventId: 'turn:100:200',
   });
   expect(await readSessionNotificationPreview('archived-thread', false, true)).toEqual({
@@ -175,11 +177,12 @@ it('resolves teammate identity and avatar for companion DM thread and routine se
 
 it('reads companion identity, avatar, and reply preview from the Host reader in hostClientMode when no local DbClient exists', async () => {
   clearCurrentDbClient(client);
+  let replyContent: unknown = '已经帮你整理好了';
   configureSessionNotificationPreviewHostReader({
     async readSession(sessionId) {
-      if (sessionId !== 'host-thread') return null;
+      if (sessionId !== 'host-thread' && sessionId !== 'host-main') return null;
       return {
-        id: 'host-thread',
+        id: sessionId,
         source: 'bot',
         activeTurnStartedAt: 500,
         lastTurnEndedAt: 600,
@@ -201,24 +204,39 @@ it('reads companion identity, avatar, and reply preview from the Host reader in 
       }];
     },
     async listMessages(sessionId) {
-      if (sessionId !== 'host-thread') return [];
+      if (sessionId !== 'host-thread' && sessionId !== 'host-main') return [];
       return [{
         clientId: 'host-reply-1',
         role: 'assistant',
-        content: '已经帮你整理好了',
+        content: replyContent,
         createdAt: new Date(550).toISOString(),
         agentMeta: { turnCompleted: true },
       }];
     },
   });
 
-  expect(await readSessionNotificationPreview('host-thread')).toEqual({
+  expect(await readSessionNotificationPreview('host-main')).toEqual({
     teammateName: 'Mochi',
     teammateBotId: 'bot-host',
     teammateAvatar: { kind: 'preset', value: 'dash' },
     reply: { clientId: 'host-reply-1', text: '已经帮你整理好了' },
     eventId: 'turn:500:600',
   });
+  expect(await readSessionNotificationPreview('host-thread')).toEqual({
+    teammateName: 'Mochi',
+    teammateBotId: 'bot-host',
+    teammateAvatar: { kind: 'preset', value: 'dash' },
+    linkToTeammate: false,
+    reply: { clientId: 'host-reply-1', text: '已经帮你整理好了' },
+    eventId: 'turn:500:600',
+  });
+  for (const jsonText of ['{"result":"ok"}', '[1,2,3]', 'true']) {
+    replyContent = jsonText;
+    expect((await readSessionNotificationPreview('host-thread')).reply).toEqual({
+      clientId: 'host-reply-1',
+      text: jsonText,
+    });
+  }
   expect(await readBotNotificationIdentity('bot-host')).toEqual({
     teammateBotId: 'bot-host',
     teammateAvatar: { kind: 'preset', value: 'dash' },
