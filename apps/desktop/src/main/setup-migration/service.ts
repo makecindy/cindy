@@ -34,6 +34,7 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import { applySetupPlan, isRendererOwnedKey, type SetupApplyDeps } from './apply.js';
 import {
   buildSetupPlan,
+  type SetupPlanInputs,
   type TargetCatalogFact,
   type TargetGhostFact,
 } from './plan.js';
@@ -486,7 +487,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
   }
 
   async function buildPreview(device: Pick<SetupDeviceFact, 'deviceId' | 'name'>, snapshot: SetupSnapshot,
-    owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize']) {
+    owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize'],
+    targetSkills?: SetupPlanInputs['localSkills']) {
     const check = () => requireCurrent(owner, scope?.assertCurrent);
     check();
     if (deps.executionRoot) {
@@ -505,7 +507,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds, connectedBuiltinOAuthIds] = await Promise.all([
       deps.catalog(installable).catch(() => new Map<string, TargetCatalogFact>()),
       deps.marketNames().catch(() => new Set<string>()),
-      deps.localSkills().catch(() => new Map<string, { enabled: boolean }>()),
+      targetSkills === undefined ? deps.localSkills().catch(() => null) : targetSkills,
       deps.mcpIds().catch(() => new Set<string>()),
       deps.providerIds().catch(() => new Set<string>()),
       deps.builtinTools().catch(() => new Map<string, { enabled: boolean; userSet: boolean }>()),

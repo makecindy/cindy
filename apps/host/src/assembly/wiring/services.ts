@@ -803,6 +803,15 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       if (ids.length) publish({ type: 'message_deleted', sessionId: session.id, clientId: ids[0], clientIds: ids });
     },
   };
+  const setupSources = hostSetupExecutionSources(s, {
+    maker: () => { check(); return graph?.maker; },
+    managedRoots: () => {
+      check();
+      if (plugins !== s.plugins) missing();
+      return plugins?.manager.managedRootDirs() ?? [];
+    },
+    prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
+  });
   function original() {
     check();
     if (!telegram || s.telegram !== telegram) missing();
@@ -819,15 +828,8 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
-    setupExecution: createSetupHostExecution({ ...hostSetupExecutionSources(s, {
-      maker: () => { check(); return graph?.maker; },
-      managedRoots: () => {
-        check();
-        if (plugins !== s.plugins) missing();
-        return plugins?.manager.managedRootDirs() ?? [];
-      },
-      prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
-    }), ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
+    setupPreviewSkills: () => setupSources.previewSkills(),
+    setupExecution: createSetupHostExecution({ ...setupSources, ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
       { memory: s.hostMemorySettings, auxiliary: source.auxiliary }) }),
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
