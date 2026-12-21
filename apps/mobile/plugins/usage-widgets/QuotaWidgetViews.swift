@@ -350,7 +350,7 @@ struct QuotaWidgetView: View {
       let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
         if let parent {
-          header(parent, trailing: nil, warn: false).padding(.bottom, 4)
+          header(parent, trailing: stale, warn: stale != nil).padding(.bottom, 4)
         } else if let stale {
           StaleLine(text: stale).padding(.bottom, 4)
         }

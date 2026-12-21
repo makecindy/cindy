@@ -107,6 +107,7 @@ class WidgetDayTest {
     assertEquals(listOf("p:codex", "m:g"), sameName.shown(hidden = listOf(key("c", "codex", "ChatGPT"))))
     assertEquals(listOf("m:g"), sameName.shown(hidden = listOf(key("c", "codex", "ChatGPT"), key("b", "codex", "bob"))))
     assertEquals(listOf("m:g"), sameName.shown(hidden = listOf(key("p:codex", "codex", "ChatGPT"))))
+    assertEquals(listOf("p:codex", "m:g"), sameName.shown(hidden = listOf(key("removed", "codex", "ChatGPT"))))
 
     val singles = state(flat, listOf(member("a", "ChatGPT", "codex"), member("g", "Grok", "grok")))
     val singleRows = singles.snapshotOrNull!!.pickerSources()

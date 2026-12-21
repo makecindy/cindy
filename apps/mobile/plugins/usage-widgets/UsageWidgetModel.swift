@@ -300,11 +300,7 @@ struct AccountKey {
       let routed = occurrences { ($0.sourceId ?? $0.id) == account.id }
       if !routed.isEmpty { return routed }
     }
-    for pass in [{ ($0.children ?? []).isEmpty && resembles($0) }, resembles] as [(WidgetSource) -> Bool] {
-      let found = occurrences(pass)
-      if !found.isEmpty { return found }
-    }
-    return []
+    return occurrences { ($0.children ?? []).isEmpty && resembles($0) }
   }
 
   private func identifies(_ source: WidgetSource) -> Bool {

@@ -164,10 +164,7 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
       occurrences { it.id == key.id }.takeIf { it.isNotEmpty() }?.let { return it }
       val account = accounts.firstOrNull { it.id == key.id } ?: accounts.firstOrNull(resembles)
       if (account != null) occurrences { (it.sourceId ?: it.id) == account.id }.takeIf { it.isNotEmpty() }?.let { return it }
-      for (pass in listOf<(WidgetSource) -> Boolean>({ it.children.isEmpty() && resembles(it) }, resembles)) {
-        occurrences(pass).takeIf { it.isNotEmpty() }?.let { return it }
-      }
-      return emptyList()
+      return occurrences { it.children.isEmpty() && resembles(it) }
     }
 
     fun of(row: WidgetSource, accounts: List<WidgetSource>): AccountKey =
