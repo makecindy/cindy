@@ -24,7 +24,7 @@ type ProviderShareLocal = (registration: DocumentRegistration, action: string) =
 export const PROVIDER_SHARE_OWNER_WRITE_HOST_NOTES = {
   issuedLink: '桌面在 create-link 后登记剪贴板文本，Host 没有剪贴板；第 7 单切换时由桌面客户端在收到结果后登记。',
   ownedChanged: 'Host 上的属主变更推送由 providerGuestCatalog 在提交后统一调用 changed 发出，这里不重复发送。',
-  committedCleanup: '与桌面 executeProviderShareManagementCommand 一致：服务器写成功后的就地收回和刷新只核对属主运行时，不再要求发起方仍在；发起方和写入租约在准入时核对（准入到发请求之间没有异步间隙），回包前再核对一次。',
+  committedCleanup: '与桌面 executeProviderShareManagementCommand 一致：服务器写成功后的就地收回和刷新只核对属主运行时，不再要求发起方仍在；发起方和写入租约在每次发服务器请求前都核对一次（准入总要 await，哪怕 revoke-link 不刷新也会让出），回包前再核对一次。',
 } as const;
 
 export interface ProviderShareOwnerWriteRuntime {
@@ -117,8 +117,8 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
     if (command.action === 'create-link') { requireLink(); requireWindows(); }
   }
 
-  function ports(owner: ProviderShareOwnerWriteRuntime, assertCurrent: () => void, route: () => void): ProviderShareOwnerWritePorts {
-    const server = () => { route(); return requireApi(); };
+  function ports(owner: ProviderShareOwnerWriteRuntime, assertCurrent: () => void, beforeSend: () => void): ProviderShareOwnerWritePorts {
+    const server = () => { beforeSend(); return requireApi(); };
     const requireRunning = () => {
       if (!owner.running()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
     };
@@ -133,7 +133,7 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
         pluginEngineView: providerId => link.pluginEngineView(providerId),
         listProviders: () => link.listProviders(),
         deviceId: () => link.deviceId(),
-        createLink: (input, check) => server().createLink(input, () => { check?.(); route(); }),
+        createLink: (input, check) => server().createLink(input, () => { check?.(); beforeSend(); }),
         markActive: () => owner.markActive(),
         refresh,
         linkFor: invitation => link.linkFor(invitation),
@@ -181,7 +181,7 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
             current();
             legacyOnly(command);
             const cleanup = COMMITTED_CLEANUP.has(command.action) ? ownerCurrent : current;
-            const writePorts = ports(owner, cleanup, () => legacyOnly(command));
+            const writePorts = ports(owner, cleanup, () => { current(); legacyOnly(command); });
             await admitProviderShareCommand(command.action, false, current, writePorts.requireRunning,
               () => sources.captureOwner(), () => owner.refresh('management'), () => owner.requireComplete());
             const result = await executeProviderShareOwnerWriteCommand(command, writePorts, cleanup);

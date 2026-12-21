@@ -22,6 +22,10 @@ const registration: DocumentRegistration = {
 };
 const scope: RequestDocumentScope = { registration, signal: registration.signal, assertCurrent() {} };
 
+function throwIpcErrorForTest(code: string): never {
+  throw Object.assign(new Error('caller closed'), { code });
+}
+
 function code(expected: string) {
   return (error: { code?: string }) => error.code === expected;
 }
@@ -190,6 +194,25 @@ test('an Agent-Net route that appears during the admission refresh, provider lis
     cardState = late.state;
     await assert.rejects(commit(late.local, { action: 'create-link', providerId: 'openai' }), code('UNSUPPORTED_CAPABILITY'));
     assert.deepEqual(posted, []);
+  }
+});
+
+test('a caller that goes away while admission yields never reaches the server, including revoke-link without a refresh', async () => {
+  for (const raw of [
+    { action: 'revoke-link', linkId },
+    { action: 'approve', requestId: 'r1' },
+    { action: 'reject', requestId: 'r1' },
+    { action: 'set-member', memberId: 'm1', status: 'pause' },
+    { action: 'create-link', providerId: 'openai' },
+  ] as Array<Record<string, unknown>>) {
+    const f = harness();
+    const prepared = await f.local(registration, String(raw.action))!.prepare(raw, scope);
+    assert.ok('commit' in prepared);
+    let gone = false;
+    const pending = prepared.commit(() => { if (gone) throwIpcErrorForTest('PRECONDITION_FAILED'); });
+    gone = true;
+    await assert.rejects(pending, code('PRECONDITION_FAILED'), JSON.stringify(raw));
+    assert.ok(!f.calls.some(call => call.startsWith('api:')), JSON.stringify(raw));
   }
 });
 
