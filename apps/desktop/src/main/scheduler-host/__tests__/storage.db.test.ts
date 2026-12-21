@@ -642,7 +642,9 @@ it.each(['eligible', 'paused', 'archived', 'finished', 'manual-continue', 'runni
   } finally { h.close(); }
 });
 
-it.each(['unchanged', 'edited'] as const)('uses the PR watch dispatch revision when the schedule is %s', async mode => {
+it.each([
+  'unchanged', 'interval edited after inserting run', 'interval edited during runner', 'prompt edited during runner',
+] as const)('settles PR watch dispatch failure when the schedule is %s', async mode => {
   const h = createStorageHarness();
   const now = 1_700_000_000_000;
   const sessionId = 'task';
@@ -654,11 +656,19 @@ it.each(['unchanged', 'edited'] as const)('uses the PR watch dispatch revision w
     runner: { fire: async (schedule, ctx) => {
       const dispatched = await h.storage.get(schedule.id);
       expect(dispatched).toMatchObject({
-        lastFiredAt: now, updatedAt: schedule.updatedAt, scheduleRevision: schedule.scheduleRevision! + 1,
+        lastFiredAt: now, updatedAt: schedule.updatedAt,
+        scheduleRevision: schedule.scheduleRevision! + (mode === 'interval edited after inserting run' ? 2 : 1),
       });
-      if (mode === 'edited') {
+      if (mode === 'interval edited after inserting run') {
+        expect(schedule.intervalMs).toBe(300_000);
+        expect(dispatched?.intervalMs).toBe(240_000);
+      } else if (mode === 'interval edited during runner') {
         const edited = await scheduler.update(schedule.id, { intervalMs: 240_000 });
         expect(edited.scheduleRevision).toBe(dispatched!.scheduleRevision! + 1);
+      } else if (mode === 'prompt edited during runner') {
+        const edited = await scheduler.update(schedule.id, { prompt: 'Follow the new instructions' });
+        expect(edited.prompt).not.toBe(schedule.prompt);
+        expect(edited).toMatchObject({ scheduleRevision: dispatched!.scheduleRevision, updatedAt: dispatched!.updatedAt });
       }
       await ctx.onPreRunHookCompleted?.({
         status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, durationMs: 1,
@@ -675,6 +685,15 @@ it.each(['unchanged', 'edited'] as const)('uses the PR watch dispatch revision w
       prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
     }));
     await scheduler.start();
+    if (mode === 'interval edited after inserting run') {
+      const insertRun = h.storage.insertRun.bind(h.storage);
+      vi.spyOn(h.storage, 'insertRun').mockImplementation(async run => {
+        const inserted = await insertRun(run);
+        expect((await h.storage.get(schedule.id))?.lastFiredAt).toBeUndefined();
+        await scheduler.update(schedule.id, { intervalMs: 240_000 });
+        return inserted;
+      });
+    }
     await scheduler.dispatchEvent(schedule.id, {
       kind: 'watch', trigger: { kind: 'watch', source: 'pr-status', detail: url },
       expectedSchedule: (await h.storage.get(schedule.id))!,
