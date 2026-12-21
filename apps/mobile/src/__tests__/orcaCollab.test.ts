@@ -14,9 +14,13 @@ import {
   parseOrcaPersistedMessage,
   readOrcaPersistedSource,
 } from '@/session/orcaCollab';
+import { applyHomeContentFilters, createOrcaLeadHomeVisibilityPredicate } from '@/session/homeContentFilters';
+import { DEFAULT_HOME_FILTERS, type HomeContentFilters } from '@/session/homeDisplaySettings';
 import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
-import { excludeOrcaWorkerSessions, isOrcaLeadInHomeScope, selectVisibleDeviceSessions } from '@/session/mobileHome';
+import { buildMobileHomePresentation, excludeOrcaWorkerSessions, mobileHomeSessionItems, selectVisibleDeviceSessions } from '@/session/mobileHome';
+import { indexOwnedSharedHomeSessions } from '@/session/sharedHomeGroup';
+import { mobileSessionIdentityKey } from '@/session/teammateWorkspaceTasks';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { __test_internals as expansion } from '@/session/expandedBlockMemory';
@@ -528,8 +532,16 @@ describe('remote Worker pending rows on mobile task lists', () => {
         waiting && id === worker.id ? [{ request: { kind: 'ask_user_question' } }] : [],
       getSessionLiveActivity: () => null,
     };
-    const isLeadAvailable = (row: RemoteSession) => scope !== 'offline'
-      && isOrcaLeadInHomeScope(row, scope === 'device' ? 'b' : null, scope === 'project' ? ['device:b:/worker-project'] : 'all');
+    const matchesScope = createOrcaLeadHomeVisibilityPredicate({
+      selectedDeviceId: scope === 'device' ? 'b' : null,
+      filters: {
+        projects: scope === 'project' ? ['device:b:/worker-project'] : 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      nowMs: Date.parse('2026-12-21T10:00:00.000Z'),
+    });
+    const isLeadAvailable = (row: RemoteSession) => scope !== 'offline' && matchesScope(row);
     const sessions = scope === 'missing' ? [worker] : [lead, worker];
     const rows = () => projectOrcaQuestionRows(sessions, signals, undefined, true, isLeadAvailable);
     expect(excludeOrcaWorkerSessions(sessions, rows().visibleWorkers)).toContain(worker);
@@ -538,6 +550,219 @@ describe('remote Worker pending rows on mobile task lists', () => {
     expect(projectOrcaQuestionRows([lead, worker], signals, undefined, true, () => true).workerTargets.get(lead.id)).toBe(worker);
     waiting = false;
     expect(rows().visibleWorkers.size).toBe(0);
+  });
+
+  it('keeps a pending remote Worker visible when home harness filter excludes its Lead', () => {
+    const nowMs = Date.parse('2026-12-21T10:00:00.000Z');
+    const codexLead = session({
+      ...lead,
+      agentKind: 'codex',
+      updatedAt: '2026-12-21T09:50:00.000Z',
+    });
+    const claudeWorker = session({
+      ...worker,
+      agentKind: 'cc',
+      updatedAt: '2026-12-21T09:55:00.000Z',
+    });
+    const signals = {
+      getPendingInteractions: (id: string) =>
+        id === claudeWorker.id ? [{ request: { kind: 'ask_user_question' } }] : [],
+      getSessionLiveActivity: () => null,
+    };
+    const ccOnlyFilters: HomeContentFilters = {
+      projects: 'all',
+      vendor: ['cc'],
+      lastActivity: 'all',
+    };
+    const ccRows = projectOrcaQuestionRows(
+      [codexLead, claudeWorker],
+      signals,
+      undefined,
+      true,
+      createOrcaLeadHomeVisibilityPredicate({ selectedDeviceId: null, filters: ccOnlyFilters, nowMs }),
+    );
+    expect(ccRows.visibleWorkers.has(claudeWorker.id)).toBe(true);
+    expect(ccRows.pendingCounts.get(claudeWorker.id)).toBe(1);
+    expect(ccRows.workerTargets.has(codexLead.id)).toBe(false);
+    const filteredHome = applyHomeContentFilters(
+      buildMobileHomePresentation({
+        sessions: excludeOrcaWorkerSessions([codexLead, claudeWorker], ccRows.visibleWorkers),
+        pendingInteractionIndex: ccRows.pendingCounts,
+        now: nowMs,
+      }),
+      ccOnlyFilters,
+      nowMs,
+    );
+    expect(mobileHomeSessionItems(filteredHome).map(item => item.session.id)).toEqual([claudeWorker.id]);
+
+    const codexOnlyFilters: HomeContentFilters = {
+      projects: 'all',
+      vendor: ['codex'],
+      lastActivity: 'all',
+    };
+    const codexRows = projectOrcaQuestionRows(
+      [codexLead, claudeWorker],
+      signals,
+      undefined,
+      true,
+      createOrcaLeadHomeVisibilityPredicate({ selectedDeviceId: null, filters: codexOnlyFilters, nowMs }),
+    );
+    expect(codexRows.visibleWorkers.size).toBe(0);
+    expect(codexRows.workerTargets.get(codexLead.id)?.id).toBe(claudeWorker.id);
+    expect(codexRows.pendingCounts.get(codexLead.id)).toBe(1);
+
+    const pinnedCodexLead = { ...codexLead, pinnedAt: '2026-12-21T09:00:00.000Z' };
+    const pinnedRows = projectOrcaQuestionRows(
+      [pinnedCodexLead, claudeWorker],
+      signals,
+      undefined,
+      true,
+      createOrcaLeadHomeVisibilityPredicate({ selectedDeviceId: null, filters: ccOnlyFilters, nowMs }),
+    );
+    expect(pinnedRows.visibleWorkers.size).toBe(0);
+    expect(pinnedRows.workerTargets.get(pinnedCodexLead.id)?.id).toBe(claudeWorker.id);
+
+    const ownedShared = indexOwnedSharedHomeSessions([{ hostDeviceId: 'a', sessionId: pinnedCodexLead.id }]);
+    const sharedPinnedRows = projectOrcaQuestionRows(
+      [pinnedCodexLead, claudeWorker],
+      signals,
+      undefined,
+      true,
+      createOrcaLeadHomeVisibilityPredicate({
+        selectedDeviceId: null,
+        filters: ccOnlyFilters,
+        nowMs,
+        ownedSharedSessions: ownedShared,
+      }),
+    );
+    expect(sharedPinnedRows.visibleWorkers.has(claudeWorker.id)).toBe(true);
+    expect(sharedPinnedRows.workerTargets.has(pinnedCodexLead.id)).toBe(false);
+  });
+
+  it('keeps a pending remote Worker visible when other home content filters exclude its Lead', () => {
+    const nowMs = Date.parse('2026-12-21T10:00:00.000Z');
+    const freshWorker = session({ ...worker, updatedAt: '2026-12-21T09:59:00.000Z' });
+    const signals = {
+      getPendingInteractions: (id: string) =>
+        id === freshWorker.id ? [{ request: { kind: 'ask_user_question' } }] : [],
+      getSessionLiveActivity: () => null,
+    };
+    const cases: Array<{
+      name: string;
+      leadPatch: Partial<RemoteSession>;
+      filters: HomeContentFilters;
+      teammateKey?: (row: RemoteSession) => string | undefined;
+      isGroupAssistantSession?: (row: RemoteSession) => boolean;
+    }> = [
+      {
+        name: 'lastActivity',
+        leadPatch: { createdAt: '2026-12-10T00:00:00.000Z', updatedAt: '2026-12-10T00:00:00.000Z' },
+        filters: { projects: 'all', vendor: 'all', lastActivity: '1d' },
+      },
+      {
+        name: 'hideAutomations',
+        leadPatch: { source: 'scheduler' },
+        filters: { projects: 'all', vendor: 'all', lastActivity: 'all', hideAutomations: true },
+      },
+      {
+        name: 'hideIm',
+        leadPatch: { source: 'feishu' },
+        filters: { projects: 'all', vendor: 'all', lastActivity: 'all', hideIm: true },
+      },
+      {
+        name: 'hideTaskCreated',
+        leadPatch: { createdBySession: { kind: 'session', sessionId: 'parent-1' } },
+        filters: { projects: 'all', vendor: 'all', lastActivity: 'all', hideTaskCreated: true },
+      },
+      {
+        name: 'plugins',
+        leadPatch: { source: 'chat' },
+        filters: { projects: 'all', vendor: 'all', lastActivity: 'all', plugins: 'plugins' },
+      },
+      {
+        name: 'teammates none by teammateKey',
+        leadPatch: {},
+        filters: { projects: 'all', vendor: 'all', lastActivity: 'all', teammates: 'none' },
+        teammateKey: (row) => (row.id === lead.id ? 'bot-1' : undefined),
+      },
+      {
+        name: 'teammates none by groupAssistant',
+        leadPatch: {},
+        filters: { projects: 'all', vendor: 'all', lastActivity: 'all', teammates: 'none' },
+        isGroupAssistantSession: (row) => row.id === lead.id,
+      },
+      {
+        name: 'teammates subset',
+        leadPatch: {},
+        filters: { projects: 'all', vendor: 'all', lastActivity: 'all', teammates: ['bot-other'] },
+        teammateKey: (row) => (row.id === lead.id ? 'bot-1' : undefined),
+      },
+    ];
+    for (const testCase of cases) {
+      const scopedLead = session({ ...lead, updatedAt: '2026-12-21T09:50:00.000Z', ...testCase.leadPatch });
+      const rows = projectOrcaQuestionRows(
+        [scopedLead, freshWorker],
+        signals,
+        undefined,
+        true,
+        createOrcaLeadHomeVisibilityPredicate({
+          selectedDeviceId: null,
+          filters: testCase.filters,
+          nowMs,
+          teammateKey: testCase.teammateKey,
+          isGroupAssistantSession: testCase.isGroupAssistantSession,
+        }),
+      );
+      expect(rows.visibleWorkers.has(freshWorker.id), testCase.name).toBe(true);
+      expect(rows.workerTargets.has(scopedLead.id), testCase.name).toBe(false);
+    }
+  });
+
+  it('wires effective home content filters into HomeSurface isOrcaLeadVisible', () => {
+    const homeFile = ts.createSourceFile(
+      'HomeSurface.tsx',
+      readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    let initializer: ts.Expression | undefined;
+    const visit = (node: ts.Node) => {
+      if (!initializer && ts.isVariableDeclaration(node) && node.name.getText(homeFile) === 'isOrcaLeadVisible') {
+        initializer = node.initializer;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(homeFile);
+    if (!initializer) throw new Error('Missing HomeSurface isOrcaLeadVisible');
+    const codexLead = session({ ...lead, agentKind: 'codex', updatedAt: '2026-12-21T09:50:00.000Z' });
+    const ccLead = session({ ...lead, id: 'lead-cc', agentKind: 'cc', updatedAt: '2026-12-21T09:50:00.000Z' });
+    const predicate = executeDetail<(row: RemoteSession) => boolean>(
+      `return (${initializer.getText(homeFile)});`,
+      {
+        useMemo: (build: () => unknown) => build(),
+        createOrcaLeadHomeVisibilityPredicate,
+        selectedDeviceId: null,
+        hideAutomations: false,
+        hideIm: false,
+        hideTaskCreated: false,
+        lastActivityFilter: DEFAULT_HOME_FILTERS.lastActivityFilter,
+        projectFilter: DEFAULT_HOME_FILTERS.projectFilter,
+        pluginFilter: undefined,
+        effectiveTeammateFilter: 'all',
+        vendorFilter: ['cc'],
+        filterTick: Date.parse('2026-12-21T10:00:00.000Z'),
+        ownedSharedSessions: new Set<string>(),
+        homeTeammateKey: () => undefined,
+        leadGroupAssistantSessionKeys: new Set<string>(),
+        mobileSessionIdentityKey,
+        liveActivityIndex: new Map(),
+        remoteSessionStore,
+        effectiveScheduleIndex: new Map(),
+      },
+    );
+    expect(predicate(codexLead)).toBe(false);
+    expect(predicate(ccLead)).toBe(true);
   });
 
   it('keeps the Lead’s own pending question ahead of a remote Worker question', () => {

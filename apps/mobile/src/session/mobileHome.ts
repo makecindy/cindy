@@ -14,22 +14,9 @@ import {
   type MobileHomeNoDeviceContext,
   type MobileHomeOptions,
   type MobileHomePresentation,
-  mobileHomeSessionProjectKey,
 } from '@cindy/maker-shared/mobile-home';
 
-import { HOME_DIALOGUE_FILTER_KEY, projectFilterIncludes, type HomeProjectFilter } from './homeDisplaySettings';
-
 export * from '@cindy/maker-shared/mobile-home';
-
-export function isOrcaLeadInHomeScope(
-  session: RemoteSession,
-  selectedDeviceId: string | null,
-  projectFilter: HomeProjectFilter,
-): boolean {
-  const device = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
-  return (!selectedDeviceId || isSharedTaskPeer(selectedDeviceId) || selectedDeviceId === device)
-    && (!!session.pinnedAt || projectFilterIncludes(projectFilter, mobileHomeSessionProjectKey(session) ?? HOME_DIALOGUE_FILTER_KEY));
-}
 
 function localizedProjectLabels(
   project: Pick<MobileHomePresentation['projects'][number], 'deviceId' | 'deviceName' | 'workingDir' | 'kind' | 'title'>
