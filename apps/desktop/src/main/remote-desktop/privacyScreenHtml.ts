@@ -23,7 +23,7 @@ export const PRIVACY_SCREEN_DRIFT_POSITIONS: ReadonlyArray<readonly [number, num
 export function privacyScreenDriftCss(step: number): string {
   const count = PRIVACY_SCREEN_DRIFT_POSITIONS.length;
   const [x, y] = PRIVACY_SCREEN_DRIFT_POSITIONS[((step % count) + count) % count]!;
-  return `.drift{transform:translate(${x}vw,${y}vh)}`;
+  return `.drift{--drift-x:${x}vw;--drift-y:${y}vh}`;
 }
 
 export function privacyScreenHtml(status: string, hint: string): string {
@@ -35,7 +35,7 @@ export function privacyScreenHtml(status: string, hint: string): string {
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:#e5e5e5}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;user-select:none;cursor:none;display:grid;place-items:center;padding:40px}
 .dim{animation:dim 1500ms ease-in-out ${brightS}s forwards}
-.drift{transform:translate(0vw,0vh);transition:transform 2s ease-in-out}
+.drift{transform:translate(var(--drift-x,0vw),var(--drift-y,0vh));transition:transform 2s ease-in-out}
 main{width:min(1000px,80vw);display:flex;align-items:center;justify-content:center;gap:clamp(24px,4vw,72px)}
 .hero{width:min(36vw,48vh,480px);height:auto;flex-shrink:0}
 .copy{max-width:420px}
