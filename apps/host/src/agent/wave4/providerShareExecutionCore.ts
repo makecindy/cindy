@@ -63,9 +63,54 @@ function requireReshares(scope: ShareExecutionScope) {
   return store;
 }
 
-function abort(store: GuestReshareSources, records: readonly ProviderShareReshareRecord[]) {
-  return Promise.all(records.filter(record => record.state === 'approved')
-    .map(async record => store.abortRuns(providerShareReshareControllerMatcher(record), record.key)));
+interface PendingAbort {
+  record: ProviderShareReshareRecord;
+  owner: Check;
+  work?: Promise<void>;
+}
+
+function createReshareAborts() {
+  const pending = new WeakMap<ShareExecutionScope, Map<string, PendingAbort>>();
+
+  function select(scope: ShareExecutionScope, match: (row: ProviderShareReshareRecord) => boolean) {
+    const rows = pending.get(scope);
+    const selected: PendingAbort[] = [];
+    if (rows) {
+      for (const [id, item] of rows) {
+        if (!ready(item.owner)) rows.delete(id);
+        else if (match(item.record)) selected.push(item);
+      }
+    }
+    return selected;
+  }
+
+  function remember(scope: ShareExecutionScope, owner: Check, records: readonly ProviderShareReshareRecord[]) {
+    if (!records.length || !ready(owner)) return;
+    const rows = pending.get(scope) ?? new Map<string, PendingAbort>();
+    pending.set(scope, rows);
+    for (const record of records) {
+      if (record.state === 'approved' && !rows.has(record.id)) rows.set(record.id, { record, owner });
+    }
+  }
+
+  function drain(scope: ShareExecutionScope, store: GuestReshareSources, match: (row: ProviderShareReshareRecord) => boolean) {
+    const selected = select(scope, match);
+    if (!selected.length) return;
+    return Promise.all(selected.map(async item => {
+      if (item.work) return item.work;
+      const { record } = item;
+      item.owner();
+      const stop = async () => {
+        await store.abortRuns(providerShareReshareControllerMatcher(record), record.key);
+        const rows = pending.get(scope);
+        if (rows?.get(record.id) === item) rows.delete(record.id);
+      };
+      item.work = stop().finally(() => { item.work = undefined; });
+      await item.work;
+    })).then(() => {});
+  }
+
+  return { select, remember, drain };
 }
 
 export function createProviderShareExecutionCore(live: () => ShareExecutionScope | null) {
@@ -211,9 +256,11 @@ export function createProviderShareExecutionCore(live: () => ShareExecutionScope
     };
   }
 
+  const aborts = createReshareAborts();
   const batches = createProviderShareReshareSync(controller => {
     const grant = capture(controller);
     const store = requireReshares(grant.scope);
+    const owner = grant.scope.captureOwner();
     const writable = grant.write();
     const confirm = () => {
       grant.check();
@@ -225,10 +272,13 @@ export function createProviderShareExecutionCore(live: () => ShareExecutionScope
     };
     return {
       revision: grant.revision, check, confirm,
+      retry: peer => aborts.drain(grant.scope, store, row => sameProviderShareResharePeer(row, peer)),
       read: () => store.read(),
       sync: (peer, entries) => store.sync(peer, entries, Date.now(), check),
       published(result) {
-        void abort(store, result.droppedApproved).catch(error => store.warn(error));
+        aborts.remember(grant.scope, owner, result.droppedApproved);
+        const dropped = new Set(result.droppedApproved.map(row => row.id));
+        void aborts.drain(grant.scope, store, row => dropped.has(row.id))?.catch(error => store.warn(error));
         confirm();
         if (result.added.length) store.requested(result.added);
         else if (result.changed) store.changed();
@@ -247,6 +297,7 @@ export function createProviderShareExecutionCore(live: () => ShareExecutionScope
       try {
         const grant = capture(controller);
         const store = requireReshares(grant.scope);
+        if (aborts.select(grant.scope, row => sameProviderShareResharePeer(row, peer) && row.key === key).length) return false;
         return store.read().some(record => sameProviderShareResharePeer(record, peer) &&
           record.key === key && record.state === 'approved') && ready(grant.check);
       } catch { return false; }
@@ -267,9 +318,17 @@ export function createProviderShareExecutionCore(live: () => ShareExecutionScope
     };
     guard();
     const removed = await store.prune(match, guard);
-    await abort(store, removed);
+    aborts.remember(scope, owner, removed);
+    const stopping = aborts.drain(scope, store, match);
+    try {
+      if (removed.length) {
+        guard();
+        store.changed();
+      }
+    } finally {
+      await stopping;
+    }
     guard();
-    if (removed.length) store.changed();
   };
 
   return { providerAccess, bindGuestProviderRoute, captureGuestExecution, reshare, pruneReshares };

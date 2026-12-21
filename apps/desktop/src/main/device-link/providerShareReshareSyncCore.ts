@@ -46,6 +46,7 @@ export interface ReshareOperation {
   confirm(): void;
   read(): readonly ProviderShareReshareRecord[];
   sync(peer: ProviderShareResharePeer, entries: readonly RemoteAgentReshareEntry[]): Promise<ProviderShareReshareSyncResult>;
+  retry?(peer: ProviderShareResharePeer): Promise<void> | undefined;
   published(result: ProviderShareReshareSyncResult): void;
 }
 
@@ -108,6 +109,11 @@ export function createProviderShareReshareSync(capture: (controller: string) => 
     batch?: RemoteAgentReshareBatch,
   ): Promise<RemoteAgentReshareResult> {
     op.check();
+    const retry = op.retry?.(peer);
+    if (retry) {
+      await retry;
+      op.check();
+    }
     if (activeRevision !== op.revision) {
       clear();
       activeRevision = op.revision;

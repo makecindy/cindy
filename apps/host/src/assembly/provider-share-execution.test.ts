@@ -590,3 +590,109 @@ for (const revoked of [true, false]) {
     assert.deepEqual(await host.handle(peer, { ...key, action: 'release' }), {});
   });
 }
+
+async function approvedReshare(t: TestContext) {
+  const f = await setup(t);
+  await f.reshare.sync(peer, [carol]);
+  await decideProviderShareReshare(readProviderShareReshares()[0]!.id, 'approve');
+  const attempts: string[] = [];
+  f.scope.reshares.abortRuns = async (match, id) => {
+    assert.equal(match(peer), true);
+    assert.equal(match(other), false);
+    attempts.push(id);
+    if (attempts.length === 1) throw new Error('interrupted');
+  };
+  return { ...f, attempts };
+}
+
+test('member cleanup retries failed aborts after the approval has already been deleted', async t => {
+  const f = await approvedReshare(t);
+  const prune = (id: string) => f.membership.pruneReshares(row => row.memberId === id, () => {});
+  await assert.rejects(prune(member), /interrupted/);
+  assert.deepEqual(readProviderShareReshares(), []);
+  await prune('other');
+  assert.deepEqual(f.attempts, [carol.key]);
+  await prune(member);
+  await prune(member);
+  assert.deepEqual(f.attempts, [carol.key, carol.key]);
+});
+
+test('completed batch replay retries an interrupted abort without publishing twice', async t => {
+  const f = await approvedReshare(t);
+  const block = { ...batch, count: 1 };
+  await f.reshare.sync(peer, [], block);
+  assert.equal(f.reshare.allows(peer, carol.key), false);
+  assert.deepEqual(f.attempts, [carol.key]);
+  await f.reshare.sync(peer, [], block);
+  await f.reshare.sync(peer, [], block);
+  assert.deepEqual(f.attempts, [carol.key, carol.key]);
+  assert.equal(f.calls.filter(x => x === 'changed').length, 1);
+});
+
+test('retry only the original controller and owner, never the next owner', async t => {
+  const f = await approvedReshare(t);
+  await f.reshare.sync(peer, []);
+  await f.reshare.sync(other, []);
+  assert.deepEqual(f.attempts, [carol.key]);
+  f.state.owner++;
+  await f.membership.pruneReshares(() => true, () => {});
+  assert.deepEqual(f.attempts, [carol.key]);
+});
+
+test('an unconfirmed abort fences reapproval until the old run stops', async t => {
+  const f = await approvedReshare(t);
+  await f.reshare.sync(peer, []);
+  const original = readProviderShareReshares();
+  assert.deepEqual(original, []);
+  await syncProviderShareReshare({ shareId: share, memberId: member, deviceId: 'guest-device' }, [carol]);
+  await decideProviderShareReshare(readProviderShareReshares()[0]!.id, 'approve');
+  assert.equal(f.reshare.allows(peer, carol.key), false);
+  await f.reshare.sync(peer, [carol]);
+  assert.equal(f.reshare.allows(peer, carol.key), true);
+  assert.deepEqual(f.attempts, [carol.key, carol.key]);
+});
+
+test('concurrent cleanup joins one in-flight abort and clears only on success', async t => {
+  const f = await approvedReshare(t);
+  const entered = barrier(), release = barrier();
+  let attempts = 0, complete = false;
+  f.scope.reshares.abortRuns = async () => { attempts++; entered.release(); await release.open; };
+  const prune = () => f.membership.pruneReshares(() => true, () => {});
+  const first = prune();
+  await entered.open;
+  const second = prune().then(() => { complete = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(complete, false);
+  release.release();
+  await Promise.all([first, second]);
+  await prune();
+  assert.equal(attempts, 1);
+});
+
+test('a writer change while retrying cannot publish new consent', async t => {
+  const f = await approvedReshare(t);
+  await f.reshare.sync(peer, []);
+  const entered = barrier(), resume = barrier();
+  f.scope.reshares.abortRuns = async () => { entered.release(); await resume.open; };
+  const second = f.reshare.sync(peer, [carol]);
+  await Promise.race([entered.open, second]);
+  f.state.writer++;
+  resume.release();
+  await assert.rejects(second, /writer expired/);
+  assert.deepEqual(readProviderShareReshares(), []);
+});
+
+test('partial abort failures retain only the unconfirmed key', async t => {
+  const f = await setup(t);
+  await f.reshare.sync(peer, [carol, david]);
+  for (const record of readProviderShareReshares()) await decideProviderShareReshare(record.id, 'approve');
+  const calls: string[] = [];
+  f.scope.reshares.abortRuns = async (_match, key) => {
+    calls.push(key);
+    if (key === david.key && calls.length === 2) throw new Error('interrupted');
+  };
+  const prune = () => f.membership.pruneReshares(() => true, () => {});
+  await assert.rejects(prune(), /interrupted/);
+  await prune();
+  assert.deepEqual(calls, [carol.key, david.key, david.key]);
+});
