@@ -34,6 +34,30 @@ const instanceShare: ProviderShareReceived = {
 afterEach(cleanup);
 
 describe('smart routing location names on another computer', () => {
+  it('prefers live names and share notes to a saved label and never displays an ID as the fallback', () => {
+    const locationName = modelGroupLocationNameFrom(deviceLinkNameSources([
+      { deviceId: 'a', name: 'System', isSelf: true, selfName: 'Studio', platform: 'win32' } as DeviceLinkDeviceView,
+      { deviceId: 'b', name: 'Studio', isSelf: false, platform: 'darwin' } as DeviceLinkDeviceView,
+      { deviceId: 'c', name: 'c', isSelf: false, platform: 'darwin' } as DeviceLinkDeviceView,
+    ]), {
+      isReceivedShare: id => id === 'share:mine',
+      shareName: id => id === 'share:mine' ? 'My note' : null,
+      remoteLocations: [
+        { deviceId: 'a', name: 'Controller as seen by host' },
+        { deviceId: 'c', name: 'c' },
+        { deviceId: 'share:mine', name: 'Host note' },
+        { deviceId: 'share:remote', name: 'Remote note' },
+      ],
+    });
+    expect(locationName('a', 'Old')).toBe('Studio (1)');
+    expect(locationName('b', 'Old')).toBe('Studio (2)');
+    expect(locationName('c', 'Saved')).toBe('Saved');
+    expect(locationName('share:mine', 'Old')).toBe('My note');
+    expect(locationName('share:remote', 'Old')).toBe('Remote note');
+    expect(locationName('missing', 'missing')).toBe(locationName('missing'));
+    expect(locationName('missing', 'missing')).not.toContain('missing');
+  });
+
   it('names a share that only the managed computer received instead of calling it unavailable', () => {
     const target = {
       deviceId: 'cloud-device-1',

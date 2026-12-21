@@ -437,11 +437,11 @@ export function deviceLinkNameSources(
 export function modelGroupLocationNameFrom(
   devices: readonly { deviceId: string; name?: string | null }[],
   shareNameOrOptions?: ((agentDeviceId: string) => string | null) | ModelGroupLocationNameOptions,
-): ModelGroupLocationName {
+): (agentDeviceId: string, fallbackName?: string | null) => string {
   const options: ModelGroupLocationNameOptions = typeof shareNameOrOptions === 'function'
     ? { shareName: shareNameOrOptions }
     : (shareNameOrOptions ?? {});
-  return (agentDeviceId) => {
+  return (agentDeviceId, fallbackName) => {
     const received = options.isReceivedShare?.(agentDeviceId);
     if (received !== false) {
       const shared = options.shareName?.(agentDeviceId);
@@ -461,7 +461,7 @@ export function modelGroupLocationNameFrom(
       const fallbackShare = options.shareName?.(agentDeviceId);
       if (fallbackShare) return fallbackShare;
     }
-    return deviceDisplayName(agentDeviceId, undefined, []);
+    return deviceDisplayName(agentDeviceId, fallbackName);
   };
 }
 
