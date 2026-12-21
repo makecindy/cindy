@@ -64,7 +64,11 @@ vi.mock('../privacyInput', () => ({
   },
 }));
 vi.mock('electron', () => ({
-  app: { focus: vi.fn() },
+  app: {
+    focus: vi.fn(),
+    setActivationPolicy: vi.fn(),
+    dock: { isVisible: vi.fn(() => false), show: vi.fn(async () => {}) },
+  },
   nativeTheme: { shouldUseDarkColors: false },
   powerMonitor: new EventEmitter(),
   powerSaveBlocker: { start: () => 1, stop: vi.fn(), isStarted: () => true },

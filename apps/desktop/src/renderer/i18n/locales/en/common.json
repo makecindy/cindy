@@ -3583,6 +3583,7 @@
         "dbSlimmingBackupDirectoryFailed": "Could not choose a backup folder. Try again.",
         "dbSlimmingScanFailed": "Could not scan the database. Try again.",
         "dbSlimmingScheduleFailed": "Could not schedule database cleanup. Scan again and retry.",
+        "dbSlimmingRestartRefused": "Cindy could not restart to clean up the database. Nothing was changed. Try again later",
         "dbSlimmingBackupMissing": "The latest cleanup backup could not be found.",
         "dbSlimmingBackupOpenFailed": "Could not open the cleanup backup location. Try again.",
         "dbSlimmingReportTasks": "Will clean {{deleted}} soft-deleted sessions and {{archived}} archived sessions",
@@ -23387,6 +23388,7 @@
       }
     },
     "deadline": {
+      "retention": "Cindy removes this automation and its run history 7 days after it expires. Unread failures delay cleanup. Linked sessions are kept.",
       "label": "End date and time",
       "clear": "Clear",
       "hint": "Leave empty for no limit. Times use {{timezone}}. No new automatic runs start after this time; runs already started can finish.",

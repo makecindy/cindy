@@ -543,7 +543,7 @@ function toolUseIdOf(message: HandoffSourceMessage, content?: Record<string, unk
 function extractFailedPathHints(text: string): string[] {
   const hints: string[] = [];
   for (const line of text.split('\n')) {
-    const match = line.match(/\bFAIL\s+(\S+)/) ?? line.match(/(\S+\.(?:test|spec)\.\w+)/);
+    const match = line.match(/\bFAIL\s+(\S+)/) ?? line.match(/(?:^|\s)(\S+\.(?:test|spec)\.\w+)/);
     if (!match?.[1]) continue;
     hints.push(truncate(match[1], 80));
     if (hints.length >= 3) break;

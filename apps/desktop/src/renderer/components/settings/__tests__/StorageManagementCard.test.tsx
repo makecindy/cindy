@@ -97,7 +97,8 @@ function maintenanceApi() {
       grantId: 'directory-grant',
       displayPath: 'D:\\Backups',
     })),
-    schedule: vi.fn(async () => ({ scheduled: true as const })),
+    schedule: vi.fn(async (): Promise<{ scheduled: boolean; restartAttempt?: string }> => ({ scheduled: true })),
+    restartOutcome: vi.fn(async (): Promise<{ outcome: 'accepted' | 'refused' }> => ({ outcome: 'accepted' })),
     openLastBackupDirectory: vi.fn(async () => ({ opened: true })),
   };
 }
@@ -1033,6 +1034,84 @@ describe('StorageManagementCard database cleanup', () => {
         name: 'settings.about.storage.dbSlimmingExecutionLoading',
       }),
     ).toBeTruthy();
+    expect(document.body.dataset.appInteractionLocked).toBe('1');
+  });
+
+  async function confirmScheduledRestart() {
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' }),
+    );
+    await screen.findByRole('alertdialog', {
+      name: 'settings.about.storage.dbSlimmingScanResultTitle',
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingConfirmButton' }),
+    );
+  }
+
+  it('unlocks for an explicit retry only after the Host reports this restart was refused', async () => {
+    const maintenance = window.electronAPI.localDb.maintenance;
+    const refusal = Promise.withResolvers<{ outcome: 'accepted' | 'refused' }>();
+    vi.mocked(maintenance.schedule)
+      .mockResolvedValueOnce({ scheduled: true, restartAttempt: 'attempt-1' })
+      .mockResolvedValueOnce({ scheduled: true, restartAttempt: 'attempt-2' });
+    vi.mocked(maintenance.restartOutcome)
+      .mockRejectedValueOnce(new Error('Error invoking remote method: Error: [RESULT_UNKNOWN] answer never arrived'))
+      .mockImplementationOnce(() => refusal.promise)
+      .mockResolvedValueOnce({ outcome: 'accepted' });
+    render(<StorageManagementCard />);
+    await confirmScheduledRestart();
+
+    await waitFor(() => expect(maintenance.restartOutcome).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(maintenance.restartOutcome).mock.calls).toEqual([['attempt-1'], ['attempt-1']]);
+    expect(
+      screen.getByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingExecutionLoading' }),
+    ).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+
+    refusal.resolve({ outcome: 'refused' });
+    expect(
+      await screen.findByRole('alertdialog', {
+        name: 'settings.about.storage.dbSlimmingScanResultTitle',
+      }),
+    ).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledWith('settings.about.storage.dbSlimmingRestartRefused');
+    expect(
+      screen.queryByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingExecutionLoading' }),
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingConfirmButton' }),
+    );
+    await waitFor(() => expect(maintenance.restartOutcome).toHaveBeenLastCalledWith('attempt-2'));
+    expect(maintenance.schedule).toHaveBeenCalledTimes(2);
+    expect(
+      await screen.findByRole('alertdialog', {
+        name: 'settings.about.storage.dbSlimmingExecutionLoading',
+      }),
+    ).toBeTruthy();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(document.body.dataset.appInteractionLocked).toBe('1');
+  });
+
+  it('stays locked when the restart outcome cannot be confirmed', async () => {
+    const maintenance = window.electronAPI.localDb.maintenance;
+    vi.mocked(maintenance.schedule).mockResolvedValueOnce({ scheduled: true, restartAttempt: 'attempt-1' });
+    vi.mocked(maintenance.restartOutcome).mockRejectedValueOnce(
+      new Error('Error invoking remote method: Error: [PRECONDITION_FAILED] Original database maintenance scope unavailable'),
+    );
+    render(<StorageManagementCard />);
+    await confirmScheduledRestart();
+
+    await waitFor(() => expect(maintenance.restartOutcome).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(
+      screen.getByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingExecutionLoading' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('alertdialog', { name: 'settings.about.storage.dbSlimmingScanResultTitle' }),
+    ).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
     expect(document.body.dataset.appInteractionLocked).toBe('1');
   });
 

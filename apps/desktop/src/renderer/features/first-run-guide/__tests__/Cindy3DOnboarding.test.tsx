@@ -1,226 +1,163 @@
 // @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, render } from '@testing-library/react';
-import * as Dialog from '@radix-ui/react-dialog';
-import * as THREE from 'three';
 import { Cindy3DOnboarding, type Cindy3DOnboardingCopy } from '../Cindy3DOnboarding';
 
-const mock = {
-  load: vi.fn(),
-  compile: vi.fn(async (_scene: THREE.Scene) => {}),
-  dispose: vi.fn(),
-};
-
-type LoadModel = () => Promise<ReturnType<typeof makeModel>>;
-let loadModel: LoadModel;
-
-vi.doMock('../cindy-3d/cat.js', async (importOriginal) => {
-  const cat = await importOriginal<Record<string, unknown>>();
-  return { ...cat, loadCatModel: () => loadModel() };
-});
-
-vi.doMock('three', async (importOriginal) => {
-  const three = await importOriginal<typeof THREE>();
-  return {
-    ...three,
-    WebGLRenderer: class {
-      compileAsync = mock.compile;
-      dispose = mock.dispose;
-      forceContextLoss = vi.fn();
-      setPixelRatio = vi.fn();
-      setSize = vi.fn();
-      setScissorTest = vi.fn();
-      clear = vi.fn();
-      setViewport = vi.fn();
-      setScissor = vi.fn();
-      render = vi.fn();
-    },
-    PMREMGenerator: class {
-      fromScene = () => new three.WebGLRenderTarget(1, 1);
-      dispose = vi.fn();
-    },
-  };
-});
+const stage = vi.hoisted(() => ({ draw: vi.fn(), resize: vi.fn(), dispose: vi.fn() }));
+vi.mock('../cindy-3d/stage.js', () => ({ createStage: async () => stage }));
+vi.mock('@radix-ui/react-dialog', () => ({
+  Title: ({ children }: { children: React.ReactNode }) => children,
+}));
 
 const copy: Cindy3DOnboardingCopy = {
-  pages: ['Welcome', 'Tasks', 'Devices', 'Launch'].map((title) => ({
-    title,
-    description: title,
+  pages: [1, 2, 3, 4].map((page) => ({
+    title: `Page ${page}`,
+    description: `Description ${page}`,
   })),
   themeToLight: 'Light',
   themeToDark: 'Dark',
   skip: 'Skip',
   pagesLabel: 'Pages',
-  navigationLabel: 'Guide',
-  pageLabel: (_, title) => title,
+  navigationLabel: 'Navigation',
+  pageLabel: (page, title) => `${page}: ${title}`,
   next: 'Next',
   start: 'Start',
   demo: 'Demo',
-  stopDemo: 'Stop',
+  stopDemo: 'Stop demo',
   back: 'Back',
 };
 
-function makeModel() {
-  const scene = new THREE.Group();
-  const geometry = new THREE.BoxGeometry();
-  const texture = new THREE.Texture();
-  const material = new THREE.MeshBasicMaterial({ map: texture });
-  for (const name of ['Head', 'Body', 'Whiskers', 'Tail']) {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = name;
-    scene.add(mesh);
-  }
-  return { scene, geometry, material, texture };
-}
+let frames: Map<number, FrameRequestCallback>;
+let query: EventTarget & { matches: boolean };
+let hidden: boolean;
+let clock: number;
+let frameId: number;
 
-async function openGuide() {
-  const view = render(
-    <Dialog.Root open>
-      <Cindy3DOnboarding copy={copy} onSkip={vi.fn()} onComplete={vi.fn()} />
-    </Dialog.Root>,
-  );
-  const guide = view.container.querySelector('.cindy-3d-onboarding')!;
-  await act(async () => {
-    await vi.dynamicImportSettled();
+beforeEach(() => {
+  frames = new Map();
+  query = Object.assign(new EventTarget(), { matches: true });
+  hidden = false;
+  clock = 100;
+  frameId = 0;
+  vi.stubGlobal('WebGL2RenderingContext', function WebGL2RenderingContext() {});
+  vi.stubGlobal('matchMedia', () => query);
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    const id = ++frameId;
+    frames.set(id, callback);
+    return id;
   });
-  return {
-    ...view,
-    canvas: guide.querySelector('canvas')!,
-    mode: () => guide.getAttribute('data-render'),
-  };
-}
-
-beforeEach(async () => {
-  vi.clearAllMocks();
-  mock.load.mockReset();
-  vi.stubGlobal('WebGL2RenderingContext', class {});
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
-    (type: string) =>
-      (type === '2d'
-        ? {
-            createRadialGradient: () => ({ addColorStop: vi.fn() }),
-            fillRect: vi.fn(),
-          }
-        : {}) as never,
-  );
-  const { createCatModelLoader } = await vi.importActual<{
-    createCatModelLoader: (load: LoadModel) => LoadModel;
-  }>('../cindy-3d/cat.js');
-  loadModel = createCatModelLoader(mock.load);
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
 });
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.clearAllMocks();
 });
 
-it('retries a failed kitten load when the guide reopens', async () => {
-  mock.load.mockRejectedValueOnce(new Error('GLB 503')).mockResolvedValue(makeModel());
-  const first = await openGuide();
-  expect(first.mode()).toBe('still');
-  expect(vi.mocked(HTMLCanvasElement.prototype.getContext).mock.contexts).not.toContain(
-    first.canvas,
-  );
-  first.unmount();
-
-  const second = await openGuide();
-  expect(second.mode()).toBe('webgl');
-  expect(mock.load).toHaveBeenCalledTimes(2);
-});
-
-it('reuses a pending kitten request across unmount and reentry without acquiring an old context', async () => {
-  const pending = Promise.withResolvers<ReturnType<typeof makeModel>>();
-  mock.load.mockReturnValue(pending.promise);
-  const first = await openGuide();
-  expect(mock.load).toHaveBeenCalledTimes(1);
-  first.unmount();
-
-  const second = await openGuide();
-  expect(second.mode()).toBe('loading');
-  await act(async () => {
-    pending.resolve(makeModel());
-    await pending.promise;
+function advanceFrame() {
+  clock += 80;
+  act(() => {
+    const pending = [...frames.entries()];
+    for (const [id, callback] of pending) {
+      frames.delete(id);
+      callback(clock);
+    }
   });
-  expect(second.mode()).toBe('webgl');
-  expect(mock.load).toHaveBeenCalledTimes(1);
-  expect(mock.compile).toHaveBeenCalledTimes(1);
-  const contexts = vi.mocked(HTMLCanvasElement.prototype.getContext).mock.contexts;
-  expect(contexts).not.toContain(first.canvas);
-  expect(contexts).toContain(second.canvas);
-});
+}
 
-it('keeps the poster after context loss while the kitten is loading', async () => {
-  const pending = Promise.withResolvers<ReturnType<typeof makeModel>>();
-  mock.load.mockReturnValue(pending.promise);
-  const first = await openGuide();
-  expect(mock.load).toHaveBeenCalledTimes(1);
-
-  act(() => first.canvas.dispatchEvent(new Event('webglcontextlost')));
-  expect(first.mode()).toBe('still');
-  await act(async () => {
-    pending.resolve(makeModel());
-    await pending.promise;
+function setReduced(matches: boolean) {
+  act(() => {
+    query.matches = matches;
+    query.dispatchEvent(new Event('change'));
   });
-  expect(first.mode()).toBe('still');
-  expect(mock.compile).not.toHaveBeenCalled();
-  first.unmount();
+}
 
-  const second = await openGuide();
-  expect(second.mode()).toBe('webgl');
-  expect(mock.load).toHaveBeenCalledTimes(1);
-});
-
-it('keeps the poster and disposes the stage when context is lost during compilation', async () => {
-  const compilation = Promise.withResolvers<void>();
-  mock.load.mockResolvedValue(makeModel());
-  mock.compile.mockReturnValueOnce(compilation.promise);
-  const first = await openGuide();
-  expect(first.mode()).toBe('loading');
-  expect(mock.compile).toHaveBeenCalledTimes(1);
-  expect(vi.mocked(HTMLCanvasElement.prototype.getContext).mock.contexts).toContain(first.canvas);
-
-  act(() => first.canvas.dispatchEvent(new Event('webglcontextlost')));
-  expect(first.mode()).toBe('still');
-  await act(async () => {
-    compilation.resolve();
-    await compilation.promise;
+function setHidden(value: boolean) {
+  act(() => {
+    hidden = value;
+    document.dispatchEvent(new Event('visibilitychange'));
   });
-  expect(first.mode()).toBe('still');
-  expect(mock.dispose).toHaveBeenCalledTimes(1);
-  first.unmount();
+}
 
-  const second = await openGuide();
-  expect(second.mode()).toBe('webgl');
-  expect(mock.load).toHaveBeenCalledTimes(1);
+async function showGuide() {
+  const view = render(<Cindy3DOnboarding copy={copy} onSkip={vi.fn()} onComplete={vi.fn()} />);
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(view.container.querySelector('[data-render="webgl"]')).toBeTruthy();
+  advanceFrame();
+  return view;
+}
+
+it('draws reduced scenes on demand and settles after each interaction', async () => {
+  await showGuide();
+  expect(stage.draw).toHaveBeenLastCalledWith(0, 0, true, true);
+  expect(frames.size).toBe(0);
+  const count = stage.draw.mock.calls.length;
+  advanceFrame();
+  expect(stage.draw).toHaveBeenCalledTimes(count);
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  advanceFrame();
+  expect(stage.draw).toHaveBeenLastCalledWith(1, 0, true, true);
+  expect(frames.size).toBe(0);
+  fireEvent.keyDown(window, { key: 'ArrowLeft' });
+  advanceFrame();
+  expect(stage.draw).toHaveBeenLastCalledWith(0, 0, true, true);
+  fireEvent.click(screen.getByRole('button', { name: 'Light' }));
+  advanceFrame();
+  expect(stage.draw).toHaveBeenLastCalledWith(0, 0, false, true);
+  fireEvent(window, new Event('resize'));
+  advanceFrame();
+  expect(stage.draw).toHaveBeenCalledTimes(count + 4);
+  expect(frames.size).toBe(0);
 });
 
-it('disposes stage-owned kitten resources and retains the cached model for reentry', async () => {
-  const model = makeModel();
-  mock.load.mockResolvedValue(model);
-  const first = await openGuide();
-  expect(first.mode()).toBe('webgl');
-  const head = mock.compile.mock.calls[0][0].getObjectByName('Head') as THREE.Mesh<
-    THREE.BufferGeometry,
-    THREE.MeshBasicMaterial
-  >;
-  const ownedGeometry = vi.spyOn(head.geometry, 'dispose');
-  const ownedMaterial = vi.spyOn(head.material, 'dispose');
-  const ownedTexture = vi.spyOn(head.material.map!, 'dispose');
-  const sharedGeometry = vi.spyOn(model.geometry, 'dispose');
-  const sharedMaterial = vi.spyOn(model.material, 'dispose');
-  const sharedTexture = vi.spyOn(model.texture, 'dispose');
+it('runs the reduced demo clock but draws only its changed pages', async () => {
+  await showGuide();
+  stage.draw.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Demo' }));
+  for (let i = 0; i < 100; i++) advanceFrame();
+  expect(stage.draw.mock.calls.map(([position]) => position)).toEqual([0, 1, 2, 3]);
+  expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy();
+  expect(frames.size).toBe(0);
+});
 
-  first.unmount();
-  expect(ownedGeometry).toHaveBeenCalledTimes(1);
-  expect(ownedMaterial).toHaveBeenCalledTimes(1);
-  expect(ownedTexture).toHaveBeenCalledTimes(1);
-  expect(sharedGeometry).not.toHaveBeenCalled();
-  expect(sharedMaterial).not.toHaveBeenCalled();
-  expect(sharedTexture).not.toHaveBeenCalled();
+it('wakes normal motion, settles when reduced is selected mid-transition, and redraws on visibility recovery', async () => {
+  await showGuide();
+  setReduced(false);
+  advanceFrame();
+  advanceFrame();
+  expect(stage.draw).toHaveBeenLastCalledWith(0, expect.any(Number), true, false);
+  expect(frames.size).toBe(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  advanceFrame();
+  expect(stage.draw.mock.lastCall?.[0]).toBeGreaterThan(0);
+  expect(stage.draw.mock.lastCall?.[0]).toBeLessThan(1);
+  setReduced(true);
+  advanceFrame();
+  expect(stage.draw).toHaveBeenLastCalledWith(1, 0, true, true);
+  expect(frames.size).toBe(0);
+  setHidden(true);
+  const count = stage.draw.mock.calls.length;
+  fireEvent(window, new Event('resize'));
+  advanceFrame();
+  expect(stage.draw).toHaveBeenCalledTimes(count);
+  setHidden(false);
+  advanceFrame();
+  expect(stage.draw).toHaveBeenCalledTimes(count + 1);
+  expect(frames.size).toBe(0);
+});
 
-  const second = await openGuide();
-  expect(second.mode()).toBe('webgl');
-  expect(mock.load).toHaveBeenCalledTimes(1);
-  expect(mock.dispose).toHaveBeenCalledTimes(1);
+it('cancels the pending frame on unmount', async () => {
+  query.matches = false;
+  const view = await showGuide();
+  expect(frames.size).toBe(1);
+  const count = stage.draw.mock.calls.length;
+  view.unmount();
+  expect(frames.size).toBe(0);
+  advanceFrame();
+  expect(stage.draw).toHaveBeenCalledTimes(count);
 });
