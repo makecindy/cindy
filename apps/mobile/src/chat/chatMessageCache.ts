@@ -1,6 +1,7 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
 import { HISTORY_DISK_ITEM_BYTES, historyValueBytes } from '@/session/historyDiskStore';
+import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { clearConversationDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from '@/session/remoteHistoryDiskCache';
 import { forgetChatServerMediaRoom } from './chatServerMediaCache';
 import type { ChatActor, ChatMessage, ChatPage, ThreadBackfill } from './chatServerClient';
@@ -59,6 +60,53 @@ let activeReads = new Map<string, number>();
 let revisionCounter = 0;
 let writeToken = 0;
 const invalidated = new Set<(roomId: string) => void>();
+const retainedRooms = new Map<string, number>();
+
+export function retainChatMessageCache(roomId: string): () => void {
+  if (!roomId) return () => {};
+  retainedRooms.set(roomId, (retainedRooms.get(roomId) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (retainedRooms.get(roomId) ?? 1) - 1;
+    if (remaining <= 0) retainedRooms.delete(roomId);
+    else retainedRooms.set(roomId, remaining);
+  };
+}
+
+export function getRetainedChatRoomIds(): ReadonlySet<string> {
+  return new Set(retainedRooms.keys());
+}
+
+function roomIdFromCacheKey(key: string): string {
+  return (JSON.parse(key) as [string])[0];
+}
+
+export function releaseIdleChatMessageCaches(): number {
+  own();
+  let evicted = 0;
+  for (const key of [...memory.keys()]) {
+    const roomId = roomIdFromCacheKey(key);
+    if (retainedRooms.has(roomId) || queued.has(key) || pendingWriteValues.has(key) || activeReads.has(key)) {
+      continue;
+    }
+    memory.delete(key);
+    evicted += 1;
+  }
+  for (const key of [...threadIndexMemory.keys()]) {
+    const roomId = roomIdFromCacheKey(key);
+    if (retainedRooms.has(roomId) || queued.has(key) || pendingWriteValues.has(key) || activeReads.has(key)) {
+      continue;
+    }
+    threadIndexMemory.delete(key);
+    evicted += 1;
+  }
+  if (evicted > 0) pruneRevisions();
+  return evicted;
+}
+
+registerMemoryPressureReleaser('chat-message-memory', releaseIdleChatMessageCaches);
 const DISK_WRITE_DELAY_MS = 400;
 type Authority = ReturnType<typeof historyDiskAuthority>;
 const queued = new Map<string, { value: unknown; cached: CachedChatPage | CachedChatThreadIndex; authority: Authority; settle: Array<(saved: boolean) => void>; timer: ReturnType<typeof setTimeout> }>();

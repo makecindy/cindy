@@ -155,6 +155,8 @@ import {
   peekChatThreadIndex,
   readChatMessages,
   readChatThreadIndex,
+  releaseIdleChatMessageCaches,
+  retainChatMessageCache,
   type CachedChatPage,
   type CachedChatThreadIndex,
 } from '@/chat/chatMessageCache';
@@ -166,8 +168,11 @@ import {
   MAX_CLOUD_CONVERSATION_REVISIONS,
   peekCloudConversation,
   readCloudConversation,
+  releaseIdleCloudConversationCaches,
+  retainCloudConversationCache,
   type CachedCloudConversation,
 } from '@/chat/cloudConversationCache';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { HomeRowDisplayContext, HomeSessionInfoMeta, useHomeSessionPr } from '@/session/HomeSessionInfoMeta';
 import { clearHomeSessionPrCache, homeSessionPrCacheKey, refreshHomeSessionPr } from '@/session/homeSessionPrStore';
 import { MessageHistoryActive } from '@/session/messageHistoryActivity';
@@ -664,5 +669,57 @@ describe('session history and cache fluidity regressions', () => {
     expect(peekCloudConversation('actor-shared')).toBeNull();
     expect(cloudCacheTesting.activeReadCount()).toBe(0);
     expect(cloudCacheTesting.revisionCount()).toBeLessThanOrEqual(MAX_CLOUD_CONVERSATION_REVISIONS);
+  });
+
+  it('releases idle chat and cloud memory caches under memory pressure while retaining active rooms and reloading evicted entries from disk', async () => {
+    const makeCloudPage = (actorId: string, text: string): CachedCloudConversation => ({
+      roomId: `cloud-${actorId}`,
+      before: null,
+      messages: [{
+        id: `cm-${actorId}`,
+        seq: '1',
+        authorId: 'u1',
+        author: { kind: 'human', name: 'User' } as never,
+        content: [{ type: 'text', text } as never],
+      } as never],
+    });
+
+    await cacheChatMessages('room-active', makeChatPage('room-active', 'ACTIVE_GROUP'), false);
+    await cacheChatMessages('room-idle', makeChatPage('room-idle', 'IDLE_GROUP'), false);
+    cacheChatThreadIndex('room-active', makeThreadIndex('room-active', '11'));
+    cacheChatThreadIndex('room-idle', makeThreadIndex('room-idle', '22'));
+    await flushChatMessageCache();
+
+    await cacheCloudConversation('actor-active', makeCloudPage('actor-active', 'ACTIVE_CLOUD'));
+    await cacheCloudConversation('actor-idle', makeCloudPage('actor-idle', 'IDLE_CLOUD'));
+
+    const releaseActiveGroup = retainChatMessageCache('room-active');
+    const releaseActiveCloud = retainCloudConversationCache('actor-active', 'cloud-actor-active');
+    try {
+      runMemoryPressureReleasers();
+
+      expect(peekChatMessages('room-active')).not.toBeNull();
+      expect(peekChatThreadIndex('room-active')?.cursor).toBe('11');
+      expect(peekChatMessages('room-idle')).toBeNull();
+      expect(peekChatThreadIndex('room-idle')).toBeNull();
+
+      expect(peekCloudConversation('actor-active')?.roomId).toBe('cloud-actor-active');
+      expect(peekCloudConversation('actor-idle')).toBeNull();
+
+      const reloadedGroup = await readChatMessages('room-idle');
+      expect(reloadedGroup?.page.snapshot.room.id).toBe('room-idle');
+      const reloadedIndex = await readChatThreadIndex('room-idle');
+      expect(reloadedIndex?.cursor).toBe('22');
+      const reloadedCloud = await readCloudConversation('actor-idle');
+      expect(reloadedCloud?.roomId).toBe('cloud-actor-idle');
+    } finally {
+      releaseActiveGroup();
+      releaseActiveCloud();
+    }
+
+    expect(releaseIdleChatMessageCaches()).toBeGreaterThanOrEqual(2);
+    expect(releaseIdleCloudConversationCaches()).toBeGreaterThanOrEqual(2);
+    expect(peekChatMessages('room-active')).toBeNull();
+    expect(peekCloudConversation('actor-active')).toBeNull();
   });
 });

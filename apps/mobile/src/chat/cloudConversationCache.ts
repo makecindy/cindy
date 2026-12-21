@@ -1,5 +1,6 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { HISTORY_DISK_ITEM_BYTES, historyValueBytes } from '@/session/historyDiskStore';
+import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { clearHistoryDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from '@/session/remoteHistoryDiskCache';
 import type { ChatMessage } from './chatServerClient';
 
@@ -43,6 +44,49 @@ let pendingWriteValues = new Map<string, { value: CachedCloudConversation; autho
 let revisionCounter = 0;
 let writeToken = 0;
 const invalidated = new Set<(actorId: string) => void>();
+const retainedActors = new Map<string, number>();
+const retainedRoomIds = new Map<string, number>();
+
+export function retainCloudConversationCache(actorId: string, roomId?: string | null): () => void {
+  if (!actorId && !roomId) return () => {};
+  if (actorId) retainedActors.set(actorId, (retainedActors.get(actorId) ?? 0) + 1);
+  if (roomId) retainedRoomIds.set(roomId, (retainedRoomIds.get(roomId) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (actorId) {
+      const remaining = (retainedActors.get(actorId) ?? 1) - 1;
+      if (remaining <= 0) retainedActors.delete(actorId);
+      else retainedActors.set(actorId, remaining);
+    }
+    if (roomId) {
+      const remaining = (retainedRoomIds.get(roomId) ?? 1) - 1;
+      if (remaining <= 0) retainedRoomIds.delete(roomId);
+      else retainedRoomIds.set(roomId, remaining);
+    }
+  };
+}
+
+export function getRetainedCloudRoomIds(): ReadonlySet<string> {
+  return new Set(retainedRoomIds.keys());
+}
+
+export function releaseIdleCloudConversationCaches(): number {
+  own();
+  let evicted = 0;
+  for (const actorId of [...pages.keys()]) {
+    if (retainedActors.has(actorId) || pendingWriteValues.has(actorId) || activeReads.has(actorId)) {
+      continue;
+    }
+    pages.delete(actorId);
+    evicted += 1;
+  }
+  if (evicted > 0) pruneRevisions();
+  return evicted;
+}
+
+registerMemoryPressureReleaser('cloud-conversation-memory', releaseIdleCloudConversationCaches);
 export const __testing = {
   revisionCount: () => revisions.size,
   activeReadCount: () => activeReads.size,

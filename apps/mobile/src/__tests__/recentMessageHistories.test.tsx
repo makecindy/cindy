@@ -20,6 +20,18 @@ const trim = vi.hoisted(() => ({
   consumeTrim: vi.fn((_id: number) => true),
   remove: vi.fn(),
   release: vi.fn(() => ({ messageCacheMiBTotal: 1, evictedCount: 1 })),
+  clearImageMemoryCache: vi.fn(async () => true),
+  clearImageDiskCache: vi.fn(async () => true),
+  clearWebViewRuntimeCache: vi.fn(),
+}));
+vi.mock('expo-image', () => ({
+  Image: {
+    clearMemoryCache: trim.clearImageMemoryCache,
+    clearDiskCache: trim.clearImageDiskCache,
+  },
+}));
+vi.mock('@/session/webviewRuntimeAssets', () => ({
+  clearWebViewRuntimeCache: trim.clearWebViewRuntimeCache,
 }));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: (name: string) => name === 'CindyHistoryPressure' && trim.available ? {
@@ -117,6 +129,7 @@ vi.mock('react-native', () => ({
   },
 }));
 import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
+import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { getRecentTasks, recentTaskKey, rememberRecentTask } from '@/session/recentTasks';
@@ -191,6 +204,8 @@ describe('resident five-task message lists outside route lifetimes', () => {
     appLifecycle.currentState = 'active';
     trim.platform = 'android'; trim.available = false; trim.listener = undefined;
     trim.consumeTrim.mockReset(); trim.release.mockClear(); trim.remove.mockClear();
+    trim.clearImageMemoryCache.mockClear(); trim.clearImageDiskCache.mockClear();
+    trim.clearWebViewRuntimeCache.mockClear();
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
     companionQueries.pending = []; companionQueries.invoke.mockReset();
@@ -241,6 +256,9 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
     expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
     expect(mounts.get('b')).toBe(1);
+    expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+    expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+    expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
     releaseActive();
   });
   async function changeState(next: string) {
@@ -266,6 +284,9 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(trim.release).not.toHaveBeenCalled();
     await act(async () => { notify({ id: 2 }); notify({ id: 3 }); });
     expect(trim.release).toHaveBeenCalledTimes(1);
+    expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+    expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+    expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
     expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
     expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
     expect(unmounts).toEqual(['a']);
@@ -274,6 +295,26 @@ describe('resident five-task message lists outside route lifetimes', () => {
     notify({ id: 4 });
     expect(trim.consumeTrim).toHaveBeenCalledTimes(3);
     active();
+  });
+
+  it('runs registered memory pressure releasers and isolates failures without skipping session cache cleanup', async () => {
+    const idleReleaser = vi.fn();
+    const unregisterBroken = registerMemoryPressureReleaser('test-broken', () => {
+      throw new Error('boom');
+    });
+    const unregisterIdle = registerMemoryPressureReleaser('test-idle', idleReleaser);
+    try {
+      await show('a');
+      await act(async () => appLifecycle.warnings.forEach(listener => listener()));
+      expect(idleReleaser).toHaveBeenCalledTimes(1);
+      expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+      expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+      expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
+      expect(trim.release).toHaveBeenCalledTimes(1);
+    } finally {
+      unregisterBroken();
+      unregisterIdle();
+    }
   });
 
   it('waits for background state when native pressure arrives first and drops stale events on resume', async () => {
