@@ -292,7 +292,8 @@ struct AccountKey {
 
   func matches(in sources: [WidgetSource], accounts: [WidgetSource]) -> [(top: WidgetSource, node: WidgetSource)] {
     func occurrences(_ matches: (WidgetSource) -> Bool) -> [(top: WidgetSource, node: WidgetSource)] {
-      sources.flatMap { top in top.nodes(where: matches).map { (top: top, node: $0) } }
+      let found = sources.flatMap { top in top.nodes(where: matches).map { (top: top, node: $0) } }
+      return found.filter { $0.top.id == $0.node.id } + found.filter { $0.top.id != $0.node.id }
     }
     let direct = occurrences(identifies)
     if !direct.isEmpty { return direct }
@@ -300,7 +301,8 @@ struct AccountKey {
       let routed = occurrences { ($0.sourceId ?? $0.id) == account.id }
       if !routed.isEmpty { return routed }
     }
-    return occurrences { ($0.children ?? []).isEmpty && resembles($0) }
+    let backed = Set(accounts.map(\.id))
+    return occurrences { ($0.children ?? []).isEmpty && !backed.contains($0.sourceId ?? $0.id) && resembles($0) }
   }
 
   private func identifies(_ source: WidgetSource) -> Bool {

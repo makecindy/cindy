@@ -161,13 +161,15 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
     }
 
     private fun matches(key: AccountKey, sources: List<WidgetSource>, accounts: List<WidgetSource>): List<Pair<WidgetSource, WidgetSource>> {
-      fun occurrences(matches: (WidgetSource) -> Boolean) = sources.flatMap { top -> top.nodes(matches).map { top to it } }
+      fun occurrences(matches: (WidgetSource) -> Boolean) =
+        sources.flatMap { top -> top.nodes(matches).map { top to it } }.sortedBy { it.first.id != it.second.id }
       val resembles = { source: WidgetSource -> source.logo == key.logo && source.name == key.name }
       val identifies = { source: WidgetSource -> source.id == key.id && (source.hasStableIdentity || resembles(source)) }
       occurrences(identifies).takeIf { it.isNotEmpty() }?.let { return it }
       val account = accounts.firstOrNull(identifies) ?: accounts.firstOrNull(resembles)
       if (account != null) occurrences { (it.sourceId ?: it.id) == account.id }.takeIf { it.isNotEmpty() }?.let { return it }
-      return occurrences { it.children.isEmpty() && resembles(it) }
+      val backed = accounts.map { it.id }.toSet()
+      return occurrences { it.children.isEmpty() && (it.sourceId ?: it.id) !in backed && resembles(it) }
     }
 
     fun of(row: WidgetSource, accounts: List<WidgetSource>): AccountKey =

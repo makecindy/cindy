@@ -134,6 +134,15 @@ class WidgetDayTest {
     val renamedRoute = state(flat, listOf(source("r:daily", "Renamed", "route", ""","children":[${member("a", "alice", "codex")}]"""), member("g", "Grok", "grok")))
     assertEquals(listOf("m:g"), renamedRoute.shown(hidden = listOf(key("r:daily", "route", "Daily"))))
 
+    val lent = state(listOf(source("k", "Claude", "claude"), source("gem", "Gemini", "gemini")), listOf(
+      source("p:claude", "Anthropic", "claude", ""","children":[${member("k", "Claude", "claude")},${source("p:claude/gem", "Gemini", "gemini", ""","sourceId":"gem"""")}]"""),
+      member("gem", "Gemini", "gemini")))
+    assertEquals(listOf("m:gem", "p:claude"), lent.shown(pinned = listOf(key("gem", "gemini", "Gemini"))))
+    assertEquals(listOf("p:claude"), lent.shown(hidden = listOf(key("gem", "gemini", "Gemini"))))
+    val relabeled = state(listOf(source("bob", "bob", "codex"), source("g", "Grok", "grok")),
+      listOf(source("a:bob", "ChatGPT", "codex", ""","sourceId":"bob""""), member("g", "Grok", "grok")))
+    assertEquals(listOf("a:bob", "m:g"), relabeled.shown(hidden = listOf(key("gone", "codex", "ChatGPT"))))
+
     val treeless = state(flat, listOf(source("p:codex", "ChatGPT", "codex", ""","accountCount":2"""), member("g", "Grok", "grok")))
     assertEquals(listOf("a", "b", "g"), treeless.snapshotOrNull!!.pickerSources().map { it.id })
     assertEquals(listOf("p:codex", "m:g"), treeless.shown())
