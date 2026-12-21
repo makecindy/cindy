@@ -2569,6 +2569,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         assertHostIpcWritable();
       };
       return {
+        pendingHandoff,
         ensureQueueRestored: id => inputQueue.schedulerQueue().ensureQueueRestored(id),
         hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
         getScheduleReplyOrigins: () => scheduleReplyOrigins,

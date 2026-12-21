@@ -18028,6 +18028,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return ensured.missingModel ? { sessionId: ensured.sessionId, missingModel: true } : ensured.sessionId;
       },
       observeClearBoundary: (sessionId, clearedAtMs) => {
+        agentHandoffPending.sealClearBoundary(sessionId);
         inputCoordinator.observeClearBoundary(sessionId, clearedAtMs);
       },
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,

@@ -1,7 +1,10 @@
 import { createId } from '@paralleldrive/cuid2';
 import { and, eq, inArray } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import { resolveBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionRegistry.js';
+import { isSessionClearInProgress } from '../../maker-ipc/clearSessionBoundary.js';
 import { captureScheduleOrigins, replayScheduleOriginMoves, type ScheduleOriginRestorePorts } from './botScheduleOriginRestoreCore.js';
 import type { DbClient } from '../client/DbClient.js';
 import { runAsBackgroundDbRpc } from '../client/rpcAdmission.js';
@@ -125,6 +128,10 @@ export interface BotCanonicalRotationPorts {
     warn?(message: string, fields?: Record<string, unknown>): void;
   };
 }
+
+type NativeRotationPorts = BotCanonicalRotationPorts & {
+  pendingHandoff: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set'>;
+};
 
 export interface BotCanonicalRotationOutcome {
   botId: string;
@@ -592,7 +599,7 @@ export async function restoreRotatedBotCanonicalSessions(
 }
 
 export async function rotateOversizedBotCanonicalSessions(
-  ports: BotCanonicalRotationPorts,
+  ports: NativeRotationPorts,
 ): Promise<BotCanonicalRotationOutcome[]> {
   ports.assertCurrent();
   const now = (ports.now ?? Date.now)();
@@ -649,6 +656,10 @@ export async function rotateOversizedBotCanonicalSessions(
     try {
       const outcome = await coordinateBotCanonicalReplacement(row.sessionId, async () => {
         ports.assertCurrent();
+        if (isSessionClearInProgress(row.sessionId)) return null;
+        const generation = ports.pendingHandoff.readGeneration(row.sessionId);
+        const handoffCurrent = () => !isSessionClearInProgress(row.sessionId)
+          && ports.pendingHandoff.readGeneration(row.sessionId) === generation;
         const [current] = await ports.client.drizzle
           .select({
             id: sessions.id,
@@ -683,9 +694,11 @@ export async function rotateOversizedBotCanonicalSessions(
         });
         if (!built) return null;
         ports.assertCurrent();
+        if (!handoffCurrent()) return null;
 
         await ports.closeSession(row.sessionId);
         ports.assertCurrent();
+        if (!handoffCurrent()) return null;
 
         const { updatedAt } = await commitContextRebuildWithPorts(
           {
@@ -709,6 +722,10 @@ export async function rotateOversizedBotCanonicalSessions(
         );
         ports.assertCurrent();
 
+        const canonical = await resolveBotCanonicalSession(row.botId, ports.client);
+        ports.assertCurrent();
+        if (canonical.sessionId !== row.sessionId || !handoffCurrent()) return null;
+        ports.pendingHandoff.set(row.sessionId, built.handoff, generation);
         ports.onSessionPatched?.(row.sessionId, {
           sdkSessionId: null,
           contextTokens: 0,
@@ -750,7 +767,7 @@ export async function rotateOversizedBotCanonicalSessions(
 }
 
 export function startBotCanonicalRotationMaintenance(
-  read: () => BotCanonicalRestorePorts | null,
+  read: () => (BotCanonicalRestorePorts & NativeRotationPorts) | null,
   options?: {
     restoreInitialDelayMs?: number;
     initialDelayMs?: number;
