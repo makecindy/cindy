@@ -886,7 +886,41 @@ function RichAnswerDocument({
           )}
         </div>
       )}
+      {doc.issues > 0 && complete && <RejectedBlockSource source={source} />}
     </div>
+  );
+}
+
+function RejectedBlockSource({ source }: { source: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [feedback, setFeedback] = useState<'copied' | 'failed'>();
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(source);
+      setFeedback('copied');
+    } catch {
+      setFeedback('failed');
+    }
+  };
+  return (
+    <details onToggle={event => {
+      setOpen(event.currentTarget.open);
+      setFeedback(undefined);
+    }}>
+      <summary data-chat-copy-exclude className="rich-answer-caption">{t('richAnswer.viewSource')}</summary>
+      {open && <>
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all select-text rounded-lg bg-[var(--surface)] p-3 text-12">{source}</pre>
+        <div data-chat-copy-exclude className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="secondary" tone="quiet" compact onClick={copy}>
+            {t('richAnswer.copySource')}
+          </Button>
+          {feedback && <span className="rich-answer-caption" role="status">
+            {feedback === 'copied' ? t('chat.messageActionBar.copied') : t('richAnswer.copySourceFailed')}
+          </span>}
+        </div>
+      </>}
+    </details>
   );
 }
 

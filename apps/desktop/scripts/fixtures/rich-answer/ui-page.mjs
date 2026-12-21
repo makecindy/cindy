@@ -9,6 +9,7 @@ export default {
     'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ user: { id: "rich-fixture" } }); export const useOptionalAuthUser = () => null; export const useOptionalDataOwnerGeneration = () => 0;',
   },
   cases: {
+    recovery: { about: 'Recover rejected source without losing adjacent text', viewport: { width: 360, height: 620 } },
     range: { about: 'The track stays in place when a drag changes the digit count' },
     default: { about: 'Edit values and explicitly submit the displayed message' },
     narrow: { about: 'Controls and submitted message at 320px', viewport: { width: 320, height: 520 } },
@@ -27,6 +28,14 @@ export default {
     'side-by-side-options-narrow': { about: 'Long option and link button labels wrap inside 320px without horizontal overflow', viewport: { width: 320, height: 760 } },
   },
   async check(page, ui) {
+    if (ui.case === 'recovery') {
+      await page.locator('.rich-answer summary').click();
+      const source = page.locator('.rich-answer pre');
+      await source.waitFor();
+      assert.match(await source.textContent(), /Missing paragraph/);
+      assert.equal(await page.locator('.rich-answer').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      return;
+    }
     if (ui.case === 'range') {
       const thumb = page.getByRole('slider', { name: '进度' });
       const track = page.locator('.cindy-slider-track');
