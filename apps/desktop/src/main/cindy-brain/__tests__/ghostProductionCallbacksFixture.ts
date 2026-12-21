@@ -83,7 +83,7 @@ const productionIdentityDeps = {
   pluginCompanionHub: { onRuntimeState: () => {} },
   node: { onRuntimeState: () => {} },
   download: { onRuntimeState: () => {} },
-  pipeQueries: { onRuntimeState: () => {} },
+  pipeQueries: { onRuntimeState: () => {}, cancelMediaPreferences: () => {} },
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,

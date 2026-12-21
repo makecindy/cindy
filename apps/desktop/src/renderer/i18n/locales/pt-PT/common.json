@@ -3674,6 +3674,9 @@
         "confirmCleanupNoSize": "Limpar",
         "cleanupProtectionUnavailable": "A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Tente fazer a limpeza mais tarde.",
         "cleanupInterrupted": "Limpeza interrompida. A Cindy não conseguiu verificar que ficheiros ainda estão em utilização. Espaço libertado: {{size}}. Itens ignorados: {{skipped}}. Tente novamente mais tarde.",
+        "cleanupTmpDone": "Ficheiros temporários removidos: {{removed}}.",
+        "cleanupTmpIncomplete": "Ficheiros temporários removidos: {{removed}}. Não foi possível remover {{skipped}}. Tente novamente mais tarde.",
+        "cleanupPartial": "Espaço libertado: {{size}}. Itens não removidos: {{skipped}}. Tente novamente mais tarde.",
         "cleanupDoneToast": "{{size}} libertados",
         "cleanupFailed": "A limpeza falhou",
         "cleanupResult": "Limpeza concluída, {{size}} libertados; {{skipped}} itens foram ignorados em segurança porque o seu estado mudou",
@@ -5674,6 +5677,8 @@
         "codexResetCredits": "{{count}} créditos de reposição de limite"
       },
       "localAccount": {
+        "usePi": "Usar a sessão local do Pi",
+        "piUnavailable": "A sessão local do Pi já não está disponível. Inicie sessão com a Google.",
         "useClaude": "Iniciar sessão com Claude Code",
         "unavailable": "O Claude Code integrado ainda não está pronto. Tente novamente dentro de momentos."
       },
@@ -15750,6 +15755,7 @@
       "generate": "Criar amigo",
       "modelRequired": "Escolha um modelo disponível acima para continuar.",
       "remoteDefaultModelRequired": "Defina um modelo predefinido disponível para os amigos em {{device}} e tente novamente.",
+      "remoteModelSyncRequired": "As definições de modelo de {{device}} ainda não foram sincronizadas. Ligue a aplicação para computador e tente novamente após a sincronização.",
       "remoteCreateUnconfirmed": "A criação em {{device}} não foi confirmada. Tente novamente para abrir o mesmo amigo.",
       "modelFollowsDefault": "Segue o modelo predefinido para amigos.",
       "modelForThisBot": "Esta seleção aplica-se apenas a este amigo.",
@@ -19800,6 +19806,7 @@
       "revealImage": "Mostrar imagem na pasta",
       "revealImageSidebar": "Mostrar no explorador de ficheiros",
       "openInBrowser": "Abrir no navegador",
+      "openWithPlugin": "Abrir com {{name}}",
       "openWithApp": "Abrir com a aplicação predefinida",
       "openWithAppFailed": "Falha ao abrir",
       "saveAs": "Guardar como…",
@@ -29611,7 +29618,8 @@
       "markDone": "Marcar como resolvida",
       "markOpen": "Marcar como pendente",
       "openTask": "Abrir tarefa",
-      "recalled": "O remetente retirou esta mensagem."
+      "recalled": "O remetente retirou esta mensagem.",
+      "handleHere": "Tratar neste computador"
     },
     "note": {
       "person": "O Cindy vai tratar na tarefa de {{name}}.",
@@ -29636,7 +29644,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite automático por pessoa",
       "capValue": "{{n}} por hora",
-      "hint": "Só este computador trata as mensagens, e isso só muda quando o alterar. Pode definir o que acontece à chegada para cada pessoa."
+      "hint": "As respostas regressam automaticamente ao computador e à tarefa que enviaram a mensagem."
     },
     "mode": {
       "person": "Uma tarefa por pessoa",
@@ -29682,6 +29690,7 @@
       "request": "Enviar pedido",
       "requested": "Pedido enviado. A aguardar que a pessoa aceite",
       "already": "Já podem trocar mensagens",
+      "incoming": "A pessoa enviou um pedido. Aceite em Mensagens.",
       "self": "Este é o seu próprio código do cartão",
       "notFound": "Ninguém tem este código do cartão",
       "hint": "Envie este código a alguém. Depois do pedido, aceite em Mensagens."
