@@ -10,7 +10,7 @@ import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '.
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { withSessionRouteLocks } from '../../../../desktop/src/main/localDb/sessionRouteLock.js';
 import { migrationScope } from '../../../../desktop/src/main/task-migration/journal.js';
-import { createTaskSourceInspection, estimateTaskSource, type SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
+import { createTaskSourceInspection, estimateTaskSource, hasPersistedQueuedInput, type SourceSession } from '../../../../desktop/src/main/task-migration/sourceInspectionCore.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { Wave4Scope } from './runtimeOwners.js';
 import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
@@ -34,7 +34,7 @@ type Db = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
 type Observation = { record: PendingCopy; revision: string; members: SourceSession[]; generation: number; db: Db };
 type Offer = { session: string; generation: number; db: Db; turn: Turn };
 type Grant = { registration: object; signal: AbortSignal; assertCurrent(): void; assertBeforeCommit(): void };
-type Job = { prior: Observation; turn: Turn };
+type Job = { prior: Observation; turn: Turn; authority: TaskSettlement };
 export type TaskCopyBackground = { signal: AbortSignal; writable(): void; track(job: Promise<unknown>): void };
 
 function peerUnavailable(error: unknown) {
@@ -182,16 +182,18 @@ export function createTaskCopySource(input: {
       if (action.action !== 'estimate') observed.delete(document);
       const scope = { db: db.client, assertCurrent: check };
       const polling = action.action !== 'start' || !!action.move?.whenRunning;
+      const allowQueued = action.action === 'status' ||
+        ((action.action === 'cancel' || action.action === 'retry') && (!!waitJob || !!observation?.record.peerWait));
       const group = createTaskSourceInspection((member, allowRunning) => {
         check();
         if (!allowRunning && source.busy(member)) throw new Error('MIGRATION_TASK_RUNNING');
       }, async () => unsupported());
-      const members = await group(scope, id, polling);
+      const members = await group(scope, id, polling, allowQueued);
       check();
       if (members.length !== 1 || !path.isAbsolute(members[0].workingDir)) unsupported();
-      const recheck = async (allowRunning = polling) => {
+      const recheck = async (allowRunning = polling, recheckQueued = false) => {
         check();
-        if (!isDeepStrictEqual(members, await group(scope, id, allowRunning))) throw new Error('MIGRATION_TEAM_CHANGED');
+        if (!isDeepStrictEqual(members, await group(scope, id, allowRunning, recheckQueued))) throw new Error('MIGRATION_TEAM_CHANGED');
         check();
       };
       if (action.action === 'estimate') {
@@ -324,28 +326,31 @@ export function createTaskCopySource(input: {
       const watch = (waiting: OutgoingCopy, revision: string, turn: Turn, stop: boolean, authority: TaskSettlement) => {
         const controller = new AbortController();
         const signal = AbortSignal.any([input.background.signal, controller.signal]);
-        const valid = () => {
+        const localValid = () => {
           signal.throwIfAborted();
           input.background.writable();
           source.check();
-          authority.writable();
           journal.assertCurrent();
           if (generation !== input.holdGeneration() || db !== getCurrentDbClientSnapshot() || db.userId !== owner ||
               !isDeepStrictEqual(pins, dirs.map(directory))) denied();
         };
         const waitingStill = () => {
-          valid();
+          localValid();
           if (fileIdentity(file) !== revision || fileIdentity(file + '.bak')) denied();
+        };
+        const stopStill = () => {
+          waitingStill();
+          authority.writable();
         };
         const entry = { stop: () => controller.abort() };
         watches.set(waiting.id, entry);
         const prior = { record: waiting, revision, members, generation, db };
         const waited = withoutDeviceOperation(() => runOutsideDeviceLinkInvokeContext(async () => {
-          if (stop) await turn.stop(waitingStill);
+          if (stop) await turn.stop(stopStill);
           await turn.idle(signal, waitingStill);
           waitingStill();
           await run(null, { action: 'retry', sessionId: id }, owner,
-            { registration: prior, signal, assertCurrent: valid, assertBeforeCommit: valid }, undefined, { prior, turn });
+            { registration: prior, signal, assertCurrent: localValid, assertBeforeCommit: localValid }, undefined, { prior, turn, authority });
         }));
         input.background.track(waited.catch(() => undefined).finally(() => {
           if (watches.get(waiting.id) === entry) watches.delete(waiting.id);
@@ -438,7 +443,8 @@ export function createTaskCopySource(input: {
         const found = read();
         if (!found) return local;
         const view = snapshot(source.device, found.record, watches.has(found.record.id));
-        if (found.transferring || found.waiting) {
+        const transferring = found.transferring && !await hasPersistedQueuedInput(scope, id);
+        if (transferring || found.waiting) {
           observed.set(document, { record: found.record, revision: found.revision, members, generation, db });
           return { ...view, cancellable: true };
         }
@@ -468,11 +474,28 @@ export function createTaskCopySource(input: {
         }
         if (action.action !== 'retry' || (!waitJob && watches.has(waiting.id))) throw new Error('MIGRATION_ALREADY_STARTED');
         const member = members[0];
+        const hasNewInput = async (guard: () => void) =>
+          await taskWaitInputs(db.client, id, guard) !== waiting.peerWait?.inputs ||
+          !!source.turns?.queued(id) ||
+          await hasPersistedQueuedInput({ db: db.client, assertCurrent: guard }, id);
+        keep();
+        await source.drain();
+        if (await hasNewInput(keep)) {
+          const earlyKept = await locked(async () => {
+            keep();
+            await source.drain();
+            if (!await hasNewInput(keep)) return null;
+            return keepHere(waiting, keep, 'MIGRATION_KEPT_HERE');
+          });
+          if (earlyKept) return earlyKept;
+        }
+        waitJob?.authority.writable();
         const caps = await remoteCaps(waiting.targetDeviceId);
         check();
+        waitJob?.authority.writable();
         if (!member.providerId || !caps.acpProviders?.includes(member.providerId)) unsupported();
         if (waiting.targetProject && !caps.projects?.includes(waiting.targetProject)) throw new Error('MIGRATION_TARGET_UNKNOWN');
-        const authority = captureTaskSettlement(waiting, link);
+        const authority = waitJob?.authority ?? captureTaskSettlement(waiting, link);
         settlement = authority;
         authority.writable();
         const rearm: { turn?: Turn } = {};
@@ -480,12 +503,11 @@ export function createTaskCopySource(input: {
           const guard = () => { keep(); authority.writable(); };
           guard();
           await source.drain();
-          const inputs = await taskWaitInputs(db.client, id, guard);
-          if (inputs !== waiting.peerWait?.inputs || source.turns?.pending(id)) return keepHere(waiting, guard, 'MIGRATION_KEPT_HERE');
+          if (await hasNewInput(guard)) return keepHere(waiting, guard, 'MIGRATION_KEPT_HERE');
           if (taskWaitWitness(owner, waiting, directory(member.workingDir) ?? denied(), member.providerId) !== waiting.peerWait?.witness)
             changed();
           if (source.busy(id)) {
-            rearm.turn = source.turns?.capture(id, member.workingDir);
+            rearm.turn = waitJob && !waitJob.turn.same() ? undefined : source.turns?.capture(id, member.workingDir);
             if (!rearm.turn && waitJob) return keepHere(waiting, guard, 'MIGRATION_TASK_RUNNING');
             if (!rearm.turn) throw new Error('MIGRATION_TASK_RUNNING');
             return snapshot(source.device, waiting);
