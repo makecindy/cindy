@@ -1463,3 +1463,68 @@ it('caps 60s relay blink probes to <=12/hour, wakes once when TTL expires after 
     vi.useRealTimers();
   }
 });
+
+it('invalidates teammates cooldown when an initially null appVersion first reports a non-empty version', async () => {
+  vi.useFakeTimers();
+  try {
+    const missingTeammatesError = () =>
+      new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection 'teammates' does not exist");
+    h.devices = [host('a', true, { appVersion: null })];
+    h.invoke.mockRejectedValueOnce(missingTeammatesError()).mockResolvedValue(collection('Recovered From Null'));
+
+    const { result, rerender } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(1);
+    expect(result.current).toEqual([]);
+
+    act(() => h.status({ status: 'connecting' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    h.devices = [host('a', false, { appVersion: null, remoteControlEnabled: false })];
+    rerender();
+    h.devices = [host('a', true, { appVersion: null, remoteControlEnabled: true })];
+    rerender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(1);
+
+    h.devices = [host('a', true, { appVersion: '0.1.199', remoteControlEnabled: true })];
+    rerender();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(2);
+    expect(result.current.find((bot) => bot.deviceId === 'a')?.name).toBe('Recovered From Null');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('defers TTL cooldown wake to an already-queued notification debounce timer without duplicate list reads', async () => {
+  vi.useFakeTimers();
+  try {
+    const missingTeammatesError = () =>
+      new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection 'teammates' does not exist");
+    h.devices = [host('a', true, { appVersion: '0.1.190' })];
+    h.invoke.mockRejectedValueOnce(missingTeammatesError()).mockResolvedValue(collection('Debounced Once'));
+
+    const { result } = renderHook(useRoster);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    act(() => h.status({ status: 'connecting' }));
+    act(() => h.status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(rosterReads()).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000 - 100); });
+    act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(rosterReads()).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(rosterReads()).toBe(2);
+    expect(result.current.find((bot) => bot.deviceId === 'a')?.name).toBe('Debounced Once');
+  } finally {
+    vi.useRealTimers();
+  }
+});

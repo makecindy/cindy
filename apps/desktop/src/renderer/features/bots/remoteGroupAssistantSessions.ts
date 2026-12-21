@@ -226,6 +226,7 @@ export function useRemoteGroupAssistantSessionSync(): void {
       const timer = setTimeout(() => {
         cooldownWakeTimers.delete(deviceId);
         if (!current() || !relayAvailable || !eligibleHosts.get(deviceId)?.online || isRevoked(deviceId)) return;
+        if (timers.has(deviceId)) return;
         void refresh(deviceId);
       }, Math.max(1, Math.ceil(remainingMs)));
       cooldownWakeTimers.set(deviceId, { timer, until: targetUntil });

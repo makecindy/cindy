@@ -728,4 +728,92 @@ describe('remoteGroupAssistantSessions', () => {
       vi.useRealTimers();
     }
   });
+
+  it('invalidates bot-groups cooldown when an initially null appVersion first reports a non-empty version', async () => {
+    vi.useFakeTimers();
+    try {
+      const missingCollectionError = () =>
+        new Error(
+          `Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection '${BOT_GROUP_REMOTE_COLLECTION_ID}' does not exist`,
+        );
+      state.devices = [
+        { deviceId: 'dev-self', name: 'This Mac', online: true, isSelf: true, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.199' },
+        { deviceId: 'dev-host', name: 'Unknown Version Host', online: true, isSelf: false, controlEnabled: true, remoteControlEnabled: true, appVersion: null },
+      ];
+      state.invoke
+        .mockRejectedValueOnce(missingCollectionError())
+        .mockResolvedValue(makeGroupResponse('group-1', ['recovered-after-version']));
+
+      const { result, rerender } = renderHook(() => {
+        useRemoteGroupAssistantSessionSync();
+        return useRemoteGroupAssistantSessionKeys();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+      expect(result.current.size).toBe(0);
+
+      act(() => { state.statusHandler?.({ status: 'connecting' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      state.devices = state.devices.map((device) =>
+        device.deviceId === 'dev-host' ? { ...device, appVersion: '0.1.199' } : device,
+      );
+      rerender();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(2);
+      expect(result.current.get('group-1')).toEqual(new Set(['dev-host:recovered-after-version']));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('defers TTL cooldown wake to an already-queued notification debounce timer without duplicate list reads', async () => {
+    vi.useFakeTimers();
+    try {
+      const missingCollectionError = () =>
+        new Error(
+          `Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] remote resource collection '${BOT_GROUP_REMOTE_COLLECTION_ID}' does not exist`,
+        );
+      state.devices = [
+        { deviceId: 'dev-self', name: 'This Mac', online: true, isSelf: true, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.199' },
+        { deviceId: 'dev-host', name: 'Older Host', online: true, isSelf: false, controlEnabled: true, remoteControlEnabled: true, appVersion: '0.1.190' },
+      ];
+      state.invoke
+        .mockRejectedValueOnce(missingCollectionError())
+        .mockResolvedValue(makeGroupResponse('group-1', ['debounced-once']));
+
+      const { result } = renderHook(() => {
+        useRemoteGroupAssistantSessionSync();
+        return useRemoteGroupAssistantSessionKeys();
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      act(() => { state.statusHandler?.({ status: 'connecting' }); });
+      act(() => { state.statusHandler?.({ status: 'online' }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000 - 100); });
+      act(() => {
+        state.pushHandler?.({
+          deviceId: 'dev-host',
+          channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+          payload: null,
+        });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(state.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(state.invoke).toHaveBeenCalledTimes(2);
+      expect(result.current.get('group-1')).toEqual(new Set(['dev-host:debounced-once']));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

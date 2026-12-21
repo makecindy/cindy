@@ -262,6 +262,10 @@ export function useRemoteBotSync(): void {
       const timer = setTimeout(() => {
         cooldownWakeTimers.delete(deviceId);
         if (!current() || !relayAvailable || !eligibleHosts.get(deviceId)?.online || revokedDevicesStore.has(deviceId)) return;
+        if (timers.has(deviceId)) {
+          if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+          return;
+        }
         void refresh(deviceId, legacyDelegationHosts.has(deviceId));
       }, Math.max(1, Math.ceil(remainingMs)));
       cooldownWakeTimers.set(deviceId, { timer, until: targetUntil });

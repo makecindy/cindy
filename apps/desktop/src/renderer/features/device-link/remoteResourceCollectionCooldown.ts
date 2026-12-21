@@ -361,7 +361,10 @@ export function noteRemoteResourcePeerVersion(
   const id = deviceId.trim();
   if (!id) return false;
   const nextVersion = normalizeRemotePeerAppVersion(rawVersion);
-  if (!nextVersion) return false;
+  if (!nextVersion) {
+    if (!knownPeerVersions.has(id)) rememberPeerVersion(id, '');
+    return false;
+  }
   const prev = rememberPeerVersion(id, nextVersion);
   if (prev !== undefined && prev !== nextVersion) {
     bumpPeerEpoch(id, 'invalidate');
