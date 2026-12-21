@@ -183,6 +183,20 @@ describe('one-run automation model preferences', () => {
     expect(h.state().baseline).toBeNull();
   });
 
+  it('stops restoration when a committed recovery marker is handled', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    h.automate();
+    const recoverCommittedBinding = vi.fn(async () => true);
+    const reconcileBinding = vi.fn(async () => {});
+    const scope = createScheduledModelScope({ ...h.deps, recoverCommittedBinding, reconcileBinding });
+    await scope.restoreBeforeSend('task');
+    expect(recoverCommittedBinding).toHaveBeenCalledOnce();
+    expect(reconcileBinding).not.toHaveBeenCalled();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state().baseline).not.toBeNull();
+  });
+
   it('keeps the baseline when binding reconciliation cannot be saved', async () => {
     const h = scopeFixture();
     await h.scope.begin('task');

@@ -22,7 +22,7 @@ import {
 import { createLogger } from '../logger.js';
 import { readModelGroupsConfigForSelected } from './store.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
-import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, markModelGroupRecoveryTarget, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
+import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, clearModelGroupRecoveryTarget, isModelGroupSessionDetachedForDispatch, markModelGroupRecoveryTarget, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
@@ -412,7 +412,8 @@ export async function runModelGroupBeforeSend(
       const markedKey = binding.recoveryTargetKey;
       const markedMatchesLive = !!liveKey && !!markedKey && (markedKey === liveKey
         || (modelGroupCandidateAccountId(markedKey) === undefined
-          && modelGroupCandidateBaseKey(liveKey) === markedKey));
+          && modelGroupCandidateBaseKey(liveKey) === markedKey
+          && liveKey !== binding.pickedKey));
       if (liveKey && markedMatchesLive && !binding.alignment) {
         if (savedScheduledBaseline && row.scheduledModelBaseline) {
           if (!ports.retireScheduledBaseline) return { switched: false };
@@ -716,6 +717,10 @@ export async function runModelGroupBeforeSend(
         }
         return true;
       };
+      const clearPreparedMarker = () => {
+        if (!needsRecoveryMarker) return;
+        clearModelGroupRecoveryTarget(sessionId);
+      };
       const commitRoute = () => {
         if (routeCommitted || modelChoiceCommit) return;
         ports.assertRouteCurrent?.();
@@ -766,6 +771,7 @@ export async function runModelGroupBeforeSend(
             routeChangeAttribution,
           });
         } catch (error) {
+          clearPreparedMarker();
           if (!applyingDeferredChoice && isIpcError(error) &&
             (error.code.startsWith('MODEL_WINDOW_') || error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN')) {
             return { switched: false, stopRetry: true };
@@ -773,6 +779,7 @@ export async function runModelGroupBeforeSend(
           throw error;
         }
         if (sameRes.contextWindowConfirmationRequired || sameRes.deferred || sameRes.superseded) {
+          clearPreparedMarker();
           stopRetry = true;
         } else {
           switched = true;
@@ -790,21 +797,28 @@ export async function runModelGroupBeforeSend(
       } else {
         if (!ensureRecoveryMarker()) return { switched: false };
         const deferBootstrap = options.bootstrapAfterSwitch === true && !!ports.bootstrapSwitchedSession;
-        const crossRes = await ports.performCrossSwitch({
-          ...choiceOptions,
-          sessionId,
-          targetAgentKind: targetMakerAgent,
-          agentDeviceId: switchDecision.target.agentDeviceId,
-          model: switchDecision.target.model,
-          providerId: switchDecision.target.providerId,
-          effort: crossEffort,
-          fastMode: crossFastMode,
-          skipBootstrap: !options.bootstrapAfterSwitch || deferBootstrap,
-          routeChangeAttribution,
-          ...localRoute,
-        });
+        let crossRes: Awaited<ReturnType<RunModelGroupBeforeSendPorts['performCrossSwitch']>>;
+        try {
+          crossRes = await ports.performCrossSwitch({
+            ...choiceOptions,
+            sessionId,
+            targetAgentKind: targetMakerAgent,
+            agentDeviceId: switchDecision.target.agentDeviceId,
+            model: switchDecision.target.model,
+            providerId: switchDecision.target.providerId,
+            effort: crossEffort,
+            fastMode: crossFastMode,
+            skipBootstrap: !options.bootstrapAfterSwitch || deferBootstrap,
+            routeChangeAttribution,
+            ...localRoute,
+          });
+        } catch (error) {
+          clearPreparedMarker();
+          throw error;
+        }
         switched = crossRes.switched;
         deferredBootstrap = switched && deferBootstrap;
+        if (!switched) clearPreparedMarker();
       }
 
       if (!switched) {

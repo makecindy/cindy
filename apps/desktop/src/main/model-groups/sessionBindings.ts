@@ -364,6 +364,22 @@ export function markModelGroupRecoveryTarget(sessionId: string, targetKey: strin
   return true;
 }
 
+export function clearModelGroupRecoveryTarget(sessionId: string): boolean {
+  const file = filePath();
+  if (!file || !validSessionId(sessionId)) return false;
+  const state = readFrom(file);
+  const current = state.bindings.get(sessionId);
+  if (!current) return false;
+  if (!current.recoveryTargetKey) return true;
+  const { recoveryTargetKey: _removed, ...rest } = current;
+  const next = binding(rest);
+  if (!next) return false;
+  state.bindings.set(sessionId, next);
+  if (!writeTo(file, state)) return false;
+  notifyBindingChanged(sessionId);
+  return true;
+}
+
 export function setModelGroupAlignment(
   moves: readonly { sessionId: string; from: ModelGroupSessionBinding; alignment: ModelGroupPendingAlignment }[],
 ): boolean {

@@ -14750,6 +14750,36 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
       });
     },
+    recoverCommittedBinding: async (sessionId, _baseline, rawBaseline, profile) => {
+      const binding = peekModelGroupSessionBinding(sessionId);
+      const marked = binding?.recoveryTargetKey;
+      if (!binding || !marked) return false;
+      if (!targetMatchesPickedKey(marked, {
+        agentKind: profile.agentKind,
+        providerId: profile.providerId,
+        model: profile.model,
+        agentDeviceId: profile.agentDeviceId ?? null,
+        ...(modelGroupCandidateAccountId(marked) ? { accountId: modelGroupCandidateAccountId(marked) } : {}),
+      })) return false;
+      try {
+        const retired = await retireScheduledBaseline(sessionId, rawBaseline, {
+          agentKind: makerToDbEngineKind(profile.agentKind),
+          providerId: profile.providerId ?? '',
+          model: profile.model,
+          agentDeviceId: profile.agentDeviceId ?? null,
+        });
+        if (retired) {
+          bindModelGroupSession(sessionId, binding.selection, marked, Date.now(), {
+            ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+          });
+        }
+      } catch (error) {
+        log.warn('model group recovery marker reconcile failed', {
+          sessionId, error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return true;
+    },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
     resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,

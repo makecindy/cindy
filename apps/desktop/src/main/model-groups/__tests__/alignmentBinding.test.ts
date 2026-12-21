@@ -1825,6 +1825,33 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBeUndefined();
   });
 
+  it('discards a prepared recovery marker when the switch fails before mutation', async () => {
+    const sessionId = 'recover-marker-switch-failed';
+    prepare(sessionId);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const performCrossSwitch = vi.fn(async () => { throw new Error('EACCES'); });
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch,
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      usesLocalSubscriptionAccounts: () => true,
+      retireScheduledBaseline: vi.fn(async () => true),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBeUndefined();
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(alignment);
+  });
+
   it('does not apply the switch or retire the baseline when the recovery marker cannot be saved', async () => {
     const sessionId = 'recover-marker-unsaved';
     prepare(sessionId);
