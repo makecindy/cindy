@@ -1,9 +1,11 @@
 import {
   ProviderShareScopeChangedError,
   createProviderShareApi,
+  type ProviderShareLinkPreview,
   type ProviderShareListing,
   type ProviderShareOwned,
   type ProviderShareReceived,
+  type ProviderShareRequestState,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -12,7 +14,7 @@ import {
   onProviderShareAuthorityObservation,
   publishProviderShareAuthorityObservation,
 } from '../../../desktop/src/main/device-link/providerShareListContinuity.js';
-import { PROVIDER_SHARE_ACTIONABLE_CODES, isTransientProviderListFailure, remainingAuthorityGraceMs }
+import { PROVIDER_SHARE_ACTIONABLE_CODES, captureProviderShareMemberCommitFrom, isTransientProviderListFailure, remainingAuthorityGraceMs }
   from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import { directoryRetryDeadline, directoryThrottleMembershipOf, recordDirectoryRetryDeadline }
   from '../../../desktop/src/main/device-link/directoryThrottle.js';
@@ -45,6 +47,13 @@ export interface HostReceivedSharesDeps {
   authRealm(): Region;
   encryptedSharing(): boolean;
   sharingPolicyGeneration(): number;
+  guestPrefs?: {
+    isCredentialConsentSkipped(shareId: string, mode?: 'diagnostic'): boolean;
+    retryRemovals(): Promise<void> | void;
+  };
+  guestEvents?: {
+    settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
+  };
 }
 
 export type HostReceivedShareState = 'unavailable' | 'confirmed';
@@ -289,6 +298,14 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
     policyConfirmed: () => authority !== null && authority.key === deps.authorityOwnerKey() && samePolicy(authority.freshPolicy, policy()),
     listReceived: () => readListing(true, () => listingApi.listReceived()),
     listOwned: () => readListing(false, () => listingApi.listOwned()),
+    captureMemberCommit(memberId: string) {
+      const current = authority;
+      return captureProviderShareMemberCommitFrom(current && current.key === deps.authorityOwnerKey() ? {
+        key: OWNED_PATH + ':legacy:' + deps.endpoint(),
+        state: { lists: current.lists, providerListHealth: current.health },
+        current: () => authority === current && current.key === deps.authorityOwnerKey(),
+      } : undefined, memberId);
+    },
   };
 }
 
@@ -306,13 +323,16 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     listReceived: authority.listReceived,
     onAuthorityObservation: onProviderShareAuthorityObservation,
     crossRegion: unconfirmedCrossRegion,
-    prefs: { isCredentialConsentSkipped: () => false, retryRemovals: () => {} },
+    prefs: deps.guestPrefs
+      ? { isCredentialConsentSkipped: (shareId, mode) => deps.guestPrefs!.isCredentialConsentSkipped(shareId, mode),
+        retryRemovals: () => deps.guestPrefs!.retryRemovals() }
+      : { isCredentialConsentSkipped: () => false, retryRemovals: () => {} },
     invalidateMetadata: () => {},
     resetStandbyBackoff: () => {},
     hasGuestRoute: () => false,
   });
   return {
-    start: () => guest.startProviderShareGuest({ changed: () => {}, settled: () => {} }),
+    start: () => guest.startProviderShareGuest({ changed: () => {}, settled: (state, preview) => deps.guestEvents?.settled(state, preview) }),
     stop: guest.stopProviderShareGuest,
     refresh: guest.refreshReceivedShares,
     refreshAfterAccessFailure: guest.refreshAfterProviderShareAccessFailure,
@@ -325,6 +345,14 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     list: (options?: { retainUnavailable: true }) => !options?.retainUnavailable && unconfirmedByPolicy() ? [] : guest.getReceivedShares(options),
     accessEpoch: (shareId: string) => guest.providerShareAccessEpoch(shareId) + authority.policyEpoch(),
     onChanged: guest.onProviderShareReceivedChanged,
+    requests: {
+      notifies: () => deps.guestEvents !== undefined,
+      session: () => guest.requireSession(),
+      refresh: (reason: string) => guest.refreshReceivedShares(reason),
+      refreshAfterCurrent: (reason: string) => guest.refreshReceivedSharesAfterCurrent(reason),
+      find: (shareId: string) => unconfirmedByPolicy() ? null : guest.findReceivedShare(shareId),
+      directoryRegion: (share: ProviderShareReceived) => guest.providerShareDirectoryRegion(share),
+    },
     state(): HostReceivedShareState {
       if (unconfirmedByPolicy()) return 'unavailable';
       const snapshot = guest.getReceivedSharesSnapshot();

@@ -191,6 +191,7 @@ export function useRemoteCompanionQuery<T>(
     return { identity, binding, value: null, error: false };
   });
   const [revision, setRevision] = useState(0);
+  const [settledRevision, setSettledRevision] = useState(0);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
   const currentBinding = useRef(binding);
   currentBinding.current = binding;
@@ -368,10 +369,11 @@ export function useRemoteCompanionQuery<T>(
                 }
                 return publish(failed ? prior : (value as T), Boolean(failed));
               });
+              setSettledRevision((n) => n + 1);
             }
           })
           .catch((cause: unknown) => {
-            if (!disposed && generation === expected && currentBinding.current === binding)
+            if (!disposed && generation === expected && currentBinding.current === binding) {
               setState((previous) => ({
                 identity,
                 binding,
@@ -379,6 +381,8 @@ export function useRemoteCompanionQuery<T>(
                 error: true,
                 cause,
               }));
+              setSettledRevision((n) => n + 1);
+            }
           });
       };
       load();
@@ -462,5 +466,6 @@ export function useRemoteCompanionQuery<T>(
     online,
     hostOffline,
     refresh,
+    settledRevision,
   };
 }
