@@ -95,6 +95,18 @@ describe('Bot candidate recovery', () => {
         raw: '400 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"Account unavailable"}}',
         usageLimit: true,
       }, true, 'connection', 'connection'],
+      ...['insufficient_quota', 'rate_limit_exceeded', 'budget_exceeded', 'billing_error'].map(code => [undefined, {
+        raw: '400 ' + JSON.stringify({ error: { type: 'invalid_request_error', code, message: 'Account unavailable' } }),
+        usageLimit: code !== 'billing_error',
+      }, true, null, null] as const),
+      [undefined, {
+        raw: '400 {"type":"invalid_request_error","code":"credit_balance_exhausted","message":"Account unavailable"}',
+      }, true, null, null],
+      [400, {
+        raw: '400: {"error":{"type":"invalid_request_error","code":"insufficient_quota","message":"Account unavailable"}}',
+        usageLimit: true,
+      }, false, null, null],
+      [400, { raw: '400 {"error":{"type":"invalid_request_error","code":"invalid_value","message":"Invalid input"}}' }, false, null, null],
       [401, 'Invalid API key', true, 'connection', 'connection'],
       [502, 'Bad Gateway', true, 'transient', 'model'],
       [404, '{"code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
@@ -156,6 +168,7 @@ describe('Bot candidate recovery', () => {
         expect(errors[0].data).toMatchObject({ isTerminal: true });
         const { message, signals } = readTerminalTurnErrorSignals(errors[0], errors[0]);
         expect(signals.errorStatus).toBe(status);
+        if (status === undefined) expect(message).toBe(errorMessage);
         const quota = typeof body === 'object' && 'usageLimit' in body ? body.usageLimit : status === 429;
         expect(signals.usageLimit).toBe(quota ? true : undefined);
         expect(isBotCandidateUnavailable({ ...signals, message })).toBe(available);

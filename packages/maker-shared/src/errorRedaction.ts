@@ -497,6 +497,10 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
     code = /(?:^|[\s,{])"code"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
     type = /(?:^|[\s,{])"type"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
   }
+  return providerAccountLimitCodeFromFields(code, type);
+}
+
+export function providerAccountLimitCodeFromFields(code: unknown, type: unknown): ProviderAccountLimitCode | undefined {
   if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
   if (code === 'rate_limit_exceeded') return code;
   return type === 'insufficient_quota' ? 'insufficient_quota' : undefined;
