@@ -42,21 +42,26 @@ import {
 import { useProvidersPageApi } from './providersPageApi';
 
 type Pulls = Record<string, LocalModelPullProgress>;
+type CancellationListener = (finishedKey?: string, failedPull?: LocalModelPullProgress) => void;
 
 function createCancellations() {
   let pending: Pulls = {};
-  const listeners = new Set<(finishedKey?: string) => void>();
+  const listeners = new Set<CancellationListener>();
   return {
     snapshot: () => pending,
-    subscribe(listener: (finishedKey?: string) => void) {
+    subscribe(listener: CancellationListener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    set(key: string, pull: LocalModelPullProgress | null) {
+    begin(key: string, pull: LocalModelPullProgress) {
+      pending = { ...pending, [key]: pull };
+      for (const listener of listeners) listener();
+    },
+    finish(key: string, failed: boolean) {
+      const original = pending[key];
       pending = { ...pending };
-      if (pull) pending[key] = pull;
-      else delete pending[key];
-      for (const listener of listeners) listener(pull ? undefined : key);
+      delete pending[key];
+      for (const listener of listeners) listener(key, failed ? original : undefined);
     },
   };
 }
@@ -130,7 +135,9 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
           next[key] = item;
         }
         for (const [name, item] of Object.entries(current)) {
-          if (name === finishedKey || (!next[name] && item.phase === 'error')) next[name] = item;
+          if ((name === finishedKey && item.phase !== 'paused') || (!next[name] && item.phase === 'error')) {
+            next[name] = item;
+          }
         }
         for (const [name, revision] of updatedPulls.current) {
           if (revision <= since && !pendingPulls.current.has(name)) continue;
@@ -176,9 +183,13 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
 
   const subscribeCancellations = useCallback(
     (notify: () => void) =>
-      cancellations.subscribe((finishedKey) => {
+      cancellations.subscribe((finishedKey, failedPull) => {
         notify();
-        if (finishedKey) void refresh(finishedKey).catch(() => undefined);
+        if (!finishedKey) return;
+        if (failedPull && (failedPull.phase === 'paused' || pendingPulls.current.has(finishedKey))) {
+          setPulls((current) => current[finishedKey] ? current : { ...current, [finishedKey]: failedPull });
+        }
+        void refresh(finishedKey).catch(() => undefined);
       }),
     [cancellations, refresh],
   );
@@ -279,8 +290,9 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     const key = canonicalOllamaModelRef(name);
     const current = pulls[key];
     if (!current || cancellations.snapshot()[key]) return;
+    let failed = false;
     if (reason === 'cancel') {
-      cancellations.set(key, current);
+      cancellations.begin(key, current);
       upsertPull({ name, status: 'cancelled', phase: 'cancelled', done: true });
     }
     try {
@@ -290,9 +302,10 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         await pageApi.maker.localModelAbort(reason, name);
       }
     } catch {
+      failed = true;
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.providers.local.pullFailed'));
     } finally {
-      if (reason === 'cancel') cancellations.set(key, null);
+      if (reason === 'cancel') cancellations.finish(key, failed);
       else await refresh().catch(() => undefined);
     }
   };

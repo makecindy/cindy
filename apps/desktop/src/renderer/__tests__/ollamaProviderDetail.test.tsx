@@ -226,6 +226,35 @@ describe('Ollama cancellation', () => {
     expect(pull).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the active download when cancellation fails before the pull stops', async () => {
+    abort.mockRejectedValueOnce(new Error('offline'));
+    await mount();
+    fireEvent.click(download());
+    act(() => onProgress(progress(25)));
+    list.mockResolvedValueOnce(snapshot([progress(25)]));
+    await act(async () => { fireEvent.click(cancel()); });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('progress').textContent).toBe('25');
+    expect(cancel()).toBeTruthy();
+  });
+
+  it.each([false, true])('keeps paused downloads if discard and refresh fail (reopen %s)', async (reopen) => {
+    const removing = deferred<void>();
+    discard.mockReturnValueOnce(removing.promise);
+    list.mockResolvedValue(snapshot([{ ...progress(25, 'paused'), done: true }]));
+    await mount();
+    fireEvent.click(cancel());
+    if (reopen) {
+      cleanup();
+      await mount();
+    }
+    list.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => removing.reject(new Error('still writing')));
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.local.resumeDownload' }));
+    expect(pull).toHaveBeenCalledWith(model.libraryName);
+  });
+
   it('keeps cleanup scoped to the current account across settings navigation', async () => {
     const removing = deferred<void>();
     discard.mockReturnValueOnce(removing.promise);
@@ -247,7 +276,7 @@ describe('Ollama cancellation', () => {
     await act(async () => setDataOwnerGeneration(null));
   });
 
-  it('does not clear a newer transfer when an earlier cancellation is acknowledged', async () => {
+  it.each([false, true])('keeps newer progress after a cancellation settles (failed %s)', async (failed) => {
     const removing = deferred<void>();
     abort.mockReturnValueOnce(removing.promise);
     list.mockResolvedValueOnce(snapshot([progress(35)]));
@@ -257,7 +286,10 @@ describe('Ollama cancellation', () => {
       onProgress({ ...progress(35, 'cancelled'), done: true });
       onProgress(progress(12));
     });
-    await act(async () => removing.resolve());
+    await act(async () => {
+      if (failed) removing.reject(new Error('cleanup failed'));
+      else removing.resolve();
+    });
     expect(screen.getByTestId('progress').textContent).toBe('12');
   });
 });
