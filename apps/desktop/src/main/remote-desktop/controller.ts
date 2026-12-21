@@ -760,14 +760,14 @@ export class RemoteDesktopController {
   ): Promise<void> {
     if (this.pendingPrivacy && (!peer || peer === this.pendingPrivacy.peer)) {
       this.pendingPrivacy.cancel();
+      this.startGeneration++;
+      this.startingPeer = null;
       if (this.leases.size === 0) return Promise.resolve();
     }
     const localUserStop = reason === 'user-stop' || reason === 'privacy-exit';
     if (peer && this.active?.peer !== peer) {
-      if (localUserStop) {
+      if (localUserStop || this.startingPeer === peer || this.startQueuePeer === peer) {
         this.startGeneration++;
-        this.startingPeer = null;
-      } else if (this.startingPeer === peer) {
         this.startingPeer = null;
       }
       return Promise.resolve();
@@ -775,7 +775,7 @@ export class RemoteDesktopController {
     const cancelsStarting =
       reason !== 'takeover' &&
       reason !== 'resume-replaced' &&
-      (localUserStop || !peer || this.startingPeer === peer);
+      (localUserStop || !peer || this.startingPeer === peer || this.startQueuePeer === peer);
     if (cancelsStarting) {
       this.startGeneration++;
       if (localUserStop || !peer || this.startingPeer === peer) this.startingPeer = null;
@@ -1555,7 +1555,9 @@ export class RemoteDesktopController {
     if (request.op === 'start') {
       if (source === 'media' && (request.privacyScreenOnStart || this.privacyActive))
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      const queuedGeneration = this.startGeneration;
       const runStart = async () => {
+        if (queuedGeneration !== this.startGeneration) throw new Error('DESKTOP_DISABLED');
         const lease = request.screen
           ? await this.startScreen(peer, request)
           : await this.start(peer, request);

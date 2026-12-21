@@ -439,10 +439,10 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       return deps.requestEmbedded(peer, value, source);
     }
     if (parsed.op === 'start') {
-      return withStartGuard(peer, parsed.multiDisplay === true, async () => {
-        const token: StartToken = { peer, cancelled: false };
-        activeStarts.add(token);
-        try {
+      const token: StartToken = { peer, cancelled: false };
+      activeStarts.add(token);
+      try {
+        return await withStartGuard(peer, parsed.multiDisplay === true, async () => {
           assertStartCurrent(token);
           if (parsed.resume === true && displacedPeers.has(peer)) {
             throw new Error('DESKTOP_STOPPED');
@@ -551,10 +551,10 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
             assertStartCurrent(token);
           }
           return await startEmbedded(token, peer, value, source, 'desktop', isResume);
-        } finally {
-          activeStarts.delete(token);
-        }
-      });
+        });
+      } finally {
+        activeStarts.delete(token);
+      }
     }
     syncEmbeddedKind();
     if (deps.hasEmbeddedLease(parsed.lease) || embeddedLeases.has(parsed.lease)) {

@@ -750,4 +750,30 @@ describe('multi-display standby routing', () => {
       .map(([, req]) => (req as { lease: string }).lease);
     expect(stoppedLeases).toEqual(expect.arrayContaining([first.lease, second.lease]));
   });
+
+  it('invalidates queued multi-display starts when cancel is invoked before they run', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const entered = h.holdNextDaemonStart();
+    const first = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '1', multiDisplay: true },
+      'relay',
+    );
+    await entered;
+    const queued = h.route(
+      'viewer-a',
+      { op: 'start', displayId: '2', multiDisplay: true },
+      'relay',
+    );
+
+    h.cancel();
+    h.releaseDaemonStart();
+
+    await expect(first).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    await expect(queued).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    const startedDisplays = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'start')
+      .map(([, req]) => (req as { displayId?: string }).displayId);
+    expect(startedDisplays).toEqual(['1']);
+  });
 });

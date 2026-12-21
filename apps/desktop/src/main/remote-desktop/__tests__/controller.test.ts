@@ -3805,4 +3805,41 @@ describe('multi-display concurrent leases', () => {
     expect(stopPrivacyScreen).not.toHaveBeenCalled();
     expect(privacyEnabled).toBe(true);
   });
+
+  it('invalidates queued multi-display starts when the host stops the session', async () => {
+    const h = multiHarness(twoDisplays);
+    let releaseFirstCap!: () => void;
+    let holdFirstCap = true;
+    const baseCaps = h.deps.capabilities;
+    h.deps.capabilities = vi.fn(async () => {
+      if (holdFirstCap) {
+        holdFirstCap = false;
+        await new Promise<void>((resolve) => {
+          releaseFirstCap = resolve;
+        });
+      }
+      return baseCaps();
+    });
+
+    const first = h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+    });
+    await Promise.resolve();
+    const queued = h.controller.request('viewer', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+      control: true,
+    });
+
+    await h.controller.stop(undefined, false, 'user-stop');
+    releaseFirstCap();
+
+    await expect(first).rejects.toThrow('DESKTOP_DISABLED');
+    await expect(queued).rejects.toThrow('DESKTOP_DISABLED');
+    expect(h.controller.state).toBeNull();
+  });
 });
