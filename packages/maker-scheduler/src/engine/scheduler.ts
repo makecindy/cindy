@@ -588,6 +588,8 @@ export class Scheduler extends EventEmitter {
   private readonly getMaxConcurrentRuns?: () => number;
   private readonly maxConcurrentPrechecks: number;
   private nextExpiredPruneAt = 0;
+  private expiredPruneBarrier: Promise<void> | undefined;
+  private releaseExpiredPruneBarrier: (() => void) | undefined;
   private lastSkippedPruneAt = 0;
   private inFlightSkippedPrune = false;
   private readonly runStallMs: number;
@@ -827,6 +829,9 @@ export class Scheduler extends EventEmitter {
     this.activeSchedules.clear();
     this.lifecycleGeneration += 1;
     this.nextExpiredPruneAt = 0;
+    this.expiredPruneBarrier = undefined;
+    this.releaseExpiredPruneBarrier?.();
+    this.releaseExpiredPruneBarrier = undefined;
     this.pendingExpireWrites.clear();
     this.outstandingRequests.clear();
     this.outstandingOrphans.clear();
@@ -2178,6 +2183,7 @@ export class Scheduler extends EventEmitter {
   private async dispatchRun(id: string, options: RunNowOptions | undefined, automaticRunNow: boolean): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
     const runId = this.generateId();
     const manualAdmissionBypass = !automaticRunNow && !options?.deferToCaller;
+    while (this.expiredPruneBarrier) await this.expiredPruneBarrier;
     if (this.stopRequested) {
       if (automaticRunNow) return { runId, deferred: true };
       throw new Error(`scheduler stopped; refusing runNow (scheduleId=${id})`);
@@ -2869,6 +2875,7 @@ export class Scheduler extends EventEmitter {
   }
 
   private async serializeScheduleMutation<T>(id: string, mutation: () => Promise<T>): Promise<T> {
+    while (this.expiredPruneBarrier) await this.expiredPruneBarrier;
     const previous = this.scheduleMutationTails.get(id) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -3965,6 +3972,12 @@ export class Scheduler extends EventEmitter {
     const exclude = new Set(this.scheduleMutationTails.keys());
     for (const attempt of this.inflightAttempts.values()) exclude.add(attempt.scheduleId);
     const cutoff = now - EXPIRED_SCHEDULE_RETENTION_MS;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    this.expiredPruneBarrier = barrier;
+    this.releaseExpiredPruneBarrier = releaseBarrier;
     void this.runInBackground(async () => {
       let delay = HISTORY_PRUNE_INTERVAL_MS;
       try {
@@ -3981,6 +3994,11 @@ export class Scheduler extends EventEmitter {
         });
       } finally {
         if (generation === this.lifecycleGeneration) this.nextExpiredPruneAt = this.clock.now() + delay;
+        if (this.expiredPruneBarrier === barrier) {
+          this.expiredPruneBarrier = undefined;
+          this.releaseExpiredPruneBarrier = undefined;
+        }
+        releaseBarrier();
       }
     });
   }

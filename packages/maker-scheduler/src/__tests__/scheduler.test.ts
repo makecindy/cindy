@@ -10728,6 +10728,32 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     }
   });
 
+  it('holds edits and manual runs admitted after the snapshot until the expired cleanup settles', async () => {
+    const h = makeHarness();
+    const late = await h.scheduler.create(baseInput);
+    await h.storage.update(late.id, { status: 'expired', nextFireAt: undefined });
+    const pending = Promise.withResolvers<string[]>();
+    const prune = vi.fn<NonNullable<ScheduleStorage['pruneExpiredSchedules']>>().mockReturnValue(pending.promise);
+    h.storage.pruneExpiredSchedules = prune;
+    await h.scheduler.start();
+    try {
+      await h.scheduler.tick();
+      expect(prune).toHaveBeenCalledTimes(1);
+      const get = vi.spyOn(h.storage, 'get');
+      const edit = h.scheduler.update(late.id, { name: 'Edited' });
+      const run = h.scheduler.runNow(late.id);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(get).not.toHaveBeenCalled();
+      expect(h.storage.runs.size).toBe(0);
+      pending.resolve([]);
+      await Promise.all([edit, run]);
+      expect(get).toHaveBeenCalled();
+    } finally {
+      pending.resolve([]);
+      await h.scheduler.stop();
+    }
+  });
+
   it('drains expired history in bounded batches without overlapping or publishing after shutdown', async () => {
     const h = makeHarness();
     const now = Date.UTC(2026, 11, 21);
