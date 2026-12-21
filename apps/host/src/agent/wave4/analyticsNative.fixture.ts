@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { join } from 'node:path';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { createHostIpcDocumentPolicy, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcDocumentPolicy, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../../desktop/src/main/host-ipc-proxy.js';
-import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
+import { createHostWindowRoles, nativeWindowPublicKey, nativeWindowPublicKeySpki } from '../../../../desktop/src/main/hostWindowRoleCore.js';
 import { createAnalyticsTransfer } from '../../../../desktop/src/main/product-token-usage/analyticsTransferCore.js';
 import { createAnalyticsPreferenceStore } from '../../../../desktop/src/main/analyticsPreferenceStoreCore.js';
 import { ANALYTICS_PREFERENCES_IPC as entries } from '../../../../../packages/maker-shared/src/hostIpcEntries/analytics.js';
@@ -13,13 +13,13 @@ import { ANALYTICS_PREFERENCES_IPC as entries } from '../../../../../packages/ma
 async function start() {
   const config = once(process, 'message');
   process.send!({ pid: process.pid, key: nativeWindowPublicKey.export({ type: 'spki', format: 'pem' }) });
-  const [{ base, owner, token, instanceId, profile }] = await config as [{
-    base: string; token: string; instanceId: string; profile: string; owner: HostIpcOwnerStamp;
+  const [{ base, owner, token, instanceId, profile, reporting }] = await config as [{
+    base: string; token: string; instanceId: string; profile: string; reporting: boolean; owner: HostIpcOwnerStamp;
   }];
   const store = createAnalyticsPreferenceStore(() => join(profile, 'analytics-settings.json'), console);
   let mode = '', apply: object | undefined, sends = 0, armed = 0, published = 0;
   const bridge = createAnalyticsTransfer({
-    account: () => owner.dataOwnerId, eligible: () => true,
+    account: () => owner.dataOwnerId, eligible: () => reporting,
     async drain() {
       armed = 0;
       if (mode === 'failed') throw new Error('Drain failed');
@@ -54,6 +54,7 @@ async function start() {
   const stream = { instance: instanceId, owner, id: randomUUID(), signal: lifetime.signal };
   const headers = {
     authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': stream.id,
+    [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki,
     'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
   };
   const ready = Promise.withResolvers<void>();
@@ -135,7 +136,7 @@ async function start() {
   const key = setEntry.channel;
   process.on('message', async (op: string) => {
     mode = op;
-    let ok = true;
+    let reason: string | undefined;
     try {
       if (op === 'quit') {
         await bridge.close();
@@ -157,9 +158,9 @@ async function start() {
       }
     } catch (error) {
       if (error instanceof assert.AssertionError) throw error;
-      ok = false;
+      reason = error instanceof Error ? error.message : String(error);
     }
-    process.send!({ ok, armed, sends, published });
+    process.send!({ ok: reason === undefined, armed, sends, published, ...(reason && { reason }) });
   });
   process.send!('ready');
 }
