@@ -10742,7 +10742,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       const get = vi.spyOn(h.storage, 'get');
       const edit = h.scheduler.update(late.id, { name: 'Edited' });
       const run = h.scheduler.runNow(late.id);
-      await new Promise(resolve => setTimeout(resolve, 20));
+      for (let i = 0; i < 20; i++) await Promise.resolve();
       expect(get).not.toHaveBeenCalled();
       expect(h.storage.runs.size).toBe(0);
       pending.resolve([]);

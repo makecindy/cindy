@@ -589,7 +589,6 @@ export class Scheduler extends EventEmitter {
   private readonly maxConcurrentPrechecks: number;
   private nextExpiredPruneAt = 0;
   private expiredPruneBarrier: Promise<void> | undefined;
-  private releaseExpiredPruneBarrier: (() => void) | undefined;
   private lastSkippedPruneAt = 0;
   private inFlightSkippedPrune = false;
   private readonly runStallMs: number;
@@ -829,9 +828,6 @@ export class Scheduler extends EventEmitter {
     this.activeSchedules.clear();
     this.lifecycleGeneration += 1;
     this.nextExpiredPruneAt = 0;
-    this.expiredPruneBarrier = undefined;
-    this.releaseExpiredPruneBarrier?.();
-    this.releaseExpiredPruneBarrier = undefined;
     this.pendingExpireWrites.clear();
     this.outstandingRequests.clear();
     this.outstandingOrphans.clear();
@@ -3977,7 +3973,6 @@ export class Scheduler extends EventEmitter {
       releaseBarrier = resolve;
     });
     this.expiredPruneBarrier = barrier;
-    this.releaseExpiredPruneBarrier = releaseBarrier;
     void this.runInBackground(async () => {
       let delay = HISTORY_PRUNE_INTERVAL_MS;
       try {
@@ -3994,10 +3989,7 @@ export class Scheduler extends EventEmitter {
         });
       } finally {
         if (generation === this.lifecycleGeneration) this.nextExpiredPruneAt = this.clock.now() + delay;
-        if (this.expiredPruneBarrier === barrier) {
-          this.expiredPruneBarrier = undefined;
-          this.releaseExpiredPruneBarrier = undefined;
-        }
+        if (this.expiredPruneBarrier === barrier) this.expiredPruneBarrier = undefined;
         releaseBarrier();
       }
     });
