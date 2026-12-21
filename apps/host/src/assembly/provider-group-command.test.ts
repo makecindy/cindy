@@ -335,9 +335,19 @@ test('a Desktop process holding the subscription writer keeps fast policy writes
 test('the provider group command assembly stays dormant until the cutover package', () => {
   assert.equal(HOST_IPC_ENTRIES.some(item => item.channel === PROVIDER_GROUP_COMMAND_CHANNEL), false);
   const hostSrc = path.join(import.meta.dirname, '..');
+  const dormant = [
+    path.join('assembly', 'provider-group-command.ts'),
+    path.join('assembly', 'wiring', 'provider-group.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts'),
+  ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
-    .filter(file => file !== path.join('assembly', 'provider-group-command.ts'))
-    .filter(file => /provider-group-command(\.[jt]s)?['"]|createHostProviderGroupCommand/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+    .filter(file => !dormant.includes(file))
+    .filter(file => {
+      const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+      const wiringDir = path.dirname(file) === path.join('assembly', 'wiring');
+      return /provider-group-command(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|hostRuntimeCore(\.[jt]s)?['"]/.test(text)
+        || /wiring\/provider-group(\.[jt]s)?['"]/.test(text) || (wiringDir && /['"]\.\/provider-group(\.[jt]s)?['"]/.test(text));
+    });
   assert.deepEqual(users, []);
 });
