@@ -125,6 +125,7 @@ export default function OnboardingScreen() {
   );
 
   const startDemo = useCallback(() => {
+    if (activePageRef.current >= pages.length - 1) return;
     stopDemo();
     setDemoPlaying(true);
     let next = activePageRef.current;
@@ -163,7 +164,12 @@ export default function OnboardingScreen() {
           translateX.stopAnimation();
         },
         onPanResponderMove: (_, gesture) => {
-          translateX.setValue(-activePageRef.current * width + gesture.dx);
+          const minTranslateX = -(pages.length - 1) * width;
+          const requestedTranslateX =
+            -activePageRef.current * width + gesture.dx;
+          translateX.setValue(
+            Math.max(minTranslateX, Math.min(0, requestedTranslateX)),
+          );
         },
         onPanResponderRelease: (_, gesture) => {
           const threshold = width * 0.18;
