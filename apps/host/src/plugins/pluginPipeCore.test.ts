@@ -43,6 +43,11 @@ import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import { createHostPluginOneshotTextPorts } from '../assembly/plugin-oneshot-text.js';
 import type { HostPluginOneshotAgent } from './pluginOneshotTextCore.js';
+import {
+  setPluginEventSink,
+  setPluginEventSubscriptions,
+} from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
+import { HOST_ROUTINE_EVENTS_NOT_READY } from './pluginRoutineEventsCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
@@ -167,6 +172,8 @@ async function createRuntimeFixture(
     oneshot?: HostPluginOneshotAgent['requestUtilityText'];
     pickPlatform?: HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>;
     workspace?: boolean;
+    routineEvents?: boolean;
+    onDemand?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -217,7 +224,7 @@ async function createRuntimeFixture(
     kind: 'chip',
     version: '1.0.0',
     entry: 'main.js',
-    launch: 'resident',
+    launch: opts.onDemand ? 'on-demand' : 'resident',
     card: {},
     mail: true,
     notify: true,
@@ -232,6 +239,7 @@ async function createRuntimeFixture(
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
     ...(opts.pickPlatform ? { pick: true } : {}),
     ...(opts.workspace ? { workspace: true } : {}),
+    ...(opts.routineEvents ? { routineEvents: { events: [{ type: 'ticket.created', name: 'New ticket', fields: ['queue'] }] } } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
   const installed = await manager.install(archive, {
@@ -2246,4 +2254,42 @@ test('a hold during the pick dialog records nothing, and disabling the plugin ne
   assert.equal(signals[1]!.aborted, true, 'the Desktop request is cancelled when the plugin is retired');
   assert.equal((await abandoned).ok, false);
   assert.equal(isGhostPickedDir(f.id, target), false);
+});
+
+test('plugin routine events go through the page pipe to the shared event intake and stop while the profile is held', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { routineEvents: true, onDemand: true });
+  await f.runtime.reconcile();
+  assert.equal(browser.pages.length, 0, 'an on-demand plugin is not started before a routine needs it');
+  const loaded = browser.waitForPage(1);
+  setPluginEventSubscriptions(new Map([[f.id, [{ events: ['ticket.created'] }]]]));
+  t.after(() => setPluginEventSubscriptions(new Map()));
+  const page = await loaded;
+  const send = (payload: Record<string, unknown>) =>
+    page.send('send', { type: 'routine-request', ...payload }) as Promise<Record<string, unknown>>;
+  const publish = (id: string) => send({ action: 'publish', event: { id, type: 'ticket.created', occurredAt: 1, data: { queue: 'billing' } } });
+
+  assert.deepEqual(await send({ action: 'subscriptions' }), { ok: true, subscriptions: [{ events: ['ticket.created'] }] });
+  assert.deepEqual(await publish('evt-0'), { ok: false, message: HOST_ROUTINE_EVENTS_NOT_READY });
+  const seen: Array<[string, unknown]> = [];
+  const release = setPluginEventSink(async (plugin, event) => {
+    seen.push([plugin, event]);
+    return { accepted: 1, duplicate: false };
+  });
+  t.after(release);
+  assert.deepEqual(await publish('evt-1'), { ok: true, accepted: 1, duplicate: false });
+  assert.deepEqual(seen, [[f.id, { id: 'evt-1', type: 'ticket.created', occurredAt: 1, data: { queue: 'billing' } }]]);
+
+  const narrowed = [{ events: ['ticket.created'], filters: [{ field: 'queue', operator: 'equals' as const, value: 'billing' }] }];
+  setPluginEventSubscriptions(new Map([[f.id, narrowed]]));
+  await waitFor(() => browser.delivered.some(message => message.type === 'routine-subscriptions'), 'subscriptions pushed to the plugin');
+  assert.deepEqual(await send({ action: 'subscriptions' }), { ok: true, subscriptions: narrowed });
+
+  f.setHeld(true);
+  const held = await publish('evt-2');
+  assert.equal(held.ok, false);
+  assert.equal(seen.length, 1, 'a held profile takes no plugin event');
+  f.setHeld(false);
+  assert.deepEqual(await publish('evt-2'), { ok: true, accepted: 1, duplicate: false });
+  assert.equal(seen.length, 2);
 });
