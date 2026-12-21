@@ -18068,7 +18068,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onPeerInboxChanged: () => peerInboxHolder.noteChanged(),
     onAccountChangesResumed: (missed) => {
       desktopProviderUseResumed(missed);
-      if (missed) peerInboxHolder.noteChanged();
+      peerInboxHolder.noteChanged();
     },
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
