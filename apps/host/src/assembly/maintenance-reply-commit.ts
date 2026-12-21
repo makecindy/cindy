@@ -1,6 +1,6 @@
-import type { HostMaintenanceBridge } from '../../agent/wave4/hostMaintenanceBootstrapCore.js';
-import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
-import type { SharedWiringServices } from './services.js';
+import type { HostMaintenanceBridge } from '../agent/wave4/hostMaintenanceBootstrapCore.js';
+import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
+import type { SharedWiringServices } from './wiring/services.js';
 
 export type MaintenanceReplyCommitPorts = Pick<SharedWiringServices, 'hostWriteRefusal' | 'taskWriteAdmission'> & {
   readonly maintenanceBridge?: HostMaintenanceBridge;

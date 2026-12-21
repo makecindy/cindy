@@ -31,7 +31,7 @@ import { createWorkspaceMigrationWriteCoordinator } from '../../agent/wave4/work
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { WorkspaceMaintenancePickersPort } from '../workspace-maintenance-pickers.js';
 import type { WorkspaceMaintenanceWritesPort } from '../workspace-maintenance-writes.js';
-import { armMaintenanceReplyCommit } from './maintenance-reply-commit.js';
+import { armMaintenanceReplyCommit } from '../maintenance-reply-commit.js';
 import type { SharedWiringServices } from './services.js';
 
 export type WorkspaceMaintenanceServices = Pick<

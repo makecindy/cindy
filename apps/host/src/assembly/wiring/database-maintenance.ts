@@ -12,7 +12,7 @@ import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { MaintenanceDrain } from '../../maintenance-drain.js';
 import { ownerDatabasePath } from '../../profile-path.mjs';
 import { createDatabaseMaintenanceConfirm } from '../database-scan.js';
-import { armMaintenanceReplyCommit } from './maintenance-reply-commit.js';
+import { armMaintenanceReplyCommit } from '../maintenance-reply-commit.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface DatabaseMaintenanceSupervision {
