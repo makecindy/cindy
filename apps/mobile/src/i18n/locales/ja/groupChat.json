@@ -789,6 +789,8 @@
     "joinRequestApprove": "承認",
     "joinRequestReject": "拒否",
     "joinRequestRejectAndBan": "拒否してブロック",
+    "joinRequestBanConfirmTitle": "{{name}} の参加リクエストを拒否してブロックしますか？",
+    "joinRequestBanConfirmMessage": "リクエストは拒否され、どの招待リンクや公開リンクからもこのグループには参加できなくなります。",
     "joinScope": "参加可能な範囲",
     "joinScopeAny": "誰でも参加可能",
     "joinScopeOrgOnly": "組織メンバーのみ",

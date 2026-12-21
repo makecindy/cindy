@@ -799,6 +799,8 @@
     "joinRequestApprove": "Aprobar",
     "joinRequestReject": "Rechazar",
     "joinRequestRejectAndBan": "Rechazar y bloquear",
+    "joinRequestBanConfirmTitle": "¿Rechazar y bloquear a {{name}}?",
+    "joinRequestBanConfirmMessage": "Su solicitud se rechazará y no podrá unirse a este grupo de nuevo, ni siquiera por un enlace de invitación o un enlace público.",
     "joinScope": "Quién puede unirse",
     "joinScopeAny": "Cualquiera",
     "joinScopeOrgOnly": "Solo miembros de la organización",

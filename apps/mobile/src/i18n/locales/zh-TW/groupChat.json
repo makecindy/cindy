@@ -789,6 +789,8 @@
     "joinRequestApprove": "同意",
     "joinRequestReject": "拒絕",
     "joinRequestRejectAndBan": "拒絕並封鎖",
+    "joinRequestBanConfirmTitle": "拒絕並封鎖 {{name}}？",
+    "joinRequestBanConfirmMessage": "該申請會被拒絕，對方也會被封鎖，之後無法再透過任何邀請連結或公開連結加入本群組。",
     "joinScope": "可加入範圍",
     "joinScopeAny": "所有人皆可加入",
     "joinScopeOrgOnly": "僅限本組織成員",

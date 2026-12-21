@@ -789,6 +789,8 @@
     "joinRequestApprove": "Approve",
     "joinRequestReject": "Decline",
     "joinRequestRejectAndBan": "Decline & ban",
+    "joinRequestBanConfirmTitle": "Decline & ban {{name}}?",
+    "joinRequestBanConfirmMessage": "Their request will be declined and they will no longer be able to join this group through any invite link or public link.",
     "joinScope": "Who can join",
     "joinScopeAny": "Anyone",
     "joinScopeOrgOnly": "Organization members only",

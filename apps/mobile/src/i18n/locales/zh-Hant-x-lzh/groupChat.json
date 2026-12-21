@@ -789,6 +789,8 @@
     "joinRequestApprove": "准入",
     "joinRequestReject": "謝絕",
     "joinRequestRejectAndBan": "絕且禁入",
+    "joinRequestBanConfirmTitle": "絕 {{name}} 之請且禁其入群乎？",
+    "joinRequestBanConfirmMessage": "其呈請將謝絕，其人亦將禁入此群，日後不得復憑邀鏈或公開鏈申請或加入。",
     "joinScope": "可入之界",
     "joinScopeAny": "眾人皆可入",
     "joinScopeOrgOnly": "唯本組織成員",

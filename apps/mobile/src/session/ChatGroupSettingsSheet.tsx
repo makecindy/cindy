@@ -790,6 +790,9 @@ function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
     setDecidingId(request.id);
     setErrorValue(null);
     try {
+      if (decision === 'reject_and_ban' && (!await showConfirm({ title: k('joinRequestBanConfirmTitle', { name: request.displayName }),
+        message: k('joinRequestBanConfirmMessage'), cancelLabel: t('devices.common.cancel'), confirmLabel: k('joinRequestRejectAndBan'), destructive: true })
+        || !mounted.current)) return;
       await decide(request.id, decision);
       if (mounted.current) setRequests(current => current.filter(item => item.id !== request.id));
     } catch (err) {
@@ -1070,8 +1073,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   error: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.md },
   requestRow: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md, gap: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   requestActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: spacing.sm, paddingTop: spacing.xs },
-  requestSecondaryBtn: { minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
+  requestSecondaryBtn: { minHeight: 44, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
   requestSecondaryText: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
-  requestPrimaryBtn: { minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.cta, alignItems: 'center', justifyContent: 'center' },
+  requestPrimaryBtn: { minHeight: 44, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.cta, alignItems: 'center', justifyContent: 'center' },
   requestPrimaryText: { color: colors.ctaText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
 });

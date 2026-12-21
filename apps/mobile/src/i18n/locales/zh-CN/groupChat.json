@@ -789,6 +789,8 @@
     "joinRequestApprove": "同意",
     "joinRequestReject": "拒绝",
     "joinRequestRejectAndBan": "拒绝并拉黑",
+    "joinRequestBanConfirmTitle": "拒绝并拉黑 {{name}}？",
+    "joinRequestBanConfirmMessage": "该申请会被拒绝，对方也会被拉黑，之后无法再通过任何邀请链接或公开链接加入本群。",
     "joinScope": "可加入范围",
     "joinScopeAny": "所有人可加入",
     "joinScopeOrgOnly": "仅本组织成员",

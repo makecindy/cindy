@@ -789,6 +789,8 @@
     "joinRequestApprove": "승인",
     "joinRequestReject": "거절",
     "joinRequestRejectAndBan": "거절 및 차단",
+    "joinRequestBanConfirmTitle": "{{name}}의 참여 요청을 거절하고 차단할까요?",
+    "joinRequestBanConfirmMessage": "요청이 거절되며, 이후 어떤 초대 링크나 공개 링크로도 이 그룹에 다시 참여할 수 없습니다.",
     "joinScope": "참여 허용 범위",
     "joinScopeAny": "누구나 참여 가능",
     "joinScopeOrgOnly": "조직 구성원만",

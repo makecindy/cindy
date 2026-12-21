@@ -789,6 +789,8 @@
     "joinRequestApprove": "Setujui",
     "joinRequestReject": "Tolak",
     "joinRequestRejectAndBan": "Tolak & blokir",
+    "joinRequestBanConfirmTitle": "Tolak & blokir {{name}}?",
+    "joinRequestBanConfirmMessage": "Permintaannya akan ditolak dan orang itu tidak bisa bergabung lagi ke grup ini lewat tautan undangan atau publik mana pun.",
     "joinScope": "Siapa yang dapat bergabung",
     "joinScopeAny": "Siapa saja",
     "joinScopeOrgOnly": "Khusus anggota organisasi",

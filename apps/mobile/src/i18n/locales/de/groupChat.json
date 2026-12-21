@@ -789,6 +789,8 @@
     "joinRequestApprove": "Genehmigen",
     "joinRequestReject": "Ablehnen",
     "joinRequestRejectAndBan": "Ablehnen & sperren",
+    "joinRequestBanConfirmTitle": "{{name}} ablehnen & sperren?",
+    "joinRequestBanConfirmMessage": "Die Beitrittsanfrage wird abgelehnt und die Person kann dieser Gruppe über keinen Link mehr beitreten.",
     "joinScope": "Wer beitreten darf",
     "joinScopeAny": "Alle",
     "joinScopeOrgOnly": "Nur Organisationsmitglieder",
