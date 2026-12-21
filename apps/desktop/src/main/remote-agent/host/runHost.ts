@@ -820,10 +820,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return path.join(archiveScopePath(scope), `${archiveEpoch}.${randomUUID()}`);
   }
   const limitDeviceOf = (controller: string) => parseProviderSharePeer(controller)?.deviceId ?? controller;
-  function usageByDevice(exclude?: Run): Map<string, number> {
+  function usageByDevice(exclude?: Run, ownerOnly = false): Map<string, number> {
     const counts = new Map<string, number>();
     for (const run of runs.values()) {
-      if (run === exclude) continue;
+      if (run === exclude || (ownerOnly && run.trust !== 'owner')) continue;
       if (run.closedAt !== undefined && !startingRuns.has(run)) continue;
       const device = limitDeviceOf(run.controller);
       counts.set(device, (counts.get(device) ?? 0) + 1);
@@ -832,11 +832,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   function runCapacityLimit(controller: string, exclude?: Run): 'DEVICE_LIMIT' | 'TOTAL_LIMIT' | undefined {
     const limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS;
-    const counts = usageByDevice(exclude);
-    if ((counts.get(limitDeviceOf(controller)) ?? 0) >= limits.perDevice) {
+    const owner = trustOf(controller) === 'owner';
+    const counts = owner ? usageByDevice(exclude, true) : usageByDevice(exclude);
+    const perDevice = owner ? (limits.ownerPerDevice ?? limits.perDevice) : limits.perDevice;
+    const total = owner ? (limits.ownerTotal ?? limits.total) : limits.total;
+    if ((counts.get(limitDeviceOf(controller)) ?? 0) >= perDevice) {
       return 'DEVICE_LIMIT';
     }
-    if ([...counts.values()].reduce((sum, count) => sum + count, 0) >= limits.total) {
+    if ([...counts.values()].reduce((sum, count) => sum + count, 0) >= total) {
       return 'TOTAL_LIMIT';
     }
   }
