@@ -114,3 +114,16 @@ it('requires a matching signal and validated relative frames without accepting p
   expect(result.stack!.length).toBeLessThanOrEqual(1200);
   expect(result.stack!.endsWith(')')).toBe(true);
 });
+
+it('preserves app, graphics and WebView modules without allowing arbitrary library suffixes', () => {
+  const modules = ['appmodules', 'expo-modules-core', 'GLESv3', 'vulkan', 'gui', 'ui', 'monochrome',
+    'monochrome_64', 'monochrome_64_32', 'webviewchromium', 'hermesvm', 'reactnative', 'reanimated', 'worklets'];
+  const stack = ['native-fault: tid=10 signal=11 code=1',
+    ...modules.map((name, index) => '#' + index + ' pc a lib' + name + '.so (BuildId: -)')].join('\n');
+  const extra = '\n#15 pc b libmonochrome_private.so (BuildId: -)\n#16 pc c libexpo-modules-private.so (BuildId: -)';
+  expect(crashEvidence('native_crash', stack + extra)).toEqual({ stack, kind: 'native_frames' });
+  expect(crashEvidence('signaled', 'native-trace: invalid\n' + stack, undefined, 11)).toEqual({
+    stack: undefined, kind: 'native_trace_invalid',
+  });
+  expect(crashEvidence('native_crash', 'native-trace: private').kind).toBe('unavailable');
+});

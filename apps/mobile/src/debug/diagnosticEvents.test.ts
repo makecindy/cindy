@@ -144,6 +144,9 @@ describe("local diagnostic privacy boundary", () => {
     const record = { reason: "signaled", status: 11, trace: trace + "\nprivate" };
     const event = projectDiagnostic(["native crash", record], 40);
     expect(event?.fields.trace).toBe(trace);
+    const failure = projectDiagnostic(["native crash", { ...record, trace: "native-trace: failed\nprivate" }], 40);
+    expect(failure?.fields.trace).toBe("native-trace: failed");
+    expect(restoreDiagnosticEvents([failure])).toEqual([failure]);
     expect(restoreDiagnosticEvents([event])).toEqual([event]);
     expect(projectDiagnostic(["native crash", { ...record, status: 9 }], 40)?.fields.trace).toBeUndefined();
   });

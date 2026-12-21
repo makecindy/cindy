@@ -1,91 +1,180 @@
 package app.cindy.crashdiagnostics
 
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+
 internal object NativeTombstone {
   private val buildId = Regex("(?:[a-fA-F0-9]{2}){4,64}")
-  private val library = Regex("""lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[\w.-]{0,48}\.so|lib(?:c|art|android_runtime|log|utils|c\+\+_shared|hwui|GLESv2|EGL|binder|m|dl)\.so""")
+  private val library = Regex("""lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[\w.-]{0,48}\.so|lib(?:appmodules|expo-modules-(?:core|jsi|v2|worklets)|expo-updates|gesturehandler|rnscreens|c|art|android_runtime|log|utils|c\+\+_shared|hwui|GLESv[23]|EGL|binder|m|dl|vulkan|gui|ui|webviewchromium|monochrome(?:_64|_32|_64_32|_32_64|_trichrome)?|skia|android|nativewindow|surfaceflinger|renderengine)\.so""")
 
   fun shouldRead(reason: Int, status: Int) =
     reason == CrashDiagnosticsLogic.EXIT_REASON_CRASH_NATIVE ||
       (reason == CrashDiagnosticsLogic.EXIT_REASON_SIGNALED && status == 11)
 
-  fun parse(bytes: ByteArray, pid: Int, expectedSignal: Int?): String? = try {
-    val root = Message(bytes, 0, bytes.size)
-    val tid = root.number(6)
-    val signal = root.child(10)
-    val number = signal?.number(1)
-    if (pid <= 0 || root.number(5) != pid.toLong() || tid !in 1L..Int.MAX_VALUE ||
-      number == null || number !in 1L..64L || (expectedSignal != null && number != expectedSignal.toLong())) {
-      null
-    } else {
-      val entry = root.children(16).firstOrNull { it.number(1) == tid }
-      val thread = entry?.child(2)
-      if (thread == null || thread.number(1) != tid) null else {
-        val frames = thread.children(4).take(CrashDiagnosticsLogic.MAX_STACK_FRAMES)
-          .mapIndexedNotNull { index, frame -> formatFrame(index, frame) }.toList()
-        if (frames.isEmpty()) null else
-          "native-fault: tid=$tid signal=$number code=${signal.number(3).toInt()}\n" + frames.joinToString("\n")
+  fun read(pid: Int, expectedSignal: Int?, open: () -> InputStream?): String {
+    val snapshot = Snapshot()
+    val failure = try {
+      fun scan() = open()?.buffered()?.use { snapshot.scan(Wire(it)) } ?: false
+      if (!scan()) return "native-trace: missing"
+      if (snapshot.needsReplay && snapshot.frames == null && snapshot.tid > 0) scan()
+      when {
+        snapshot.pid != pid.toLong() || pid <= 0 || snapshot.tid !in 1L..Int.MAX_VALUE ||
+          snapshot.signal !in 1L..64L -> "invalid"
+        expectedSignal != null && snapshot.signal != expectedSignal.toLong() -> "mismatch"
+        snapshot.frames.isNullOrEmpty() -> "no_frames"
+        else -> return snapshot.summary()
       }
+    } catch (_: EOFException) {
+      "truncated"
+    } catch (_: IllegalArgumentException) {
+      "invalid"
+    } catch (_: IOException) {
+      "failed"
+    } catch (_: RuntimeException) {
+      "failed"
     }
-  } catch (_: IllegalArgumentException) {
-    null
+    val marker = "native-trace: $failure"
+    if (expectedSignal != null || failure == "failed" || snapshot.pid != 0L && snapshot.pid != pid.toLong()) return marker
+    val prefix = AnrReader.read(CrashDiagnosticsLogic.MAX_TRACE_BYTES, open).bytes ?: return marker
+    val tokens = CrashDiagnosticsLogic.extractNativeBinaryTokens(prefix) ?: return marker
+    return "$marker\n$tokens"
   }
 
-  private fun formatFrame(index: Int, frame: Message): String? {
-    val pc = frame.number(1)
-    if (pc <= 0L) return null
-    val name = frame.text(6, 1024).substringAfterLast('/').substringAfterLast('!')
-    val module = name.takeIf { library.matches(it) } ?: "unknown"
-    val id = frame.text(8, 128).takeIf { buildId.matches(it) }?.lowercase() ?: "-"
-    if (module == "unknown" && id == "-") return null
-    return "#$index pc ${pc.toString(16)} $module (BuildId: $id)"
-  }
+  private class Snapshot {
+    var pid = 0L
+    var tid = 0L
+    var signal = 0L
+    var code = 0
+    var frames: List<String>? = null
+    var needsReplay = false
 
-  private class Message(val bytes: ByteArray, val start: Int, val end: Int) {
-    private class Cursor(val bytes: ByteArray, var position: Int, val end: Int) {
-      fun varint(): Long {
-        var value = 0L
-        for (shift in 0..63 step 7) {
-          require(position < end)
-          val byte = bytes[position++].toInt() and 255
-          require(shift != 63 || byte <= 1)
-          value = value or ((byte and 127).toLong() shl shift)
-          if (byte < 128) return value
+    fun summary() = "native-fault: tid=$tid signal=$signal code=$code\n" + frames!!.joinToString("\n")
+
+    fun scan(wire: Wire): Boolean {
+      wire.fields(Long.MAX_VALUE) { tag, value ->
+        when (tag) {
+          40 -> pid = value
+          48 -> tid = value
+          82 -> wire.fields(value) { key, number ->
+            when (key) {
+              8 -> signal = number
+              24 -> code = number.toInt()
+            }
+          }
+          130 -> if (tid == 0L) needsReplay = true else if (frames == null) readEntry(wire, value)
         }
-        throw IllegalArgumentException()
+        if (frames != null && signal != 0L && pid != 0L) return true
       }
+      return wire.position != 0L
+    }
 
-      fun skip(size: Long) {
-        require(size in 0L..(end - position).toLong())
-        position += size.toInt()
+    private fun readEntry(wire: Wire, end: Long) {
+      var key = 0L
+      var threadId = 0L
+      var index = 0
+      val ordered = mutableListOf<String>()
+      wire.fields(end) { field, value ->
+        if (field == 8) key = value
+        if (field == 18 && (key == 0L || key == tid)) {
+          wire.fields(value) { item, data ->
+            if (item == 8) threadId = data
+            if (item == 34 && index < CrashDiagnosticsLogic.MAX_STACK_FRAMES) {
+              readFrame(wire, data, index++)?.let(ordered::add)
+            }
+          }
+        }
+      }
+      if (key == tid && threadId == tid) frames = ordered
+    }
+
+    private fun readFrame(wire: Wire, end: Long, index: Int): String? {
+      var pc = 0L
+      var module = "unknown"
+      var id = "-"
+      wire.fields(end) { tag, value ->
+        when (tag) {
+          8 -> pc = value
+          50 -> module = wire.text(value, 1024).substringAfterLast('/').substringAfterLast('!')
+            .takeIf { library.matches(it) } ?: "unknown"
+          66 -> id = wire.text(value, 128).takeIf { buildId.matches(it) }?.lowercase() ?: "-"
+        }
+      }
+      if (pc <= 0L || module == "unknown" && id == "-") return null
+      return "#$index pc ${pc.toString(16)} $module (BuildId: $id)"
+    }
+  }
+
+  private class Wire(val input: InputStream) {
+    var position = 0L
+    private val buffer = ByteArray(8192)
+
+    private fun varint(end: Long, allowEnd: Boolean = false): Long? {
+      var value = 0L
+      for (shift in 0..63 step 7) {
+        require(position < end)
+        val byte = input.read()
+        if (byte == -1) {
+          if (allowEnd && shift == 0) return null
+          throw EOFException()
+        }
+        position++
+        require(shift != 63 || byte <= 1)
+        value = value or ((byte and 127).toLong() shl shift)
+        if (byte < 128) return value
+      }
+      throw IllegalArgumentException()
+    }
+
+    private fun consume(end: Long) {
+      while (position < end) {
+        val count = input.read(buffer, 0, minOf(end - position, buffer.size.toLong()).toInt())
+        if (count <= 0) throw EOFException()
+        position += count
       }
     }
 
-    private fun fields(field: Int, wire: Int) = sequence {
-      val cursor = Cursor(bytes, start, end)
-      while (cursor.position < end) {
-        val tag = cursor.varint()
+    fun text(end: Long, limit: Int): String {
+      val length = end - position
+      if (length > limit) return ""
+      val bytes = ByteArray(length.toInt())
+      var offset = 0
+      while (offset < bytes.size) {
+        val count = input.read(bytes, offset, bytes.size - offset)
+        if (count <= 0) throw EOFException()
+        position += count
+        offset += count
+      }
+      return String(bytes, Charsets.UTF_8)
+    }
+
+    inline fun fields(end: Long, visit: (Int, Long) -> Unit) {
+      while (position < end) {
+        val tag = varint(end, end == Long.MAX_VALUE) ?: return
         require(tag in 8L..0xffffffffL)
         val type = tag.toInt() and 7
-        val length = if (type == 2) cursor.varint() else 0L
-        val offset = cursor.position
+        if (end == Long.MAX_VALUE) {
+          when (tag.toInt() ushr 3) {
+            5, 6, 7 -> require(type == 0)
+            8, 9, 10, 16 -> require(type == 2)
+          }
+        }
         when (type) {
-          0 -> cursor.varint()
-          1 -> cursor.skip(8)
-          2 -> cursor.skip(length)
-          5 -> cursor.skip(4)
+          0 -> visit(tag.toInt(), varint(end)!!)
+          1, 2, 5 -> {
+            val length = when (type) {
+              1 -> 8L
+              5 -> 4L
+              else -> varint(end)!!
+            }
+            require(length in 0L..minOf(end - position, Int.MAX_VALUE.toLong()))
+            val next = position + length
+            if (type == 2) visit(tag.toInt(), next)
+            consume(next)
+          }
           else -> throw IllegalArgumentException()
         }
-        if (tag ushr 3 == field.toLong() && wire == type) yield(Message(bytes, offset, cursor.position))
       }
-    }
-
-    fun number(field: Int) = fields(field, 0).firstOrNull()?.let { Cursor(bytes, it.start, it.end).varint() } ?: 0L
-    fun children(field: Int) = fields(field, 2)
-    fun child(field: Int) = children(field).firstOrNull()
-    fun text(field: Int, limit: Int): String {
-      val value = child(field) ?: return ""
-      val size = value.end - value.start
-      return if (size <= limit) String(bytes, value.start, size, Charsets.UTF_8) else ""
     }
   }
 }

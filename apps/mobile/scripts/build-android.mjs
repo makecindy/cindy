@@ -448,8 +448,8 @@ async function main() {
 
   const symbols = resolve(MOBILE_DIR, 'artifacts/android-native-symbols', rawRegion, String(versionCode));
   try {
-    const { archived, missing } = archiveNativeSymbols(built.androidDir, built.variants, symbols);
-    log(`  Native 符号归档 ${archived} 个库，缺失或已剥离 ${missing} 项，私有目录 ${symbols}`);
+    const { archived, missing, dynamic } = archiveNativeSymbols(built.androidDir, built.variants, symbols);
+    log(`  Native 符号归档 ${archived} 个库，其中仅动态符号 ${dynamic} 个，缺失或已剥离 ${missing} 项，私有目录 ${symbols}`);
     if (!archived) log('  警告：本次无可用 Native 符号，请检查 NDK 和 Gradle 中间产物。');
   } catch {
     log('  警告：Native 符号归档未完成，请检查 ANDROID_NDK_HOME 和归档目录。');

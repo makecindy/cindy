@@ -1,6 +1,8 @@
 package app.cindy.crashdiagnostics
 
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -40,14 +42,18 @@ class NativeTombstoneTest {
     #2 pc 102 libc.so (BuildId: -)
   """.trimIndent()
 
+  private fun parse(bytes: ByteArray, pid: Int, expectedSignal: Int?) =
+    NativeTombstone.read(pid, expectedSignal) { bytes.inputStream() }.takeIf { it.startsWith("native-fault: ") }
+
   @Test
   fun onlyKeepsOrderedRelativeFramesFromTheFaultingThread() {
-    assertEquals(expected, NativeTombstone.parse(data, 42, null))
+    assertEquals(expected, parse(data, 42, null))
     for (reason in listOf(2, 5)) {
-      assertEquals(expected, CrashDiagnosticsLogic.extractExitTraceSummary(data, null, reason, pid = 42, status = 11))
+      assertTrue(NativeTombstone.shouldRead(reason, 11))
+      assertEquals(expected, NativeTombstone.read(42, 11.takeIf { reason == 2 }) { data.inputStream() })
     }
-    assertEquals(expected, NativeTombstone.parse(data + byteArrayOf(-1), 42, 11))
-    assertEquals(25, NativeTombstone.parse(header + thread(71, (1..50).fold(byteArrayOf()) { bytes, i ->
+    assertEquals(expected, parse(data + byteArrayOf(-1), 42, 11))
+    assertEquals(25, parse(header + thread(71, (1..50).fold(byteArrayOf()) { bytes, i ->
       bytes + frame(i.toLong(), "libc.so", "")
     }), 42, 11)!!.lines().size)
   }
@@ -58,18 +64,56 @@ class NativeTombstoneTest {
     assertTrue(NativeTombstone.shouldRead(2, 11))
     assertFalse(NativeTombstone.shouldRead(2, 9))
     assertFalse(NativeTombstone.shouldRead(3, 11))
-    assertNull(NativeTombstone.parse(data, 41, 11))
-    assertNull(NativeTombstone.parse(data, 42, 9))
-    assertNull(NativeTombstone.parse(header, 42, 11))
-    assertNull(CrashDiagnosticsLogic.extractExitTraceSummary(data, null, 2, pid = 42, status = 9))
-    assertNull(CrashDiagnosticsLogic.extractExitTraceSummary("ANR libhermes.so".toByteArray(), null, 2, pid = 42, status = 11))
+    assertNull(parse(data, 41, 11))
+    assertNull(parse(data, 42, 9))
+    assertNull(parse(header, 42, 11))
+    assertEquals("native-trace: mismatch", NativeTombstone.read(42, 9) { data.inputStream() })
+    assertEquals("native-trace: invalid", NativeTombstone.read(42, 11) { "ANR libhermes.so".byteInputStream() })
   }
 
   @Test
   fun boundedReaderRejectsTruncatedEntriesInvalidLengthsAndVarints() {
-    for (end in data.indices) assertNull(NativeTombstone.parse(data.copyOf(end), 42, 11))
+    for (end in data.indices) assertNull(parse(data.copyOf(end), 42, 11))
     for (bad in listOf(varint(-1), varint(Long.MAX_VALUE), ByteArray(16) { -128 }, byteArrayOf(127))) {
-      assertNull(NativeTombstone.parse(header + varint(130) + bad, 42, 11))
+      assertNull(parse(header + varint(130) + bad, 42, 11))
     }
+  }
+
+  @Test
+  fun streamsPastLargeUnrelatedThreadsAndStopsAfterTheMatchedEntry() {
+    val before = thread(88, message(5, ByteArray(512 * 1024)))
+    val input = object : ByteArrayInputStream(header + before + data.copyOfRange(header.size, data.size) + ByteArray(100_000)) {
+      override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+        assertTrue(length <= 8192)
+        return super.read(bytes, offset, minOf(length, 117))
+      }
+    }
+    assertEquals(expected, NativeTombstone.read(42, 11) { input })
+    assertTrue(input.available() > 90_000)
+    val reordered = data.copyOfRange(header.size, data.size) + before + header
+    assertEquals(expected, NativeTombstone.read(42, 11) { reordered.inputStream() })
+  }
+
+  @Test
+  fun distinguishesMissingFailedTruncatedAndInvalidStreamsWithoutReturningRawContent() {
+    assertEquals("native-trace: missing", NativeTombstone.read(42, 11) { null })
+    assertEquals("native-trace: missing", NativeTombstone.read(42, 11) { byteArrayOf().inputStream() })
+    assertEquals("native-trace: failed", NativeTombstone.read(42, 11) { throw IOException("private") })
+    assertEquals("native-trace: truncated", NativeTombstone.read(42, 11) { data.copyOf(data.size - 1).inputStream() })
+    assertEquals("native-trace: invalid", NativeTombstone.read(42, 11) { byteArrayOf(0).inputStream() })
+    assertEquals("native-trace: no_frames", NativeTombstone.read(42, 11) { header.inputStream() })
+    val fallback = NativeTombstone.read(42, null) { byteArrayOf(0).plus("libhermes.so".toByteArray()).inputStream() }
+    assertEquals("native-trace: invalid\nnative-tombstone-libs: libhermes.so", fallback)
+  }
+
+  @Test
+  fun preservesKnownModulesWithoutBuildIdsAndDropsUntrustedSuffixes() {
+    val modules = listOf("appmodules", "expo-modules-core", "GLESv3", "vulkan", "gui", "ui", "monochrome",
+      "monochrome_64", "monochrome_64_32", "webviewchromium", "hermesvm", "reactnative", "reanimated", "worklets")
+    val frames = modules.fold(byteArrayOf()) { bytes, name -> bytes + frame(1, "/private/lib$name.so", "") }
+    val trace = NativeTombstone.read(42, 11) {
+      (header + thread(71, frames + frame(2, "libmonochrome_private.so", ""))).inputStream()
+    }
+    assertEquals(modules.mapIndexed { index, name -> "#$index pc 1 lib$name.so (BuildId: -)" }, trace.lines().drop(1))
   }
 }

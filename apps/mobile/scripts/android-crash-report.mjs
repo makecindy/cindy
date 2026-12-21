@@ -8,6 +8,7 @@ const reasons = new Set(['native_crash', 'java_crash', 'anr', 'signaled', 'low_m
 export async function reportAndroidExits(lines, resolveFrame) {
   const groups = new Map();
   for await (const line of lines) {
+    if (!line.trim()) continue;
     const row = JSON.parse(line);
     if (typeof row?.msg === 'string' && !row.msg.includes('android process exit')) continue;
     const event = typeof row?.msg === 'string' ? JSON.parse(row.msg) : row;
@@ -24,6 +25,11 @@ export async function reportAndroidExits(lines, resolveFrame) {
       continue;
     }
     if (group !== 'native_crash' && group !== 'SIGSEGV') continue;
+    const state = /^native_trace_(missing|failed|truncated|invalid|mismatch|no_frames)$/.exec(meta.kind)?.[1];
+    if (state) {
+      counts.traceStates ??= {};
+      counts.traceStates[state] = (counts.traceStates[state] ?? 0) + 1;
+    }
     const frames = stack.map(line => frame.exec(line)).filter(Boolean);
     if (frames.length) counts.withFrames++;
     if (frames.some(match => match[3] !== '-')) counts.withBuildId++;

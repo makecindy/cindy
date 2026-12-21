@@ -904,6 +904,8 @@ describe('Android process exit delivery', () => {
         { ...crash(13), reason: 'signaled', status: 11, detailTrace: stack + '\nprivate' },
         { ...crash(14), reason: 'signaled', status: 11, detailTrace: undefined },
         { ...crash(15), reason: 'native_crash', status: 0, detailTrace: stack },
+        { ...crash(16), reason: 'signaled', status: 11, detailTrace: 'native-trace: missing' },
+        { ...crash(17), reason: 'native_crash', status: 0, detailTrace: 'native-trace: truncated\nnative-tombstone-libs: libhermes.so' },
       ] }),
     });
     await env.diagnostics.start();
@@ -915,6 +917,9 @@ describe('Android process exit delivery', () => {
     expect(logs[3]).toMatchObject({ code: 'NATIVE_SIGNALED', stack, meta: { stage: 'SIGSEGV', kind: 'native_frames' } });
     expect(logs[4].meta).toMatchObject({ stage: 'SIGSEGV', kind: 'unavailable' });
     expect(logs[5]).toMatchObject({ code: 'NATIVE_PROCESS_CRASH', stack, meta: { kind: 'native_frames' } });
+    expect(logs[6].meta).toMatchObject({ stage: 'SIGSEGV', kind: 'native_trace_missing' });
+    expect(logs[6]).not.toHaveProperty('stack');
+    expect(logs[7]).toMatchObject({ meta: { kind: 'native_trace_truncated' }, stack: 'native-tombstone-libs: libhermes.so' });
     expect(logs[1].meta).not.toHaveProperty('action');
     expect(logs[1].meta.kind).toBe('anr_frames');
     expect(logs[2]).toMatchObject({ stack: 'native-tombstone-libs: libhermes.so', meta: { kind: 'native_tokens' } });
