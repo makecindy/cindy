@@ -92,24 +92,24 @@ struct ToggleQuotaGroupIntent: AppIntent {
   static var title: LocalizedStringResource = "Accounts"
   static var isDiscoverable = false
 
-  @Parameter(title: "Computer")
-  var computer: String
+  @Parameter(title: "Widget")
+  var scope: String
 
   @Parameter(title: "Accounts")
   var path: [String]
 
   init() {
-    computer = ComputerEntity.autoID
+    scope = ""
     path = []
   }
 
-  init(computer: String, path: [String]) {
-    self.computer = computer
+  init(scope: String, path: [String]) {
+    self.scope = scope
     self.path = path
   }
 
   func perform() async throws -> some IntentResult {
-    WidgetExpansion.set(path, computer: computer)
+    WidgetExpansion.set(path, scope: scope)
     return .result()
   }
 }

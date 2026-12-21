@@ -56,6 +56,10 @@ extension WidgetSource {
     (matches(self) ? [self] : []) + (children ?? []).flatMap { $0.nodes(where: matches) }
   }
 
+  var hasStableIdentity: Bool {
+    !(children ?? []).isEmpty || (sourceId ?? id).hasPrefix("share:")
+  }
+
   func pruned(hiding hidden: Set<String>) -> WidgetSource? {
     guard !hidden.contains(id) else { return nil }
     guard let children, !children.isEmpty else { return self }
@@ -295,7 +299,7 @@ struct AccountKey {
   }
 
   func identifies(_ source: WidgetSource) -> Bool {
-    source.id == id && (id.hasPrefix("share:") || !(source.children ?? []).isEmpty || resembles(source))
+    source.id == id && (source.hasStableIdentity || resembles(source))
   }
 
   private func resembles(_ source: WidgetSource) -> Bool {
@@ -310,22 +314,26 @@ struct WidgetExpansion {
   let path: [String]
   let until: Date
 
-  static func current(computer: String, now: Date) -> WidgetExpansion? {
+  static func scope(computer: String, family: String, pinned: [String]?, hidden: [String]?) -> String {
+    ([computer, family] + (pinned ?? []) + ["|"] + (hidden ?? [])).joined(separator: "\n")
+  }
+
+  static func current(scope: String, now: Date) -> WidgetExpansion? {
     guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group),
           let stored = defaults.dictionary(forKey: key),
-          stored["computer"] as? String == computer,
+          stored["scope"] as? String == scope,
           let path = stored["path"] as? [String], !path.isEmpty,
           let at = stored["at"] as? Double else { return nil }
     let until = Date(timeIntervalSince1970: at + lifetime)
     return until > now ? WidgetExpansion(path: path, until: until) : nil
   }
 
-  static func set(_ path: [String], computer: String, now: Date = Date()) {
+  static func set(_ path: [String], scope: String, now: Date = Date()) {
     guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return }
     if path.isEmpty {
       defaults.removeObject(forKey: key)
     } else {
-      defaults.set(["computer": computer, "path": path, "at": now.timeIntervalSince1970], forKey: key)
+      defaults.set(["scope": scope, "path": path, "at": now.timeIntervalSince1970], forKey: key)
     }
   }
 }

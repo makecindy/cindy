@@ -268,7 +268,7 @@ struct QuotaWidgetView: View {
   let state: WidgetState
   let now: Date
   var pinnedCount = 0
-  var computer = ComputerEntity.autoID
+  var scope = ""
   var path: [String] = []
   var parent: WidgetSource? = nil
   @Environment(\.widgetFamily) private var family
@@ -276,7 +276,7 @@ struct QuotaWidgetView: View {
   @ViewBuilder
   private func column(_ source: WidgetSource, _ build: (Bool) -> SourceColumn) -> some View {
     if source.expandable {
-      Button(intent: ToggleQuotaGroupIntent(computer: computer, path: path + [source.id])) {
+      Button(intent: ToggleQuotaGroupIntent(scope: scope, path: path + [source.id])) {
         build(true).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
@@ -288,7 +288,7 @@ struct QuotaWidgetView: View {
   @ViewBuilder
   private func header(_ parent: WidgetSource, trailing: String?, warn: Bool) -> some View {
     HStack(spacing: 6) {
-      Button(intent: ToggleQuotaGroupIntent(computer: computer, path: Array(path.dropLast()))) {
+      Button(intent: ToggleQuotaGroupIntent(scope: scope, path: Array(path.dropLast()))) {
         HStack(spacing: 4) {
           Image(systemName: "chevron.left").font(.system(size: 9.5, weight: .semibold))
             .foregroundStyle(WidgetPalette.ink3)
