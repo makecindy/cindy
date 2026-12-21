@@ -2494,6 +2494,8 @@
           "pinnedKeyHintSet": "ssh-agent bietet dem Server nur diesen einen Schlüssel an – so vermeidest du „Too many authentication failures“, wenn dein ssh-agent viele Schlüssel enthält.",
           "pinnedKeyHintUnset": "Ohne festgelegten Schlüssel probiert ssh-agent alle geladenen Schlüssel der Reihe nach aus. Server begrenzen die Versuche (MaxAuthTries, standardmäßig 6); bei vielen Schlüsseln kann die Anmeldung daher scheitern, bevor der richtige Schlüssel versucht wird.",
           "key": "Identitätsdatei",
+          "openssh": "System-OpenSSH / GSSAPI",
+          "opensshHint": "SSH-Anmeldung des Terminals mit Kerberos-Tickets verwenden. Den Host zuerst per SSH im Terminal prüfen.",
           "keyHint": "Eine private Schlüsseldatei direkt lesen. Wir speichern keine Passphrasen, daher werden verschlüsselte Schlüssel nicht unterstützt – nur verwenden, wenn ssh-agent nicht verfügbar ist."
         },
         "identityFile": "Pfad zur Identitätsdatei",

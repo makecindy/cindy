@@ -104,7 +104,7 @@ type RemoteHostSnapshot = {
     hostname: string;
     port: number;
     user: string;
-    authMethod: 'agent' | 'key';
+    authMethod: 'agent' | 'key' | 'openssh';
     identityFileConfigured: boolean;
     identityFileName?: string;
     source: 'ssh-config' | 'manual';
@@ -5157,7 +5157,7 @@ interface ElectronAPI {
       hostname: string;
       port?: number;
       user: string;
-      authMethod?: 'agent' | 'key';
+      authMethod?: 'agent' | 'key' | 'openssh';
       identityFile?: string;
       /** 「Agent 流量走本地 Proxy」pref; null = 关闭, 缺省 = 不动。 */
       agentProxy?: AgentProxyPrefPayload | null;
@@ -5168,7 +5168,7 @@ interface ElectronAPI {
       hostname: string;
       port?: number;
       user: string;
-      authMethod?: 'agent' | 'key';
+      authMethod?: 'agent' | 'key' | 'openssh';
       identityFile?: string;
       /** Preserve the existing main-only path without returning it to Renderer. */
       identityFileUnchanged?: boolean;

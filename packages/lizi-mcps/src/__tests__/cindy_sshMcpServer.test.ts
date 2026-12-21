@@ -581,6 +581,15 @@ describe('ssh_add_host', () => {
     expect(payload).toMatchObject({ added: true, connected: true, host: { id: 'nas' } });
   });
 
+  it('passes system OpenSSH authentication through the settings flow', async () => {
+    const { deps, added } = makeAddDeps();
+    const { isError } = await callParsed(makeRegistry(deps), 'ssh_add_host', {
+      alias: 'gssapi-host', hostname: 'host.example', user: 'user', authMethod: 'openssh',
+    });
+    expect(isError).toBe(false);
+    expect(added).toEqual([{ id: 'gssapi-host', hostname: 'host.example', user: 'user', authMethod: 'openssh' }]);
+  });
+
   it('keeps the host and reports auth failure with password-login guidance', async () => {
     const { deps } = makeAddDeps({
       ensureReady: async () => {

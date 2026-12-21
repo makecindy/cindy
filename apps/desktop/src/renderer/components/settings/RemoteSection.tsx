@@ -374,7 +374,7 @@ interface AddFormState {
   hostname: string;
   user: string;
   port: string;
-  authMethod: 'agent' | 'key';
+  authMethod: 'agent' | 'key' | 'openssh';
   identityFile: string;
   identityFileUnchanged: boolean;
   identityFileName: string;
@@ -586,12 +586,19 @@ function HostForm({
         >
           {t('settings.remote.add.authMethod')}
         </label>
-        <div className="flex gap-4">
+        <div className="flex flex-col gap-4">
           <RadioOption
             checked={form.authMethod === 'agent'}
             label={t('settings.remote.add.auth.agent')}
             hint={t('settings.remote.add.auth.agentHint')}
             onClick={() => setForm({ ...form, authMethod: 'agent' })}
+            disabled={connectionFieldsReadOnly}
+          />
+          <RadioOption
+            checked={form.authMethod === 'openssh'}
+            label={t('settings.remote.add.auth.openssh')}
+            hint={t('settings.remote.add.auth.opensshHint')}
+            onClick={() => setForm({ ...form, authMethod: 'openssh' })}
             disabled={connectionFieldsReadOnly}
           />
           <RadioOption
@@ -1412,7 +1419,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
                     hostname: snap.config.hostname,
                     user: snap.config.user,
                     port: String(snap.config.port ?? 22),
-                    authMethod: snap.config.authMethod === 'key' ? 'key' : 'agent',
+                    authMethod: snap.config.authMethod,
                     identityFile: '',
                     identityFileUnchanged: snap.config.identityFileConfigured,
                     identityFileName: snap.config.identityFileName ?? '',

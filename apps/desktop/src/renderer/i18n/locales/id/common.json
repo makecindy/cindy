@@ -2491,6 +2491,8 @@
           "pinnedKeyHintSet": "Agent hanya menawarkan kunci ini ke server, sehingga menghindari “Too many authentication failures” ketika Agent memuat banyak kunci.",
           "pinnedKeyHintUnset": "Tanpa sematan, Agent mencoba semua kunci yang dimuat satu per satu; server membatasi jumlah percobaan (MaxAuthTries, default 6), jadi dengan banyak kunci bisa gagal sebelum sampai ke kunci yang benar.",
           "key": "Berkas kunci privat",
+          "openssh": "OpenSSH sistem / GSSAPI",
+          "opensshHint": "Gunakan autentikasi SSH terminal, termasuk tiket Kerberos. Verifikasi host melalui SSH terminal terlebih dahulu.",
           "keyHint": "Membaca berkas kunci privat secara langsung. Karena tidak menyimpan kata sandi, kunci terenkripsi tidak didukung — gunakan ini hanya ketika ssh-Agent tidak tersedia."
         },
         "identityFile": "Path berkas kunci privat",

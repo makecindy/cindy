@@ -2542,6 +2542,8 @@
           "pinnedKeyHintSet": "O agent oferecerá apenas esta chave ao servidor — evita 'Too many authentication failures' quando seu agent tem muitas chaves.",
           "pinnedKeyHintUnset": "Sem uma chave fixada, o agent tenta cada chave carregada em ordem; os servidores limitam as tentativas (MaxAuthTries, padrão 6), então um agent com muitas chaves pode falhar antes de chegar à correta.",
           "key": "Arquivo de identidade",
+          "openssh": "OpenSSH do sistema / GSSAPI",
+          "opensshHint": "Use a autenticação SSH do terminal, incluindo tickets Kerberos. Verifique o host primeiro via SSH no terminal.",
           "keyHint": "Leia um arquivo de chave privada diretamente. Não armazenamos frases secretas, então chaves criptografadas não são aceitas — use apenas quando o ssh-agent não estiver disponível."
         },
         "identityFile": "Caminho do arquivo de identidade",

@@ -2456,6 +2456,8 @@
           "pinnedKeyHintSet": "agent 只会向服务器提供这一把密钥，避免 agent 中密钥过多时触发“Too many authentication failures”。",
           "pinnedKeyHintUnset": "不固定密钥时，agent 会按顺序逐个尝试所有已加载的密钥；服务器会限制尝试次数（MaxAuthTries，默认 6），密钥较多时可能还没轮到正确的那把就已失败。",
           "key": "私钥文件",
+          "openssh": "系统 OpenSSH / GSSAPI",
+          "opensshHint": "使用终端 SSH 认证，支持 Kerberos 凭据。先在终端 SSH 中验证这台主机。",
           "keyHint": "直接读私钥文件。为了不存密码，不支持加密的密钥 —— 仅在 ssh-agent 不可用时使用。"
         },
         "identityFile": "私钥文件路径",

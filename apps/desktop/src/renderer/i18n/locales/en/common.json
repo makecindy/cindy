@@ -2494,6 +2494,8 @@
           "pinnedKeyHintSet": "The agent offers only this key to the server, which avoids “Too many authentication failures” when your agent holds many keys.",
           "pinnedKeyHintUnset": "Without a pin the agent tries every loaded key in order; servers limit attempts (MaxAuthTries, default 6) so a busy agent may fail before reaching the right one.",
           "key": "Identity file",
+          "openssh": "System OpenSSH / GSSAPI",
+          "opensshHint": "Use terminal SSH authentication, including Kerberos tickets. Verify the host with terminal SSH first.",
           "keyHint": "Read a private key file directly. We don't store passphrases, so encrypted keys aren't supported — use this only when ssh-agent isn't available."
         },
         "identityFile": "Identity file path",

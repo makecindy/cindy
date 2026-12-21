@@ -2456,6 +2456,8 @@
           "pinnedKeyHintSet": "agent 仅以此一把 key offer 于服务器——免 agent 中 key 过多而触 'Too many authentication failures'。",
           "pinnedKeyHintUnset": "不钉，则 agent 将已载诸密钥逐一 offer；伺服端有重试之限(MaxAuthTries，预设 6)，agent 中密钥多，或未及正确者即遭拒。",
           "key": "私钥卷",
+          "openssh": "系统 OpenSSH / GSSAPI",
+          "opensshHint": "以终端 SSH 验身份，可用 Kerberos 凭据。先于终端验此主机。",
           "keyHint": "径读私钥卷。为不存密码，不支持加密之密钥——仅于 ssh-agent 不可用时用之。"
         },
         "identityFile": "私钥卷路径",

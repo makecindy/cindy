@@ -23,7 +23,7 @@ export function registerSshManageHostTools(registry: SshToolRegistry, deps: SshM
       id: z.string().trim().min(1), displayName: z.string().max(200).optional(),
       hostname: z.string().trim().min(1).optional(), user: z.string().trim().min(1).optional(),
       port: z.number().int().min(1).max(65535).optional(),
-      authMethod: z.enum(['agent', 'key']).optional(),
+      authMethod: z.enum(['agent', 'key', 'openssh']).optional(),
       identityFile: z.string().min(1).optional().describe('仅在明确更换私钥时提供路径；省略保留原配置，不提供密钥正文。'),
     },
     handler: async (input) => {

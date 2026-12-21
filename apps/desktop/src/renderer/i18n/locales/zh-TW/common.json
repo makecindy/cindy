@@ -2456,6 +2456,8 @@
           "pinnedKeyHintSet": "agent 只會向伺服器提供這一把金鑰——避免 agent 裡金鑰太多時觸發 'Too many authentication failures'。",
           "pinnedKeyHintUnset": "不釘的話 agent 會把已載入的所有金鑰逐一提供；伺服器端有重試上限（MaxAuthTries，預設 6），agent 裡金鑰多了可能還沒輪到對的那把就被踢了。",
           "key": "私鑰檔案",
+          "openssh": "系統 OpenSSH / GSSAPI",
+          "opensshHint": "使用終端機 SSH 認證，支援 Kerberos 憑證。先在終端機 SSH 中驗證這台主機。",
           "keyHint": "直接讀私鑰檔案。為了不存密碼，不支援加密的金鑰 —— 僅在 ssh-agent 不可用時使用。"
         },
         "identityFile": "私鑰檔案路徑",

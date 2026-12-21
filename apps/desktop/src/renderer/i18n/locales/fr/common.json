@@ -2542,6 +2542,8 @@
           "pinnedKeyHintSet": "L'agent SSH ne proposera que cette clé au serveur, ce qui évite l'erreur « Too many authentication failures » lorsque votre agent contient de nombreuses clés.",
           "pinnedKeyHintUnset": "Sans épinglage, l'agent SSH essaie toutes les clés chargées dans l'ordre ; les serveurs limitent les tentatives (MaxAuthTries, 6 par défaut) et un agent chargé peut donc échouer avant d'atteindre la bonne clé.",
           "key": "Fichier d'identité",
+          "openssh": "OpenSSH système / GSSAPI",
+          "opensshHint": "Utilisez l’authentification SSH du terminal, y compris les tickets Kerberos. Vérifiez d’abord cet hôte via SSH dans le terminal.",
           "keyHint": "Lit directement un fichier de clé privée. Nous ne stockons pas les phrases secrètes ; les clés chiffrées ne sont donc pas prises en charge. N'utilisez cette option que si ssh-agent n'est pas disponible."
         },
         "identityFile": "Chemin du fichier d'identité",

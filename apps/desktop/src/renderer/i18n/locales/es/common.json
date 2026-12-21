@@ -2542,6 +2542,8 @@
           "pinnedKeyHintSet": "ssh-agent solo ofrecerá esta clave al servidor. Así evita el error «Demasiados fallos de autenticación» cuando contiene muchas claves.",
           "pinnedKeyHintUnset": "Si no fijas una clave, ssh-agent probará todas las claves cargadas en orden. Los servidores limitan los intentos con MaxAuthTries, cuyo valor predeterminado es 6. Si tienes muchas claves, la conexión puede fallar antes de probar la correcta.",
           "key": "Archivo de identidad",
+          "openssh": "OpenSSH del sistema / GSSAPI",
+          "opensshHint": "Usa la autenticación SSH del terminal, incluidos los tickets Kerberos. Verifica primero el equipo con SSH en el terminal.",
           "keyHint": "Lee un archivo de clave privada directamente. No almacenamos frases de contraseña, por lo que no se admiten claves cifradas; usa esta opción solo cuando ssh-agent no esté disponible."
         },
         "identityFile": "Ruta del archivo de identidad",

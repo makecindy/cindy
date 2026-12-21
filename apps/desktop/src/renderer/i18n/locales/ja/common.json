@@ -2456,6 +2456,8 @@
           "pinnedKeyHintSet": "agent はサーバーにこの鍵だけを提示します — agent に鍵が多いときの 'Too many authentication failures' を回避できます。",
           "pinnedKeyHintUnset": "固定しないと、agent はロード済みのすべての鍵を順に提示します。サーバーには認証試行回数の上限(MaxAuthTries、デフォルト 6)があるため、agent に鍵が多いと目的の鍵に届く前に失敗することがあります。",
           "key": "秘密鍵ファイル",
+          "openssh": "システム OpenSSH / GSSAPI",
+          "opensshHint": "Kerberos チケットを含むターミナル SSH 認証を使用します。先にターミナル SSH でホストを確認してください。",
           "keyHint": "秘密鍵ファイルを直接読み込みます。passphrase は保存しないため、暗号化された鍵には対応していません — ssh-agent が使えない場合のみ使用してください。"
         },
         "identityFile": "秘密鍵ファイルのパス",

@@ -3,7 +3,9 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { Client, ConnectConfig, ClientChannel, TcpConnectionDetails } from 'ssh2';
+import type { ConnectConfig, TcpConnectionDetails } from 'ssh2';
+import { OpenSshClient } from './OpenSshClient.js';
+import type { RemoteChannel, RemoteClient, ForwardedChannel } from './transport.js';
 import { loadSsh2 } from './loadSsh2.js';
 
 import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from './types.js';
@@ -191,7 +193,8 @@ export function isAuthFailure(msg: string): boolean {
     lower.includes('permission denied') ||
     lower.includes('no matching authentication') ||
     lower.includes('has no key the remote accepts') ||
-    lower.includes('was rejected by the remote')
+    lower.includes('was rejected by the remote') ||
+    lower.includes('openssh could not sign in')
   );
 }
 
@@ -324,7 +327,7 @@ export function authFailureHint(cfg: HostConfig, options: AuthFailureHintOptions
   return formatAuthFailureHint(authFailureDetail(cfg, options));
 }
 
-function wrapChannel(channel: ClientChannel): ExecStreamHandle {
+function wrapChannel(channel: RemoteChannel): ExecStreamHandle {
   const stdoutListeners = new Set<(s: string) => void>();
   const stdoutBytesListeners = new Set<(b: Buffer) => void>();
   const stderrListeners = new Set<(s: string) => void>();
@@ -396,7 +399,7 @@ export class RemoteHost {
   private lastAuthError: Error | null = null;
   private lastAuthLabel: string | undefined;
   private statusChangedAt = Date.now();
-  private client: Client | null = null;
+  private client: RemoteClient | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private connectionEpoch = 0;
@@ -425,7 +428,7 @@ export class RemoteHost {
   private hostKeyMismatch: HostSnapshot['hostKeyMismatch'];
   private verifiedHostKey: { key: string; fingerprint: string } | null = null;
   private forwards = new Map<string, ForwardRecord>();
-  private forwardListenerClient: Client | null = null;
+  private forwardListenerClient: RemoteClient | null = null;
 
   private readonly captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
   private readonly requestPassphrase?: RemoteHostDeps['requestPassphrase'];
@@ -575,7 +578,7 @@ export class RemoteHost {
 
     opts?.signal?.throwIfAborted();
     return await new Promise<ExecResult>((resolve, reject) => {
-      let active: ClientChannel | undefined;
+      let active: RemoteChannel | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
       const complete = () => {
@@ -585,7 +588,7 @@ export class RemoteHost {
         opts?.signal?.removeEventListener('abort', abort);
         return true;
       };
-      const close = (channel: ClientChannel | undefined) => {
+      const close = (channel: RemoteChannel | undefined) => {
         try { channel?.signal('TERM'); } catch { }
         try { channel?.close(); } catch { }
       };
@@ -597,7 +600,7 @@ export class RemoteHost {
       const abort = () => fail(opts?.signal?.reason, true);
       const timeOut = () => fail(new Error(`${label} timed out after ${timeoutMs}ms`), true);
 
-      const onChannel = (err: Error | undefined, channel: ClientChannel) => {
+      const onChannel = (err: Error | undefined, channel: RemoteChannel) => {
         if (settled) { close(channel); return; }
         if (err) { fail(err); return; }
         active = channel;
@@ -995,7 +998,7 @@ export class RemoteHost {
     return record.arming;
   }
 
-  private attachForwardListener(client: Client): void {
+  private attachForwardListener(client: RemoteClient): void {
     if (this.forwardListenerClient === client) return;
     this.forwardListenerClient = client;
     client.on('tcp connection', (details: TcpConnectionDetails, accept, reject) => {
@@ -1005,7 +1008,7 @@ export class RemoteHost {
 
   private handleForwardedConnection(
     details: TcpConnectionDetails,
-    accept: () => ClientChannel,
+    accept: () => ForwardedChannel,
     reject: () => void,
   ): void {
     if (
@@ -1071,7 +1074,7 @@ export class RemoteHost {
     sock.pipe(channel);
   }
 
-  private requireReady(): Client {
+  private requireReady(): RemoteClient {
     if (this.status !== 'ready' || !this.client) {
       throw new Error(`remote host "${this.id}" is not ready (status=${this.status})`);
     }
@@ -1306,7 +1309,7 @@ export class RemoteHost {
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
-    let ssh2: typeof import('ssh2');
+    let client: RemoteClient;
     let assertReconnectCurrent: (() => void) | undefined;
     try {
       if (!options && this.captureReconnectTarget) {
@@ -1314,15 +1317,21 @@ export class RemoteHost {
         if (!isCurrentAttempt()) throw cancelledError();
         assertAdmitted();
       }
-      auth = await resolveAuth(attemptConfig, assertDial ? async () => {
-        assertAdmitted();
-        const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
-        assertAdmitted();
+      if (attemptConfig.authMethod === 'openssh') {
+        auth = { label: 'system-openssh', pinnedIdentityFiles: [] };
+        client = new OpenSshClient(attemptConfig);
+      } else {
+        auth = await resolveAuth(attemptConfig, assertDial ? async () => {
+          assertAdmitted();
+          const passphrase = await this.requestPassphrase?.(attemptConfig, signal);
+          assertAdmitted();
+          if (!isCurrentAttempt()) throw cancelledError();
+          return passphrase ?? null;
+        } : undefined);
         if (!isCurrentAttempt()) throw cancelledError();
-        return passphrase ?? null;
-      } : undefined);
-      if (!isCurrentAttempt()) throw cancelledError();
-      ssh2 = await loadSsh2();
+        const ssh2 = await loadSsh2();
+        client = new ssh2.Client();
+      }
     } catch (err) {
       if (!isCurrentAttempt()) throw cancelledError();
       const authError = (err as { code?: string }).code === 'SSH_AGENT_UNAVAILABLE'
@@ -1347,7 +1356,6 @@ export class RemoteHost {
       attemptConfig.hostKeyAlias,
     );
     const strictHostKey = attemptConfig.strictHostKeyChecking === true;
-    const client = new ssh2.Client();
     this.client = client;
     const handshake = new AbortController();
     let accepted = false;
@@ -1462,7 +1470,8 @@ export class RemoteHost {
           ? agentUnavailableError(err, this.formatAgentUnavailableError,
             attemptConfig.sshAuthentication?.identityAgent !== undefined ? 'endpoint-unavailable' : undefined)
           : undefined;
-        this.lastAuthFailure = !this.hostKeyError && !agentError && isAuthFailure(err.message)
+        if ((err as Error & { code?: string }).code === 'SSH_OPENSSH_HOST_KEY') this.hostKeyError = err.message;
+        this.lastAuthFailure = attemptConfig.authMethod !== 'openssh' && !this.hostKeyError && !agentError && isAuthFailure(err.message)
           ? authFailureDetail(attemptConfig, {
               cause: err.message,
               pinnedIdentityFiles: auth.pinnedIdentityFiles,

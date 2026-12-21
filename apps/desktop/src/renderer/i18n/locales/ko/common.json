@@ -2456,6 +2456,8 @@
           "pinnedKeyHintSet": "agent가 서버에 이 키 하나만 제시합니다. agent에 키가 많을 때 'Too many authentication failures' 오류를 피할 수 있습니다.",
           "pinnedKeyHintUnset": "고정하지 않으면 agent는 로드된 모든 키를 차례로 제시합니다. 서버에는 인증 시도 한도(MaxAuthTries, 기본 6)가 있어 agent에 키가 많으면 올바른 키에 닿기 전에 끊길 수 있습니다.",
           "key": "개인 키 파일",
+          "openssh": "시스템 OpenSSH / GSSAPI",
+          "opensshHint": "Kerberos 티켓을 포함한 터미널 SSH 인증을 사용합니다. 먼저 터미널 SSH에서 호스트를 확인하세요.",
           "keyHint": "개인 키 파일을 직접 읽습니다. 암호를 저장하지 않으므로 암호화된 키는 지원되지 않습니다 — ssh-agent를 사용할 수 없을 때만 사용하세요."
         },
         "identityFile": "개인 키 파일 경로",

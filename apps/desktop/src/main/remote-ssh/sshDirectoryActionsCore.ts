@@ -58,7 +58,8 @@ export function normalizeAddInput(
   const port = typeof obj.port === 'number' && Number.isInteger(obj.port) && obj.port > 0 && obj.port < 65536
     ? obj.port
     : 22;
-  const authMethod = obj.authMethod === 'key' ? 'key' as const : 'agent' as const;
+  const authMethod = obj.authMethod === 'openssh' ? 'openssh' as const
+    : obj.authMethod === 'key' ? 'key' as const : 'agent' as const;
   const identityFile = typeof obj.identityFile === 'string' && obj.identityFile.trim()
     ? expandHome(obj.identityFile.trim())
     : undefined;
