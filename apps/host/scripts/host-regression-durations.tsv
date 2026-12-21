@@ -199,8 +199,8 @@ src/agent/wave4/cloudSshRuntime.test.ts	5376
 src/agent/wave4/companionAvatarCore.test.ts	11480
 src/agent/wave4/credentialsSshBridge.test.ts	18906
 src/agent/wave4/databaseScanGrants.test.ts	28566
-src/agent/wave4/databaseSlimmingStartupCore.test.ts	9666
-src/agent/wave4/dbSlimmingStartupHandoverCore.test.ts	6223
+src/agent/wave4/databaseSlimmingStartupCore.test.ts	14198
+src/agent/wave4/dbSlimmingStartupHandoverCore.test.ts	10584
 src/agent/wave4/deviceLocalRuntime.test.ts	7184
 src/agent/wave4/deviceOpsBridge.test.ts	68811
 src/agent/wave4/deviceTrafficCore.test.ts	7875
