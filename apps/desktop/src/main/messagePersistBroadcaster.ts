@@ -1141,8 +1141,30 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   function onAgentTaskUpdateEvent(sessionId: string, data: unknown): boolean {
     const update = normalizeAgentTaskUpdate(data);
-    if (!update || update.taskType === 'local_bash' || update.taskType === 'local_workflow') {
-      return false;
+    if (!update || update.taskType === 'local_workflow') return false;
+    const observation =
+      data && typeof data === 'object' && !Array.isArray(data)
+        ? normalizeSubagentObservation((data as Record<string, unknown>).subagentObservation)
+        : null;
+    const untypedTerminal = update.provider === 'claude-code' && !update.taskType && !observation && update.status !== 'running';
+    if (update.taskType === 'local_bash' || untypedTerminal) {
+      const status = normalizeAgentTaskTerminalStatus(update.status);
+      const { parentToolUseId, taskId } = update;
+      if (update.provider !== 'claude-code' || !parentToolUseId || !status) return false;
+      const scope = captureAgentTaskPersistScope(sessionId);
+      const exitCode = update.summary?.trimEnd().match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})\)?\.?$/i)?.[1];
+      enqueueWrite(sessionId, 'background_bash_terminal', async (ownerScope) => {
+        const current = () => isOwnerScopeCurrent(ownerScope) && agentTaskPersistScopeBySession.get(sessionId) === scope;
+        if (!current()) return;
+        const row = await findVisibleToolUseMessageByAliases(sessionId, [parentToolUseId]);
+        if (!current() || !row?.backgroundBash || row.toolUseId !== parentToolUseId) return;
+        const patched = await patchMessageAgentMetaWithResult(sessionId, row.clientId, {
+          agentTaskStatus: status,
+          backgroundBashResult: { taskId, ...(exitCode ? { summary: 'exit code ' + exitCode } : {}) },
+        });
+        if (patched && current()) await broadcastMessageAgentMetaUpdate(sessionId, row.clientId, ownerScope);
+      });
+      return true;
     }
 
     const aliases = [update.parentToolUseId, update.taskId].filter(
@@ -1152,10 +1174,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (link) rememberAgentTaskAliases(sessionId, aliases, link.persistId);
 
-    const observation =
-      data && typeof data === 'object' && !Array.isArray(data)
-        ? normalizeSubagentObservation((data as Record<string, unknown>).subagentObservation)
-        : null;
     const status =
       observation?.kind === 'terminal'
         ? normalizeAgentTaskTerminalStatus(update.status)

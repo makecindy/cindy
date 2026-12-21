@@ -166,6 +166,7 @@ export function parseAgentMetaRecord(agentMeta: string | null): Record<string, u
 export interface VisibleToolUseMessageLink {
   clientId: string;
   toolUseId: string;
+  backgroundBash?: boolean;
 }
 
 export interface MessageAgentMetaPatchResult {
@@ -237,6 +238,10 @@ export async function findVisibleToolUseMessageByAliasesRow(
     .select({
       clientId: messages.clientId,
       toolUseId: messages.toolUseId,
+      backgroundBash: sql<number>`CASE WHEN json_valid(${messages.content}) THEN
+        json_extract(${messages.content}, '$.toolName') = 'Bash'
+        AND json_type(${messages.content}, '$.input.run_in_background') = 'true'
+        ELSE 0 END`,
     })
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
@@ -252,7 +257,7 @@ export async function findVisibleToolUseMessageByAliasesRow(
     .orderBy(desc(messages.createdAt))
     .limit(1);
   return row?.clientId && row.toolUseId
-    ? { clientId: row.clientId, toolUseId: row.toolUseId }
+    ? { clientId: row.clientId, toolUseId: row.toolUseId, ...(row.backgroundBash === 1 ? { backgroundBash: true } : {}) }
     : null;
 }
 
