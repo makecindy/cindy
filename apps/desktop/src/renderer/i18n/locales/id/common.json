@@ -19236,7 +19236,18 @@
       "startedAt": "Dimulai pukul {{time}}",
       "recentOutput": "Output terbaru · diperbarui {{time}} lalu",
       "noOutputYet": "Belum ada output",
-      "recentActivity": "Aktivitas terbaru"
+      "recentActivity": "Aktivitas terbaru",
+      "viewProcess": "Lihat proses",
+      "batch": {
+        "count_one": "{{count}} Subagent",
+        "count_other": "{{count}} Subagent",
+        "completedCount": "{{count}} selesai",
+        "failedCount": "{{count}} gagal",
+        "stoppedCount": "{{count}} dihentikan",
+        "expandAll": "Buka semua",
+        "collapseAll": "Tutup",
+        "openPanel": "Lihat di panel"
+      }
     },
     "planPill": {
       "step": "Langkah {{current}} dari {{total}}",

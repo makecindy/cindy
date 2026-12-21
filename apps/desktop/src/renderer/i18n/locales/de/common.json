@@ -19221,7 +19221,18 @@
       "startedAt": "Gestartet um {{time}}",
       "recentOutput": "Letzte Ausgabe · vor {{time}} aktualisiert",
       "noOutputYet": "Noch keine Ausgabe",
-      "recentActivity": "Letzte Aktivität"
+      "recentActivity": "Letzte Aktivität",
+      "viewProcess": "Verlauf ansehen",
+      "batch": {
+        "count_one": "{{count}} Subagent",
+        "count_other": "{{count}} Subagents",
+        "completedCount": "{{count}} abgeschlossen",
+        "failedCount": "{{count}} fehlgeschlagen",
+        "stoppedCount": "{{count}} angehalten",
+        "expandAll": "Alle aufklappen",
+        "collapseAll": "Einklappen",
+        "openPanel": "Im Panel öffnen"
+      }
     },
     "planPill": {
       "step": "Schritt {{current}} von {{total}}",

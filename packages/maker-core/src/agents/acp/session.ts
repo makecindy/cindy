@@ -2042,7 +2042,7 @@ export class AcpSession {
       this.subagents.announce(this.id, params.sessionId, update, true);
       return;
     }
-    if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
+    if (this.subagents.handle(this.id, params.sessionId, update, replay) || params.sessionId !== this.id) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
@@ -2573,6 +2573,12 @@ export class AcpSession {
       turn.allPromptsReportedThought ? turn.thoughtTokens : undefined,
       finishNow,
     );
+    if (!turn.compaction) {
+      this.subagents.finishTurn(
+        this.id,
+        'error' in outcome ? 'error' : outcome.stopReason === 'cancelled' ? 'cancelled' : 'end_turn',
+      );
+    }
     this.turn = null;
     const [first] = turn.usageReceipts;
     const receipt = first && turn.usage ? {
@@ -3175,7 +3181,7 @@ export class AcpSession {
     const reject = firstOfKind(options, ['reject_once']);
     const allowOnce = firstOfKind(options, ['allow_once']);
     const fields = normalizeToolCallFields(params.toolCall);
-    const child = this.subagents.get(params.sessionId);
+    const child = this.subagents.resolveChild(params.sessionId, fields?.toolCallId);
     const permission = this.turn ?? this.backgroundPermission;
     const requestGate = asRecord(asRecord(params._meta).permissionGate);
     const settleAlreadyTracked = (denialText: string): void => {

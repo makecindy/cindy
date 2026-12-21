@@ -351,6 +351,175 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
+  it('propagates ACP subagent metadata, usage, recentActivities, and terminal summary to tool_result_full', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-meta',
+      title: 'Codebase Researcher',
+      description: 'Inspect ACP bridging paths',
+      model: 'Gemini Neon (High)',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'read-1',
+      title: 'Read file',
+      kind: 'read',
+      status: 'in_progress',
+      rawInput: { path: 'packages/maker-core/src/agents/acp/subagents.ts' },
+    }, 'child-meta');
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'read-1',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'ok' } }],
+    }, 'child-meta');
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-meta',
+      summary: 'Confirmed invoke_subagent wire shape and ACP capability hooks.',
+      usage: { totalTokens: 8400, durationMs: 4200 },
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+    await session.close();
+    await ended;
+
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const terminal = updates.at(-1)!;
+    expect(terminal).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+      title: 'Codebase Researcher',
+      model: 'Gemini Neon (High)',
+      summary: 'Confirmed invoke_subagent wire shape and ACP capability hooks.',
+      usage: { totalTokens: 8400, toolUses: 1, durationMs: 4200 },
+    });
+    expect(Array.isArray(terminal.recentActivities)).toBe(true);
+    expect((terminal.recentActivities as AcpRecord[])[0]).toMatchObject({ status: 'completed' });
+    const toolResult = events.find(event => event.type === 'tool_result_full');
+    expect(toolResult?.data).toMatchObject({
+      fullText: 'Confirmed invoke_subagent wire shape and ACP capability hooks.',
+      isError: false,
+    });
+  });
+
+  it('bridges unbridged AGY invoke_subagent and <childUuid>:<call> parent tool updates into acp:subagent runs', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const childUuid = 'a1b2c3d4-e5f6-4789-abcd-ef0123456789';
+    const killedUuid = 'b2c3d4e5-f6a7-4890-bcde-f01234567890';
+    await session.send({ type: 'user', content: 'Run parallel research' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_1',
+      title: 'invoke_subagent',
+      rawInput: {
+        TypeName: 'research',
+        Role: 'Codebase Researcher',
+        Prompt: 'Find subagent rendering entry points',
+        Model: 'Gemini Neon (High)',
+      },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_1',
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_read_1`,
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { Path: 'src/AgentTaskCard.tsx' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_read_1`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'file contents' } }],
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_2',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Temp Worker', Prompt: 'Check build' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${killedUuid}:call_exec_1`,
+      title: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm test' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_kill_1',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [killedUuid] },
+      status: 'completed',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_zero',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Quick Reviewer', Prompt: 'Summarize result' },
+      status: 'completed',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_fail',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Broken Spawn', Prompt: 'bad' },
+      status: 'failed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    expect(toolUses.filter(item => item.toolName === 'acp:subagent')).toHaveLength(3);
+    expect(toolUses.some(item => String(item.toolUseId ?? '').includes(childUuid))).toBe(false);
+    expect(toolUses.some(item => String(item.toolUseId ?? '') === 'call_spawn_fail')).toBe(true);
+
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const byTitle = (title: string) => updates.filter(u => u.title === title);
+    expect(byTitle('Codebase Researcher').at(-1)).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+      model: 'Gemini Neon (High)',
+      usage: expect.objectContaining({ toolUses: 1 }),
+    });
+    expect(byTitle('Temp Worker').at(-1)).toMatchObject({
+      provider: 'acp',
+      status: 'stopped',
+    });
+    expect(byTitle('Quick Reviewer').at(-1)).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+    });
+    const researcherTranscript = byTitle('Codebase Researcher').flatMap(u =>
+      Array.isArray(u.subagentTranscript) ? u.subagentTranscript : [],
+    );
+    expect(researcherTranscript).toContainEqual(expect.objectContaining({
+      childId: childUuid,
+      toolPhase: 'end',
+      content: 'file contents',
+    }));
+  });
+
   it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {
     const agent = createFakeAgent();
     const bucket = createMcpToolResultBucket();

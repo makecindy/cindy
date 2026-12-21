@@ -2,11 +2,16 @@ import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import {
   deriveAgentTaskStatus,
+  isClaudeSubagentToolName,
+  isSubagentResultError,
+  PI_SUBAGENT_TOOL_NAME,
+  SUBAGENT_BATCH_THRESHOLD,
   subagentSpawnReceiptName,
   subagentSpawnResultIndicatesRunning,
   type AgentTaskStatus,
   type AgentTaskTerminalStatus,
 } from '@cindy/maker-shared/agent-task';
+import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import {
   groupWorkRuns as groupSharedWorkRuns,
   isDeliveryProseText,
@@ -53,6 +58,11 @@ export type AgentTaskRenderItem = {
   durableStatus?: AgentTaskStatus;
   resultTsMs?: number;
 };
+export type SubagentBatchRenderItem = {
+  type: 'subagent_batch';
+  key: string;
+  items: AgentTaskRenderItem[];
+};
 export type ForkOriginRenderItem = {
   type: 'fork_origin';
   key: string;
@@ -95,6 +105,7 @@ export type RenderItem =
   | AgentPlanRenderItem
   | ToolSegmentRenderItem
   | AgentTaskRenderItem
+  | SubagentBatchRenderItem
   | ForkOriginRenderItem
   | TurnChangesRenderItem
   | GeneratedFilesRenderItem
@@ -148,16 +159,36 @@ function isWorkChild(it: RenderItem): it is WorkChildItem {
   );
 }
 
-function isRunningAgentTask(it: RenderItem): boolean {
-  if (it.type !== 'agent_task') return false;
-  const status = deriveAgentTaskStatus(it.update?.status, it.result, {
+export function resolveAgentTaskItemStatus(it: AgentTaskRenderItem): AgentTaskStatus {
+  if (isWorkflowTaskItem(it)) {
+    return it.update?.status ?? (it.result ? 'completed' : 'running');
+  }
+  const provider =
+    it.update?.provider ??
+    (it.toolCall?.toolName?.startsWith('collab:')
+      ? 'codex'
+      : it.toolCall?.toolName === 'acp:subagent'
+        ? 'acp'
+        : it.toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
+          ? 'pi'
+          : 'claude-code');
+  const claudeProtocolResult =
+    it.update?.taskType !== 'local_bash' &&
+    (it.toolCall?.toolName !== undefined
+      ? isClaudeSubagentToolName(it.toolCall.toolName)
+      : provider === 'claude-code');
+  return deriveAgentTaskStatus(it.update?.status, it.result, {
     persistedStatus: it.persistedStatus,
     durableStatus: it.durableStatus,
     resultIsLaunchReceipt:
       subagentSpawnReceiptName(it.toolCall?.toolName, it.toolCall?.toolInput, it.result) !==
         undefined || subagentSpawnResultIndicatesRunning(it.toolCall?.toolName, it.result, it.update?.provider),
+    resultIsError: claudeProtocolResult && isSubagentResultError(it.result),
   });
-  return status === 'running';
+}
+
+function isRunningAgentTask(it: RenderItem): boolean {
+  return it.type === 'agent_task' && resolveAgentTaskItemStatus(it) === 'running';
 }
 
 function isWorkflowTaskItem(it: RenderItem): boolean {
@@ -167,10 +198,19 @@ function isWorkflowTaskItem(it: RenderItem): boolean {
   );
 }
 
+function isBashTaskItem(it: RenderItem): boolean {
+  return it.type === 'agent_task' && it.update?.taskType === 'local_bash';
+}
+
+function isPersistentSubagentTaskItem(it: RenderItem): boolean {
+  return it.type === 'agent_task' && !isWorkflowTaskItem(it) && !isBashTaskItem(it);
+}
+
 function isWorkActivityItem(it: RenderItem): it is WorkChildItem {
   return (
     !isRunningAgentTask(it) &&
     !isWorkflowTaskItem(it) &&
+    !isPersistentSubagentTaskItem(it) &&
     (it.type === 'tool_segment' ||
       it.type === 'agent_task' ||
       (it.type === 'message' && (it.message.role === 'thinking' ||
@@ -238,6 +278,12 @@ export function renderItemStartMs(item: RenderItem): number | null {
     const ms = Date.parse(item.toolCall?.createdAt ?? item.update?.createdAt ?? '');
     return Number.isFinite(ms) ? ms : null;
   }
+  if (item.type === 'subagent_batch') {
+    for (const child of item.items) {
+      const childMs = renderItemStartMs(child);
+      if (childMs !== null) return childMs;
+    }
+  }
   if (item.type === 'agent_plan') {
     const ms = Date.parse(item.createdAt ?? '');
     return Number.isFinite(ms) ? ms : null;
@@ -278,6 +324,15 @@ export function renderItemEndMs(item: RenderItem): number | null {
     const startMs = renderItemStartMs(item);
     if (item.resultTsMs === undefined) return startMs;
     return startMs === null ? item.resultTsMs : Math.max(startMs, item.resultTsMs);
+  }
+  if (item.type === 'subagent_batch') {
+    let latest: number | null = null;
+    for (const child of item.items) {
+      const childMs = renderItemEndMs(child);
+      if (childMs === null) continue;
+      latest = latest === null ? childMs : Math.max(latest, childMs);
+    }
+    return latest;
   }
   if (item.type === 'work_group') {
     let latest: number | null = null;
@@ -442,8 +497,61 @@ function createProcessFold(
   };
 }
 
+export function batchConsecutiveSubagentTasks(
+  items: RenderItem[],
+  threshold = SUBAGENT_BATCH_THRESHOLD,
+): RenderItem[] {
+  const out: RenderItem[] = [];
+  let run: AgentTaskRenderItem[] = [];
+  let runEndMs: number | null = null;
+  const flush = () => {
+    if (run.length === 0) return;
+    if (
+      run.length > threshold &&
+      run.some((item) => resolveAgentTaskItemStatus(item) !== 'failed')
+    ) {
+      out.push({
+        type: 'subagent_batch',
+        key: `subagent-batch-${workChildClientId(run[0])}`,
+        items: run,
+      });
+    } else {
+      out.push(...run);
+    }
+    run = [];
+    runEndMs = null;
+  };
+  for (const item of items) {
+    if (
+      item.type === 'agent_task' &&
+      isPersistentSubagentTaskItem(item) &&
+      resolveAgentTaskItemStatus(item) !== 'running'
+    ) {
+      const startMs = renderItemStartMs(item);
+      if (
+        run.length > 0 &&
+        runEndMs !== null &&
+        startMs !== null &&
+        startMs - runEndMs > HISTORY_GAP_SPLIT_MS
+      ) {
+        flush();
+      }
+      run.push(item);
+      const endMs = renderItemEndMs(item);
+      if (endMs !== null) {
+        runEndMs = runEndMs === null ? endMs : Math.max(runEndMs, endMs);
+      }
+      continue;
+    }
+    flush();
+    out.push(item);
+  }
+  flush();
+  return out;
+}
+
 export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean): RenderItem[] {
-  return groupSharedWorkRuns<RenderItem, WorkChildItem>(items, isSessionStreaming, {
+  const grouped = groupSharedWorkRuns<RenderItem, WorkChildItem>(items, isSessionStreaming, {
     isUserBoundary: (item) => item.type === 'message' && item.message.role === 'user' && !isSteerUserRow(item.message),
     isContinuationBoundary: (item) => item.type === 'message' && isContinuationMessage(item.message),
     isAnswer: isAssistantAnswerCandidate,
@@ -454,6 +562,7 @@ export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean):
     isArchivable: (item): item is WorkChildItem =>
       !isRunningAgentTask(item) &&
       !isWorkflowTaskItem(item) &&
+      !isPersistentSubagentTaskItem(item) &&
       !isDeliveryProseItem(item) &&
       isWorkChild(item),
     startTimestamp: renderItemStartMs,
@@ -464,4 +573,5 @@ export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean):
     createCompletedGroup: createCompletedWorkGroup,
     createProcessFold,
   });
+  return batchConsecutiveSubagentTasks(grouped);
 }

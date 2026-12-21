@@ -19156,7 +19156,18 @@
       "startedAt": "开始于 {{time}}",
       "recentOutput": "最近输出 · {{time}} 前更新",
       "noOutputYet": "暂无输出",
-      "recentActivity": "最近活动"
+      "recentActivity": "最近活动",
+      "viewProcess": "查看过程",
+      "batch": {
+        "count_one": "{{count}} 个 Subagent",
+        "count_other": "{{count}} 个 Subagent",
+        "completedCount": "{{count}} 已完成",
+        "failedCount": "{{count}} 失败",
+        "stoppedCount": "{{count}} 已停止",
+        "expandAll": "展开全部",
+        "collapseAll": "收起",
+        "openPanel": "右栏查看"
+      }
     },
     "planPill": {
       "step": "第 {{current}} / {{total}} 步",

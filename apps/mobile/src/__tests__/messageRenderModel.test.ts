@@ -603,9 +603,8 @@ describe('messageRenderModel', () => {
       taskUpdates,
     );
 
-    expect(items.map((item) => item.type)).toEqual(['work_group', 'message']);
-    const group = expectType(items[0], 'work_group');
-    const task = expectType(group.children[0], 'agent_task');
+    expect(items.map((item) => item.type)).toEqual(['agent_task', 'message']);
+    const task = expectType(items[0], 'agent_task');
     expect(task.toolCall?.label).toBe('Task');
     expect(task.update?.status).toBe('completed');
     expect(task.update?.summary).toBe('Audited 3 files');
@@ -627,8 +626,8 @@ describe('messageRenderModel', () => {
       undefined,
     );
 
-    expect(items.map((item) => item.type)).toEqual(['work_group']);
-    const task = expectType(expectType(items[0], 'work_group').children[0], 'agent_task');
+    expect(items.map((item) => item.type)).toEqual(['agent_task']);
+    const task = expectType(items[0], 'agent_task');
     expect(task.update).toBeUndefined();
     expect(task.toolCall?.secondaryBody).toBe('Audited 3 files, all good');
 

@@ -19156,7 +19156,18 @@
       "startedAt": "開始 {{time}}",
       "recentOutput": "最近の出力 · {{time}} 前に更新",
       "noOutputYet": "まだ出力はありません",
-      "recentActivity": "直近のアクティビティ"
+      "recentActivity": "直近のアクティビティ",
+      "viewProcess": "過程を見る",
+      "batch": {
+        "count_one": "サブエージェント {{count}} 件",
+        "count_other": "サブエージェント {{count}} 件",
+        "completedCount": "完了 {{count}}",
+        "failedCount": "失敗 {{count}}",
+        "stoppedCount": "停止済み {{count}}",
+        "expandAll": "すべて展開",
+        "collapseAll": "折りたたむ",
+        "openPanel": "パネルで見る"
+      }
     },
     "planPill": {
       "step": "ステップ {{current}} / {{total}}",

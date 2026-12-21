@@ -19155,7 +19155,18 @@
       "startedAt": "開始於 {{time}}",
       "recentOutput": "最近輸出 · {{time}} 前更新",
       "noOutputYet": "尚無輸出",
-      "recentActivity": "最近活動"
+      "recentActivity": "最近活動",
+      "viewProcess": "查看過程",
+      "batch": {
+        "count_one": "{{count}} 個 Subagent",
+        "count_other": "{{count}} 個 Subagent",
+        "completedCount": "{{count}} 已完成",
+        "failedCount": "{{count}} 失敗",
+        "stoppedCount": "{{count}} 已停止",
+        "expandAll": "展開全部",
+        "collapseAll": "收合",
+        "openPanel": "右欄查看"
+      }
     },
     "planPill": {
       "step": "第 {{current}} / {{total}} 步",

@@ -19156,7 +19156,18 @@
       "startedAt": "{{time}} 시작",
       "recentOutput": "최근 출력 · {{time}} 전 업데이트",
       "noOutputYet": "아직 출력이 없습니다",
-      "recentActivity": "최근 활동"
+      "recentActivity": "최근 활동",
+      "viewProcess": "과정 보기",
+      "batch": {
+        "count_one": "하위 에이전트 {{count}}개",
+        "count_other": "하위 에이전트 {{count}}개",
+        "completedCount": "완료 {{count}}",
+        "failedCount": "실패 {{count}}",
+        "stoppedCount": "중지 {{count}}",
+        "expandAll": "모두 펼치기",
+        "collapseAll": "접기",
+        "openPanel": "패널에서 보기"
+      }
     },
     "planPill": {
       "step": "{{current}} / {{total}}단계",

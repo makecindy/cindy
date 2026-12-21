@@ -1462,7 +1462,10 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
       isCompactBoundary: isCompactBoundaryItem,
       isActivity: isWorkActivityItem,
       isArchivable: (item): item is MessageRenderWorkChildItem<TMessage> =>
-        !isRunningAgentTaskItem(item) && !isDeliveryProseItem(item) && isWorkChild(item),
+        !isRunningAgentTaskItem(item)
+        && !isPersistentSubagentTaskItem(item)
+        && !isDeliveryProseItem(item)
+        && isWorkChild(item),
       startTimestamp: itemTimestamp,
       endTimestamp: itemEndTimestamp,
       boundaryTimestamp,
@@ -1495,6 +1498,13 @@ function isRunningAgentTaskItem<
         )),
   });
   return status === 'running';
+}
+
+function isPersistentSubagentTaskItem<
+  TMessage extends MessageRenderNormalizedMessage,
+>(item: MessageRenderItem<TMessage>): boolean {
+  if (item.type !== 'agent_task') return false;
+  return item.update?.taskType !== 'local_bash';
 }
 
 function isCompletedAssistantMessage(message: MessageRenderNormalizedMessage): boolean {
@@ -1571,6 +1581,7 @@ function isWorkActivityItem<TMessage extends MessageRenderNormalizedMessage>(
   item: MessageRenderItem<TMessage>,
 ): item is Exclude<MessageRenderWorkChildItem<TMessage>, MessageRenderWorkGroupItem<TMessage>> {
   return !isRunningAgentTaskItem(item)
+    && !isPersistentSubagentTaskItem(item)
     && (item.type === 'thinking' || item.type === 'tool_group' || item.type === 'agent_task' ||
       (item.type === 'message' && item.message.kind === 'assistant' && item.message.failedSamplingAttempt === true));
 }

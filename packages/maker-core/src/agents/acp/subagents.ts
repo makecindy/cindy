@@ -1,4 +1,4 @@
-import type { ReportedSubagentActivity } from '@cindy/maker-shared/agent-task';
+import type { ReportedSubagentActivity, SubagentRecentActivity } from '@cindy/maker-shared/agent-task';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentEvent } from '../../types/events.js';
 import type { SubagentRunStatus, SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-workspace';
@@ -7,12 +7,34 @@ import { asNonEmptyString, asRecord, type AcpRecord } from './protocol.js';
 
 type Entry = Omit<SubagentTranscriptEntry, 'sequence'>;
 type Message = { id: string; content: string; occurredAt: number; role: 'parent' | 'subagent' | 'peer' };
+interface PendingWireSpawn {
+  toolCallId: string;
+  title?: string;
+  description?: string;
+  model?: string;
+  settled: boolean;
+  claimed: boolean;
+  createdAt: number;
+}
 interface Child {
   id: string;
   parent: string;
   taskId: string;
   title?: string;
   description?: string;
+  model?: string;
+  summary?: string;
+  totalTokens?: number;
+  reportedToolUses?: number;
+  observedToolUses: number;
+  seenToolIds: Set<string>;
+  reportedDurationMs?: number;
+  startedAt: number;
+  lastToolName?: string;
+  lastToolSummary?: string;
+  recentActivities: SubagentRecentActivity[];
+  lastSubagentMessage?: string;
+  wireBridged?: boolean;
   cwd?: string;
   directories?: string[];
   confirmedRunning?: boolean;
@@ -24,6 +46,13 @@ interface Child {
   segment?: { id: string; kind: string };
   timer?: ReturnType<typeof setTimeout>;
 }
+
+const MAX_PENDING_WIRE_SPAWNS = 128;
+const MAX_RECENT_ACTIVITIES = 6;
+const MAX_SEEN_TOOL_IDS = 1024;
+const MAX_SUMMARY_CHARS = 2000;
+const WIRE_CHILD_TOOL_ID_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i;
+
 function identity(...parts: string[]) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
@@ -32,9 +61,49 @@ function textOf(value: unknown): string {
   const block = asRecord(value);
   return block.type === 'text' && typeof block.text === 'string' ? block.text : '';
 }
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+function clipText(value: string | undefined, max: number): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length <= max ? trimmed : trimmed.slice(0, max - 1) + '…';
+}
+function summarizeToolInput(input: unknown): string | undefined {
+  const record = asRecord(input);
+  for (const key of ['command', 'CommandLine', 'file_path', 'path', 'Path', 'pattern', 'query', 'url', 'description', 'Prompt']) {
+    const raw = record[key];
+    if (typeof raw === 'string' && raw.trim()) {
+      return clipText(raw.replace(/\s+/g, ' '), 140);
+    }
+  }
+  return undefined;
+}
+function isInvokeSubagentTool(update: AcpRecord): boolean {
+  const name = asNonEmptyString(update.name);
+  if (name === 'invoke_subagent') return true;
+  const title = asNonEmptyString(update.title);
+  return title === 'Run invoke_subagent' || title === 'invoke_subagent';
+}
+function isManageSubagentsTool(update: AcpRecord): boolean {
+  const name = asNonEmptyString(update.name);
+  if (name === 'manage_subagents') return true;
+  const title = asNonEmptyString(update.title);
+  return title === 'Run manage_subagents' || title === 'manage_subagents';
+}
+function extractWireChildId(toolCallId: unknown, root: string): string | undefined {
+  if (typeof toolCallId !== 'string') return undefined;
+  const match = WIRE_CHILD_TOOL_ID_RE.exec(toolCallId);
+  if (!match) return undefined;
+  const childId = match[1];
+  return childId && childId !== root ? childId : undefined;
+}
 
 export class AcpSubagents {
   private readonly children = new Map<string, Child>();
+  private readonly pendingSpawns = new Map<string, PendingWireSpawn>();
+  private readonly observedManageKills = new Map<string, { action: 'kill' | 'kill_all'; ids: string[] }>();
   constructor(
     private readonly emit: (events: AgentEvent[]) => void,
     private readonly createTranslator: (blockIdPrefix: string) => AcpUpdateTranslator,
@@ -42,6 +111,14 @@ export class AcpSubagents {
 
   get(id: unknown) {
     return typeof id === 'string' ? this.children.get(id) : undefined;
+  }
+
+  resolveChild(sessionId: unknown, toolCallId?: unknown) {
+    const direct = this.get(sessionId);
+    if (direct) return direct;
+    if (typeof toolCallId !== 'string') return undefined;
+    const match = WIRE_CHILD_TOOL_ID_RE.exec(toolCallId);
+    return match?.[1] ? this.children.get(match[1]) : undefined;
   }
 
   effectiveCwd(id: string, rootCwd: string): string {
@@ -63,7 +140,22 @@ export class AcpSubagents {
     return Array.from(this.children.values()).some((child) => child.confirmedRunning);
   }
 
+  private buildUsage(child: Child, kind: 'spawn' | 'progress' | 'terminal') {
+    const toolUses = Math.max(child.reportedToolUses ?? 0, child.observedToolUses);
+    const durationMs =
+      child.reportedDurationMs ??
+      (kind === 'terminal' || child.status !== 'running'
+        ? Math.max(0, Date.now() - child.startedAt)
+        : undefined);
+    const usage: { totalTokens?: number; toolUses?: number; durationMs?: number } = {};
+    if (child.totalTokens !== undefined) usage.totalTokens = child.totalTokens;
+    if (toolUses > 0) usage.toolUses = toolUses;
+    if (durationMs !== undefined) usage.durationMs = durationMs;
+    return Object.keys(usage).length > 0 ? usage : undefined;
+  }
+
   private update(child: Child, kind: 'spawn' | 'progress' | 'terminal', transcript?: Entry[]) {
+    const usage = this.buildUsage(child, kind);
     this.emit([
       {
         type: 'agent_task_update',
@@ -75,6 +167,12 @@ export class AcpSubagents {
           reportedActivity: child.reportedActivity,
           title: child.title,
           description: child.description,
+          ...(child.model ? { model: child.model } : {}),
+          ...(child.summary ? { summary: child.summary } : {}),
+          ...(usage ? { usage } : {}),
+          ...(child.lastToolName ? { lastToolName: child.lastToolName } : {}),
+          ...(child.lastToolSummary ? { lastToolSummary: child.lastToolSummary } : {}),
+          ...(child.recentActivities.length > 0 ? { recentActivities: child.recentActivities.slice() } : {}),
           subagentObservation: {
             kind,
             logicalSubagentId: child.taskId,
@@ -103,12 +201,30 @@ export class AcpSubagents {
     this.write(child, entries);
   }
 
+  private applyMetadata(child: Child, update: AcpRecord) {
+    const cindyMeta = asRecord(asRecord(update._meta).cindy);
+    const rawModel = asNonEmptyString(update.model) ?? asNonEmptyString(cindyMeta.model);
+    if (rawModel && rawModel.toLowerCase() !== 'inherit') child.model = rawModel;
+    const rawSummary = asNonEmptyString(update.summary) ?? asNonEmptyString(cindyMeta.summary);
+    if (rawSummary) child.summary = clipText(rawSummary, MAX_SUMMARY_CHARS);
+    const usage = Object.keys(asRecord(update.usage)).length > 0
+      ? asRecord(update.usage)
+      : asRecord(cindyMeta.usage);
+    const totalTokens = nonNegativeNumber(usage.totalTokens);
+    if (totalTokens !== undefined) child.totalTokens = totalTokens;
+    const toolUses = nonNegativeNumber(usage.toolUses);
+    if (toolUses !== undefined) child.reportedToolUses = Math.floor(toolUses);
+    const durationMs = nonNegativeNumber(usage.durationMs);
+    if (durationMs !== undefined) child.reportedDurationMs = durationMs;
+  }
+
   announce(root: string, parentId: string, update: AcpRecord, replay = false) {
     const id = asNonEmptyString(update.sessionId);
     if (!id || id.length > 512 || id === root || (parentId !== root && !this.children.has(parentId))) return;
     let child = this.children.get(id);
     if (child && child.parent !== parentId) return;
     const first = !child;
+    const wasTerminal = child ? child.status !== 'running' : false;
     if (!child) {
       if (this.children.size >= 1024) return;
       const taskId = 'acp-subagent-' + identity(root, id);
@@ -118,6 +234,10 @@ export class AcpSubagents {
         taskId,
         status: 'running',
         reportedActivity: 'unknown',
+        startedAt: Date.now(),
+        observedToolUses: 0,
+        seenToolIds: new Set(),
+        recentActivities: [],
         messages: new Map(),
         dirty: new Set(),
         translator: this.createTranslator(taskId),
@@ -131,6 +251,7 @@ export class AcpSubagents {
       child.directories = Array.isArray(update.additionalDirectories)
         ? update.additionalDirectories.filter((value): value is string => typeof value === 'string')
         : undefined;
+    this.applyMetadata(child, update);
     if (replay) return;
     if (first)
       this.emit([
@@ -139,7 +260,11 @@ export class AcpSubagents {
           data: {
             toolUseId: child.taskId,
             toolName: 'acp:subagent',
-            input: { name: child.title ?? id, description: child.description },
+            input: {
+              name: child.title ?? id,
+              description: child.description,
+              ...(child.model ? { model: child.model } : {}),
+            },
           },
         },
       ]);
@@ -156,7 +281,16 @@ export class AcpSubagents {
       child.segment = undefined;
       child.status =
         state.stopReason === 'error' ? 'failed' : state.stopReason === 'cancelled' ? 'stopped' : 'completed';
-    } else if (state.state === 'running' || state.state === 'requires_action') child.status = 'running';
+      if (!child.summary && child.lastSubagentMessage) {
+        child.summary = clipText(child.lastSubagentMessage, MAX_SUMMARY_CHARS);
+      }
+    } else if (state.state === 'running' || state.state === 'requires_action') {
+      if (wasTerminal) {
+        child.startedAt = Date.now();
+        child.reportedDurationMs = undefined;
+      }
+      child.status = 'running';
+    }
     this.update(child, first || child.status === 'running' ? 'spawn' : 'terminal');
     if (state.state === 'idle')
       this.emit([
@@ -164,20 +298,139 @@ export class AcpSubagents {
           type: 'tool_result_full',
           data: {
             toolUseId: child.taskId,
-            fullText: '',
+            fullText: child.summary ?? '',
             isError: child.status === 'failed',
           },
         },
       ]);
   }
 
-  handle(root: string, owner: string, update: AcpRecord) {
-    if (update.sessionUpdate === 'subagent_update') {
-      this.announce(root, owner, update);
+  private claimPendingSpawn(): PendingWireSpawn | undefined {
+    for (const [key, spawn] of this.pendingSpawns) {
+      if (spawn.claimed) continue;
+      spawn.claimed = true;
+      if (spawn.settled) this.pendingSpawns.delete(key);
+      return spawn;
+    }
+    return undefined;
+  }
+
+  private handleParentToolUpdate(root: string, update: AcpRecord, replay: boolean): boolean {
+    const kind = update.sessionUpdate;
+    if (kind !== 'tool_call' && kind !== 'tool_call_update') return false;
+    const toolCallId = asNonEmptyString(update.toolCallId);
+    const status = asNonEmptyString(update.status);
+
+    if (isInvokeSubagentTool(update) || (toolCallId && this.pendingSpawns.has(toolCallId))) {
+      if (!toolCallId) return false;
+      if (status === 'failed') {
+        this.pendingSpawns.delete(toolCallId);
+        return false;
+      }
+      const existing = this.pendingSpawns.get(toolCallId);
+      const rawInput = asRecord(update.rawInput);
+      const role = asNonEmptyString(rawInput.Role) ?? asNonEmptyString(rawInput.role);
+      const typeName = asNonEmptyString(rawInput.TypeName) ?? asNonEmptyString(rawInput.typeName);
+      const prompt = asNonEmptyString(rawInput.Prompt) ?? asNonEmptyString(rawInput.prompt);
+      const rawModel = asNonEmptyString(rawInput.Model) ?? asNonEmptyString(rawInput.model);
+      const model = rawModel && rawModel.toLowerCase() !== 'inherit' ? rawModel : undefined;
+      if (!replay) {
+        const entry: PendingWireSpawn = existing ?? {
+          toolCallId,
+          settled: false,
+          claimed: false,
+          createdAt: Date.now(),
+        };
+        if (role || typeName) entry.title = role ?? typeName;
+        if (prompt) entry.description = prompt;
+        if (model) entry.model = model;
+        if (status === 'completed') entry.settled = true;
+        if (entry.claimed && entry.settled) {
+          this.pendingSpawns.delete(toolCallId);
+        } else {
+          if (!existing && this.pendingSpawns.size >= MAX_PENDING_WIRE_SPAWNS) {
+            const oldest = this.pendingSpawns.keys().next().value;
+            if (oldest !== undefined) this.pendingSpawns.delete(oldest);
+          }
+          this.pendingSpawns.set(toolCallId, entry);
+        }
+      }
       return true;
+    }
+
+    if (!replay && (isManageSubagentsTool(update) || (toolCallId && this.observedManageKills.has(toolCallId)))) {
+      if (toolCallId) {
+        const rawInput = asRecord(update.rawInput);
+        const action = asNonEmptyString(rawInput.Action) ?? asNonEmptyString(rawInput.action);
+        if (action === 'kill' || action === 'kill_all') {
+          const ids = Array.isArray(rawInput.ConversationIds)
+            ? rawInput.ConversationIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+            : [];
+          this.observedManageKills.set(toolCallId, { action, ids });
+        }
+        const pendingKill = this.observedManageKills.get(toolCallId);
+        if (pendingKill && (status === 'completed' || status === 'failed')) {
+          this.observedManageKills.delete(toolCallId);
+          if (status === 'completed') {
+            for (const child of this.children.values()) {
+              if (!child.wireBridged || child.status !== 'running') continue;
+              if (pendingKill.action === 'kill_all' || pendingKill.ids.includes(child.id)) {
+                this.announce(root, root, {
+                  sessionUpdate: 'subagent_update',
+                  sessionId: child.id,
+                  state: { state: 'idle', stopReason: 'cancelled' },
+                });
+              }
+            }
+          }
+        }
+      }
+      return false;
+    }
+
+    const childId = extractWireChildId(toolCallId, root);
+    if (!childId) return false;
+    let child = this.children.get(childId);
+    if (!child) {
+      const claimed = replay ? undefined : this.claimPendingSpawn();
+      this.announce(
+        root,
+        root,
+        {
+          sessionUpdate: 'subagent_update',
+          sessionId: childId,
+          title: claimed?.title ?? 'Subagent',
+          ...(claimed?.description ? { description: claimed.description } : {}),
+          ...(claimed?.model ? { model: claimed.model } : {}),
+          state: { state: 'running' },
+        },
+        replay,
+      );
+      child = this.children.get(childId);
+      if (child) child.wireBridged = true;
+    } else if (child.wireBridged && !child.confirmedRunning && !replay) {
+      this.announce(root, root, {
+        sessionUpdate: 'subagent_update',
+        sessionId: childId,
+        state: { state: 'running' },
+      });
+    }
+    if (!child) return false;
+    if (replay) return true;
+    return this.handle(root, childId, update, false);
+  }
+
+  handle(root: string, owner: string, update: AcpRecord, replay = false) {
+    if (update.sessionUpdate === 'subagent_update') {
+      this.announce(root, owner, update, replay);
+      return true;
+    }
+    if (owner === root) {
+      return this.handleParentToolUpdate(root, update, replay);
     }
     const child = this.children.get(owner);
     if (!child) return false;
+    if (replay) return true;
     const kind = update.sessionUpdate;
     if (
       kind === 'agent_message_chunk' ||
@@ -208,6 +461,9 @@ export class AcpSubagents {
         if ('content' in update) current.content = textOf(update.content);
       } else current.content += textOf(update.content);
       if (current.content.length > 131072) current.content = current.content.slice(0, 131071) + '…';
+      if (current.role === 'subagent' && current.content.trim()) {
+        child.lastSubagentMessage = current.content;
+      }
       if (!child.messages.has(key) && child.messages.size >= 32) {
         this.flush(child);
         child.messages.delete(child.messages.keys().next().value!);
@@ -240,16 +496,53 @@ export class AcpSubagents {
         toolCallId: data.toolUseId,
         role: 'tool' as const,
       };
-      if (event.type === 'tool_use')
+      if (event.type === 'tool_use') {
+        const toolName = String(data.mcpToolName ?? data.toolName ?? '');
+        const detail = summarizeToolInput(data.input);
+        if (!child.seenToolIds.has(data.toolUseId)) {
+          if (child.seenToolIds.size >= MAX_SEEN_TOOL_IDS) {
+            const oldest = child.seenToolIds.values().next().value;
+            if (oldest !== undefined) child.seenToolIds.delete(oldest);
+          }
+          child.seenToolIds.add(data.toolUseId);
+          child.observedToolUses += 1;
+        }
+        if (toolName) child.lastToolName = toolName;
+        child.lastToolSummary = detail;
+        const activityId = data.toolUseId.slice(0, 120);
+        const existingIdx = child.recentActivities.findIndex((item) => item.id === activityId);
+        const activity: SubagentRecentActivity = {
+          id: activityId,
+          toolName: toolName.slice(0, 80) || 'tool',
+          ...(detail ? { detail } : {}),
+          status: 'running',
+        };
+        if (existingIdx >= 0) child.recentActivities[existingIdx] = activity;
+        else {
+          child.recentActivities.push(activity);
+          if (child.recentActivities.length > MAX_RECENT_ACTIVITIES) {
+            child.recentActivities.shift();
+          }
+        }
         entries.push({
           ...base,
           id: 'start-' + identity(data.toolUseId),
           toolPhase: 'start',
-          toolName: String(data.mcpToolName ?? data.toolName ?? ''),
+          toolName,
           content: String(data.toolName ?? ''),
           toolInputJson: JSON.stringify(data.input),
         });
-      else if (event.type === 'tool_result_full')
+      } else if (event.type === 'tool_result_full') {
+        const activityId = data.toolUseId.slice(0, 120);
+        const existingIdx = child.recentActivities.findIndex((item) => item.id === activityId);
+        if (existingIdx >= 0) {
+          const prev = child.recentActivities[existingIdx]!;
+          child.recentActivities[existingIdx] = {
+            ...prev,
+            status: data.isError === true ? 'failed' : 'completed',
+            ...(data.isError === true ? { error: clipText(String(data.fullText ?? ''), 160) } : {}),
+          };
+        }
         entries.push({
           ...base,
           id: 'end-' + identity(data.toolUseId),
@@ -257,8 +550,42 @@ export class AcpSubagents {
           content: String(data.fullText ?? ''),
           isError: data.isError === true,
         });
+      }
     }
     this.write(child, entries);
+  }
+
+  finishTurn(root: string, stopReason: 'end_turn' | 'cancelled' | 'error') {
+    for (const child of this.children.values()) {
+      if (!child.wireBridged || !child.confirmedRunning) continue;
+      if (stopReason === 'end_turn' && child.translator.openToolCount() > 0) continue;
+      if (stopReason !== 'end_turn' && child.translator.openToolCount() > 0) {
+        this.tools(child, child.translator.settleOpenTools('interrupted'));
+      }
+      this.announce(root, root, {
+        sessionUpdate: 'subagent_update',
+        sessionId: child.id,
+        state: { state: 'idle', stopReason },
+      });
+    }
+    for (const [key, spawn] of Array.from(this.pendingSpawns.entries())) {
+      if (spawn.claimed) {
+        if (spawn.settled) this.pendingSpawns.delete(key);
+        continue;
+      }
+      if (!spawn.settled && stopReason === 'end_turn') continue;
+      this.pendingSpawns.delete(key);
+      const syntheticId = `spawn-${spawn.toolCallId}`;
+      this.announce(root, root, {
+        sessionUpdate: 'subagent_update',
+        sessionId: syntheticId,
+        title: spawn.title ?? 'Subagent',
+        ...(spawn.description ? { description: spawn.description } : {}),
+        ...(spawn.model ? { model: spawn.model } : {}),
+        state: { state: 'idle', stopReason },
+      });
+    }
+    this.observedManageKills.clear();
   }
 
   close() {
@@ -271,5 +598,7 @@ export class AcpSubagents {
       }
     }
     this.children.clear();
+    this.pendingSpawns.clear();
+    this.observedManageKills.clear();
   }
 }

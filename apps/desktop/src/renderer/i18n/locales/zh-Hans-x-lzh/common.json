@@ -19147,7 +19147,18 @@
       "startedAt": "始于 {{time}}",
       "recentOutput": "近出 · {{time}} 前更",
       "noOutputYet": "尚无所出",
-      "recentActivity": "近事"
+      "recentActivity": "近事",
+      "viewProcess": "览其详",
+      "batch": {
+        "count_one": "Subagent 共 {{count}}",
+        "count_other": "Subagent 共 {{count}}",
+        "completedCount": "已毕 {{count}}",
+        "failedCount": "未成 {{count}}",
+        "stoppedCount": "已止 {{count}}",
+        "expandAll": "悉展",
+        "collapseAll": "合之",
+        "openPanel": "右栏观之"
+      }
     },
     "planPill": {
       "step": "第 {{current}} / {{total}} 步",
