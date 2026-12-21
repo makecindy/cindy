@@ -10,7 +10,8 @@ import {
   type RemoteResourceLink,
 } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   loadRemoteResourceManifest,
   getRemoteResource,
@@ -50,12 +51,21 @@ export function useSessionResourceCards(
   const router = useRouter();
   const {
     invoke,
-    status,
-    connectionEpoch,
     subscribe,
     unsubscribe,
     onRemoteResourceChanged,
-  } = useDeviceLink();
+  } = useDeviceLinkActions();
+  const peer = useDeviceLinkPeerConnection(deviceId);
+  const status = peer.online ? 'online' : 'stopped';
+  const targetConnection = useRef({ epoch: peer.connectionEpoch, online: peer.online, generation: 0 });
+  if (targetConnection.current.epoch !== peer.connectionEpoch || targetConnection.current.online !== peer.online) {
+    targetConnection.current = {
+      epoch: peer.connectionEpoch,
+      online: peer.online,
+      generation: targetConnection.current.generation + 1,
+    };
+  }
+  const connectionEpoch = targetConnection.current.generation;
   const { accountGeneration } = useAuth();
   const { t, i18n } = useTranslation();
   const binding = JSON.stringify([
@@ -65,7 +75,7 @@ export function useSessionResourceCards(
     source,
     i18n.language,
   ]);
-  const scope = JSON.stringify([binding, connectionEpoch, status, running]);
+  const scope = JSON.stringify([binding, connectionEpoch, status]);
   const current = useRef(scope);
   current.current = scope;
   const refresh = useRef<() => void>(() => undefined);
@@ -81,12 +91,34 @@ export function useSessionResourceCards(
       let generation = 0;
       let collections: RemoteCollectionDescriptor[] | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let pollTimer: ReturnType<typeof setTimeout> | undefined;
+      let consecutiveFailures = 0;
+      const clearPoll = () => {
+        if (pollTimer !== undefined) {
+          clearTimeout(pollTimer);
+          pollTimer = undefined;
+        }
+      };
+      const armPoll = () => {
+        clearPoll();
+        if (!valid()) return;
+        if (collections && collections.length === 0 && consecutiveFailures === 0) return;
+        const delayMs = consecutiveFailures > 0
+          ? Math.min(60_000, 5_000 * (2 ** Math.min(consecutiveFailures - 1, 4)))
+          : 60_000;
+        pollTimer = setTimeout(() => {
+          pollTimer = undefined;
+          if (!valid()) return;
+          if (!collections || collections.length > 0) schedule(false);
+        }, delayMs);
+      };
       const valid = () =>
         !disposed &&
         current.current === scope &&
         AppState.currentState === 'active';
       const load = async () => {
         if (!valid() || reading) return;
+        clearPoll();
         reading = true;
         dirty = false;
         const expected = generation;
@@ -121,6 +153,7 @@ export function useSessionResourceCards(
           const resources = results.flatMap((result) =>
             result.status === 'fulfilled' ? [result.value] : [],
           );
+          consecutiveFailures = 0;
           if (valid() && expected === generation)
             setState({
               binding,
@@ -130,6 +163,7 @@ export function useSessionResourceCards(
               known: collections.length > 0,
             });
         } catch {
+          consecutiveFailures += 1;
           if (valid() && expected === generation)
             setState((previous) => ({
               binding,
@@ -143,7 +177,10 @@ export function useSessionResourceCards(
             }));
         } finally {
           reading = false;
-          if (valid() && dirty) schedule(false);
+          if (valid()) {
+            if (dirty) schedule(false);
+            else armPoll();
+          }
         }
       };
       const schedule = (invalidate = true, blockInput = false) => {
@@ -194,23 +231,24 @@ export function useSessionResourceCards(
       });
       const app = AppState.addEventListener('change', (next) => {
         generation += 1;
-        if (next === 'active') schedule(true, true);
-        else
+        if (next === 'active') {
+          consecutiveFailures = 0;
+          schedule(true, true);
+        } else {
+          clearPoll();
           setState((previous) =>
             previous?.binding === binding
               ? { ...previous, scope: '' }
               : previous,
           );
+        }
       });
-      const poll = setInterval(() => {
-        if (!collections || collections.length) schedule(false);
-      }, 5000);
       return () => {
         disposed = true;
         generation += 1;
         refresh.current = () => undefined;
         if (timer) clearTimeout(timer);
-        clearInterval(poll);
+        clearPoll();
         app.remove();
         off();
         stop();

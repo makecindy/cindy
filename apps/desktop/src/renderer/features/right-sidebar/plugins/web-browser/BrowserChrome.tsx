@@ -31,11 +31,15 @@ import { Tip } from '@/components/ui/tooltip';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 
+import { BookmarkMenu, BookmarkStar } from './BrowserBookmarks';
+import { bookmarkUrl, useBrowserBookmarks } from './useBrowserBookmarks';
 import { parseOmnibox } from './lib/parseOmnibox';
 
 export interface BrowserChromeProps {
   visible?: boolean;
   url: string;
+  title?: string;
+  favicon?: string | null;
   isLoading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -57,6 +61,7 @@ export interface BrowserChromeProps {
 
 export interface BrowserChromeHandle {
   focusUrlBar: () => void;
+  focusAddressButton: () => void;
 }
 
 export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>(
@@ -64,6 +69,8 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     {
       visible = true,
       url,
+      title = '',
+      favicon = null,
       isLoading,
       canGoBack,
       canGoForward,
@@ -85,35 +92,16 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     ref,
   ) {
     const { t } = useTranslation();
+    const bookmarks = useBrowserBookmarks();
+    const [editingBookmark, setEditingBookmark] = useState<string | null>(null);
     const [moreMenuOpen, setMoreMenuOpen] = useState(false);
     const moreMenuHiddenCloseRef = useRef(false);
     const moreMenuPointerFocusRef = useRef<HTMLElement | null>(null);
-    const handleMoreMenuOpenChange = useCallback(
-      (open: boolean) => {
-        if (open) moreMenuHiddenCloseRef.current = false;
-        setMoreMenuOpen(open);
-        onOverlayOpenChange?.(open);
-      },
-      [onOverlayOpenChange],
-    );
-    useLayoutEffect(() => {
-      if (!visible) {
-        moreMenuHiddenCloseRef.current = true;
-        handleMoreMenuOpenChange(false);
-      }
-    }, [visible, handleMoreMenuOpenChange]);
-
     const [editing, setEditing] = useState(false);
     const [editingValue, setEditingValue] = useState('');
     const inputRef = useRef<HTMLInputElement | null>(null);
+    const addressButtonRef = useRef<HTMLButtonElement>(null);
     const suppressNextBlurSubmitRef = useRef(false);
-
-    useLayoutEffect(() => {
-      if (!visible) {
-        suppressNextBlurSubmitRef.current = true;
-        setEditing(false);
-      }
-    }, [visible]);
 
     useLayoutEffect(() => {
       if (editing && visible) {
@@ -136,6 +124,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
       ref,
       () => ({
         focusUrlBar: beginEdit,
+        focusAddressButton: () => addressButtonRef.current?.focus({ preventScroll: true }),
       }),
       [beginEdit],
     );
@@ -153,15 +142,40 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
       suppressNextBlurSubmitRef.current = true;
     }, []);
 
+    const cancelEdit = useCallback(() => {
+      ignoreNextBlurSubmit();
+      exitEdit();
+    }, [ignoreNextBlurSubmit, exitEdit]);
+
+    const handleMoreMenuOpenChange = useCallback((open: boolean) => {
+      if (open) {
+        moreMenuHiddenCloseRef.current = false;
+        cancelEdit();
+      }
+      setMoreMenuOpen(open);
+    }, [cancelEdit]);
+
+    useLayoutEffect(() => {
+      if (!visible) {
+        moreMenuHiddenCloseRef.current = true;
+        handleMoreMenuOpenChange(false);
+        cancelEdit();
+      }
+    }, [visible, handleMoreMenuOpenChange, cancelEdit]);
+
     const handleBlur = useCallback(
       (e: React.FocusEvent<HTMLInputElement>) => {
         if (!visible || suppressNextBlurSubmitRef.current) {
           suppressNextBlurSubmitRef.current = false;
           return;
         }
+        if (e.relatedTarget?.closest('[data-cancel-address-edit]')) {
+          exitEdit();
+          return;
+        }
         submitValue(e.currentTarget.value);
       },
-      [submitValue, visible],
+      [exitEdit, submitValue, visible],
     );
 
     const handleKey = useCallback(
@@ -177,12 +191,19 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           }
         } else if (e.key === 'Escape') {
           e.preventDefault();
-          ignoreNextBlurSubmit();
-          exitEdit();
+          cancelEdit();
         }
       },
-      [ignoreNextBlurSubmit, submitValue, exitEdit],
+      [cancelEdit, ignoreNextBlurSubmit, submitValue],
     );
+
+    const currentUrl = bookmarkUrl(url);
+    const bookmarkOpen = editingBookmark !== null && editingBookmark === currentUrl &&
+      visible && !editing && bookmarks.entries.some((entry) => entry.url === currentUrl);
+    useLayoutEffect(() => {
+      if (!bookmarkOpen) setEditingBookmark(null);
+      onOverlayOpenChange?.(moreMenuOpen || bookmarkOpen);
+    }, [bookmarkOpen, moreMenuOpen, onOverlayOpenChange]);
 
     const displayValue = url && url !== 'about:blank' ? url : t('rightSidebar.browser.newTab');
 
@@ -263,12 +284,17 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
             >
               <button
                 type="button"
+                ref={addressButtonRef}
                 onClick={beginEdit}
                 className="min-w-0 flex-1 truncate text-left text-12 leading-none text-[var(--text-primary)]"
               >
                 {displayValue}
               </button>
             </Tip>
+          )}
+          {!editing && (
+            <BookmarkStar page={{ url, title, favicon }} bookmarks={bookmarks}
+              visible={visible} open={bookmarkOpen} onOpenChange={(open) => setEditingBookmark(open ? currentUrl : null)} />
           )}
         </div>
         <ChromeIconButton
@@ -337,6 +363,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
               }
             }}
           >
+            <BookmarkMenu bookmarks={bookmarks} onNavigate={onNavigate} />
             <DropdownMenuItem
               disabled={!hasValidLink || !canOpenInSystemBrowser}
               onSelect={onOpenInSystemBrowser}

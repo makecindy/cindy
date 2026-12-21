@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { agentKindForSession, leadingSlashInvocation, slashCommandDisplayLabel } from './composerPalette';
 import { lookupMobileSkillInvocation } from './newSession';
@@ -90,8 +91,15 @@ export const EMPTY_INPUT_PROJECTION: InputProjection = Object.freeze({
   continuationInFlightProjectionCapability: 'unknown',
 });
 
-export function normalizeInputProjection(value: unknown, fallbackSessionId = ''): InputProjection {
+export function confirmedQueueClientIds(projection: InputProjection, deviceId: string, connectionEpoch: number) {
+  const receipt = projection.queueReceipt;
+  return receipt?.deviceId === deviceId && receipt.connectionEpoch === connectionEpoch
+    ? new Set(receipt.clientIds) : undefined;
+}
+
+export function normalizeInputProjection(value: unknown, fallbackSessionId = '', deviceId?: string): InputProjection {
   const record = readRecord(value);
+  const boundary = record?.clearBoundaryMs;
   const pendingQueue = readQueuedMessages(record?.pendingQueue);
   const withdrawnQueueClientIds = readStringArray(record?.withdrawnQueueClientIds);
   const unsentInputs = Array.isArray(record?.unsentInputs) ? record.unsentInputs.flatMap(value => {
@@ -108,18 +116,25 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
       : 'legacy';
   return {
     sessionId: readString(record?.sessionId) ?? fallbackSessionId,
+    ...(deviceId && (boundary === null || (typeof boundary === 'number' && Number.isFinite(boundary) && boundary >= 0))
+      ? { clearBoundary: { deviceId, value: boundary === null ? null : Math.floor(boundary) } } : {}),
     pendingQueue,
     ...(withdrawnQueueClientIds.length ? { withdrawnQueueClientIds } : {}),
     ...(unsentInputs?.length ? { unsentInputs } : {}),
     steerUnsupported: record?.steerUnsupported === true,
     steeringQueueClientIds: readStringArray(record?.steeringQueueClientIds),
     queuePaused: record?.queuePaused === true,
+    ...(record?.queueHoldPerMessage === true ? { queueHoldPerMessage: true } : {}),
     queueExpanded: record?.queueExpanded === true,
     queueInteractionLocks: readStringArray(record?.queueInteractionLocks),
     queueEditLocks: readStringArray(record?.queueEditLocks),
     queueAbortPending: record?.queueAbortPending === true,
     error: readString(record?.error),
     errorReason: readString(record?.errorReason),
+    ...(record?.errorReason === ACP_ACTION_REQUIRED_REASON
+      ? { actionRequired: readAcpActionRequiredDetails(record.actionRequired) } : {}),
+    ...(readString(record?.errorInstanceId) ? { errorInstanceId: readString(record?.errorInstanceId) } : {}),
+    ...(readString(record?.errorPersistId) ? { errorPersistId: readString(record?.errorPersistId) } : {}),
     ...(record?.reconnectHandoff === 'disabled' || record?.reconnectHandoff === 'exhausted'
       ? { reconnectHandoff: record.reconnectHandoff } : {}),
     toolLoop: parseMobileToolLoopErrorDetails(record?.toolLoop),

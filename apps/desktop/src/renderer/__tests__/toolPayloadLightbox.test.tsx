@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createTwoFilesPatch } from 'diff';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { Tooltip } from '@/components/ui/tooltip';
 
@@ -19,9 +20,6 @@ vi.mock('@/lib/toast', () => ({
 
 vi.mock('@/components/chat/DiffView', () => ({
   DiffView: () => <div data-testid="diff-view" />,
-}));
-vi.mock('@/components/chat/MarkdownDiffBlock', () => ({
-  MarkdownDiffBlock: ({ raw }: { raw: string }) => <div data-testid="raw-diff-view">{raw}</div>,
 }));
 
 beforeEach(() => {
@@ -166,6 +164,34 @@ describe('ToolPayloadLightbox editable text mode', () => {
 });
 
 describe('ToolPayloadLightbox shared file diff mode', () => {
+  function renderedLines() {
+    return Array.from(document.querySelectorAll('.diff-hscroll pre > div'), (line) =>
+      Array.from(line.children).slice(1).map((cell) => cell.textContent));
+  }
+
+  it('preserves a one-space indentation edit in a unified patch', () => {
+    vi.useFakeTimers();
+    const rawDiff = createTwoFilesPatch('main.ts', 'main.ts', 'before\nx\nafter\n', 'before\n x\nafter\n');
+    render(
+      <Tooltip.Provider>
+        <ToolPayloadLightbox
+          payload={{
+            kind: 'diff',
+            files: [{ key: 'main.ts', filePath: 'main.ts', diffs: [{ key: 'acp:0', rawDiff }] }],
+          }}
+          onClose={() => undefined}
+        />
+      </Tooltip.Provider>,
+    );
+
+    expect(renderedLines().slice(-4)).toEqual([
+      [' ', 'before'],
+      ['-', 'x'],
+      ['+', ' x'],
+      [' ', 'after'],
+    ]);
+  });
+
   it('renders Claude old/new and Codex unified diffs in one multi-file view', () => {
     vi.useFakeTimers();
     render(
@@ -194,7 +220,7 @@ describe('ToolPayloadLightbox shared file diff mode', () => {
     expect(screen.getByText('claude.ts')).toBeTruthy();
     expect(screen.getByText('codex.ts')).toBeTruthy();
     expect(screen.getByTestId('diff-view')).toBeTruthy();
-    expect(screen.getByTestId('raw-diff-view').textContent).toBe('-before\n+after');
+    expect(renderedLines()).toEqual([['-', 'before'], ['+', 'after']]);
     expect(screen.queryByLabelText('chat.lightbox.openInExplorer')).toBeNull();
   });
 

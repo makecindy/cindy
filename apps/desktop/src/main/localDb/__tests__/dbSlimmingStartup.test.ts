@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { RunDbSlimmingMaintenanceOptions } from '../dbSlimmingMaintenance';
 import { runPendingDbSlimmingAtStartup } from '../dbSlimmingStartup';
 import {
   DbSlimmingCancelledError,
@@ -62,6 +63,41 @@ const log = {
 };
 
 describe('runPendingDbSlimmingAtStartup', () => {
+  it('does not accept cancellation while a scheduled request is recovering its original database', async () => {
+    const pending = request();
+    writeDbSlimmingRequest(tmpDir, pending);
+    fs.writeFileSync(`${dbFilePath}.slimming-${pending.id}.rollback`, 'original');
+    const runMaintenance = vi.fn(async (options: RunDbSlimmingMaintenanceOptions) => {
+      expect(getDbSlimmingStartupProgress()).toMatchObject({ cancellable: false });
+      expect(cancelDbSlimmingStartupProgress(pending.ownerId)).toBe(false);
+      expect(options.signal?.aborted).toBe(false);
+      return {
+        originalDatabaseReady: false,
+        result: {
+          id: pending.id,
+          ownerId: pending.ownerId,
+          finishedAt: 3_000,
+          archiveAgeMonths: pending.archiveAgeMonths,
+          status: 'failed' as const,
+          reason: 'recovery-failed' as const,
+          originalDatabaseRestored: false,
+        },
+      };
+    });
+
+    await runPendingDbSlimmingAtStartup({
+      userDataDir: tmpDir,
+      dbFilePath,
+      ownerId: pending.ownerId,
+      leaseKind: 'writer',
+      loadVectorExtension: () => false,
+      runMaintenance,
+      log,
+    });
+
+    expect(runMaintenance).toHaveBeenCalledOnce();
+  });
+
   it('discards a marker only when its JSON is confirmed invalid', async () => {
     fs.writeFileSync(path.join(tmpDir, 'db-slimming-request.json'), '{invalid', 'utf8');
 
@@ -191,7 +227,7 @@ describe('runPendingDbSlimmingAtStartup', () => {
       result: {
         status: 'failed',
         reason: 'database-in-use',
-        originalDatabaseRestored: true,
+        originalDatabaseRestored: false,
       },
     });
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
@@ -358,7 +394,7 @@ describe('runPendingDbSlimmingAtStartup', () => {
       result: {
         status: 'failed',
         reason: 'cleanup-failed',
-        originalDatabaseRestored: true,
+        originalDatabaseRestored: false,
       },
     });
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();
@@ -392,7 +428,7 @@ describe('runPendingDbSlimmingAtStartup', () => {
       result: {
         status: 'failed',
         reason: 'cleanup-failed',
-        originalDatabaseRestored: true,
+        originalDatabaseRestored: false,
       },
     });
     expect(readDbSlimmingRequest(tmpDir)).toBeNull();

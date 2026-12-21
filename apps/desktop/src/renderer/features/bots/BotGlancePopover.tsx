@@ -35,7 +35,9 @@ import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { BotAvatar } from './BotAvatar';
+import { LiveCompanionAvatar } from './LiveCompanionAvatar';
 import { isBotKnownOffline } from './BotConnectionStatus';
 import { HomeSwitchConfirm, useCompanionHomeSwitch, type HomeSwitch } from './BotHomeComputerSetting';
 import type { BotChatIdentity } from './BotSessionContentHeader';
@@ -46,6 +48,7 @@ import { cloudRemoteBots, withoutCloudCompanions, withoutShadowedBots } from './
 import { useCompanionCloud } from './companionCloudStore';
 import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilterKey } from './cindyDeviceRoster';
 import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
+import { settleBackgroundSidebarOpen, settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const TASK_PREVIEW = 5;
 const OUTPUT_PREVIEW = 3;
@@ -518,11 +521,11 @@ export function BotGlanceButton({
     ensuredSessionRef.current = sessionId;
     const currentBot = botIdentityRef.current;
     const availabilityInput = rightSidebarHost.getTabAvailabilityInput?.(sessionId) ?? undefined;
-    void ensureBotGlanceOverviewTab({
+    void settleBackgroundSidebarOpen(ensureBotGlanceOverviewTab({
       sessionId,
       bot: currentBot,
       ...(availabilityInput ? { availabilityInput } : {}),
-    });
+    }));
   }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);
   if (!sessionId) return null;
 
@@ -540,13 +543,13 @@ export function BotGlanceButton({
           aria-label={label}
           aria-pressed={panelActive}
           onClick={() => {
-            void toggleBotGlanceTab({
+            void settleUserSidebarOpen(toggleBotGlanceTab({
               sessionId,
               bot,
               cloudHome,
               rightSidebarCollapsed,
               visibleTabId,
-            });
+            }));
           }}
           className={cn(
             'cindy-button-frame relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
@@ -587,7 +590,9 @@ export function BotGlanceButton({
         style={{ maxHeight: 'var(--radix-popover-content-available-height, calc(100dvh - 24px))', ...WINDOW_NO_DRAG_STYLE }}
       >
         <div className="flex items-center gap-3 px-4 pb-1 pt-3">
-          <BotAvatar bot={bot} size="md" />
+          {isLiveBlackCatAvatar(bot.avatar)
+            ? <LiveCompanionAvatar bot={bot} size="lg" />
+            : <BotAvatar bot={bot} size="md" />}
           <span className="min-w-0 truncate text-15 font-medium text-[var(--text-primary)]">{bot.name}</span>
         </div>
         <Section label={t('bots.glance.computers')} divided={false}>

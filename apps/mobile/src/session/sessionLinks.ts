@@ -97,16 +97,42 @@ export function parseSessionDeepLinkUrl(url: string): SessionDeepLinkTarget | nu
 
 export function resolveSessionLinkDeviceId({
   listedDeviceId,
+  listedPhysicalDeviceId,
   linkedDeviceId,
   currentDeviceId,
   deviceIdSource,
+  resourceKind,
+  companionHomeDeviceId,
+  isCompanionThread,
+  preserveLinkedDevice,
+  canonicalizeDeviceId,
 }: {
   listedDeviceId?: string | null;
+  listedPhysicalDeviceId?: string | null;
   linkedDeviceId?: string | null;
   currentDeviceId?: string | null;
   deviceIdSource?: string | null;
+  resourceKind?: string | null;
+  companionHomeDeviceId?: string | null;
+  isCompanionThread?: boolean;
+  preserveLinkedDevice?: boolean;
+  canonicalizeDeviceId?: (id: string) => string | null;
 }): string | null {
   if (linkedDeviceId && (deviceIdSource === 'mcp-app' || isSharedTaskPeer(linkedDeviceId))) return linkedDeviceId;
+  if (isCompanionThread || preserveLinkedDevice) {
+    if (!linkedDeviceId) return listedDeviceId || currentDeviceId || null;
+    const canonical = canonicalizeDeviceId?.(linkedDeviceId);
+    if (canonical && canonical !== linkedDeviceId) return canonical;
+    return linkedDeviceId === listedPhysicalDeviceId ? listedDeviceId || linkedDeviceId : linkedDeviceId;
+  }
+  if (companionHomeDeviceId) return companionHomeDeviceId;
+  if (
+    resourceKind === 'bot'
+    && linkedDeviceId
+    && (!listedPhysicalDeviceId || listedPhysicalDeviceId !== linkedDeviceId)
+  ) {
+    return linkedDeviceId;
+  }
   return listedDeviceId || linkedDeviceId || currentDeviceId || null;
 }
 

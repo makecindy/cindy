@@ -49,6 +49,8 @@ import { openManualGiftCard } from '@/gift-card/giftCardIntent';
 import { buildMobileSettingsOverview } from '@/settings/mobileSettings';
 import { SETTINGS_CONTENT_MAX_WIDTH, SettingsPaneHeader, SettingsPaneProvider } from '@/settings/SettingsSubpage';
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
+import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { floatingTopRow } from '@/platform/windowGeometry';
 import { isPushSupported } from '@/notifications/pushNotifications';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
@@ -66,7 +68,7 @@ import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStor
 import { isHandheldModeSupported, useHandheldSettings } from '@/handheld/handheldMode';
 import { confirmLogout } from '@/session/confirmLogout';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
+import { fontWeight, lineHeight, navigationChrome, spacing, typeScale } from '@/theme/tokens';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { agentActivityNative } from '@/widgets/agentActivityPush';
@@ -74,6 +76,7 @@ import { TestFlightUpdateBadge } from '@/update/TestFlightUpdateIndicators';
 import AboutSettingsScreen from './settings/about';
 import AppearanceSettingsScreen from './settings/appearance';
 import ConnectionSettingsScreen from './settings/connection';
+import McpSettingsScreen from './settings/mcp';
 import NotificationSettingsScreen from './settings/notifications';
 import VoiceSettingsScreen from './settings/voice';
 
@@ -90,11 +93,12 @@ const CLASSICAL_SCRIPTS: readonly { locale: ClassicalLocale; key: 'hans' | 'hant
   { locale: 'zh-Hant-x-lzh', key: 'hant' },
 ];
 type ClassicalPicker = 'script' | 'style';
-type SettingsCategory = 'notifications' | 'appearance' | 'voice' | 'connection' | 'about';
+type SettingsCategory = 'notifications' | 'appearance' | 'voice' | 'connection' | 'mcp' | 'about';
 const CATEGORY_PAGES: Record<SettingsCategory, ComponentType> = {
   about: AboutSettingsScreen,
   appearance: AppearanceSettingsScreen,
   connection: ConnectionSettingsScreen,
+  mcp: McpSettingsScreen,
   notifications: NotificationSettingsScreen,
   voice: VoiceSettingsScreen,
 };
@@ -130,6 +134,17 @@ export default function SettingsScreen() {
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const paneLayout = useSessionPaneLayout();
   const split = paneLayout.persistent;
+  const windowGeometry = useAdaptiveWindow();
+  const controls = windowGeometry.windowControls;
+  const sidebarRow = split && controls
+    ? floatingTopRow({
+      ...windowGeometry,
+      insets: safeAreaInsets,
+      width: safeAreaInsets.left + paneLayout.sidebarWidth + safeAreaInsets.right,
+      windowControls: { ...controls, height: safeAreaInsets.top + controls.height },
+    }, navigationChrome.target)
+    : null;
+  const splitTopInset = Math.max(floatingVoiceTopInset, (sidebarRow?.top ?? 0) - safeAreaInsets.top);
 
   const deviceName = buildMobileDeviceName({
     constantsDeviceName: Constants.deviceName,
@@ -404,6 +419,13 @@ export default function SettingsScreen() {
             {...categoryRow('connection')}
             value={relayName}
           />
+          <ActionInfoRow
+            accessibilityLabel={t('settings.mcp.title')}
+            label={t('settings.mcp.title')}
+            onPress={() => openCategory('mcp')}
+            testID="settings.mcp.row"
+            {...categoryRow('mcp')}
+          />
         </SettingsGroup>
 
         <SettingsGroup footer={t('giftCard.settingsFooter')} testID="settings.sharing" title={t('settings.sharing.title')}>
@@ -540,10 +562,11 @@ export default function SettingsScreen() {
         <Stack.Screen options={{ headerShown: false }} />
         <WallpaperBackdrop scope="app" />
         <SettingsCardFill.Provider value={cardFill}>
-          <View style={[styles.split, floatingVoiceTopInset > 0 && { paddingTop: floatingVoiceTopInset }]}>
+          <View style={[styles.split, splitTopInset > 0 && { paddingTop: splitTopInset }]}>
             <View style={{ width: paneLayout.sidebarWidth }} testID="settings.sidebar">
               <SettingsPaneHeader
                 backTestID="settings.backButton"
+                leadingInset={sidebarRow ? Math.max(spacing.lg, sidebarRow.left - safeAreaInsets.left) : undefined}
                 onBack={() => goBackGuarded(router)}
                 title={t('settings.title')}
                 titleTestID="settings.title"

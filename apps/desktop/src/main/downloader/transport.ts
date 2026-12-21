@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DownloadError, type DownloadOptions, type DownloadRequest, type Logger } from './types';
 import {
   partPath,
+  metaPath,
   readMeta,
   writeMeta,
   deletePart,
@@ -12,6 +13,7 @@ import {
 } from './resume';
 import { computeHash, createStreamingHasher } from './integrity';
 import { ProgressTracker } from './progress';
+import { publishPinnedSibling } from '../utils/pinnedDirectory';
 import { replaceFile } from '../utils/replaceFile';
 
 export interface TransportContext {
@@ -27,7 +29,12 @@ export interface TransportContext {
 const DEFAULT_LOW_SPEED_WINDOW_MS = 30_000;
 const DEFAULT_LOW_SPEED_BYTES_PER_SECOND = 4096;
 export const MAX_SLOW_RECONNECTS = 3;
+export class DownloadWriteRefused extends Error {
+  constructor(readonly original: unknown) { super('Download write refused'); }
+}
+
 export interface TransportResult {
+  publishedStat?: fs.BigIntStats;
   size: number;
   sha256: string;
 }
@@ -82,10 +89,39 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
         ? new DownloadError('TIMEOUT', 'Download timed out', undefined, undefined, timedOut)
         : new DownloadError('ABORTED', 'Download aborted');
   };
-  const publish = async () => {
+  let createdPart: fs.BigIntStats | undefined;
+  let writtenMeta: fs.BigIntStats | undefined;
+  function matches(path: string, expected?: fs.BigIntStats) {
+    if (!expected || expected.ino === 0n) return false;
+    const current = fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return current?.ino === expected.ino && current.dev === expected.dev;
+  }
+  function removePart(expected = createdPart) {
+    if (!opts.assertBeforeWrite || matches(partPath(opts.targetPath), expected)) deletePart(opts.targetPath);
+  }
+  function removeMeta() {
+    if (!opts.assertBeforeWrite || matches(metaPath(opts.targetPath), writtenMeta)) deleteMeta(opts.targetPath);
+  }
+  function beforeWrite() {
+    try { opts.assertBeforeWrite?.(); }
+    catch (error) { discard = true; throw new DownloadWriteRefused(error); }
+  }
+  function saveMeta(value: MetaJson) {
+    beforeWrite();
+    try {
+      writeMeta(opts.targetPath, { ...value, downloadedBytes: loaded, updatedAt: new Date().toISOString() });
+      if (opts.assertBeforeWrite) writtenMeta = fs.lstatSync(metaPath(opts.targetPath), { bigint: true });
+      return true;
+    } catch { return false; }
+  }
+  const publish = async (part?: fs.BigIntStats) => {
+    beforeWrite();
+    if (part && (!part.isFile() || part.nlink !== 1n || !matches(partPath(opts.targetPath), part)))
+      throw new DownloadError('DISK', 'Download temporary file changed');
     if (opts.existingTarget === 'error') {
-      await fs.promises.link(partPath(opts.targetPath), opts.targetPath);
-      deletePart(opts.targetPath);
+      if (part) await publishPinnedSibling(partPath(opts.targetPath), opts.targetPath, part.ino);
+      else await fs.promises.link(partPath(opts.targetPath), opts.targetPath);
+      removePart(part);
     } else {
       await replaceFile(partPath(opts.targetPath), opts.targetPath);
     }
@@ -118,17 +154,21 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       opts.resume === false
         ? null
         : decideResumeOffset(opts.targetPath, opts.url, opts.expectedSize, opts.sha256);
+    if (opts.assertBeforeWrite && offset !== null) {
+      writtenMeta = fs.lstatSync(metaPath(opts.targetPath), { bigint: true, throwIfNoEntry: false });
+    }
     if (offset !== null && opts.expectedSize !== undefined && offset === opts.expectedSize) {
       try {
         opts.onVerifying?.();
       } catch {
       }
+      const resumedPart = opts.assertBeforeWrite ? fs.lstatSync(partPath(opts.targetPath), { bigint: true }) : undefined;
       const local = await computeHash(partPath(opts.targetPath), controller.signal);
       checkAbort();
       if (local === opts.sha256) {
-        await publish();
+        await publish(resumedPart);
         complete = true;
-        deleteMeta(opts.targetPath);
+        removeMeta();
         ctx.resumedFromBytes = offset;
         return { size: offset, sha256: local };
       }
@@ -140,11 +180,12 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
     )
       offset = null;
     if (offset === null) {
-      deletePart(opts.targetPath);
-      deleteMeta(opts.targetPath);
+      removePart();
+      removeMeta();
     }
     ctx.resumedFromBytes = offset ?? 0;
     loaded = offset ?? 0;
+    beforeWrite();
     await fs.promises.mkdir(path.dirname(opts.targetPath), { recursive: true });
     checkAbort();
     const headers: Record<string, string> = { 'Accept-Encoding': 'identity' };
@@ -202,8 +243,8 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       offset = null;
       loaded = 0;
       ctx.resumedFromBytes = 0;
-      deletePart(opts.targetPath);
-      deleteMeta(opts.targetPath);
+      removePart();
+      removeMeta();
     }
     if (response.status !== (offset === null ? 200 : 206)) {
       discard = true;
@@ -243,7 +284,10 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       controller.signal,
     );
     await hasher.update(Buffer.alloc(0));
-    file = await fs.promises.open(partPath(opts.targetPath), offset === null ? 'w' : 'a', 0o600);
+    const openMode = offset !== null ? 'a' : opts.assertBeforeWrite ? 'wx' : 'w';
+    beforeWrite();
+    file = await fs.promises.open(partPath(opts.targetPath), openMode, 0o600);
+    if (openMode === 'wx') createdPart = await file.stat({ bigint: true });
     const tracker = new ProgressTracker({
       initialLoaded: loaded,
       total: opts.expectedSize ?? total,
@@ -285,19 +329,13 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
         throw new DownloadError('SIZE', 'Download exceeds allowed size');
       }
       armTimer(opts.timeout?.idleMs ?? 30_000, 'idle');
+      beforeWrite();
       await file.writeFile(value);
       await hasher.update(Buffer.from(value));
       loaded += value.byteLength;
       tracker.advance(value.byteLength);
       if (meta && Date.now() - lastMetaWriteAt >= 2000) {
-        try {
-          writeMeta(opts.targetPath, {
-            ...meta,
-            downloadedBytes: loaded,
-            updatedAt: new Date().toISOString(),
-          });
-        } catch {
-        }
+        saveMeta(meta);
         lastMetaWriteAt = Date.now();
       }
       const windowElapsedMs = Date.now() - speedWindowStartedAt;
@@ -324,14 +362,16 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
     }
     const sha256 = await hasher.digest();
     if (sha256 !== opts.sha256) throw new DownloadError('CHECKSUM', 'Download SHA-256 mismatch');
+    const publishedStat = opts.assertBeforeWrite ? await file.stat({ bigint: true }) : undefined;
     await file.close();
     file = undefined;
     checkAbort();
-    await publish();
+    await publish(publishedStat);
     complete = true;
-    deleteMeta(opts.targetPath);
-    return { size: loaded, sha256 };
+    removeMeta();
+    return { size: loaded, sha256, ...(publishedStat && { publishedStat }) };
   } catch (error) {
+    if (error instanceof DownloadWriteRefused) throw error;
     checkAbort();
     const failure =
       error instanceof DownloadError
@@ -353,18 +393,12 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
     await file?.close().catch(() => undefined);
     await release?.().catch(() => undefined);
     if (!complete) {
-      if (discard) {
-        deletePart(opts.targetPath);
-        deleteMeta(opts.targetPath);
-      } else if (meta) {
-        try {
-          writeMeta(opts.targetPath, {
-            ...meta,
-            downloadedBytes: loaded,
-            updatedAt: new Date().toISOString(),
-          });
-          if (serverResumes) ctx.keptBytes = loaded - meta.downloadedBytes;
-        } catch {
+      try {
+        if (!discard && meta && saveMeta(meta) && serverResumes) ctx.keptBytes = loaded - meta.downloadedBytes;
+      } finally {
+        if (discard) {
+          removePart();
+          removeMeta();
         }
       }
     }

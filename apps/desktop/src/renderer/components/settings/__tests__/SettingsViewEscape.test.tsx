@@ -4,11 +4,13 @@
  * @vitest-environment jsdom
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DiffPanelShell } from '@/components/diff-panel/DiffPanelShell';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SettingsView } from '../SettingsView';
+import '../VoiceInputSection';
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
 import type { VoiceSpeakerFilterStatus } from '../../../../shared/voiceSpeakerFilter';
 import { getAgentIslandSoundSettings, setAgentIslandEnabled, setAgentIslandSoundSettings } from '@/hooks/useAgentIslandSettings';
@@ -33,6 +35,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 const auth = vi.hoisted(() => ({
   mode: 'local' as 'local' | 'cloud',
+  dataOwnerId: null as string | null,
   user: null as { name: string; membershipKind: 'personal' } | null,
   cloudAccess: 'hidden',
 }));
@@ -40,7 +43,7 @@ vi.mock('@/features/cloud-settings/CloudInstanceAccess', () => ({
   useCloudInstanceAccess: () => auth.cloudAccess,
 }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ mode: auth.mode, dataOwnerId: null, user: auth.user }),
+  useAuth: () => ({ mode: auth.mode, dataOwnerId: auth.dataOwnerId, user: auth.user }),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn().mockResolvedValue(false) }),
@@ -144,10 +147,12 @@ vi.mock('../ImBotSection', () => ({
 vi.mock('../PiPackagesSection', () => ({
   PiPackagesSection: () => <p>PI packages</p>,
 }));
-const memoryPanel = vi.hoisted(() => ({ inDetail: false }));
-vi.mock('../MemoryEntriesPanel', () => ({
-  MemoryEntriesPanel: ({ backRef, initialTask }: {
+const memoryPanel = vi.hoisted(() => ({ inDetail: false, allowLeave: true }));
+vi.mock('../MemoryEntriesPanel', async () => {
+  const { useEffect } = await import('react');
+  return { MemoryEntriesPanel: ({ backRef, leaveRef, initialTask }: {
     backRef: { current: (() => Promise<boolean>) | null };
+    leaveRef: { current: (() => Promise<boolean>) | null };
     initialTask?: { workingDir: string } | null;
   }) => {
     backRef.current = async () => {
@@ -155,9 +160,13 @@ vi.mock('../MemoryEntriesPanel', () => ({
       memoryPanel.inDetail = false;
       return true;
     };
+    useEffect(() => {
+      leaveRef.current = async () => memoryPanel.allowLeave;
+      return () => { leaveRef.current = null; };
+    }, [leaveRef]);
     return <p>Saved memories: {initialTask?.workingDir}</p>;
-  },
-}));
+  } };
+});
 vi.mock('../HelpSection', () => ({
   HelpSection: ({ onAskHelp }: { onAskHelp: () => void }) => (
     <button type="button" onClick={onAskHelp}>
@@ -175,23 +184,33 @@ vi.mock('../HelpAssistantPanel', () => ({
 
 function LocationProbe() {
   const location = useLocation();
-  return <output data-testid="location">{location.pathname + location.search}</output>;
+  const navigate = useNavigate();
+  return <>
+    <output data-testid="location">{location.pathname + location.search}</output>
+    <output data-testid="location-state">{JSON.stringify(location.state)}</output>
+    <button onClick={() => navigate('/settings?tab=providers', { replace: true })}>Open ordinary settings</button>
+  </>;
 }
 
-function renderSettings(entry: string) {
-  return render(
+function renderSettings(entry: string | Partial<Location>) {
+  return render(settingsTree(entry));
+}
+
+function settingsTree(entry: string | Partial<Location>) {
+  return (
     <LocaleProvider>
       <WallpaperSettingsProvider>
         <MemoryRouter initialEntries={[entry]}>
           <Routes>
             <Route path="/settings" element={<SettingsView />} />
             <Route path="/" element={<p>Home</p>} />
+            <Route path="/task/:id" element={<p>Task</p>} />
           </Routes>
           <LocationProbe />
           <LocaleControls />
         </MemoryRouter>
       </WallpaperSettingsProvider>
-    </LocaleProvider>,
+    </LocaleProvider>
   );
 }
 
@@ -217,8 +236,10 @@ const location = () => screen.getByTestId('location').textContent;
 
 beforeEach(() => {
   voicePage.real = false;
+  memoryPanel.allowLeave = true;
   providersStub.cachedSmartRoutes = false;
   auth.mode = 'local';
+  auth.dataOwnerId = null;
   auth.user = null;
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal('ResizeObserver', class {
@@ -237,6 +258,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setDataOwnerGeneration(null);
   localStorage.clear();
   vi.unstubAllGlobals();
   auth.mode = 'local';
@@ -244,6 +266,52 @@ afterEach(() => {
 });
 
 describe('SettingsView Escape', () => {
+  it.each([undefined, '//evil', '/settings?tab=x', '/task/../settings', '/\\evil'])(
+    'returns home without a safe return path (%s)', async returnTo => {
+      renderSettings({ pathname: '/settings', state: returnTo === undefined ? null : { returnTo } });
+      fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+      await waitFor(() => expect(location()).toBe('/'));
+    },
+  );
+
+  it.each(['escape', 'back'] as const)('preserves return state through an internal tab change (%s)', async action => {
+    const returnState = { restoreOrcaTeam: { kind: 'new-task' }, retained: true };
+    renderSettings({ pathname: '/settings', state: { returnTo: '/task/team?kept=1', returnState } });
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
+    await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    if (action === 'escape') pressEscape();
+    else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
+    expect(screen.getByTestId('location-state').textContent).toBe(JSON.stringify(returnState));
+  });
+
+  it.each(['external replacement', 'owner changed'] as const)('drops the previous return target when %s', async scenario => {
+    renderSettings({ pathname: '/settings', state: { returnTo: '/task/previous' } });
+    if (scenario === 'external replacement') {
+      fireEvent.click(screen.getByRole('button', { name: 'Open ordinary settings' }));
+      await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    } else act(() => setDataOwnerGeneration('different-owner'));
+
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/'));
+  });
+
+  it.each(['pi-extensions', 'memory'] as const)('closes %s before returning to the original page', async panel => {
+    const search = panel === 'memory' ? '?tab=personalization&openPanel=memory' : '?openPanel=pi-extensions';
+    renderSettings({ pathname: '/settings', search, state: { returnTo: '/task/team' } });
+    if (panel === 'memory') {
+      await screen.findByText(/Saved memories/);
+      memoryPanel.allowLeave = false;
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'settings.back' })));
+      expect(location()).toBe('/settings' + search);
+      memoryPanel.allowLeave = true;
+    } else await screen.findByText('PI packages');
+    pressEscape();
+    await waitFor(() => expect(location()).toBe(panel === 'memory' ? '/settings?tab=personalization' : '/settings'));
+    pressEscape();
+    await waitFor(() => expect(location()).toBe('/task/team'));
+  });
+
   it('refreshes voice credentials and refinement after returning from their settings tabs', async () => {
     voicePage.real = true;
     const snapshot = {
@@ -306,6 +374,54 @@ describe('SettingsView Escape', () => {
         expect(screen.queryAllByRole('option'), query).toHaveLength(visible ? 1 : 0);
       }
     }
+  });
+  it('finds an enabled WeCom card from the initial snapshot after endpoint withdrawal', async () => {
+    auth.mode = 'cloud';
+    const wecom = { url: '', available: false, capabilityPending: false, enabled: true };
+    Object.assign(window.electronAPI, { hookControl: {
+      get: async () => ({ hook: { wecom } }), onStatusChanged: () => () => {},
+    } });
+    await act(async () => { renderSettings('/settings'); });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '企业微信组织' } });
+    expect(screen.getByRole('option').id).toBe('settings-search-result-imBot.cindy.wecom');
+  });
+  it('keeps WeCom search in sync with the current owner and ignores a late initial snapshot', async () => {
+    auth.mode = 'cloud';
+    auth.dataOwnerId = 'first';
+    const hidden = { url: '', available: false, capabilityPending: false, enabled: false };
+    type Snapshot = { wecom?: typeof hidden };
+    let publish!: (hook: Snapshot) => void;
+    let resolveInitial!: (response: { hook: Snapshot }) => void;
+    const unsubscribe = vi.fn();
+    const get = vi.fn<() => Promise<{ hook: Snapshot }>>().mockResolvedValue({ hook: {} })
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }));
+    Object.assign(window.electronAPI, { hookControl: {
+      get, onStatusChanged: (notify: typeof publish) => { publish = notify; return unsubscribe; },
+    } });
+    const view = renderSettings('/settings');
+    const search = () => fireEvent.change(screen.getByRole('combobox'), { target: { value: '企业微信组织' } });
+    const result = () => screen.queryByRole('option');
+    search();
+    expect(result()).toBeNull();
+    act(() => publish({ wecom: { ...hidden, url: 'wss://example.test/wecom' } }));
+    await act(async () => resolveInitial({ hook: { wecom: hidden } }));
+    expect(result()).not.toBeNull();
+    fireEvent.click(result()!);
+    await waitFor(() => expect(location()).toContain('section=imBot.cindy.wecom'));
+    search();
+    for (const override of [{ enabled: true }, { available: true }, { capabilityPending: true }]) {
+      act(() => publish({ wecom: hidden }));
+      expect(result()).toBeNull();
+      act(() => publish({ wecom: { ...hidden, ...override } }));
+      expect(result()).not.toBeNull();
+    }
+    expect(get).toHaveBeenCalledTimes(1);
+    auth.dataOwnerId = 'second';
+    await act(async () => view.rerender(settingsTree('/settings')));
+    search();
+    expect(result()).toBeNull();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(2);
   });
   it('updates sound search results when the sound rows are enabled and disabled', async () => {
     await act(async () => { expect(await setAgentIslandEnabled(true)).toBe(true); });

@@ -136,7 +136,7 @@ test('cloud membership rechecks its lease between individual invites; thread wri
       return request(...args);
     }, writeReadState: async <T>(id: string, data: Record<string, unknown>) => {
       calls.push({ route: id, body: data }); return { following: data.following } as T;
-    }, publicMemberName: unexpected, attachmentName: unexpected, changed() {}, mentionIds: async () => [],
+    }, publicMemberName: unexpected, attachmentName: unexpected, changed() {}, resolveReply: async () => ({ recipients: [] }),
     namedBroadcastMentions: () => ({}), caps: () => ({ supportsMemberMentionAll: false, supportsMentionAudiences: false,
       independentReplies: false }),
     prepareAttachments: async () => ({ ok: true, attachments: [],
@@ -200,7 +200,7 @@ test('accepted cloud group writes retain their result across hold but not owner 
     self: () => 'me', groupRoom: async id => id, resolveGroup: async id => id, recentSnapshot: read,
     replySnapshot: read, cachedSnapshot: () => snapshot, history: () => undefined, readMessage: unexpected,
     publishMessages: unexpected, api: request, writeReadState: id => request(id), publicMemberName: unexpected,
-    attachmentName: unexpected, changed, mentionIds: async () => [], namedBroadcastMentions: () => ({}),
+    attachmentName: unexpected, changed, resolveReply: async () => ({ recipients: [] }), namedBroadcastMentions: () => ({}),
     caps: () => ({ supportsMemberMentionAll: false, supportsMentionAudiences: false, independentReplies: false }),
     prepareAttachments: async () => ({ ok: true, attachments: [],
       commit() { effects.push('commit'); }, async discard() { effects.push('discard'); },
@@ -247,6 +247,7 @@ test('lifecycle commits and publishes for the original writer and refuses a resu
   const changes: string[] = [];
   const unused = async () => { throw new Error('unexpected side effect'); };
   const service = assembleGroupBotLifecycle(source, () => ({
+    withTaskInputSuspended: async (_ids, work) => work(),
     closeSession: unused, resolveBotCanonicalSession: id => resolveBotCanonicalSession(id, db),
     userDataDir: () => root, ownerScopedUserDataPath: () => root, isAppSessionBoundaryPending: () => false,
     activeOwnerScopeKey: () => 'room-owner', deleteProfileAndDetachSessions: unused, removeRecentProject: unused,
@@ -357,7 +358,7 @@ test('attachment deletion retries after token refresh only while its original le
     });
     const unused = () => { throw new Error('unexpected port'); };
     const transfer = createMediaTransfer({ deviceLinkApiFetch: api, officialDeviceLinkApiFetch: api,
-      fetch: unused, uploadFetch: unused, requireAppCapability() {} });
+      fetch: unused, uploadFetch: unused, requireAppCapability() {}, mediaRouteForUpload: unused });
     let deletion: Promise<void> | undefined;
     const store = createBotGroupAttachmentStoreCore({ ownerRoot: () => root, db: () => db.drizzle,
       blobStore: { parseBlobUrl: unused, resolveSafe: unused, supportedMime: unused },

@@ -1,3 +1,7 @@
+import { getHeapStatistics } from 'node:v8';
+import { readV8CodeSpace } from './v8-code-space.js';
+import { sampleWorkerMemory } from './worker-memory.js';
+
 export interface MemoryLogMetric {
   type: string;
   memory: { workingSetSize: number };
@@ -19,12 +23,12 @@ export type MemoryLogCounters = Readonly<Record<string, number>>;
 
 export function formatMemorySample(
   main: MainMemoryUsage,
-  metrics: readonly MemoryLogMetric[],
+  metrics: readonly MemoryLogMetric[] | undefined,
   counters: MemoryLogCounters = {},
 ): string {
   const byType = new Map<string, number[]>();
   let totalKb = 0;
-  for (const m of metrics) {
+  for (const m of metrics ?? []) {
     const kb = m.memory.workingSetSize;
     totalKb += kb;
     const list = byType.get(m.type) ?? [];
@@ -37,7 +41,7 @@ export function formatMemorySample(
   return (
     `sample main{rss=${toMb(main.rss)} heapUsed=${toMb(main.heapUsed)} heapTotal=${toMb(main.heapTotal)} ` +
     `external=${toMb(main.external)} arrayBuffers=${toMb(main.arrayBuffers)}} ` +
-    `processes=${metrics.length} total=${Math.round(totalKb / 1024)} ` +
+    (metrics ? `processes=${metrics.length} total=${Math.round(totalKb / 1024)} ` : '') +
     Object.entries(counters).map(([key, value]) => `${key}=${Math.round(value)} `).join('') +
     `${groups} (MB)`
   );
@@ -70,7 +74,8 @@ export function createEventLoopDelayCounters(histogram: EventLoopDelayHistogram)
 }
 
 export interface MemoryLogDeps {
-  getMetrics(): readonly MemoryLogMetric[];
+  getMetrics?(): readonly MemoryLogMetric[];
+  getProcessMemoryInfo?(): Promise<{ private: number; shared: number }>;
   memoryUsage(): MainMemoryUsage;
   counters?(): MemoryLogCounters;
   log: { info(message: string): void; warn(message: string, meta?: Record<string, unknown>): void };
@@ -78,13 +83,36 @@ export interface MemoryLogDeps {
 }
 
 export function startMemoryLog(deps: MemoryLogDeps): () => void {
-  const timer = setInterval(() => {
+  let stopped = false;
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (stopped || busy) return;
+    busy = true;
     try {
-      deps.log.info(formatMemorySample(deps.memoryUsage(), deps.getMetrics(), deps.counters?.()));
+      const main = deps.memoryUsage();
+      const metrics = deps.getMetrics?.();
+      const heap = getHeapStatistics();
+      const counters = deps.counters?.();
+      const codeSpace = readV8CodeSpace();
+      const workers = await sampleWorkerMemory(deps.getProcessMemoryInfo);
+      if (stopped) return;
+      deps.log.info(formatMemorySample(main, metrics, {
+        ...counters,
+        mainHeapPhysicalBytes: heap.total_physical_size,
+        mainV8MallocBytes: heap.malloced_memory,
+        mainCodeSpaceUsedBytes: codeSpace.usedBytes,
+        mainCodeSpaceCommittedBytes: codeSpace.committedBytes,
+        ...workers,
+      }));
     } catch (err) {
-      deps.log.warn('memory sample failed', { error: err instanceof Error ? err.message : String(err) });
+      if (!stopped) deps.log.warn('memory sample failed', { error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      busy = false;
     }
   }, deps.intervalMs);
   timer.unref?.();
-  return () => clearInterval(timer);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }

@@ -155,6 +155,7 @@ test('usage-recording: a Claude turn records its spend and tokens once, on its r
   assert.equal(t.task.amount, 2);
   assert.deepEqual(t.model, { input: 100, output: 20 });
   assert.equal(t.sessionTokens, 120);
+  assert.equal(t.task.tokens, 120);
   assert.deepEqual(Object.values(turnCostOf(ownerA, h.id)), [2]);
 });
 
@@ -210,6 +211,7 @@ test('usage-recording: a resumed turn adds only its own delta of the cumulative 
   await h.settled();
   const t = h.added();
   assert.equal(t.task.amount, 5);
+  assert.equal(t.task.tokens, 300);
   assert.deepEqual(t.model, { input: 250, output: 50 });
   assert.deepEqual(Object.values(turnCostOf(ownerA, h.id)).sort(), [2, 3]);
 });
@@ -462,6 +464,9 @@ test('usage-recording: ACP turn records model tokens and message turnUsageDetail
   assert.equal(meta.turnUsageDetails.durationMs, 3200);
   assert.equal(meta.turnUsageDetails.turnDurationMs, 4100);
   assert.deepEqual(meta.turnUsageDetails.trace, trace);
+  assert.equal(meta.turnCost.currency, 'USD');
+  assert.equal(meta.turnCost.kind, 'value-estimate');
+  assert.ok(Math.abs(meta.turnCost.amount - 0.00573) < 1e-10);
 });
 
 test('usage-recording: ACP turn and background manual compact receipts persist to the Host owner DB once per generation', async () => {
@@ -498,6 +503,7 @@ test('usage-recording: ACP turn and background manual compact receipts persist t
   const t = h.added();
   assert.deepEqual(t.model, { input: 1_500, output: 300 });
   assert.equal(t.sessionTokens, 2_100);
+  assert.equal(t.task.tokens, 2_100);
 });
 
 test('usage-recording: Codex incremental receipts (subagent + terminal error) commit once and deduplicate with done', async () => {

@@ -7,10 +7,12 @@ Cindy has several places that answer "how much have I used?". Pick the one that 
 
 **Settings > Usage history — tokens used in Cindy:**
 
-- Shows token usage produced inside Cindy. It's available whenever you're signed in, including local mode. It counts tokens, not money.
+- You can check your token usage in Cindy whenever you're signed in, including in local mode.
 - **Device**: **All devices** (the default, combined across your computers) or one device such as **This device**. Other computers are read only while they're online and allow remote control; if one can't be reached, its last-read data is used and the page warns that totals may be low.
 - **Time range**: **All time**, **Last 30 days** (default), **Last 7 days**, or **Today**. Use **Date**, or click a day in the heatmap, to look at a single day.
 - Cards: **Overview** (tokens, **Active streak**, cache hit rate, **Models used**), **Activity heatmap**, **Daily tokens (30d)** stacked by model, **By Agent / harness**, **By model** (input, output, cache read, cache write, cache hit rate), and **Top sessions by tokens** — click a session there to open it (when it's reachable).
+- Under **By model**, only ACP plugin engines show a **Reference value**. This estimate may differ from your actual bill. When all prices are available, it covers the entire row.
+- **Some usage has no estimate** means the amount covers only the usage with known prices. **No estimate** means no prices were available. If the estimate is zero, you'll see **0.00**.
 - Recording started when this page shipped; earlier history isn't backfilled.
 
 **Settings > Usage and billing — your Cindy plan and balance:**

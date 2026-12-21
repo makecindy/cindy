@@ -6,9 +6,15 @@ import { useTranslation } from 'react-i18next';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { useSidebarNavigate } from '@/features/cc-agent/sidebar/sidebarNavigation';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useDocumentVisible, useWindowVisible } from '@/hooks/useWindowVisible';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { makerChatStore } from '@/lib/makerChatStore';
+import {
+  clearSessionAttention,
+  registerActiveViewedSession,
+  useSessionAttentionKind,
+} from '@/lib/sessionAttentionStore';
 import { clearDraft, discardDraft } from '@/lib/composerDraftStore';
 import {
   invalidateLocalSessionReadFlight,
@@ -87,6 +93,22 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
   const [retry, setRetry] = useState(0);
   const [unavailableChild, setUnavailableChild] = useState<string | null>(null);
   const [registeredChild, setRegisteredChild] = useState<string | null>(null);
+  const sideChatAttentionKind = useSessionAttentionKind(childId ?? '', state.deviceId);
+  const sideChatRemoteActivity = useRemoteSessionActivity(childId ?? '', state.deviceId);
+  useEffect(() => {
+    if (!viewVisible || !childId) return;
+    return registerActiveViewedSession(childId, state.deviceId);
+  }, [childId, state.deviceId, viewVisible]);
+  useEffect(() => {
+    if (!viewVisible || !childId) return;
+    if (state.deviceId) {
+      if (sideChatRemoteActivity?.phase !== 'completed' || !sideChatRemoteActivity.attention) return;
+      clearSessionAttention(childId, { intent: 'passive', deviceId: state.deviceId });
+      return;
+    }
+    if (sideChatAttentionKind !== 'done') return;
+    clearSessionAttention(childId, { intent: 'passive' });
+  }, [childId, sideChatAttentionKind, sideChatRemoteActivity, state.deviceId, viewVisible]);
   const readChild = useCallback(async (id: string) => (state.deviceId
     ? await window.electronAPI.deviceLink.invoke(state.deviceId, 'local-db:sessions:get', [id])
     : await readLocalSessionInFlight(id)) as Session | null, [state.deviceId]);
@@ -161,7 +183,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     });
     setLoadFailed(false);
     const read = async () => {
-      if (!active) return;
+      if (!active || !shellVisible) return;
       const value = await readChild(childId);
       if (!valid() || unavailable) return;
       if (!value) { dismiss(); return; }
@@ -182,7 +204,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     };
     void read().catch(() => { if (valid() && !unavailable) setLoadFailed(true); });
     return () => { disposed = true; off(); };
-  }, [active, childId, ctx.sessionId, ctx.tabId, readChild, retry, state.deviceId, t]);
+  }, [active, childId, ctx.sessionId, ctx.tabId, readChild, retry, shellVisible, state.deviceId, t]);
   const close = useCallback(() => {
     const childId = closeChildId;
     if (!childId) {

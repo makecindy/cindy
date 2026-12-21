@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "O computador remoto não está respondendo agora, então a tarefa em segundo plano não foi interrompida. Tente novamente mais tarde"
   },
   "renderer": {
+    "sourcePeer": "Do Cindy de {{name}}",
+    "sourcePeerUnnamed": "Uma mensagem do Cindy",
     "sourceLocalApp": "Enviado pelo aplicativo local “{{name}}”",
     "sourceLocalAppId": "ID do aplicativo: {{id}}",
     "failedSamplingAttempt": "Esta resposta não foi concluída. Seu conteúdo serve apenas como referência.",
@@ -259,6 +261,9 @@
     "handoffCoverageComplete": "Todo o histórico da conversa foi transferido",
     "handoffCoverageCondensed": "As mensagens mais antigas foram condensadas. O histórico completo continua disponível.",
     "handoffContentTitle": "Conteúdo da transferência",
+    "resumedComplete": "Tarefa retomada com as atualizações",
+    "resumedCondensed": "Tarefa retomada com atualizações resumidas",
+    "workLogSize": "Registro de trabalho · {{total}}",
     "sessionResumedPill": "Tarefa original retomada",
     "handoffContentDesc": "Transferência — resumo de contexto enviado ao novo mecanismo ao trocar (não faz parte da transcrição da conversa; exibido apenas aqui)",
     "handoffContentDescEnglishSource": "Transferência — resumo de contexto enviado ao novo mecanismo ao trocar (não faz parte da transcrição da conversa; exibido apenas aqui)",
@@ -373,6 +378,8 @@
     "loadingOriginal": "Carregando imagem original…",
     "sourceMissing": "A imagem de origem não está neste computador. Importe o arquivo original novamente.",
     "deviceOffline": "O computador está desconectado. Reconecte e tente novamente.",
+    "agentNetUnavailable": "Confira se o Agent-Net está ativado no celular e no computador. Reconecte os dois e tente novamente.",
+    "checkAgentNet": "Confira o Agent-Net",
     "cancelAnnotation": "Cancelar anotação",
     "cancel": "Cancelar",
     "undoLastStroke": "Desfazer último traço",
@@ -395,18 +402,20 @@
     "annotateImageUnavailable": "Anotar imagem (indisponível)"
   },
   "queue": {
+    "savingLocally": "Salvando…",
     "continueSystemInstruction": "Continuar a tarefa inacabada (instrução do sistema)",
     "systemInstruction": "Instrução do sistema",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Tentar enviar novamente",
     "clearError": "Limpar erro",
-    "usageLimitAutoContinueAt": "Continua automaticamente às {{time}}",
+    "usageLimitAutoContinueAt": "Retomada automática · {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuação automática",
     "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
     "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",
     "noRetryContent": "Não há conteúdo disponível para reenviar. Limpe o erro e insira sua entrada novamente.",
     "piRestoreTimeoutQueued": "O tempo para o Pi retomar a tarefa se esgotou. Sua mensagem ainda não foi enviada e continua na fila.",
     "piImageInputUnsupported": "A entrada de imagens não está habilitada para o modelo Pi atual. Mude para um modelo compatível com imagens. Para um modelo personalizado, habilite “Suporta entrada de imagens” nas configurações do provedor e inicie uma nova tarefa Pi.",
+    "modelImageInputUnsupported": "A entrada de imagens não está habilitada para o modelo atual. Mude para um modelo compatível com imagens ou habilite “Suporta entrada de imagens” nas configurações do modelo e tente novamente.",
     "codexResumeNotReady": "O Codex não pode retomar esta tarefa agora. Tente novamente daqui a pouco.",
     "credentialSwitchWait": "Aguardando outra tarefa do Codex terminar; o envio será automático quando ela terminar",
     "aborting": "Parando; as mensagens na fila permanecerão aqui",
@@ -426,6 +435,10 @@
     "moveUp": "Mover para antes",
     "moveDown": "Mover para depois",
     "cancelSend": "Cancelar envio",
+    "hold": "Pausar envio",
+    "releaseHold": "Retomar envio",
+    "held": "Pausada",
+    "heldCount": "{{n}} pausada(s) · toque em “Pausada” abaixo da mensagem para retomar",
     "collapseQueued": "Recolher mensagens na fila",
     "expandRemainingQueued": "Expandir mais {{n}} mensagens na fila",
     "collapse": "Recolher",
@@ -502,6 +515,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} atingiu o limite de uso; continuou em {{to}}",
         "auth": "{{from}} não está autenticado; continuou em {{to}}",
+        "source-unavailable": "{{from}} está indisponível; continuou em {{to}}",
         "unavailable": "Não foi possível acessar {{from}}; continuou em {{to}}",
         "overload": "{{from}} estava sobrecarregado; continuou em {{to}}",
         "failed": "{{from}} teve um problema; continuou em {{to}}"
@@ -561,7 +575,8 @@
       "syntheticHint": "Esta instrução foi gerada pelo sistema. Você pode cancelá-la, mas não pode editá-la nem enviá-la como intervenção.",
       "steeringHint": "A intervenção está sendo enviada ao turno atual, por isso ainda não pode ser editada nem movida.",
       "editHint": "Esta mensagem está sendo editada, e o envio automático pelo computador está pausado.",
-      "interactionHint": "A fila está sendo reordenada ou usada por outra operação, por isso esta mensagem ainda não pode ser editada."
+      "interactionHint": "A fila está sendo reordenada ou usada por outra operação, por isso esta mensagem ainda não pode ser editada.",
+      "heldSteerDisabled": "Esta mensagem está pausada. Retome-a antes de orientar."
     }
   },
   "payloadPresentation": {
@@ -644,6 +659,7 @@
     "sendTextUnavailable": "Não foi possível preparar a mensagem para envio.",
     "sendFailed": "A mensagem não foi enviada. O que você digitou continua aqui.",
     "playVideo": "Reproduzir vídeo",
+    "switchToOriginalVideo": "Prévia · Reproduzir original",
     "downloadVideo": "Baixar vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
@@ -757,8 +773,8 @@
       "summaryWithProvider": "O Cindy enviou sua solicitação exatamente como você escreveu, mas a política de segurança e conteúdo de {{provider}} bloqueou a saída. Isso não é moderação do Cindy nem bloqueio de plugins locais.",
       "cause1": "O pedido, um anexo ou o contexto anterior acionou as regras de segurança do provedor.",
       "cause2": "Um filtro de segurança interrompeu a geração da resposta no meio.",
-      "action1": "Tentar novamente do mesmo jeito costuma gerar o mesmo bloqueio; reformule ou remova o trecho sensível antes de reenviar.",
-      "action2": "Se o contexto anterior causou o bloqueio, inicie uma nova tarefa ou troque de modelo."
+      "action1": "Use «Trocar modelo e tentar novamente» para continuar com outro modelo (o mesmo modelo costuma gerar o mesmo bloqueio) ou reformule antes de reenviar.",
+      "action2": "Com a troca automática de Roteamento inteligente ativada, bloqueios de segurança mudam automaticamente para outro modelo mantendo o histórico anterior."
     },
     "overload": {
       "title": "Por que o serviço está sobrecarregado",

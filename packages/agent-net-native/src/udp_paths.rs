@@ -475,6 +475,7 @@ const KEEPALIVE_US: u64 = 15_000_000;
 const ACTIVE_REFRESH_US: u64 = 2_000_000;
 const ACTIVE_WINDOW_US: u64 = 5_000_000;
 const UNACKED_DOWN_US: u64 = 4_000_000;
+const UNACKED_DOWN_MAX_US: u64 = 8_000_000;
 const ACK_FRESH_US: u64 = 40_000_000;
 const RESOLVE_REFRESH_US: u64 = 300_000_000;
 const RESOLVE_RETRY_FIRST_US: u64 = 2_000_000;
@@ -988,10 +989,15 @@ impl RelayUdp {
         self.register(now, socket);
     }
 
+    fn unacked_down_us(&self, now: u64) -> u64 {
+        self.recent_rtt_us(now)
+            .map_or(UNACKED_DOWN_US, |rtt| rtt.saturating_mul(8).clamp(UNACKED_DOWN_US, UNACKED_DOWN_MAX_US))
+    }
+
     pub(crate) fn up(&self, now: u64) -> bool {
         self.server.is_some() && self.credentials.is_some()
             && self.acked_at.is_some_and(|at| now.saturating_sub(at) < ACK_FRESH_US)
-            && self.unacked_since.is_none_or(|at| now.saturating_sub(at) < UNACKED_DOWN_US)
+            && self.unacked_since.is_none_or(|at| now.saturating_sub(at) < self.unacked_down_us(now))
             && !self.suspended(now)
             && (!self.probe_supported() || self.probe_verified)
     }
@@ -1035,7 +1041,7 @@ impl RelayUdp {
 
     fn acknowledge(&mut self, now: u64, socket: &Udp, counter: u64, proven: bool, cookie: [u8; COOKIE_BYTES]) {
         let Some(&(sent_at, sent_cookie, sample_at_send)) = self.pending.get(&counter) else { return; };
-        if now.saturating_sub(sent_at) >= UNACKED_DOWN_US { return; }
+        if now.saturating_sub(sent_at) >= self.unacked_down_us(now) { return; }
         let was_up = self.up(now);
         self.pending.retain(|pending, _| *pending > counter);
         self.acked_at = Some(now);
@@ -1118,7 +1124,7 @@ impl RelayUdp {
     }
 
     fn apply_resolved_candidates(&mut self, now: u64, candidates: &[SocketAddr]) {
-        let unacked_down = self.unacked_since.is_some_and(|at| now.saturating_sub(at) >= UNACKED_DOWN_US);
+        let unacked_down = self.unacked_since.is_some_and(|at| now.saturating_sub(at) >= self.unacked_down_us(now));
         let prefer_alt = self.prefer_alternate_server || unacked_down;
         match select_relay_server(self.server, candidates, prefer_alt) {
             Some(address) => {

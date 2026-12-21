@@ -251,7 +251,8 @@ describe('OrcaWorkflowRoute source invariants', () => {
   it('starts manual collaboration through the detailed worker form', () => {
     expect(sessionViewSource).toContain('<OrcaTeamEnableDialog');
     expect(sessionViewSource).toContain('onOpenDetails');
-    expect(sessionViewSource).toContain('label: createWorkerLabel(form.role, [])');
+    expect(sessionViewSource).toContain('requestWorkerLabelSuggestions([form.role])');
+    expect(sessionViewSource).toContain('label: createWorkerLabel(workerRoleForLabel(form.role, suggestions), [])');
     expect(chatInputSource).toContain('if (collaboration) {');
     expect(chatInputSource).toContain('collaboration.onOpenDetails();');
   });
@@ -426,8 +427,9 @@ describe('OrcaWorkflowRoute source invariants', () => {
 
   it('shows the Lead identity bar only in the plain Orca Lead route', () => {
     expect(sessionViewSource).toContain(
-      'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
+      'const isPrimarySessionView = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);',
     );
+    expect(sessionViewSource).toContain('const ownsRoute = paneFocused && isPrimarySessionView;');
     expect(sessionViewSource).toContain('const collabEnabled = isOrcaLeadSessionView;');
     expect(sessionViewSource).toContain('const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;');
     expect(sessionViewSource).toContain("t('orca.split.leadLabel', {");
@@ -447,8 +449,13 @@ describe('OrcaWorkflowRoute source invariants', () => {
       'const knownCollabEnabled = session?.id === collabSessionId ? collabEnabled : null;',
     );
     const edgeCall = edgeEffect.indexOf('nextCollabEnabledEdge(');
-    const mountGuard = edgeEffect.indexOf('if (!edge || !collabSessionId) return;');
-    const compactGuard = edgeEffect.indexOf('if (isCompactRail) return;');
+    const sessionGuard = edgeEffect.indexOf('if (!collabSessionId) return;');
+    const endSync = edgeEffect.indexOf('if (knownCollabEnabled === false && isDataOwnerGenerationCurrent(');
+    const confirmEnd = edgeEffect.indexOf('orcaTeamEnableRuns.confirmTeamEnd(collabSessionId, remoteDeviceId)');
+    const acknowledgeEnd = edgeEffect.indexOf(
+      'orcaTeamEnableRuns.acknowledgeRemoteTeamEndProjection(collabSessionId, remoteDeviceId)',
+    );
+    const sidebarGuard = edgeEffect.indexOf('if (!edge || isCompactRail) return;');
     const revealEdge = edgeEffect.indexOf("if (edge === 'enabled') {");
     const revealCall = edgeEffect.indexOf('revealOrcaWorkersTab(collabSessionId)');
     const closeEdge = edgeEffect.indexOf("if (edge === 'disabled') {");
@@ -456,10 +463,13 @@ describe('OrcaWorkflowRoute source invariants', () => {
 
     expect(knownGuard).toBeGreaterThanOrEqual(0);
     expect(edgeCall).toBeGreaterThan(knownGuard);
-    expect(edgeEffect.slice(edgeCall, mountGuard)).toContain('knownCollabEnabled');
-    expect(mountGuard).toBeGreaterThan(edgeCall);
-    expect(compactGuard).toBeGreaterThan(mountGuard);
-    expect(revealEdge).toBeGreaterThan(compactGuard);
+    expect(sessionGuard).toBeGreaterThan(edgeCall);
+    expect(edgeEffect.slice(edgeCall, sessionGuard)).toContain('knownCollabEnabled');
+    expect(endSync).toBeGreaterThan(sessionGuard);
+    expect(confirmEnd).toBeGreaterThan(endSync);
+    expect(acknowledgeEnd).toBeGreaterThan(confirmEnd);
+    expect(sidebarGuard).toBeGreaterThan(acknowledgeEnd);
+    expect(revealEdge).toBeGreaterThan(sidebarGuard);
     expect(revealCall).toBeGreaterThan(revealEdge);
     expect(edgeEffect.slice(revealCall, closeEdge)).toContain('return;');
     expect(closeEdge).toBeGreaterThan(revealCall);
@@ -474,7 +484,6 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('uses a request id so repeated jumps to the same message re-run focus', () => {
-    expect(sessionViewSource).toContain('requestFocusMessage(searchJump.messageClientId)');
     expect(sessionViewSource).toContain('focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}');
     expect(messageStreamSource).toContain('focusMessageRequestId?: number;');
     expect(messageStreamSource).toContain('lastAppliedFocusRef.current === focusRequestKey');

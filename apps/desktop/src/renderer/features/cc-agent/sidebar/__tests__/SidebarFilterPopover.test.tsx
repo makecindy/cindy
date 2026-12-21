@@ -242,10 +242,6 @@ describe('sidebar display settings menu', () => {
     expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('1 项生效');
     const submenu = await openSubmenu(/^筛选/);
     expect(within(submenu).queryByText('任务状态')).toBeNull();
-    const showTeammates = within(submenu).getByRole('menuitemcheckbox', { name: '显示伙伴任务' });
-    expect(showTeammates.getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(showTeammates);
-    expect(filter.setCreatorsNone).toHaveBeenCalledOnce();
     const harness = await openSubmenu(/^Harness/);
     const checked = (name: string) =>
       within(harness).getByRole('menuitemcheckbox', { name }).getAttribute('aria-checked');
@@ -261,9 +257,11 @@ describe('sidebar display settings menu', () => {
     const hidden = await openSubmenu(/^隐藏/);
     expect(
       within(hidden).getAllByRole('menuitemcheckbox').map((row) => [row.textContent, row.getAttribute('aria-checked')]),
-    ).toEqual([['自动化任务', 'true'], ['由其他任务创建的任务', 'false']]);
+    ).toEqual([['自动化任务', 'true'], ['由其他任务创建的任务', 'false'], ['伙伴的任务', 'false']]);
     fireEvent.click(within(hidden).getByRole('menuitemcheckbox', { name: '由其他任务创建的任务' }));
     expect(filter.setHideTaskCreated).toHaveBeenCalledWith(true);
+    fireEvent.click(within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' }));
+    expect(filter.setCreatorsNone).toHaveBeenCalledOnce();
   });
 
   it('reads plugin names from the Agent computer, including a share routed through the task computer', async () => {
@@ -361,15 +359,49 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
 });
 
-it('keeps teammate tasks unchecked by default under Filter without marking filters active, and enables them on click', async () => {
-  const filter = makeFilter({ creators: 'none', isFilterActive: false });
+it('shows teammate tasks by default without marking filters active, and unhides them from Hide when hidden', async () => {
+  const filter = makeFilter({ creators: 'none' });
   render(<Preview filter={filter} />);
   expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
-  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).textContent).toContain('无');
-  const submenu = await openSubmenu(/^筛选/);
-  const showTeammates = within(submenu).getByRole('menuitemcheckbox', { name: '显示伙伴任务' });
-  expect(showTeammates.getAttribute('aria-checked')).toBe('false');
-  expect(within(submenu).queryByRole('menuitem', { name: /^伙伴/ })).toBeNull();
-  fireEvent.click(showTeammates);
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="伙伴的任务"]')).toBeTruthy();
+  const hidden = await openSubmenu(/^隐藏/);
+  const hideTeammates = within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' });
+  expect(hideTeammates.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(hideTeammates);
   expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
+});
+
+it('offers Hide empty projects in grouped tasks, flat tasks with pinned projects and the inbox', async () => {
+  const setHideEmptyProjects = vi.fn();
+  const filter = makeFilter({ hideEmptyProjects: false, setHideEmptyProjects });
+  const { rerender } = render(<Preview filter={filter} />);
+  const hidden = await openSubmenu(/^隐藏/);
+  const item = within(hidden).getByRole('menuitemcheckbox', { name: '空项目' });
+  expect(item.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(item);
+  expect(setHideEmptyProjects).toHaveBeenCalledWith(true);
+
+  rerender(<Preview filter={{ ...filter, hideEmptyProjects: true }} />);
+  expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="空项目"]')).toBeTruthy();
+
+  rerender(<Preview filter={{ ...filter, groupBy: 'flat', hideEmptyProjects: true }} />);
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).textContent).toContain('无');
+  const flatHidden = await openSubmenu(/^隐藏/);
+  expect(within(flatHidden).queryByRole('menuitemcheckbox', { name: '空项目' })).toBeNull();
+
+  rerender(<Preview filter={{ ...filter, groupBy: 'flat', manualPinnedOrder: ['project:local:/demo'] }} />);
+  const pinnedHidden = await openSubmenu(/^隐藏/);
+  expect(within(pinnedHidden).getByRole('menuitemcheckbox', { name: '空项目' }).getAttribute('aria-checked')).toBe('false');
+
+  rerender(<Preview filter={{ ...filter, groupBy: 'flat', hideEmptyProjects: true }} />);
+  const root = screen.getAllByRole('menu')[0];
+  fireEvent.click(within(root).getByRole('radio', { name: '收件箱' }));
+  expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="空项目"]')).toBeTruthy();
+  const inboxHidden = await openSubmenu(/^隐藏/);
+  const inboxItem = within(inboxHidden).getByRole('menuitemcheckbox', { name: '空项目' });
+  expect(inboxItem.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(inboxItem);
+  expect(setHideEmptyProjects).toHaveBeenLastCalledWith(false);
 });

@@ -7,13 +7,17 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-09
-verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
+  - "apps/desktop/src/main/hook-control/outbound.ts"
+  - "apps/desktop/src/main/mcp-integrations/imOutboundAdapters.ts"
+  - "packages/lizi-im/src/telegram/index.ts"
+verified: 2026-12-17
+verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 ---
 
 Open the desktop IM bot settings and select your platform. Available connection methods depend on the account, edition and service configuration.
@@ -27,6 +31,28 @@ Open the desktop IM bot settings and select your platform. Available connection 
 | Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## Enable cards for a custom Feishu or Lark bot
+
+Open **Manage permissions** and expand the **Permission setup guide** on the connection card in Settings or the companion’s Channels page. Copy the recommended JSON, paste it under Batch import/export scopes → Import, and apply for the scopes you need. Request group message history separately if you use it. For card buttons, open **Configure card callbacks**, select a persistent connection, and add `card.action.trigger`. Follow the console instructions under **Manage versions** to publish a new version.
+
+## How do I send several attachments in Feishu, Slack, or Discord?
+
+Try “Send the video, cover, soundtrack, and project file here in that order.” When the official bot supports chunked uploads, Cindy sends each file once, in the order it first appears in the final reply. The upload limit per file is 30 MiB for Feishu or Lark, 1 GB for Slack, and 20 MiB for Discord. Your organization may have additional restrictions. For oversized videos, Cindy tries to make a compressed copy locally and keeps the original.
+
+When the upload reaches 100%, the relay has received the file. If delivery is uncertain, check the conversation first, then ask Cindy to resend only the missing files. Older connections still have per-file and batch limits.
+
+## How can I get a video in Telegram?
+
+Ask Cindy to “send these ten MP4s here in order.” With chunked uploads, the official bot accepts videos and files up to 50 MiB each. For larger videos, Cindy tries to make a compressed copy locally and leaves the original intact. If delivery is incomplete, ask Cindy to resend just the files listed. If delivery is unconfirmed, check the chat first to avoid duplicates. Older connections still allow up to 20 MiB per video and eight attachments totaling 30 MiB per reply.
+
+The personal bot sends MP4s as videos by default. To get the original file, ask Cindy to “send the MP4 as a document.”
+
+## What if an engine cannot confirm permissions in a Telegram group?
+
+Group messages can include posts and attachments from other members. When per-message approval is required, Cindy checks the engine before sending. If automatic switching is enabled in Smart Routing, Cindy tries another available engine in the group with the same message and permission requirements.
+
+If the error persists, open the task in the Cindy desktop app, click **Choose another model** on the latest error card, and select a different engine such as Codex. Resend the message in the original group. Switching models within the same engine may not help.
 
 ## Where can I find a Feishu topic startup error?
 

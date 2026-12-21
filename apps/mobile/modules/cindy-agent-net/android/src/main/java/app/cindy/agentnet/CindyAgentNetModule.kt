@@ -187,6 +187,8 @@ class CindyAgentNetModule : Module() {
         val iface = interfaces.nextElement()
         val usable = try { iface.isUp && !iface.isLoopback } catch (_: Throwable) { false }
         if (!usable) continue
+        val ifName = (iface.name ?: "").lowercase()
+        val isTunnel = ifName.startsWith("tun") || ifName.startsWith("utun") || ifName.startsWith("ipsec")
         val addrs = iface.inetAddresses
         while (addrs.hasMoreElements()) {
           val addr = addrs.nextElement()
@@ -197,8 +199,11 @@ class CindyAgentNetModule : Module() {
             is Inet4Address -> ip != "0.0.0.0" && !ip.startsWith("127.") && !ip.startsWith("169.254.")
             is Inet6Address -> {
               val lower = ip.lowercase()
+              val firstGroup = lower.substringBefore(':')
+              val isUla = firstGroup.length == 4 && (firstGroup.startsWith("fc") || firstGroup.startsWith("fd"))
               lower != "::" && lower != "::1" && !lower.startsWith("::ffff:") && !lower.startsWith("ff")
                 && !lower.startsWith("fe8") && !lower.startsWith("fe9") && !lower.startsWith("fea") && !lower.startsWith("feb")
+                && !(isTunnel && isUla)
             }
             else -> false
           }

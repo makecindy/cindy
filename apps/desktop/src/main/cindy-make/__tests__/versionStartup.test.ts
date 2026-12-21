@@ -228,6 +228,19 @@ function launchRequest(patch: Partial<import('../versionStartup').VersionLaunchR
   return value;
 }
 describe('one original version type for Dev and installed Cindy', () => {
+  it('keeps one launch-event buffer when early callers and startup both install it', async () => {
+    const { app } = await import('electron');
+    startup.bufferCindyVersionOpenEvents();
+    startup.bufferCindyVersionOpenEvents();
+    startup.prepareCindyVersionStartup();
+    for (const event of ['open-url', 'open-file']) {
+      const added = vi.mocked(app.on).mock.calls.filter(([name]) => name === event);
+      const removed = vi.mocked(app.removeListener).mock.calls.filter(([name]) => name === event);
+      expect(added).toHaveLength(3);
+      expect(removed).toHaveLength(3);
+      expect(new Set(added.map(([, listener]) => listener)).size).toBe(1);
+    }
+  });
   it('does nothing beyond normal startup when no personal version exists', async () => {
     startup.prepareCindyVersionStartup();
     expect(await startup.dispatchCindyVersionStartup()).toBe(false);
@@ -281,6 +294,19 @@ describe('one original version type for Dev and installed Cindy', () => {
     await expect(startup.rememberOriginalVersion(originalExec)).rejects.toMatchObject({
       code: 'unavailable',
     });
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+  it('preserves the original launch request if write admission fails before claim', () => {
+    saveOriginal();
+    const request = launchRequest();
+    const file = startup.versionRequestPath(h.profile, request.id);
+    const before = fs.readFileSync(file);
+    process.argv.push('--cindy-version-profile=' + h.profile, '--cindy-version-launch=' + request.id);
+    const blocked = new Error('HOST_PROFILE_ADOPTED');
+    const beforeClaim = vi.fn(() => { throw blocked; });
+    expect(() => startup.prepareCindyVersionStartup(beforeClaim)).toThrow(blocked);
+    expect(beforeClaim).toHaveBeenCalledWith(h.profile);
+    expect(fs.readFileSync(file)).toEqual(before);
     expect(h.spawn).not.toHaveBeenCalled();
   });
   it('pins a validated launch to its original profile and consumes launch arguments before ordinary relaunch', async () => {

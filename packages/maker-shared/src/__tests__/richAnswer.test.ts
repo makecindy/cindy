@@ -3,6 +3,25 @@ import { describe, expect, it } from 'vitest';
 import { RichAnswerStream, RichInteractionMemory, hasRichAnswer, splitRichAnswer, richDefaults, richEvaluate, richLabel, richResolvedValues, richChart, richCalculationUnavailable, richVisualStyle, richVector, richLinePlot, richMediaSource, type RichPalette, type RichValues } from '../richAnswer';
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
 describe('streaming answer documents', () => {
+  it('counts physical lines and preserves safe identifiers without exposing rejected content', () => {
+    const parser = new RichAnswerStream();
+    const source = '\r\n' + line(1, { op: 'create', id: 'bad' }) + 'sensitive invalid JSON\n' +
+      line(3, { op: 'create', id: 'unsafe id', kind: 'text' });
+    const doc = parser.update(source);
+    expect(doc.rejectedLines).toEqual([
+      { line: 2, seq: 1, id: 'bad', reason: 'missing', field: 'kind' },
+      { line: 3, reason: 'invalid', field: 'JSON' },
+      { line: 4, seq: 3, reason: 'invalid', field: 'id' },
+    ]);
+    expect(doc.issues).toBe(4);
+    expect(doc.rejectedCount).toBe(3);
+    expect(parser.update(line(1, { op: 'create', id: 'good', kind: 'text' })).rejectedLines).toEqual([]);
+  });
+  it('bounds rejected-line details and keeps their total', () => {
+    const doc = new RichAnswerStream().update('invalid\n'.repeat(30));
+    expect(doc.rejectedLines).toHaveLength(20);
+    expect(doc.rejectedCount).toBe(30);
+  });
   it('commits complete operations before the closing fence without exposing partial protocol', () => {
     const first = line(1, { op: 'create', id: 'title', kind: 'heading', props: { text: '你好' } });
     const second = line(2, { op: 'append', id: 'title', text: '，世界' });
@@ -38,11 +57,14 @@ describe('streaming answer documents', () => {
     const partial = parser.update(heading + answer.slice(0, -8), true);
     expect(partial.roots).toEqual(['title']);
     expect(partial.issues).toBe(1);
+    expect(partial.rejectedLines).toHaveLength(1);
     expect(parser.update(heading + answer.slice(0, -8), true).issues).toBe(1);
     const recovered = parser.update(full, true);
     expect(recovered.roots).toEqual(['title', 'answer']);
     expect(recovered.nodes.get('answer')?.props.text).toBe('Complete findings');
     expect(recovered.issues).toBe(0);
+    expect(recovered.rejectedLines).toEqual([]);
+    expect(recovered.rejectedCount).toBe(0);
     expect(recovered.nodes).toEqual(new RichAnswerStream().update(full, true).nodes);
     expect(partial.roots).toEqual(['title']);
     expect(partial.nodes.has('answer')).toBe(false);
@@ -782,6 +804,27 @@ describe('repeat, filtering, links and annotations', () => {
   });
 });
 
+it.sequential.each([
+  ['.', ','],
+  ['\u00a0', ','],
+  ["'", '.'],
+])('uses the five-digit separator %j for ungrouped four-digit stats', (group, decimal) => {
+  const original = Number.prototype.toLocaleString;
+  Number.prototype.toLocaleString = function (this: number) {
+    return String(this).replace('.', decimal).replace(/^(\d{2})(\d{3})$/, `$1${group}$2`);
+  };
+  try {
+    const stat = (value: number) => richLabel({ id: 's', kind: 'stat', props: { value }, children: [] }, {});
+    expect(stat(1.234)).toBe(`1${decimal}234`);
+    expect(stat(1234)).toBe(`1${group}234`);
+    expect(stat(-1234.5678912)).toBe(`-1${group}234${decimal}567891`);
+    expect(stat(999.9999996)).toBe(`1${group}000`);
+    expect(stat(12345)).toBe(`12${group}345`);
+  } finally {
+    Number.prototype.toLocaleString = original;
+  }
+});
+
 it('groups digits in stat values even where toLocaleString does not', async () => {
   const { richLabel } = await import('../richAnswer');
   const stat = { id: 's', kind: 'stat' as const, props: { prefix: '¥', value: 1284500 }, children: [] };
@@ -885,6 +928,10 @@ describe('limits and layout found in review', () => {
 describe('rich answer delivery guide', () => {
   it('keeps literal send buttons in the resident basic prompt and syntax first in the full guide', async () => {
     const { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } = await import('../richAnswerGuide');
+    for (const [prompt, budget] of [[ANSWER_DELIVERY_PROMPT, 3353], [PI_ANSWER_DELIVERY_PROMPT, 3453], [RICH_ANSWER_GUIDE, 15449]] as const) {
+      expect(new TextEncoder().encode(prompt).byteLength).toBeLessThan(budget);
+      expect(prompt).toContain('last [客户端说明]');
+    }
     for (const prompt of [ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT]) {
       expect(prompt).toContain('button: {label,send}');
       expect(prompt).toContain('rich-answers');

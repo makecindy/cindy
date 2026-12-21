@@ -1,0 +1,10 @@
+{
+  "ghosts:legacy-recovery-status": "7ebf523c1ac0dfe5",
+  "ghosts:restore-builtin": "a675fbca03003023",
+  "ghosts:retry-legacy-recovery": "4f5f66936cec4be3",
+  "ghosts:uninstall": "1897c1d8a00d0478",
+  "plugin-market:add-source": "44b645d888686795",
+  "plugin-market:refresh-source": "4206e84422718223",
+  "plugin-market:remove-source": "04e53557f15ac6c1",
+  "plugin-market:uninstall": "093eb7502f9a12ac"
+}

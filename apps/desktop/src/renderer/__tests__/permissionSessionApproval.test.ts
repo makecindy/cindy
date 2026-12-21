@@ -409,7 +409,7 @@ it('keeps concurrent page approvals separate and answers the exact Host request'
   makerChatStore.initGlobalListeners();
   showPermission('model');
   for (const id of ['page-a', 'page-b']) listeners.interaction?.({ sessionId: SESSION_ID, request: {
-    kind: 'permission', requestId: id, toolName: 'MCP App: save', input: { id },
+    kind: 'permission', requestId: id, toolName: 'Interactive view: save', input: { id },
     metadata: { mcpApp: { clientId: id, serverId: 'custom', title: 'Planner', scope: 'once' } },
   } });
   expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.requestId).toBe('model');

@@ -1,3 +1,4 @@
+import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
@@ -37,7 +38,11 @@ import {
 } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { getWorktreeRestoreMutation } from '../../../desktop/src/main/worktree/restoreLock.js';
-import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
+import {
+  parseManagedWorktreePath,
+  resolveUnownedManagedWorktreeReadiness,
+  type UnownedWorktreeStatState,
+} from '../../../desktop/src/main/worktree/restorePlanCore.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import type { AttachedWorktreeReadiness } from '../../../desktop/src/main/maker-ipc/workingDirectoryPreflight.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
@@ -51,7 +56,8 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withWorktreeGitAdmission } from '../../../desktop/src/main/worktree/gitExec.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from './provisional-session-commit.js';
 import { createWorktreeBrowseReads } from './worktree-browse.js';
-import { isPackagedWorktreeClient, restoreHostWorktree } from './worktree-restore.js';
+import { captureRecordRecycle, type RecordRecycleSources } from './wave4/recordRecycle.js';
+import { isPackagedWorktreeClient, restoreHostWorktree, withWindowsWorktreeGuard } from './worktree-restore.js';
 import { readHostWorktreeRecycleRecords, readHostWorktreeRestoreStatus } from './worktree-restore-status.js';
 import {
   projectWorktreeRegistry,
@@ -100,6 +106,13 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     fs.mkdirSync(path.join(profileDir, '.dev-instances'), { recursive: true });
     registryDirectoryReady = true;
   };
+  const withRuntimeGuard: RecordRecycleSources['withRuntimeGuard'] = (ownerId, write, run) =>
+    withStableOwnerBoundaryMutation(ownerId, async () => {
+      write();
+      ensureWriteEntry();
+      const held = () => { write(); return true; };
+      return process.platform === 'win32' ? withWindowsWorktreeGuard(profileDir, held, run) : run(held);
+    });
   const cancellation = createPrecreatedCancellation({
     app: { getPath: () => profileDir },
     readOwnerId: () => getActiveDataOwnerPushStamp().dataOwnerId,
@@ -145,6 +158,11 @@ export function createHostWorktreeLifecycle(profileDir: string) {
 
   return {
     browse,
+    captureRecordRecycle: (
+      sources: Omit<RecordRecycleSources, 'withRuntimeGuard'>,
+      request: Parameters<typeof captureRecordRecycle>[2],
+      channel: Parameters<typeof captureRecordRecycle>[3],
+    ) => captureRecordRecycle(profileDir, { ...sources, withRuntimeGuard }, request, channel),
     restore: (id: string, owner: string, scope: Parameters<typeof restoreHostWorktree>[3], assertCurrent: () => void) =>
       restoreHostWorktree(profileDir, id, owner, scope, assertCurrent),
     restoreStatus: (sessionId: string, input: Parameters<typeof readHostWorktreeRestoreStatus>[2]) =>
@@ -263,7 +281,24 @@ export function createHostWorktreeLifecycle(profileDir: string) {
             ownerSessionId = matching.find((candidate) => candidate.status === 'active')?.id ?? matching[0]?.id ?? null;
           }
         }
-        if (!ownerSessionId) return dirExists ? 'ready' : 'retry';
+        if (!ownerSessionId) {
+          return resolveUnownedManagedWorktreeReadiness(worktreeRoot, workingDir, {
+            statPath: async (targetPath): Promise<UnownedWorktreeStatState> => {
+              try {
+                return await runBoundedWorkdirOperation(targetPath, Symbol('host-unowned-worktree-stat'), 5000, async () => {
+                  try {
+                    return (await fsPromises.stat(targetPath)).isDirectory() ? 'directory' : 'other';
+                  } catch (error) {
+                    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'enoent' : 'other';
+                  }
+                });
+              } catch {
+                return 'other';
+              }
+            },
+            isRecycleTransitioning: async () => currentTransitioning,
+          });
+        }
 
         const result = await restoreHostWorktree(
           profileDir,
@@ -417,7 +452,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     },
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
       const result = await detectCwd(cwd, options);
-      return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
+      return checkoutAdvice({ ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false });
     },
     async listBranches(baseRepo: string, options?: ReadOnlyGitBudget) {
       const budget = createReadOnlyGitBudget(options);

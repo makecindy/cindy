@@ -12,6 +12,7 @@ import {
   MobileDeviceRejoinError,
   canRejoinRemovedMobileDevice,
   mobileAgentNetEnableFailureKey,
+  mobileAgentNetRejoinFailureKey,
   prepareMobileAgentNetEnable,
   registerMobileDeviceRejoin,
   rejoinMobileDeviceForAgentNet,
@@ -47,7 +48,7 @@ it.each([
   { name: 'Agent-Net in use', involved: true, result: 'rejoined',
     calls: ['device-link', 'agent-net', 'clear-refusal', 'restart'] },
   { name: 'Agent-Net never used on this phone', involved: false, result: 'not-used', calls: ['device-link', 'restart'] },
-  { name: 'relay that predates rejoin', involved: true, refuse: true, result: 'unavailable',
+  { name: 'cloud still holds active identity', involved: true, refuse: true, result: 'requires-approval',
     calls: ['device-link', 'restart'] },
 ])('rejoins Device Link first, then Agent-Net, and rebuilds once: $name', async ({ involved, refuse, result, calls }) => {
   const fake = ports({ involved, ...(refuse ? { rejoinAgentNet: async () => { throw revocationKept(); } } : {}) });
@@ -55,20 +56,20 @@ it.each([
   expect(fake.calls).toEqual(calls);
 });
 
-it('reports an old Device Link service and an Agent-Net-only phone on an old relay instead of failing silently', async () => {
+it('reports an old Device Link service and an Agent-Net-only phone whose old identity must be removed first', async () => {
   const oldService = ports({ rejoinDeviceLink: async () => { throw new ApiError('NOT_FOUND', 404, 'Not found'); } });
   await expect(rejoinRemovedMobileDevice(oldService.value)).rejects.toMatchObject({ code: 'DEVICE_REJOIN_UNSUPPORTED' });
   expect(oldService.calls).toEqual([]);
 
   const onlyEncrypted = ports({ required: true, rejoinAgentNet: async () => { throw revocationKept(); } });
-  await expect(rejoinRemovedMobileDevice(onlyEncrypted.value)).rejects.toBeInstanceOf(MobileDeviceRejoinError);
+  await expect(rejoinRemovedMobileDevice(onlyEncrypted.value)).rejects.toMatchObject({ code: 'AGENT_NET_REJOIN_REQUIRES_REMOVAL' });
   expect(onlyEncrypted.calls).toEqual(['device-link', 'restart']);
 });
 
 it('runs one attempt per tap and tells the person why it failed', async () => {
   await i18n.changeLanguage('zh-CN');
   let finish!: () => void;
-  const handler = vi.fn(() => new Promise<{ agentNet: 'rejoined' }>((resolve) => { finish = () => resolve({ agentNet: 'rejoined' }); }));
+  const handler = vi.fn(() => new Promise<MobileDeviceRejoinResult>((resolve) => { finish = () => resolve({ agentNet: 'rejoined' }); }));
   const dispose = registerMobileDeviceRejoin(handler);
   try {
     const first = runMobileDeviceRejoin();
@@ -80,6 +81,13 @@ it('runs one attempt per tap and tells the person why it failed', async () => {
     handler.mockImplementationOnce(() => Promise.reject(new MobileDeviceRejoinError('DEVICE_REJOIN_UNSUPPORTED')));
     await runMobileDeviceRejoin();
     expect(alert).toHaveBeenCalledWith(i18n.t('deviceLink.rejoin.failedTitle'), i18n.t('deviceLink.rejoin.unsupported'));
+
+    handler.mockResolvedValueOnce({ agentNet: 'requires-approval' });
+    await runMobileDeviceRejoin();
+    expect(alert).toHaveBeenLastCalledWith(
+      i18n.t('deviceLink.rejoin.doneTitle'),
+      i18n.t('relay.agentNet.refusedRejoinRequiresRemoval'),
+    );
   } finally { dispose(); }
 });
 
@@ -132,6 +140,13 @@ it('keeps the switch off with the reason when a removed phone cannot come back o
   const failure = await prepareMobileAgentNetEnable(oldRelay.value).catch((error: unknown) => error);
   expect(failure).toMatchObject({ code: 'AGENT_NET_REJOIN_UNAVAILABLE' });
   expect(i18n.t(mobileAgentNetEnableFailureKey(failure))).toBe(i18n.t('deviceLink.rejoin.agentNetUnavailable'));
+
+  const requiresRemoval = enablePorts({ directory: [revoked()], rejoin: 'requires-approval' });
+  const removalFailure = await prepareMobileAgentNetEnable(requiresRemoval.value).catch((error: unknown) => error);
+  expect(removalFailure).toMatchObject({ code: 'AGENT_NET_REJOIN_REQUIRES_REMOVAL' });
+  expect(i18n.t(mobileAgentNetEnableFailureKey(removalFailure))).toBe(i18n.t('relay.agentNet.refusedRejoinRequiresRemoval'));
+  expect(mobileAgentNetEnableFailureKey(revocationKept())).toBe('relay.agentNet.refusedRejoinRequiresRemoval');
+  expect(mobileAgentNetRejoinFailureKey(revocationKept())).toBe('relay.agentNet.refusedRejoinRequiresRemoval');
 
   const relay = enablePorts({ directory: [revoked()], official: false, listed: false });
   await expect(prepareMobileAgentNetEnable(relay.value)).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });

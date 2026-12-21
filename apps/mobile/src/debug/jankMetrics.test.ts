@@ -210,6 +210,16 @@ describe("jank metrics", () => {
     expect(readJsHeapSnapshot({
       performance: { memory: { usedJSHeapSize: 12 * 1024 * 1024, totalJSHeapSize: 32 * 1024 * 1024 } },
     })).toEqual({ usedMb: 12, heapMb: 32 });
+    expect(readJsHeapSnapshot({
+      HermesInternal: {
+        getInstrumentedStats: () => ({
+          js_allocatedBytes: 20 * 1024 * 1024,
+          js_heapSize: 64 * 1024 * 1024,
+          js_numGCs: 5,
+          js_externalBytes: 12.5 * 1024 * 1024,
+        }),
+      },
+    })).toEqual({ usedMb: 20, heapMb: 64, gcCount: 5, externalMb: 12.5 });
     setRuntimeHealthSource(() => { throw new Error('sampler boom'); });
     expect(takeSyncWorkMetrics()).not.toHaveProperty('thermalState');
     expect(takeSyncWorkMetrics()).not.toHaveProperty('heap');

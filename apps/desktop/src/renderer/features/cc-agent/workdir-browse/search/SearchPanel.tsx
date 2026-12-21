@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { SearchInput } from '@/components/ui/search-input';
 import { Tip } from '@/components/ui/tooltip';
 import { SearchResults } from './SearchResults';
+import { isProjectSearchEscape } from './projectSearchEscape';
 import type { FileResult, SearchStatus } from './hooks/useProjectSearch';
 
 export interface SearchPanelProps {
@@ -19,7 +20,6 @@ export interface SearchPanelProps {
   status: SearchStatus;
   errorMessage: string | null;
   errorCode?: string | null;
-  maxMatches: number;
 
   onOpenMatch: (relPath: string, lineNumber: number) => void;
 }
@@ -35,7 +35,6 @@ export function SearchPanel({
   status,
   errorMessage,
   errorCode = null,
-  maxMatches,
   onOpenMatch,
 }: SearchPanelProps) {
   const { t } = useTranslation();
@@ -49,8 +48,9 @@ export function SearchPanel({
           value={query}
           onChange={onQueryChange}
           onKeyDown={(event) => {
-            if (event.key === 'Escape' && query) {
+            if (query && isProjectSearchEscape(event.nativeEvent)) {
               event.preventDefault();
+              event.stopPropagation();
               onQueryChange('');
             }
           }}
@@ -73,7 +73,6 @@ export function SearchPanel({
             status={status}
             totalMatches={totalMatches}
             totalFiles={totalFiles}
-            maxMatches={maxMatches}
             errorMessage={errorMessage}
             errorCode={errorCode}
           />
@@ -97,7 +96,6 @@ interface StatusTextProps {
   status: SearchStatus;
   totalMatches: number;
   totalFiles: number;
-  maxMatches: number;
   errorMessage: string | null;
   errorCode: string | null;
 }
@@ -107,7 +105,6 @@ function StatusText({
   status,
   totalMatches,
   totalFiles,
-  maxMatches,
   errorMessage,
   errorCode,
 }: StatusTextProps) {
@@ -122,7 +119,7 @@ function StatusText({
     return <span className="text-[var(--error-fg)]">{text}</span>;
   }
   if (status === 'truncated') {
-    return <>{t('ccAgent.workdirBrowse.searchPanel.truncated', { max: maxMatches, files: totalFiles })}</>;
+    return <>{t('ccAgent.workdirBrowse.searchPanel.truncated', { max: totalMatches, files: totalFiles })}</>;
   }
   if (status === 'done' && totalMatches === 0) return <>{t('ccAgent.workdirBrowse.searchPanel.noResults')}</>;
   return (

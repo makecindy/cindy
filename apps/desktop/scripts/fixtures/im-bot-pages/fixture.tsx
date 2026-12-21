@@ -1,12 +1,16 @@
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 
+import { useTranslation } from 'react-i18next';
+import { SettingsSidebar } from '../../../src/renderer/components/settings/SettingsSidebar';
+import { SettingsSidebarNav } from '../../../src/renderer/components/settings/SettingsSidebarNav';
+import { TAB_IDS } from '../../../src/renderer/lib/tabLabels';
 import { ImBotSection } from '../../../src/renderer/components/settings/ImBotSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { IM_DEFAULT_SETTINGS } from '../../../src/shared/imDefaultSettings';
 import { resolveAutomaticImSettings } from '../../../src/shared/imAutomaticModel';
-import { mountPage, subscription } from '../../ui-page/harness';
+import { forbid, mountPage, subscription } from '../../ui-page/harness';
 
 const provider: ProviderView = {
   ...BUNDLED_CATALOG.providers.find((p) => p.id === 'openai')!,
@@ -19,6 +23,23 @@ const provider: ProviderView = {
 };
 
 const idle = { kind: 'idle' };
+
+function ImSettingsPage() {
+  const { t } = useTranslation();
+  return (
+    <div className="flex h-screen w-full bg-[var(--settings-bg)] pb-5 text-[var(--text-primary)] max-sm:flex-col">
+      <SettingsSidebar title={t('settings.title')} onBack={() => {}}>
+        <SettingsSidebarNav tabIds={TAB_IDS.filter((id) => id !== 'billing' && id !== 'usage')}
+          activeTab="im-bot" onSelectTab={() => {}} />
+      </SettingsSidebar>
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-4 pr-6 [scrollbar-gutter:stable]">
+        <div role="tabpanel" aria-labelledby="settings-tab-im-bot" className="mx-auto w-full min-w-0 max-w-[920px] px-1 pb-32 pt-7">
+          <ImBotSection targetGroup={null} />
+        </div>
+      </main>
+    </div>
+  );
+}
 
 void mountPage({
   route: '/settings?tab=im-bot',
@@ -38,11 +59,14 @@ void mountPage({
       defaults: IM_DEFAULT_SETTINGS,
     };
     if (ctx.data.buddies) (globalThis as { __imBotFixtureBuddies?: unknown }).__imBotFixtureBuddies = ctx.data.buddies;
+    let connections = ctx.data.companionConnections ?? [];
+    let personalFeishuReply = {};
+    const connectionList = () => ({ connections, personalFeishuReply });
     let telegramCompanion: string | null = ctx.data.telegramCompanion ?? null;
     const projects = [{ dir: '/Users/me/Projects/demo-shop', name: 'demo-shop' }, { dir: '/Users/me/Projects/notes', name: 'notes' }];
     const channelProject: Record<string, string | null> = { telegram: ctx.data.telegramProject ?? null };
     const channelState = (channel: string) => ({
-      channel, projectDir: channelProject[channel] ?? null, companionBotId: channel === 'telegram' ? telegramCompanion : null, projects,
+      channel, projectDir: channelProject[channel] ?? null, companionBotId: channel === 'telegram' ? telegramCompanion : channel === 'feishu' ? ctx.data.feishuCompanion ?? null : null, projects,
     });
     const prefs = [{ workspace: 'demo-shop', agentKind: 'codex', model: 'gpt-6.1-sol', effort: 'high', permissionMode: 'auto' }];
     const projectToken = 'a'.repeat(24);
@@ -99,10 +123,18 @@ void mountPage({
         }),
         onProvidersChanged: subscription('providers'),
       },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       botImConnection: {
-        list: async () => ({ connections: ctx.data.companionConnections ?? [] }),
+        list: async () => connectionList(),
+        remove: forbid('botImConnection.remove'),
+        setFeishuReplySetting: async ({ id, setting, enabled }: { id: string; setting: string; enabled: boolean }) => {
+          if (id === 'personal') personalFeishuReply = { ...personalFeishuReply, [setting]: enabled };
+          else connections = connections.map((row: { id: string; feishuReply?: object }) =>
+            row.id === id ? { ...row, feishuReply: { ...row.feishuReply, [setting]: enabled } } : row);
+          return connectionList();
+        },
         onChanged: subscription('botImConnections'),
-        getPersonalReplyTarget: async ({ channel }: { channel: string }) => ({ channel, companionBotId: channel === 'telegram' ? telegramCompanion : null }),
+        getPersonalReplyTarget: async ({ channel }: { channel: string }) => ({ channel, companionBotId: channel === 'telegram' ? telegramCompanion : channel === 'feishu' ? ctx.data.feishuCompanion ?? null : null }),
         setPersonalReplyTarget: async ({ channel, companionBotId: next }: { channel: string; companionBotId: string | null }) => {
           if (channel === 'telegram') telegramCompanion = next;
           return { channel, companionBotId: next };
@@ -133,7 +165,9 @@ void mountPage({
         onStatusChange: subscription('discord-status'),
       },
       feishuBot: {
-        getState: async () => ({ status: 'idle', appId: null, appSecret: null, hasSecret: false, ownerOpenId: null, lifecycleAnnouncement: false }),
+        getState: async () => ctx.data.feishuPersonal
+          ? { status: 'connected', appId: 'cli_abcde123456789', hasSecret: true, ownerOpenId: 'ou_12345678', lifecycleAnnouncement: false }
+          : { status: 'idle', appId: null, appSecret: null, hasSecret: false, ownerOpenId: null, lifecycleAnnouncement: false },
         onStatusChange: subscription('feishu-status'),
         onRegistrationStatus: subscription('feishu-registration'),
       },
@@ -180,13 +214,13 @@ void mountPage({
       },
     };
   },
-  render: () => (
+  render: (ctx) => (
     <ConfirmDialogProvider>
-      <main className="min-h-screen bg-[var(--surface)] px-8 py-8 text-[var(--text-primary)]">
+      {ctx.data.sidebar ? <ImSettingsPage /> : <main className="min-h-screen bg-[var(--surface)] px-8 py-8 text-[var(--text-primary)]">
         <div className="mx-auto w-full max-w-[720px]">
           <ImBotSection targetGroup={null} />
         </div>
-      </main>
+      </main>}
     </ConfirmDialogProvider>
   ),
 });

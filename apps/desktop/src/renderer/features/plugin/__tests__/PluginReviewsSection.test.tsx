@@ -29,6 +29,80 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function subject(onChanged?: () => void) { return <><PluginSharedUsage detail={detail} /><PluginReviewsSection request={{ pluginId: target.pluginId }} name="Example" onChanged={onChanged} /></>; }
 
 describe('PluginReviewsSection', () => {
+  it.each([1, 5])('starts a first review at %i stars without publishing or steering the comment', async stars => {
+    myReview.mockResolvedValue({ review: null });
+    reviews.mockResolvedValue({ items: [], nextCursor: null, summary: emptySummary });
+    const pending = { ...mine, stars, text: 'Real task', textModerationStatus: 'pending' };
+    putMyReview.mockResolvedValue({ review: pending, summary: emptySummary });
+    render(subject());
+    const choice = await screen.findByRole('radio', { name: `star ${stars}` });
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.click(choice);
+    const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
+    expect(input.placeholder).toBe('settings.ghosts.reviews.experiencePrompt');
+    expect(input.value).toBe('');
+    expect(screen.getByRole('radio', { checked: true })).toBe(choice);
+    expect(putMyReview).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: pending.text } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.submit' }));
+    expect(await screen.findByText('settings.ghosts.reviews.moderationPending')).toBeTruthy();
+    expect(putMyReview).toHaveBeenCalledExactlyOnceWith(target, { stars, anonymous: true, text: pending.text });
+    expect(myReview).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+  });
+  it('can start with words, retains the draft on a failed save and submits only after a deliberate rating', async () => {
+    myReview.mockResolvedValue({ review: null });
+    putMyReview.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ review: { ...mine, text: 'A task' }, summary });
+    render(subject());
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.reviews.action' }));
+    const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: 'A task' } });
+    const submit = screen.getByRole('button', { name: 'settings.ghosts.reviews.submit' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    expect(putMyReview).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('radio', { name: 'star 3' }));
+    fireEvent.click(submit);
+    await screen.findByRole('alert');
+    expect(input.value).toBe('A task');
+    fireEvent.click(submit);
+    await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' });
+    expect(putMyReview).toHaveBeenCalledTimes(2);
+    expect(putMyReview).toHaveBeenLastCalledWith(target, { stars: 3, anonymous: true, text: 'A task' });
+  });
+  it('waits for the private review before offering a new rating and keeps a read failure read-only', async () => {
+    const response = deferred<unknown>();
+    myReview.mockReturnValueOnce(response.promise);
+    render(subject());
+    await screen.findByText('ratings 1');
+    expect(screen.queryByRole('radio')).toBeNull();
+    await act(async () => response.resolve(Promise.reject(new Error('unavailable'))));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(putMyReview).not.toHaveBeenCalled();
+  });
+  it('keeps a personal star-only rating visible and can add words without reselecting a rating or identity', async () => {
+    const previous = { ...mine, anonymous: false, author: { label: 'Example User', avatarUrl: null } };
+    myReview.mockResolvedValue({ review: previous, authorPreview: previous.author });
+    const updated = { ...previous, text: 'Used to check an order' };
+    putMyReview.mockResolvedValue({ review: updated, summary });
+    render(subject());
+    const own = await screen.findByRole('article', { name: 'settings.ghosts.reviews.mine' });
+    expect(within(own).getByRole('img', { name: 'star 3' })).toBeTruthy();
+    fireEvent.click(within(own).getByRole('button', { name: 'settings.ghosts.reviews.action' }));
+    const input = await screen.findByRole('textbox');
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByRole('radio', { checked: true }).getAttribute('aria-label')).toBe('star 3');
+    expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+    expect(putMyReview).not.toHaveBeenCalled();
+    reviews.mockResolvedValue({ items: [updated], summary, nextCursor: null });
+    fireEvent.change(input, { target: { value: updated.text } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.update' }));
+    expect(await screen.findByText(updated.text)).toBeTruthy();
+    expect(putMyReview).toHaveBeenCalledExactlyOnceWith(target, { stars: 3, anonymous: false, text: updated.text });
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.action' })).toBeNull();
+  });
   it('opens an existing star-only review for editing without a withdrawal action', async () => {
     const onChanged = vi.fn();
     render(subject(onChanged));

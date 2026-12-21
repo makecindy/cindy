@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
+import type { PluginEngineView } from '../../shared/pluginEngines';
 
 const { providersState, authState, exitLocalModeMock } = vi.hoisted(() => ({
   providersState: { providers: [] as unknown[], loading: false },
@@ -42,6 +43,18 @@ const disconnectedXd = {
   connected: false,
 } as unknown as ProviderView;
 
+const pluginEngine: PluginEngineView = {
+  key: 'fixture:acp',
+  providerId: 'acp-plugin:fixture:acp',
+  ghostId: 'fixture',
+  harnessId: 'acp',
+  name: 'Fixture ACP',
+  availability: { state: 'available' },
+  models: [{ id: 'fixture-model', displayName: 'Fixture Model' }],
+  defaultPermissionMode: 'default',
+  permissionModes: [],
+};
+
 function LocationProbe() {
   const location = useLocation();
   return <div data-testid="location">{location.pathname + location.search}</div>;
@@ -74,6 +87,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetProviderOnboardingDismissal();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -114,6 +128,41 @@ describe('ConnectProviderBanner', () => {
     renderBanner();
 
     expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
+  });
+
+  it('等插件引擎目录加载，插件模型可用时隐藏引导，暂停引擎后恢复', async () => {
+    let publishEngines: ((engines: PluginEngineView[]) => void) | undefined;
+    let finishListing: ((engines: PluginEngineView[]) => void) | undefined;
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        listPluginEngines: () => new Promise<PluginEngineView[]>((resolve) => { finishListing = resolve; }),
+        onPluginEnginesChanged: (publish: (engines: PluginEngineView[]) => void) => {
+          publishEngines = publish;
+          return () => { publishEngines = undefined; };
+        },
+      },
+    });
+
+    renderBanner();
+    expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
+
+    await act(async () => finishListing?.([pluginEngine]));
+    expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
+
+    act(() => publishEngines?.([{ ...pluginEngine, suspended: true }]));
+    expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
+
+    act(() => publishEngines?.([{ ...pluginEngine, availability: { state: 'unavailable' } }]));
+    expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
+
+    act(() => publishEngines?.([{ ...pluginEngine, models: [], defaultModelAllowed: false }]));
+    expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
+
+    act(() => publishEngines?.([{ ...pluginEngine, models: [] }]));
+    expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
+
+    act(() => publishEngines?.([]));
+    expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
   });
 
   it('X dismiss 写共享 key;卡片侧 dismiss 也会让 banner 消失(同 key 同订阅)', () => {

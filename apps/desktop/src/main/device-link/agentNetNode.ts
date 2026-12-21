@@ -282,6 +282,13 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
 
   return {
     active,
+    currentMember(): AgentNetClient | null {
+      if (!active()) return null;
+      const api = client ?? member;
+      if (!api || api.certificate.subject !== ports.subject() || api.certificate.deviceId !== ports.deviceId()
+        || api.certificate.expiresAt <= Date.now()) return null;
+      return api;
+    },
     member: (): Promise<AgentNetClient> => ensureClient(),
     async rejoin(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
       const base = ports.base(), subject = ports.subject();
@@ -324,6 +331,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     connect(peer: string): Promise<boolean> { return socket?.connectSession?.(peer) ?? Promise.resolve(false); },
     route(peer: string) { return { path: socket?.pathTo(peer) ?? null, rttMs: socket?.peerSnapshot(peer)?.rttMs ?? null }; },
     relayStalled(peer: string): void { socket?.relayStalled?.(peer); },
+    directStalled(peer: string): void { socket?.directStalled?.(peer); },
     shouldUseLegacyPeer(peer: string): boolean { return socket?.knowsPeer(peer) === false; },
     shouldProbeLegacyPeer(peer: string): boolean { return !!socket?.knowsPeer(peer) && !socket.supports(peer); },
     prepareTransportStatement: loadMember,

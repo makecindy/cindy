@@ -5,6 +5,8 @@ import { ChevronsUpDown } from 'lucide-react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceViewChoice } from '../DeviceViewChoice';
+import { DeviceChipStrip } from '../DeviceChipStrip';
+import { DeviceLampsContext } from '../deviceLampsContext';
 import { MainListScopeHeader } from '../MainListScopeHeader';
 import { resetSidebarDeviceViewForTest } from '../deviceViewPrefs';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
@@ -53,8 +55,10 @@ vi.mock('@/hooks/useActiveMainView', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { warning: mocks.toastWarning } }));
 
 vi.mock('@/components/ui/tooltip', () => ({
-  Tip: ({ text, children }: { text?: React.ReactNode; children: React.ReactNode }) =>
-    typeof text === 'string' ? <span data-tip={text}>{children}</span> : <>{children}</>,
+  Tip: ({ text, controlledOpen, children }: import('@/components/ui/tooltip').TipProps) =>
+    typeof text === 'string' && text ? (
+      <span data-tip={controlledOpen === false ? undefined : text}>{children}</span>
+    ) : children,
 }));
 vi.mock('../MachineSwitcherMenu', () => ({ MachineSwitcherMenu: () => null }));
 vi.mock('../SidebarFilterPopover', () => ({
@@ -85,7 +89,11 @@ function renderHeader(mode: TaskListMode, filter: Partial<UseSidebarFilterReturn
     fold: screen.getByRole('button', { name: 'fold' }),
   };
 }
-function renderScopeHeader(filter: Partial<UseSidebarFilterReturn> = {}, route = '/cc-agent/new') {
+function renderScopeHeader(
+  filter: Partial<UseSidebarFilterReturn> = {},
+  route = '/cc-agent/new',
+  onLocateSession?: () => void,
+) {
   render(
     <MemoryRouter initialEntries={[route]}>
     <MainListScopeHeader
@@ -95,6 +103,7 @@ function renderScopeHeader(filter: Partial<UseSidebarFilterReturn> = {}, route =
       } as UseSidebarFilterReturn}
       allKnownProjects={[]}
       hasRemoteDevices={false}
+      onLocateSession={onLocateSession}
       fold={{ label: 'fold', Icon: ChevronsUpDown, onClick: vi.fn(), disabled: false }}
     />
     <DeviceViewChoice>
@@ -122,13 +131,33 @@ describe('MainListScopeHeader actions visibility', () => {
     ['the task list showing archived tasks', 'tasks', { status: 'archived' }, true],
     ['the inbox without a filter', 'inbox', {}, true],
     ['the inbox hiding automation tasks', 'inbox', { hideAutomations: true }, false],
-    ['the inbox hiding teammates by default', 'inbox', { creators: 'none' }, true],
-    ['the inbox showing all teammates', 'inbox', { creators: 'all' }, true],
+    ['the inbox hiding empty projects after flat tasks', 'inbox', { groupBy: 'flat', hideEmptyProjects: true }, false],
+    ['the inbox hiding teammates explicitly', 'inbox', { creators: 'none' }, false],
+    ['the inbox showing all teammates by default', 'inbox', { creators: 'all' }, true],
     ['the inbox narrowed to a specific teammate', 'inbox', { creators: ['bot-a'] }, false],
   ])('in %s the settings button hides until hover: %s', (_name, mode, filter, hidden) => {
     const { settings, fold } = renderHeader(mode, filter);
     expect(hiddenUntilHover(settings)).toBe(hidden);
     expect(hiddenUntilHover(fold)).toBe(true);
+  });
+});
+
+describe('MainListScopeHeader locate action', () => {
+  it('shows a keyboard reachable locate button and calls its handler', () => {
+    const onLocateSession = vi.fn();
+    renderScopeHeader({}, '/cc-agent/new', onLocateSession);
+    const locate = screen.getByRole('button', { name: 'ccAgent.sidebar.locateCurrentSession' });
+    expect(locate.tabIndex).toBe(0);
+    expect(locate.closest('[data-tip]')?.getAttribute('data-tip')).toBe(
+      'ccAgent.sidebar.locateCurrentSession',
+    );
+    fireEvent.click(locate);
+    expect(onLocateSession).toHaveBeenCalledOnce();
+  });
+
+  it('does not show a locate button without a handler', () => {
+    renderScopeHeader();
+    expect(screen.queryByRole('button', { name: 'ccAgent.sidebar.locateCurrentSession' })).toBeNull();
   });
 });
 
@@ -141,6 +170,48 @@ const byDevice = () => screen.getByRole('radio', { name: 'bar-shown' });
 const oneList = () => screen.getByRole('radio', { name: 'bar-hidden' });
 
 describe('MainListScopeHeader device view', () => {
+  it('describes the visible device lamp and keeps the device focused as results are read', async () => {
+    mocks.devices = ['studio', 'waiting', 'idle', 'failed', 'offline', 'revoked'].map((id) =>
+      device(id, { online: id !== 'offline', status: id === 'revoked' ? 'rejected' : 'connected' }),
+    );
+    const strip = (unread: boolean) => (
+      <MemoryRouter>
+        <DeviceLampsContext.Provider value={new Map([
+          ['local', { running: true, dotTone: null }],
+          ['studio', { running: false, dotTone: unread ? 'done' : null }],
+          ['waiting', { running: true, dotTone: 'awaiting' }],
+          ['failed', { running: false, dotTone: 'error' }],
+          ['offline', { running: false, dotTone: 'done' }],
+          ['revoked', { running: false, dotTone: 'done' }],
+        ])}>
+          <DeviceChipStrip />
+        </DeviceLampsContext.Provider>
+      </MemoryRouter>
+    );
+    const { rerender } = render(strip(true));
+    const expectHint = (item: HTMLElement, label: string) => {
+      expect(item.getAttribute('aria-description')).toBe(label);
+      expect(item.closest('[data-tip]')?.getAttribute('data-tip')).toBe(label);
+    };
+    const studio = screen.getByRole('button', { name: 'studio' });
+    expectHint(studio, 'agentIsland.native.summaryUnread');
+    expectHint(screen.getByRole('button', { name: 'waiting' }), 'ccAgent.sidebar.status.needsAttention');
+    expectHint(screen.getByRole('button', { name: 'ccAgent.sidebar.machineSwitcher.localMachine' }), 'ccAgent.sidebar.status.running');
+    expect(screen.getByRole('button', { name: 'idle' }).getAttribute('aria-description')).toBeNull();
+    studio.focus();
+    rerender(strip(false));
+    expect(document.activeElement).toBe(studio);
+    expect(studio.getAttribute('aria-description')).toBeNull();
+    expect(studio.closest('[data-tip]')).toBeNull();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.deviceView.moreDevices' }), { key: 'Enter' });
+    const menu = within(await screen.findByRole('menu'));
+    const failed = menu.getByRole('menuitem', { name: 'failed' });
+    expectHint(failed, 'agentIsland.native.error');
+    expect(within(failed).getByText('failed').getAttribute('data-menu-label')).toBe('failed');
+    expect(menu.getByRole('menuitem', { name: /offline/ }).closest('[data-tip]')).toBeNull();
+    expect(menu.getByRole('menuitem', { name: 'revoked' }).getAttribute('aria-description')).toBeNull();
+  });
+
   it('keeps the header unchanged with only this computer, even after choosing the device view', () => {
     mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
     renderScopeHeader();

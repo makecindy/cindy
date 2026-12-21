@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react';
+import { useContext, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react';
 import {
   AccessibilityInfo,
   Keyboard,
@@ -9,11 +9,15 @@ import {
   type KeyboardMetrics,
 } from 'react-native';
 import type { LoginKeyboardRect } from '@/auth/loginKeyboardAvoidance';
+import { subscribeAppForegroundState } from '@/platform/appForegroundState';
+import { GeometryContext } from '@/platform/geometryContext';
 import {
   fallbackKeyboardHeight,
   hasRememberedKeyboardHeight,
   iosKeyboardOverlap,
+  isForeignKeyboardEvent,
   isImplausibleIPhoneKeyboardFrame,
+  isOffscreenOrEmptyKeyboardFrame,
   loadDockedKeyboardHeights,
   rememberDockedKeyboard,
   subscribeDockedKeyboardHeights,
@@ -28,7 +32,15 @@ export interface MobileKeyboardState {
 }
 
 export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
-  const viewport = useWindowDimensions();
+  const adaptive = useContext(GeometryContext);
+  const windowDimensions = useWindowDimensions();
+  const viewport = {
+    width: adaptive?.width ?? windowDimensions.width,
+    height: adaptive?.height ?? windowDimensions.height,
+  };
+  const windowOverlap = adaptive?.keyboardOverlap;
+  const windowOverlapRef = useRef(windowOverlap);
+  windowOverlapRef.current = windowOverlap;
   const viewportRef = useRef({ width: viewport.width, height: viewport.height, changedAt: 0 });
   if (viewportRef.current.width !== viewport.width || viewportRef.current.height !== viewport.height) {
     viewportRef.current = { width: viewport.width, height: viewport.height, changedAt: Date.now() };
@@ -49,6 +61,7 @@ export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
     snapshot.current = current;
     let disposed = false;
     let shown = current.shown;
+    let hiding = false;
     let latestEvent: KeyboardEvent | null = null;
     const publish = (event: KeyboardEvent, frame: KeyboardMetrics | null) => {
       if (disposed || latestEvent !== event) return;
@@ -93,27 +106,45 @@ export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
     const subscriptions = [
       Keyboard.addListener(
         Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-        (event) => { shown = true; update(event); },
+        (event) => {
+          if (isForeignKeyboardEvent(event)) return;
+          hiding = false;
+          shown = true;
+          update(event);
+        },
       ),
       Keyboard.addListener(
         Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-        (event) => { shown = false; update(event); },
+        (event) => {
+          hiding = Platform.OS === 'ios';
+          shown = false;
+          update(event);
+        },
       ),
     ];
     if (Platform.OS === 'ios') {
       subscriptions.push(Keyboard.addListener('keyboardWillChangeFrame', (event) => {
+        if (isForeignKeyboardEvent(event)) return;
         if (shown) update(event);
       }));
       subscriptions.push(
         Keyboard.addListener('keyboardDidShow', (event) => {
+          if (isForeignKeyboardEvent(event) || hiding) return;
+          if (isOffscreenOrEmptyKeyboardFrame(event.endCoordinates, viewportRef.current, windowOverlapRef.current)) {
+            shown = false;
+            update({ ...event, duration: 0 });
+            return;
+          }
           shown = true;
           update({ ...event, duration: 0 });
         }),
         Keyboard.addListener('keyboardDidHide', (event) => {
+          hiding = false;
           shown = false;
           update({ ...event, duration: 0 });
         }),
         Keyboard.addListener('keyboardDidChangeFrame', (event) => {
+          if (isForeignKeyboardEvent(event)) return;
           if (shown) update({ ...event, duration: 0 });
         }),
       );
@@ -122,9 +153,21 @@ export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
         update({ duration: 0, easing: 'keyboard', endCoordinates: initialFrame });
       }
     }
+    const appStateSubscription = Platform.OS === 'ios'
+      ? subscribeAppForegroundState((nextState) => {
+        if (nextState !== 'active' || disposed || Keyboard.isVisible()) return;
+        hiding = false;
+        if (!shown) return;
+        shown = false;
+        const next = { shown: false, frame: null };
+        snapshot.current = next;
+        setState(next);
+      })
+      : undefined;
     const unsubscribeHeights = subscribeDockedKeyboardHeights(refreshHeights);
     return () => {
       disposed = true;
+      appStateSubscription?.remove();
       unsubscribeHeights();
       for (const subscription of subscriptions) subscription.remove();
     };
@@ -132,7 +175,7 @@ export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
 
   const frame = enabled && state.shown ? state.frame : null;
   const height = !frame ? 0 : Platform.OS === 'ios'
-    ? iosKeyboardOverlap(frame, viewport)
+    ? iosKeyboardOverlap(frame, viewport, windowOverlap)
     : Math.max(0, frame.height);
   return { height, visible: height > 0, transition };
 }

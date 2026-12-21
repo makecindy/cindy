@@ -8,7 +8,7 @@ import { RouterProvider, createHashRouter } from 'react-router-dom';
 const mocks = vi.hoisted(() => ({
   disableOrca: vi.fn(),
   confirm: vi.fn(),
-  forceRefresh: vi.fn(),
+  refreshInBackground: vi.fn(),
 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -25,7 +25,7 @@ vi.mock('@/lib/makerTransport', () => ({
 }));
 
 vi.mock('@/lib/sessionsStore', () => ({
-  sessionsStore: { forceRefresh: mocks.forceRefresh },
+  sessionsStore: { refreshInBackground: mocks.refreshInBackground },
 }));
 
 vi.mock('@/lib/toast', () => ({
@@ -111,5 +111,6 @@ describe('useStopOrcaCollab navigation after disableOrca', () => {
     });
 
     expect(router.state.location.pathname).toBe(`/cc-agent/${LEAD_ID}`);
+    expect(mocks.refreshInBackground).toHaveBeenCalledWith('active', 'stop-orca-collab');
   });
 });

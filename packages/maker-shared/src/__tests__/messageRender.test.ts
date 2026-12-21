@@ -604,6 +604,23 @@ describe('message render shared model', () => {
     expect(completedItems.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
   });
 
+  it.each([
+    { toolName: 'Task', acpKind: 'think' },
+    { toolName: 'Agent', acpLocations: [] },
+    { toolName: 'Task', acpKind: 'think', mcpToolName: 'mcp:tools:check' },
+  ])('only promotes ACP $toolName to a subagent when linked to an update', (content) => {
+    const call = source('call', content, 1);
+    call.toolUseId = 't1';
+    const tool = message({ kind: 'tool', source: call, secondaryBody: 'result' });
+    const ordinary = buildMessageRenderItems([tool]);
+    expect(expectType(ordinary[0], 'work_group').children).toMatchObject([
+      { type: 'tool_group', tools: [{ secondaryBody: 'result' }] },
+    ]);
+    const update = { taskId: 'child', provider: 'acp', status: 'completed' } as const;
+    const linked = buildMessageRenderItems([tool], {}, new Map([['t1', update]]));
+    expect(expectType(linked[0], 'work_group').children).toMatchObject([{ type: 'agent_task', update }]);
+  });
+
   it('renders a Task tool-call as an agent_task card linked to its live update by toolUseId', () => {
     const toolCall = source('task-tool', { toolName: 'Task', input: { description: 'Audit mobile parity', prompt: 'go' } }, 1);
     toolCall.toolUseId = 'tu-1';
@@ -774,6 +791,45 @@ describe('message render shared model', () => {
       'work_group',
     ]);
     expect(summary.children.filter((child) => child.type === 'work_group')).toHaveLength(3);
+  });
+
+  it('flags hasRunningTools on an active-turn collapsed work group only while a tool has toolSettled=false', () => {
+    const at = (seconds: number) => new Date(Date.UTC(2026, 5, 24, 0, 0, seconds)).toISOString();
+    const mkToolMsg = (id: string, toolSettled: boolean, sec: number) => message({
+      kind: 'tool',
+      toolSettled,
+      ...(toolSettled ? { secondaryBody: 'ok' } : {}),
+      source: {
+        id,
+        clientId: id,
+        role: 'tool_use',
+        toolUseId: `tu-${id}`,
+        content: { toolName: 'Bash', input: { command: id } },
+        createdAt: at(sec),
+      },
+      body: `Bash(${id})`,
+      label: 'Bash',
+    });
+    const rows = [
+      message({ kind: 'user', source: { id: 'u1', clientId: 'u1', role: 'user', content: 'check', createdAt: at(0) }, body: 'check', label: 'user' }),
+      mkToolMsg('done-1', true, 1),
+      mkToolMsg('bg-1', false, 2),
+      message({ kind: 'assistant', source: { id: 'a1', clientId: 'a1', role: 'assistant', content: 'Answer.', createdAt: at(5) }, body: 'Answer.', label: 'assistant', isStreaming: true }),
+    ];
+
+    const streaming = buildMessageRenderItems(rows, { isSessionStreaming: true });
+    const group = expectType(streaming[1], 'work_group');
+    expect(group.isStreaming).toBe(false);
+    expect(group.hasRunningTools).toBe(true);
+
+    const idle = buildMessageRenderItems(rows, { isSessionStreaming: false });
+    expect(expectType(idle[1], 'work_group').hasRunningTools).toBeUndefined();
+
+    const settled = buildMessageRenderItems(
+      [rows[0], rows[1], mkToolMsg('bg-1', true, 2), rows[3]],
+      { isSessionStreaming: true },
+    );
+    expect(expectType(settled[1], 'work_group').hasRunningTools).toBeUndefined();
   });
 
   it.each([

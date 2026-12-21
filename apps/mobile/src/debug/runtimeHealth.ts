@@ -4,6 +4,7 @@ interface HermesStats {
   js_allocatedBytes?: unknown;
   js_heapSize?: unknown;
   js_numGCs?: unknown;
+  js_externalBytes?: unknown;
 }
 
 export interface RuntimeHealthGlobals {
@@ -63,10 +64,17 @@ export function readJsHeapSnapshot(
           && stats.js_numGCs >= 0
             ? Math.round(stats.js_numGCs)
             : undefined;
+        const externalMb =
+          typeof stats.js_externalBytes === "number"
+          && Number.isFinite(stats.js_externalBytes)
+          && stats.js_externalBytes >= 0
+            ? roundMb(stats.js_externalBytes)
+            : undefined;
         return {
           usedMb: roundMb(allocated),
           heapMb: roundMb(heap),
           ...(gcCount !== undefined ? { gcCount } : {}),
+          ...(externalMb !== undefined ? { externalMb } : {}),
         };
       }
     }

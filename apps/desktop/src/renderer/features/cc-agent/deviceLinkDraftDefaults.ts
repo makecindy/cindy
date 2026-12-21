@@ -23,6 +23,7 @@ export interface RemoteDraftDefaults {
     { effortByModel: Record<string, string>; fastByModel: Record<string, boolean | 'ultrafast'> }
   >;
   worktreeEnabled?: boolean;
+  worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   selectedAgentKind?: AgentKind;
   selectedAgentDevice?: {
     deviceId: string;

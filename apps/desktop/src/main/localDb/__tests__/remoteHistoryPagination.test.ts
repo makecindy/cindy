@@ -14,6 +14,7 @@ import {
   projectRemoteSessionResult,
   setRemoteBotSessionLookup,
 } from '../../device-link/remoteBotSessionBoundary';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
 const state = vi.hoisted(() => ({ client: null as any }));
 const handlers = vi.hoisted(() => new Map<string, (...args: any[]) => any>());
@@ -35,7 +36,7 @@ vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.
 
 const modes = [
   'sql-fixture',
-  ...(['darwin', 'win32'].includes(process.platform) ? ['native-vec'] : []),
+  ...(supportsBundledSqliteVec ? ['native-vec'] : []),
 ];
 describe.each(modes)('%s remote history visibility', (mode) => {
   let db: Database.Database;
@@ -48,6 +49,7 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       parent_session_id TEXT, created_at INTEGER, updated_at INTEGER, user_send_at INTEGER, hidden_at INTEGER, pinned_at INTEGER);
     CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT,
       content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER);
+    CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
     CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content);
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, hidden_at INTEGER, status TEXT, display_name TEXT DEFAULT 'Companion');
     CREATE TABLE bot_session_links (session_id TEXT PRIMARY KEY, bot_id TEXT, role TEXT DEFAULT 'canonical', route_key TEXT);
@@ -79,14 +81,7 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       db.prepare('INSERT INTO chat_messages_vec_v1 VALUES (?)').run(i + 1);
     }
     if (mode === 'native-vec') {
-      db.loadExtension(
-        path.resolve(
-          __dirname,
-          '../../../../native/sqlite-vec',
-          `${process.platform}-${process.arch}`,
-          process.platform === 'win32' ? 'vec0.dll' : 'vec0.dylib',
-        ),
-      );
+      loadSqliteVec(db);
       db.exec(
         'DROP TABLE chat_messages_vec_v1; CREATE VIRTUAL TABLE chat_messages_vec_v1 USING vec0(embedding float[1])',
       );
@@ -229,9 +224,13 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     }
     const found: string[] = [];
     const registry = new XdtHelperToolRegistry();
-    registerSearchChatHistoryTool(registry, { history: {
+    const searchCompanionRooms = vi.fn(async () => null);
+    registerSearchChatHistoryTool(registry, { getSessionContext: () => ({
+      sessionId: 'ordinary', agentKind: 'pi', workingDir: '/work',
+    }), history: {
       listWorkdirs: vi.fn(), listSessions: vi.fn(), getMessages: vi.fn(),
       searchChatHistory: async args => ({ ok: true, result: await searchChatHistoryHybrid(args) }),
+      searchCompanionRooms,
     } });
     let cursor: string | undefined;
     for (let i = 0; i < 3; i++) {
@@ -255,6 +254,10 @@ describe.each(modes)('%s remote history visibility', (mode) => {
       if (page.nextCursor !== null) { expect(page.nextCursor).not.toBe(cursor); cursor = page.nextCursor; }
     }
     expect(found.sort()).toEqual(ids.sort());
+    expect(searchCompanionRooms).toHaveBeenCalledTimes(1);
+    expect(searchCompanionRooms).toHaveBeenCalledWith(expect.objectContaining({
+      localCandidateIds: expect.arrayContaining(ids),
+    }));
     const internal = await searchChatHistoryHybrid({ ...searchArgs, query: 'budgetneedle', limit: 10, contextRadius: radius });
     expect(internal.hits.map(hit => hit.messageId).sort()).toEqual(ids.sort());
     expect(internal.hasMore).toBe(false);

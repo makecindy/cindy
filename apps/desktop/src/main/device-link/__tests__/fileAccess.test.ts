@@ -336,7 +336,7 @@ it('reprobes and falls back after a cached playback range fails', async () => {
   const invoke = vi.fn(async (_device, _channel, [request]) => ({ ok: true as const,
     result: request.prepareOnly ? metadata : uploaded }));
   rangePeer.mockResolvedValue(null).mockResolvedValueOnce({ path: '/first-block', dispose: async () => {} });
-  const read = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.alloc(1024 * 1024));
+  const read = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.alloc(256 * 1024));
   const open = () => readRemoteDeviceFile('failed-range-device', 'xdt-video://session/failure.mp4', invoke, { stream: true, playback: true });
   try {
     const first = await open();
@@ -348,4 +348,45 @@ it('reprobes and falls back after a cached playback range fails', async () => {
     expect(rangePeer).toHaveBeenCalledTimes(3);
     expect(invoke.mock.calls.filter(([, , [request]]) => !request.prepareOnly)).toHaveLength(1);
   } finally { read.mockRestore(); invalidateFilePeerScopes(); }
+});
+
+it('passes preview to peer reads and falls back to inline thumbnail without revalidating original size', async () => {
+  invalidateFilePeerScopes();
+  const metadata = {
+    ossKey: '',
+    size: 2 * 1024 * 1024,
+    mimeType: 'image/png',
+    version: 'e'.repeat(64),
+    transferRequired: true,
+  };
+  const thumb = {
+    ossKey: '',
+    size: 4096,
+    mimeType: 'image/webp',
+    inlineBase64: Buffer.alloc(16, 1).toString('base64'),
+  };
+  const invoke = vi.fn(async (_device, _channel, [request]) => ({
+    ok: true as const,
+    result: request.prepareOnly ? metadata : thumb,
+  }));
+  peer.mockResolvedValueOnce(null);
+  const result = await readRemoteDeviceFile('preview-dev', 'xdt-image://sess/big.png', invoke, {
+    preview: { maxWidth: 1024, format: 'webp' },
+  });
+  expect(result).toEqual(thumb);
+  expect(peer).toHaveBeenCalledWith(
+    'preview-dev',
+    'xdt-image://sess/big.png',
+    expect.any(Function),
+    undefined,
+    undefined,
+    expect.objectContaining({ version: metadata.version }),
+    { maxWidth: 1024, format: 'webp' },
+  );
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke.mock.calls[1][2][0]).toMatchObject({
+    url: 'xdt-image://sess/big.png',
+    prepareOnly: false,
+    thumbnail: true,
+  });
 });

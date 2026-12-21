@@ -46,9 +46,11 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
       storageDirectory: input.localApplicationStorage,
     } } : {}),
     sessionId: input.hostSessionId,
+    ...(input.startupSignal ? { startupSignal: input.startupSignal } : {}),
     ...(input.confirmRuntimeSelection ? { confirmHostedRuntimeSelection: true } : {}),
     workingDir: input.shadowDir,
     model: options.model,
+    ...(!input.guest && options.subscriptionReservePercent ? { subscriptionReservePercent: options.subscriptionReservePercent } : {}),
     ...(options.providerId !== undefined ? { providerId: options.providerId } : {}),
     ...(options.effort ? { effort: options.effort as StartSessionOptions['effort'] } : {}),
     ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
@@ -68,7 +70,10 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
     ...(options.displayReasoning ? { displayReasoning: options.displayReasoning as StartSessionOptions['displayReasoning'] } : {}),
     ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
     ...(options.codexHistoryHasProductPrompt !== undefined ? { codexHistoryHasProductPrompt: options.codexHistoryHasProductPrompt } : {}),
-    ...(options.vendorOptions ? { vendorOptions: { ...options.vendorOptions } } : {}),
+    ...(options.vendorOptions || options.requireNativeResume ? { vendorOptions: {
+      ...options.vendorOptions,
+      ...(options.requireNativeResume ? { _cindyRequireNativeResume: true } : {}),
+    } } : {}),
     extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],
     writableDirs: [...(input.writableDirs ?? workspace.writableDirs)],
     deviceHosted: {

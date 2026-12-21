@@ -7,6 +7,7 @@ import { isDangerousAttachmentName } from '../shared/attachmentSafety';
 import { parseRemoteMediaUrl } from '../shared/remoteMediaUrl';
 
 import { isIpcErrorCode } from '../shared/ipc-errors';
+import { resolveExistingLocalPathWithPercentFallback } from './percentEncodedPathCore.js';
 import { throwIpcError } from './utils/ipcValidate';
 
 export type LightboxMediaSource =
@@ -160,14 +161,14 @@ export async function collectStreamWithLimit(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (!value) continue;
+    if (!value || value.byteLength === 0) continue;
     total += value.byteLength;
     if (total > maxBytes) {
       throw new Error('图片过大,无法下载');
     }
-    chunks.push(Buffer.from(value));
+    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
   }
-  return Buffer.concat(chunks);
+  return Buffer.concat(chunks, total);
 }
 
 export interface LightboxMediaDeps {
@@ -234,6 +235,7 @@ function rethrowIfIpcError(err: unknown): void {
 function resolveLocalSourceOrThrow(
   source: LightboxMediaSource,
   deps: LightboxMediaDeps,
+  forSave = false,
 ): string {
   let absPath: string;
   if (source.kind === 'image-cache') {
@@ -247,13 +249,25 @@ function resolveLocalSourceOrThrow(
   } else {
     throwIpcError('INVALID_PARAMS', 'not a local media source');
   }
-  if (!deps.isPathAllowed(absPath)) {
-    throwIpcError('PERMISSION_DENIED', '不允许访问该路径');
-  }
-  if (!deps.fileExists(absPath)) {
+  const resolved = resolveExistingLocalPathWithPercentFallback(absPath, {
+    allowFallback: source.kind === 'local-file',
+    isAllowed: deps.isPathAllowed,
+    exists: deps.fileExists,
+    validateFallback: (candidate) =>
+      forSave
+        ? !isDangerousAttachmentName(candidate)
+        : IMAGE_EXTS.has(path.extname(candidate).toLowerCase()),
+  });
+  if (!resolved.ok) {
+    if (resolved.reason === 'denied') {
+      throwIpcError('PERMISSION_DENIED', '不允许访问该路径');
+    }
+    if (resolved.reason === 'invalid') {
+      throwIpcError('INVALID_PARAMS', 'unsupported media source');
+    }
     throwIpcError('NOT_FOUND', '文件不存在');
   }
-  return absPath;
+  return resolved.absPath;
 }
 
 async function fetchRemoteBytes(
@@ -364,7 +378,7 @@ export function createLightboxMediaHandlers(deps: LightboxMediaDeps): LightboxMe
 
       let localAbsPath: string | null = null;
       if (source.kind === 'image-cache' || source.kind === 'local-file') {
-        localAbsPath = resolveLocalSourceOrThrow(source, deps);
+        localAbsPath = resolveLocalSourceOrThrow(source, deps, true);
         try {
           localAbsPath = await deps.realpath(localAbsPath);
           if (!deps.isPathAllowed(localAbsPath) || isDangerousAttachmentName(localAbsPath))

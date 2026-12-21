@@ -17,6 +17,12 @@ import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
 import { attachPrWarnings, attachRemotePrWarnings } from './_prSessionGuard.js';
 import { stabilizePreRunHookForCreate } from '@cindy/maker-scheduler';
 
+function extractGithubPrTriggerRepo(url: string | undefined): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  const match = /^https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/\d+(?:[/?#]|$)/i.exec(url.trim());
+  return match ? match[1].toLowerCase() : undefined;
+}
+
 export function registerScheduleCreateTool(
   registry: SchedulerToolRegistry,
   deps: SchedulerMcpDeps,
@@ -428,12 +434,16 @@ export function registerScheduleCreateTool(
                 ...(input.primaryHostKey?.trim() ? { localOnly: true } : {}),
               }
             : undefined;
+          const expectedRepo = !dedicatedSession.workingDir
+            ? extractGithubPrTriggerRepo(input.prTrigger?.url)
+            : undefined;
           provisioned = await deps.provisionDedicatedSession({
             sourceSessionId,
             title: dedicatedSession.title?.trim() || input.name,
             useWorktree: dedicatedSession.useWorktree ?? 'auto',
             ...(dedicatedSession.workingDir ? { workingDir: dedicatedSession.workingDir } : {}),
             ...(dedicatedSession.baseRef ? { baseRef: dedicatedSession.baseRef } : {}),
+            ...(expectedRepo ? { expectedRepo } : {}),
             ...(scheduleModelGroup ? { modelGroup: scheduleModelGroup, modelRoute: scheduleModelRoute } : {}),
           });
           const { workingDir: _ignoredDir, ...withoutDir } = input;

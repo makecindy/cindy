@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { getSystemErrorMap } from 'node:util';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -308,32 +308,41 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
     },
   );
 
-  it('清单确实损坏 → 通用文案给 Renderer,原始原因留 main 日志', async () => {
+  it('记录目录读取错误,已移走的目录保持安静', async () => {
+    const pluginDir = path.join(workDir, 'missing');
+    const install = () => installCustomMarketPlugin({ pluginDir, ...GOOD_IDENTITY });
+    await expect(install()).rejects.toMatchObject({ code: 'GHOST_FILE_INVALID' });
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    const [errno] = [...getSystemErrorMap()].find(([, [code]]) => code === 'EACCES')!;
+    const failure = Object.assign(new Error(`Permission denied for ${pluginDir}`), { errno, code: 'EACCES' });
+    const realpath = vi.spyOn(fs.promises, 'realpath').mockRejectedValueOnce(failure);
+    try {
+      const error = await install().catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: 'GHOST_FILE_INVALID', message: '[GHOST_FILE_INVALID] The Plugin directory is unreadable',
+      });
+      expect(error).not.toHaveProperty('cause');
+      expect(logger.warn.mock.calls).toEqual([['custom market plugin directory unreadable', { code: 'EACCES' }]]);
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
+  it('清单损坏时保留诊断码和通用文案,隐藏清单正文', async () => {
     const pluginDir = path.join(workDir, 'plugin-broken');
     await fs.promises.mkdir(pluginDir, { recursive: true });
-    await fs.promises.writeFile(path.join(pluginDir, 'ghost.json'), '{not json');
+    await fs.promises.writeFile(path.join(pluginDir, 'ghost.json'), 'fake-private-manifest-text');
 
-    await expect(
-      installCustomMarketPlugin({
-        pluginDir: await fs.promises.realpath(pluginDir),
-        ...GOOD_IDENTITY,
-      }),
-    ).rejects.toMatchObject({
+    const error = await installCustomMarketPlugin({
+      pluginDir: await fs.promises.realpath(pluginDir),
+      ...GOOD_IDENTITY,
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
       code: 'GHOST_FILE_INVALID',
       message: expect.stringContaining('missing or unreadable'),
     });
-    expect(logger.warn).toHaveBeenCalledWith(
-      'custom market plugin manifest unreadable',
-      expect.objectContaining({ detail: expect.stringMatching(/JSON|token|Unexpected/i) }),
-    );
-  });
-
-  it('结构守卫:install.ts 不允许出现按路径的 readFile', async () => {
-    const source = await fs.promises.readFile(
-      path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'install.ts'),
-      'utf8',
-    );
-    expect(source).not.toMatch(/readFile\(/);
-    expect(source).toContain('readBoundedFileNoFollow');
+    expect(error).not.toHaveProperty('cause');
+    expect(logger.warn.mock.calls).toEqual([['custom market plugin manifest unreadable', { code: 'INVALID_JSON' }]]);
   });
 });

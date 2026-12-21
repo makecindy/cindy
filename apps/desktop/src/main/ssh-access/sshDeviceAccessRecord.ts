@@ -16,12 +16,15 @@ const BLOCKS: ReadonlySet<string> = new Set([
 ]);
 
 export type SshDeviceTargetStatus = 'pending' | 'ready' | 'off' | 'blocked' | 'revoked' | 'removed' | 'error';
+export type SshDeviceTransport = 'direct' | 'tunnel';
+export const SSH_DEVICE_TUNNEL_HOSTNAME = '127.0.0.1';
 
 export interface SshDeviceEndpointRecord {
   user: string;
   port: number;
   hostname: string;
   hostKeys: string[];
+  transport: SshDeviceTransport;
 }
 
 export interface SshDeviceTargetRecord {
@@ -88,7 +91,9 @@ function normalizeEndpoint(raw: unknown): SshDeviceEndpointRecord | null {
     .filter((key): key is string => typeof key === 'string' && HOST_KEY.test(key))
     .filter((key, index, all) => all.indexOf(key) === index)
     .slice(0, 6);
-  return hostKeys.length ? { user: root.user, port, hostname: root.hostname, hostKeys } : null;
+  const transport: SshDeviceTransport = root.transport === 'tunnel' ? 'tunnel' : 'direct';
+  if (transport === 'tunnel' && root.hostname !== SSH_DEVICE_TUNNEL_HOSTNAME) return null;
+  return hostKeys.length ? { user: root.user, port, hostname: root.hostname, hostKeys, transport } : null;
 }
 
 function normalizeTarget(raw: unknown): SshDeviceTargetRecord | null {
@@ -152,18 +157,22 @@ export async function updateSshDeviceAccessRecord(
   mutate: (record: SshDeviceAccessRecord) => SshDeviceAccessRecord | null,
   assertCurrent: () => void = () => undefined,
 ): Promise<SshDeviceAccessRecord> {
+  assertCurrent();
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  return withCrossProcessLock(`${file}.lock`, { label: 'ssh-device-access-record', waitMs: 12_000 }, async (lock) => {
+  return withCrossProcessLock(`${file}.lock`, { label: 'ssh-device-access-record', waitMs: 12_000, beforeAttempt: assertCurrent }, async (lock) => {
     if (!lock.held) throw new SshDeviceAccessRecordError('BUSY', 'SSH device access record is busy in another process');
     assertCurrent();
     const current = await readSshDeviceAccessRecord(file);
+    assertCurrent();
     if (current.status !== 'ready') throw new SshDeviceAccessRecordError('UNREADABLE', 'SSH device access record is unreadable');
     const next = mutate(current.record);
     if (!next) return current.record;
     const normalized = normalizeSshDeviceAccessRecord(next);
     const temp = `${file}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
     try {
+      assertCurrent();
       await fs.writeFile(temp, JSON.stringify(normalized, null, 2), { flag: 'wx', mode: 0o600 });
+      assertCurrent();
       await fs.rename(temp, file);
     } catch (error) {
       await fs.unlink(temp).catch(() => undefined);

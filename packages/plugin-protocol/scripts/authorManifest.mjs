@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.8.0';
+const revision = 'v3.13.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -81,8 +81,8 @@ function shape(type, useName = true, publishedType) {
         return [property.name, {
           shape: shape(propertyType, true, previousType),
           optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
-          description: ts.displayPartsToString(property.getDocumentationComment(checker))
-            || (publishedProperty ? ts.displayPartsToString(publishedProperty.getDocumentationComment(checker)) : ''),
+          description: (ts.displayPartsToString(property.getDocumentationComment(checker))
+            || (publishedProperty ? ts.displayPartsToString(publishedProperty.getDocumentationComment(checker)) : '')).replaceAll('\r\n', '\n'),
         }];
       })),
       index: type.getStringIndexType() ? shape(type.getStringIndexType()) : undefined,
@@ -113,6 +113,9 @@ for (const field of Object.values(cindy.fields)) {
 }
 cindy.index = { type: 'unknown' };
 definitions.get('GhostNetworkNeeds').fields.hosts.optional = true;
+definitions.get('GhostSecretDecl').fields.inject.description = '注入位置声明(必填:没有注入位置的凭证无处可用)。\n'
+  + `同一凭证要进多个请求头时写成 1–${number('manifest.ts', 'GHOST_SECRET_INJECT_MAX')} 项的数组,每项按自己的 hosts 注入,请求头名不得重复;`
+  + 'oidc-token / gh-cli 只能写单个对象。旧版 Cindy 不认数组写法。';
 definitions.get('GhostSetupGroup').fields.anyOf.shape.items = {
   variants: [
     { template: '`secret:${string}` | `connection:${string}`', pattern: '^(?:secret|connection):.+$' },
@@ -133,7 +136,7 @@ function declarationType(node, depth) {
     const key = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
     if (field.description) {
       const comment = field.description.replaceAll('*/', '* /').split('\n')
-        .map(line => line ? ` ${line}` : '').join(`\n${pad} *`);
+        .map(line => line.trimEnd()).map(line => line ? ` ${line}` : '').join(`\n${pad} *`);
       lines.push(`${pad}/**${comment} */`);
     }
     lines.push(`${pad}${key}${field.optional ? '?' : ''}: ${declarationType(field.shape, depth + 1)};`);
@@ -202,6 +205,16 @@ Object.assign(schema.properties, {
 Object.assign(schema.properties.tools, { minItems: 1, maxItems: number('internal/toolsLimit.ts', 'GHOST_TOOLS_MAX') });
 Object.assign(schema.properties.subscribe, { minProperties: 1 });
 schema.definitions.GhostUiResource.properties.browserFeatures.uniqueItems = true;
+for (const dimension of ['width', 'height']) {
+  Object.assign(schema.definitions.GhostComposerPet.properties[dimension], { type: 'integer', minimum: 24, maximum: 96 });
+}
+const pet = schema.definitions.GhostComposerPet.properties;
+Object.assign(pet.overhang, { type: 'integer', minimum: 0, maximum: 24 });
+Object.assign(pet.hitArea, { minItems: 3, maxItems: 24 });
+for (const axis of ['x', 'y']) Object.assign(pet.hitArea.items.properties[axis], { type: 'integer', minimum: 0, maximum: 96 });
+Object.assign(pet.menu, { minItems: 1, maxItems: 8 });
+Object.assign(pet.menu.items.properties.title, nonblank(48), { not: { pattern: '[\r\n]' } });
+Object.assign(pet.menu.items.properties.id, { pattern: '^[a-z][a-z0-9_-]{0,63}$', not: { enum: ['constructor', 'prototype', '__proto__'] } });
 const eventNames = { minItems: 1, uniqueItems: true, items: { type: 'string', pattern: regexp('manifest.ts', 'GHOST_SLOT_NAME_RE') } };
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.topics, eventNames);
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.hooks, eventNames);
@@ -212,6 +225,10 @@ for (const name of ['GhostPanelDecl', 'GhostMainViewDecl', 'GhostTaskViewDecl'])
   Object.assign(schema.definitions[name].properties.html, path);
 }
 Object.assign(schema.definitions.GhostMainViewDecl.properties.navIcon, filename('[sS][vV][gG]'));
+schema.properties.imEntranceMetadata.additionalProperties = false;
+Object.assign(schema.properties.imEntranceMetadata.properties.name, nonblank(80), {
+  pattern: '^(?=.*\\S)[^\\u0000-\\u001f\\u007f]+$',
+});
 schema.definitions.GhostHarnessDecl.properties.byokModelRelay.additionalProperties = false;
 const locales = schema.definitions.GhostManifestLocales;
 locales.additionalProperties = false;
@@ -230,6 +247,8 @@ const has = field => ({ required: [field] });
 const network = schema.definitions.GhostNetworkNeeds;
 Object.assign(network.properties.hosts, { maxItems: number('manifest.ts', 'GHOST_NETWORK_MAX_HOSTS') });
 Object.assign(network.properties.connections, { minItems: 1, maxItems: number('manifest.ts', 'GHOST_NETWORK_MAX_CONNECTION_DECLS') });
+const injectList = schema.definitions.GhostSecretDecl.properties.inject.anyOf.find(variant => variant.type === 'array');
+Object.assign(injectList, { minItems: 1, maxItems: number('manifest.ts', 'GHOST_SECRET_INJECT_MAX') });
 network.anyOf = [
   has('connections'),
   { ...has('hosts'), properties: { hosts: { minItems: 1 } } },
@@ -256,6 +275,7 @@ schema.allOf = [
   whenPresentRequire('githubRelease', 'settingsHtml'),
   whenPresentRequire('fileOpener', 'node'),
   whenPresentRequire('liveScreen', 'node'),
+  { if: has('imEntranceMetadata'), then: { ...has('imEntrance'), properties: { imEntrance: { const: true } } } },
   {
     if: {
       ...has('subscribe'),
@@ -279,7 +299,7 @@ if (write) mkdirSync(output, { recursive: true });
 for (const [file, content] of Object.entries(generated)) {
   const destination = new URL(file, output);
   if (write) writeFileSync(destination, content);
-  else if (readFileSync(destination, 'utf8') !== content) {
+  else if (readFileSync(destination, 'utf8').replaceAll('\r\n', '\n') !== content) {
     throw new Error(`Published author manifest contract differs from source: ${file}. Publish a new author revision for changes.`);
   }
 }

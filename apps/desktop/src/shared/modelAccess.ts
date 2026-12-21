@@ -169,3 +169,24 @@ export interface ByokStatus {
   state: 'idle' | 'syncing' | 'ready' | 'failed';
   providers: { providerId: string; state: 'ready' | 'pending' | 'unavailable' }[];
 }
+
+export interface ByokRetryStatus extends ByokStatus {
+  bindingRetry?: 'unconfirmed';
+}
+
+export interface ByokQuotaGroup {
+  accessGroupId: string;
+  name: string;
+  models: string[];
+  modelIds: string[];
+  limit: number;
+  spend: number;
+  resetAt: string | null;
+}
+
+export interface ByokGroupQuotaSnapshot {
+  organizationId: string;
+  currency: 'CNY' | 'USD';
+  groups: ByokQuotaGroup[];
+  consoleUsageUrl: string | null;
+}

@@ -1,4 +1,5 @@
 import {
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   parseByokProvidersResponse,
   parseByokCredentialsResponse,
   type ByokProvidersResponse,
@@ -70,17 +71,19 @@ export function sha256Hex(input: string): string {
 }
 
 export interface ByokCache {
-  load(owner: ByokOwner): { catalog: ByokProvidersResponse; connections: ByokConnection[] } | null;
+  clearGuideCopy(owner: ByokOwner): void;
+  load(owner: ByokOwner): { catalog: ByokProvidersResponse; connections: ByokConnection[]; capabilities?: string[] } | null;
   save(
     owner: ByokOwner,
     catalog: ByokProvidersResponse,
     connections: readonly ByokConnection[],
+    capabilities?: readonly string[],
   ): void;
 }
 export const byokCacheKey = (owner: ByokOwner) =>
   `byok_cache_${sha256Hex(JSON.stringify([owner.cacheScope, owner.organizationId]))}`;
 
-export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
+function readSavedByokCache(owner: ByokOwner, raw: string, now: () => number) {
   const saved = JSON.parse(raw);
   if (
     saved.scope !== owner.cacheScope ||
@@ -90,7 +93,14 @@ export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
     saved.savedAt > now()
   )
     return null;
-  const catalog = parseByokProvidersResponse(saved.catalog);
+  return saved;
+}
+
+export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
+  const saved = readSavedByokCache(owner, raw, now);
+  if (!saved) return null;
+  const capabilities = Array.isArray(saved.capabilities) && saved.capabilities.every((item: unknown) => typeof item === "string") ? saved.capabilities as string[] : [];
+  const catalog = parseByokProvidersResponse(saved.catalog, capabilities, true);
   const credentials = parseByokCredentialsResponse(saved.credentials);
   if (
     !catalog.ok ||
@@ -107,7 +117,7 @@ export function parseByokCache(owner: ByokOwner, raw: string, now = Date.now) {
     );
     return credential?.status === 'ready' ? [{ provider, credential }] : [];
   });
-  return { catalog: catalog.value, connections, expiresAt: saved.savedAt + 86400000 };
+  return { catalog: catalog.value, connections, capabilities, expiresAt: saved.savedAt + 86400000 };
 }
 
 export function createByokCache(
@@ -121,12 +131,31 @@ export function createByokCache(
         const raw = io.read(byokCacheKey(owner));
         if (!raw) return null;
         const saved = parseByokCache(owner, raw, now);
-        return saved && { catalog: saved.catalog, connections: saved.connections };
+        return saved && { catalog: saved.catalog, connections: saved.connections, capabilities: saved.capabilities };
       } catch {
         return null;
       }
     },
-    save(owner, catalog, connections) {
+    clearGuideCopy(owner) {
+      if (!owner.cacheScope) return;
+      try {
+        const key = byokCacheKey(owner);
+        const raw = io.read(key);
+        const saved = raw && readSavedByokCache(owner, raw, now);
+        if (!saved || !Array.isArray(saved.catalog?.capabilities) ||
+          !saved.catalog.capabilities.includes(BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY) ||
+          !Array.isArray(saved.catalog.providers)) return;
+        const { capabilities, providers, ...catalog } = saved.catalog;
+        const remaining = capabilities.filter((capability: unknown) => capability !== BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY);
+        io.write(key, JSON.stringify({ ...saved, catalog: {
+          ...catalog,
+          ...(remaining.length ? { capabilities: remaining } : {}),
+          providers: (providers as Record<string, unknown>[]).map(({ upstreamGuide: _guide, ...provider }) => provider),
+        } }));
+      } catch {
+      }
+    },
+    save(owner, catalog, connections, capabilities = []) {
       if (!owner.cacheScope) return;
       try {
         io.write(
@@ -136,6 +165,7 @@ export function createByokCache(
             organizationId: owner.organizationId,
             savedAt: now(),
             catalog,
+            capabilities,
             credentials: {
               schemaVersion: 1,
               organizationId: owner.organizationId,

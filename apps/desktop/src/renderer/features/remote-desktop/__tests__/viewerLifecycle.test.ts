@@ -170,7 +170,7 @@ it('refreshes a renamed target without restarting an in-flight or live connectio
   expect(snapshot).toMatchObject({ target: { name: 'Studio Pro' }, status: 'live', ready: true });
   expect(current.hostLease()).toBe('lease-one');
   expect(current.requests.filter(({ op }) => op === 'start' || op === 'stop')).toEqual([
-    { op: 'start', displayId: 'one', lockOnExit: true },
+    { op: 'start', displayId: 'one', lockOnExit: false },
   ]);
 });
 
@@ -247,7 +247,7 @@ it('retries an initial capabilities timeout on a legacy host without inventing a
   runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
   expect(snapshot).toMatchObject({ ready: true, controlling: true, error: null });
   expect(current.requests.filter((request) => request.op === 'start')).toEqual([
-    { op: 'start', displayId: 'one', lockOnExit: true },
+    { op: 'start', displayId: 'one', lockOnExit: false },
   ]);
 });
 
@@ -255,7 +255,7 @@ it('stops repeated connection failures at the total deadline and allows manual r
   const options = { alwaysTimeout: true };
   const current = await fixture(options);
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(snapshot).toMatchObject({ error: 'connectionTimeout', ready: false });
+  expect(snapshot).toMatchObject({ status: 'disconnected', error: 'connectionTimeout', ready: false });
   const attempts = current.requests.length;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(current.requests).toHaveLength(attempts);
@@ -424,25 +424,46 @@ it.each([['two'], ['two', 'three']])(
     });
     expect(current.hostLease()).toBe('lease-' + latest);
     expect(current.requests.filter((request) => request.op === 'start')).toEqual([
-      { op: 'start', displayId: 'one', lockOnExit: true },
-      { op: 'start', displayId: latest, lockOnExit: true },
+      { op: 'start', displayId: 'one', lockOnExit: false },
+      { op: 'start', displayId: latest, lockOnExit: false },
     ]);
   },
 );
 
-it('still requires explicit confirmation to take over another viewer', async () => {
-  const current = await fixture({ busy: true });
+it.each([false, true])('keeps takeover explicit on a busy first connection (initial timeout: %s)', async (legacyTimeout) => {
+  const current = await fixture({ busy: true, legacyTimeout });
   await vi.advanceTimersByTimeAsync(15000);
-  expect(snapshot).toMatchObject({ error: 'connectionBusy', ready: false });
-  expect(current.requests.filter((request) => request.op === 'start')).toHaveLength(1);
+  expect(snapshot).toMatchObject({
+    status: 'disconnected', error: 'connectionBusy', ready: false, caps: { connectionTakeover: true },
+  });
+  expect(current.requests.filter((request) => request.op === 'start')).toEqual([
+    { op: 'start', displayId: 'one', lockOnExit: false },
+  ]);
   controller.retry();
   await vi.advanceTimersByTimeAsync(0);
   expect(current.requests.filter((request) => request.op === 'start').at(-1)).toEqual({
     op: 'start',
     displayId: 'one',
     takeover: true,
-    lockOnExit: true,
+    lockOnExit: false,
   });
+});
+
+it.each(['streaming', 'framePresented'])('ends a busy reconnect after %s without offering takeover', async (type) => {
+  const options = {
+    busy: false,
+    heartbeat: async () => { throw new Error('DESKTOP_LEASE_EXPIRED'); },
+  };
+  const current = await fixture(options);
+  runtime.post?.({ type, epoch: 'lease-one' });
+  expect(snapshot.ready).toBe(true);
+  options.busy = true;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(snapshot.status).toBe('reconnecting');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'connectionBusy', ready: false });
+  expect(runtime.receive).toHaveBeenLastCalledWith({ type: 'stop', preserveFrame: false });
+  expect(current.requests.filter((r) => r.op === 'start').at(-1)).toMatchObject({ resume: true });
 });
 
 it.each([false, true])(

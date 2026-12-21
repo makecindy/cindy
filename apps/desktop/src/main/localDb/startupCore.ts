@@ -1,7 +1,7 @@
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
-import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceCheck } from '../workspace-migration/service.js';
+import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceStartupCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
@@ -41,7 +41,7 @@ export interface OpenOwnerDatabaseOptions {
   ownerId: string;
   isPackaged: boolean;
   drizzleDir: string;
-  checkMaintenance?: WorkspaceMaintenanceCheck;
+  checkMaintenance?: WorkspaceMaintenanceStartupCheck;
   sqliteVecExtPath?: string;
   admission?: AdmissionLease;
 }
@@ -56,10 +56,13 @@ function applyPragmas(db: Database.Database): void {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.pragma('synchronous = NORMAL');
-  db.pragma('temp_store = MEMORY');
+  db.pragma('temp_store = FILE');
+  db.pragma('journal_size_limit = 67108864');
+  db.pragma('wal_autocheckpoint = 4000');
   db.pragma('mmap_size = 268435456');
   db.pragma('cache_size = -65536');
   db.pragma('busy_timeout = 5000');
+  db.pragma('analysis_limit = 1000');
 }
 
 export async function openOwnerDatabase(

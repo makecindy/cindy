@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { botGroupPictureUrl } from '@cindy/maker-shared/botGroupChat';
 
 import type {
   RemoteCollectionItem,
@@ -95,6 +96,7 @@ function sourceRevision(source: BotRemoteResourceSource): string {
     source.activityAt,
     source.canonicalSessionId ?? '',
     source.needsAttention ? 1 : 0,
+    source.hasPendingChoice ? 1 : 0,
     source.inboxSnooze?.snoozedUntil ?? '',
     source.inboxSnooze?.snoozedAt ?? '',
     source.inboxSnooze?.userSendAt ?? '',
@@ -118,11 +120,13 @@ export function botRemoteCollectionItemFromSource(
     ref: resourceRef(source.id),
     display: {
       title: source.name,
-      teammateActivity: { phase: source.needsAttention ? 'error'
+      teammateActivity: { ...(source.hasPendingChoice ? { hasPendingChoice: true } : {}), phase: source.needsAttention ? 'error'
         : source.lastMessageRole === 'assistant' && source.lastMessageAt === source.lastReplyAt ? 'completed' : 'idle' },
       lastReplyAt: source.lastReplyAt ?? 0,
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),
       ...(source.inboxSnooze ? { inboxSnooze: source.inboxSnooze } : {}),
+      pinned: Boolean(source.pinnedAt),
+      ...(source.pinnedAt ? { pinnedAt: source.pinnedAt } : {}),
       ...(source.description ? { subtitle: source.description } : {}),
       ...(source.lastMessagePreview ? { preview: source.lastMessagePreview } : {}),
       ...(source.activityAt ? { timestamp: source.activityAt } : {}),
@@ -131,9 +135,11 @@ export function botRemoteCollectionItemFromSource(
           ? 'asset'
           : isManagedBotAvatarUrl(source.avatar)
             ? 'media'
-            : source.avatar
-              ? 'emoji'
-              : 'text',
+            : botGroupPictureUrl(source.avatar)
+              ? 'image'
+              : source.avatar
+                ? 'emoji'
+                : 'text',
         value: source.avatar,
         fallbackText,
         color: source.avatarColor,
@@ -163,7 +169,7 @@ export function visibleBotRemoteResourceSources(
     .filter(source => isBotVisibleRemotely(source) && !isCompanionShadowed(source.id))
     .sort((left, right) => {
       const pinned = Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt));
-      return pinned || right.activityAt - left.activityAt || left.id.localeCompare(right.id);
+      return pinned || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || right.activityAt - left.activityAt || left.id.localeCompare(right.id);
     });
 }
 

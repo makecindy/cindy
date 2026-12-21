@@ -267,7 +267,11 @@ export function providerCatalogForPi() {
 }
 
 export function isRetiredPresetCandidate(row: ProviderModelRecord): boolean {
-  return normalize(row.upstream) === 'https://api.xiaomimimo.com/v1'
+  const upstream = normalize(row.upstream);
+  if (upstream === 'https://integrate.api.nvidia.com/v1') {
+    return row.id === 'deepseek-ai/deepseek-v4.1-flash';
+  }
+  return upstream === 'https://api.xiaomimimo.com/v1'
     && (row.id === 'mimo-v2.5' || row.id === 'mimo-v2.5-pro');
 }
 

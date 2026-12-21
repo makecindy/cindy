@@ -54,6 +54,7 @@ function useGoal(initial: MovedGoal) {
     ...current,
     lastReason,
     usageResetAt: null,
+    waitingSince: null,
   });
   vi.mocked(getGoalController).mockReturnValue(
     { getStatus } as unknown as ReturnType<typeof getGoalController>,
@@ -61,8 +62,11 @@ function useGoal(initial: MovedGoal) {
   vi.mocked(packTaskMoveBindings).mockImplementation(async (_sessions, goalStatusForExport) => {
     const goal = await getStatus();
     return {
-      schedules: [],
-      goals: [{ ...current, status: goalStatusForExport?.(goal) ?? goal.status }],
+      bundle: {
+        schedules: [],
+        goals: [{ ...current, status: goalStatusForExport?.(goal) ?? goal.status }],
+      },
+      basis: { schedules: [], goals: [] },
     };
   });
   return (changes: Partial<MovedGoal>, reason = 'paused: stopped by user') => {
@@ -87,10 +91,10 @@ it.each(['active', 'usageLimited', 'paused'] as const)(
 
     await host.stopTurn('task', 'stop-and-move');
 
-    expect((await host.bindings.pack(['task'], 'stop-and-move')).goals).toEqual([
+    expect((await host.bindings.pack(['task'], 'stop-and-move')).bundle.goals).toEqual([
       { ...sourceGoal, status, tokensUsed: 25 },
     ]);
-    expect((await host.bindings.pack(['task'], 'later-move')).goals).toEqual([
+    expect((await host.bindings.pack(['task'], 'later-move')).bundle.goals).toEqual([
       { ...sourceGoal, status: 'paused', tokensUsed: 25 },
     ]);
   },
@@ -106,7 +110,7 @@ it('does not apply a stopped goal snapshot to a replacement objective', async ()
   await host.stopTurn('task', 'stop-and-move');
   update({ objective: 'Check the logs', startedAt: 200 });
 
-  expect((await host.bindings.pack(['task'], 'stop-and-move')).goals).toEqual([
+  expect((await host.bindings.pack(['task'], 'stop-and-move')).bundle.goals).toEqual([
     { ...sourceGoal, objective: 'Check the logs', startedAt: 200, status: 'paused' },
   ]);
 });
@@ -120,7 +124,7 @@ it('keeps an independently paused goal paused on the target', async () => {
 
   await host.stopTurn('task', 'stop-and-move');
 
-  expect((await host.bindings.pack(['task'], 'stop-and-move')).goals).toEqual([
+  expect((await host.bindings.pack(['task'], 'stop-and-move')).bundle.goals).toEqual([
     { ...sourceGoal, status: 'paused' },
   ]);
 });
@@ -135,7 +139,7 @@ it('keeps a later pause of the same goal even after recording the stop snapshot'
   await host.stopTurn('task', 'stop-and-move');
   update({ status: 'paused' }, 'paused by user');
 
-  expect((await host.bindings.pack(['task'], 'stop-and-move')).goals).toEqual([
+  expect((await host.bindings.pack(['task'], 'stop-and-move')).bundle.goals).toEqual([
     { ...sourceGoal, status: 'paused' },
   ]);
 });
@@ -153,6 +157,6 @@ it('packs post-stop progress even if dispatch becomes idle before Stop finishes'
   const pack = host.bindings.pack(['task'], 'stop-and-move');
   stopping.resolve();
 
-  expect((await pack).goals).toEqual([{ ...sourceGoal, turnsUsed: 2 }]);
+  expect((await pack).bundle.goals).toEqual([{ ...sourceGoal, turnsUsed: 2 }]);
   await stop;
 });

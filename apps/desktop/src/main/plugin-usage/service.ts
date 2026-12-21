@@ -13,6 +13,7 @@ import type {
 } from '../../shared/pluginUsage.js';
 import { PluginUsageBuckets } from './buckets.js';
 import type { PluginUsageReporting } from './reporting.js';
+import { PluginRosterRanking, rosterUsageCutoff, ROSTER_USAGE_SQL, type RosterUsageRow } from './rosterRankingCore.js';
 
 const MAX_AWAITING_OUTCOMES = 4096;
 
@@ -34,12 +35,12 @@ export class PluginUsageService {
   private tail: Promise<unknown> = Promise.resolve();
   private stopped = false;
   private readonly handles = new Map<string, PluginUsageHandle>();
-  private readonly bindingFlights = new Map<string, Promise<PluginUsageHandle | null>>();
   private readonly paused = new Set<string>();
   private readonly pendingClears = new Map<string | null, number>();
   private readonly now: () => number;
   private readonly reporter?: PluginUsageBuckets;
   private readonly awaitingOutcomes = new Map<string, PendingOutcome>();
+  private rosterRanking?: PluginRosterRanking;
   private lastReportingAdmission: number | null = null;
 
   constructor(private readonly deps: PluginUsageServiceDeps) {
@@ -71,53 +72,69 @@ export class PluginUsageService {
     return result;
   }
 
-  private tx(body: PluginUsageTransaction) {
-    this.assertCurrent();
-    return this.deps.client.tx('pluginUsage.execute', body);
-  }
-
-  bind(identity: PluginUsageIdentity, previousRevision?: string): Promise<void> {
-    return this.enqueue(async () => {
-      const handle = await this.tx({
-        action: 'bind',
-        identity,
-        previousRevision,
-        newId: randomUUID(),
-        now: this.now(),
-      });
-      this.assertCurrent();
-      if (handle) this.handles.set(identity.ghostId, handle);
+  initializeRosterRanking(): void {
+    setImmediate(() => {
+      void this.enqueue(async () => {
+        const now = this.now();
+        const cutoff = rosterUsageCutoff(now);
+        const rows = await runAsBackgroundDbRpc(() =>
+          this.deps.client.query<RosterUsageRow>(ROSTER_USAGE_SQL, [cutoff, cutoff]));
+        this.assertCurrent();
+        if (!this.stopped) this.rosterRanking = new PluginRosterRanking(rows, now);
+      }).catch(() => undefined);
     });
   }
 
-  ensure(identity: PluginUsageIdentity): Promise<PluginUsageHandle | null> {
+  readRosterRanking(now: number) {
+    if (!this.stopped && this.deps.isCurrent()) return this.rosterRanking?.read(now);
+  }
+
+  private tx(body: PluginUsageTransaction, check?: () => void) {
+    const preSend = () => {
+      this.assertCurrent();
+      check?.();
+    };
+    preSend();
+    return this.deps.client.tx('pluginUsage.execute', body, undefined, preSend);
+  }
+
+  private async bindNow(identity: PluginUsageIdentity, previousRevision?: string, check?: () => void): Promise<void> {
+    const handle = await this.tx({
+      action: 'bind',
+      identity,
+      previousRevision,
+      newId: randomUUID(),
+      now: this.now(),
+    }, check);
+    this.assertCurrent();
+    check?.();
+    if (handle) this.handles.set(identity.ghostId, handle);
+  }
+
+  bind(identity: PluginUsageIdentity, previousRevision?: string, check?: () => void): Promise<void> {
+    return this.enqueue(() => this.bindNow(identity, previousRevision, check));
+  }
+
+  ensure(identity: PluginUsageIdentity, check?: () => void): Promise<PluginUsageHandle | null> {
     if (this.stopped || !this.deps.isCurrent() || this.paused.has(identity.ghostId))
       return Promise.resolve(null);
-    const existing = this.handles.get(identity.ghostId);
-    if (
-      existing &&
-      existing.identity.revision === identity.revision &&
-      existing.identity.stableKey === identity.stableKey
-    )
-      return Promise.resolve(this.freeze(existing, identity));
-    const key = JSON.stringify([identity.ghostId, identity.revision, identity.stableKey]);
-    const pending = this.bindingFlights.get(key);
-    if (pending) return pending;
-    const flight = this.bind(identity)
-      .then(() => {
-        const handle = this.handles.get(identity.ghostId);
-        return handle &&
-          handle.identity.revision === identity.revision &&
-          handle.identity.stableKey === identity.stableKey
-          ? this.freeze(handle, identity)
-          : null;
-      })
-      .catch(() => null)
-      .finally(() => {
-        if (this.bindingFlights.get(key) === flight) this.bindingFlights.delete(key);
-      });
-    this.bindingFlights.set(key, flight);
-    return flight;
+    check?.();
+    const existing = this.matchingHandle(identity);
+    if (existing) return Promise.resolve(this.freeze(existing, identity));
+    return this.enqueue(async () => {
+      check?.();
+      if (this.paused.has(identity.ghostId)) return null;
+      if (!this.matchingHandle(identity)) await this.bindNow(identity, undefined, check);
+      return this.matchingHandle(identity);
+    }).then((handle) => {
+      check?.();
+      return handle && this.freeze(handle, identity);
+    }).catch(() => null);
+  }
+
+  private matchingHandle(identity: PluginUsageIdentity): PluginUsageHandle | null {
+    const handle = this.handles.get(identity.ghostId);
+    return handle?.identity.revision === identity.revision && handle.identity.stableKey === identity.stableKey ? handle : null;
   }
 
   capture(identity: PluginUsageIdentity): PluginUsageHandle | null {
@@ -166,9 +183,11 @@ export class PluginUsageService {
     admission = this.captureReporting(),
     source: PluginUsageSource = 'unspecified',
     observeOutcome = false,
+    check?: () => void,
   ): void {
     const target = admission === null ? null : this.deps.reporting?.target(handle.identity);
     void this.enqueue(async () => {
+      check?.();
       const refreshed = await this.tx({
         action: 'accept',
         handle: {
@@ -180,8 +199,11 @@ export class PluginUsageService {
         sessionId,
         occurredAt,
         entryKind,
-      });
+      }, check);
       this.assertCurrent();
+      check?.();
+      if (refreshed?.recorded && entryKind === 'tool')
+        this.rosterRanking?.accept(handle.identity.ghostId, handle.subjectId, occurredAt, this.now());
       if (
         refreshed?.recorded && target && handle.identity.releaseId && this.reporter &&
         !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId) && admission === this.captureReporting()
@@ -247,6 +269,8 @@ export class PluginUsageService {
     try {
       await this.enqueue(async () => {
         await this.tx({ action: 'clear', subjectId, now: this.now() });
+        this.assertCurrent();
+        this.rosterRanking?.clear(subjectId);
         for (const h of affected) {
           this.assertCurrent();
           const row = await this.deps.client.queryOne<{ generation: number }>(
@@ -290,6 +314,7 @@ export class PluginUsageService {
 
   async close(budgetMs = 2_000): Promise<void> {
     this.stopped = true;
+    this.rosterRanking = undefined;
     this.reporter?.stop();
     this.dropAwaitingOutcomes(null);
     let timer: ReturnType<typeof setTimeout> | undefined;

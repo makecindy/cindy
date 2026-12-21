@@ -121,6 +121,8 @@ export interface SessionActivitySnapshot {
   sessionId: string;
   phase: SessionActivityPhase;
   currentTurnActive?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  inflightSilenced?: boolean;
   workingPhase?: WorkingPhase;
   recordStatus?: SessionRecordStatus;
   startedAtMs: number | null;
@@ -198,9 +200,10 @@ const WORKFLOW_RULES: readonly {
 ];
 
 function workflowSuffix(title: string): string | null {
-  const parts = title.split('·');
-  const suffix = (parts.at(-1) ?? '').trim();
-  return parts.length > 1 && suffix ? suffix : null;
+  const separatorIndex = title.lastIndexOf('·');
+  if (separatorIndex < 0) return null;
+  const suffix = title.slice(separatorIndex + 1).trim();
+  return suffix || null;
 }
 
 function openWorkflowKey(label: string): string {

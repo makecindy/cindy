@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import {
   LOCAL_AGENT_CLIENT,
   assertSendDispatched,
+  toSessionDispatchOutcome,
   type Maker,
   type AgentEvent,
   type Session,
@@ -217,14 +218,16 @@ export async function openLocalAgentRuntime(
   localize = (_code: string, fallback: string) => fallback,
   resolveRoute?: LocalAgentRouteResolver,
   trackLoad?: LocalAgentLoadTracker,
+  visible?: import('./visibleSessions.js').LocalAgentVisibleSessionHost,
+  assertRun?: () => void,
 ): Promise<LocalAgentRuntime> {
   let resumeBinding: ReturnType<typeof readLocalAgentResumeId>;
-  try { resumeBinding = readLocalAgentResumeId(input.resume); }
+  try { resumeBinding = input.ephemeral ? {} : readLocalAgentResumeId(input.resume); }
   catch { throw new LocalAgentError('RESUME_UNAVAILABLE', 'Cindy 原会话无法恢复，请在调用应用中开始新的任务。'); }
   let instructions = input.instructions;
   let effort = input.effort;
   const visibleHost = input.visibleSession
-    ? localAgentVisibleSessionHost(maker as Maker)
+    ? visible ?? localAgentVisibleSessionHost(maker as Maker)
     : undefined;
   if (input.visibleSession && !visibleHost)
     throw new LocalAgentError('SESSION_UNAVAILABLE', 'Cindy 任务入口尚未就绪。');
@@ -256,7 +259,9 @@ export async function openLocalAgentRuntime(
     appliedInstructions = 0;
   let epoch = 0,
     turn = 0;
+  const images = new WeakMap<object, Buffer>();
   const assertCurrent = (expected: number) => {
+    assertRun?.();
     if (closed) throw new LocalAgentError('SESSION_UNAVAILABLE', 'Cindy 会话已关闭。');
     if (epoch !== expected)
       throw new LocalAgentError('INTERRUPTED', '本次发送已停止，未继续提交消息。');
@@ -264,6 +269,7 @@ export async function openLocalAgentRuntime(
   const applicationDirectory = path.join(directory, 'clients', input.isolationKey);
   await fs.mkdir(applicationDirectory, { recursive: true, mode: 0o700 });
   const temporary = await fs.mkdtemp(path.join(applicationDirectory, 'input-'));
+  const removeTemporary = () => fs.rm(temporary, { recursive: true, force: true, maxRetries: 3 });
   const projection = createEventProjection(bridge.emit, input.mcpName, localize);
   let selectedRoute: Promise<LocalAgentExecutionRoute> | undefined;
   let executionRoute: LocalAgentExecutionRoute;
@@ -273,7 +279,7 @@ export async function openLocalAgentRuntime(
     throw error;
   };
   const locked = <T>(task: () => Promise<T>) =>
-    visibleHost ? withSendToSessionLock(sessionId, task) : task();
+    visibleHost || input.ephemeral ? withSendToSessionLock(sessionId, task) : task();
   let unregisterVisibleRuntime: (() => void) | undefined;
   const close = (sendLockHeld = false): Promise<void> => {
     closed = true;
@@ -284,10 +290,11 @@ export async function openLocalAgentRuntime(
       closing = (async () => {
         if (handle) {
           if (visibleHost) await visibleHost.close(sessionId, handle);
-          else await handle.close({ reason: 'account-boundary' });
+          else if (handle.getStatus() !== 'closed') await handle.close({ reason: 'account-boundary' });
         }
-        await fs.rm(temporary, { recursive: true, force: true }).catch(() => {});
         unregisterVisibleRuntime?.();
+        if (input.ephemeral) await removeTemporary();
+        else await removeTemporary().catch(() => {});
       })().catch((error) => {
         closing = undefined;
         throw error;
@@ -309,6 +316,7 @@ export async function openLocalAgentRuntime(
         : Promise.resolve(initialRoute)).catch(remoteFailure);
     assertCurrent(expected);
     executionRoute = route;
+    const temporaryStorage = input.ephemeral && !visibleHost && !route.agentDeviceId;
     const opts: StartSessionOptions = {
       sessionId,
       workingDir: input.cwd,
@@ -326,9 +334,9 @@ export async function openLocalAgentRuntime(
         token: bridge.token,
         hostToolsOnly: input.access === 'none',
         mcpName: input.mcpName,
-        ...(input.legacyRuntime && !input.model[LOCAL_AGENT_ROUTE]
+        ...(input.legacyRuntime && !input.model[LOCAL_AGENT_ROUTE] && !temporaryStorage
           ? {}
-          : { storageDirectory: path.join(applicationDirectory, input.model.engine) }),
+          : { storageDirectory: path.join(temporaryStorage ? temporary : applicationDirectory, input.model.engine) }),
       },
       onInvalidResumeSession: async () => {
         resumed = false;
@@ -382,8 +390,17 @@ export async function openLocalAgentRuntime(
     notifyLoad = trackLoad?.(sessionId, route, next) ?? (() => {});
     next.setInteractionListener(async (request) => {
       if (request.kind === 'permission') {
-        if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential') {
-          projection.failAtEnd(localize('INTERACTION_UNAVAILABLE', '分享供应商的凭据访问需要本人确认，当前应用无法接收。'));
+        try {
+          if (handle !== next || closed) throw new Error('Inactive session');
+          assertRun?.();
+        } catch {
+          return { kind: 'permission', behavior: 'deny', reason: 'host_interaction_unavailable' };
+        }
+        if (typeof request.metadata?.hostOwnedConfirmation === 'string') {
+          const message = request.metadata.hostOwnedConfirmation === 'shared_provider_credential'
+            ? '分享供应商的凭据访问需要本人确认，当前应用无法接收。'
+            : '高风险本机操作需要本人确认，当前应用无法接收。';
+          projection.failAtEnd(localize('INTERACTION_UNAVAILABLE', message));
           return { kind: 'permission', behavior: 'deny', reason: 'host_interaction_unavailable' };
         }
         const hostTool = input.tools.some((tool) =>
@@ -437,9 +454,11 @@ export async function openLocalAgentRuntime(
   try {
     handle = await start(resumeBinding.native);
   } catch (error) {
-    if (visibleHost && handle) await close();
-    else unregisterVisibleRuntime?.();
-    await fs.rm(temporary, { recursive: true, force: true });
+    if (handle) await close();
+    else {
+      unregisterVisibleRuntime?.();
+      await removeTemporary();
+    }
     throw error;
   }
   const discard = async (content: UserMessage) => {
@@ -499,6 +518,7 @@ export async function openLocalAgentRuntime(
           mimeType: string(part.mimeType),
           pathOrigin: 'desktop-host',
         });
+        if (visible) images.set(blocks[blocks.length - 1], bytes);
         await fs.writeFile(file, bytes, { mode: 0o600 });
       } else throw new LocalAgentError('INVALID_INPUT', '所选 Cindy 模型不支持这类输入。');
     }
@@ -513,6 +533,7 @@ export async function openLocalAgentRuntime(
     },
     async call(method, params) {
       if (closed) throw new LocalAgentError('SESSION_UNAVAILABLE', 'Cindy 会话已关闭。');
+      assertRun?.();
       if (method === 'interrupt') {
         const interrupted = ++epoch;
         busy = true;
@@ -554,6 +575,7 @@ export async function openLocalAgentRuntime(
                 randomUUID(),
                 () => assertCurrent(current),
                 source!,
+                block => images.get(block),
               ),
           } : undefined);
           turnInputs.push(content);
@@ -610,20 +632,30 @@ export async function openLocalAgentRuntime(
         turnInputs.push(sending);
         void (async () => {
           try {
-            const result = await handle.send(wireMessage(sending), visibleHost ? {
-              onAccepted: (signal) =>
-                visibleHost.persistInput(
-                  sessionId,
-                  sending,
-                  randomUUID(),
-                  () => {
-                    assertCurrent(current);
-                    signal?.throwIfAborted();
-                  },
-                  source!,
-                ),
-            } : undefined);
-            if (!result.accepted) await discard(sending);
+            const target = handle;
+            const send = async (beforeProviderStart?: () => Promise<void>) => {
+              const outcome = await target.send(wireMessage(sending), visibleHost ? {
+                beforeProviderStart,
+                onAccepted: (signal) =>
+                  visibleHost.persistInput(
+                    sessionId,
+                    sending,
+                    randomUUID(),
+                    () => {
+                      assertCurrent(current);
+                      signal?.throwIfAborted();
+                    },
+                    source!,
+                    block => images.get(block),
+                  ),
+              } : undefined);
+              if (!toSessionDispatchOutcome(outcome, 'local-agent/send').dispatched) await discard(sending);
+              return outcome;
+            };
+            const result = visibleHost?.dispatch ? await visibleHost.dispatch(target, beforeStart => {
+              assertCurrent(current);
+              return send(beforeStart);
+            }) : await send();
             assertSendDispatched(result, 'local-agent/send');
           } finally {
             notifyLoad();

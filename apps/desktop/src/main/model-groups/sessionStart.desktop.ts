@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
 
+import { getSelfDeviceId } from '../device-link/index.js';
+import { findReceivedShare, parseProviderShareAgentDeviceId } from '../device-link/providerShareGuest.js';
+import { isPlaceholderDeviceName, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
+import { recoveryStage } from '../handoverFailureCore.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -13,12 +17,14 @@ import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtim
 import { markProviderGroupReleased, readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
-import { localProviderView, refreshAutoModelGroupRoutes, resolver } from './desktopResolver.js';
+import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
 import { bindModelGroupSession } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
 
 const log = createLogger('model-groups:session-start');
+const LOCATION_NAME_WARNING_INTERVAL_MS = 60_000;
+let lastLocationNameWarningAt = Number.NEGATIVE_INFINITY;
 
 async function userMessageAt(sessionId: string, clientId: string): Promise<number | null> {
   const [row] = await getDbClient().drizzle.select({ createdAt: messages.createdAt }).from(messages)
@@ -27,6 +33,37 @@ async function userMessageAt(sessionId: string, clientId: string): Promise<numbe
   const value = row?.createdAt as unknown;
   const at = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : Number.NaN;
   return Number.isFinite(at) ? at : null;
+}
+
+export function resolveDesktopModelGroupLocationName(agentDeviceId: string): string {
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  if (shareId) {
+    const share = findReceivedShare(shareId, { retainUnavailable: true });
+    const ownerName = share?.owner?.displayName?.trim();
+    if (ownerName) {
+      return t('providerShare.received.fromOwner' as never, { name: ownerName } as never) as string;
+    }
+    return t('bots.cloud.unknownDevice' as never) as string;
+  }
+  try {
+    const raw = readLastKnownDeviceNames()[agentDeviceId];
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed && trimmed !== agentDeviceId && !isPlaceholderDeviceName(trimmed)) {
+      return trimmed;
+    }
+    if (agentDeviceId === getSelfDeviceId()) {
+      return t('bots.cloud.thisComputer' as never) as string;
+    }
+  } catch (error) {
+    const now = performance.now();
+    if (now - lastLocationNameWarningAt >= LOCATION_NAME_WARNING_INTERVAL_MS) {
+      lastLocationNameWarningAt = now;
+      log.warn('model group route device name resolution failed', {
+        code: recoveryStage(error) ?? 'DEVICE_NAME_LOOKUP_FAILED',
+      });
+    }
+  }
+  return t('bots.cloud.unknownDevice' as never) as string;
 }
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
@@ -65,7 +102,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
   },
   t: (key, values) => t(key as never, values as never) as string,
   locale: () => getResolvedMainLocale(),
-  locationName: () => t('bots.cloud.unknownDevice' as never) as string,
+  locationName: resolveDesktopModelGroupLocationName,
   now: () => Date.now(),
   createToken: () => randomUUID(),
   innerChoice: async (sessionId, route) => {
@@ -90,3 +127,13 @@ registerModelGroupStartBridge({
   attach: modelGroupSessionStart.attach,
   dispatched: modelGroupSessionStart.dispatched,
 });
+
+export { resolveDesktopBoundScheduleModelGroup };
+
+export function commitDesktopBoundScheduleModelGroupDecision(decisionId: string): void {
+  try {
+    resolver.commit(decisionId);
+  } catch (error) {
+    log.warn('bound schedule model group commit failed', { error: String(error) });
+  }
+}

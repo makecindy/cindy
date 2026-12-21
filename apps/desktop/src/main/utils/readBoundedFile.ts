@@ -1,3 +1,4 @@
+import { realpathForContainment } from '../utils/maintenanceDirectory.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -118,7 +119,7 @@ async function verifyStillWithinRoot(
   try {
     const [pathStat, realFilePath] = await Promise.all([
       fs.promises.stat(filePath, { bigint: true }),
-      fs.promises.realpath(filePath),
+      realpathForContainment(filePath),
     ]);
     if (!sameInode(pathStat, handleStat)) return false;
     return isRealPathWithinRoot(realFilePath, realRoot);

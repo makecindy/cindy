@@ -1,3 +1,4 @@
+import { desktopTaskWriter } from '../maker-ipc/pluginTaskWriterCore.js';
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
 import path from 'node:path';
@@ -27,15 +28,18 @@ export function clampPluginTaskPermissionMode(value: unknown, fallback: GhostErr
 const log = desktopMakerLogger.child('errand-prefs-store');
 
 export async function relocateGhostErrandPrefs(from: string, to: string): Promise<void> {
-  await relocateGhostPreferenceMaps('ghost-errand-prefs.json', ['errand', 'sessions'], from, to, () => {
-    store = createStore();
-  });
+  const leaveWriter = desktopTaskWriter.enter();
+  try {
+    await relocateGhostPreferenceMaps('ghost-errand-prefs.json', ['errand', 'sessions'], from, to, () => {
+      store = createStore();
+    });
+  } finally { leaveWriter(); }
 }
 
 export const PLUGIN_TASK_AGENT_KINDS = ['cc', 'codex', 'pi', 'acp'] as const;
 export type PluginTaskAgentKind = (typeof PLUGIN_TASK_AGENT_KINDS)[number];
 
-export const PLUGIN_TASK_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const PLUGIN_TASK_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 export type PluginTaskEffort = (typeof PLUGIN_TASK_EFFORTS)[number];
 
 export interface PluginTaskConfig {
@@ -221,6 +225,7 @@ function readLegacyPinsForProjection(): Record<string, string | null> | null {
 const legacyPinMigrationDone = new Set<string>();
 
 function migrateLegacyOneshotPins(): void {
+  if (!desktopTaskWriter.accepting) return;
   let scope: string;
   try {
     scope = ownerScopedUserDataPath(GHOST_CINDY_PREFS_FILE);
@@ -304,6 +309,7 @@ export function readAllPluginTaskConfigsStrict(): Record<string, PluginTaskConfi
 }
 
 export function writePluginTaskConfig(ghostId: string, config: unknown): PluginTaskConfig {
+  desktopTaskWriter.assertOpen();
   assertGhostPrefsWritable('ghost-errand-prefs.json');
   migrateLegacyOneshotPins();
   store.invalidateIfChanged();
@@ -326,6 +332,7 @@ export function writeGhostErrandSessionId(
   sessionId: string | null,
   sessionKey?: string,
 ): void {
+  desktopTaskWriter.assertOpen();
   assertGhostPrefsWritable('ghost-errand-prefs.json');
   store.invalidateIfChanged();
   const key = sessionMapKey(ghostId, sessionKey);

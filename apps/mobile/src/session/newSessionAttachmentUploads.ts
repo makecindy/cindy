@@ -2,13 +2,15 @@ import { parseSharedTaskPeer } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from './attachmentUploadFailure';
-import type { DurableOutboxRecord, DurableUpload } from './durableOutbox';
-import { withDurableUpload } from './durableOutbox';
+import type { DurableOutboxRecord, DurableUpload, DurableUploadPendingTransfer } from './durableOutbox';
+import { matchesPendingOssUpload, persistDurableUploadResult } from './durableOutbox';
+import { finishDurableUploadTransfer } from './durableOutboxUpload';
 import { durableOutboxUploadUri } from './durableOutboxFiles';
-import { discardMobileUploadedAttachment, uploadMobileAttachmentFromFile } from './mobileAttachmentUpload';
+import { claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from './inFlightUploadAdoption';
+import { discardMobileUploadedAttachment, uploadMobileAttachmentFromFile, type MobileAttachmentOssPendingTransfer } from './mobileAttachmentUpload';
 import { categorizeMobileAttachment, extractRemoteFileExt, mimeTypeForMobileAttachment } from './attachments';
 import type { RemoteSerializedAttachment } from './types';
-import type { MobileAttachmentHandoff, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
+import type { MobileAttachmentHandoff, MobileAttachmentHandoffReleaseOptions, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 
 export async function handoffNewSessionAttachments<T>(
@@ -16,9 +18,11 @@ export async function handoffNewSessionAttachments<T>(
   signal: AbortSignal,
   save: (sources: PreparedOutboxAttachment[]) => Promise<T>,
   finishPickerUpload?: Parameters<MobileAttachmentHandoff['finishPickerUploads']>[0],
+  adoptForSaved?: (saved: T) => MobileAttachmentHandoffReleaseOptions['adopt'] | undefined,
 ): Promise<T> {
   const handoff = await begin();
   let committed = false;
+  let adopt: MobileAttachmentHandoffReleaseOptions['adopt'] | undefined;
   let cancelPreparation: (() => void) | undefined;
   try {
     if (signal.aborted) throw new Error('OUTBOX_OWNER_CHANGED');
@@ -33,10 +37,11 @@ export async function handoffNewSessionAttachments<T>(
     if (signal.aborted) throw new Error('OUTBOX_OWNER_CHANGED');
     const saved = await save(sources);
     committed = true;
+    adopt = adoptForSaved?.(saved);
     return saved;
   } finally {
     if (cancelPreparation) signal.removeEventListener('abort', cancelPreparation);
-    handoff.release(committed);
+    handoff.release(committed, adopt ? { adopt } : undefined);
   }
 }
 
@@ -58,21 +63,64 @@ export function creationEditorAttachment(record: DurableOutboxRecord, slot: numb
     annotated: upload.annotated, annotationRegions: upload.annotationRegions };
 }
 
-export async function uploadRetainedAttachment(record: DurableOutboxRecord, upload: DurableUpload,
-  getToken: () => Promise<string | null>, isCurrent: () => boolean, signal?: AbortSignal) {
+export async function uploadRetainedAttachment(
+  record: DurableOutboxRecord,
+  upload: DurableUpload,
+  getToken: () => Promise<string | null>,
+  isCurrent: () => boolean,
+  signal?: AbortSignal,
+  onPendingTransfer?: (transfer: DurableUploadPendingTransfer | null) => Promise<void> | void,
+) {
+  const applyAnnotation = (attachment: RemoteSerializedAttachment) =>
+    upload.annotated
+      ? { ...attachment, annotated: true, ...(upload.annotationRegions?.length ? { annotationRegions: upload.annotationRegions } : {}) }
+      : attachment;
+  const adopted = claimAdoptedInFlightUpload(outboxUploadAdoptionKey(record, upload.slot));
+  if (adopted) {
+    const onAbort = () => adopted.abort();
+    if (signal?.aborted) adopted.abort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const attachment = await adopted.promise;
+      if (!isCurrent()) {
+        adopted.discard(attachment);
+        throw new Error('OUTBOX_OWNER_CHANGED');
+      }
+      return applyAnnotation(attachment);
+    } catch (error) {
+      if (!isCurrent() || signal?.aborted) throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
   const token = await getToken();
   if (!isCurrent()) throw new Error('OUTBOX_OWNER_CHANGED');
+  let ossPendingTransfer: MobileAttachmentOssPendingTransfer | undefined = upload.pendingTransfer?.kind === 'oss'
+    ? { ...upload.pendingTransfer, kind: 'oss' }
+    : undefined;
   const attachment = await uploadMobileAttachmentFromFile(upload, durableOutboxUploadUri(record, upload), {
-    token, deviceId: record.deviceId, sharedTaskId: parseSharedTaskPeer(record.deviceId)?.sharedTaskId,
-    isActive: isCurrent, signal,
+    token,
+    deviceId: record.deviceId,
+    sharedTaskId: parseSharedTaskPeer(record.deviceId)?.sharedTaskId,
+    isActive: isCurrent,
+    signal,
+    ...(ossPendingTransfer ? { pendingTransfer: ossPendingTransfer } : {}),
+    ...(onPendingTransfer
+      ? {
+          onPendingTransfer: async (transfer) => {
+            await onPendingTransfer(transfer ? { ...transfer, mimeType: transfer.mimeType ?? 'application/octet-stream' } : null);
+            ossPendingTransfer = transfer ?? undefined;
+          },
+        }
+      : {}),
   });
   if (!isCurrent()) {
-    discardMobileUploadedAttachment(attachment, { getToken: async () => token });
+    if (!matchesPendingOssUpload(ossPendingTransfer, attachment)) {
+      discardMobileUploadedAttachment(attachment, { getToken: async () => token });
+    }
     throw new Error('OUTBOX_OWNER_CHANGED');
   }
-  return upload.annotated
-    ? { ...attachment, annotated: true, ...(upload.annotationRegions?.length ? { annotationRegions: upload.annotationRegions } : {}) }
-    : attachment;
+  return applyAnnotation(attachment);
 }
 
 const MAX_CONCURRENT_CREATION_UPLOADS = 3;
@@ -170,19 +218,20 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
           return;
         }
         await enqueueWrite(async () => {
+          const pending = record.uploads.find(entry => entry.slot === source.slot)?.pendingTransfer;
           if (!isRecordCurrent()) {
-            deps.discard(record, [attachment]);
+            if (!matchesPendingOssUpload(pending, attachment)) deps.discard(record, [attachment]);
             if (firstFailure === null) firstFailure = new Error('OUTBOX_OWNER_CHANGED');
             return;
           }
           updatingRecord = true;
           try {
-            record = await deps.update(record, {
-              item: withDurableUpload(record, source.slot, attachment),
+            record = await persistDurableUploadResult(record, source.slot, attachment, patch => deps.update(record, {
+              ...patch,
               ...(!recordedFailedSlot ? { failedUploadSlot: undefined } : {}),
-            });
+            }), finishDurableUploadTransfer);
           } catch (error) {
-            deps.discard(record, [attachment]);
+            if (!matchesPendingOssUpload(pending, attachment)) deps.discard(record, [attachment]);
             if (firstFailure === null) firstFailure = error;
           } finally {
             updatingRecord = false;

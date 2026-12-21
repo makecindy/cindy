@@ -110,6 +110,25 @@ describe('conditional memory mutations', () => {
     }
   });
 
+  it('repairs a held FTS index again when an ordinary deletion lands during the repair', async () => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger });
+    try {
+      const opened = await store.read(filename);
+      const held = await store.update(filename, opened.frontmatter.updatedAt, { title: 'Held', description: 'Held', body: 'heldkeyword' }, () => false);
+      const paused = pauseNextRead();
+      const repairing = store.search('heldkeyword');
+      await paused.started;
+      await store.delete(filename, held.frontmatter.updatedAt);
+      paused.release();
+      expect(await repairing).toEqual([]);
+      expect(await store.search('heldkeyword')).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('releases the queue after a rejected mutation', async () => {
     await expect(storage.update(filename, 'stale', seed)).rejects.toMatchObject({ code: 'version-conflict' });
     await storage.write({ ...seed, mode: 'update', body: 'Recovered' });

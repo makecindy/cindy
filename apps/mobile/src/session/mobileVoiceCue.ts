@@ -1,4 +1,9 @@
 import { createAudioPlayer } from 'expo-audio';
+import {
+  VOICE_INPUT_END_CUE_ATTACK_SECONDS,
+  VOICE_INPUT_END_CUE_GAIN_SCALE,
+  voiceInputEndCueAttackGain,
+} from '@cindy/voice-input-core';
 
 export type MobileVoiceCue = {
   fromFrequency: number;
@@ -39,10 +44,10 @@ export const MOBILE_VOICE_END_CUES: readonly MobileVoiceCue[] = [
   },
 ];
 
-const END_CUE = buildCueDataUri(MOBILE_VOICE_END_CUES);
+let endCueDataUri: string | undefined;
 
 export function playMobileVoiceInputEndCue(): void {
-  playCue(END_CUE);
+  playCue(endCueDataUri ??= buildCueDataUri(MOBILE_VOICE_END_CUES));
 }
 
 const playingCues = new Set<{ release(): void }>();
@@ -101,7 +106,11 @@ function mixCue(samples: Int16Array, cue: MobileVoiceCue): void {
   for (let i = 0; i < durationSamples && startSample + i < samples.length; i += 1) {
     const frequencyProgress = Math.min(1, i / rampSamples);
     const frequency = cue.fromFrequency * ((cue.toFrequency / cue.fromFrequency) ** frequencyProgress);
-    const envelope = mobileVoiceCueGain(cue, i / SAMPLE_RATE);
+    const time = i / SAMPLE_RATE;
+    const envelope =
+      time < VOICE_INPUT_END_CUE_ATTACK_SECONDS
+        ? voiceInputEndCueAttackGain(cue, time)
+        : mobileVoiceCueGain(cue, time) * VOICE_INPUT_END_CUE_GAIN_SCALE;
     phase += (2 * Math.PI * frequency) / SAMPLE_RATE;
     const next = samples[startSample + i] + Math.round(Math.sin(phase) * envelope * 32767);
     samples[startSample + i] = Math.max(-32768, Math.min(32767, next));

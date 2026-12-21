@@ -262,14 +262,18 @@ export function buildVolcengineCorpusContextFromHints(hintsInput) {
   });
 }
 
-export function buildQwenCorpusTextFromHints(hintsInput) {
+export function buildQwenCorpusTextFromHints(hintsInput, options = {}) {
   const hints = normalizeAsrHints(hintsInput);
   if (!hints) return undefined;
+  const includeRecentContext = options.includeRecentContext === true;
   const parts = [];
   if (hints.hotwords.length > 0) parts.push(hints.hotwords.join(', '));
-  if (hints.recentContext.length > 0) parts.push(hints.recentContext.join(' '));
+  if (includeRecentContext && hints.recentContext.length > 0) {
+    parts.push(hints.recentContext.join(' '));
+  }
   const text = parts.join('\n').trim();
-  return text ? text.slice(0, 800).trim() : undefined;
+  const limit = includeRecentContext ? 800 : 500;
+  return text ? text.slice(0, limit).trim() : undefined;
 }
 
 export function buildOpenAiPromptFromHints(hintsInput, options = {}) {
@@ -1160,6 +1164,7 @@ export async function evalFeatureGuards(coreModule) {
       elapsedMs: Number((realPerf.now() - t0).toFixed(3)),
       volcBytes: Buffer.byteLength(volc, 'utf8'),
       qwenChars: qwen.length,
+      qwenIncludesFullHistorySentence: qwen.includes('昨天排查了'),
       openaiChars: openai.length,
       openaiIncludesFullHistorySentence: openai.includes('昨天排查了'),
       elevenKeyterms: eleven.length,

@@ -1,5 +1,8 @@
+import { onceWebContentsEvent } from './webContentsEventHubCore.js';
 import path from 'node:path';
+import { trackNoopenerPopups } from './rsb-browser-bridge/noopener.js';
 import { installNativeTrackpad } from './nativeTrackpad';
+import { installGhostContextMenu } from './selection-context-menu.js';
 import {
   installBrowserGuestNavigationGestures,
   interruptBrowserGuestNavigationGesture,
@@ -624,13 +627,22 @@ export function installBrowserGuestHandlers(
       ? BrowserWindow.fromWebContents(hostContents)
       : null;
   installBrowserGuestNavigationGestures(guestContents, ownerWindow);
+  const isNoopenerPopup = trackNoopenerPopups(guestContents);
   guestContents.setWindowOpenHandler((details) => {
-    if (!isRoutablePopupUrl(details.url) && !isInitialBlankPopupUrl(details.url)) {
+    const routable = isRoutablePopupUrl(details.url);
+    if (!routable && !isInitialBlankPopupUrl(details.url)) return { action: 'deny' };
+    if (isNoopenerPopup(details)) {
+      if (routable) {
+        routeBrowserPopup(hostContents, guestContents.id, {
+          url: details.url,
+          disposition: details.disposition,
+        });
+      }
       return { action: 'deny' };
     }
     return {
       action: 'allow',
-      outlivesOpener: false,
+      outlivesOpener: true,
       overrideBrowserWindowOptions: {
         show: false,
         autoHideMenuBar: true,
@@ -730,11 +742,12 @@ export function installGhostGuestNavigationHandlers(
   instanceId?: string,
   isAttachCurrent?: () => boolean,
 ): void {
+  const isCurrent = () => isOwnerActive() && (!isAttachCurrent || isAttachCurrent());
   if (instanceId && isAttachCurrent) {
-    installGhostMediaHandoverSource(hostContents, guestContents, { ghostId, instanceId }, () => isOwnerActive() && isAttachCurrent());
+    installGhostMediaHandoverSource(hostContents, guestContents, { ghostId, instanceId }, isCurrent);
+    installGhostContextMenu(hostContents, guestContents, ghostId, isCurrent);
   }
   guestContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  const isCurrent = () => isOwnerActive() && (!isAttachCurrent || isAttachCurrent());
   const noteGesture = () => {
     if (!isCurrent()) return;
     (handlers.gesture ?? noteGhostUserGesture)(instanceId ?? ghostId);
@@ -787,9 +800,9 @@ export function installGhostMediaHandoverSource(
   guestContents.on('render-process-gone', revoke);
   guestContents.once('destroyed', () => {
     revoke();
-    hostContents.removeListener('destroyed', revoke);
+    offDestroyed();
   });
-  hostContents.once('destroyed', revoke);
+  const offDestroyed = onceWebContentsEvent(hostContents, 'destroyed', revoke);
 }
 
 const browserVideoReferrers = new WeakSet<Session>();

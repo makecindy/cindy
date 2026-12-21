@@ -83,6 +83,7 @@ export const providersSettings = defineSettings({
       'settings.providers.models.priceOverride.currency',
       'settings.providers.models.priceOverride.resetShort',
       'settings.providers.models.priceOverride.referenceDetails',
+      'settings.providers.models.priceOverride.subscriptionEstimateHint',
     ],
   },
   sharing: {
@@ -108,6 +109,19 @@ export const providersSettings = defineSettings({
     titleKey: 'settings.providers.models.advanced.engines',
     descriptionKey: 'settings.providers.models.advanced.enginesHint',
     sectionKey: 'settings.tabs.providers',
+  },
+  modelReasoning: {
+    id: 'providers.modelReasoning',
+    tab: 'providers',
+    targetId: 'settings-panel-providers',
+    titleKey: 'newChat.modelSelector.effortLabel',
+    sectionKey: 'settings.tabs.providers',
+    keywordKeys: [
+      'settings.providers.models.advanced.reasoningUnknownHint',
+      'settings.providers.models.advanced.reasoningManualHint',
+      'settings.providers.models.advanced.reasoningOmitHint',
+      'settings.providers.models.advanced.reasoningToggle',
+    ],
   },
   modelContextLimit: {
     id: 'providers.modelContextLimit',

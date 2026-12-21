@@ -5,11 +5,54 @@ import {
   type MessageRenderSourceMessageLike,
 } from '../messageRender';
 import {
+  answeredQuestionPreview,
   findMessageSearchHits,
+  NAV_RAIL_PROMPT_MAX_CHARS,
   nextMessageSearchIndex,
   normalizeMessageSearchIndex,
   type MessageSearchMessageLike,
 } from '../messageSearch';
+import { classifyAskUserCard, queuedAsyncQuestionReplyRequestId, asyncQuestionNeedsSupplement } from '../interaction';
+
+describe('answered question previews', () => {
+  const questions = [{ id: 'color', question: 'Which color?', multiSelect: true }, { id: 'size', question: 'Which size?' }];
+
+  it('shows only authored answers in question order and truncates long previews', () => {
+    const classification = classifyAskUserCard({ status: 'answered', questions, answers: { size: ' Large ', color: '["Red","Blue"]' } });
+    expect(answeredQuestionPreview(classification, 0)).toEqual({ preview: 'Red, Blue · Large', isOwn: true,
+      attachmentsOnly: undefined, responderName: undefined });
+    const partial = classifyAskUserCard({ status: 'answered', questions, answers: { size: 'x'.repeat(NAV_RAIL_PROMPT_MAX_CHARS + 1) },
+      answeredBy: { kind: 'shared_member', displayName: 'Lin' } });
+    expect(answeredQuestionPreview(partial, 1)).toEqual({ preview: 'x'.repeat(NAV_RAIL_PROMPT_MAX_CHARS), isOwn: false,
+      attachmentsOnly: undefined, responderName: 'Lin' });
+  });
+
+  it('requires an answer or images, ignores withdrawal, and treats the owner as self', () => {
+    const noText = classifyAskUserCard({ status: 'answered', questions, answeredBy: { kind: 'owner' } });
+    expect(answeredQuestionPreview(noText, 2)).toEqual({ preview: '', isOwn: true, attachmentsOnly: 2, responderName: undefined });
+    expect(answeredQuestionPreview(noText, 0)).toBeNull();
+    const skipped = classifyAskUserCard({ status: 'answered', questions, skippedKeys: ['color', 'size'] });
+    expect(answeredQuestionPreview(skipped, 0)).toBeNull();
+    const withdrawn = classifyAskUserCard({ status: 'cancelled', questions, withdrawalReason: 'Moved on' });
+    expect(answeredQuestionPreview(withdrawn, 1)).toBeNull();
+  });
+});
+
+describe('visible async question replies', () => {
+  it('extracts the complete request ID without including hidden answers or follow-ups', () => {
+    expect(queuedAsyncQuestionReplyRequestId('question-reply:codex:thread:1:digest')).toBe('codex:thread:1');
+    expect(queuedAsyncQuestionReplyRequestId('question-reply:answered:codex:thread:1:digest')).toBeUndefined();
+    expect(queuedAsyncQuestionReplyRequestId('question-reply:followup:codex:thread:1:digest')).toBeUndefined();
+    expect(queuedAsyncQuestionReplyRequestId('question-reply::digest')).toBeUndefined();
+  });
+
+  it('uses a separate visible supplement only if the persisted card is cancelled', async () => {
+    const resolve = async () => ({ accepted: false });
+    const requestId = 'q1';
+    await expect(asyncQuestionNeedsSupplement(resolve, async () => ({ requestId, status: 'cancelled' }), requestId)).resolves.toBe(true);
+    await expect(asyncQuestionNeedsSupplement(resolve, async () => ({ requestId, status: 'answered' }), requestId)).resolves.toBe(false);
+  });
+});
 
 type TestSource = MessageRenderSourceMessageLike & {
   clientId: string;

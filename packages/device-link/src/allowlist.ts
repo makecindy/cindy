@@ -10,6 +10,7 @@ import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
+import { SSH_TUNNEL_CHANNEL } from './sshTunnel.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
 import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
@@ -25,6 +26,7 @@ import {
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
   ORCA_REMOTE_WORKER_BRIDGE_CHANNEL,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
@@ -39,8 +41,6 @@ import {
   COMPANION_CLOUD_FLUSH_CHANNEL,
   COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_HAND_OVER_TIMEOUT_MS,
-  COMPANION_CLOUD_MERGE_CHANNEL,
-  COMPANION_CLOUD_MERGE_TIMEOUT_MS,
   COMPANION_CLOUD_TARGETS_CHANNEL,
 } from './companionCloud.js';
 import {
@@ -50,8 +50,14 @@ import {
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
+import {
+  AI_VIRTUAL_DISPLAY_CHANNEL,
+  AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
+} from './aiVirtualDisplay.js';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
@@ -84,8 +90,11 @@ export const DL_VOICE_DICTIONARY_GET_CHANNEL = 'device-link:voice:dictionary:get
 
 export const DL_VOICE_DICTIONARY_MUTATE_CHANNEL = 'device-link:voice:dictionary:mutate';
 
+export const CREATE_SESSION_AND_ENQUEUE_CHANNEL = 'maker:session:create-and-enqueue';
+
 const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:create-session',
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   'maker:close-session',
   'maker:abort-session',
   'maker:send',
@@ -168,9 +177,13 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'sidebar-settings:apply-project-order',
   'sidebar-settings:get-project-aliases',
   'sidebar-settings:set-project-info',
+  'sidebar-settings:list-project-imports',
+  'sidebar-settings:cancel-project-import',
+  'sidebar-settings:dismiss-project-import',
   'sidebar-settings:get-project-icon-image',
   'sidebar-settings:get-project-auto-icon',
   'maker:provider:list',
+  'maker:provider:models-auto-refresh',
   'maker:provider-share:received-catalogs',
   'maker:model-catalog:read',
   'maker:git-safety:get',
@@ -197,6 +210,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue',
   'local-db:recent-workdirs:list',
   'local-db:project-aliases:list',
@@ -217,6 +231,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   SETUP_TRANSFER_CHANNEL,
   AGENT_NET_SWITCH_CHANNEL,
   SSH_ACCESS_CHANNEL,
+  SSH_TUNNEL_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   WOL_WAKE_CHANNEL,
@@ -259,6 +274,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'maker:schedule:webhook-release',
   'maker:schedule:webhook-restore',
   'notification:clear-session-attention',
+  'notification:mark-session-unread',
   TASK_ACTIVITY_SNAPSHOT,
   'agent-island:completion-action',
   'maker:project-automation:reconcile',
@@ -287,6 +303,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
   ORCA_REMOTE_WORKER_BRIDGE_CHANNEL,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  ORCA_REMOTE_WORKER_WORKTREE_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
@@ -296,7 +313,6 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   COMPANION_LIVE_CHANNEL,
   COMPANION_CLOUD_TARGETS_CHANNEL,
   COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_MERGE_CHANNEL,
   COMPANION_CLOUD_FLUSH_CHANNEL,
   'maker:rewind:preview',
   'maker:rewind:commit',
@@ -421,6 +437,7 @@ export const REMOTE_INVOKE_ALLOWLIST: ReadonlySet<string> = new Set([
   'maker:shared-task',
   'device-link:plugin-oauth:v3',
   'device-link:remote-desktop:v1',
+  AI_VIRTUAL_DISPLAY_CHANNEL,
   ...CORE_INVOKE_CHANNELS,
   ...EXTENDED_INVOKE_CHANNELS,
 ]);
@@ -476,8 +493,11 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   'local-db:subagent-runs:changed',
   'local-db:session:error-persisted',
   'sidebar-settings:project-order-changed',
+  'sidebar-settings:project-imports-changed',
   'local-db:project-aliases:changed',
   RECENT_WORKDIRS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
@@ -492,10 +512,12 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   [FILE_PEER_CHANNEL]: 30_000,
   [COMPOSER_DRAFT_MUTATE_CHANNEL]: COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
   "device-link:remote-desktop:v1": REMOTE_DESKTOP_INVOKE_MS,
+  [AI_VIRTUAL_DISPLAY_CHANNEL]: AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
   'desktop-cmd:run': 40_000,
   'worktree:create': 300_000,
   'worktree:restore-for-session': 300_000,
   'maker:create-session': 120_000,
+  [CREATE_SESSION_AND_ENQUEUE_CHANNEL]: 120_000,
   'worktree:sync-branch': 90_000,
   'worktree:discard-precreated': 60_000,
   'worktree:cancel-precreated': 60_000,
@@ -504,9 +526,9 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   'maker:answer-plugin-call:v1': 5 * 60_000 + 30_000,
   'maker:worker:dispatch-ui-assignment': 65_000,
   [DL_SESSION_HANDOFF_CHANNEL]: 65_000,
+  [ORCA_REMOTE_WORKER_WORKTREE_CHANNEL]: 180_000,
   [ORCA_REMOTE_WORKER_OPEN_CHANNEL]: ORCA_REMOTE_WORKER_OPEN_TIMEOUT_MS,
   [COMPANION_CLOUD_HAND_OVER_CHANNEL]: COMPANION_CLOUD_HAND_OVER_TIMEOUT_MS,
-  [COMPANION_CLOUD_MERGE_CHANNEL]: COMPANION_CLOUD_MERGE_TIMEOUT_MS,
   [COMPANION_CLOUD_FLUSH_CHANNEL]: COMPANION_CLOUD_HAND_OVER_TIMEOUT_MS,
   [SETUP_SNAPSHOT_CHANNEL]: SETUP_SNAPSHOT_TIMEOUT_MS,
   [SETUP_TRANSFER_CHANNEL]: SETUP_TRANSFER_TIMEOUT_MS,

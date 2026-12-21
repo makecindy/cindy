@@ -300,6 +300,7 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
         const result = await call<Awaited<ReturnType<BotSettingsTarget['lifecycle']['run']>>>('lifecycle.run', {
           action: request.action,
           confirmName: request.confirmName,
+          keepLocalProject: request.keepLocalProject,
           worktreeDisposition: request.worktreeDisposition,
           keepTaskHistory: request.keepTaskHistory,
         });

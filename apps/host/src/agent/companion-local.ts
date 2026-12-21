@@ -61,6 +61,7 @@ interface HostCompanionLocalPorts {
   listMcpServers: CompanionCloudHostPorts['listMcpServers'];
   projectIo: CompanionCloudHostPorts['projectIo'];
   deleteProjectSchedules: Parameters<typeof createHostCompanionRemoval>[0]['deleteProjectSchedules'];
+  migrateProjectSchedules?: Parameters<typeof createHostCompanionRemoval>[0]['migrateProjectSchedules'];
   stopRetiredTask: Parameters<typeof createHostCompanionRemoval>[0]['stopTask'];
   withTaskInputSuspended: Parameters<typeof createHostCompanionRemoval>[0]['withTaskInputSuspended'];
   onRetiredTasksChanged: Parameters<typeof createHostCompanionRemoval>[0]['tasksChanged'];
@@ -76,9 +77,10 @@ interface HostCompanionLocalPorts {
     listDevices: CompanionCloudHostPorts['listDevices'];
     receiveVersion: NonNullable<CompanionCloudHostPorts['receiveCompanionVersion']>;
     homeLink?: CompanionCloudHostPorts['homeLink'];
-    uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void): Promise<string>;
+    uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void, settle?: () => Promise<void>): Promise<string>;
   };
   rebuildContext: CompanionCloudHostPorts['rebuildContext'];
+  applySessionClearedAt?: CompanionCloudHostPorts['applySessionClearedAt'];
   closeSession(id: string): Promise<unknown>;
   onSessionCreated(id: string): void;
   onChanged(botId: string): void;
@@ -106,6 +108,7 @@ export type HostCompanionProfilePorts = Pick<HostCompanionLocalPorts,
 export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompanionProfilePorts & {
   captureOwner(): BotDirectoryOwner;
   readProfile?(client: DbClient, botId: string): Promise<T>;
+  readBotCreationDraft?: Parameters<typeof createBotProfileWriter>[0]['readBotCreationDraft'];
   queueBotInvitation?(botId: string): void;
   assertCommittedInvitationWritable?: () => void;
   readBotInvitationLocale?(raw: unknown): SupportedLocale;
@@ -113,6 +116,7 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
   return createBotProfileWriter<T | undefined>({
     captureOwner: ports.captureOwner, legacyUserDataDir: () => ports.profileDir,
     readProfile: ports.readProfile ?? (async () => undefined),
+    readBotCreationDraft: ports.readBotCreationDraft,
     queueBotInvitation: ports.queueBotInvitation,
     assertCommittedInvitationWritable: ports.assertCommittedInvitationWritable,
     readBotInvitationLocale: ports.readBotInvitationLocale,
@@ -124,13 +128,15 @@ export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompa
       const [profile] = await owner.client.drizzle.select({ name: botProfiles.displayName })
         .from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
       owner.assertCurrent();
-      if (profile) await prepareBotProjectWorkspace({ botId: id, displayName: profile.name, ownerRoot: owner.userDataDir },
-        createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
+      if (profile) await prepareBotProjectWorkspace({
+        botId: id, displayName: profile.name, ownerRoot: owner.userDataDir, assertWritable: owner.assertCurrent,
+      }, createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
     },
     async onProjectModeChanged(id, displayName, _config, owner) {
       owner.assertCurrent();
-      await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir },
-        createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
+      await prepareBotProjectWorkspace({
+        botId: id, displayName, ownerRoot: owner.userDataDir, assertWritable: owner.assertCurrent,
+      }, createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
     },
     async onProjectRenamed(id, name, oldName, owner) {
       owner.assertCurrent();
@@ -256,6 +262,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     parseBlobUrl: hostBlobStore.parseBlobUrl,
     deliverToCanonical,
     ensureCanonicalSession: async (botId, fence, opts) => ensureCanonical(botId, fence.assertCurrent, opts?.allowMissingModel),
+    ...(ports.applySessionClearedAt ? { applySessionClearedAt: ports.applySessionClearedAt } : {}),
     rebuildContext: ports.rebuildContext,
     isTurnActive: ports.isTurnActive,
     hasClaimedInput: ports.coordination?.hasClaimedInput,
@@ -271,6 +278,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     host, ensureCanonical,
     removeRetired: createHostCompanionRemoval({
       captureOwner, deleteProjectSchedules: ports.deleteProjectSchedules,
+      ...(ports.migrateProjectSchedules ? { migrateProjectSchedules: ports.migrateProjectSchedules } : {}),
       stopTask: ports.stopRetiredTask, closeTask: ports.closeSession, withTaskInputSuspended: ports.withTaskInputSuspended,
       tasksChanged: ports.onRetiredTasksChanged,
       onProjectChanged: ports.onProjectAliasesChanged,
@@ -281,17 +289,43 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
       owner.assertCurrent();
       return chain;
     },
-    syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void) => {
+    syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void, settle?: () => Promise<void>) => {
       const saved = await readCompanionActorProfile(actor.externalId);
+      await settle?.();
       assertCurrent();
       if (saved.profile.status !== 'active') throw new Error('PROFILE_UNAVAILABLE');
-      await publishCompanionActorProfile({ actor, ...saved, api, assertCurrent,
+      await publishCompanionActorProfile({ actor, ...saved, api, assertCurrent, ...(settle ? { settle } : {}),
         readAvatar: hostBlobStore.readFile,
-        uploadAvatar: image => ports.coordination!.uploadAvatar(image, assertCurrent) });
+        uploadAvatar: async image => {
+          await settle?.();
+          assertCurrent();
+          return ports.coordination!.uploadAvatar(image, assertCurrent, settle);
+        } });
     } : undefined,
     deliverClaimed: (home: HostCompanionHome, botId: string, message: string, clientId: string, files?: BotGroupAttachment[]) =>
       deliverToCanonical(botId, message, clientId, files, home),
     reconcile,
+    async setPinned(botId: string, pinned: boolean, assertAccess: () => void): Promise<number | null> {
+      const owner = captureOwner();
+      const check = () => { owner.assertCurrent(); assertAccess(); };
+      check();
+      const [profile] = await owner.client.drizzle.select({
+        id: botProfiles.id, status: botProfiles.status, hiddenAt: botProfiles.hiddenAt, pinnedAt: botProfiles.pinnedAt,
+      }).from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+      check();
+      if (!profile || profile.hiddenAt != null || profile.status === 'archived' || profile.status === 'deleting') {
+        throwIpcError('NOT_FOUND', 'Buddy unavailable');
+      }
+      if (Boolean(profile.pinnedAt) === pinned) return profile.pinnedAt ?? null;
+      const now = Date.now();
+      const nextPinnedAt = pinned ? now : null;
+      await owner.client.drizzle.update(botProfiles)
+        .set({ pinnedAt: nextPinnedAt })
+        .where(eq(botProfiles.id, botId));
+      check();
+      ports.onChanged(botId);
+      return nextPinnedAt;
+    },
     async readDelivery(botId: string, clientId: string) {
       const canonical = await resolveBotCanonicalSession(botId);
       return canonical.status === 'resolved' && ports.readDelivery(canonical.sessionId, clientId);

@@ -374,16 +374,18 @@ describe('git-review stageOps', () => {
     expect((await runGit(['diff', '--', 'renamed.txt'], { cwd: repoPath })).stdout).toBe('');
   });
 
-  it('discards untracked files by deleting them from the worktree', async () => {
-    await fs.writeFile(path.join(repoPath, 'loose.txt'), 'loose\n');
+  it.each(['loose.txt', 'nested/subdir/loose.txt'])('discards untracked files by deleting %s from the worktree', async (gitPath) => {
+    const loosePath = path.join(repoPath, ...gitPath.split('/'));
+    await fs.mkdir(path.dirname(loosePath), { recursive: true });
+    await fs.writeFile(loosePath, 'loose\n');
 
     const current = await status();
-    const unstaged = (await diffs()).unstaged.find((item) => item.path === 'loose.txt')!;
+    const unstaged = (await diffs()).unstaged.find((item) => item.path === gitPath)!;
     const summary = await applyFileBatch(scope(), current, 'discard', [target(unstaged)]);
 
     expect(summary.failed).toHaveLength(0);
-    await expect(fs.access(path.join(repoPath, 'loose.txt'))).rejects.toThrow();
-    expect((await status()).files.find((file) => file.path === 'loose.txt')).toBeUndefined();
+    await expect(fs.access(loosePath)).rejects.toThrow();
+    expect((await status()).files.find((file) => file.path === gitPath)).toBeUndefined();
   });
 
   it('rejects discard writes while the repository is unborn', async () => {

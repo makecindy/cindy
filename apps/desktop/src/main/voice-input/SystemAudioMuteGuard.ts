@@ -1,8 +1,64 @@
 import { execFile, spawn } from 'node:child_process';
 
+import {
+  hasWindowsMuteDiagnostic,
+  markWindowsFallbackFailure,
+  WindowsHostMute,
+  WindowsMuteError,
+  throttleWindowsMuteFailures,
+  WindowsMuteHelperMissing,
+} from '../../../../remote-daemon/src/platform/windowsMute.js';
 import { createLogger } from '../logger.js';
+import {
+  muteSystemOutputAndReadPrevious,
+  setSystemOutputMuted,
+} from '../windowsTaskbarNative.js';
 
 const log = createLogger('voice-input:system-audio');
+
+const reportWindowsMuteFailure = throttleWindowsMuteFailures((stage, code) => {
+  log.warn('Windows host mute failed', { operation: 'hostMute', stage, code });
+});
+
+function fallbackLoadCode(cause: unknown) {
+  const code = cause && typeof cause === 'object'
+    ? Object.getOwnPropertyDescriptor(cause, 'code')?.value
+    : undefined;
+  switch (code) {
+    case 'MODULE_NOT_FOUND':
+    case 'ENOENT':
+      return 'NOT_FOUND';
+    case 'ERR_DLOPEN_FAILED':
+      return 'DLOPEN_FAILED';
+    case 'EACCES':
+    case 'EPERM':
+      return 'ACCESS_DENIED';
+    default:
+      return 'LOAD_FAILED';
+  }
+}
+
+async function runWindowsFallback<T>(
+  stage: 'fallback_apply' | 'fallback_restore',
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (failure) {
+    const error = failure instanceof Error ? failure : new Error('SYSTEM_AUDIO_UNAVAILABLE');
+    if (error.message === 'SYSTEM_AUDIO_UNAVAILABLE' && 'cause' in error) {
+      reportWindowsMuteFailure('fallback_load', fallbackLoadCode(error.cause));
+    } else {
+      const unavailable = error.message === 'SYSTEM_AUDIO_UNAVAILABLE' ||
+        error.message.startsWith('SYSTEM_AUDIO_UNAVAILABLE:');
+      reportWindowsMuteFailure(stage, unavailable ? 'AUDIO_UNAVAILABLE' : 'NATIVE_FAILURE');
+    }
+    markWindowsFallbackFailure(error);
+    throw error;
+  }
+}
+
+type SharedMute = Pick<WindowsHostMute, 'set'> & Partial<Pick<WindowsHostMute, 'muteState'>>;
 
 type AudioMuteOwner = number | 'remote-desktop' | symbol;
 
@@ -13,39 +69,20 @@ type AudioSnapshot = {
   linuxSink?: LinuxSink;
 };
 
-type LoudnessModule = {
-  getMuted(): Promise<boolean>;
-  setMuted(muted: boolean): Promise<void>;
-};
-
-let loudnessCache: LoudnessModule | null | undefined;
-async function loadLoudness(): Promise<LoudnessModule | null> {
-  if (process.platform !== 'win32') return null;
-  if (loudnessCache !== undefined) return loudnessCache;
-  try {
-    const mod = await import('loudness');
-    loudnessCache =
-      (mod as { default?: LoudnessModule }).default ?? (mod as unknown as LoudnessModule);
-  } catch (err) {
-    log.warn('failed to load loudness on Windows', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    loudnessCache = null;
-  }
-  return loudnessCache;
-}
-
 const SUPPORTS_MUTE =
   process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux';
 
 export class SystemAudioMuteGuard {
+  private shared?: SharedMute;
   private readonly owners = new Set<AudioMuteOwner>();
   private snapshot: AudioSnapshot | null = null;
   private pendingMutes = 0;
   private tail: Promise<void> = Promise.resolve();
 
+  constructor(private readonly windowsMute?: () => Promise<SharedMute>) {}
+
   get hasPendingOrActiveMute(): boolean {
-    return this.pendingMutes > 0 || this.owners.size > 0 || this.snapshot !== null;
+    return !!this.shared || this.pendingMutes > 0 || this.owners.size > 0 || this.snapshot !== null;
   }
 
   async mute(ownerId: AudioMuteOwner): Promise<void> {
@@ -53,7 +90,31 @@ export class SystemAudioMuteGuard {
     this.pendingMutes++;
     try {
       await this.enqueue(async () => {
-        if (this.owners.has(ownerId)) return;
+        if (this.shared && this.owners.size === 0) await this.releaseOutput();
+        if (this.shared?.muteState === 'unconfirmed') throw new WindowsMuteError();
+        const reacquire = this.shared?.muteState === 'idle';
+        if (this.owners.has(ownerId) && !reacquire) return;
+        if (process.platform === 'win32' && this.windowsMute && !this.snapshot) {
+          try {
+            if (!this.shared || reacquire) {
+              const shared = this.shared ?? await this.windowsMute();
+              try {
+                await shared.set(true);
+                if (shared.muteState && shared.muteState !== 'requested') throw new WindowsMuteError();
+              } catch (error) {
+                if (shared.muteState && shared.muteState !== 'idle') this.shared = shared;
+                throw error;
+              }
+              this.shared = shared;
+            }
+            this.owners.add(ownerId);
+            return;
+          } catch (error) {
+            if (error instanceof WindowsMuteError) throw error;
+            if (reacquire && error instanceof WindowsMuteHelperMissing) throw new WindowsMuteError();
+            if (!(error instanceof WindowsMuteHelperMissing)) throw new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
+          }
+        }
         if (this.snapshot !== null && this.owners.size === 0) await this.dropRemovedOutput();
         if (this.snapshot === null) {
           let recorded: AudioSnapshot | null = null;
@@ -62,11 +123,10 @@ export class SystemAudioMuteGuard {
             this.snapshot = snapshot;
           });
           log.info('muted for voice input', {
-            ownerId,
             wasMuted: (recorded as AudioSnapshot | null)?.outputMuted,
           });
         } else if (this.owners.size === 0) {
-          await setOutputMuted(true, this.snapshot.linuxSink);
+          await setOutputMuted(true, this.snapshot.linuxSink, 'fallback_apply');
         }
         this.owners.add(ownerId);
       });
@@ -81,12 +141,7 @@ export class SystemAudioMuteGuard {
       this.owners.delete(ownerId);
       if (this.owners.size > 0) return;
 
-      const snapshot = this.snapshot;
-      if (!snapshot) return;
-      if (await this.dropRemovedOutput()) return;
-      await setOutputMuted(snapshot.outputMuted, snapshot.linuxSink);
-      this.snapshot = null;
-      log.info('restored after voice input', { ownerId, muted: snapshot.outputMuted });
+      await this.releaseOutput();
     });
   }
 
@@ -94,13 +149,27 @@ export class SystemAudioMuteGuard {
     if (!SUPPORTS_MUTE) return;
     await this.enqueue(async () => {
       this.owners.clear();
-      const snapshot = this.snapshot;
-      if (!snapshot) return;
-      if (await this.dropRemovedOutput()) return;
-      await setOutputMuted(snapshot.outputMuted, snapshot.linuxSink);
-      this.snapshot = null;
-      log.info('restored all voice input owners', { muted: snapshot.outputMuted });
+      await this.releaseOutput();
     });
+  }
+
+  private async releaseOutput(): Promise<void> {
+    if (this.shared) {
+      const shared = this.shared;
+      try {
+        await shared.set(false);
+      } catch (error) {
+        if (error instanceof WindowsMuteError) throw error;
+        throw new Error('DESKTOP_HOST_MUTE_UNAVAILABLE');
+      }
+      this.shared = undefined;
+      return;
+    }
+    const snapshot = this.snapshot;
+    if (!snapshot || (await this.dropRemovedOutput())) return;
+    await setOutputMuted(snapshot.outputMuted, snapshot.linuxSink);
+    this.snapshot = null;
+    log.info('restored after voice input', { muted: snapshot.outputMuted });
   }
 
   private async dropRemovedOutput(): Promise<boolean> {
@@ -114,15 +183,33 @@ export class SystemAudioMuteGuard {
   private enqueue(job: () => Promise<void>): Promise<void> {
     const next = this.tail.then(job, job);
     this.tail = next.catch((error) => {
-      log.warn('system audio mute job failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      if (hasWindowsMuteDiagnostic(error)) return;
+      const code = error instanceof Error && error.message === 'DESKTOP_HOST_MUTE_UNAVAILABLE'
+        ? 'DESKTOP_HOST_MUTE_UNAVAILABLE'
+        : 'SYSTEM_AUDIO_UNAVAILABLE';
+      log.warn('system audio mute job failed', { error: code });
     });
     return next;
   }
 }
 
-export const systemAudioMuteGuard = new SystemAudioMuteGuard();
+let resolveWindowsInput: (() => Promise<string>) | undefined;
+
+export function bindWindowsMuteHelper(resolveBinary: () => Promise<string>): void {
+  resolveWindowsInput ??= resolveBinary;
+}
+
+export const systemAudioMuteGuard = new SystemAudioMuteGuard(async () => {
+  if (!resolveWindowsInput) throw new WindowsMuteHelperMissing();
+  let binary: string;
+  try {
+    binary = await resolveWindowsInput();
+  } catch {
+    reportWindowsMuteFailure('launch', 'START_FAILED');
+    throw new WindowsMuteHelperMissing();
+  }
+  return new WindowsHostMute(() => binary, undefined, reportWindowsMuteFailure);
+});
 
 async function muteOutputAndReadSnapshot(record: (snapshot: AudioSnapshot) => void): Promise<void> {
   if (process.platform === 'darwin') {
@@ -141,28 +228,19 @@ async function muteOutputAndReadSnapshot(record: (snapshot: AudioSnapshot) => vo
     if (!outputMuted) await setLinuxSinkMuted(linuxSink, true);
     return;
   }
-
-  const outputMuted = await readOutputMuted();
-  record({ outputMuted });
-  if (!outputMuted) {
-    await setOutputMuted(true);
-  }
-}
-
-async function readOutputMuted(): Promise<boolean> {
-  if (process.platform === 'darwin') {
-    const out = await runOsascript(['output muted of (get volume settings)']);
-    return out.trim() === 'true';
-  }
   if (process.platform === 'win32') {
-    const l = await loadLoudness();
-    if (!l) throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
-    return l.getMuted();
+    const outputMuted = await runWindowsFallback('fallback_apply', muteSystemOutputAndReadPrevious);
+    record({ outputMuted });
+    return;
   }
-  return false;
+  record({ outputMuted: false });
 }
 
-async function setOutputMuted(muted: boolean, linuxSink?: LinuxSink): Promise<void> {
+async function setOutputMuted(
+  muted: boolean,
+  linuxSink?: LinuxSink,
+  stage: 'fallback_apply' | 'fallback_restore' = 'fallback_restore',
+): Promise<void> {
   if (process.platform === 'linux') {
     if (!linuxSink) throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
     await setLinuxSinkMuted(linuxSink, muted);
@@ -175,9 +253,7 @@ async function setOutputMuted(muted: boolean, linuxSink?: LinuxSink): Promise<vo
     return;
   }
   if (process.platform === 'win32') {
-    const l = await loadLoudness();
-    if (!l) throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
-    await l.setMuted(muted);
+    await runWindowsFallback(stage, () => setSystemOutputMuted(muted));
     return;
   }
 }

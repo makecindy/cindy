@@ -37,7 +37,7 @@ export function hostMemoryManagerPorts({ userDataDir, ownerId, generation, readE
     readEnabled,
     sqliteFactory,
     logger: LOGGER.child('maker-memory'),
-    botMemoryDir: (botId, ownerRoot) => botProfileMemoryDir(ownerRoot, botId),
+    botMemoryDir: botProfileMemoryDir,
     isProjectlessScope: isDialogueWorkdir,
     projectMemoryDir: (scopeKey, ownerRoot) => teammateProjectMemoryStorageDir(scopeKey, ownerRoot),
     isOneShotRouteDisabled: review?.isOneShotRouteDisabled ?? (async () => true),

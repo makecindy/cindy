@@ -14,10 +14,12 @@ export function usePrevUserMessageInView({
   scrollRef,
   userMessageIds,
   resetKey,
+  enabled = true,
 }: {
   scrollRef: ScrollRef;
-  userMessageIds: string[];
+  userMessageIds: readonly string[];
   resetKey?: string;
+  enabled?: boolean;
 }): {
   displayId: string | null;
   suppressAfterClick: () => void;
@@ -30,8 +32,10 @@ export function usePrevUserMessageInView({
   const rafRef = useRef<number | null>(null);
   const idleTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef<number>(0);
-  const idsRef = useRef<string[]>(userMessageIds);
+  const idsRef = useRef(userMessageIds);
   idsRef.current = userMessageIds;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   useEffect(() => {
     setComputedId(null);
@@ -44,28 +48,14 @@ export function usePrevUserMessageInView({
   const compute = useCallback(() => {
     rafRef.current = null;
     const root = scrollRef.current;
-    if (!root) return;
+    if (!root || !enabledRef.current) return;
     const ids = idsRef.current;
     if (ids.length === 0) {
       setComputedId(null);
       return;
     }
-    const containerRect = root.getBoundingClientRect();
-    const threshold = containerRect.top + TOP_FUDGE_PX;
-
-    let target: string | null = null;
-    for (let i = ids.length - 1; i >= 0; i--) {
-      const id = ids[i];
-      const el = root.querySelector(
-        `[data-user-msg-id="${CSS.escape(id)}"]`,
-      ) as HTMLElement | null;
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      if (rect.bottom < threshold) {
-        target = id;
-        break;
-      }
-    }
+    const threshold = root.getBoundingClientRect().top + TOP_FUDGE_PX;
+    const target = findPrevUserMessageId(root, ids, threshold);
     setComputedId((cur) => (cur === target ? cur : target));
   }, [scrollRef]);
 
@@ -82,6 +72,7 @@ export function usePrevUserMessageInView({
   }, []);
 
   const onScroll = useCallback(() => {
+    if (!enabledRef.current) return;
     const root = scrollRef.current;
     if (root) {
       const cur = root.scrollTop;
@@ -100,10 +91,12 @@ export function usePrevUserMessageInView({
   }, [compute, resetIdleTimer, scrollRef]);
 
   const onUserInput = useCallback(() => {
+    if (!enabledRef.current) return;
     setSuppressed((cur) => (cur ? false : cur));
   }, []);
 
   useEffect(() => {
+    if (!enabled) return;
     const root = scrollRef.current;
     if (!root) return;
 
@@ -130,21 +123,53 @@ export function usePrevUserMessageInView({
         idleTimerRef.current = null;
       }
     };
-  }, [scrollRef, onScroll, onUserInput]);
+  }, [scrollRef, onScroll, onUserInput, enabled]);
 
-  useNavigationKeyListener(onUserInput);
+  useNavigationKeyListener(onUserInput, enabled);
 
   useEffect(() => {
+    if (!enabled) return;
     if (rafRef.current === null) {
       rafRef.current = requestAnimationFrame(compute);
     }
-  }, [userMessageIds, compute]);
+  }, [userMessageIds, compute, enabled]);
 
   const suppressAfterClick = useCallback(() => {
     setSuppressed(true);
   }, []);
 
-  const displayId =
-    suppressed || idleHidden || scrollingDown ? null : computedId;
+  const displayId = !enabled || suppressed || idleHidden || scrollingDown ? null : computedId;
   return { displayId, suppressAfterClick };
+}
+
+function findPrevUserMessageId(
+  root: HTMLDivElement,
+  userMessageIds: readonly string[],
+  threshold: number,
+): string | null {
+  let low = 0;
+  let high = userMessageIds.length - 1;
+  let targetIndex = -1;
+  let targetMounted = false;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const rect = getUserMessageRect(root, userMessageIds[mid]);
+    if (!rect || rect.bottom < threshold) {
+      targetIndex = mid;
+      targetMounted = !!rect;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  if (targetMounted) return userMessageIds[targetIndex];
+  for (let index = targetIndex - 1; index >= 0; index -= 1) {
+    const rect = getUserMessageRect(root, userMessageIds[index]);
+    if (rect && rect.bottom < threshold) return userMessageIds[index];
+  }
+  return null;
+}
+
+function getUserMessageRect(root: HTMLDivElement, id: string): DOMRect | null {
+  return root.querySelector(`[data-user-msg-id="${CSS.escape(id)}"]`)?.getBoundingClientRect() ?? null;
 }

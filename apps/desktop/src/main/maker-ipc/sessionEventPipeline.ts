@@ -3,7 +3,7 @@ import { beginLocalCapacityBooking } from '../usage/subscriptionCapacityQuota.js
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import { observePluginEngineEvent } from '../maker-host/claude-session-background-activity.js';
 import { observeBotLearningEvent } from './botLearningFeedback.js';
-import { projectQuietScheduledOutput } from '../scheduler-host/silent-output.js';
+import { projectQuietScheduledOutput, projectScheduledGroupOutput } from '../scheduler-host/silent-output.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 import { prepareSessionEvent, type PrepareSessionEventDeps } from './sessionEventPreparation.js';
 import {
@@ -41,6 +41,18 @@ export type SessionEventDependencies = PrepareSessionEventDeps &
   };
 
 export function handleSessionEvent(
+  deps: SessionEventDependencies,
+  session: Session,
+  event: AgentEvent,
+  admitUsage?: () => boolean,
+  observeUnbilledUsage?: () => void,
+): void {
+  const handle = (projected: AgentEvent) => handleProjectedEvent(deps, session, projected, admitUsage, observeUnbilledUsage);
+  const projected = projectScheduledGroupOutput(event, handle);
+  if (projected) handle(projected);
+}
+
+function handleProjectedEvent(
   deps: SessionEventDependencies,
   session: Session,
   event: AgentEvent,

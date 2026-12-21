@@ -28,8 +28,17 @@ const fakeSqliteClient = {
 
 const terminalMethods = new Set(['all', 'get', 'run', 'values', 'execute', 'then', 'catch', 'finally']);
 
+const checkedViewClients = new WeakMap<object, DbClient>();
+
 export function drizzleForWrite(client: DbClient, preSend?: () => void): DbClient['drizzle'] {
-  return preSend && client.drizzleWithPreSend ? client.drizzleWithPreSend(preSend) : client.drizzle;
+  if (!preSend || !client.drizzleWithPreSend) return client.drizzle;
+  const view = client.drizzleWithPreSend(preSend);
+  checkedViewClients.set(view, client);
+  return view;
+}
+
+export function isDrizzleOfClient(client: DbClient, db: DbClient['drizzle']): boolean {
+  return client.drizzle === db || checkedViewClients.get(db) === client;
 }
 
 export function createDrizzleProxy(transport: QueryTransport | (() => QueryTransport)) {

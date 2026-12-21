@@ -23,6 +23,16 @@ describe('liveTaskPriorityRank', () => {
 });
 
 describe('task inbox lifecycle', () => {
+  it('lists a handled IM conversation under done until new activity, with no lifecycle change', () => {
+    const row = { status: 'active', imInboxBound: true, lastActivityAt: new Date(1).toISOString(), inboxHandledAt: new Date(2).toISOString() };
+    const signals = { running: false, waiting: false };
+    expect(taskInboxSection(row, signals, 3)).toBe('archived');
+    expect(taskInboxSection({ ...row, lastActivityAt: new Date(3).toISOString() }, signals, 3)).toBe('inbox');
+    expect(taskInboxSection({ ...row, imInboxBound: undefined }, signals, 3)).toBe('inbox');
+    expect(taskInboxSection({ ...row, inboxHandledAt: undefined }, signals, 3)).toBe('inbox');
+    expect(taskInboxSection(row, { ...signals, waiting: true }, 3)).toBe('inbox');
+    expect(taskInboxSection(row, { ...signals, running: true }, 3)).toBe('working');
+  });
   const now = Date.parse('2026-11-12T08:00:00Z');
   const task = { status: 'active', snoozedAt: new Date(now).toISOString(), snoozedUntil: new Date(now + 3600000).toISOString() };
   const idle = { running: false, waiting: false };
@@ -129,4 +139,17 @@ it('keeps muted-project tasks out of Pending while preserving Working, Waiting, 
   expect(taskInboxSection({}, { ...muted, running: true, waiting: true }, now)).toBe('inbox');
   expect(taskInboxSection({ snoozedUntil: new Date(now + 1000).toISOString() }, muted, now)).toBe('snoozed');
   expect(taskInboxSection({ status: 'archived' }, muted, now)).toBe('archived');
+});
+
+it('keeps a silently completed task out of Pending from its persisted last-turn policy once live activity is gone', () => {
+  const now = Date.parse('2026-12-17T03:00:00Z');
+  const idle = { running: false, waiting: false };
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, idle, now)).toBeNull();
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, { ...idle, unread: true }, now)).toBeNull();
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, { ...idle, turnInboxPolicy: 'notify', unread: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, { ...idle, waiting: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'silent' }, { ...idle, running: true }, now)).toBe('working');
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'notify' }, { ...idle, projectMuted: true, unread: true }, now)).toBe('inbox');
+  expect(taskInboxSection({ lastTurnInboxPolicy: null }, idle, now)).toBe('inbox');
+  expect(taskInboxSection({ lastTurnInboxPolicy: 'bogus' as never }, idle, now)).toBe('inbox');
 });

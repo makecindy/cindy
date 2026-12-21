@@ -14,7 +14,7 @@ import {
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { registerEmbeddedGhostSessionFocus } from '../cindy-brain/sessionFocusIpc';
-import { createHostIpcProxy, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
+import { createHostIpcProxy, DESKTOP_MAIN_PROCESS_CHANNELS, registerHostIpcProxies, type HostIpcOwnerView } from '../host-ipc-proxy';
 import { buildScheduleInput, type ScheduleFormState } from '../../renderer/features/scheduler/lib/scheduleFormLogic';
 import { mapIpcErrorToI18nKey } from '../../shared/ipcError';
 import { isUnknownRunNowOutcome } from '../../renderer/features/scheduler/lib/runNowOutcome';
@@ -111,6 +111,19 @@ it('refuses a delayed local queue move before forwarding into a different accoun
     expect(host.ipc.map(call => call.body.args)).toEqual([['task', 'b', 0]]);
     expect(accounts[0].prepare('SELECT item FROM queue ORDER BY pos').pluck().all()).toEqual(['b', 'a']);
   } finally { for (const db of accounts) db.close(); }
+});
+
+it('forwards a queue merge only for its original account generation', async () => {
+  const { host, proxy } = fakeHost();
+  const client = proxy();
+  const entry = findHostIpcEntry('maker:input:merge')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const args = ['task', ['a', 'b'], undefined];
+  await expect(client.invoke(entry, [...args, { dataOwnerId: 'owner-1', ownerGeneration: 2 }])).rejects.toThrow(/OWNER_CHANGED/);
+  expect(host.ipc).toHaveLength(0);
+  host.replies.push(() => ({ status: 200, body: { ok: true, result: {} } }));
+  await client.invoke(entry, [...args, { dataOwnerId: 'owner-1', ownerGeneration: 1 }]);
+  expect(host.ipc.map(call => call.body.args)).toEqual([['task', ['a', 'b']]]);
 });
 
 const NULLABLE_ENTRY: HostIpcEntry = {
@@ -302,6 +315,49 @@ describe('host IPC proxy', () => {
       args: [{ cleared: null, value: 'x' }],
       owner: { dataOwnerId: 'owner-1', ownerGeneration: 1 },
     });
+  });
+
+  it('reads the legacy schedule sidebar when the Host lacks the precheck contract', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:list-sidebar-index-runs')!;
+    const { host, proxy } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    const result = { runs: [], inflightRunIds: [], inflightPolicies: [] };
+    host.replies.push(() => ({ status: 200, body: { ok: true, result } }));
+    await expect(proxy().invoke(legacy, [])).resolves.toEqual(result);
+    expect(host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+  });
+
+  it('does not send a Pi pre-run hook to a Host that only offers the original contract', async () => {
+    const legacy = findHostIpcEntry('maker:schedule:generate-pre-run-hook')!;
+    const { host, proxy } = fakeHost();
+    host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(proxy().invoke(legacy, [{ description: 'check the build', agentKind: 'pi' }]))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(host.ipc).toHaveLength(0);
+  });
+
+  it('routes draft companion creation to local-db:bots:create:v2 with document lifetime while keeping ordinary create direct', async () => {
+    const legacy = findHostIpcEntry('local-db:bots:create')!;
+    const extended = findHostIpcEntry('local-db:bots:create:v2')!;
+    expect(extended.nativeOnly).toBe(true);
+    expect(extended.documentScope).toBe('connection');
+
+    const old = fakeHost();
+    old.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    await expect(old.proxy().invoke(legacy, [{ name: 'Draft', creationDraftToken: 'tok-1' }]))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(old.host.ipc).toHaveLength(0);
+
+    old.host.replies.push(() => ({ status: 200, body: { ok: true, result: { id: 'plain-bot' } } }));
+    await expect(old.proxy().invoke(legacy, [{ name: 'Plain' }])).resolves.toEqual({ id: 'plain-bot' });
+    expect(old.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(legacy));
+
+    const current = fakeHost();
+    current.host.offered.set(legacy.channel, hostIpcFingerprint(legacy));
+    current.host.offered.set(extended.channel, hostIpcFingerprint(extended));
+    await expect(current.proxy().invoke(legacy, [{ name: 'Draft', creationDraftToken: 'tok-1' }]))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(current.host.ipc).toHaveLength(0);
   });
 
   it('negotiates group delivery before sending a schedule write and never drops the field on an old Host', async () => {
@@ -693,7 +749,9 @@ describe('client-mode registration', () => {
   it('admits the sender with the embedded check before any Host request', async () => {
     const { host, proxy } = fakeHost();
     expect(registerHostIpcProxies({ ipcMain, proxy: proxy(), admit: { 'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent, 'trusted-main-window-main-frame': assertTrustedAppRendererEvent } }))
-      .toEqual(HOST_IPC_ENTRIES.map((entry) => entry.channel));
+      .toEqual(HOST_IPC_ENTRIES.map((entry) => entry.channel).filter(channel => !DESKTOP_MAIN_PROCESS_CHANNELS.has(channel)));
+    expect(DESKTOP_MAIN_PROCESS_CHANNELS).toEqual(new Set(['device-link:settings-observation']));
+    expect(handlers.has('device-link:settings-observation')).toBe(false);
     const handler = handlers.get(ENTRY.channel)!;
     for (const kind of ['external', 'child'] as const) {
       await expect(Promise.resolve().then(() => handler(event(kind), 'parent'))).rejects.toThrow('[PERMISSION_DENIED]');

@@ -152,6 +152,10 @@ fn default_height() -> u32 {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum HostCommand {
+    VideoStats {
+        id: String,
+        lease: String,
+    },
     Ping {
         id: String,
     },
@@ -163,6 +167,8 @@ pub enum HostCommand {
         sdp: String,
         #[serde(rename = "iceServers", default)]
         ice_servers: Vec<IceServerConfig>,
+        #[serde(rename = "relayOnly", default)]
+        relay_only: bool,
         #[serde(default)]
         settings: VideoSettings,
         #[serde(rename = "cursorOverlay", default)]
@@ -254,6 +260,11 @@ pub enum HostEvent {
         error: Option<String>,
     },
     Input {
+        lease: String,
+        sequence: i64,
+        events: Vec<Value>,
+    },
+    PointerMove {
         lease: String,
         sequence: i64,
         events: Vec<Value>,

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 import { act, cleanup, fireEvent, render, screen, waitFor, type RenderResult } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const mockUpdate = vi.fn();
@@ -287,6 +288,21 @@ describe('ContextWindowBudgetChip', () => {
     expect(await screen.findByText('ccAgent.contextRingPanel.remoteModelSettings')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'ccAgent.contextRingPanel.modelSettings' })).toBeNull();
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('never asks a shared-task host or this computer for the task window bounds', async () => {
+    const invoke = vi.mocked(window.electronAPI.deviceLink.invoke).mockResolvedValue(boundsView());
+    const local = vi.mocked(window.electronAPI.maker.getSessionContextWindowBounds);
+    renderChip({ providerId: 'xd', deviceId: sharedTaskHostPeer('shared-task', 'host-device') });
+    fireEvent.click(document.querySelector('[data-context-window-budget-chip]')!);
+    expandWindowOptions();
+    await act(async () => {});
+    expect(invoke).not.toHaveBeenCalled();
+    expect(local).not.toHaveBeenCalled();
+    cleanup();
+    renderChip({ providerId: 'xd', deviceId: 'remote-device' });
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledWith('remote-device', 'maker:get-context-window-bounds', [SESSION_ID, expect.anything()]);
   });
 
   it('renders the catalog default window when no budget is saved', () => {

@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, isPluginEngineKind, makerToDbAgentKind } from '../../shared/agentKindConversion.js';
-import type { ModelGroupAgentKind, ModelGroupSessionBindingView } from '../../shared/modelGroups.js';
+import type { ModelGroupAgentKind, ModelGroupSessionListBindingView } from '../../shared/modelGroups.js';
 import {
   parseScheduledModelBaseline,
   type ScheduledBaselinePermissionMode,
@@ -26,7 +26,7 @@ export interface SessionRuntimeProjectionPorts {
   projectModelGroupBinding?: (
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
-  ) => ModelGroupSessionBindingView | null | undefined;
+  ) => ModelGroupSessionListBindingView | undefined;
 }
 
 export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPorts) {
@@ -55,7 +55,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
       });
       broadcastSessionPatched(
         sessionId,
-        binding === undefined ? projected : { ...projected, modelGroupBinding: binding },
+        { ...projected, ...binding },
       );
       return;
     }
@@ -99,12 +99,12 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
             runtimeEffective: null,
             runtimePending: null,
             runtimeBaselineRecoveryPending: false,
-            ...(binding !== undefined ? { modelGroupBinding: binding } : {}),
+            ...binding,
           });
           return;
         }
         if (binding !== undefined) {
-          broadcastSessionPatched(sessionId, { modelGroupBinding: binding });
+          broadcastSessionPatched(sessionId, { ...binding });
         }
         return;
       }
@@ -137,7 +137,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
       {
         ...projected,
         ...(rowRoutePatch ?? {}),
-        ...(binding !== undefined ? { modelGroupBinding: binding } : {}),
+        ...binding,
       },
     );
   };
@@ -188,7 +188,7 @@ export interface SessionRuntimeProjectorPorts {
   projectModelGroupBinding?(
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
-  ): ModelGroupSessionBindingView | null | undefined;
+  ): ModelGroupSessionListBindingView | undefined;
 }
 
 export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPorts): SessionRuntimeProjector {
@@ -206,7 +206,7 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
         model: session.model,
         agentDeviceId: session.agentDeviceId ?? null,
       });
-      return { ...status, ...(binding ? { modelGroupBinding: binding } : {}) };
+      return { ...status, ...binding };
     }
     const projection = baseline ? projectScheduledPreferences(session.id, baseline) : projectSessionRuntimeControl(session.id, {
       agentKind: dbToMakerAgentKind(session.agentKind),
@@ -231,11 +231,12 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
       model: effective ? effective.model : (projection.model ?? session.model),
       agentDeviceId: projectedAgentDeviceId ?? null,
     });
-    return { ...projection, ...status, ...(binding ? { modelGroupBinding: binding } : {}) };
+    return { ...projection, ...status, ...binding };
   };
 }
 
 export interface SessionRuntimeCleanupPorts {
+  cancelDeferredQuietArchive(sessionId: string): void;
   forgetPendingModelSelection?: (sessionId: string) => void;
   cancelPendingRemoteStart(sessionId: string): void;
   cancelWorktreeProvisioning?(sessionId: string): void;
@@ -248,6 +249,7 @@ export interface SessionRuntimeCleanupPorts {
 export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): (sessionId: string) => void {
   const { cancelPendingRemoteStart, broadcastSessionRuntimeProjection, log } = ports;
   return (sessionId) => {
+    ports.cancelDeferredQuietArchive(sessionId);
     cancelPendingRemoteStart(sessionId);
     ports.cancelWorktreeProvisioning?.(sessionId);
     ports.discardWorkingDirectoryRecovery(sessionId);
@@ -268,8 +270,9 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
 }
 export function createUpdateScheduledPreference(ports: {
   broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
+  onBaselineCleared?: (sessionId: string, baseline: ScheduledModelBaseline) => Promise<void>;
 }) {
-  const { broadcastSessionRuntimeProjection } = ports;
+  const { broadcastSessionRuntimeProjection, onBaselineCleared } = ports;
   const updateScheduledPreference = async (
     sessionId: string,
     patch: ScheduledModelPreferencePatch | null,
@@ -286,6 +289,9 @@ export function createUpdateScheduledPreference(ports: {
     }).where(and(eq(sessions.id, sessionId), eq(sessions.scheduledModelBaseline, row.baseline!)))
       .returning({ id: sessions.id });
     if (!updated.length) return false;
+    if (patch === null) {
+      await onBaselineCleared?.(sessionId, baseline);
+    }
     await broadcastSessionRuntimeProjection(
       sessionId,
       undefined,
@@ -314,6 +320,7 @@ export function createRetireScheduledBaseline(ports: {
     setPermissionMode(mode: ScheduledBaselinePermissionMode): Promise<unknown>;
   } | null | undefined;
   closeSession: (sessionId: string) => Promise<unknown>;
+  onBaselineCleared?: (sessionId: string, baseline: ScheduledModelBaseline) => Promise<void>;
 }) {
   return async (
     sessionId: string,
@@ -327,7 +334,8 @@ export function createRetireScheduledBaseline(ports: {
       permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!current || current.baseline !== expectedBaseline) return false;
-    const savedMode = parseScheduledModelBaseline(expectedBaseline)?.permissionMode;
+    const savedBaseline = parseScheduledModelBaseline(expectedBaseline);
+    const savedMode = savedBaseline?.permissionMode;
     const nextPermissionMode = savedMode === undefined ? undefined : await ports.resolvePermissionMode(target, savedMode);
     if (!sessionRuntimeControlOwnerEpochMatches(owner)) return false;
     const updated = await db.update(sessions).set({
@@ -341,6 +349,9 @@ export function createRetireScheduledBaseline(ports: {
       eq(sessions.scheduledModelBaseline, expectedBaseline),
     )).returning({ id: sessions.id });
     if (!updated.length) return false;
+    if (savedBaseline) {
+      await ports.onBaselineCleared?.(sessionId, savedBaseline);
+    }
     if (nextPermissionMode) {
       const live = ports.getLiveSession?.(sessionId);
       if (live && live.stablePermissionModeState?.mode !== nextPermissionMode) {

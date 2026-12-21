@@ -17,6 +17,7 @@ import {
 } from '../VolcengineSaucAsrProvider.js';
 import { volcengineSaucLanguageCode } from '../language.js';
 import { mergeRecoveredTranscript } from '../transcriptMerge.js';
+import { isVoiceInputStartRateLimited } from '../voiceInputStartError.js';
 
 describe('VolcengineSaucAsrProvider protocol helpers', () => {
   it('projects snapshot timestamps and definite flags without treating partials as final', () => {
@@ -922,6 +923,59 @@ describe('VolcengineSaucAsrProvider protocol helpers', () => {
       await waitFor(() => events.some((e) => e.type === 'stable' && e.text === '前文。续文。'));
     } finally {
       await provider?.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('tags managed WebSocket HTTP 429 handshake rejections as RATE_LIMITED while leaving direct BYOK 429 unstructured', async () => {
+    const server = new WebSocketServer({
+      host: '127.0.0.1',
+      port: 0,
+      verifyClient(_info, done) {
+        done(false, 429, 'Too Many Requests');
+      },
+    });
+    try {
+      await waitFor(() => server.address() !== null);
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected local test server address.');
+      const wsUrl = `ws://127.0.0.1:${address.port}/asr`;
+
+      const managed = new VolcengineSaucAsrProvider({
+        connectionProvider: async () => ({
+          websocketUrl: wsUrl,
+          authorizationToken: 'managed-ticket',
+        }),
+        resourceId: 'volc.test',
+        connectTimeoutMs: 2_000,
+      });
+      let managedError: unknown;
+      try {
+        await managed.start();
+      } catch (error) {
+        managedError = error;
+      } finally {
+        await managed.stop();
+      }
+      expect(isVoiceInputStartRateLimited(managedError)).toBe(true);
+
+      const direct = new VolcengineSaucAsrProvider({
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        endpointPath: '/asr',
+        proxyApiKey: 'direct-key',
+        resourceId: 'volc.test',
+        connectTimeoutMs: 2_000,
+      });
+      let directError: unknown;
+      try {
+        await direct.start();
+      } catch (error) {
+        directError = error;
+      } finally {
+        await direct.stop();
+      }
+      expect(isVoiceInputStartRateLimited(directError)).toBe(false);
+    } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

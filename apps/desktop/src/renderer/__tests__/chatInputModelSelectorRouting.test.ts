@@ -304,7 +304,7 @@ describe('ChatInput model source switching wiring', () => {
     expect(guard.slice(confirmPath)).toContain('return targetContextWindow ?? true;');
   });
 
-  it('lets a disconnected session or unavailable draft explicitly reselect the highlighted provider', () => {
+  it('lets a moved Codex account, disconnected session or unavailable draft reselect the highlighted provider', () => {
     const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
     expect(selectorStart).toBeGreaterThanOrEqual(0);
 
@@ -314,7 +314,8 @@ describe('ChatInput model source switching wiring', () => {
     const selectorBlock = chatInputSource.slice(selectorStart, selectorEnd + 2);
 
     expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
-    expect(selectorBlock).toContain("reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}");
+    expect(selectorBlock).toContain("reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}");
+    expect(chatInputSource).toContain('isMovedCodexSubscriptionAccount(activeProviderId, taskAccount)');
   });
 
   it('routes unknown target-window failures through the provider-aware settings action', () => {
@@ -502,8 +503,8 @@ describe('ChatInput model source switching wiring', () => {
       selectorStart,
       chatInputSource.indexOf('/>', selectorStart) + 2,
     );
-    expect(selectorBlock).toContain(
-      '!sessionId && unifiedPanelActive && onUnifiedDraftSelect\n                        ? handleUnifiedDraftSelect',
+    expect(selectorBlock.replace(/\s+/g, ' ')).toContain(
+      'onUnifiedSelect={ !sessionId && unifiedPanelActive && onUnifiedDraftSelect ? handleUnifiedDraftSelect : undefined }',
     );
   });
 

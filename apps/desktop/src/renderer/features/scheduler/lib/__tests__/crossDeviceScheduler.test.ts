@@ -142,6 +142,15 @@ describe('schedulerTransport', () => {
     expect(localScheduleApi.listRuns).toHaveBeenCalledWith('s2', 20);
   });
 
+  it('sends an explicit clear across JSON when moving a model back to its automation host', async () => {
+    await updateScheduleOnDevice('dev-a', 'rs2', {
+      model: 'same-model', modelAgentDeviceId: '', agentDeviceId: undefined,
+    });
+    expect(JSON.parse(JSON.stringify(invoke.mock.calls[0]))).toEqual([
+      'dev-a', 'maker:schedule:update', ['rs2', { model: 'same-model', modelAgentDeviceId: '', agentDeviceId: null }],
+    ]);
+  });
+
   it('routes remote calls over deviceLink.invoke with summaryOnly and full CRUD channels', async () => {
     invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:schedule:list') return [{ id: 'rs1' }];

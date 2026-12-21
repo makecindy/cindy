@@ -92,7 +92,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
   const [toolsOverflow, setToolsOverflow] = useState(false);
   const [hostWidth, setHostWidth] = useState(width);
   useEffect(() => { setToolsExpanded(false); setPermissionsExpanded(false); }, [p.row.key]);
-  const { visible: keyboardVisible } = useMobileKeyboardState();
+  const { visible: keyboardVisible } = useMobileKeyboardState(p.screenFocused);
   const uri = p.row.item.display.avatar?.value;
   const showActions = !p.settingsOpen && model.canUseTasks && !keyboardVisible;
   const note = (value: string, id?: string) => (

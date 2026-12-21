@@ -2,6 +2,7 @@ import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, Result
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../../../desktop/src/main/plugin-market/ipcError.js';
 import type { HostPluginMarketReads } from '../plugins/plugin-market-reads.js';
+import type { CachedServerIconOperation } from '../assembly/plugin-market-icon-ports.js';
 
 import type { createHostOfficialModelPages } from '../plugins/official-model-pages.js';
 import type { OfficialModelPluginPage } from '../../../desktop/src/shared/pluginMarket.js';
@@ -13,9 +14,10 @@ export interface PluginMarketIpcDeps {
     owner: () => { dataOwnerId: string | null; ownerGeneration: number };
     isBoundaryPending: () => boolean;
   };
+  readonly cachedServerIcon?: CachedServerIconOperation;
 }
 
-export function pluginMarketIpcBindings({ pluginMarket }: PluginMarketIpcDeps): Record<string, HostIpcBinding> {
+export function pluginMarketIpcBindings({ pluginMarket, cachedServerIcon }: PluginMarketIpcDeps): Record<string, HostIpcBinding> {
   const assertCaller = (ctx: HostIpcHandlerContext): void => {
     const current = pluginMarket.owner();
     if (pluginMarket.isBoundaryPending() || current.dataOwnerId !== ctx.owner.dataOwnerId
@@ -32,6 +34,11 @@ export function pluginMarketIpcBindings({ pluginMarket }: PluginMarketIpcDeps): 
     }
   };
   return {
+    'plugin-market:cached-server-icon': read((args, ctx) => {
+      const operation = cachedServerIcon?.(ctx);
+      if (!operation) throw createIpcError('PRECONDITION_FAILED', 'Icon cache unavailable');
+      return operation(args);
+    }),
     'plugin-market:official-model-plugins': read(([cursor], ctx) => {
       if (cursor === '') throw createIpcError('INVALID_PARAMS', 'Invalid Plugin catalog cursor');
       return pluginMarket.pages.invoke(ctx, false, (cursor ?? null) as string | null);

@@ -1,11 +1,20 @@
+import type { Effort } from '../../types/common.js';
+
+export interface AcpByokModelEffort {
+  read(): { efforts: readonly Effort[]; effort: Effort | null };
+  set(effort: Effort): boolean;
+}
+
 export interface AcpTransportClosed {
   reason: 'peer-exited' | 'closed-by-client' | 'protocol-error';
   detail?: string;
   hostStopReason?: 'plugin-update' | 'byok-model-relay-revoked';
+  byokBindingRemoved?: true;
   startupFailure?: 'shared-service-timeout';
 }
 
 export interface AcpLineTransport {
+  byokModelEffort?: AcpByokModelEffort;
   write(line: string): void;
   onLine(listener: (line: string) => void): () => void;
   onClose(listener: (info: AcpTransportClosed) => void): () => void;

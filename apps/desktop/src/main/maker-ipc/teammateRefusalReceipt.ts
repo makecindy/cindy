@@ -18,6 +18,10 @@ export function beginTeammateTaskCreation(childId: string): () => void {
   };
 }
 
+export function waitForPendingTeammateTaskCreation(childId: string): Promise<void> | undefined {
+  return pendingCreations.get(childId);
+}
+
 async function refusalReceiptRecipient(
   db: Pick<DbClient, 'queryOne'>, root: string, childId: string,
 ): Promise<string | null> {

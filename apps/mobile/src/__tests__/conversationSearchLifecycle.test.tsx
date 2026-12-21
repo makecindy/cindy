@@ -132,7 +132,131 @@ it('propagates a changed source before the executing device ranks and limits mat
   })));
   await act(() => vi.advanceTimersByTimeAsync(250));
   expect(search.results.map(result => result.session.id)).toEqual(['page']);
+  expect(search.results[0]?.session.pluginSession).toEqual({ instanceId: 'editor', name: 'Editor' });
+  expect(search.results[0]?.subtitle).toContain('Editor');
   expect(invoke.mock.calls.at(-1)?.[2][0].filters.pluginSource).toEqual(['editor']);
+});
+
+describe('mobile search keeps the previous page while typing', () => {
+  const ids = () => search.results.map((result) => result.session.id);
+  const settleDebounce = () => act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  function hits(...keys: string[]): ConversationSearchResponse {
+    const match = page.results[0]!;
+    return { ...page, results: keys.map((key) => ({ ...match, session: { ...match.session, id: key } })) };
+  }
+  function deferSearch() {
+    const replies: { query: string; resolve: (value: ConversationSearchResponse) => void; reject: (reason?: unknown) => void }[] = [];
+    vi.mocked(searchConversationsAcrossDevices).mockImplementation((_origins, request) => new Promise<ConversationSearchResponse>((resolve, reject) => {
+      replies.push({ query: request.query, resolve, reject });
+    }));
+    return replies;
+  }
+  async function typeAndAnswer(query: string, ...keys: string[]) {
+    const replies = deferSearch();
+    await render();
+    act(() => search.setQuery(query));
+    await settleDebounce();
+    await act(async () => replies[0]!.resolve(hits(...keys)));
+    expect(search.status).toBe('ready');
+    expect(ids()).toEqual(keys);
+    return replies;
+  }
+
+  it('keeps the previous page visible while a longer query is searching and swaps in the new page', async () => {
+    const replies = await typeAndAnswer('ab', 'ab');
+    act(() => search.setQuery('abc'));
+    expect(search.status).toBe('searching');
+    expect(ids()).toEqual(['ab']);
+    expect(shouldReplaceListWithSearchResults(search.query, search.status)).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(249); });
+    expect(replies).toHaveLength(1);
+    expect(ids()).toEqual(['ab']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(replies.map((reply) => reply.query)).toEqual(['ab', 'abc']);
+    expect(ids()).toEqual(['ab']);
+    expect(search.status).toBe('searching');
+    await act(async () => replies[1]!.resolve(hits('abc')));
+    expect(ids()).toEqual(['abc']);
+    expect(search.status).toBe('ready');
+  });
+
+  it('replaces the retained page on every incremental publish without mixing rows of two queries', async () => {
+    vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
+    const replies = new Map<string, (value: ConversationSearchResponse) => void>();
+    invoke.mockImplementation((deviceId: string, _channel: string, args: unknown[]) => new Promise<ConversationSearchResponse>((resolve) => {
+      replies.set(`${(args[0] as ConversationSearchRequest).query}:${deviceId}`, resolve);
+    }));
+    await act(async () => root.render(<Probe origins={[
+      { deviceId: 'mac', deviceName: 'Mac', reachable: true },
+      { deviceId: 'slow', deviceName: 'Slow', reachable: true },
+    ]} />));
+    const answer = (key: string, ...keys: string[]) => act(async () => replies.get(key)!(hits(...keys)));
+    act(() => search.setQuery('ab'));
+    await settleDebounce();
+    await answer('ab:mac', 'ab-mac');
+    await answer('ab:slow', 'ab-slow');
+    expect(ids()).toEqual(['ab-mac', 'ab-slow']);
+    expect(search.status).toBe('ready');
+
+    act(() => search.setQuery('abc'));
+    expect(ids()).toEqual(['ab-mac', 'ab-slow']);
+    expect(search.status).toBe('searching');
+    await settleDebounce();
+    expect(ids()).toEqual(['ab-mac', 'ab-slow']);
+    await answer('abc:mac', 'abc-mac');
+    expect(ids()).toEqual(['abc-mac']);
+    expect(search.status).toBe('searching');
+    await answer('abc:slow', 'abc-slow');
+    expect(ids()).toEqual(['abc-mac', 'abc-slow']);
+    expect(search.status).toBe('ready');
+  });
+
+  it('keeps the page of the current text when the typed query is replaced back and drops the replaced reply', async () => {
+    const replies = await typeAndAnswer('ab', 'ab');
+    act(() => search.setQuery('abc'));
+    await settleDebounce();
+    expect(replies.map((reply) => reply.query)).toEqual(['ab', 'abc']);
+    expect(ids()).toEqual(['ab']);
+    act(() => search.setQuery('ab'));
+    expect(ids()).toEqual(['ab']);
+    expect(search.status).toBe('searching');
+    await act(async () => replies[1]!.resolve(hits('abc')));
+    expect(ids()).toEqual(['ab']);
+    expect(search.status).toBe('searching');
+    await settleDebounce();
+    expect(replies.map((reply) => reply.query)).toEqual(['ab', 'abc', 'ab']);
+    expect(ids()).toEqual(['ab']);
+    await act(async () => replies[2]!.resolve(hits('ab')));
+    expect(ids()).toEqual(['ab']);
+    expect(search.status).toBe('ready');
+  });
+
+  it.each(['has no matches', 'fails'] as const)('clears the previous page when the new query %s', async (outcome) => {
+    const replies = await typeAndAnswer('ab', 'ab');
+    act(() => search.setQuery('abc'));
+    expect(ids()).toEqual(['ab']);
+    await settleDebounce();
+    await act(async () => {
+      if (outcome === 'fails') replies[1]!.reject(new Error('search failed'));
+      else replies[1]!.resolve(hits());
+    });
+    expect(ids()).toEqual([]);
+    expect(search.status).toBe('ready');
+  });
+
+  it('treats a whitespace-only query as emptied and starts the next query from an empty page', async () => {
+    vi.mocked(searchConversationsAcrossDevices).mockResolvedValue(page);
+    await start();
+    expect(ids()).toEqual(['body-match']);
+    act(() => search.setQuery(' \t '));
+    expect(search.status).toBe('idle');
+    expect(ids()).toEqual([]);
+    act(() => search.setQuery('needle again'));
+    expect(search.status).toBe('searching');
+    expect(ids()).toEqual([]);
+    await settleDebounce();
+    expect(ids()).toEqual(['body-match']);
+  });
 });
 
 describe('mobile search scope refresh', () => {
@@ -195,11 +319,11 @@ describe('mobile search scope refresh', () => {
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(search.results.map((result) => result.session.id)).toEqual(['needle']);
     act(() => search.setQuery('latest'));
-    expect(search.results).toEqual([]);
+    expect(search.results.map((result) => result.session.id)).toEqual(['needle']);
     expect(search.status).toBe('searching');
     await act(async () => { releaseQueued(); releaseLate(page); });
     expect(sent).not.toContain('needle:queued');
-    expect(search.results).toEqual([]);
+    expect(search.results.map((result) => result.session.id)).toEqual(['needle']);
     expect(search.status).toBe('searching');
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(search.status).toBe('ready');

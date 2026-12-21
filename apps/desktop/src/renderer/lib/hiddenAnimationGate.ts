@@ -7,6 +7,10 @@ export function getNativeWindowHidden(): boolean | undefined {
   return (window as Window & GateWindow).__xdtHiddenAnimationGateLastHidden;
 }
 
+export function isWindowMinimizedOrHidden(): boolean {
+  return (window as Window & GateWindow).__cindyWindowHidden ?? isWindowHidden();
+}
+
 export function isWindowHidden(): boolean {
   return getNativeWindowHidden() ?? document.documentElement.hasAttribute(HIDDEN_ATTR);
 }
@@ -14,9 +18,10 @@ export function isWindowHidden(): boolean {
 interface GateWindow {
   __xdtHiddenAnimationGateDisposer?: () => void;
   __xdtHiddenAnimationGateLastHidden?: boolean;
+  __cindyWindowHidden?: boolean;
   __xdtHiddenAnimationGatePausedAnims?: Set<GateAnimation>;
   electronAPI?: {
-    onWindowHiddenChange?: (callback: (hidden: boolean) => void) => () => void;
+    onWindowHiddenChange?: (callback: (hidden: boolean, windowHidden?: boolean) => void) => () => void;
   };
 }
 
@@ -176,7 +181,8 @@ export function installHiddenAnimationGate(
   apply();
   target.document.addEventListener('visibilitychange', apply);
 
-  const unsubscribeWindowHidden = target.window.electronAPI?.onWindowHiddenChange?.((hidden) => {
+  const unsubscribeWindowHidden = target.window.electronAPI?.onWindowHiddenChange?.((hidden, physicalHidden = hidden) => {
+    target.window.__cindyWindowHidden = physicalHidden;
     windowHidden = hidden;
     target.window.__xdtHiddenAnimationGateLastHidden = hidden;
     apply();

@@ -39,6 +39,7 @@ export {
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
 export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
+export { GITHUB_READ_ONLY_QUERIES, isReadOnlyGithubQueryArgs } from './agents/shared/project-query.js';
 export {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -85,7 +86,16 @@ export type {
   PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
 export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
-export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
+export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity, AgentMcpSyncResult } from './agents/base-agent.js';
+export {
+  buildAcpMcpFingerprints,
+  buildBridgeMcpFingerprints,
+  canonicalMcpFingerprint,
+  diffMcpFingerprints,
+  extractCodexSessionMcpFingerprints,
+  type BridgeMcpServerDescriptor,
+  type McpFingerprintDiff,
+} from './mcp-hot-mount.js';
 
 export { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
 export * from './session.js';
@@ -111,6 +121,7 @@ export {
   type MemoryStorageMeta,
 } from './memory/storage.js';
 export {
+  findListedMemoryProject,
   resolveMemoryScopeKey,
   __clearMemoryScopeKeyCacheForTests,
   type GitProbe,

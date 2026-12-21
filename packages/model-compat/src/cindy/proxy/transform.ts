@@ -905,6 +905,28 @@ export function replaceToolResultImagesWithNotice(
   return { ...body, messages: nextMessages };
 }
 
+export function replaceResponsesToolResultImagesWithNotice(
+  body: Record<string, unknown>,
+): Record<string, unknown> | null {
+  if (!Array.isArray(body.input)) return null;
+  let changed = false;
+  const input = body.input.map((item: unknown) => {
+    if (!isPlainObject(item)
+      || (item.type !== 'function_call_output' && item.type !== 'custom_tool_call_output')
+      || !Array.isArray(item.output)) return item;
+    let outputChanged = false;
+    const output = item.output.map((part: unknown) => {
+      if (!isPlainObject(part) || (part.type !== 'input_image' && part.type !== 'image_url')) return part;
+      outputChanged = true;
+      return { type: 'input_text', text: TOOL_RESULT_IMAGE_OMITTED_TEXT };
+    });
+    if (!outputChanged) return item;
+    changed = true;
+    return { ...item, output };
+  });
+  return changed ? { ...body, input } : null;
+}
+
 const OVERSIZED_IMAGE_OMITTED_TEXT =
   '[Earlier image omitted to keep this request within the provider size limit. '
   + 'Do not infer its contents; ask the user to resend it if it is needed.]';
@@ -1143,7 +1165,7 @@ export function createActiveStripTransform(opts: {
 const INVALID_ENCRYPTED_CONTENT_RE =
   /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content could not be (?:decrypted|verified|parsed)/i;
 
-const EMPTY_THINKING_RE = /each thinking block must contain thinking/i;
+const EMPTY_THINKING_RE = /each thinking block must contain (?:non-whitespace )?thinking\b/i;
 
 const EMPTY_TEXT_RE = /text content blocks must (?:be non-empty|contain non-whitespace text)/i;
 

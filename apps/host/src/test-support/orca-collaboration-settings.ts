@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { DEFAULT_ORCA_COLLABORATION_SETTINGS } from '@cindy/maker-shared/orca-team';
 import { HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { MAKER_INVOKE } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { makerCollaborationSettingsFamily as family } from '../assembly/maker-collaboration-settings.js';
@@ -26,7 +27,7 @@ export async function checkImportedWorkerLimit(profileDir: string, ownerId: stri
     channel: entry.channel, caller: 'local-api:desktop', body: { owner: requestOwner, args: [] },
     headers: { [HOST_INSTANCE_HEADER]: 'fixture', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) },
   });
-  const defaults = { workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0 };
+  const defaults = { ...DEFAULT_ORCA_COLLABORATION_SETTINGS };
   assert.deepEqual((await get()).body, { ok: true, result: { ...defaults, defaults, customizedKeys: [], isCustomized: false } });
   await promisify(execFile)(process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], process.argv[2])',
     file, JSON.stringify({ workerSoftLimit: 1, workerHardLimit: 1 })]);

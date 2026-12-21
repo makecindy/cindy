@@ -19,6 +19,7 @@ import { SETTINGS_HINT, SettingsBlock, SettingsCard } from '@/components/ui/sett
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { waitForMaintenanceRestartOutcome } from '@/lib/maintenanceRestartOutcome';
 import type {
   WorkspaceMigrationPreview,
   WorkspaceMigrationStatus,
@@ -74,7 +75,14 @@ function badgeMetaForStatus(status: WorkspaceMigrationStatus): {
   Icon: LucideIcon;
   textClass: string;
 } {
-  if (status.phase === 'completed' && (status.currentTarget || !status.workspaceAvailable)) {
+  const cancelledWithAvailableTarget =
+    status.phase === 'cancelled' &&
+    Boolean(status.currentTarget) &&
+    status.workspaceAvailable;
+  if (
+    cancelledWithAvailableTarget ||
+    (status.phase === 'completed' && (status.currentTarget || !status.workspaceAvailable))
+  ) {
     return status.workspaceAvailable
       ? {
           key: 'bots.homeFolder.workspaceLocation.status.moved',
@@ -127,6 +135,7 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
   const busy = Boolean(action);
   const [loading, setLoading] = useState(true);
   const revision = useRef(0);
+  const restartWait = useRef(0);
 
   const loadStatus = useCallback(async () => {
     if (!api) return;
@@ -153,6 +162,7 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     void loadStatus();
     return () => {
       revision.current += 1;
+      restartWait.current += 1;
     };
   }, [loadStatus]);
 
@@ -178,10 +188,22 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     }
   };
 
+  const restartRefused = async (attempt: string | undefined): Promise<boolean> => {
+    if (!attempt || !api) return false;
+    const wait = ++restartWait.current;
+    const alive = () => restartWait.current === wait;
+    const outcome = await waitForMaintenanceRestartOutcome(() => api.restartOutcome(attempt), alive);
+    if ((outcome !== 'refused' && outcome !== 'owner-changed') || !alive()) return false;
+    if (outcome === 'refused') toast.error(t('bots.homeFolder.workspaceLocation.restartRefused'));
+    void loadStatus();
+    return true;
+  };
+
   const scheduleMove = async (restartNow: boolean) => {
     if (busy || !preview) return;
     setAction(restartNow ? 'schedule-restart' : 'schedule');
     setErrorCode(null);
+    let awaitingRestart = false;
     try {
       const result = await api.schedule({
         botId,
@@ -192,11 +214,13 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
       setPreview(null);
       if (!result.relaunching) {
         toast.success(t('bots.homeFolder.workspaceLocation.scheduledToast'));
+      } else if (result.restartAttempt) {
+        awaitingRestart = !(await restartRefused(result.restartAttempt));
       }
     } catch (error) {
       setErrorCode(error instanceof Error ? error.message : 'WORKSPACE_MIGRATION_FAILED');
     } finally {
-      setAction(null);
+      if (!awaitingRestart) setAction(null);
     }
   };
 
@@ -220,10 +244,12 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     if (busy) return;
     setAction('restart');
     try {
-      const { relaunching } = await api.restart(botId);
+      const { relaunching, restartAttempt } = await api.restart(botId);
       if (!relaunching) {
         setAction(null);
         void loadStatus();
+      } else if (await restartRefused(restartAttempt)) {
+        setAction(null);
       }
     } catch {
       setAction(null);

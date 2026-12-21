@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useContext, useEffect, useRef } from 'react';
 import { useNavigation, useRouter } from 'expo-router';
 import { Keyboard } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -7,6 +7,7 @@ import type { RemoteResourceRef } from '@cindy/device-link';
 import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useTaskListBack } from '@/utils/useTaskListBack';
+import { TaskListTransitionContext } from './SessionDrawerNavigationContext';
 import { useHomeMode } from './useHomeMode';
 import { staleCompanionChatCount, teammateIdentity, teammateResourceRoute, teammateSessionPreview } from './teammateNavigation';
 import { remoteSessionStore } from './remoteSessionStore';
@@ -20,6 +21,7 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
   const push = hostPush ?? guardedPush;
   const router = useRouter();
   const navigation = useNavigation();
+  const replaceTransition = useContext(TaskListTransitionContext);
   const current = useRef(accountGeneration); current.current = accountGeneration;
   const pendingAccount = useRef<number | null>(null);
   const mounted = useRef(true);
@@ -29,7 +31,7 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
     if (pendingAccount.current !== accountGeneration) backToTaskList();
   }, [accountGeneration, backToTaskList]);
   const openTeammate = useCallback(async (hosted: HostedRemoteCollectionItem,
-    options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities' }) => {
+    options?: { replace?: boolean; leaving?: { botId: string; deviceId: string }; settings?: 'capabilities'; watchForOffline?: boolean; onOpened?: () => void }) => {
     const identity = teammateIdentity(hosted);
     if (!identity || pendingAccount.current === accountGeneration) return;
     pendingAccount.current = accountGeneration;
@@ -41,25 +43,47 @@ export function useTeammateNavigation(hostPush?: ReturnType<typeof useGuardedPus
         const cached = readRemoteCollectionCache(owner, identity.collectionId);
         writeRemoteCollectionCache(owner, identity.collectionId, [hosted, ...cached.filter(row => row.key !== hosted.key)].slice(0, 200));
         const preview = teammateSessionPreview(hosted, user?.id ?? '', i18n.language);
-        if (preview && !remoteSessionStore.getSessions().some(session => session.id === preview.id)
-          && !remoteSessionStore.getSessionDeviceId(preview.id)) {
-          remoteSessionStore.upsertDeviceSession(hosted.host.deviceId, hosted.host.deviceName, preview);
+        if (preview) {
+          const existingSession = remoteSessionStore.getSessions().find(session => session.id === preview.id);
+          const existingDeviceId = remoteSessionStore.getSessionDeviceId(preview.id);
+          if (!existingSession && !existingDeviceId) {
+            remoteSessionStore.upsertDeviceSession(hosted.host.deviceId, hosted.host.deviceName, preview);
+          } else if (
+            existingDeviceId
+            && existingDeviceId !== hosted.host.deviceId
+            && existingSession?.source === 'bot'
+          ) {
+            remoteSessionStore.rebindCompanionSessionDevice?.(hosted.host.deviceId, hosted.host.deviceName, preview);
+          }
         }
-        const route = teammateResourceRoute(hosted, i18n.language, options?.settings);
-        const state = options?.replace && options.leaving ? navigation.getState() : null;
-        const routes = state?.routes.slice(0, state.index + 1) ?? [];
-        const stale = options?.leaving ? staleCompanionChatCount(routes, options.leaving.botId, options.leaving.deviceId) : 0;
-        if (stale > 0) navigation.reset({
-          ...state,
-          stale: false,
-          index: routes.length - stale - 1,
-          routes: [...routes.slice(0, routes.length - 1 - stale), { name: route.pathname.slice(1), params: route.params }],
-        } as never);
-        else if (options?.replace) router.replace(route);
+        const destination = teammateResourceRoute(hosted, i18n.language, options?.settings);
+        const route = options?.watchForOffline && destination.pathname === '/sessions/[sessionId]'
+          ? { ...destination, params: { ...destination.params, offlineWatchGeneration: String(accountGeneration) } }
+          : destination;
+        if (options?.replace) {
+          const apply = () => {
+            if (!mounted.current || current.current !== accountGeneration) return;
+            const state = options.leaving ? navigation.getState() : null;
+            const routes = state?.routes.slice(0, state.index + 1) ?? [];
+            const stale = options.leaving ? staleCompanionChatCount(routes, options.leaving.botId, options.leaving.deviceId) : 0;
+            if (stale > 0) {
+              navigation.reset({
+                ...state,
+                stale: false,
+                index: routes.length - stale - 1,
+                routes: [...routes.slice(0, routes.length - 1 - stale), { name: route.pathname.slice(1), params: route.params }],
+              } as never);
+            } else {
+              router.replace(route);
+            }
+            options.onOpened?.();
+          };
+          if (replaceTransition?.(apply) !== true) apply();
+        } else if (options?.onOpened) push(route, options.onOpened);
         else push(route);
       }
     } finally { if (pendingAccount.current === accountGeneration) pendingAccount.current = null; }
-  }, [accountGeneration, i18n.language, navigation, preferences.selectTeammate, push, router, user?.id]);
+  }, [accountGeneration, i18n.language, navigation, preferences.selectTeammate, push, replaceTransition, router, user?.id]);
   const openCreatedTeammate = useCallback(async (host: RemoteResourceHostTarget, ref: RemoteResourceRef) => {
     if (!mounted.current || current.current !== accountGeneration || !host.deviceId || !ref.id || !ref.collectionId
       || ref.kind !== 'bot' || pendingAccount.current === accountGeneration) return;

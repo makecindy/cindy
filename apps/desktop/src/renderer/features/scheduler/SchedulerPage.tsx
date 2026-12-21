@@ -723,6 +723,7 @@ export function SchedulerPage() {
       } catch (e) {
         if (isUnknownRunNowOutcome(e)) {
           toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          void refreshDevice(item.deviceId);
         } else {
           toast.error(
             t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
@@ -732,7 +733,7 @@ export function SchedulerPage() {
         releaseRunNowBusy(item.key);
       }
     },
-    [t, beginRunNowBusy, releaseRunNowBusy],
+    [t, beginRunNowBusy, refreshDevice, releaseRunNowBusy],
   );
 
   const handleTogglePause = useCallback(
@@ -833,6 +834,10 @@ export function SchedulerPage() {
         const full = item.deviceId && item.summaryOnly
           ? await hydrateSchedule(item.deviceId, s)
           : s;
+        if (full.executionMode === 'script') {
+          toast.warning(t('scheduler.list.promote.script'));
+          return;
+        }
         await upsertProjectAutomationOnDevice(item.deviceId, {
           workingDir: s.workingDir,
           config: scheduleToProjectConfig(full, generateProjectScheduleId()),
