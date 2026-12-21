@@ -35,7 +35,10 @@ export function createHostGoalDefaults(profileDir: string, log: GoalControllerDe
     log,
     label: 'goal',
   });
-  return () => store.read();
+  return () => {
+    store.invalidateIfChanged();
+    return store.read();
+  };
 }
 
 type Dispatch = Parameters<NonNullable<GoalControllerDeps['withGoalTurn']>>[2];

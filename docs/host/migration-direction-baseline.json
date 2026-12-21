@@ -13,26 +13,7 @@
       "reason": "Linux Wayland 桌面专属全局快捷键门户（xdg-desktop-portal GlobalShortcuts）本地绑定标记，仅用于本机桌面重启与重连时静默恢复已绑定的系统快捷键，与无头 Host 无关。"
     }
   ],
-  "adoptable": [
-    {
-      "channel": "maker:hook-control:workspace-provider-source-get",
-      "access": "read",
-      "entry": "apps/desktop/src/main/hook-control/ipc.ts",
-      "conditions": "仅从当前账号 hook-workspace-provider-source.json 读取合法 entries，保持原字段和顺序。不得初始化管理器、收养频道、同步偏好、修盘或触发 set。返回前复核原账号及代次。"
-    },
-    {
-      "channel": "telegramBot:get-behavior",
-      "access": "read",
-      "entry": "apps/desktop/src/main/im/host.ts",
-      "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
-    },
-    {
-      "channel": "telegramBot:get-persona",
-      "access": "read",
-      "entry": "apps/desktop/src/main/im/host.ts",
-      "conditions": "只查当前账号个人 Telegram 已保存配置。用 inspectTelegramBehavior 或 inspectTelegramPersona 取规范化值，缺文件按默认值，坏文件不修复、不删除。不得访问官方绑定、联机、同步资料或写设置。交付前复核账号代次和原窗。"
-    }
-  ],
+  "adoptable": [],
   "pending": [
     {
       "channel": "plugin-contributions:prepare",
