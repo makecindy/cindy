@@ -182,7 +182,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   const gw = { posts: 0, paths: [] as string[], bodies: [] as Record<string, unknown>[], held: null as null | { opened: Promise<void>; open(): void },
     received: Promise.withResolvers<void>(), resultUrl: null as string | null,
     tasks: new Map<string, FixtureVideoTask>(), polls: [] as string[], downloads: 0, settleOnContent: true, contentStatus: 200,
-    pollGate: null as null | { reached(): void; opened: Promise<void> } };
+    pollGate: null as null | { reached(): void; opened: Promise<void> }, onContent: null as null | (() => void) };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
     const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
@@ -234,6 +234,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
           duration: 4, resolution: '720p' }, headers);
       }
       gw.downloads += 1;
+      gw.onContent?.();
       if (gw.settleOnContent) task.settled = true;
       if (gw.contentStatus !== 200) return json(gw.contentStatus, { error: 'unavailable' }, headers);
       res.writeHead(200, { 'content-type': 'video/mp4', ...settlementHeaders(task, `ref-${task.id}`) });
@@ -344,7 +345,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     pending.then(result => assert.fail(`request ended before reaching the gateway: ${JSON.stringify(result)}`)),
   ]);
   return {
-    root, a, gw, hold, send, requests, inFlight, controller, reachedGateway, videos, holds, writable,
+    root, a, gw, hold, send, requests, inFlight, controller, reachedGateway, videos, holds, writable, access,
     holdPolls() {
       const reached = Promise.withResolvers<void>();
       const opened = Promise.withResolvers<void>();

@@ -92,6 +92,27 @@ test('a non-gateway video model or provider is refused before any gateway call a
   notCharged(f);
 });
 
+test('the Host claims video generation, video editing and job queries once video is connected', async t => {
+  const f = await videoFixture(t);
+  for (const kind of ['gen_video', 'edit_video', 'query_job', 'gen_image', 'edit_image']) {
+    assert.equal(f.requests.handles({ kind }), true, kind);
+  }
+});
+
+test('a gateway video model that stops being available just before the call is refused without reaching the gateway', async t => {
+  const f = await videoFixture(t);
+  const push = f.holds.push.bind(f.holds);
+  f.holds.push = (...items: typeof f.holds) => {
+    f.access!.gateway.endpoint = '';
+    return push(...items);
+  };
+  const result = await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' });
+  assert.equal(result.ok, false);
+  assert.match(String(result.message), /视频模型不可用/);
+  assert.equal(f.holds.length, 2);
+  notCharged(f);
+});
+
 test('a plugin that did not declare video is refused in the Desktop wording', async t => {
   const f = await videoFixture(t, { video: ['generate'] });
   const result = await f.send({ kind: 'edit_video', prompt: 'p', hashes: ['a'.repeat(64)], callId: 'c1' });
@@ -296,6 +317,23 @@ test('closing the plugin page mid-video discards the result without downloading 
   assert.match(String(result.message), /插件页面已不可用/);
   assert.equal(f.gw.downloads, 0);
   assert.equal(f.a.gallery(), 0);
+});
+
+test('a page closed while the finished video downloads keeps its charge pending, and recovery bills it to the asking task', async t => {
+  const f = await videoFixture(t);
+  f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
+  f.gw.onContent = () => f.setLive(false);
+  const result = await f.send({ kind: 'gen_video', prompt: 'p', callId: 'call-1' });
+  assert.equal(result.ok, false);
+  assert.match(String(result.message), /插件页面已不可用/);
+  assert.equal(f.gw.downloads, 1);
+  assert.equal(f.a.gallery(), 0);
+  assert.deepEqual(f.a.settlements(), [{ taskId: 'video-task-1', state: 'pending', charged: null, sessionId: 'task-1' }]);
+  assert.equal(f.a.makeSettlementsDue(), 1);
+  f.videos!.settlement.start();
+  await until(() => f.a.settlements()[0]!.state === 'complete', 'the recovered settlement');
+  assert.equal(f.a.charged(), 1.5);
+  assert.equal(f.a.sessionCost('task-1'), 1.5);
 });
 
 test('reference images over the per-call size budget are refused before the gateway is called', async t => {
