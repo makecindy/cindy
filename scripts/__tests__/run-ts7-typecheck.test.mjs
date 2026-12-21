@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import {
   acquireConcurrencySlot,
   buildTs7Env,
+  capGoMemLimitMb,
   parseCliArgs,
+  resolveEffectiveMemBytes,
   resolveGoMaxProcs,
   resolveGoMemLimit,
   resolveLocalConcurrency,
@@ -83,6 +85,26 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
     assert.equal(ciEnv.NODE_OPTIONS, '');
     assert.equal(ciEnv.GOMEMLIMIT, '12288MiB');
     assert.equal(ciEnv.GOMAXPROCS, undefined);
+  });
+
+  it('caps GOMEMLIMIT by cgroup-aware host memory and keeps a reserve for sibling processes', () => {
+    const GiB = 1024 ** 3;
+    assert.equal(resolveEffectiveMemBytes(32 * GiB, 12 * GiB), 12 * GiB);
+    assert.equal(resolveEffectiveMemBytes(32 * GiB, null), 32 * GiB);
+    assert.equal(capGoMemLimitMb(12288, {}, 12 * GiB), 8192);
+    assert.equal(capGoMemLimitMb(12288, {}, 64 * GiB), 12288);
+    assert.equal(capGoMemLimitMb(12288, { CINDY_TYPECHECK_RESERVE_MB: '2048' }, 12 * GiB), 10240);
+    assert.equal(capGoMemLimitMb(12288, { CINDY_TYPECHECK_IGNORE_CGROUP: '1' }, 12 * GiB), 12288);
+    assert.equal(capGoMemLimitMb(12288, {}, 6 * GiB), 2048);
+    assert.equal(resolveGoMemLimit({}, 12288, 12 * GiB), '8192MiB');
+    assert.equal(resolveGoMemLimit({}, 12288, 64 * GiB), '12288MiB');
+    assert.equal(resolveGoMemLimit({ CINDY_TYPECHECK_MEM_LIMIT_MB: '6144' }, 12288, 12 * GiB), '6144MiB');
+
+    const cappedEnv = buildTs7Env(
+      { NODE_OPTIONS: '--max-old-space-size=8192' },
+      { limitMb: 12288, cores: 12, hostMemBytes: 12 * GiB },
+    );
+    assert.equal(cappedEnv.GOMEMLIMIT, '8192MiB');
   });
 
   it('resolves the side-by-side typescript-7 bin explicitly', () => {
