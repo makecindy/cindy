@@ -5,7 +5,7 @@
   "name": "cindy-mobile-harmony",
   "documentNamespace": "https://cindy.app/spdx/mobile-harmony/ce126d1dab99ee5aa2ff1435437983059308496cac4458e06bc04d059c437908",
   "creationInfo": {
-    "created": "2026-12-12T06:34:58Z",
+    "created": "2026-12-10T12:10:44Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]

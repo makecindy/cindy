@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/d8979b5426199234ebf635dc610bd2de6ede9948ad595ff4c7bde221a441e386",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/588dd441da0b4c6c52c0cde32ad5a2aec76e1d9506dad6fcff3f69d0b0b39cc8",
   "creationInfo": {
-    "created": "2026-12-15T11:47:00Z",
+    "created": "2026-12-10T12:10:44Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -4365,6 +4365,40 @@
       ]
     },
     {
+      "name": "@types/dom-mediacapture-transform",
+      "SPDXID": "SPDXRef-Package-8189b00d0c641575",
+      "versionInfo": "0.1.12",
+      "downloadLocation": "https://github.com/DefinitelyTyped/DefinitelyTyped",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40types/dom-mediacapture-transform@0.1.12"
+        }
+      ]
+    },
+    {
+      "name": "@types/dom-webcodecs",
+      "SPDXID": "SPDXRef-Package-4c4ad11d7cb03bf5",
+      "versionInfo": "0.1.13",
+      "downloadLocation": "https://github.com/DefinitelyTyped/DefinitelyTyped",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40types/dom-webcodecs@0.1.13"
+        }
+      ]
+    },
+    {
       "name": "@types/estree",
       "SPDXID": "SPDXRef-Package-f5e80846d0c30b1a",
       "versionInfo": "1.0.9",
@@ -4701,6 +4735,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/%40wecom/aibot-node-sdk@1.0.7"
+        }
+      ]
+    },
+    {
+      "name": "@xmldom/xmldom",
+      "SPDXID": "SPDXRef-Package-37bdd6f2911be735",
+      "versionInfo": "0.8.15",
+      "downloadLocation": "https://github.com/xmldom/xmldom",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40xmldom/xmldom@0.8.15"
         }
       ]
     },
@@ -7306,6 +7357,23 @@
       ]
     },
     {
+      "name": "dingbat-to-unicode",
+      "SPDXID": "SPDXRef-Package-efca996002f6aa95",
+      "versionInfo": "1.0.2",
+      "downloadLocation": "https://github.com/mwilliamson/dingbat-to-unicode",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-2-Clause",
+      "licenseDeclared": "BSD-2-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/dingbat-to-unicode@1.0.2"
+        }
+      ]
+    },
+    {
       "name": "dingtalk-stream",
       "SPDXID": "SPDXRef-Package-90f04b6ed7221e7d",
       "versionInfo": "v2.1.5",
@@ -7455,6 +7523,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/drizzle-orm@0.45.2"
+        }
+      ]
+    },
+    {
+      "name": "duck",
+      "SPDXID": "SPDXRef-Package-78edbdaada1c57b8",
+      "versionInfo": "0.1.12",
+      "downloadLocation": "https://github.com/mwilliamson/duck.js",
+      "filesAnalyzed": false,
+      "licenseConcluded": "LicenseRef-BSD-Variant",
+      "licenseDeclared": "LicenseRef-BSD-Variant",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/duck@0.1.12"
         }
       ]
     },
@@ -8135,6 +8220,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/fetch-blob@3.2.0"
+        }
+      ]
+    },
+    {
+      "name": "fflate",
+      "SPDXID": "SPDXRef-Package-36945665966313a4",
+      "versionInfo": "0.8.4",
+      "downloadLocation": "https://github.com/101arrowz/fflate",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/fflate@0.8.4"
         }
       ]
     },
@@ -10740,6 +10842,23 @@
       ]
     },
     {
+      "name": "lop",
+      "SPDXID": "SPDXRef-Package-57c47aa7cbaf610f",
+      "versionInfo": "0.4.2",
+      "downloadLocation": "https://github.com/mwilliamson/lop",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-2-Clause",
+      "licenseDeclared": "BSD-2-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/lop@0.4.2"
+        }
+      ]
+    },
+    {
       "name": "lowlight",
       "SPDXID": "SPDXRef-Package-8bb34084fc86adcd",
       "versionInfo": "3.3.0",
@@ -10821,6 +10940,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/make-dir@3.1.0"
+        }
+      ]
+    },
+    {
+      "name": "mammoth",
+      "SPDXID": "SPDXRef-Package-5f6c7f96ed412a69",
+      "versionInfo": "1.13.0",
+      "downloadLocation": "https://github.com/mwilliamson/mammoth.js",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-2-Clause",
+      "licenseDeclared": "BSD-2-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/mammoth@1.13.0"
         }
       ]
     },
@@ -11195,6 +11331,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/media-typer@1.1.0"
+        }
+      ]
+    },
+    {
+      "name": "mediabunny",
+      "SPDXID": "SPDXRef-Package-8618f1b2c8ed7df6",
+      "versionInfo": "1.66.8",
+      "downloadLocation": "https://github.com/Vanilagy/mediabunny",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MPL-2.0",
+      "licenseDeclared": "MPL-2.0",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/mediabunny@1.66.8"
         }
       ]
     },
@@ -12470,6 +12623,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/openai@6.40.0"
+        }
+      ]
+    },
+    {
+      "name": "option",
+      "SPDXID": "SPDXRef-Package-b72c211d545d03ba",
+      "versionInfo": "0.2.4",
+      "downloadLocation": "https://github.com/mwilliamson/node-options",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-2-Clause",
+      "licenseDeclared": "BSD-2-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/option@0.2.4"
         }
       ]
     },
@@ -15007,6 +15177,23 @@
       ]
     },
     {
+      "name": "three",
+      "SPDXID": "SPDXRef-Package-b21a9a64123b7b0f",
+      "versionInfo": "0.183.2",
+      "downloadLocation": "https://github.com/mrdoob/three.js",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/three@0.183.2"
+        }
+      ]
+    },
+    {
       "name": "thunky",
       "SPDXID": "SPDXRef-Package-8fb0010ead09cdb1",
       "versionInfo": "1.1.0",
@@ -15360,6 +15547,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/typebox@1.3.7"
+        }
+      ]
+    },
+    {
+      "name": "underscore",
+      "SPDXID": "SPDXRef-Package-5da95e868b05382d",
+      "versionInfo": "1.13.8",
+      "downloadLocation": "https://github.com/jashkenas/underscore",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/underscore@1.13.8"
         }
       ]
     },
@@ -16057,6 +16261,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/xml-js@1.6.11"
+        }
+      ]
+    },
+    {
+      "name": "xmlbuilder",
+      "SPDXID": "SPDXRef-Package-807c899c85b4e57b",
+      "versionInfo": "10.1.1",
+      "downloadLocation": "https://github.com/oozcitak/xmlbuilder-js",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/xmlbuilder@10.1.1"
         }
       ]
     },
@@ -17558,6 +17779,16 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-8189b00d0c641575"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-4c4ad11d7cb03bf5"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-f5e80846d0c30b1a"
     },
     {
@@ -17654,6 +17885,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-52dee735109446cd"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-37bdd6f2911be735"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18423,6 +18659,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-efca996002f6aa95"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-90f04b6ed7221e7d"
     },
     {
@@ -18464,6 +18705,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-bc6d5248a7fbabed"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-78edbdaada1c57b8"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18664,6 +18910,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-0a72d810a9e85e98"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-36945665966313a4"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19433,6 +19684,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-57c47aa7cbaf610f"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-8bb34084fc86adcd"
     },
     {
@@ -19454,6 +19710,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-e67f16cb8bd24095"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5f6c7f96ed412a69"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19564,6 +19825,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-fcbe5469af2761e2"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-8618f1b2c8ed7df6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19939,6 +20205,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-81506e2125344c89"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-b72c211d545d03ba"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20688,6 +20959,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-b21a9a64123b7b0f"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-8fb0010ead09cdb1"
     },
     {
@@ -20789,6 +21065,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-0c5500deb90551bd"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5da95e868b05382d"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20998,6 +21279,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-807c899c85b4e57b"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-bd49bc058ac56fd1"
     },
     {
@@ -21052,7 +21338,7 @@
     },
     {
       "licenseId": "LicenseRef-BSD-Variant",
-      "extractedText": "Copyright (c) 2012-2014, Bram Stein\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions\nare met:\n\n 1. Redistributions of source code must retain the above copyright\n    notice, this list of conditions and the following disclaimer.\n 2. Redistributions in binary form must reproduce the above copyright\n    notice, this list of conditions and the following disclaimer in the\n    documentation and/or other materials provided with the distribution.\n 3. The name of the author may not be used to endorse or promote products\n    derived from this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE AUTHOR \"AS IS\" AND ANY EXPRESS OR IMPLIED\nWARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF\nMERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO\nEVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,\nINDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,\nBUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,\nDATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY\nOF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING\nNEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,\nEVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
+      "extractedText": "### npm:duck@0.1.12\n\nCopyright (c) 2013, Michael Williamson\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are met:\n\n1. Redistributions of source code must retain the above copyright notice, this\n   list of conditions and the following disclaimer.\n2. Redistributions in binary form must reproduce the above copyright notice,\n   this list of conditions and the following disclaimer in the documentation\n   and/or other materials provided with the distribution.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND\nANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED\nWARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\nDISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR\nANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES\n(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;\nLOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND\nON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT\n(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS\nSOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n\n------------------------------------------------------------------------\n\n### npm:url-template@2.0.8\n\nCopyright (c) 2012-2014, Bram Stein\nAll rights reserved.\n\nRedistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions\nare met:\n\n 1. Redistributions of source code must retain the above copyright\n    notice, this list of conditions and the following disclaimer.\n 2. Redistributions in binary form must reproduce the above copyright\n    notice, this list of conditions and the following disclaimer in the\n    documentation and/or other materials provided with the distribution.\n 3. The name of the author may not be used to endorse or promote products\n    derived from this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE AUTHOR \"AS IS\" AND ANY EXPRESS OR IMPLIED\nWARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF\nMERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO\nEVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,\nINDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,\nBUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,\nDATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY\nOF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING\nNEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,\nEVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
     }
   ]
 }

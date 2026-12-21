@@ -5,7 +5,7 @@
   "name": "cindy-mobile-android",
   "documentNamespace": "https://cindy.app/spdx/mobile-android/445831bf3dac50477ef616891539707de1b8ee82d42a47388dc9d0cfe8c36aef",
   "creationInfo": {
-    "created": "2026-12-15T11:47:00Z",
+    "created": "2026-12-10T12:10:44Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]

@@ -51,6 +51,16 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   ]);
 });
 
+it('reads DOCX preview bytes through the detached sidebar preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const params = { filePath: path.resolve('report.docx'), maxSize: 1024 };
+  const result = { bytes: new Uint8Array([0x50, 0x4b]), size: 2 };
+  bridge.invoke.mockClear().mockResolvedValueOnce(result);
+  await expect(api.readFileBytes(params)).resolves.toBe(result);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('read-file-bytes', params);
+});
+
 it('lists last-turn changes in detached reviews without exposing mutations', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -286,7 +296,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'openExternal', 'openFileInBrowser', 'openPath', 'showItemInFolder',
       'copyMediaToClipboard', 'openMediaWithDefaultApp', 'saveMediaAs',
       'cacheMediaForSession', 'readImageBytes', 'readCachedImageAsBase64',
-      'getFilePath', 'cacheImageFromBuffer', 'maker', 'localDb', 'ghosts',
+      'getFilePath', 'readFileBytes', 'cacheImageFromBuffer', 'maker', 'localDb', 'ghosts',
     ]));
     expect(fileBrowserKeys).toEqual(expect.arrayContaining([
       'listDir', 'listAllFiles', 'readFile', 'writeFile', 'createFile', 'createFolder',

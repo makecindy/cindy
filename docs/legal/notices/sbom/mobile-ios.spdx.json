@@ -5,7 +5,7 @@
   "name": "cindy-mobile-ios",
   "documentNamespace": "https://cindy.app/spdx/mobile-ios/964f46b98f6d16425cb90c3a5aae9e923c0d79eddccbbb74ee7ef57a8fd9dfe1",
   "creationInfo": {
-    "created": "2026-12-15T11:47:00Z",
+    "created": "2026-12-10T12:10:44Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
