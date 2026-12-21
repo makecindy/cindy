@@ -9,10 +9,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import {
-  SafeAreaView,
-  useSafeAreaInsets,
-} from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -63,7 +60,6 @@ export default function OnboardingScreen() {
   const router = useRouter();
   const accountId = user?.id ?? null;
   const onboardingState = useMobileOnboardingState(accountId);
-  const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const translateX = useRef(new Animated.Value(0)).current;
   const activePageRef = useRef(0);
@@ -99,10 +95,8 @@ export default function OnboardingScreen() {
         colors,
         width,
         height,
-        topInset: insets.top,
-        bottomInset: insets.bottom,
       }),
-    [colors, height, insets.bottom, insets.top, width],
+    [colors, height, width],
   );
 
   const stopDemo = useCallback(() => {
@@ -366,14 +360,10 @@ function makeStyles({
   colors,
   width,
   height,
-  topInset,
-  bottomInset,
 }: {
   colors: ThemeColors;
   width: number;
   height: number;
-  topInset: number;
-  bottomInset: number;
 }) {
   const pad = Math.min(32, Math.max(20, width * 0.065));
   const compact = height < 740;
@@ -387,7 +377,6 @@ function makeStyles({
       justifyContent: "space-between",
       minHeight: compact ? 54 : 64,
       paddingHorizontal: pad,
-      paddingTop: Math.max(0, topInset - 4),
     },
     wordmark: { height: compact ? 22 : 25, width: compact ? 70 : 79 },
     headerActions: { alignItems: "center", flexDirection: "row", gap: 9 },
@@ -482,7 +471,7 @@ function makeStyles({
       width: 7,
     },
     dotActive: { backgroundColor: colors.brandSplashBackground, width: 22 },
-    footer: { paddingBottom: Math.max(8, bottomInset), paddingHorizontal: pad },
+    footer: { paddingBottom: 8, paddingHorizontal: pad },
     primaryButton: {
       alignItems: "center",
       backgroundColor: colors.cta,

@@ -513,6 +513,81 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); }
   });
 
+  it('never treats a previously written operation as an unwritten skip after interruption and expiry', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      const opening = establishInboundReliableLink(h, 'stream-a', 1, 'peer-a');
+      await vi.advanceTimersByTimeAsync(1);
+      await opening;
+      const written = vi.fn();
+      const result = h.client.invoke('peer-a', { channel: 'maker:send', args: ['synthetic'] }, 1000,
+        { onRequestWritten: written }).catch(error => error);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(written).toHaveBeenCalledTimes(1);
+      h.client.restartConnection('system-resume');
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      await vi.advanceTimersByTimeAsync(1001);
+      await expect(result).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      expect(h.client.needsLinkRecovery('peer-a')).toBe(true);
+      expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(1);
+      expect(h.client.hasOnlyUnwrittenInvokeSkips('peer-a')).toBe(false);
+      expect(written).toHaveBeenCalledTimes(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it.each(['written', 'uncached', 'message', 'closed', 'changed'] as const)(
+    'keeps mixed or superseded catalog handoffs off the new session when %s', async mode => {
+      vi.useFakeTimers();
+      const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+      const pending: Promise<unknown>[] = [];
+      try {
+        h.client.start();
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        const opening = establishInboundReliableLink(h, 'stream-a', 1, 'peer-a');
+        await vi.advanceTimersByTimeAsync(1);
+        await opening;
+        const list = { channel: 'maker:provider:list', args: [] };
+        if (mode === 'written') {
+          pending.push(h.client.invoke('peer-a', list, 10_000).catch(error => error));
+          await vi.advanceTimersByTimeAsync(1);
+          expect(h.current().sent.filter(frame => frame.kind === 'invoke')).toHaveLength(1);
+        }
+        h.client.restartConnection('system-resume');
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        pending.push(h.client.invoke('peer-a', { channel: 'maker:get-capabilities', args: ['codex'] },
+          10_000).catch(error => error));
+        if (mode === 'uncached' || mode === 'message') {
+          const request = mode === 'uncached' ? list : { channel: 'maker:send', args: ['synthetic'] };
+          pending.push(h.client.invoke('peer-a', request, 10_000, { noResultCache: mode === 'uncached' })
+            .catch(error => error));
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        expect(h.client.needsLinkRecovery('peer-a')).toBe(true);
+        expect(h.client.getReliableSendQueueDepth('peer-a')).toBe(pending.length);
+        const move = h.client.prepareCatalogHandoff('peer-a');
+        if (mode === 'closed' || mode === 'changed') {
+          expect(move).toBeTypeOf('function');
+          if (mode === 'closed') h.client.closeLink('peer-a', 'user');
+          else h.client.restartConnection('system-resume');
+          const resume = vi.fn();
+          move!(resume);
+          await vi.advanceTimersByTimeAsync(10);
+          expect(resume).not.toHaveBeenCalled();
+        } else expect(move).toBeUndefined();
+      } finally {
+        h.client.stop();
+        await Promise.allSettled(pending);
+        vi.useRealTimers();
+      }
+    });
+
   it('uses actual socket pressure to serialize background reads without blocking foreground work', async () => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 30_000 } });
