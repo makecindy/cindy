@@ -136,7 +136,8 @@ function installSessionViewApi(local?: {
   platform: string;
   row: Session;
   detail: Promise<Session>;
-  message: { id: string; sessionId: string; clientId: string; role: string; content: string; createdAt: string };
+  message: { id: string; sessionId: string; clientId: string; role: string; content: string | Record<string, unknown>; createdAt: string };
+  projection?: Partial<AgentInputProjection>;
 }) {
   type PatchListener = Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0];
   const listeners = new Set<PatchListener>();
@@ -151,7 +152,7 @@ function installSessionViewApi(local?: {
   const projection = (): AgentInputProjection => ({ sessionId: local?.row.id ?? 'migrated-canonical', turnInProgress: false,
     pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
     queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null,
-    recovery: null, errorRetryText: null, credentialSwitchWait: null });
+    recovery: null, errorRetryText: null, credentialSwitchWait: null, ...local?.projection });
   const invoke = vi.fn(async (_device: string, channel: string) => {
     if (channel === 'local-db:sessions:get') return session('Current copy');
     if (channel === 'maker:input:get-projection' || channel === 'maker:input:enqueue') return projection();
@@ -247,6 +248,37 @@ it('carries the current Pi SDK error from the stream to live details and diagnos
     expect(prompt).toContain('req_latest');
     expect(prompt).toContain('images');
     expect(prompt).not.toContain('req_first');
+  } finally {
+    cleanup();
+    prefill.mockRestore();
+    sessionsStore.reset();
+  }
+});
+
+it('restores Pi diagnostics in the live banner from the projected error row without replaying the event', async () => {
+  const row: Session = { ...session('Restored failure'), id: 'restored-pi-error', source: 'desktop', agentKind: 'pi' };
+  const explanation = 'Image exceeds the request limit';
+  const error = '400: ' + explanation;
+  const sdkError = '400 ' + JSON.stringify({ error: { message: explanation, code: 'body_limit', param: 'images' }, request_id: 'req_restored' });
+  const message = { id: 'stored', sessionId: row.id, clientId: 'error-row', role: 'error', content: { message: error, sdkError }, createdAt: row.createdAt };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message,
+    projection: { error, errorPersistId: message.clientId, errorInstanceId: 'restored-instance' } });
+  const prefill = vi.spyOn(diagnosis, 'prefillErrorDiagnosisDraft').mockReturnValue({ workspacePrompt: 'dialogue' });
+  sessionsStore.reset();
+  try {
+    await sessionsStore.ensureByFilter('active');
+    await i18n.changeLanguage('zh-CN');
+    const view = renderSessionView(row.id);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id)).toMatchObject({
+      historyLoaded: true, error, errorPersistId: message.clientId,
+      messages: [expect.objectContaining({ clientId: message.clientId, sdkError })],
+    }));
+    expect(await view.findByText(explanation)).toBeTruthy();
+    expect(view.queryByText(/req_restored/)).toBeNull();
+    fireEvent.click(view.getByText(i18n.t('chat.errorBanner.networkShowRaw')));
+    expect(view.getByText(/req_restored/).textContent).toContain('body_limit');
+    fireEvent.click(view.getByText(i18n.t('chat.errorBanner.diagnose')));
+    expect(prefill.mock.calls[0][0]).toContain('req_restored');
   } finally {
     cleanup();
     prefill.mockRestore();

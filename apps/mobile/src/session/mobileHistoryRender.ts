@@ -1,7 +1,8 @@
 import { renderHistoryView, resolveHistoryReadingTail, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { insertMobileForkOriginItem, type MobileForkOrigin, type MobileMessageRenderItem, type MobileWorkChildItem } from './messageRenderModel';
-import type { RemoteMessage, RemoteSession } from './types';
+import type { InputProjection, RemoteMessage, RemoteSession } from './types';
+import type { RemoteSessionRunStatus } from './remoteSessionStore';
 import { buildMobileStreamingRenderWindow, committedMobileStreamingPrefixItemCount,
   type MobileStreamingRenderPrefixCache } from './messageRenderStreamingCache';
 import { reconcileMobileMessageRenderItems } from './messageRenderReconcile';
@@ -102,6 +103,19 @@ export function buildMobileHistoryRenderItems(options: {
   });
 }
 
+export function matchMobileTerminalError(
+  projection: Pick<InputProjection, 'error' | 'errorInstanceId' | 'errorPersistId'>,
+  terminal: RemoteSessionRunStatus['terminalError'],
+) {
+  if (!terminal || terminal.message !== projection.error) return null;
+  if (projection.errorPersistId && terminal.clientId && projection.errorPersistId !== terminal.clientId) return null;
+  if (projection.errorInstanceId && terminal.errorInstanceId) {
+    return projection.errorInstanceId === terminal.errorInstanceId ? terminal : null;
+  }
+  if (projection.errorInstanceId && !projection.errorPersistId) return null;
+  return terminal.clientId ? terminal : null;
+}
+
 export function buildMobileSessionRenderWindow({
   history, raw, previousRenderState, forkOrigin, errorTailClientId, activeError,
 }: {
@@ -115,6 +129,7 @@ export function buildMobileSessionRenderWindow({
   forkOrigin?: MobileForkOrigin | null;
   errorTailClientId?: string | null;
   activeError?: {
+    errorInstanceId?: string | null;
     clientId?: string | null;
     targetClientId?: string | null;
     message: string;
@@ -136,18 +151,21 @@ export function buildMobileSessionRenderWindow({
     historyItems,
     forkOrigin,
   );
+  let activeErrorDetails: string | undefined;
   const hasHiddenError = Boolean(errorTailClientId || activeError);
   if (hasHiddenError) {
     items = items.filter((item) => {
       if (item.type !== 'message' || item.message.role !== 'error') return true;
       const { source, rawError, errorReason } = item.message;
       if (!activeError) return source.clientId !== errorTailClientId;
-      if (activeError.clientId) return source.clientId !== activeError.clientId;
       const replyTo = source.agentMeta?.replyToClientId;
-      return !readingTail?.clientId || source.clientId !== readingTail.clientId
-        || Boolean(activeError.targetClientId && replyTo && activeError.targetClientId !== replyTo)
-        || rawError !== activeError.message
-        || Boolean(activeError.reason && errorReason && activeError.reason !== errorReason);
+      const matches = activeError.clientId ? source.clientId === activeError.clientId
+        : !!readingTail?.clientId && source.clientId === readingTail.clientId
+          && (!activeError.targetClientId || !replyTo || activeError.targetClientId === replyTo)
+          && rawError === activeError.message
+          && (!activeError.reason || !errorReason || activeError.reason === errorReason);
+      if (matches && (activeError.clientId || !activeError.errorInstanceId)) activeErrorDetails = item.message.errorDetails;
+      return !matches;
     });
   }
   const committed = previousRenderState?.sessionId === history.sessionId ? previousRenderState : null;
@@ -171,6 +189,7 @@ export function buildMobileSessionRenderWindow({
       ? countMobileRenderItemDiffs(reconciled)
       : builtWindow.diffCount,
     items: reconciled,
+    activeErrorDetails,
     readingTail,
     prefix: committedPrefix,
     stablePrefixItemCount,

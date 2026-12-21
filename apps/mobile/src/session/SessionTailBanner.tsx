@@ -54,6 +54,7 @@ export function SessionTailBanner({
     state.kind === 'error-tail' ? state.rawError : undefined,
     state.kind === 'error-tail' ? state.providerId ?? providerId : providerId,
   );
+  const details = state.kind === 'error-tail' ? state.errorDetails ?? state.rawError : undefined;
   const isInterrupted =
     state.kind === 'interrupted' || state.continueKind === 'interrupted';
   const actionRequiredMessage = state.kind === 'error-tail' && state.reason === ACP_ACTION_REQUIRED_REASON && state.rawError
@@ -157,14 +158,14 @@ export function SessionTailBanner({
       dismissDisabled={busy}
       dismissBusy={busy}
     >
-      {!pluginLoginMessage && state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
+      {!pluginLoginMessage && state.kind === 'error-tail' && details && !isInterrupted ? (
         <AgentErrorDetails
-          message={state.rawError}
+          message={details}
           actions={actions}
           explainButton={errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined}
           onDiagnose={
             onDiagnose
-              ? () => onDiagnose({ message: text, details: state.rawError ?? '', reason: state.reason })
+              ? () => onDiagnose({ message: text, details, reason: state.reason })
               : undefined
           }
         />

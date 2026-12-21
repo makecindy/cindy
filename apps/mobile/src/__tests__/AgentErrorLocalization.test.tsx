@@ -181,6 +181,27 @@ it.each([
   expect(normalizeRemoteMessages([errorRow])[0]!.body).toBe(copy);
 });
 
+it.each(['live', 'tail'] as const)('keeps Pi SDK details out of the %s summary but available for diagnosis', async surface => {
+  await i18n.changeLanguage('en');
+  const message = '400: image rejected';
+  const sdkError = '400 {"error":{"code":"image_limit","message":"image rejected","param":"images"},"request_id":"req_tail"}';
+  const errorRow = { ...row(message), content: { message, sdkError } };
+  const state = resolveSessionTailBanner({ messages: [errorRow], session: null, projection: { error: null, credentialSwitchWait: null },
+    isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set() });
+  const diagnose = vi.fn();
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection projection={{ error: message } as InputProjection} errorDetails={sdkError}
+        onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} onDiagnose={diagnose} />
+    : <SessionTailBanner state={state!} onContinue={vi.fn()} onDismiss={vi.fn()} onDiagnose={diagnose} />));
+  expect(host.textContent).not.toContain('req_tail');
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+  expect(host.textContent).toContain('req_tail');
+  expect(host.textContent).toContain('image_limit');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="agentError.diagnose"]')!.click());
+  expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ details: sdkError }));
+});
+
 it.each(['live', 'tail'] as const)('keeps silent-stop %s copy neutral and preserves diagnosis', async surface => {
   await i18n.changeLanguage('en');
   const message = '检测到空响应，自动续跑已暂停。自动续跑请求未派发。\nsilentStopFailureCause=dispatch-not-accepted';

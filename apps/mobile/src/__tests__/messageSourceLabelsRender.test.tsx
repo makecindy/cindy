@@ -958,6 +958,26 @@ it.each([
   } finally { h.unmount(); }
 });
 
+it('uses the saved Pi SDK response for historical details and diagnosis', () => {
+  const message = '400: image rejected';
+  const sdkError = '400 {"error":{"code":"image_limit","message":"image rejected","param":"images"},"request_id":"req_history"}';
+  const onDiagnoseError = vi.fn();
+  const { host, unmount } = mount([{
+    ...msg('pi-error', JSON.stringify({ message, sdkError }), null), role: 'error',
+  }], { onDiagnoseError });
+  try {
+    expect(host.textContent).not.toContain('req_history');
+    const toggle = [...host.querySelectorAll<HTMLElement>('div')].find(
+      node => node.textContent === i18n.t('session.tail.showErrorDetails') && node.onclick,
+    );
+    act(() => toggle!.click());
+    expect(host.textContent).toContain('req_history');
+    expect(host.textContent).toContain('images');
+    act(() => host.querySelector<HTMLElement>('[data-testid="agentError.diagnose"]')!.click());
+    expect(onDiagnoseError).toHaveBeenCalledWith(expect.objectContaining({ details: sdkError }));
+  } finally { unmount(); }
+});
+
 it('diagnoses a historical execution error through the real message renderer', () => {
   const raw = 'provider mismatch api_key=private-history-value';
   const onDiagnoseError = vi.fn();

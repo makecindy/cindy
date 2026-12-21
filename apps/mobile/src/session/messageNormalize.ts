@@ -1,4 +1,5 @@
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { readProviderErrorDetails } from './errorDiagnosisPrompt';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
@@ -121,6 +122,7 @@ export interface NormalizedRemoteMessage {
   body: string;
   draftBody?: string;
   rawError?: string;
+  errorDetails?: string;
   errorSummaryKey?: string;
   quotesEncoded?: boolean;
   pastedTextRanges?: Array<{ start: number; end: number; display: string }>;
@@ -461,6 +463,7 @@ export function normalizeRemoteMessages(
         label: 'error',
         body: errText,
         rawError: rawText,
+        errorDetails: readProviderErrorDetails(c?.sdkError),
         ...(errorReason ? { errorReason } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
         ...(actionRequired ? { actionRequired } : {}),

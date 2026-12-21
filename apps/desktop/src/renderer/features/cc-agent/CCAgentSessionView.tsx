@@ -2837,6 +2837,14 @@ function CCAgentSessionContent({
     () => findErrorTailMessage(messages, disposedErrorPersistId),
     [disposedErrorPersistId, messages],
   );
+  const liveSdkError = useMemo(() => {
+    if (!error || errorIsRecoverable) return undefined;
+    if (errorSdkError) return errorSdkError;
+    if (!errorPersistId || errorPersistId === disposedErrorPersistId) return undefined;
+    const saved = errorTailMsg?.clientId === errorPersistId ? errorTailMsg
+      : messages.findLast(message => message.clientId === errorPersistId && message.role === 'error');
+    return saved && !saved.errorDismissed && !saved.diagnosticOnly ? saved.sdkError : undefined;
+  }, [error, errorIsRecoverable, errorSdkError, errorPersistId, disposedErrorPersistId, errorTailMsg, messages]);
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
@@ -6930,7 +6938,7 @@ function CCAgentSessionContent({
                 modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
-                sdkError={errorSdkError}
+                sdkError={liveSdkError}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}

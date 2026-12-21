@@ -7,6 +7,11 @@ export interface ErrorDiagnosisSource {
   reason?: string | null;
 }
 
+export function readProviderErrorDetails(sdkError: unknown): string | undefined {
+  if (typeof sdkError !== "string" || !/^\s*400\s+\{/.test(sdkError)) return undefined;
+  return redactSensitiveText(sdkError);
+}
+
 export function buildErrorDiagnosisPrompt(
   t: TFunction,
   sessionUrl: string,

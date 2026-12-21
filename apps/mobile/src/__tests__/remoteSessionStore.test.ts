@@ -4549,6 +4549,36 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.isSessionMakerTurnRunning('s1')).toBe(false);
   });
 
+  it('retains redacted Pi SDK details for the active error until the next turn', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+    pushMakerStatus('s1', { isRunning: true });
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1', persistId: 'failed-row', event: { type: 'error', source: 'pi', data: {
+        message: '400: image rejected', isTerminal: true,
+        sdkError: '400 {"request_id":"req_live","error":{"message":"image rejected api_key=private-live-value"}}',
+      } },
+    });
+    const details = remoteSessionStore.getSessionRunStatus('s1').terminalError?.errorDetails;
+    expect(details).toContain('req_live');
+    expect(details).toContain('[REDACTED]');
+    expect(details).not.toContain('private-live-value');
+    pushMakerStatus('s1', { isRunning: true });
+    expect(remoteSessionStore.getSessionRunStatus('s1').terminalError).toBeNull();
+  });
+
+  it('links transient Pi SDK details by error instance before a row ID is available', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
+    const message = '400: image rejected';
+    const sdkError = '400 {"error":{"message":"image rejected"},"request_id":"req_inflight"}';
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1', event: { type: 'error', source: 'pi', data: {
+        message, isTerminal: true, errorInstanceId: 'current', sdkError,
+      } },
+    });
+    const terminal = remoteSessionStore.getSessionRunStatus('s1').terminalError;
+    expect(terminal).toMatchObject({ errorInstanceId: 'current', errorDetails: sdkError });
+  });
+
   it('keeps terminal prediction eligibility and identity through acknowledgement and reconnect until the next run', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     pushMakerStatus('s1', { isRunning: true });

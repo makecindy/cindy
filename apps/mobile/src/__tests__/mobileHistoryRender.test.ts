@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, historyAfter, historyWorkSummaries, projectHistoryView, type HistoryWorkReference } from '@cindy/maker-shared/message-window';
-import { buildMobileHistoryRenderItems, buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '../session/mobileHistoryRender';
+import { buildMobileHistoryRenderItems, buildMobileSessionRenderWindow, matchMobileTerminalError, mobileSessionHistoryBoundary } from '../session/mobileHistoryRender';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '../session/messageRenderModel';
 import type { RemoteMessage } from '../session/types';
 import { reconcileMobileMessageRenderItems } from '../session/messageRenderReconcile';
@@ -749,6 +749,40 @@ it.each([false, true])('selects visible rows without reading unused raw bodies (
     expect(readRawBody).toHaveBeenCalled();
   }
   view.setActive(false);
+});
+
+it('matches a live error by instance before persistence and rejects a conflicting receipt with the same summary', () => {
+  const error = '400: image rejected';
+  const live = { message: error, errorInstanceId: 'current', clientId: null, errorDetails: '400 {"request_id":"req_live"}' };
+  const saved = { ...live, clientId: 'row' };
+  const projection = { error, errorInstanceId: 'current' };
+  expect(matchMobileTerminalError(projection, live)).toBe(live);
+  expect(matchMobileTerminalError({ ...projection, errorInstanceId: 'next' }, saved)).toBeNull();
+  expect(matchMobileTerminalError({ ...projection, errorPersistId: 'other' }, saved)).toBeNull();
+  expect(matchMobileTerminalError(projection, { ...saved, errorInstanceId: undefined })).toBeNull();
+  expect(matchMobileTerminalError({ error, errorPersistId: 'row' }, saved)).toBe(saved);
+  expect(matchMobileTerminalError({ error: null }, saved)).toBeNull();
+});
+
+it.each([false, true])('binds Pi SDK details to the hidden active error row (history=%s)', async ready => {
+  const message = '400: image rejected';
+  const sdkError = '400 {"error":{"message":"image rejected"},"request_id":"req_current"}';
+  const rows = [row(0, 'error', { message, sdkError: sdkError.replace('current', 'old') }),
+    row(1, 'user', 'Next'), row(2, 'error', { message, sdkError })];
+  const { view } = harness(rows);
+  if (ready) await view.refresh();
+  const render = (clientId?: string, errorInstanceId?: string) => buildMobileSessionRenderWindow({
+    history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session' },
+    raw: { cacheKey: 'en', messages: rows, options: { sessionId: 'session' } },
+    activeError: { message, clientId, errorInstanceId },
+  });
+  try {
+    expect(render('client-2').activeErrorDetails).toBe(sdkError);
+    expect(render('other').activeErrorDetails).toBeUndefined();
+    expect(render().activeErrorDetails).toBe(sdkError);
+    expect(render(undefined, 'new-instance').activeErrorDetails).toBeUndefined();
+    expect(render('client-2', 'current-instance').activeErrorDetails).toBe(sdkError);
+  } finally { view.setActive(false); }
 });
 
 it('deduplicates a cold history tail against the live projection without a terminal event', async () => {
