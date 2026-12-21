@@ -2161,6 +2161,20 @@ describe('buildHandoffText 工作状态区(社区 handoff packet 口径)', () =>
     expect(text).toContain('[Tool result id=t1;');
     expect(text).toContain('exit code 1');
     expect(text).toContain('FAIL src/foo.test.ts\n'.repeat(400));
+
+  });
+
+  it('keeps failed-path extraction responsive for a continuous non-whitespace token', { timeout: 3000 }, () => {
+    const text = buildHandoffText(
+      [
+        msg('tool_use', { toolName: 'Bash', input: { command: 'pnpm test:unit' }, toolUseId: 'long-failure' }),
+        msg('tool_result', `${'x'.repeat(512_000)}\nexit code 1`, 1),
+      ].map((row, index) => ({ ...row, toolUseId: 'long-failure', createdAt: index })),
+      { ...opts, includeToolResults: false },
+    );
+    expect(text).toContain('Failed attempts:');
+    expect(text).toContain('pnpm test:unit');
+    expect(text).toContain('exit 1');
   });
 
   it('framing 包含「先核对工作区、以工作区为准」纪律', () => {

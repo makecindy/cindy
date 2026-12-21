@@ -540,12 +540,59 @@ function toolUseIdOf(message: HandoffSourceMessage, content?: Record<string, unk
       : '';
 }
 
+function isWordCharacter(value: string | undefined): boolean {
+  if (!value) return false;
+  const code = value.charCodeAt(0);
+  return (code >= 0x30 && code <= 0x39)
+    || (code >= 0x41 && code <= 0x5a)
+    || (code >= 0x5f && code <= 0x5f)
+    || (code >= 0x61 && code <= 0x7a);
+}
+
+function isWhitespaceCharacter(value: string | undefined): boolean {
+  return value !== undefined && value.trim() === '';
+}
+
+function failedPathHintFromLine(line: string): string | undefined {
+  let failAt = line.indexOf('FAIL');
+  while (failAt >= 0) {
+    const before = failAt > 0 ? line[failAt - 1] : undefined;
+    if (!isWordCharacter(before)) {
+      let tokenStart = failAt + 4;
+      while (tokenStart < line.length && isWhitespaceCharacter(line[tokenStart])) tokenStart++;
+      if (tokenStart < line.length) {
+        let tokenEnd = tokenStart;
+        const scanLimit = Math.min(line.length, tokenStart + 81);
+        while (tokenEnd < scanLimit && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
+        if (tokenEnd > tokenStart) return truncate(line.slice(tokenStart, tokenEnd), 80);
+      }
+    }
+    failAt = line.indexOf('FAIL', failAt + 4);
+  }
+
+  for (const extension of ['.test.', '.spec.']) {
+    let markerAt = line.indexOf(extension);
+    while (markerAt >= 0) {
+      const suffixStart = markerAt + extension.length;
+      if (isWordCharacter(line[suffixStart])) {
+        let suffixEnd = suffixStart + 1;
+        while (suffixEnd < line.length && isWordCharacter(line[suffixEnd])) suffixEnd++;
+        let tokenStart = markerAt;
+        while (tokenStart > 0 && !isWhitespaceCharacter(line[tokenStart - 1])) tokenStart--;
+        if (tokenStart < markerAt) return truncate(line.slice(tokenStart, suffixEnd), 80);
+      }
+      markerAt = line.indexOf(extension, markerAt + extension.length);
+    }
+  }
+  return undefined;
+}
+
 function extractFailedPathHints(text: string): string[] {
   const hints: string[] = [];
   for (const line of text.split('\n')) {
-    const match = line.match(/\bFAIL\s+(\S+)/) ?? line.match(/(\S+\.(?:test|spec)\.\w+)/);
-    if (!match?.[1]) continue;
-    hints.push(truncate(match[1], 80));
+    const hint = failedPathHintFromLine(line);
+    if (!hint) continue;
+    hints.push(hint);
     if (hints.length >= 3) break;
   }
   return hints;
