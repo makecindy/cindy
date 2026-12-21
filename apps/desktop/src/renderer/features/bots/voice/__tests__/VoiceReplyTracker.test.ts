@@ -118,6 +118,15 @@ it('keeps both sides of comparisons when stripping inline HTML for read-aloud', 
   expect(speechText('x<br />y<!-- hidden --><span title="a > b">z</span>')).toBe('xyz');
 });
 
+it('keeps angle brackets in code spans while stripping markup around them', () => {
+  expect(speechText('<b>Check</b> `min<score>max` and `Set<Key>` <i>now</i>')).toBe(
+    'Check min<score>max and Set<Key> now',
+  );
+  expect(speechText('``a`b<item>c`` <span>after</span>')).toBe('ab<item>c after');
+  expect(speechText('unclosed ` <b>keep</b>')).toBe('unclosed keep');
+  expect(speechText('\\`<b>keep</b>\\`')).toBe('\\keep\\');
+});
+
 it('reads prose and link labels without executing markup or speaking code/image URLs', () => {
   expect(
     speechText(

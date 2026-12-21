@@ -94,6 +94,20 @@ it('reads all completed reply text in bounded order with the saved route and cle
   expect(JSON.stringify(log.info.mock.calls)).not.toContain('A whole sentence');
 });
 
+it('sends the full inline comparison to speech on first play and replay', async () => {
+  const f = fixture();
+  const replyText = '检查 `start<pivot>end` 后继续。';
+  f.api.startPlayback.mockImplementation(async ({ callId }) => ({ callId, replyText }));
+  for (let play = 0; play < 2; play++) {
+    await f.controller.start('reply', replyText, async () => selection);
+    await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
+  }
+  expect(f.api.speak.mock.calls.map(([input]) => input.text)).toEqual([
+    '检查 start<pivot>end 后继续。',
+    '检查 start<pivot>end 后继续。',
+  ]);
+});
+
 it('does not invent a route or synthesize unreadable content', async () => {
   const f = fixture();
   await f.controller.start('code', '```js\nx();\n```', async () => selection);

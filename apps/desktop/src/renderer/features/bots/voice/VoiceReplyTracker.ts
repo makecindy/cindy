@@ -99,16 +99,24 @@ export class VoiceReplyTracker {
 }
 
 function stripInlineHtml(text: string): string {
-  const { tag, autolink } = Lexer.rules.inline.normal;
+  const { tag, autolink, code } = Lexer.rules.inline.normal;
+  const marker = /\\[\\`]|`+|</g;
   let result = '';
   let start = 0;
-  for (let at = text.indexOf('<'); at !== -1; at = text.indexOf('<', at + 1)) {
+  for (let token = marker.exec(text); token; token = marker.exec(text)) {
+    if (token[0].startsWith('\\')) continue;
+    const at = token.index;
     const tail = text.slice(at);
+    if (token[0] !== '<') {
+      const span = code.exec(tail);
+      if (span) marker.lastIndex = at + span[0].length;
+      continue;
+    }
     const match = tag.exec(tail) ?? autolink.exec(tail);
     if (!match) continue;
     result += text.slice(start, at);
     start = at + match[0].length;
-    at = start - 1;
+    marker.lastIndex = start;
   }
   return result + text.slice(start);
 }
