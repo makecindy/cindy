@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -66,6 +66,7 @@ test('Host shards use measured weights and assign new files deterministically', 
   const entry = join(cwd, 'test-regressions.mts');
   copyFileSync(runner, entry);
   writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\nsrc/c.test.ts\t9000\n');
+  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '# listed suites only change the Windows plan\nsrc/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
   for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts', 'e.test.ts', 'f.test.mjs', 'g.test.ts']) {
     writeFileSync(join(cwd, 'src', file), `console.log('FILE src/${file}')`);
   }
@@ -100,6 +101,60 @@ test('Windows isolates both live termination suites and preserves failures from 
     assert.deepEqual(batches.map(match => match[1]).sort(), [...suites].sort());
     assert.equal(new Set(batches.map(match => match[2])).size, suites.length);
   }
+});
+
+test('Windows runs each startup-mutex suite once in a serial batch and spreads them evenly across shards', t => {
+  const work = fixture(t);
+  const windows = join(work, 'windows-batches.mjs');
+  writeFileSync(windows, `
+    import { writeSync } from 'node:fs';
+    import { createRequire, syncBuiltinESMExports } from 'node:module';
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const childProcess = createRequire(import.meta.url)('node:child_process');
+    const spawn = childProcess.spawn;
+    childProcess.spawn = (command, args, options) => {
+      const child = spawn(command, args, options);
+      writeSync(1, 'BATCH ' + child.pid + ' ' + (args.find(arg => arg.startsWith('--test-concurrency=')) ?? 'parallel') + '\\n');
+      return child;
+    };
+    syncBuiltinESMExports();
+  `);
+  const probe = join(work, 'files.cjs');
+  writeFileSync(probe, `
+    if (process.env.NODE_TEST_CONTEXT === 'child-v8') {
+      const { relative, sep } = require('node:path');
+      require('node:fs').writeSync(1, 'FILE ' + relative(process.cwd(), process.argv[1]).split(sep).join('/') + ' ' + process.ppid + '\\n');
+      process.exit(0);
+    }
+  `);
+  const cwd = resolve(dirname(runner), '..');
+  const rows = name => readFileSync(join(dirname(runner), name), 'utf8').split(/\r?\n/).filter(line => line && !line.startsWith('#'));
+  const listed = rows('host-windows-startup-mutex-tests.txt');
+  const weights = new Map(rows('host-regression-durations.tsv').map(line => [line.split('\t')[0], Number(line.split('\t')[1])]));
+  const weight = file => weights.get(file) ?? 1000;
+  assert.equal(new Set(listed).size, listed.length);
+  for (const file of listed) assert.ok(existsSync(join(cwd, file)), `listed suite is missing: ${file}`);
+  const isolated = new Set(['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts']);
+  const ran = [];
+  const listedPerShard = [];
+  for (const shard of ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']) {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
+      runner, '--test-shard', shard, '--test-reporter=tap'], {
+      cwd, encoding: 'utf8', env: { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const modes = new Map([...result.stdout.matchAll(/^BATCH (\d+) (\S+)$/gm)].map(match => [match[1], match[2]]));
+    const files = [...result.stdout.matchAll(/^# FILE (\S+) (\d+)$/gm)].map(match => ({ file: match[1], mode: modes.get(match[2]) }));
+    for (const { file, mode } of files) {
+      if (isolated.has(file)) continue;
+      assert.equal(mode, listed.includes(file) ? '--test-concurrency=1' : 'parallel', `${shard} ${file}`);
+    }
+    ran.push(...files.map(({ file }) => file));
+    listedPerShard.push(files.filter(({ file }) => listed.includes(file)).reduce((sum, { file }) => sum + weight(file), 0));
+  }
+  assert.equal(new Set(ran).size, ran.length);
+  assert.deepEqual(ran.filter(file => listed.includes(file)).sort(), [...listed].sort());
+  assert.ok(Math.max(...listedPerShard) - Math.min(...listedPerShard) <= Math.max(...listed.map(weight)), listedPerShard.join(', '));
 });
 
 test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
