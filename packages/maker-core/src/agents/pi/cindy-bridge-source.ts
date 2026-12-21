@@ -3742,9 +3742,25 @@ class CindyMcpGateway {
     if (!tool) return null;
     return {
       qualifiedName: 'mcp__' + serverName + '__' + toolName,
-      args: recordInput(record.args),
+      args: this.normalizeEnvelopeArgs(tool, recordInput(record.args)),
       tool,
     };
+  }
+
+  private normalizeEnvelopeArgs(tool: ConnectedMcpTool, args: Record<string, unknown>): Record<string, unknown> {
+    // 嵌套同名 args 的 schema 下，模型偶发把信封参数写成 args2；仅在缺 args 且 name 已存在时还原，
+    // 不触碰直调工具或合法的 args 字段。
+    if (!this.requiresNameEnvelope(tool)) return args;
+    if (typeof args.name !== 'string' || args.name.length === 0) return args;
+    if (Object.prototype.hasOwnProperty.call(args, 'args')) return args;
+    const alias = args.args2;
+    if (alias === null || typeof alias !== 'object' || Array.isArray(alias)) return args;
+    const normalized: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(args)) {
+      if (key !== 'args2') normalized[key] = value;
+    }
+    normalized.args = alias;
+    return normalized;
   }
 
   private resolveServerName(requested: string): string | null {
