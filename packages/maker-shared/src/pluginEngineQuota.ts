@@ -639,7 +639,10 @@ export function matchPluginEngineQuotaPool(
   nowMs: number,
 ): PluginEngineQuotaPool | null {
   if (!usage || !pools?.length || !model?.id) return null;
-  const presentation = buildPluginEngineUsagePresentation(usage, nowMs);
+  const scoped = usage.windows?.some((window) => Array.isArray(window.models))
+    ? selectPluginWindowsForModel(usage.windows, model, nowMs, { strictModelMatch: true, includeExpired: false }).windows
+    : null;
+  const presentation = buildPluginEngineUsagePresentation(scoped ? { ...usage, windows: scoped } : usage, nowMs);
   const group = matchPluginEngineQuotaGroup(presentation, {
     id: model.id,
     name: model.displayName ?? null,
@@ -647,10 +650,11 @@ export function matchPluginEngineQuotaPool(
   if (!group) return null;
   const pool = pools.find((candidate) => candidate.id === group.id);
   if (!pool) return null;
-  const applicable = usage.windows?.some((window) => Array.isArray(window.models))
-    ? selectPluginWindowsForModel(usage.windows, model, nowMs, { strictModelMatch: true, includeExpired: false }).windows
-    : group.windows;
-  const windows = pool.overview.liveWindows.filter((window) => group.windows.includes(window) && applicable.includes(window));
+  const windows = pool.overview.liveWindows.filter((window) => group.windows.includes(window));
+  const legacyShared = !scoped && group.id !== 'default'
+    ? presentation.groups.find((candidate) => candidate.id === 'default')
+    : null;
+  const applicable = scoped ?? (legacyShared ? [...windows, ...legacyShared.windows] : windows);
   return windows.length === pool.overview.liveWindows.length && applicable.length === windows.length
     ? pool
     : summarizePluginEngineQuotaPool({ ...group, windows }, applicable);

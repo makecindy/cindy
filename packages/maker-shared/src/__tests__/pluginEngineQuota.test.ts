@@ -424,6 +424,29 @@ describe('pluginEngineQuota', () => {
     });
   });
 
+  it('applies the default cap to legacy named pools without mixing their balances or limits', () => {
+    const shared = { label: 'Weekly', remainingPercent: 0, resetsAt: FIVE_HOURS_LATER };
+    const own = { label: 'Gemini Models · 5h', remainingPercent: 90 };
+    const other = { label: 'Claude Models · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER };
+    const usage = { updatedAt: NOW, windows: [own, shared, other] };
+    const focus = (now: number) => matchPluginEngineQuotaPool(usage, pickPluginEngineQuotaPools(usage, now), { id: 'gemini-pro' }, now);
+    expect(focus(NOW)).toMatchObject({
+      label: 'Gemini', remaining: 90, overview: { limited: true, recoveryResetsAt: FIVE_HOURS_LATER, liveWindows: [own] },
+    });
+    expect(focus(FIVE_HOURS_LATER)?.overview.limited).toBe(false);
+  });
+
+  it('keeps the shared cap visible when an unresolved model group is ineligible', () => {
+    const shared = { label: 'Weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER };
+    const usage = { updatedAt: NOW, windows: [
+      shared,
+      { label: 'Gemini Models · 5h', remainingPercent: 90, models: [] },
+      { label: 'Other · 5h', remainingPercent: 60, models: ['other'] },
+    ] };
+    expect(matchPluginEngineQuotaPool(usage, pickPluginEngineQuotaPools(usage, NOW), { id: 'gemini-pro' }, NOW))
+      .toMatchObject({ id: 'default', overview: { limited: true, exhaustedWindow: shared, liveWindows: [shared] } });
+  });
+
   it('waits for every applicable exhausted window and never guesses an unknown reset', () => {
     const model = { id: 'gemini-pro' };
     const own = { label: 'Gemini Models · 5h', remainingPercent: 0, models: [model.id], resetsAt: FIVE_HOURS_LATER };
