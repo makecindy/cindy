@@ -27,11 +27,12 @@ for (const file of files.sort((a, b) => byDuration(b) - byDuration(a))) {
 }
 
 const selected = shards[index - 1].files;
-const windowsLiveTermination = new Set([
+const windowsIsolatedSuites = new Set([
+  'src/archived-input.test.mjs',
   'src/assembly/agent-termination-executor.test.ts',
   'src/assembly/wave4-worker-lifecycle.test.ts',
 ]);
-const isolate = (file: string) => process.platform === 'win32' && windowsLiveTermination.has(file);
+const isolate = (file: string) => process.platform === 'win32' && windowsIsolatedSuites.has(file);
 const batches = [
   selected.filter(file => !isolate(file)),
   ...selected.filter(isolate).map(file => [file]),

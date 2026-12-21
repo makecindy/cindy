@@ -77,14 +77,15 @@ test('Host shards use measured weights and assign new files deterministically', 
     assert.deepEqual(plan(), files);
   }
 });
-test('Windows isolates both live termination suites and preserves failures from every batch', t => {
+test('Windows isolates archived input and live termination suites and preserves failures from every batch', t => {
   const cwd = fixture(t);
   const windows = join(cwd, 'windows.mjs');
   writeFileSync(windows, "Object.defineProperty(process, 'platform', { value: 'win32' });");
   mkdirSync(join(cwd, 'src/assembly'));
-  const suites = ['ordinary', 'agent-termination-executor', 'wave4-worker-lifecycle'];
+  const suites = ['ordinary', 'archived-input', 'agent-termination-executor', 'wave4-worker-lifecycle'];
   for (const name of suites) {
-    writeFileSync(join(cwd, 'src/assembly', name + '.test.ts'), `
+    const file = name === 'archived-input' ? 'src/archived-input.test.mjs' : `src/assembly/${name}.test.ts`;
+    writeFileSync(join(cwd, file), `
       console.log('BATCH', '${name}', process.ppid);
       if (process.env.FAIL_BATCH === '${name}') process.exitCode = 1;
     `);
