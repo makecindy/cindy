@@ -1,0 +1,11 @@
+const DELETION_POLL_QUICK_MS = 30_000;
+const DELETION_POLL_BACKOFF_MS = 5 * 60_000;
+const DELETION_POLL_IDLE_MS = 30 * 60_000;
+const DELETION_POLL_QUICK_COUNT = 3;
+const DELETION_POLL_BACKOFF_COUNT = 5;
+
+export function nextDeletionPollDelayMs(pollCount: number): number {
+  if (pollCount < DELETION_POLL_QUICK_COUNT) return DELETION_POLL_QUICK_MS;
+  if (pollCount < DELETION_POLL_BACKOFF_COUNT) return DELETION_POLL_BACKOFF_MS;
+  return DELETION_POLL_IDLE_MS;
+}
