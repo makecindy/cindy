@@ -437,7 +437,7 @@ test('open focuses the task in the original window and reports HOST_NOT_READY wi
   const f = await fixture(t, {
     window: {
       available: () => attached,
-      focus(id) {
+      async focus(id) {
         if (!attached || !focusable) return false;
         focused.push(id);
         return true;
@@ -461,6 +461,38 @@ test('open focuses the task in the original window and reports HOST_NOT_READY wi
   assert.deepEqual(focused, ['ptask-1', 'ptask-1']);
 });
 
+test('open reports HOST_NOT_READY when the original window fails focus after the availability check', async t => {
+  const owner = { dataOwnerId: OWNER, ownerGeneration: 4 };
+  const registration = { document: 'doc-main', owner, signal: new AbortController().signal };
+  let outcome: 'reject' | 'stale' | 'ok' = 'reject';
+  const requests: string[] = [];
+  const focus = createHostPluginTaskFocus({
+    readOwnerStamp: () => owner as never,
+    selectMainDocument: () => ({ id: 1, registration, send: () => true }) as never,
+    platform: () => ({
+      canOpenPluginWorkspace: () => true,
+      async focusPluginTask(request) {
+        requests.push(request.sessionId);
+        await Promise.resolve();
+        if (outcome === 'reject') throw new Error('original window disconnected');
+        return { assertCurrent() { if (outcome === 'stale') throw new Error('original window owner changed'); } };
+      },
+    }),
+  });
+  t.after(() => focus.close());
+  const f = await fixture(t, { window: focus });
+  const rejected = failure(await f.send({ kind: 'open', taskId: 'ptask-1' }));
+  assert.equal(rejected.code, 'HOST_NOT_READY');
+  assert.equal(rejected.retryable, true);
+  outcome = 'stale';
+  const stale = failure(await f.send({ kind: 'open', taskId: 'ptask-1' }));
+  assert.equal(stale.code, 'HOST_NOT_READY');
+  assert.equal(stale.retryable, true);
+  outcome = 'ok';
+  assert.deepEqual(data(await f.send({ kind: 'open', taskId: 'ptask-1' })), { opened: true, taskId: 'ptask-1' });
+  assert.deepEqual(requests, ['ptask-1', 'ptask-1', 'ptask-1']);
+});
+
 test('the original-window task focus follows the current owner and document', async () => {
   const owner = { dataOwnerId: OWNER, ownerGeneration: 4 };
   const document = new AbortController();
@@ -480,23 +512,23 @@ test('the original-window task focus follows the current owner and document', as
     }),
   });
   assert.equal(focus.available(), true);
-  assert.equal(focus.focus('ptask-1'), true);
+  assert.equal(await focus.focus('ptask-1'), true);
   assert.deepEqual(requests[0]!.request, { documentId: 'doc-main', ownerGeneration: 4, sessionId: 'ptask-1' });
   attached = false;
-  assert.equal(focus.focus('ptask-1'), false);
+  assert.equal(await focus.focus('ptask-1'), false);
   attached = true;
   current = { dataOwnerId: OWNER, ownerGeneration: 5 };
   assert.equal(focus.available(), false);
   current = owner;
   registration = { ...registration, owner: { dataOwnerId: 'someone-else', ownerGeneration: 4 } };
-  assert.equal(focus.focus('ptask-1'), false);
+  assert.equal(await focus.focus('ptask-1'), false);
   registration = { ...registration, owner };
   document.abort();
-  assert.equal(focus.focus('ptask-1'), false);
+  assert.equal(await focus.focus('ptask-1'), false);
   registration = { ...registration, signal: new AbortController().signal };
-  assert.equal(focus.focus('ptask-2'), true);
+  assert.equal(await focus.focus('ptask-2'), true);
   focus.close();
   assert.equal(requests[1]!.signal.aborted, true);
-  assert.equal(focus.focus('ptask-2'), false);
+  assert.equal(await focus.focus('ptask-2'), false);
   assert.equal(requests.length, 2);
 });

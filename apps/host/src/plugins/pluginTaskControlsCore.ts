@@ -41,7 +41,7 @@ export interface HostPluginTaskControlPorts {
 
 export interface HostPluginTaskWindow {
   available(): boolean;
-  focus(sessionId: string): boolean;
+  focus(sessionId: string): Promise<boolean>;
 }
 
 export interface HostPluginTaskModelOption {
@@ -235,21 +235,24 @@ export function preparePluginTaskArchive(input: ControlInput & {
   };
 }
 
-export function openHostPluginTask(input: {
+export async function openHostPluginTask(input: {
   pluginId: string;
   taskId: string;
   check(): void;
   getTask(pluginId: string, taskId: string): Promise<PluginTaskView>;
   window: HostPluginTaskWindow;
 }) {
-  return openPluginTask(input.pluginId, { taskId: input.taskId }, {
+  let focused: Promise<boolean> | undefined;
+  const opened = await openPluginTask(input.pluginId, { taskId: input.taskId }, {
     getCurrentDbClientSnapshot,
     getTask: input.getTask,
     assertCallerCurrent: input.check,
     presentMobileTask: () => false,
     hasDesktopWindow: () => input.window.available(),
     openDesktopTask(taskId) {
-      if (!input.window.focus(taskId)) throw new PluginTaskError('HOST_NOT_READY', 'Main window is unavailable', true);
+      focused = input.window.focus(taskId);
     },
   });
+  if (!focused || !await focused) throw new PluginTaskError('HOST_NOT_READY', 'Main window is unavailable', true);
+  return opened;
 }

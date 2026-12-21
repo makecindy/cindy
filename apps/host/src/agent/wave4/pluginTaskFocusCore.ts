@@ -11,7 +11,7 @@ export interface HostPluginTaskFocusPorts {
 
 export interface HostPluginTaskFocus {
   available(): boolean;
-  focus(sessionId: string): boolean;
+  focus(sessionId: string): Promise<boolean>;
   close(): void;
 }
 
@@ -27,18 +27,22 @@ export function createHostPluginTaskFocus(ports: HostPluginTaskFocusPorts): Host
   };
   return {
     available: () => originalWindow() !== null,
-    focus(sessionId) {
+    async focus(sessionId) {
       const found = originalWindow();
       if (!found) return false;
       const signal = AbortSignal.any([stop.signal, found.document.registration.signal]);
-      void found.platform.focusPluginTask({
-        documentId: found.document.registration.document,
-        ownerGeneration: found.owner.ownerGeneration,
-        sessionId,
-      }, signal).then(reply => reply.assertCurrent()).catch(error => {
+      try {
+        const reply = await found.platform.focusPluginTask({
+          documentId: found.document.registration.document,
+          ownerGeneration: found.owner.ownerGeneration,
+          sessionId,
+        }, signal);
+        reply.assertCurrent();
+        return true;
+      } catch (error) {
         ports.log?.warn('plugin task focus failed', { err: error instanceof Error ? error.message : String(error) });
-      });
-      return true;
+        return false;
+      }
     },
     close() {
       stop.abort();
