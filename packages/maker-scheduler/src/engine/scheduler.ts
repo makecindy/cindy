@@ -1665,8 +1665,14 @@ export class Scheduler extends EventEmitter {
               );
               if (dispatchFailureSettlement === 'quiet') this.quietFailedRuns.add(runId);
               if (dispatchFailureSettlement === 'restore-notice') {
-                await this.persistFailedRun(runId, { readAt: undefined, preRunHookResult: lastNonHostPersistedHookResult });
-                dispatchFailureSettlement = undefined;
+                try {
+                  await this.persistFailedRun(runId, { readAt: undefined, preRunHookResult: lastNonHostPersistedHookResult });
+                  dispatchFailureSettlement = undefined;
+                } catch (storageError) {
+                  this.logger?.warn?.('scheduler: could not restore PR dispatch failure notification', {
+                    runId, error: String(storageError),
+                  });
+                }
               }
               return dispatchFailureSettlement === 'quiet';
             } : undefined,

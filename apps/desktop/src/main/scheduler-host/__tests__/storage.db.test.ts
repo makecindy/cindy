@@ -642,20 +642,25 @@ it.each(['eligible', 'paused', 'archived', 'finished', 'manual-continue', 'runni
   } finally { h.close(); }
 });
 
-it.each(['quiet write readback', 'history lookup'] as const)(
+it.each(['quiet write readback', 'quiet rollback write', 'history lookup'] as const)(
   'keeps PR dispatch failures visible after a %s error', async fault => {
     const h = createStorageHarness();
     const sessionId = 'task';
     let now = 1_700_000_000_000;
     const error = 'schedule route unavailable: remote invoke expired before dispatch';
     const notify = vi.fn();
+    let rollbackWrites = 0;
     const hook = {
       status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, durationMs: 1,
       stdout: 'gate passed', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
     } as const;
-    if (fault === 'quiet write readback') {
+    if (fault !== 'history lookup') {
       const updateRun = h.storage.updateRun.bind(h.storage);
       vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+        if (fault === 'quiet rollback write' && patch.status === undefined && Object.hasOwn(patch, 'readAt')) {
+          rollbackWrites++;
+          throw new Error('rollback write failed');
+        }
         const result = await updateRun(id, patch);
         if (patch.preRunHookResult?.transientQuiet) throw new Error('row readback failed');
         return result;
@@ -670,7 +675,7 @@ it.each(['quiet write readback', 'history lookup'] as const)(
         await ctx.onPreRunHookCompleted?.(hook);
         if (!await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error)) {
           const [beforeNotice] = await h.storage.listRuns(schedule.id);
-          notify(ctx.runId, beforeNotice);
+          notify(ctx.runId, beforeNotice, error);
         }
         throw new Error(error);
       } },
@@ -688,9 +693,14 @@ it.each(['quiet write readback', 'history lookup'] as const)(
       };
       await due();
       expect(notify).toHaveBeenCalledTimes(1);
-      expect(notify.mock.calls[0]?.[1].readAt).toBeUndefined();
-      expect(notify.mock.calls[0]?.[1].preRunHookResult?.transientQuiet).toBeUndefined();
+      if (fault === 'quiet rollback write') {
+        expect(rollbackWrites).toBe(2);
+      } else {
+        expect(notify.mock.calls[0]?.[1].readAt).toBeUndefined();
+        expect(notify.mock.calls[0]?.[1].preRunHookResult?.transientQuiet).toBeUndefined();
+      }
       const [first] = await h.storage.listRuns(schedule.id);
+      expect(notify).toHaveBeenCalledWith(first.id, expect.anything(), error);
       expect(first).toMatchObject({ status: 'failed', errorMsg: error, preRunHookResult: { stdout: 'gate passed' } });
       expect(first.preRunHookResult?.transientQuiet).toBeUndefined();
       expect(first.readAt).toBeUndefined();
