@@ -982,7 +982,7 @@ describe('installQuitHandler render-process-gone', () => {
     try {
       handler(undefined, contents, { reason: 'oom', exitCode: 9 });
       expect(contents.loadURL).toHaveBeenCalledWith(expect.stringContaining('#/cc-agent/new'));
-      expect(contents.loadURL.mock.calls[0][0]).toContain('oomRecovery=1');
+      expect(contents.loadURL).toHaveBeenCalledWith(expect.stringContaining('oomRecovery=1'));
       contents.emit('did-finish-load');
       expect(contents.send).toHaveBeenCalledWith('main-renderer:oom-recovered', {
         reason: 'oom',

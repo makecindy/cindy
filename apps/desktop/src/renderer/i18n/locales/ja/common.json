@@ -29171,7 +29171,7 @@
 ,
   "rendererOomRecovery": {
     "close": "閉じる",
-    "message": "The window recovered automatically after running out of memory. Running tasks were kept.",
-    "return": "Return to original session"
+    "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",
+    "return": "元のセッションに戻る"
   }
 }

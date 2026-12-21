@@ -29292,7 +29292,7 @@
 ,
   "rendererOomRecovery": {
     "close": "Tutup",
-    "message": "The window recovered automatically after running out of memory. Running tasks were kept.",
-    "return": "Return to original session"
+    "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",
+    "return": "Kembali ke sesi awal"
   }
 }

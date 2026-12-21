@@ -29171,7 +29171,7 @@
 ,
   "rendererOomRecovery": {
     "close": "닫기",
-    "message": "The window recovered automatically after running out of memory. Running tasks were kept.",
-    "return": "Return to original session"
+    "message": "메모리 부족 후 창이 자동으로 복구되었습니다. 실행 중인 작업은 유지됩니다.",
+    "return": "원래 세션으로 돌아가기"
   }
 }

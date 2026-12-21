@@ -29693,7 +29693,7 @@
 ,
   "rendererOomRecovery": {
     "close": "Fechar",
-    "message": "The window recovered automatically after running out of memory. Running tasks were kept.",
-    "return": "Return to original session"
+    "message": "A janela foi recuperada automaticamente após ficar sem memória. As tarefas em andamento foram mantidas.",
+    "return": "Voltar à sessão original"
   }
 }
