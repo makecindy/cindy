@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   retryPress: null as (() => void) | null,
   webViewHtml: null as string | null,
   webViewMounts: 0,
+  webViewOnRenderProcessGone: null as (() => void) | null,
   viewOnLayout: null as ((event: { nativeEvent: { layout: { width: number } } }) => void) | null,
   webViewOnMessages: [] as Array<(event: { nativeEvent: { data: string } }) => void>,
   previewUri: null as string | null,
@@ -50,6 +51,7 @@ vi.mock('react-native-webview', async () => {
   return {
     WebView: forwardRef((props: any, _ref) => {
       mocks.webViewHtml = props.source?.html ?? null;
+      mocks.webViewOnRenderProcessGone = props.onRenderProcessGone ?? null;
       useEffect(() => {
         mocks.webViewMounts += 1;
         mocks.webViewOnMessages.push(props.onMessage);
@@ -102,6 +104,7 @@ describe('MermaidDiagramWebView runtime retry recovery', () => {
     mocks.retryPress = null;
     mocks.webViewHtml = null;
     mocks.webViewMounts = 0;
+    mocks.webViewOnRenderProcessGone = null;
     root = createRoot(document.createElement('div'));
   });
 
@@ -187,6 +190,45 @@ describe('MermaidDiagramWebView runtime retry recovery', () => {
     expect(mocks.loadMermaidRuntime).toHaveBeenCalledTimes(1);
     expect(mocks.webViewMounts).toBe(1);
     expect(mocks.webViewHtml).toContain('window.mermaid=');
+  });
+
+  it('resets renderer failure on source update or reactivation when reusing a loaded Mermaid runtime', async () => {
+    mocks.cached = MERMAID_RUNTIME_JS;
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->B', active: true, height: 220 }));
+    });
+    expect(mocks.webViewMounts).toBe(1);
+
+    mocks.cached = null;
+    clearMermaidWebViewHtmlCache();
+
+    await act(async () => {
+      mocks.webViewOnRenderProcessGone?.();
+    });
+    expect(mocks.retryPress).toBeTypeOf('function');
+
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->D', active: true, height: 220 }));
+    });
+    expect(mocks.webViewMounts).toBe(2);
+    expect(mocks.loadMermaidRuntime).not.toHaveBeenCalled();
+    expect(mocks.webViewHtml).toContain('window.mermaid=');
+    expect(mocks.webViewHtml).toContain('A--\\u003eD');
+
+    mocks.retryPress = null;
+    await act(async () => {
+      mocks.webViewOnRenderProcessGone?.();
+    });
+    expect(mocks.retryPress).toBeTypeOf('function');
+
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->D', active: false, height: 220 }));
+    });
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->D', active: true, height: 220 }));
+    });
+    expect(mocks.webViewMounts).toBe(3);
+    expect(mocks.loadMermaidRuntime).not.toHaveBeenCalled();
   });
 });
 

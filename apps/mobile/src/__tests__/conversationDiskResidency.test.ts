@@ -46,6 +46,7 @@ import {
   cacheChatMessages,
   cacheChatThreadIndex,
   flushChatMessageCache,
+  forgetChatMessages,
   peekChatMessages,
   peekChatThreadIndex,
   readChatMessages,
@@ -288,5 +289,24 @@ describe('conversation cache disk residency under real HistoryDiskStore 512 MiB 
     expect((await readChatMessages('room-resident'))?.page.messages[0]?.id).toBe('m-resident-page');
     expect((await readChatThreadIndex('room-resident'))?.revision).toBe('rev-resident');
     expect(ioState.readCount).toBe(0);
+  });
+
+  it('invalidates same-turn unstarted chat writes when forgetChatMessages clears a warm store', async () => {
+    setMobileAuthOwner('u-forget-race');
+    await cacheChatMessages('room-warmup', makeChatPage('room-warmup', 'warmup'));
+    await flushChatMessageCache();
+
+    const writePromise = cacheChatMessages('room-same-turn', makeChatPage('room-same-turn', 'forgotten'));
+    const forgetPromise = forgetChatMessages('room-same-turn');
+    await Promise.all([writePromise, forgetPromise]);
+
+    expect(peekChatMessages('room-same-turn')).toBeNull();
+    expect(await readChatMessages('room-same-turn')).toBeNull();
+
+    await cacheChatMessages('room-same-turn', makeChatPage('room-same-turn', 'fresh-after-forget'));
+    await flushChatMessageCache();
+    runMemoryPressureReleasers();
+    expect(peekChatMessages('room-same-turn')).toBeNull();
+    expect((await readChatMessages('room-same-turn'))?.page.messages[0]?.id).toBe('m-fresh-after-forget');
   });
 });

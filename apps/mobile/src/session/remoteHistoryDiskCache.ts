@@ -20,15 +20,37 @@ const MAX_TRACKED_EPOCHS = 512;
 const deviceEpochs = new Map<string, number>();
 const sessionEpochs = new Map<string, number>();
 const keyEpochs = new Map<string, number>();
+const chatRoomEpochs = new Map<string, number>();
+function chatRoomEpochKey(realm: string, accountId: string | null | undefined, deviceId: string, sessionId: string): string | null {
+  if (!accountId || deviceId !== 'chat-server') return null;
+  try {
+    const parsed = JSON.parse(sessionId) as unknown;
+    return Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0]
+      ? JSON.stringify([realm, accountId, parsed[0]])
+      : null;
+  } catch {
+    return null;
+  }
+}
+function chatRoomEpochForAuthorityKey(key: string): number {
+  try {
+    const [realm, accountId, deviceId, sessionId] = JSON.parse(key) as [string, string, string, string];
+    const roomKey = chatRoomEpochKey(realm, accountId, deviceId, sessionId);
+    return roomKey ? (chatRoomEpochs.get(roomKey) ?? 0) : 0;
+  } catch {
+    return 0;
+  }
+}
 const bumpScopedEpoch = (map: Map<string, number>, key: string) => {
   const next = (map.get(key) ?? 0) + 1;
   map.delete(key);
   map.set(key, next);
-  if (deviceEpochs.size + sessionEpochs.size + keyEpochs.size > MAX_TRACKED_EPOCHS) {
+  if (deviceEpochs.size + sessionEpochs.size + keyEpochs.size + chatRoomEpochs.size > MAX_TRACKED_EPOCHS) {
     epoch++;
     deviceEpochs.clear();
     sessionEpochs.clear();
     keyEpochs.clear();
+    chatRoomEpochs.clear();
   }
 };
 const disk = () => store ??= import('./historyDiskStoreExpo')
@@ -52,6 +74,8 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
   const deviceEpoch = deviceEpochs.get(deviceId) ?? 0;
   const sessionEpoch = sessionEpochs.get(sessionId) ?? 0;
   const keyEpoch = keyEpochs.get(key) ?? 0;
+  const roomKey = chatRoomEpochKey(realm, owner.accountId, deviceId, sessionId);
+  const roomEpoch = roomKey ? (chatRoomEpochs.get(roomKey) ?? 0) : 0;
   const ownerCurrent = () => !!owner.accountId && isMobileAuthOwnerCurrent(owner) && realm === getActiveMobileSessionRealm();
   return {
     key,
@@ -63,6 +87,7 @@ export function historyDiskAuthority(deviceId: string, sessionId: string) {
       && deviceEpoch === (deviceEpochs.get(deviceId) ?? 0)
       && sessionEpoch === (sessionEpochs.get(sessionId) ?? 0)
       && keyEpoch === (keyEpochs.get(key) ?? 0)
+      && (!roomKey || roomEpoch === (chatRoomEpochs.get(roomKey) ?? 0))
       && ownerCurrent(),
   };
 }
@@ -90,7 +115,7 @@ type WrittenSnapshotStamp = {
 };
 const writtenHistoryStamps = new WeakMap<readonly HistoryViewItem<RemoteMessage>[], WrittenSnapshotStamp>();
 const diskGeneration = (authority: Authority) =>
-  `${authority.key}\u0000${epoch}\u0000${deviceEpochs.get(authority.deviceId) ?? 0}\u0000${sessionEpochs.get(authority.sessionId) ?? 0}\u0000${keyEpochs.get(authority.key) ?? 0}`;
+  `${authority.key}\u0000${epoch}\u0000${deviceEpochs.get(authority.deviceId) ?? 0}\u0000${sessionEpochs.get(authority.sessionId) ?? 0}\u0000${keyEpochs.get(authority.key) ?? 0}\u0000${chatRoomEpochForAuthorityKey(authority.key)}`;
 
 export function isHistorySnapshotWritten(
   authority: Authority,
@@ -208,6 +233,9 @@ export async function writeConversationDisk(authority: Authority, value: unknown
 export function clearConversationDisk(roomId: string): Promise<void> {
   const owner = getMobileAuthOwner();
   const realm = getActiveMobileSessionRealm();
+  if (owner.accountId && roomId) {
+    bumpScopedEpoch(chatRoomEpochs, JSON.stringify([realm, owner.accountId, roomId]));
+  }
   const matches = (key: string) => {
     try { const [region, account, device, session] = JSON.parse(key); return region === realm && account === owner.accountId
       && device === 'chat-server' && JSON.parse(session)[0] === roomId; }
@@ -466,6 +494,7 @@ export function clearHistoryDisk(deviceId?: string, sessionId?: string): Promise
     deviceEpochs.clear();
     sessionEpochs.clear();
     keyEpochs.clear();
+    chatRoomEpochs.clear();
   } else {
     if (deviceId !== undefined && sessionId !== undefined) {
       const targetKey = historyDiskAuthority(deviceId, sessionId).key;
@@ -477,6 +506,7 @@ export function clearHistoryDisk(deviceId?: string, sessionId?: string): Promise
       for (const key of [...keyEpochs.keys()]) {
         if (matches(key)) keyEpochs.delete(key);
       }
+      if (deviceId === 'chat-server') chatRoomEpochs.clear();
       bumpScopedEpoch(deviceEpochs, deviceId);
     } else if (sessionId !== undefined) {
       for (const key of [...keyEpochs.keys()]) {

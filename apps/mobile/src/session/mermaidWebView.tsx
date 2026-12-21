@@ -83,7 +83,11 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const exportSeqRef = useRef(0);
 
   useEffect(() => {
-    if (!mountWebView || loadedMermaid !== null) return;
+    if (!mountWebView) return;
+    if (loadedMermaid !== null) {
+      setRuntimeFailed(false);
+      return;
+    }
     const cached = getCachedMermaidRuntime();
     if (cached !== null) {
       setRuntimeFailed(false);
