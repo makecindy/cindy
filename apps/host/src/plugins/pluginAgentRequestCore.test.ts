@@ -74,3 +74,52 @@ test('an errand card token is spent only through the errand call that carries it
   assert.deepEqual(live.h.consumed, ['agent', 'errand']);
   assert.deepEqual(live.h.origins, ['user-action']);
 });
+
+function startedInput(after: 'started-then-held' | 'started-then-refused' | 'held-before-start') {
+  const execution = {
+    capture: () => () => {},
+    tasks: {
+      idle: () => true, drain: async () => {}, bind: () => () => {}, onSilentStopSettled: () => () => {},
+      queue: () => ({
+        async enqueueAgentInput(_target: string, input: { onAccepted?(): void }) {
+          if (after !== 'held-before-start') input.onAccepted?.();
+          if (after === 'started-then-refused') return { ok: false, errorCode: 'HOST_NOT_READY', message: 'held' };
+          throw Object.assign(new Error('held'), { code: 'PERMISSION_DENIED' });
+        },
+      }),
+    },
+    sessionCreated() {},
+  };
+  const requests = createHostPluginAgentRequests({
+    getGhost: () => ghost as never,
+    userActions: { peek: () => ({ ok: true, sessionId: 'card' }), consume: () => true },
+    execution: () => execution as never,
+    getSession: () => undefined,
+    modelRouteSources: (() => ({ localViews: async () => [], localAgents: () => [] })) as never,
+    callSession: () => undefined,
+    taskSessions: { ready: () => true, create: async () => ({ ok: true, sessionId: 'fresh' }) },
+    store: {
+      readSessionRow: async () => ({
+        status: 'active', agentKind: 'cc', model: 'm', providerId: 'xd', effort: null, fastMode: false, agentDeviceId: null,
+        permissionMode: 'plan', workingDir: null, workspaceKind: 'dialogue', projectDir: null, remoteHostId: null,
+      }),
+      readConfig() { throw new Error('unused'); },
+    },
+    log: { info() {}, warn() {} },
+  });
+  const call: HostPluginAgentCall = { signal: new AbortController().signal, isLive: () => true, canWrite: () => true };
+  return (mode: 'new' | 'continue') => requests.handleAgentRequest('p', {
+    type: 'agent-request', mode, promptTemplate: '{{user_message}}', userMessage: 'go', userActionToken: mode,
+  }, call).finally(() => requests.close());
+}
+
+test('a plugin turn whose input already started reports its task even if the Host is held right after', async () => {
+  for (const after of ['started-then-held', 'started-then-refused'] as const) {
+    assert.deepEqual(await startedInput(after)('new'), { ok: true, sessionId: 'fresh', mode: 'new', disposition: 'created' }, after);
+    assert.deepEqual(await startedInput(after)('continue'), { ok: true, sessionId: 'card', mode: 'continue', disposition: 'resumed' }, after);
+  }
+  for (const mode of ['new', 'continue'] as const) {
+    const refused = await startedInput('held-before-start')(mode) as { ok: boolean; errorCode?: string };
+    assert.deepEqual([refused.ok, refused.errorCode], [false, 'HOST_NOT_READY'], mode);
+  }
+});

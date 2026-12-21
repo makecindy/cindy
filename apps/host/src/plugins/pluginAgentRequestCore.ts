@@ -285,6 +285,20 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     }, async () => writable(ctx));
   }
 
+  async function enqueueTurn(ctx: Context, target: string, request: GhostAgentTurnRunRequest, firstInput: boolean) {
+    let accepted = false;
+    try {
+      const outcome = await enqueue(ctx, target, request.prompt, request.persistedContent, request.ghostId,
+        { onAccepted() { accepted = true; }, ...(firstInput ? { firstInput: true as const } : {}) });
+      if (outcome.ok || accepted) return { ok: true as const, wakeKind: outcome.ok ? outcome.wakeKind : undefined };
+      live(ctx);
+      return outcome;
+    } catch (error) {
+      if (accepted) return { ok: true as const, wakeKind: undefined };
+      throw error;
+    }
+  }
+
   function waitForStart(id: string, started: Promise<void>) {
     let stop!: () => void;
     const stopped = new Promise<false>(resolve => { stop = () => resolve(false); });
@@ -316,8 +330,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     if ('ok' in row) return row;
     const running = !ctx.tasks.idle(target);
     const wasLive = ports.getSession(target) !== undefined;
-    const outcome = await enqueue(ctx, target, request.prompt, request.persistedContent, request.ghostId);
-    live(ctx);
+    const outcome = await enqueueTurn(ctx, target, request, false);
     if (!outcome.ok) return { ok: false, errorCode: outcome.errorCode, message: outcome.message };
     const disposition = outcome.wakeKind === 'steered' ? 'active'
       : outcome.wakeKind === 'queued' || running ? 'queued' : wasLive ? 'active' : 'resumed';
@@ -348,9 +361,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
       return created;
     }
     live(ctx);
-    const outcome = await enqueue(ctx, created.sessionId, request.prompt, request.persistedContent, request.ghostId,
-      { firstInput: true });
-    live(ctx);
+    const outcome = await enqueueTurn(ctx, created.sessionId, request, true);
     if (!outcome.ok) {
       log.warn('plugin agent task created without its first input', { ghostId: request.ghostId, sessionId: created.sessionId });
       return { ok: false, errorCode: outcome.errorCode, message: outcome.message };
