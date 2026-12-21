@@ -2,6 +2,8 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/lib/toast';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { LocalModelPullProgress } from '../../shared/localModelRuntime';
 import { OllamaProviderDetail } from '../components/settings/OllamaProviderDetail';
 
@@ -58,6 +60,8 @@ let onProgress: (value: LocalModelPullProgress) => void;
 let onCatalog: () => void;
 const list = vi.fn();
 const pull = vi.fn();
+const abort = vi.fn();
+const discard = vi.fn();
 const changed = vi.fn();
 const downloadLabel = 'settings.providers.local.downloadAdd';
 const download = () =>
@@ -66,6 +70,9 @@ const download = () =>
 beforeEach(() => {
   list.mockReset().mockResolvedValue(snapshot());
   pull.mockReset().mockReturnValue(new Promise(() => undefined));
+  abort.mockReset();
+  discard.mockReset();
+  vi.mocked(toast.error).mockClear();
   changed.mockReset();
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
@@ -74,6 +81,8 @@ beforeEach(() => {
       maker: {
         localModelList: list,
         localModelPull: pull,
+        localModelAbort: abort,
+        localModelDiscardPaused: discard,
         onProvidersChanged: (cb: typeof onCatalog) => {
           onCatalog = cb;
           return () => undefined;
@@ -140,6 +149,116 @@ describe('Ollama catalog download errors', () => {
     expect(screen.getByText('settings.providers.local.alreadyInstalled')).toBeTruthy();
     expect(screen.queryByText('settings.providers.local.pullError.not-found')).toBeNull();
     expect(screen.queryByText(retry)).toBeNull();
+  });
+});
+
+describe('Ollama cancellation', () => {
+  const cancel = () => screen.getByRole('button', { name: 'settings.providers.local.cancelDownload' });
+  const manual = (value: string) => {
+    fireEvent.change(document.getElementById('ollama-manual-download')!, { target: { value } });
+    return screen.getAllByText(downloadLabel).at(-1)!.closest('button')!;
+  };
+
+  it.each(['test', 'custom'])('waits for cleanup after %s stops, including its default tag', async (name) => {
+    const first = deferred<{ stopped: string }>();
+    const cleanup = deferred<void>();
+    const retry = deferred<{ ok: boolean }>();
+    pull.mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
+    abort.mockReturnValueOnce(cleanup.promise);
+    await mount();
+    fireEvent.click(manual(name));
+    act(() => onProgress({ ...progress(34), name }));
+    fireEvent.click(cancel());
+    expect(abort).toHaveBeenCalledWith('cancel', name === 'test' ? model.libraryName : name);
+    list.mockResolvedValue(snapshot([{ ...progress(34, 'paused'), name, done: true }]));
+    await act(async () => {
+      onProgress({ ...progress(34, 'cancelled'), name, done: true });
+      first.resolve({ stopped: 'cancel' });
+    });
+    await act(async () => onCatalog());
+    for (const alias of [name, `${name}:latest`]) {
+      const button = manual(alias);
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    expect(screen.queryByRole('button', { name: 'settings.providers.local.resumeDownload' })).toBeNull();
+    expect(pull).toHaveBeenCalledTimes(1);
+    expect(manual('test:other').disabled).toBe(false);
+    const lateList = deferred<ReturnType<typeof snapshot>>();
+    list.mockReturnValueOnce(lateList.promise);
+    await act(async () => cleanup.resolve());
+    const button = manual(`${name}:latest`);
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(pull).toHaveBeenCalledTimes(2);
+    act(() => {
+      onProgress({ ...progress(65), name });
+      onProgress({ ...progress(34, 'cancelled'), name, done: true });
+    });
+    await act(async () => lateList.resolve(snapshot()));
+    expect(screen.getByTestId('progress').textContent).toBe('65');
+    list.mockResolvedValue({ ...snapshot(), models: [{ name }] });
+    await act(async () => retry.resolve({ ok: true }));
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('progress')).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('restores the checkpoint on failed cleanup and guards a second discard until it succeeds', async () => {
+    const cleanup = deferred<void>();
+    const second = deferred<void>();
+    abort.mockReturnValueOnce(cleanup.promise);
+    discard.mockReturnValueOnce(second.promise);
+    list.mockResolvedValueOnce(snapshot([progress(25)]));
+    await mount();
+    fireEvent.click(cancel());
+    act(() => onProgress({ ...progress(25, 'cancelled'), done: true }));
+    list.mockResolvedValue(snapshot([{ ...progress(25, 'paused'), done: true }]));
+    await act(async () => cleanup.reject(new Error('still writing')));
+    expect(toast.error).toHaveBeenCalledWith('settings.providers.local.pullFailed');
+    expect(screen.getByRole('button', { name: 'settings.providers.local.resumeDownload' })).toBeTruthy();
+    fireEvent.click(cancel());
+    expect(discard).toHaveBeenCalledWith(model.libraryName);
+    expect(manual('test').disabled).toBe(true);
+    list.mockResolvedValue(snapshot());
+    await act(async () => second.resolve());
+    fireEvent.click(download());
+    expect(pull).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps cleanup scoped to the current account across settings navigation', async () => {
+    const removing = deferred<void>();
+    discard.mockReturnValueOnce(removing.promise);
+    list.mockResolvedValue(snapshot([{ ...progress(25, 'paused'), done: true }]));
+    await mount();
+    fireEvent.click(cancel());
+    cleanup();
+    await mount();
+    expect(manual('test').disabled).toBe(true);
+    expect(screen.getByRole('status').getAttribute('aria-label')).toBe('settings.providers.local.cancelDownload');
+    list.mockResolvedValue(snapshot());
+    await act(async () => setDataOwnerGeneration('other'));
+    expect(manual('test').disabled).toBe(false);
+    fireEvent.click(manual('test'));
+    act(() => onProgress(progress(47)));
+    await act(async () => removing.reject(new Error('owner changed')));
+    expect(screen.getByTestId('progress').textContent).toBe('47');
+    expect(toast.error).not.toHaveBeenCalled();
+    await act(async () => setDataOwnerGeneration(null));
+  });
+
+  it('does not clear a newer transfer when an earlier cancellation is acknowledged', async () => {
+    const removing = deferred<void>();
+    abort.mockReturnValueOnce(removing.promise);
+    list.mockResolvedValueOnce(snapshot([progress(35)]));
+    await mount();
+    fireEvent.click(cancel());
+    act(() => {
+      onProgress({ ...progress(35, 'cancelled'), done: true });
+      onProgress(progress(12));
+    });
+    await act(async () => removing.resolve());
+    expect(screen.getByTestId('progress').textContent).toBe('12');
   });
 });
 
