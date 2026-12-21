@@ -229,6 +229,16 @@ function UserFileChip({
       cancelled = true;
     };
   }, [chipRemote, refText, workingDir]);
+  const refreshResolvedPath = () => {
+    if (chipRemote) return;
+    void resolveLocalPathSmart(refText, workingDir, { refresh: true }).then((result) => {
+      if (result.status === 'unique' && result.kind !== 'directory') {
+        setResolvedPath(result.absPath);
+        return;
+      }
+      setResolvedPath(null);
+    });
+  };
   const ctxMenu = useFileChipContextMenu({
     fileName: refText,
     getAbsPath: async () => {
@@ -253,7 +263,10 @@ function UserFileChip({
         onAuxClick={(event) => {
           if (event.button === 1) ctxMenu.onActivate(event, () => onClick(event));
         }}
-        onContextMenu={ctxMenu.onContextMenu}
+        onContextMenu={(event) => {
+          ctxMenu.onContextMenu(event);
+          refreshResolvedPath();
+        }}
         className="relative top-[-1px] -my-px max-w-[min(240px,55vw)] align-middle"
       />
       {ctxMenu.menu}
