@@ -925,13 +925,14 @@ describe('useAttachments inline rejections', () => {
   });
 
   it('invokes onBeforeCommit after persisting a remounted draft so the reopened panel observes the new count', async () => {
-    const readDeferred = deferred<{ success: true; data: string }>();
+    const cacheDeferred = deferred<{ url: string }>();
+    const cacheImageFromPath = vi.fn(() => cacheDeferred.promise);
     Object.assign(window.electronAPI, {
-      getFilePath: vi.fn(() => '/tmp/report.pdf'),
+      getFilePath: vi.fn(() => '/tmp/photo.png'),
       stageChatAttachment: vi.fn(async () => ({ success: false, error: 'skip' })),
-      readFileForAttachment: vi.fn(() => readDeferred.promise),
+      cacheImageFromPath,
     });
-    const file = new File(['pdf'], 'report.pdf', { type: 'application/pdf' });
+    const file = new File(['png'], 'photo.png', { type: 'image/png' });
     const first = renderHook(() => useAttachments('remount-session', 'remount-draft'));
     let countAtBeforeCommit = -1;
     let pendingAdd!: Promise<void>;
@@ -942,13 +943,14 @@ describe('useAttachments inline rejections', () => {
         },
       });
     });
+    await vi.waitFor(() => expect(cacheImageFromPath).toHaveBeenCalledOnce());
     first.unmount();
 
     const second = renderHook(() => useAttachments('remount-session', 'remount-draft'));
     expect(second.result.current.getAttachmentsCount()).toBe(0);
 
     await act(async () => {
-      readDeferred.resolve({ success: true, data: '' });
+      cacheDeferred.resolve({ url: 'xdt-image://cache/photo.png' });
       await pendingAdd;
     });
 

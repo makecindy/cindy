@@ -31,7 +31,9 @@ function loadDropBranch(filename: string, attach: ReturnType<typeof vi.fn>, paus
   const compiled = ts.transpileModule(statements, {}).outputText;
   return (dataTransfer: DataTransfer) => new Function(
     'e', 'event', 'storageKey', 'sessionId', 'attachmentScope', 'NEW_MAKER_DRAFT_KEY', 't',
-    'getGhostMediaHandoverFromDataTransfer', 'attachGhostMediaToSession', 'pauseMentionReading', 'onBeforeAttachRef', 'isCurrent', compiled,
+    'getGhostMediaHandoverFromDataTransfer', 'attachGhostMediaToSession', 'pauseMentionReading', 'onBeforeAttachRef', 'isCurrent',
+    'setDropRejections', 'getAttachmentsCountRef', 'attachmentsCountRef', 'getPendingDropSlots', 'pendingScopeKey',
+    'BOT_GROUP_ATTACHMENTS_MAX', 'runWithReservedDropSlots', compiled,
   )(
     { dataTransfer, preventDefault: vi.fn(), stopPropagation: vi.fn() },
     { dataTransfer },
@@ -45,6 +47,13 @@ function loadDropBranch(filename: string, attach: ReturnType<typeof vi.fn>, paus
     pauseMentionReading,
     { current: pauseMentionReading },
     () => true,
+    vi.fn(),
+    { current: undefined },
+    { current: 0 },
+    () => 0,
+    'scope-key',
+    20,
+    (_key: string, _count: number, run: (onBeforeCommit: () => void) => unknown) => run(vi.fn()),
   );
 }
 
@@ -70,7 +79,7 @@ describe.each([
         { uri, sourceToken: 'opaque-source' },
         session,
         expect.any(Function),
-        { isCurrent: expect.any(Function) },
+        { isCurrent: expect.any(Function), onBeforeCommit: expect.any(Function) },
       );
       expect(pauseMentionReading).toHaveBeenCalledOnce();
       expect(pauseMentionReading.mock.invocationCallOrder[0]).toBeLessThan(attach.mock.invocationCallOrder[0]!);

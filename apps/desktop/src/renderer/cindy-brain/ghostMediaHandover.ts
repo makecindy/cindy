@@ -46,7 +46,7 @@ export async function attachGhostMediaToSession(
   source: string | GhostMediaHandover,
   sessionId: string,
   t: TFunction,
-  options?: { isCurrent?: () => boolean },
+  options?: { isCurrent?: () => boolean; onBeforeCommit?: () => void },
 ): Promise<void> {
   const isCurrent = () => options?.isCurrent?.() ?? true;
   if (!isCurrent()) return;
@@ -66,6 +66,7 @@ export async function attachGhostMediaToSession(
         category: 'file',
         mimeType: resolved.mimeType || getMimeType(resolved.ext, 'file'),
       });
+      options?.onBeforeCommit?.();
       toast.success(t('chat.media.sentToChat'));
       return;
     }
@@ -87,6 +88,7 @@ export async function attachGhostMediaToSession(
       url: meta.url,
       originalName: meta.name,
     });
+    options?.onBeforeCommit?.();
     toast.success(t('chat.media.sentToChat'));
   } catch (err) {
     if (!isCurrent()) return;

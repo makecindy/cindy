@@ -118,4 +118,34 @@ describe('Ghost media handover', () => {
     expect(mocks.success).not.toHaveBeenCalled();
     expect(cleanupCachedImages).toHaveBeenCalledWith(['xdt-image://cache/pic.png']);
   });
+
+  it('invokes onBeforeCommit after saving video and image drafts', async () => {
+    const order: string[] = [];
+    mocks.saveDraft.mockImplementation(() => { order.push('saveDraft'); });
+    const resolvePanelMedia = vi.fn().mockResolvedValueOnce({
+      kind: 'video',
+      absPath: '/blobs/video.mp4',
+      name: 'video.mp4',
+      ext: '.mp4',
+      size: 42,
+      mimeType: 'video/mp4',
+    }).mockResolvedValueOnce({ url: 'cindy-media://blobs/image.png' });
+    const cacheMediaForSession = vi.fn().mockResolvedValue({
+      name: 'image.png',
+      ext: '.png',
+      size: 42,
+      mimeType: 'image/png',
+      url: 'cindy-media://cache/image.png',
+    });
+    vi.stubGlobal('electronAPI', { ghosts: { resolvePanelMedia }, cacheMediaForSession });
+
+    await attachGhostMediaToSession({ uri, sourceToken: 'tok' }, 'thread-a', translate, {
+      onBeforeCommit: () => { order.push('onBeforeCommit'); },
+    });
+    await attachGhostMediaToSession({ uri, sourceToken: 'tok' }, 'thread-a', translate, {
+      onBeforeCommit: () => { order.push('onBeforeCommit'); },
+    });
+
+    expect(order).toEqual(['saveDraft', 'onBeforeCommit', 'saveDraft', 'onBeforeCommit']);
+  });
 });

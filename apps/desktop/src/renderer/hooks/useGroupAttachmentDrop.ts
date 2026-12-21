@@ -14,6 +14,10 @@ import {
 import type { AttachmentRejection } from '@/hooks/useAttachments';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import {
+  captureDraftDiscardToken,
+  isDraftDiscardTokenCurrent,
+} from '@/lib/composerDraftStore';
+import {
   classifyUnclassifiedDroppedItems,
   getDroppedFileItems,
   type DroppedFileItems,
@@ -60,9 +64,13 @@ export interface UseGroupAttachmentDropReturn {
 
 const pendingDropSlotsByScope = new Map<string, number>();
 
-function getPendingDropScopeKey(scopeKey: string, owner: DataOwnerGeneration): string {
+function getPendingDropScopeKey(
+  scopeKey: string,
+  owner: DataOwnerGeneration,
+  discardGeneration: number,
+): string {
   const ownerToken = owner.dataOwnerId === null ? 'null' : `id:${owner.dataOwnerId}`;
-  return `${ownerToken}\0${owner.generation}\0${scopeKey}`;
+  return `${ownerToken}\0${owner.generation}\0${discardGeneration}\0${scopeKey}`;
 }
 
 function getPendingDropSlots(key: string): number {
@@ -76,6 +84,32 @@ function addPendingDropSlots(key: string, delta: number): void {
     return;
   }
   pendingDropSlotsByScope.set(key, next);
+}
+
+function runWithReservedDropSlots(
+  key: string,
+  count: number,
+  run: (onBeforeCommit: () => void) => Promise<void> | void,
+): void {
+  addPendingDropSlots(key, count);
+  let released = false;
+  const releaseReserved = () => {
+    if (released) return;
+    released = true;
+    addPendingDropSlots(key, -count);
+  };
+  let pending: Promise<void> | void;
+  try {
+    pending = run(releaseReserved);
+  } catch (error) {
+    releaseReserved();
+    throw error;
+  }
+  if (typeof pending === 'object' && pending !== null && typeof pending.then === 'function') {
+    void pending.then(releaseReserved, releaseReserved);
+  } else {
+    releaseReserved();
+  }
 }
 
 export function useGroupAttachmentDrop({
@@ -191,18 +225,36 @@ export function useGroupAttachmentDrop({
     const dropGeneration = generationRef.current;
     const attachmentScope = scopeKeyRef.current;
     const dropOwner = getDataOwnerGeneration();
-    const pendingScopeKey = getPendingDropScopeKey(attachmentScope, dropOwner);
+    const dropDraftToken = captureDraftDiscardToken(attachmentScope);
+    const pendingScopeKey = getPendingDropScopeKey(attachmentScope, dropOwner, dropDraftToken.generation);
     const isCurrent = () =>
       mountedRef.current
       && enabledRef.current
       && scopeKeyRef.current === attachmentScope
       && generationRef.current === dropGeneration
-      && isDataOwnerGenerationCurrent(dropOwner);
+      && isDataOwnerGenerationCurrent(dropOwner)
+      && isDraftDiscardTokenCurrent(dropDraftToken);
 
     const ghostMediaUri = getGhostMediaHandoverFromDataTransfer(event.dataTransfer);
     if (ghostMediaUri) {
-      onBeforeAttachRef.current?.();
-      void attachGhostMediaToSession(ghostMediaUri, attachmentScope, t, { isCurrent });
+      setDropRejections([]);
+      const occupied = (getAttachmentsCountRef.current?.() ?? attachmentsCountRef.current) + getPendingDropSlots(pendingScopeKey);
+      if (occupied >= BOT_GROUP_ATTACHMENTS_MAX) {
+        setDropRejections([
+          {
+            id: crypto.randomUUID(),
+            message: t('bots.groupChat.composer.tooManyAttachments', { max: BOT_GROUP_ATTACHMENTS_MAX }),
+          },
+        ]);
+        return;
+      }
+      runWithReservedDropSlots(pendingScopeKey, 1, (onBeforeCommit) => {
+        onBeforeAttachRef.current?.();
+        return attachGhostMediaToSession(ghostMediaUri, attachmentScope, t, {
+          isCurrent,
+          onBeforeCommit,
+        });
+      });
       return;
     }
 
@@ -251,26 +303,9 @@ export function useGroupAttachmentDrop({
       }
 
       if (accepted.length > 0) {
-        const reserved = accepted.length;
-        addPendingDropSlots(pendingScopeKey, reserved);
-        let released = false;
-        const releaseReserved = () => {
-          if (released) return;
-          released = true;
-          addPendingDropSlots(pendingScopeKey, -reserved);
-        };
-        let pending: Promise<void> | void;
-        try {
-          pending = addFilesRef.current(accepted, { onBeforeCommit: releaseReserved });
-        } catch (error) {
-          releaseReserved();
-          throw error;
-        }
-        if (typeof pending === 'object' && pending !== null && typeof pending.then === 'function') {
-          void pending.then(releaseReserved, releaseReserved);
-        } else {
-          releaseReserved();
-        }
+        runWithReservedDropSlots(pendingScopeKey, accepted.length, (onBeforeCommit) =>
+          addFilesRef.current(accepted, { onBeforeCommit }),
+        );
       }
     };
 

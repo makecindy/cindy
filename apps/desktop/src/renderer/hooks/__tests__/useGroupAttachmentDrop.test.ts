@@ -31,6 +31,7 @@ vi.mock('@/lib/globalDropIntercept', () => ({
   isGlobalDropIntercepted: mocks.isGlobalDropIntercepted,
 }));
 
+import { discardDraft } from '@/lib/composerDraftStore';
 import { COMPOSER_ATTACHMENT_MIME } from '@/lib/composerDrop';
 import {
   BOT_GROUP_ATTACHMENT_MAX_BYTES,
@@ -800,5 +801,173 @@ describe('useGroupAttachmentDrop', () => {
       name: 'empty.txt',
       reason: 'logic.fileTypes.fileEmpty',
     });
+  });
+
+  it('counts Ghost media handovers against the 20-attachment cap and reserves slots during concurrent drops', async () => {
+    const uri = `cindy-ghost://helper/media/${'b'.repeat(64)}.png`;
+    const ghostResolvers: Array<{
+      onBeforeCommit?: () => void;
+      resolve: () => void;
+    }> = [];
+    mocks.attachGhostMediaToSession.mockImplementation(
+      (_source: unknown, _scope: string, _t: unknown, options?: { onBeforeCommit?: () => void }) =>
+        new Promise<void>((resolve) => {
+          ghostResolvers.push({ onBeforeCommit: options?.onBeforeCommit, resolve });
+        }),
+    );
+
+    const addFiles = vi.fn().mockResolvedValue(undefined);
+    const { result, rerender } = renderHook(
+      ({ attachmentsCount }: { attachmentsCount: number }) =>
+        useGroupAttachmentDrop({
+          scopeKey: 'bot-group:g1:thread:ghost-cap',
+          enabled: true,
+          attachmentsCount,
+          addFiles,
+        }),
+      { initialProps: { attachmentsCount: 20 } },
+    );
+
+    const makeGhostDrop = () =>
+      makeDragEvent({
+        types: [GHOST_MEDIA_HANDOVER_MIME, 'text/uri-list'],
+        getData: (type: string) =>
+          type === GHOST_MEDIA_HANDOVER_MIME
+            ? JSON.stringify({ uri, sourceToken: 'tok-cap' })
+            : type === 'text/uri-list'
+              ? uri
+              : '',
+      });
+
+    act(() => {
+      result.current.dropHandlers.onDrop(makeGhostDrop());
+    });
+    expect(mocks.attachGhostMediaToSession).not.toHaveBeenCalled();
+    expect(result.current.dropRejections.map((r) => r.message)).toContain(
+      'bots.groupChat.composer.tooManyAttachments',
+    );
+
+    rerender({ attachmentsCount: 19 });
+    act(() => {
+      result.current.dropHandlers.onDrop(makeGhostDrop());
+    });
+    expect(mocks.attachGhostMediaToSession).toHaveBeenCalledOnce();
+    expect(result.current.dropRejections).toHaveLength(0);
+
+    const extra = [makeFile('extra.pdf', 128)];
+    act(() => {
+      result.current.dropHandlers.onDrop(makeGhostDrop());
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: extra as unknown as FileList,
+          items: extra.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(mocks.attachGhostMediaToSession).toHaveBeenCalledOnce();
+    expect(addFiles).not.toHaveBeenCalled();
+    expect(result.current.dropRejections.map((r) => r.message)).toContain(
+      'bots.groupChat.composer.tooManyAttachments',
+    );
+
+    await act(async () => {
+      ghostResolvers[0]!.onBeforeCommit?.();
+      ghostResolvers[0]!.resolve();
+      await Promise.resolve();
+    });
+
+    rerender({ attachmentsCount: 19 });
+    act(() => {
+      result.current.dropHandlers.onDrop(makeGhostDrop());
+    });
+    expect(mocks.attachGhostMediaToSession).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      ghostResolvers[1]!.resolve();
+      await Promise.resolve();
+    });
+  });
+
+  it('invalidates pending reservations when the draft is discarded so the recreated draft starts empty', async () => {
+    const scopeKey = 'bot-group:g1:thread:discard-reset';
+    const resolvers: Array<() => void> = [];
+    const addFiles = vi.fn((_files: readonly File[]) => new Promise<void>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    const classifyResolvers: Array<(value: { kind: 'share' | 'directory' | 'other' }) => void> = [];
+    classifyPath.mockImplementation(
+      () => new Promise((resolve) => {
+        classifyResolvers.push(resolve);
+      }),
+    );
+
+    const first = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey,
+        enabled: true,
+        attachmentsCount: 0,
+        addFiles,
+      }),
+    );
+
+    const images15 = Array.from({ length: 15 }, (_, idx) => makeFile(`disc-${idx}.png`, 128, 'image/png'));
+    const lateUnclassified = [makeFile('late.pdf', 128)];
+    act(() => {
+      first.result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: images15 as unknown as FileList,
+          items: images15.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+      first.result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: lateUnclassified as unknown as FileList,
+          items: [] as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledOnce();
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(15);
+
+    discardDraft(scopeKey, { reason: 'deleted' });
+
+    await act(async () => {
+      for (const resolve of classifyResolvers) resolve({ kind: 'other' });
+      await Promise.resolve();
+    });
+    expect(addFiles).toHaveBeenCalledOnce();
+
+    first.unmount();
+
+    const reopened = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey,
+        enabled: true,
+        attachmentsCount: 0,
+        addFiles,
+      }),
+    );
+    const fresh20 = Array.from({ length: 20 }, (_, idx) => makeFile(`after-discard-${idx}.pdf`, 128));
+    act(() => {
+      reopened.result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: fresh20 as unknown as FileList,
+          items: fresh20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledTimes(2);
+    expect(addFiles.mock.calls[1]?.[0]).toHaveLength(20);
+    expect(reopened.result.current.dropRejections).toHaveLength(0);
+
+    await act(async () => {
+      for (const resolve of resolvers) resolve();
+      await Promise.resolve();
+    });
+    reopened.unmount();
   });
 });
