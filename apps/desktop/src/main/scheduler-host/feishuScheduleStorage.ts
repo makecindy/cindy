@@ -95,10 +95,9 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
   override async pruneExpiredSchedules(...args: Parameters<SharedScheduleStorage['pruneExpiredSchedules']>) {
     const owner = getCurrentDbClientSnapshot();
     const ids = await super.pruneExpiredSchedules(...args);
-    if (ids.length) {
-      markSweepPending(this);
-      if (owner && owner === getCurrentDbClientSnapshot()) await sweepOrphanGrants(this);
-    }
+    if (ids.length) markSweepPending(this);
+    // 即使本轮没有新删除的任务，也要续扫上一轮未扫完或失败的孤儿授权；没有待扫标记时是空操作。
+    if (owner && owner === getCurrentDbClientSnapshot()) await sweepOrphanGrants(this);
     return ids;
   }
 
