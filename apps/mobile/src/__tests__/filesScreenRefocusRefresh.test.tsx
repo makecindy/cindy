@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
 
-type GridProps = { data: Array<{ key: string; name: string }>; directoryKey: string };
+type GridProps = {
+  data: Array<{ key: string; name: string }>;
+  directoryKey: string;
+  renderItem?: (info: { item: { key: string; name: string }; index: number }) => ReactNode;
+};
 
 const state = vi.hoisted(() => {
   const scopeHolder = { scope: '' };
@@ -38,6 +42,9 @@ const state = vi.hoisted(() => {
     scopeHolder,
     focused: true,
     grid: null as GridProps | null,
+    renderGridItems: false,
+    rnImageCalls: 0,
+    thumbUris: {} as Record<string, string | null>,
     syncActive: false,
     searchInput: { onChange: (_next: string) => {}, value: '' },
     listDir,
@@ -61,7 +68,10 @@ vi.mock('react-native', async () => {
     ActivityIndicator: () => null,
     AppState: { addEventListener: () => ({ remove: () => {} }) },
     FlatList: () => null,
-    Image: () => null,
+    Image: () => {
+      state.rnImageCalls += 1;
+      return null;
+    },
     Keyboard: { addListener: () => ({ remove: () => {} }), removeListener: () => {} },
     LayoutAnimation: {},
     Modal: () => null,
@@ -124,8 +134,29 @@ vi.mock('@legendapp/list/react-native', async () => {
     LegendList: (props: GridProps) => {
       state.grid = props;
       return createElement('div', { 'data-testid': 'files.grid' },
-        props.data.map(item => createElement('div', { key: item.key }, item.name)));
+        props.data.map((item, index) => (
+          state.renderGridItems && props.renderItem
+            ? createElement('div', { key: item.key }, props.renderItem({ item, index }))
+            : createElement('div', { key: item.key }, item.name)
+        )));
     },
+  };
+});
+vi.mock('expo-image', async () => {
+  const { createElement } = await import('react');
+  return {
+    Image: ({ contentFit, recyclingKey, source, transition }: {
+      contentFit?: string;
+      recyclingKey?: string;
+      source?: { uri?: string };
+      transition?: number;
+    }) => createElement('img', {
+      'data-content-fit': contentFit,
+      'data-recycling-key': recyclingKey,
+      'data-testid': 'files.expoImageThumb',
+      'data-transition': String(transition),
+      src: source?.uri,
+    }),
   };
 });
 vi.mock('lucide-react-native', () => ({
@@ -182,7 +213,15 @@ vi.mock('@/session/CindyMakeSessionGate', () => ({
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({ FileBrowserSegmentedControl: () => null }));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
-vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
+vi.mock('@/session/fileThumbnails', () => ({
+  useFileThumbnail: (
+    _maker: unknown,
+    _workdir: string,
+    relPath: string,
+    _mtimeMs: number,
+    enabled: boolean,
+  ) => (enabled ? (state.thumbUris[relPath] ?? null) : null),
+}));
 vi.mock('@/session/fileBrowserGallery', () => ({
   buildFileBrowserGalleryImages: () => [],
   createFileBrowserMediaResolver: () => async () => ({}),
@@ -258,6 +297,9 @@ beforeEach(() => {
   state.scopeHolder.scope += 'next';
   state.focused = true;
   state.grid = null;
+  state.renderGridItems = false;
+  state.rnImageCalls = 0;
+  state.thumbUris = {};
   state.syncActive = false;
   state.searchInput = { onChange: () => {}, value: '' };
   state.params = { sessionId: 'task', deviceId: 'device', deviceName: 'Dev', relPath: '' };
@@ -350,5 +392,42 @@ describe('files screen refocus revalidation', () => {
     expect(node('files.searchInput')).not.toBeNull();
     expect(node('files.searchCancel')).not.toBeNull();
     expect(node('files.grid')).toBeNull();
+  });
+
+  it('renders grid image thumbnails via expo-image with recyclingKey and transition 0', async () => {
+    state.renderGridItems = true;
+    state.thumbUris = {
+      'photo.png': 'file:///cache/thumb-photo-1.webp',
+      'pending.png': null,
+    };
+    const imageEntries = [entry('photo.png'), entry('pending.png')];
+    storeCachedListing(state.scopeHolder.scope, '/repo', '', imageEntries);
+    await renderScreen();
+    await resolveListing(0, { entries: imageEntries });
+
+    const thumbs = host.querySelectorAll<HTMLImageElement>('[data-testid="files.expoImageThumb"]');
+    expect(thumbs).toHaveLength(1);
+    expect(thumbs[0]!.getAttribute('src')).toBe('file:///cache/thumb-photo-1.webp');
+    expect(thumbs[0]!.getAttribute('data-content-fit')).toBe('cover');
+    expect(thumbs[0]!.getAttribute('data-recycling-key')).toBe('file:///cache/thumb-photo-1.webp');
+    expect(thumbs[0]!.getAttribute('data-transition')).toBe('0');
+    expect(state.rnImageCalls).toBe(0);
+
+    state.thumbUris = {
+      'photo.png': 'file:///cache/thumb-photo-2.webp',
+      'pending.png': null,
+    };
+    await refocusAfter(11_000);
+    await resolveListing(1, {
+      entries: [
+        { name: 'photo.png', relPath: 'photo.png', type: 'file' as const, size: 1200, mtimeMs: 2 },
+        entry('pending.png'),
+      ],
+    });
+    const updatedThumbs = host.querySelectorAll<HTMLImageElement>('[data-testid="files.expoImageThumb"]');
+    expect(updatedThumbs).toHaveLength(1);
+    expect(updatedThumbs[0]!.getAttribute('src')).toBe('file:///cache/thumb-photo-2.webp');
+    expect(updatedThumbs[0]!.getAttribute('data-recycling-key')).toBe('file:///cache/thumb-photo-2.webp');
+    expect(state.rnImageCalls).toBe(0);
   });
 });

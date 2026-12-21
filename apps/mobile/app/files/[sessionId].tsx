@@ -3,6 +3,7 @@ import { FileTypeIcon, pickFileIcon } from '@/components/FileTypeIcon';
 import { FileTypeTile } from '@/components/FileTypeTile';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import * as Clipboard from 'expo-clipboard';
+import { Image } from 'expo-image';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
@@ -31,7 +32,6 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   FlatList,
-  Image,
   Modal,
   Platform,
   Pressable,
@@ -1134,7 +1134,7 @@ function FileThumb({
     return <Folder color={colors.borderStrong} fill={colors.surfaceChip} size={iconSize.glyph} strokeWidth={iconStroke.thin} absoluteStrokeWidth />;
   }
   if (item.thumb === 'image' && thumbUri) {
-    return <Image resizeMode="cover" source={{ uri: thumbUri }} style={styles.imageThumb} />;
+    return <Image contentFit="cover" recyclingKey={thumbUri} source={{ uri: thumbUri }} style={styles.imageThumb} transition={0} />;
   }
   if (item.thumb === 'doc') {
     return <RealDocThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />;

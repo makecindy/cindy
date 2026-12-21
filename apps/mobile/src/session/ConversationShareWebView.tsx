@@ -79,7 +79,7 @@ export const ConversationShareWebView = forwardRef<
         }
         return new Promise<string>((resolve, reject) => {
           const webView = webViewRef.current;
-          if (!webView) {
+          if (!webView || !readyRef.current) {
             reject(new Error("conversation share webview not ready"));
             return;
           }
@@ -157,17 +157,33 @@ export const ConversationShareWebView = forwardRef<
     [],
   );
 
+  const rejectInFlight = useCallback((error: Error) => {
+    readyRef.current = false;
+    documentSettledRef.current = false;
+    readyWaitersRef.current.splice(0).forEach((waiter) => waiter(error));
+    const pending = [...pendingRef.current.values()];
+    pendingRef.current.clear();
+    for (const entry of pending) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+  }, []);
+
+  const handleRenderProcessGone = useCallback(() => {
+    rejectInFlight(new Error("conversation share webview render process gone"));
+  }, [rejectInFlight]);
+
+  const handleContentProcessTerminated = useCallback(() => {
+    rejectInFlight(
+      new Error("conversation share webview content process terminated"),
+    );
+  }, [rejectInFlight]);
+
   useEffect(
     () => () => {
-      const unmountedError = new Error("conversation share webview unmounted");
-      readyWaitersRef.current.splice(0).forEach((waiter) => waiter(unmountedError));
-      for (const pending of pendingRef.current.values()) {
-        clearTimeout(pending.timer);
-        pending.reject(unmountedError);
-      }
-      pendingRef.current.clear();
+      rejectInFlight(new Error("conversation share webview unmounted"));
     },
-    [],
+    [rejectInFlight],
   );
 
   const source = useMemo(
@@ -179,10 +195,12 @@ export const ConversationShareWebView = forwardRef<
     <View pointerEvents="none" style={styles.hidden}>
       <WebView
         javaScriptEnabled
+        onContentProcessDidTerminate={handleContentProcessTerminated}
         onMessage={handleMessage}
         onLoadEnd={() => {
           documentSettledRef.current = true;
         }}
+        onRenderProcessGone={handleRenderProcessGone}
         onShouldStartLoadWithRequest={interceptNavigation}
         originWhitelist={["*"]}
         ref={webViewRef}
