@@ -139,6 +139,14 @@ const state = vi.hoisted(() => ({
   mounts: 0,
   webviews: [] as Array<any>,
 }));
+const storage = new Map<string, string>();
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => storage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { storage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { storage.delete(key); }),
+  },
+}));
 vi.mock('../session/NativeMcpAppSurface', () => ({
   get mcpAppSurfaceAvailable() { return state.surfaceAvailable; },
   NativeMcpAppHost: ({ children, surfaceId }: any) => createElement('div', { 'data-host': surfaceId }, children),
@@ -348,6 +356,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   authOwnerTesting.reset();
   resetMobileRemoteReadReplayForTests();
+  storage.clear();
   setMobileAuthOwner(`mcp-test-${++ownerTestCounter}`);
   state.random = 0;
   state.keyboardVisible = false;

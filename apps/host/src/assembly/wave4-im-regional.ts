@@ -6,6 +6,7 @@ import type { RegionalImChannel } from '../agent/wave4/regionalChannelsCore.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
+import type { HostImRegionalProductionLifecycle } from './im-regional-production.js';
 
 const imStatusFields = {
   kind: 'required',
@@ -77,12 +78,13 @@ type Channel = keyof typeof resultFields & RegionalImChannel;
 declare module './family-ports.js' {
   interface HostFamilySources {
     readonly captureRegionalImChannel: (request: HostIpcHandlerContext, channel: Channel) => (args: readonly unknown[]) => Promise<unknown>;
+    readonly imRegionalProduction?: HostImRegionalProductionLifecycle;
   }
 }
 
 export const wave4ImRegionalFamily = {
   family: 'wave4-im-regional',
-  ports: { captureRegionalImChannel: 'lazy' },
+  ports: { captureRegionalImChannel: 'lazy', imRegionalProduction: 'lazy' },
   nativeOwnerPushChannels: [
     'dingtalkBot:owner-change',
     'dingtalkBot:status-change',

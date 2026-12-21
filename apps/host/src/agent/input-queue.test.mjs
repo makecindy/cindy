@@ -3148,6 +3148,23 @@ test('failed snapshot rejects acceptance and blocks dispatch until persistence r
   await h.queue.dispose();
 });
 
+test('media protection sees a failed save and the unsaved item that still holds its media', async () => {
+  let fail = true;
+  const h = createHarness({ persistQueueSnapshot: async () => { if (fail) throw new Error('disk full'); } });
+  const media = 'cindy-media://blob/' + 'a'.repeat(64) + '.png';
+  await assert.rejects(h.queue.enqueue('s', { clientId: 'unsaved-media', text: media }), /disk full/);
+  const failed = h.queue.mediaProtection();
+  assert.equal(failed.failed, true);
+  assert.ok(failed.texts.some(text => text.includes(media)));
+  fail = false;
+  await h.queue.resume('s');
+  await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
+  const recovered = h.queue.mediaProtection();
+  assert.equal(recovered.failed, false);
+  assert.ok(recovered.revision > failed.revision);
+  await h.queue.dispose();
+});
+
 test('a rejected queue mutation does not strand the queue', async () => {
   const h = createHarness();
   await enqueue(h, 'hold-reject', { clientId: 'a', text: 'first' });
@@ -3415,6 +3432,29 @@ test('steering a queued row takes it out of the queue, as the desktop does', asy
   assert.equal(steered[0].options[AUTO_REVIEW_SOURCE_CONTENT], 'queued follow-up');
   assert.deepEqual(h.queue.projection('steer-row').pendingQueue, []);
   await h.queue.dispose();
+});
+
+test('ordinary queued input settles a lost Host terminal without a steer or another wake', async t => {
+  const h = createHarness();
+  const id = 'queued-before-host-idle';
+  t.after(async () => { t.mock.timers.reset(); await h.queue.dispose(); });
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  const generation = session.getTurnGeneration();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' });
+  await settle();
+  t.mock.timers.tick(2_000);
+  await settle();
+  assert.deepEqual(session.sent, ['first']);
+  session.getObservedCurrentTurnTerminal = () => session.getTurnGeneration() === generation
+    ? { kind: 'done', generation } : { kind: 'none' };
+  session.running = false;
+  for (let i = 0; i < 20; i++) { t.mock.timers.tick(250); await settle(); }
+  assert.deepEqual(session.sent, ['first', 'second']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+  assert.equal(session.aborted, 0);
+  assert.deepEqual(session.steerMessages, []);
 });
 
 test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO', async t => {

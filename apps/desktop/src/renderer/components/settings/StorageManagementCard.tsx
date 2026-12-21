@@ -34,6 +34,7 @@ import { BuddyWorkspaceDirectorySection } from './BuddyWorkspaceDirectorySection
 import { ProjectsRootSection } from './ProjectsRootSection';
 import { TaskExportDirectorySection } from './TaskExportDirectorySection';
 import { TaskManagementSection } from './TaskManagementSection';
+import { cleanupStorageInBatches } from './storageCleanupBatches';
 import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
   DB_SLIMMING_DEFAULT_ARCHIVE_AGE,
@@ -458,6 +459,7 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
+      const owner = getDataOwnerGeneration();
       const api = window.electronAPI.cindyMediaStorage;
       const scan = await api.scan({ draftUrls: getAllDraftAttachmentUrls(), scope: 'remote-media' });
       if (!scan.success) throw new Error('scan failed');
@@ -468,8 +470,9 @@ export function StorageManagementCard() {
         confirmText: t('settings.about.storage.remoteMediaClearButton'),
         cancelText: t('settings.about.storage.cancelButton'),
       })) return;
-      const result = await api.cleanup({
-        scope: 'remote-media', draftUrls: getAllDraftAttachmentUrls(),
+      const result = await cleanupStorageInBatches((params) => api.cleanup(params), {
+        scope: 'remote-media', readDraftUrls: getAllDraftAttachmentUrls,
+        isCurrent: () => isDataOwnerGenerationCurrent(owner),
         evictCacheHashes: scan.cache.evictable.map((entry) => entry.hash),
         zeroRefHashes: [], deadDirNames: [], cleanTmpFiles: false,
       });
@@ -477,6 +480,7 @@ export function StorageManagementCard() {
       void refreshStats();
     } catch {
       toast.error(t('settings.about.storage.cleanupFailed'));
+      void refreshStats();
     } finally {
       cleanupBusyRef.current = false;
     }
@@ -505,8 +509,10 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
-      const result = await window.electronAPI.cindyMediaStorage.cleanup({
-        draftUrls: getAllDraftAttachmentUrls(),
+      const owner = getDataOwnerGeneration();
+      const result = await cleanupStorageInBatches((params) => window.electronAPI.cindyMediaStorage.cleanup(params), {
+        readDraftUrls: getAllDraftAttachmentUrls,
+        isCurrent: () => isDataOwnerGenerationCurrent(owner),
         zeroRefHashes: scan.zeroRef.hashes,
         evictCacheHashes: scan.cache.evictable.map((e) => e.hash),
         deadDirNames: scan.deadDirs.filter((d) => d.eligible).map((d) => d.name),
@@ -519,6 +525,7 @@ export function StorageManagementCard() {
       void refreshStats();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('settings.about.storage.cleanupFailed'));
+      void refreshStats();
     } finally {
       cleanupBusyRef.current = false;
     }

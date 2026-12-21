@@ -198,6 +198,7 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
   return {
     settings,
     chain,
+    hasOneshotProviderCredential: hasCredential,
     oneShotHealth: {
       isAuxiliaryModelTemporarilyUnavailable: (...args: Parameters<typeof routeHealth.isAuxiliaryModelTemporarilyUnavailable>) =>
         routeHealth.isAuxiliaryModelTemporarilyUnavailable(...args),
