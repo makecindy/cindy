@@ -261,15 +261,19 @@ export function createDefaultPlatformAdapter(
     return [];
   };
 
-  const linuxSnapshotCapture =
-    platform === 'linux'
-      ? new LinuxCaptureSession({
-          env,
-          captureBinaryPath: options.linuxCaptureBinaryPath,
-          gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
-        })
-      : null;
-  const linuxCapturePumps = new Map<string, LinuxCaptureSession>();
+  const linuxCaptureSessions = new Map<string, LinuxCaptureSession>();
+  const getOrCreateLinuxCaptureSession = (key: string): LinuxCaptureSession => {
+    let session = linuxCaptureSessions.get(key);
+    if (!session) {
+      session = new LinuxCaptureSession({
+        env,
+        captureBinaryPath: options.linuxCaptureBinaryPath,
+        gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
+      });
+      linuxCaptureSessions.set(key, session);
+    }
+    return session;
+  };
   const linuxInputs = new Map<string, NativeInputBridge>();
   const linuxLeaseDisplays = new Map<string, string>();
   const createNativeInput = () =>
@@ -336,7 +340,7 @@ export function createDefaultPlatformAdapter(
         if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
         return (await resolveDisplays()).length > 0;
       }
-      if (platform === 'linux' && linuxSnapshotCapture) {
+      if (platform === 'linux') {
         const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
         return displays.some((display) =>
           Boolean(
@@ -370,7 +374,7 @@ export function createDefaultPlatformAdapter(
     async canControl() {
       return nativeInput.canControl();
     },
-    async readFrame(displayId, cursorOverlay = false, signal) {
+    async readFrame(displayId, cursorOverlay = false, signal, lease) {
       if (platform === 'darwin') return readMacSnapshot(resolveMacCapture(), displayId, signal);
       if (platform === 'win32') {
         const displays =
@@ -381,14 +385,14 @@ export function createDefaultPlatformAdapter(
         if (!display) return null;
         return readWindowsSnapshot(mediaBinaryPath, display, cursorOverlay);
       }
-      if (platform === 'linux' && linuxSnapshotCapture) {
+      if (platform === 'linux') {
         const displays =
           lastLinuxDisplays.length > 0
             ? lastLinuxDisplays
             : ((await resolveDisplays()) as LinuxNativeDisplay[]);
         const display = displays.find((d) => d.id === displayId);
         if (!display) return null;
-        return linuxSnapshotCapture.readFrame(display, cursorOverlay);
+        return getOrCreateLinuxCaptureSession(lease ?? '').readFrame(display, cursorOverlay);
       }
       return null;
     },
@@ -514,7 +518,7 @@ export function createDefaultPlatformAdapter(
         return buildWindowsVideoSource(target, settings, context);
       }
 
-      if (platform === 'linux' && linuxSnapshotCapture) {
+      if (platform === 'linux') {
         const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
         const target = displays.find((d) => d.id === lease.display.id);
         if (!target) {
@@ -533,7 +537,7 @@ export function createDefaultPlatformAdapter(
 
       throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
     },
-    ...(platform === 'linux' && linuxSnapshotCapture
+    ...(platform === 'linux'
       ? {
           startVideoPump(
             lease: RemoteDesktopLease,
@@ -545,37 +549,39 @@ export function createDefaultPlatformAdapter(
             if (!target) {
               throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
             }
-            let session = linuxCapturePumps.get(lease.lease);
-            if (!session) {
-              session = new LinuxCaptureSession({
-                env,
-                captureBinaryPath: options.linuxCaptureBinaryPath,
-                gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
-              });
-              linuxCapturePumps.set(lease.lease, session);
+            const orphanSnapshot = linuxCaptureSessions.get('');
+            if (orphanSnapshot) {
+              linuxCaptureSessions.delete('');
+              orphanSnapshot.stop();
             }
+            const session = getOrCreateLinuxCaptureSession(lease.lease);
             session.startPump(lease.lease, target, sink, settings, context);
           },
           setVideoPumpHidden(lease: string, hidden: boolean) {
-            linuxCapturePumps.get(lease)?.setHidden(lease, hidden);
+            linuxCaptureSessions.get(lease)?.setHidden(lease, hidden);
           },
           setVideoPumpBackground(lease: string, background: boolean) {
-            linuxCapturePumps.get(lease)?.setBackground(lease, background);
+            linuxCaptureSessions.get(lease)?.setBackground(lease, background);
           },
           requestKeyframe(lease: string) {
-            linuxCapturePumps.get(lease)?.requestKeyframe(lease);
+            linuxCaptureSessions.get(lease)?.requestKeyframe(lease);
           },
           stopVideoPump(lease?: string) {
             if (lease !== undefined) {
-              const session = linuxCapturePumps.get(lease);
+              const session = linuxCaptureSessions.get(lease);
               if (session) {
-                linuxCapturePumps.delete(lease);
+                linuxCaptureSessions.delete(lease);
                 session.stop(lease);
+              }
+              if (linuxCaptureSessions.size === 1 && linuxCaptureSessions.has('')) {
+                const orphanSnapshot = linuxCaptureSessions.get('');
+                linuxCaptureSessions.delete('');
+                orphanSnapshot?.stop();
               }
               return;
             }
-            for (const session of linuxCapturePumps.values()) session.stop();
-            linuxCapturePumps.clear();
+            for (const session of linuxCaptureSessions.values()) session.stop();
+            linuxCaptureSessions.clear();
           },
         }
       : {}),

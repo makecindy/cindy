@@ -73,7 +73,12 @@ export interface PlatformDesktopAdapter {
   readonly platform: NodeJS.Platform;
   listDisplays(): Promise<RemoteDesktopDisplay[]>;
   canControl(): Promise<boolean>;
-  readFrame?(displayId: string, cursorOverlay?: boolean, signal?: AbortSignal): Promise<string | RemoteDesktopCursorFrame | null>;
+  readFrame?(
+    displayId: string,
+    cursorOverlay?: boolean,
+    signal?: AbortSignal,
+    lease?: string,
+  ): Promise<string | RemoteDesktopCursorFrame | null>;
   startInput?(displayId: string, onFailure?: () => void, lease?: string): Promise<void>;
   switchInput?(displayId: string, lease?: string): Promise<boolean>;
   editableAvailable?(): Promise<boolean>;
@@ -271,7 +276,8 @@ export class RemoteDesktopService {
       },
       frame: async (displayId, cursorOverlay, lease) => {
         if (!this.adapter.readFrame) return null;
-        if (this.adapter.platform !== 'darwin') return this.adapter.readFrame(displayId, cursorOverlay);
+        if (this.adapter.platform !== 'darwin')
+          return this.adapter.readFrame(displayId, cursorOverlay, undefined, lease);
         const offer = lease ? this.mediaOffers.get(lease) : undefined;
         if (offer && offer.resumeSnapshotsAt && this.now() < offer.resumeSnapshotsAt) {
           return null;
@@ -611,6 +617,7 @@ export class RemoteDesktopService {
       this.stoppedOffers.delete(lease);
       const offer = this.mediaOffers.get(lease);
       if (offer) this.retireMedia(offer);
+      else this.adapter.stopVideoPump?.(lease);
       return;
     }
     for (const snapshot of this.macSnapshots.values()) snapshot.abort();
@@ -618,6 +625,7 @@ export class RemoteDesktopService {
     this.pendingOffers.clear();
     this.stoppedOffers.clear();
     for (const offer of Array.from(this.mediaOffers.values())) this.retireMedia(offer);
+    this.adapter.stopVideoPump?.();
   }
 
   private retireMedia(offer: MediaOffer, stopNative = true): void {
