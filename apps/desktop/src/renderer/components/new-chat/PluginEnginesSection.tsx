@@ -352,7 +352,14 @@ function PluginEngineGroupQuota({
       />
     );
   }
-  const overview = pickPluginEngineWeeklyQuota(usage, now);
+  const modelId = activeModelId?.trim();
+  const focusedUsage = modelId && modelId !== 'default' && usage.windows?.some((window) => window.models?.length)
+    ? {
+        ...usage,
+        windows: selectPluginWindowsForModel(usage.windows, { id: modelId }, now, { strictModelMatch: true }).windows,
+      }
+    : usage;
+  const overview = pickPluginEngineWeeklyQuota(focusedUsage, now);
   const balances = pluginEngineUsageBalances(usage, i18n.language, t);
   if (!overview.primary && !balances.length) return null;
   const liveWindows = overview.liveWindows;
@@ -414,7 +421,7 @@ function PluginEngineGroupQuota({
       )}
     </div>
   );
-  const group = buildPluginEngineUsagePresentation(usage, now).groups[0];
+  const group = buildPluginEngineUsagePresentation(focusedUsage, now).groups[0];
   const ariaLabel = exhaustedLine
     ? [exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
     : usableRemaining !== null
