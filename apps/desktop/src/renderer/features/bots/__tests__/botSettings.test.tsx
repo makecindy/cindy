@@ -186,6 +186,7 @@ vi.mock('../voice/CompanionVoiceSettings', () => ({
 import { BotsHomeView, BotSettings } from '../BotsHomeView';
 import { BotSettingsTargetContext } from '../botSettingsTarget';
 import { createRemoteBotSettingsTarget } from '../remoteBotSettingsTarget';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
 import { readBotSettingsPatch } from '../../../../main/localDb/ipc/botRemoteSettingsOps';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -1072,24 +1073,33 @@ describe('Bot settings unified autosave', () => {
     }
   });
 
-  it.each(['stale success', 'failure', 'merged success'] as const)(
-    'keeps a same-version remote avatar through a delayed rename (%s) and the next edit',
+  it.each([
+    'stale success', 'failure', 'merged success', 'rename first with new avatar', 'rename first with old avatar', 'black cat',
+  ] as const)(
+    'keeps same-version remote avatar and profile changes (%s) through the next edit',
     async outcome => {
       const original = bot();
       const name = 'New name';
-      const avatar = { avatar: 'cindy-media://blobs/' + 'c'.repeat(64) + '.png', avatarColor: 'teal' };
+      const blackCat = outcome === 'black cat';
+      const avatar = {
+        avatar: blackCat ? LIVE_BLACK_CAT_AVATAR : 'cindy-media://blobs/' + 'c'.repeat(64) + '.png',
+        avatarColor: 'teal',
+      };
       const confirmed = { ...original, ...avatar };
       const renamed = { ...original, name, description: 'Host description' };
       const ok = (profile: BotProfile) => ({ result: { ok: true, value: { profile } }, effects: [] });
       const avatarReceipt = Promise.withResolvers<unknown>();
       const renameReceipt = Promise.withResolvers<unknown>();
-      const choose = vi.fn(() => avatarReceipt.promise);
+      const choose = vi.fn((_patch?: unknown) => avatarReceipt.promise);
       const update = vi.fn().mockReturnValueOnce(renameReceipt.promise)
         .mockResolvedValue(ok({ ...confirmed, name, description: 'Next edit' }));
       const invoke = vi.fn((_device, _channel, args) => {
         const input = args[0]?.input;
         if (input?.op === 'profile.chooseAvatar') return choose();
-        if (input?.op === 'profile.update') return update(input.args.patch);
+        if (input?.op === 'profile.update') {
+          if (blackCat && input.args.patch.avatar === LIVE_BLACK_CAT_AVATAR) return choose(input.args.patch);
+          return update(input.args.patch);
+        }
         return Promise.resolve({ effects: [] });
       });
       Object.assign(window.electronAPI, { deviceLink: { invoke } });
@@ -1113,29 +1123,42 @@ describe('Bot settings unified autosave', () => {
         fireEvent.click(screen.getByRole('button', { name: 'bots.profile.title' }));
         const picker = screen.getByRole('button', { name: 'bots.profile.changeAvatar' });
         fireEvent.click(picker);
-        fireEvent.click(screen.getByRole('button', { name: 'Cindy' }));
+        fireEvent.click(blackCat ? screen.getByRole('radio') : screen.getByRole('button', { name: 'Cindy' }));
         await waitFor(() => expect(choose).toHaveBeenCalledTimes(1));
+        if (blackCat) expect(choose).toHaveBeenCalledWith({ avatar: LIVE_BLACK_CAT_AVATAR, expectedAvatar: original.avatar });
         const nameField = screen.getByLabelText('bots.nameLabel');
         fireEvent.change(nameField, { target: { value: name } });
         fireEvent.blur(nameField);
         expect(updates()).toEqual([{ name }]);
-        await act(async () => { avatarReceipt.resolve(ok(confirmed)); });
-        if (outcome === 'merged success') fireEvent.blur(nameField);
-        await act(async () => {
+        const finishAvatar = () => act(async () => { avatarReceipt.resolve(ok(confirmed)); });
+        const finishRename = () => act(async () => {
+          const merged = outcome === 'merged success' || outcome === 'rename first with new avatar';
           renameReceipt.resolve(outcome === 'failure'
             ? { result: { ok: false, code: 'INVALID_PARAMS', message: 'Rejected' }, effects: [] }
-            : ok(outcome === 'merged success' ? { ...renamed, ...avatar } : renamed));
+            : ok(merged ? { ...renamed, ...avatar } : renamed));
         });
+        if (outcome.startsWith('rename first')) {
+          await finishRename();
+          expect(profiles.get()).toMatchObject({ name, description: renamed.description });
+          await finishAvatar();
+        } else {
+          await finishAvatar();
+          if (outcome === 'merged success') fireEvent.blur(nameField);
+          await finishRename();
+        }
         expect(profiles.get()).toMatchObject({
           ...avatar, currentVersion: original.currentVersion, name: outcome === 'failure' ? original.name : name,
+          description: outcome === 'failure' ? original.description : renamed.description,
         });
         expect(nameField).toHaveProperty('value', name);
-        expect(picker.querySelector('img')?.getAttribute('src')).toMatch(/^cindy-remote-media:/);
+        if (blackCat) expect(picker.querySelector('[data-companion-static-cat]')).not.toBeNull();
+        else expect(picker.querySelector('img')?.getAttribute('src')).toMatch(/^cindy-remote-media:/);
         const summary = screen.getByLabelText('bots.profile.summary');
         expect(summary).toHaveProperty('value', outcome === 'failure' ? original.description : renamed.description);
         expect(updates()).toEqual([{ name }]);
         fireEvent.change(summary, { target: { value: 'Next edit' } });
         await act(async () => { fireEvent.blur(summary); });
+        expect(choose).toHaveBeenCalledTimes(1);
         expect(updates()).toEqual([{ name }, {
           ...(outcome === 'failure' ? { name } : {}), description: 'Next edit',
         }]);

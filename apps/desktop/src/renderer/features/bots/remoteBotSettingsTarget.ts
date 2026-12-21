@@ -47,6 +47,7 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
     if (avatarReceipt) {
       confirmedAvatar = { avatar: next.avatar, avatarColor: next.avatarColor };
       readGeneration += 1;
+      if (profile) return publish({ ...profile, ...confirmedAvatar });
     }
     return publish(next);
   };
@@ -110,8 +111,11 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
       const generation = ++writeGeneration;
       const avatarAtStart = confirmedAvatar;
       writing += 1;
-      profile = { ...before, ...profilePatch, capabilities: { ...before.capabilities, ...profilePatch.capabilities } };
-      emit();
+      const avatarOnly = patch.avatar !== undefined && Object.keys(patch).length === 1;
+      if (!avatarOnly) {
+        profile = { ...before, ...profilePatch, capabilities: { ...before.capabilities, ...profilePatch.capabilities } };
+        emit();
+      }
       const body: Record<string, unknown> = {
         ...profilePatch,
         ...(capabilityBaseline ? { capabilityBaseline } : {}),
@@ -131,6 +135,7 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
             : await invokeBotSettings(deviceId, 'profile.update', botId, { patch: part });
           saved += 1;
         }
+        if (avatarOnly) return adopt(raw, true);
         const received = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
         if (!received) throw createIpcError('INTERNAL', 'Invalid buddy profile');
         const next = preserveAvatar(received, avatarAtStart);
