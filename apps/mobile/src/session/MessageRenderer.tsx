@@ -10002,39 +10002,66 @@ function DiffPayloadPane({
         <Text style={styles.payloadDiffPaneTitle}>{title}</Text>
       </View>
       <View style={styles.payloadDiffPaneBody}>
-        {lines.length > 0 ? (
-          lines.map((line) => (
-          <View
-            key={line.key}
-            style={[
-              styles.payloadDiffCompareLine,
-              { minHeight: layout.diffLineMinHeight },
-              variant === 'old' ? styles.payloadDiffCompareLineOld : styles.payloadDiffCompareLineNew,
-            ]}
-            testID={variant === 'old' ? 'message.diffPayloadRow.delete' : 'message.diffPayloadRow.add'}
-          >
-            <Text style={[styles.payloadDiffLineNumber, { width: layout.diffLineNumberWidth }]}>{line.lineNumber}</Text>
-            <Text style={[
-              styles.payloadDiffLinePrefix,
-              { width: layout.diffLinePrefixWidth },
-              variant === 'old' ? styles.payloadDiffLinePrefixOld : styles.payloadDiffLinePrefixNew,
-            ]}>
-              {prefix}
-            </Text>
-            <Text selectable style={[
-              styles.payloadDiffLineText,
-              variant === 'old' ? styles.payloadDiffLineTextOld : styles.payloadDiffLineTextNew,
-            ]} testID={variant === 'old' ? 'message.diffCompareOldLine' : 'message.diffCompareNewLine'}>
-              {line.text || ' '}
-            </Text>
-          </View>
-          ))) : (
-          <Text style={styles.payloadDiffEmptyLine}>{emptyText}</Text>
-        )}
+        <DiffPayloadPaneRows
+          emptyText={emptyText}
+          lines={lines}
+          minHeight={layout.diffLineMinHeight}
+          lineNumberWidth={layout.diffLineNumberWidth}
+          prefixWidth={layout.diffLinePrefixWidth}
+          prefix={prefix}
+          variant={variant}
+        />
       </View>
     </View>
   );
 }
+
+const DiffPayloadPaneRows = memo(function DiffPayloadPaneRows({
+  emptyText,
+  lines,
+  minHeight,
+  lineNumberWidth,
+  prefixWidth,
+  prefix,
+  variant,
+}: {
+  emptyText: string;
+  lines: readonly FormattedDiffPayloadLine[];
+  minHeight: number;
+  lineNumberWidth: number;
+  prefixWidth: number;
+  prefix: '-' | '+';
+  variant: 'old' | 'new';
+}) {
+  const styles = useThemedStyles(makeStyles);
+  if (lines.length === 0) return <Text style={styles.payloadDiffEmptyLine}>{emptyText}</Text>;
+  return lines.map((line) => (
+    <View
+      key={line.key}
+      style={[
+        styles.payloadDiffCompareLine,
+        { minHeight },
+        variant === 'old' ? styles.payloadDiffCompareLineOld : styles.payloadDiffCompareLineNew,
+      ]}
+      testID={variant === 'old' ? 'message.diffPayloadRow.delete' : 'message.diffPayloadRow.add'}
+    >
+      <Text style={[styles.payloadDiffLineNumber, { width: lineNumberWidth }]}>{line.lineNumber}</Text>
+      <Text style={[
+        styles.payloadDiffLinePrefix,
+        { width: prefixWidth },
+        variant === 'old' ? styles.payloadDiffLinePrefixOld : styles.payloadDiffLinePrefixNew,
+      ]}>
+        {prefix}
+      </Text>
+      <Text selectable style={[
+        styles.payloadDiffLineText,
+        variant === 'old' ? styles.payloadDiffLineTextOld : styles.payloadDiffLineTextNew,
+      ]} testID={variant === 'old' ? 'message.diffCompareOldLine' : 'message.diffCompareNewLine'}>
+        {line.text || ' '}
+      </Text>
+    </View>
+  ));
+});
 
 function FilePayloadBody({
   onResolveRemoteMedia,
