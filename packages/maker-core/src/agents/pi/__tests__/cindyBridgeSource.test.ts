@@ -3892,6 +3892,28 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
       additionalProperties: false,
     } },
   ]);
+  gateway.add('cindy_remote', client, [
+    { name: 'call_tool', inputSchema: {
+      type: 'object',
+      properties: { args: { type: 'object' } },
+      required: ['args2'],
+    } },
+    { name: 'open_call', inputSchema: {
+      type: 'object',
+      properties: { args: { type: 'object' } },
+    } },
+  ]);
+  const remoteClient = {
+    isRemote: true,
+    request: client.request,
+  };
+  gateway.add('cindy_discord', remoteClient, [
+    { name: 'call_tool', inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' }, args: { type: 'object' } },
+      required: ['name'],
+    } },
+  ]);
   gateway.register({ registerTool: () => undefined });
   for (const [server, tool] of [
     ['cindy_helper', 'call_tool'],
@@ -3904,6 +3926,9 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
     ['third_party', 'allof_tool'],
     ['third_party', 'open_tool'],
     ['third_party', 'strict_tool'],
+    ['cindy_remote', 'call_tool'],
+    ['cindy_remote', 'open_call'],
+    ['cindy_discord', 'call_tool'],
   ]) {
     await gateway.listResult({ server, tool });
   }
@@ -4052,6 +4077,36 @@ it('normalizes collided inner args2 to args on gateway tools whose schema expect
   expect(calls()[12].params).toEqual({
     name: 'array_args_tool',
     arguments: { name: 'run', args2: ['--flag'] },
+  });
+
+  await gateway.executeCall({
+    server: 'cindy_remote',
+    tool: 'call_tool',
+    args: { args2: { value: 42 } },
+  });
+  expect(calls()[13].params).toEqual({
+    name: 'call_tool',
+    arguments: { args2: { value: 42 } },
+  });
+
+  await gateway.executeCall({
+    server: 'cindy_remote',
+    tool: 'open_call',
+    args: { args2: { value: 42 } },
+  });
+  expect(calls()[14].params).toEqual({
+    name: 'open_call',
+    arguments: { args2: { value: 42 } },
+  });
+
+  await gateway.executeCall({
+    server: 'cindy_discord',
+    tool: 'call_tool',
+    args: { name: 'send', args2: { value: 42 } },
+  });
+  expect(calls()[15].params).toEqual({
+    name: 'call_tool',
+    arguments: { name: 'send', args2: { value: 42 } },
   });
 });
 

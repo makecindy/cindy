@@ -2840,6 +2840,20 @@ const CINDY_LIST_AGENTS_TOOL = 'list_agents';
 const CINDY_LIST_MACHINES_TOOL = 'list_machines';
 const CINDY_INPUT_HANDOFF_TOOL = 'request_input_handoff';
 const CINDY_GHOST_CALL_TOOL = 'mcp__cindy__ghost_call';
+const CINDY_BUILTIN_GATEWAY_TOOLS = new Set([
+  'cindy:ghost_call',
+  'cindy_helper:call_tool',
+  'cindy_memory:call_tool',
+  'cindy_scheduler:call_tool',
+  'cindy_browser:call_tool',
+  'cindy_computer:call_tool',
+  'cindy_android:call_tool',
+  'cindy_ssh:call_tool',
+  'cindy_feishu_bot:call_tool',
+  'cindy_wechat:call_tool',
+  'cindy_slack:slack_call_tool',
+  'cindy_discord:call_tool',
+]);
 const CINDY_CREATE_TEAMMATE_TOOL = 'create_teammate';
 const CINDY_BOT_MEMORY_TOOL = 'bot_memory';
 const CINDY_DIRECT_BOT_TOOLS = new Set([
@@ -3065,12 +3079,14 @@ class McpHttpClient {
   private readonly requestTimeoutMs: number;
   private readonly startupBudgetMs: number;
   private startupDeadlineAt: number | null;
+  readonly isRemote: boolean;
   serverInfoName: string | undefined;
 
   constructor(
     private readonly server: McpServerRef,
     private readonly token: string,
   ) {
+    this.isRemote = Boolean(server.remote);
     let parsed: URL;
     try {
       parsed = new URL(server.url);
@@ -3747,13 +3763,14 @@ class CindyMcpGateway {
     ]) {
       if (Object.prototype.hasOwnProperty.call(schema, dynamicKey)) return rawArgs;
     }
-    const isCindyGatewayServer = tool.serverName === 'cindy' || tool.serverName.startsWith('cindy_');
-    if (!isCindyGatewayServer && schema.additionalProperties !== false) return rawArgs;
+    const isCindyBuiltinGateway = !(tool.client as { isRemote?: boolean })?.isRemote
+      && CINDY_BUILTIN_GATEWAY_TOOLS.has(tool.serverName + ':' + tool.name);
+    if (!isCindyBuiltinGateway && schema.additionalProperties !== false) return rawArgs;
     const properties = schema.properties;
     if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return rawArgs;
     const argsSchema = properties.args;
     const expectsObjectArgs = argsSchema?.type === 'object'
-      || (isCindyGatewayServer
+      || (isCindyBuiltinGateway
         && argsSchema != null
         && typeof argsSchema === 'object'
         && !Array.isArray(argsSchema)
@@ -3764,6 +3781,7 @@ class CindyMcpGateway {
     if (!Object.prototype.hasOwnProperty.call(rawArgs, 'args2') || rawArgs.args2 === undefined) return rawArgs;
     const required = Array.isArray(schema.required)
       ? schema.required.filter((key): key is string => typeof key === 'string') : [];
+    if (required.includes('args2')) return rawArgs;
     if (!required.every((key) => key === 'args'
       || (Object.prototype.hasOwnProperty.call(rawArgs, key) && rawArgs[key] !== undefined))) {
       return rawArgs;
