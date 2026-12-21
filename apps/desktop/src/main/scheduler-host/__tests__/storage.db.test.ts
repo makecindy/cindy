@@ -642,6 +642,37 @@ it.each(['eligible', 'paused', 'archived', 'finished', 'manual-continue', 'runni
   } finally { h.close(); }
 });
 
+it('counts a quiet PR dispatch failure across skips, excluding prechecks and other schedules', async () => {
+  const h = createStorageHarness();
+  try {
+    await h.storage.insert(baseSchedule());
+    await h.storage.insert(baseSchedule({ id: 'other' }));
+    const quietHook = {
+      status: 'passed', decision: 'run', exitCode: 0, transientQuiet: true, durationMs: 1,
+      stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+    } as const;
+    await h.storage.insertRun({ id: 'precheck', scheduleId: 'sch-1', firedAt: 1, status: 'failed',
+      triggerSource: 'pr-check', preRunHookResult: { ...quietHook, status: 'failed', decision: 'block' } });
+    await h.storage.insertRun({ id: 'other-first', scheduleId: 'other', firedAt: 2, status: 'failed',
+      triggerSource: 'pr-check', preRunHookResult: quietHook });
+    expect(await h.storage.hasQuietPrDispatchFailureSinceSuccess('sch-1', 3)).toBe(false);
+    await h.storage.insertRun({ id: 'first', scheduleId: 'sch-1', firedAt: 4, status: 'failed',
+      triggerSource: 'pr-check', preRunHookResult: quietHook, errorMsg: 'same timeout' });
+    await h.storage.insertRun({ id: 'skip', scheduleId: 'sch-1', firedAt: 5, status: 'skipped',
+      triggerSource: 'pr-status', preRunHookResult: { ...quietHook, decision: 'skip', transientQuiet: undefined, checkSucceeded: true } });
+    expect(await h.storage.hasQuietPrDispatchFailureSinceSuccess('sch-1', 6)).toBe(true);
+    expect(await h.storage.hasUnrecoveredMatchingFailure({
+      id: 'second', scheduleId: 'sch-1', firedAt: 6, status: 'failed', errorMsg: 'same timeout',
+    })).toBe(false);
+    await h.storage.insertRun({ id: 'success', scheduleId: 'sch-1', firedAt: 8, status: 'success',
+      triggerSource: 'pr-status' });
+    expect(await h.storage.hasQuietPrDispatchFailureSinceSuccess('sch-1', 9)).toBe(false);
+    expect(await h.storage.hasQuietPrDispatchFailureSinceSuccess('other', 9)).toBe(true);
+  } finally {
+    h.close();
+  }
+});
+
 it.each(['message', 'tool-only'])('reads both native estimates for a %s turn after repeated reads', async mode => {
   const h = createStorageHarness();
   try {

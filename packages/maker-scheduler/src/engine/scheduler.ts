@@ -1567,6 +1567,7 @@ export class Scheduler extends EventEmitter {
     let knownSessionId: string | undefined;
     let persistentBackoffMs: number | undefined;
     let lastNonHostPersistedHookResult: PreRunHookRunResult | undefined;
+    let quietDispatchFailure = false;
     const expectedScheduleRevision = timed ? schedule.scheduleRevision : dispatch.expectedScheduleRevision;
     const expectedUpdatedAt = timed ? schedule.updatedAt : dispatch.expectedUpdatedAt;
     const persistentResetGenAtStart = timed
@@ -1639,9 +1640,9 @@ export class Scheduler extends EventEmitter {
             (hook, meta) => {
               preRunCheckSucceeded = hook.checkSucceeded === true;
               if (hook.nextCheckAt !== undefined) nextCheckAt = hook.nextCheckAt;
-              if (timed && hook.automationHost?.hostOnly !== true) {
+              if (hook.automationHost?.hostOnly !== true) {
                 lastNonHostPersistedHookResult = meta.persistedResult;
-                if (meta.persistentBackoffMs !== undefined) {
+                if (timed && meta.persistentBackoffMs !== undefined) {
                   persistentBackoffMs = meta.persistentBackoffMs;
                 }
               }
@@ -1655,6 +1656,16 @@ export class Scheduler extends EventEmitter {
           createChildRun: this.buildCreateChildRun(schedule.id, firedAt),
           onQueueWaitStart: this.buildOnQueueWaitStart(runId),
           endQueueWait: this.buildEndQueueWait(runId),
+          tryQuietPrGateDispatchFailure: timed || (!recovery && !options?.webhook
+            && options?.deferToCaller && options.trigger?.kind === 'watch' && options.trigger.source === 'pr-status')
+            ? async (targetId, error) => {
+              quietDispatchFailure = await this.tryQuietPrGateDispatchFailure(
+                schedule, runId, firedAt, targetId, error, lastNonHostPersistedHookResult,
+                timed, controller.signal, assertAgentContext,
+              );
+              if (quietDispatchFailure) this.quietFailedRuns.add(runId);
+              return quietDispatchFailure;
+            } : undefined,
           onRunnerNotified: this.buildOnRunnerNotified(runId),
           onProgress: this.buildOnProgress(runId),
         });
@@ -1770,8 +1781,8 @@ export class Scheduler extends EventEmitter {
         });
         this.emitFailed(schedule.id, runId, 'aborted', knownSessionId);
       } else if (runError !== undefined) {
-        const quietFailure = this.quietFailedRuns.has(runId);
-        await this.persistFailedRun(runId, {
+        const quietFailure = quietDispatchFailure || this.quietFailedRuns.has(runId);
+        if (!quietDispatchFailure) await this.persistFailedRun(runId, {
           status: 'failed',
           finishedAt,
           errorMsg: runError,
@@ -1853,7 +1864,7 @@ export class Scheduler extends EventEmitter {
           resetGenAtStart: persistentResetGenAtStart,
           expectedScheduleRevision,
           expectedUpdatedAt,
-          persistedHookResult: lastNonHostPersistedHookResult,
+          persistedHookResult: timed ? lastNonHostPersistedHookResult : undefined,
           ...(!timed ? {
             rearmIfBackedOff: !recovery && !wasAborted && !stallAborted && runError === undefined && nextCheckAt === undefined,
             hadInMemoryBackoffAtStart: dispatch.hadInMemoryBackoffAtStart,
@@ -1875,6 +1886,38 @@ export class Scheduler extends EventEmitter {
       }
     }
     return { runId, ...(silenced ? { silenced: true } : {}) };
+  }
+
+  private async tryQuietPrGateDispatchFailure(
+    schedule: Schedule, runId: string, firedAt: number, sessionId: string, errorMsg: string,
+    hook: PreRunHookRunResult | undefined, timed: boolean, signal: AbortSignal, assertCurrent?: () => void,
+  ): Promise<boolean> {
+    if (hook?.decision !== 'run' || hook.checkSucceeded !== true || hook.automationHost?.hostOnly || signal.aborted
+      || schedule.targetSessionId !== sessionId || schedulePrTriggers(schedule).length === 0
+      || !schedule.recurring || schedule.manual || schedule.intervalMs === undefined || schedule.intervalMs > 300_000
+      || !this.storage.hasQuietPrDispatchFailureSinceSuccess) return false;
+    try {
+      if (await this.storage.hasQuietPrDispatchFailureSinceSuccess(schedule.id, firedAt)) return false;
+      const current = await this.storage.get(schedule.id);
+      const interval = current?.intervalMs;
+      const now = this.clock.now();
+      if (!current || current.status !== 'active' || current.manual || !current.recurring
+        || current.targetSessionId !== sessionId || current.scheduleRevision !== schedule.scheduleRevision
+        || current.updatedAt !== schedule.updatedAt || current.preRunHook?.command !== schedule.preRunHook?.command
+        || interval === undefined || interval <= 0 || interval > 300_000
+        || (!timed && current.nextFireAt === undefined)
+        || beforeDeadline(current, Math.max(now + 2 * interval, current.nextFireAt ?? 0)) === undefined) return false;
+      assertCurrent?.();
+      if (signal.aborted || !this.inflightAttempts.has(runId)) return false;
+      const settled = await this.storage.updateRun(runId, {
+        status: 'failed', sessionId, errorMsg, finishedAt: now, readAt: now,
+        preRunHookResult: { ...hook, transientQuiet: true },
+      });
+      return settled?.status === 'failed' && settled.preRunHookResult?.transientQuiet === true;
+    } catch (error) {
+      this.logger?.warn?.('scheduler: could not persist quiet PR dispatch failure', { runId, error: String(error) });
+      return false;
+    }
   }
 
   private async persistFailedRun(runId: string, patch: Partial<ScheduleRun>): Promise<void> {
