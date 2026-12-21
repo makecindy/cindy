@@ -424,13 +424,14 @@ export interface ModelGroupLocationNameOptions {
 
 export function deviceLinkNameSources(
   list: readonly DeviceLinkDeviceView[] | null | undefined,
+  nameForSelf: (device: DeviceLinkDeviceView) => string = device => device.selfName || device.name,
 ): { deviceId: string; name: string }[] {
   if (!list) return [];
   return list
     .filter((device) => !isMobilePlatform(device.platform))
     .map((device) => ({
       deviceId: device.deviceId,
-      name: device.isSelf ? device.selfName || device.name : device.name,
+      name: device.isSelf ? nameForSelf(device) : device.name,
     }));
 }
 

@@ -17,7 +17,7 @@ describe('useDeviceLinkDeviceList initial request', () => {
   it('publishes a self name change on a background directory retry', async () => {
     vi.useFakeTimers();
     const self: DeviceLinkDeviceView = {
-      deviceId: 'controller', name: 'Desktop', selfName: 'Before', platform: 'win32', appVersion: '1',
+      deviceId: 'controller', name: 'controller', selfName: 'Before', platform: 'win32', appVersion: '1',
       online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true, lastSeenAt: null,
     };
     const listDevices = vi.fn()

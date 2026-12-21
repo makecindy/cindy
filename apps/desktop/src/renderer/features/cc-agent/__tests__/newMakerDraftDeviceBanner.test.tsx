@@ -34,7 +34,7 @@ it('refreshes the selected model source on the new task page without changing th
   const agent = { deviceId: 'agent', name: 'Studio', platform: 'win32', appVersion: '1',
     online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false, lastSeenAt: null };
   const host = { ...agent, deviceId: 'host', name: 'Office' };
-  const self = { ...agent, deviceId: 'controller', name: 'System', selfName: 'My PC', isSelf: true };
+  const self = { ...agent, deviceId: 'controller', name: 'My PC', selfName: 'System', isSelf: true };
   const directory = Promise.withResolvers<{ devices: DeviceLinkDeviceView[] }>();
   const subscribe = () => () => {};
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -100,6 +100,8 @@ it('refreshes the selected model source on the new task page without changing th
   expect(getDraft()).toMatchObject({ deviceLinkDeviceId: host.deviceId, agentDeviceId: agent.deviceId });
   act(() => patchDraft({ agentDeviceId: self.deviceId, agentDeviceName: 'Before' }));
   expect(await screen.findByText(i18n.t('ccAgent.draft.agentDeviceElsewhereBanner', { device: 'My PC' }))).toBeTruthy();
+  act(() => renameDeviceLinkDevice(self.deviceId, 'Design PC'));
+  expect(screen.getByText(i18n.t('ccAgent.draft.agentDeviceElsewhereBanner', { device: 'Design PC' }))).toBeTruthy();
   expect(screen.getByText(i18n.t('ccAgent.draft.remoteDialogueBanner', { device: host.name }))).toBeTruthy();
   expect(getDraft()).toMatchObject({ deviceLinkDeviceId: host.deviceId, agentDeviceId: self.deviceId });
 });
