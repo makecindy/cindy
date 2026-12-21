@@ -1155,14 +1155,20 @@ describe('path projection cost with many aliases', () => {
     expect(many.elapsed).toBeLessThan(400);
   });
 
-  it('reuses prefix patterns across event-loop batches', async () => {
-    const { workspace } = manyAliasWorkspace(5);
+  it('reuses prefix patterns across event-loop batches with an immutable alias snapshot', async () => {
+    const { project, workspace } = manyAliasWorkspace(5);
     await tick();
-    const first = measure(() => workspace.mapTextForAgent('line 1 of tool output'));
+    const first = measure(() => workspace.mapTextForAgent(path.join(project, 'first.txt')));
+    const snapshot = workspace['agentAliases']();
     await tick();
-    const second = measure(() => workspace.mapTextForAgent('line 2 of tool output'));
+    const second = measure(() => workspace.mapTextForAgent(path.join(project, 'second.txt')));
+    expect(first.value).toBe(VIRTUAL + '/workspace/first.txt');
+    expect(second.value).toBe(VIRTUAL + '/workspace/second.txt');
     expect(first.regexps).toBeGreaterThan(0);
     expect(second.regexps).toBe(0);
+    expect(workspace['agentAliases']()).toBe(snapshot);
+    expect(Object.isFrozen(snapshot)).toBe(true);
+    expect(snapshot.every(Object.isFrozen)).toBe(true);
   });
 
   it('resolves canonical alias targets once per batch instead of once per string', async () => {
@@ -1176,6 +1182,7 @@ describe('path projection cost with many aliases', () => {
     const few = await batch(50);
     const many = await batch(500);
     expect(many.value).toEqual(toolOutputs(500));
+    expect(few.realpaths).toBeGreaterThan(0);
     expect(many.realpaths).toBe(few.realpaths);
     expect(many.realpaths).toBeLessThanOrEqual(aliases * 2);
     expect(few.sorts).toBe(1);
