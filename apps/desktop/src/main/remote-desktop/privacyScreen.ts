@@ -2,7 +2,12 @@ import { app, BrowserWindow, dialog, screen, session } from 'electron';
 import { release } from 'node:os';
 import { createLogger } from '../logger';
 import { t } from '../i18n.desktop';
-import { privacyScreenHtml } from './privacyScreenHtml';
+import {
+  PRIVACY_SCREEN_DRIFT_INTERVAL_MS,
+  PRIVACY_SCREEN_DRIFT_POSITIONS,
+  privacyScreenDriftCss,
+  privacyScreenHtml,
+} from './privacyScreenHtml';
 import { watchPrivacyInput, type PrivacyInputMonitor } from './privacyInput';
 import { loadWindowsTaskbarNative } from '../windowsTaskbarNative';
 import { scheduleMainAppPresenceRestore } from '../appPresence';
@@ -37,10 +42,14 @@ export class PrivacyScreen {
   private windows: BrowserWindow[] = [];
   private readonly maskDisplays = new WeakMap<BrowserWindow, number>();
   private readonly retired = new WeakSet<BrowserWindow>();
+  private readonly driftCssKeys = new WeakMap<BrowserWindow, string>();
   private generation = 0;
   private stopCount = 0;
   private inputGeneration = 0;
   private windowGeneration = 0;
+  private driftGeneration = 0;
+  private driftStep = 0;
+  private driftTimer: ReturnType<typeof setTimeout> | null = null;
   private partitionConfigured = false;
   private confirming = false;
   private disconnecting = false;
@@ -282,6 +291,9 @@ export class PrivacyScreen {
         }
       }
       this.shown = true;
+      this.driftGeneration++;
+      this.driftStep = 0;
+      this.scheduleDrift(generation);
       if (this.options.nonActivating) setAwayCoverActive(this, true);
     } catch (error) {
       if (generation === this.generation) this.teardown();
@@ -469,6 +481,11 @@ export class PrivacyScreen {
       this.windows.push(...created);
       this.excluded(this.maskWindowIds());
       for (const window of created) this.showMask(window, windowsShell, taskbar);
+      if (this.driftStep > 0) {
+        const driftGeneration = this.driftGeneration;
+        const step = this.driftStep;
+        for (const window of created) void this.applyDriftToWindow(window, step, driftGeneration);
+      }
       if (replacing) {
         this.retire(replacing);
         this.excluded(this.maskWindowIds());
@@ -490,6 +507,10 @@ export class PrivacyScreen {
       if (crashed && !window.isDestroyed()) {
         try {
           await window.loadURL(pageUrl(this.page));
+          this.driftCssKeys.delete(window);
+          if (this.driftStep > 0) {
+            void this.applyDriftToWindow(window, this.driftStep, this.driftGeneration);
+          }
           log.warn('privacy mask page restarted');
           return;
         } catch {
@@ -601,6 +622,65 @@ export class PrivacyScreen {
     return window?.getNativeWindowHandle();
   }
 
+  private clearDriftTimer(): void {
+    if (!this.driftTimer) return;
+    clearTimeout(this.driftTimer);
+    this.driftTimer = null;
+  }
+
+  private scheduleDrift(generation: number): void {
+    this.clearDriftTimer();
+    if (!this.shown || generation !== this.generation || this.disconnecting) return;
+    this.driftTimer = setTimeout(() => {
+      this.driftTimer = null;
+      void this.advanceDrift(generation);
+    }, PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    this.driftTimer.unref?.();
+  }
+
+  private async applyDriftToWindow(
+    window: BrowserWindow,
+    step: number,
+    driftGeneration: number,
+  ): Promise<void> {
+    if (window.isDestroyed() || driftGeneration !== this.driftGeneration) return;
+    if (typeof window.webContents.insertCSS !== 'function') return;
+    let nextKey: string;
+    try {
+      nextKey = await window.webContents.insertCSS(privacyScreenDriftCss(step));
+    } catch {
+      return;
+    }
+    if (window.isDestroyed()) return;
+    if (driftGeneration !== this.driftGeneration) {
+      void window.webContents.removeInsertedCSS?.(nextKey).catch(() => {});
+      return;
+    }
+    const previousKey = this.driftCssKeys.get(window);
+    this.driftCssKeys.set(window, nextKey);
+    if (previousKey && previousKey !== nextKey) {
+      void window.webContents.removeInsertedCSS?.(previousKey).catch(() => {});
+    }
+  }
+
+  private async advanceDrift(generation: number): Promise<void> {
+    if (generation !== this.generation || !this.shown || this.disconnecting) return;
+    const driftGeneration = this.driftGeneration;
+    this.driftStep = (this.driftStep + 1) % PRIVACY_SCREEN_DRIFT_POSITIONS.length;
+    const step = this.driftStep;
+    await Promise.all(
+      this.windows.map((window) => this.applyDriftToWindow(window, step, driftGeneration)),
+    );
+    if (
+      generation === this.generation &&
+      driftGeneration === this.driftGeneration &&
+      this.shown &&
+      !this.disconnecting
+    ) {
+      this.scheduleDrift(generation);
+    }
+  }
+
   wake(): void {
     const now = Date.now();
     if (!this.windows.length || this.confirming || now - this.wokenAt < WAKE_INTERVAL_MS) return;
@@ -609,10 +689,22 @@ export class PrivacyScreen {
   }
   async replacePage(html: string): Promise<void> {
     this.page = html;
+    const generation = this.generation;
+    const driftGeneration = ++this.driftGeneration;
+    this.driftStep = 0;
+    this.clearDriftTimer();
     const url = pageUrl(html);
-    await Promise.all(
-      this.windows.filter((window) => !window.isDestroyed()).map((window) => window.loadURL(url)),
-    );
+    const targets = this.windows.filter((window) => !window.isDestroyed());
+    for (const window of targets) this.driftCssKeys.delete(window);
+    await Promise.all(targets.map((window) => window.loadURL(url)));
+    if (
+      generation === this.generation &&
+      driftGeneration === this.driftGeneration &&
+      this.shown &&
+      !this.disconnecting
+    ) {
+      this.scheduleDrift(generation);
+    }
   }
 
   stop(): void {
@@ -624,6 +716,9 @@ export class PrivacyScreen {
     this.generation++;
     this.inputGeneration++;
     this.windowGeneration++;
+    this.driftGeneration++;
+    this.driftStep = 0;
+    this.clearDriftTimer();
     this.confirming = false;
     this.disconnecting = false;
     this.holdingInput = false;

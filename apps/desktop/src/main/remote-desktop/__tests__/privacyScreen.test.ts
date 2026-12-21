@@ -80,7 +80,10 @@ vi.mock('electron', () => ({
     webContents = Object.assign(new EventEmitter(), {
       setWindowOpenHandler: vi.fn(),
       focus: vi.fn(),
+      insertCSS: vi.fn(async (_css: string) => `css-${this.id}-${++this.cssSeq}`),
+      removeInsertedCSS: vi.fn(async (_key: string) => {}),
     });
+    private cssSeq = 0;
     constructor(options: any) {
       super();
       if (state.createFails) throw new Error('window unavailable');
@@ -146,6 +149,11 @@ import {
   PRIVACY_REARM_INTERVAL_MS,
   PrivacyScreen,
 } from '../privacyScreen';
+import {
+  PRIVACY_SCREEN_DRIFT_INTERVAL_MS,
+  privacyScreenDriftCss,
+  privacyScreenHtml,
+} from '../privacyScreenHtml';
 import {
   isLocalPrivacyScreenActive,
   onLocalPrivacyScreenChange,
@@ -1425,4 +1433,53 @@ it('does not abort a settled confirmation dialog when disconnect tears down the 
   expect(f.stopped).toHaveBeenCalledOnce();
   expect(f.masks.active).toBe(false);
   expect(observedSignal.aborted).toBe(false);
+});
+
+it('renders privacy screen HTML without infinite CSS animations while preserving zero-script CSP and reduced motion', () => {
+  const html = privacyScreenHtml('Locked', 'Move pointer');
+  expect(html).toContain(`content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"`);
+  expect(html).not.toContain('infinite');
+  expect(html).toContain('.dim{animation:dim 1500ms ease-in-out 10s forwards}');
+  expect(html).toContain('@media(prefers-reduced-motion:reduce){.drift{transition:none}}');
+});
+
+it('steps privacy mask drift from main process every interval, removes previous CSS keys, syncs new displays, and resets on replacePage and stop', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    await f.masks.set(true, () => true);
+    const first = state.windows[0];
+    expect(first.webContents.insertCSS).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(first.webContents.insertCSS).toHaveBeenCalledTimes(1);
+    expect(first.webContents.insertCSS).toHaveBeenLastCalledWith(privacyScreenDriftCss(1));
+    expect(first.webContents.removeInsertedCSS).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(first.webContents.insertCSS).toHaveBeenCalledTimes(2);
+    expect(first.webContents.insertCSS).toHaveBeenLastCalledWith(privacyScreenDriftCss(2));
+    expect(first.webContents.removeInsertedCSS).toHaveBeenCalledWith('css-1-1');
+
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 1280, height: 800 } });
+    await f.masks.extend();
+    const added = state.windows[1];
+    expect(added.webContents.insertCSS).toHaveBeenCalledWith(privacyScreenDriftCss(2));
+
+    await f.masks.replacePage(privacyScreenHtml('Awake', 'Hint'));
+    first.webContents.insertCSS.mockClear();
+    first.webContents.removeInsertedCSS.mockClear();
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(first.webContents.insertCSS).toHaveBeenCalledTimes(1);
+    expect(first.webContents.insertCSS).toHaveBeenLastCalledWith(privacyScreenDriftCss(1));
+    expect(first.webContents.removeInsertedCSS).not.toHaveBeenCalled();
+
+    f.masks.stop();
+    first.webContents.insertCSS.mockClear();
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS * 3);
+    expect(first.webContents.insertCSS).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+    vi.useRealTimers();
+  }
 });
