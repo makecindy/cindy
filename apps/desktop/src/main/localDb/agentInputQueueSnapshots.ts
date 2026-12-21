@@ -187,6 +187,8 @@ async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: str
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
       content: expiry ? JSON.stringify({ state: 'expired', ...expiry }) : 'null', createdAt: now, rewindAt: now,
     }).onConflictDoNothing(), check);
+    await writeSnapshotQuery(owner, owner.client.drizzle.update(sessions).set({ listMessageCount: null })
+      .where(eq(sessions.id, sessionId)), check);
     intents.delete(clientId);
   }
   if (!intents.size) pendingCancellations.delete(key);
@@ -409,6 +411,10 @@ export function saveAgentInputQueueSnapshot(
         assertQueueOwner(owner);
         await writeSnapshotQuery(owner, db.insert(messages).values({ id: randomUUID(), sessionId, clientId,
           role: 'message_tombstone', content: 'null', createdAt: now, rewindAt: now }).onConflictDoNothing(), beforeCommit);
+      }
+      if (mergedIds.size > 0) {
+        await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
+          .where(eq(sessions.id, sessionId)), beforeCommit);
       }
     } catch (err) {
       log.warn('saveAgentInputQueueSnapshot failed', {
