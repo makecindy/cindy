@@ -544,6 +544,7 @@ export class VoiceConversationController {
           }
         }
         if (!current() || this.sleeping) return;
+        this.resumeReply();
         this.setReplyPhase(null);
         this.updateMessages(this.latestMessages);
         log.info('voice mode woke from idle sleep', { callId });

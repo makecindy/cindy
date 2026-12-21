@@ -258,6 +258,8 @@ export function createVoiceInputBridge() {
     },
     updateSettings: (patch: unknown): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:settings:update', patch),
+    setWakeWordPhrase: (botId: string, phrase: string | null): Promise<unknown> =>
+      ipcRenderer.invoke('voice-input:settings:set-wake-word-phrase', { botId, phrase }),
     updateShortcutSetting: (
       shortcut: VoiceInputShortcutWire | null,
     ): Promise<VoiceInputSettingsUpdateResult> =>

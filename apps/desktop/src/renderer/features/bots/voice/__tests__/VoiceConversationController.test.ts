@@ -1534,6 +1534,27 @@ describe('continuous wake dialogue', () => {
     expect(f.controller.getSnapshot().phase).toBe('sleeping');
     f.controller.end();
   });
+
+  it('resumes the paused speech player when a sleeping realtime call wakes', async () => {
+    const f = fixture(undefined, true);
+    await f.controller.start(realtime);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    expect(f.player.pause).toHaveBeenCalled();
+    f.player.resume.mockClear();
+
+    f.controller.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.api.setCallSleeping).toHaveBeenLastCalledWith('call-1', false);
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    expect(f.player.resume).toHaveBeenCalled();
+
+    f.emit({ type: 'realtime-audio', itemId: 'reply-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.player.play).toHaveBeenCalledOnce();
+    f.controller.end();
+  });
 });
 
 const streamingReply = (content: string, complete = false): ChatMessage => ({

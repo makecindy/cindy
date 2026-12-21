@@ -45,6 +45,7 @@ export function WakeWordRuntime() {
   const startAttemptRef = useRef(false);
   const attemptRef = useRef(0);
   const awaitingCloseRef = useRef(false);
+  const captureEpochRef = useRef(0);
 
   useEffect(() => {
     let disposed = false;
@@ -150,6 +151,7 @@ export function WakeWordRuntime() {
     const unsubscribe = api.onCapture((command) => {
       captureCommandSeen = true;
       captureEpoch = command.epoch;
+      captureEpochRef.current = command.epoch;
       desiredRef.current = command.enabled;
       if (!command.enabled) {
         attemptRef.current += 1;
@@ -168,6 +170,7 @@ export function WakeWordRuntime() {
     void api.getStatus().then((status) => {
       if (disposed || captureCommandSeen || !status.listening) return;
       captureEpoch = status.epoch;
+        captureEpochRef.current = status.epoch;
       desiredRef.current = true;
       sync();
     });
@@ -186,6 +189,8 @@ export function WakeWordRuntime() {
     if (!api) return undefined;
     return api.onDetected((detection) => {
       const status = callStatusRef.current;
+      const captureCurrent = () =>
+        captureEpochRef.current === detection.epoch && desiredRef.current;
       if (status?.open && status.state.phase !== 'sleeping') {
         toast.warning(t('bots.wakeWord.errors.busy'));
         return;
@@ -198,10 +203,13 @@ export function WakeWordRuntime() {
         if (status.bot.id === detection.bot.id && status.sessionId === detection.sessionId) {
           const attemptId = attemptRef.current;
           const readyAt = Date.now();
-          void sendVoiceCallCommand({ type: 'resume', sessionId: detection.sessionId })
+          void Promise.resolve().then(() => {
+            if (attemptId !== attemptRef.current || !captureCurrent()) return null;
+            return sendVoiceCallCommand({ type: 'resume', sessionId: detection.sessionId });
+          })
             .catch(() => false)
             .then((accepted) => {
-              if (attemptId !== attemptRef.current) return;
+              if (accepted === null || attemptId !== attemptRef.current) return;
               if (accepted) {
                 setPendingTiming({
                   timing: {

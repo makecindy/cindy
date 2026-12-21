@@ -871,3 +871,33 @@ it('sleeps a speech call in place, drops audio, rejects synthesis, and resumes t
   expect(hasVoiceConversationLease()).toBe(false);
   expect(isVoiceConversationSleeping()).toBe(false);
 });
+
+it('keeps the replacement speech input current when wake overtakes an unfinished sleep teardown', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  let releaseStop!: () => void;
+  provider.stop.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseStop = resolve;
+      }),
+  );
+  const sleeping = service.setCallSleeping(1, selection.callId, true);
+  await vi.waitFor(() => expect(provider.stop).toHaveBeenCalledOnce());
+  const waking = service.setCallSleeping(1, selection.callId, false);
+  await Promise.resolve();
+  expect(deps.createProvider).toHaveBeenCalledTimes(1);
+  releaseStop();
+  const [slept, woke] = await Promise.all([sleeping, waking]);
+
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(deps.createProvider).toHaveBeenCalledTimes(2);
+  expect(woke.inputGeneration).toBeGreaterThan(slept.inputGeneration);
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, woke.inputGeneration);
+  await vi.waitFor(() =>
+    expect(deps.createProvider.mock.results[1]!.value).resolves.toBeDefined(),
+  );
+  const replacement = await deps.createProvider.mock.results[1]!.value;
+  await vi.waitFor(() => expect(replacement.appendAudio).toHaveBeenCalled());
+  await service.end(1);
+});

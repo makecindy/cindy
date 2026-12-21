@@ -207,6 +207,7 @@ const detection: WakeWordDetection = {
   sessionId: 'session-1',
   phrase: 'hi 小明',
   detectedAt: 1000,
+  epoch: 1,
 };
 
 const makeCallStatus = (
@@ -765,6 +766,7 @@ describe('WakeWordRuntime', () => {
     vi.mocked(getVoiceCallStatus).mockReturnValue(sleeping);
     const view = renderRuntime();
     await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 1 });
       wake.detected?.(detection);
     });
     expect(screen.getByTestId('path').textContent).toBe('/bots/bot-1/session/session-1');
@@ -786,6 +788,35 @@ describe('WakeWordRuntime', () => {
         connectedAt: expect.any(Number),
       }),
     );
+  });
+
+  it('does not resume a sleeping call when wake capture is disabled before the resume runs', async () => {
+    const sleeping = makeCallStatus('sleeping');
+    vi.mocked(useVoiceCallStatus).mockReturnValue(sleeping);
+    vi.mocked(getVoiceCallStatus).mockReturnValue(sleeping);
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 1 });
+    });
+    await act(async () => {
+      wake.detected?.(detection);
+      wake.capture?.({ enabled: false, epoch: 2 });
+    });
+    expect(sendVoiceCallCommand).not.toHaveBeenCalled();
+  });
+
+  it('resumes a sleeping call only for a detection from the current capture epoch', async () => {
+    const sleeping = makeCallStatus('sleeping');
+    vi.mocked(useVoiceCallStatus).mockReturnValue(sleeping);
+    vi.mocked(getVoiceCallStatus).mockReturnValue(sleeping);
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 5 });
+    });
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    expect(sendVoiceCallCommand).not.toHaveBeenCalled();
   });
 
   it('ends a sleeping call for another companion and starts the detected one after it closes', async () => {

@@ -33,6 +33,7 @@ export type WakeWordDetection = {
   sessionId: string;
   phrase: string;
   detectedAt: number;
+  epoch: number;
 };
 
 export type WakeWordCaptureCommand = { enabled: boolean; epoch: number };

@@ -2197,6 +2197,7 @@ interface ElectronAPI {
       historyRaw?: string | null;
     }) => VoiceInputDataSnapshot;
     updateSettings: (patch: VoiceInputSettingsPatchData) => Promise<VoiceInputSettingsData>;
+    setWakeWordPhrase: (botId: string, phrase: string | null) => Promise<VoiceInputSettingsData>;
     updateShortcutSetting: (shortcut: VoiceInputShortcut | null) => Promise<
       | {
           ok: true;

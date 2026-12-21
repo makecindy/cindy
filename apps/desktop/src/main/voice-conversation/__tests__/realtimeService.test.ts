@@ -144,7 +144,7 @@ it('sleeps a live realtime call in place, ignores audio and task results, and re
   const receivedWhileSleeping = f.received.length;
   f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, slept.inputGeneration);
   f.emitTaskResult('task-sleep-1', '后台巡检完成');
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await new Promise((resolve) => setImmediate(resolve));
   expect(f.server.clients.size).toBe(0);
   expect(f.received.length).toBe(receivedWhileSleeping);
   expect(f.received.some((event) => event.item?.content?.[0]?.text?.includes('后台巡检完成'))).toBe(
@@ -161,7 +161,7 @@ it('sleeps a live realtime call in place, ignores audio and task results, and re
     ).toBe(true),
   );
   f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, slept.inputGeneration);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setImmediate(resolve));
   expect(f.received.filter((event) => event.type === 'input_audio_buffer.append')).toHaveLength(0);
   f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, woke.inputGeneration);
   await vi.waitFor(() =>

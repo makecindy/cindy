@@ -490,6 +490,31 @@ it('sleeps a continuous call after a quiet minute and wakes it from the toolbar'
   view.unmount();
 });
 
+it('keeps an ordinary task call on the idle hang-up path outside continuous mode', async () => {
+  vi.useFakeTimers();
+  voiceSettings.wakeWordEnabled = true;
+  voiceSettings.wakeWordContinuousMode = true;
+  models = [{ id: 'tts', name: 'Speech', defaultVoice: 'alloy' }];
+  const view = render(
+    <CompanionVoicePanel
+      {...panel().props}
+      bot={{ id: '', kind: 'session', name: '整理周报' }}
+    />,
+  );
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByRole('status').textContent).toBe('bots.voiceMode.status.listening');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expect(window.electronAPI.voiceConversation.setCallSleeping).not.toHaveBeenCalled();
+  expect(screen.getByRole('status').textContent).not.toBe('bots.voiceMode.status.sleeping');
+  view.unmount();
+  vi.useRealTimers();
+});
+
 it.each(['empty', 'missing-model', 'missing-voice', 'unknown-api', 'mismatched-api'])(
   'opens settings for %s without starting ASR or changing preferences',
   async (reason) => {

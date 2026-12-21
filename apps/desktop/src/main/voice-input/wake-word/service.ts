@@ -400,6 +400,7 @@ export class WakeWordService {
       sessionId,
       phrase: target.phrase,
       detectedAt: now,
+      epoch,
     };
     focusMainWindow();
     if (

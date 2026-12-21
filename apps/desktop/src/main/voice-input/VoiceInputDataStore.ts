@@ -23,6 +23,7 @@ import { createLogger } from '../logger.js';
 import { ownerScopedUserDataPath, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { requireNonNegativeInt, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent, isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
+import { setWakeWordPhrase } from '../../shared/wakeWord.js';
 import { voiceDictionarySyncStore } from './VoiceDictionarySyncStore.js';
 import {
   MAX_VOICE_INPUT_DICTIONARY_ALIASES,
@@ -201,6 +202,27 @@ export class VoiceInputDataStore {
     if (syncEnabledBefore !== nextSettings.dictionarySyncEnabled) {
       notifyDictionaryChanged({ immediate: true });
     }
+    for (const listener of this.settingsListeners) {
+      try {
+        listener(current.settings, nextSettings);
+      } catch {
+      }
+    }
+    return cloneSettings(nextSettings);
+  }
+
+  setWakeWordPhrase(botId: string, phrase: string | null): VoiceInputSettings {
+    const current = this.load();
+    const nextSettings = normalizeVoiceInputSettings(
+      {
+        ...current.settings,
+        wakeWordPhrases: setWakeWordPhrase(current.settings.wakeWordPhrases ?? {}, botId, phrase),
+      },
+      process.platform,
+      undefined,
+      getVoiceInputNormalizationOptions(),
+    );
+    this.replaceState({ ...current, settings: nextSettings });
     for (const listener of this.settingsListeners) {
       try {
         listener(current.settings, nextSettings);
@@ -852,6 +874,22 @@ export function registerVoiceInputDataStoreIpc(isOverlaySender: (sender: WebCont
       throwVoiceInputDataStoreIpcError(error);
     }
   });
+
+  ipcMain.handle(
+    'voice-input:settings:set-wake-word-phrase',
+    (event, raw: unknown): VoiceInputSettings => {
+      try {
+        assertTrustedAppRendererEvent(event);
+        const value = requireObject(raw);
+        return voiceInputDataStore.setWakeWordPhrase(
+          typeof value.botId === 'string' && value.botId.trim() ? value.botId.trim().slice(0, 256) : '',
+          typeof value.phrase === 'string' ? value.phrase.slice(0, 64) : null,
+        );
+      } catch (error) {
+        throwVoiceInputDataStoreIpcError(error);
+      }
+    },
+  );
 
   ipcMain.handle('voice-input:dictionary:delete-entries', (event, entryIds: unknown): VoiceInputSettings => {
     try {

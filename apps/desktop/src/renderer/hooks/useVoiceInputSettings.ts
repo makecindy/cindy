@@ -32,7 +32,7 @@ import {
   type VoiceInputSettingsPatch,
 } from '../../shared/voiceInputData';
 import type { VoiceInputShortcut } from '@/voice-input/shortcut';
-import { setWakeWordPhrase as applyWakeWordPhrase, type WakeWordSensitivity } from '../../shared/wakeWord';
+import type { WakeWordSensitivity } from '../../shared/wakeWord';
 import { noteVoiceInputUse } from '@/voice-input/WebMicAudioEngine';
 import { findComposerVoiceInputConflict } from '@/voice-input/composerVoiceInputConflict';
 import { getComposerSendShortcutPreference } from './useComposerSendShortcutPreference';
@@ -361,10 +361,16 @@ export function useVoiceInputSettings(): {
   );
 
   const setWakeWordPhrase = useCallback(
-    (botId: string, phrase: string | null) => updateSettings({
-      wakeWordPhrases: applyWakeWordPhrase(getVoiceInputSettings().wakeWordPhrases ?? {}, botId, phrase),
-    }),
-    [updateSettings],
+    (botId: string, phrase: string | null) => {
+      void window.electronAPI.voiceInput
+        .setWakeWordPhrase(botId, phrase)
+        .then((next) => setSettings(next))
+        .catch((error) => {
+          log.warn('voice input settings update failed:', error instanceof Error ? error.message : String(error));
+          toast.error(formatVoiceInputPersistenceError(t, error));
+        });
+    },
+    [t],
   );
 
   const setSpeakerFilterStrictness = useCallback(

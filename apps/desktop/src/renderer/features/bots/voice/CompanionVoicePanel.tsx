@@ -96,7 +96,7 @@ export function CompanionVoicePanel(props: Props) {
               )
             : latest.current.taskBusy,
         isContinuousMode: () => {
-          if (remoteDeviceId) return false;
+          if (remoteDeviceId || !effectiveBotId || props.bot.kind === 'session') return false;
           const settings = getVoiceInputSettings();
           return settings.wakeWordEnabled === true && settings.wakeWordContinuousMode === true;
         },
