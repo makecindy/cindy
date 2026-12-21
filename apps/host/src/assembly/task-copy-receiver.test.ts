@@ -132,6 +132,18 @@ test('Host receiver imports a peer-bound encrypted workspace and SQLite session 
   assert.deepEqual(await f.leftovers(), [record.workingDir].map(dir => path.basename(dir)));
 });
 
+test('Host receiver refuses a copy that does not fit its memory budget before any journal, project or SQLite write, and imports it once it fits', async t => {
+  const f = await incomingCopy(t);
+  const resources = { transferBytes: 4096, unpackedBytes: 4096, contextBytes: 2048, manifestBytes: 2048, repositoryBytes: 0, entries: 1 };
+  f.pinMemory(1024);
+  await assert.rejects(f.invoke({ action: 'preflight', targetProject: null, resources }), /MIGRATION_NO_MEMORY/);
+  await assert.rejects(f.invoke(f.receive), /MIGRATION_NO_MEMORY/);
+  assert.deepEqual([f.count(), f.journal.readIncoming(f.request.id), await f.leftovers()], [0, null, []]);
+  f.pinMemory(1024 ** 3);
+  assert.equal((await f.invoke(f.receive)).stage, 'active');
+  assert.equal(f.count(), 1);
+});
+
 test('Host receiver refuses unsupported copy content before any journal, project or SQLite write', async t => {
   const f = await incomingCopy(t);
   const changed = (files: Partial<typeof f.files> & Record<string, unknown>) => ({ ...f.receive, files: { ...f.files, ...files } });
