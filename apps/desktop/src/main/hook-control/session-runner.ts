@@ -387,7 +387,12 @@ async function resolveNewSessionConfig(
   providerSnapshot?: ProviderView[],
   sharedProject = false,
   options?: ImDefaultResolutionOptions,
-): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
+): Promise<ResolvedHookSessionConfig & {
+  fingerprint: string;
+  modelGroup?: string;
+  modelGroupStart?: string;
+  inheritedEffort?: string;
+}> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
   let providers: ProviderView[] | null = null;
@@ -448,6 +453,7 @@ async function resolveNewSessionConfig(
           fingerprint,
           modelGroup: activeModelGroupId,
           ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
+          ...(options?.newTask && mergedOverrides.effort !== null ? { inheritedEffort: mergedOverrides.effort } : {}),
         };
       }
       const agentKind: 'claude-code' | 'codex' | 'pi' = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
@@ -1636,7 +1642,7 @@ export function createMakerHookSessionRunner(
             agentDeviceId = next.route.agentDeviceId;
             const route = {
               agentDeviceId, providerId: next.route.providerId,
-              effort: (next.route.effort ?? req.effort ?? undefined) as Effort | undefined,
+              effort: (next.route.effort ?? resolved?.inheritedEffort) as Effort | undefined,
             };
             Object.assign(newSessionRoute, route);
             Object.assign(createOpts, route);

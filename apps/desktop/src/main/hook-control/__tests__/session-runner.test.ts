@@ -6638,7 +6638,7 @@ describe('official hook plugin engine (acp) sessions', () => {
     const request = () => baseReq({ source: { im: 'feishu', channelId: 'channel' } as never });
     const unavailable = () => new Error('No subscription account is available');
 
-    async function setup(autoSwitch = true) {
+    async function setup({ autoSwitch = true, generated = false } = {}) {
       const { createModelGroupResolver } = await import('../../model-groups/resolver.js');
       const { createModelGroupSessionStart } = await import('../../model-groups/sessionStart.js');
       h.isWorkspacePrefsMigrated.mockReturnValue(false);
@@ -6647,6 +6647,7 @@ describe('official hook plugin engine (acp) sessions', () => {
       const resolver = createModelGroupResolver({
         config: () => ({ routes: [{
           id: 'ordered', name: 'Ordered', strategy: 'order', ...(!autoSwitch ? { autoSwitch: false as const } : {}),
+          ...(generated ? { parent: { id: 'auto:acp', name: 'ACP', model } } : {}),
           candidates: devices.map(agentDeviceId => ({ agentKind: 'acp' as const, providerId, model, agentDeviceId })),
         }] }),
         views: async () => [], agents: () => [], harnessInstalled: async () => true,
@@ -6697,6 +6698,24 @@ describe('official hook plugin engine (acp) sessions', () => {
       });
     });
 
+    it.each([
+      { generated: true, client: null, workspace: 'high', expected: 'high' },
+      { generated: true, client: 'low', workspace: 'high', expected: 'high' },
+      { generated: true, client: 'low', workspace: null, expected: undefined },
+      { generated: false, client: null, workspace: 'low', expected: 'high' },
+    ] as const)('keeps the effective effort across shared sources %j', async ({ generated, client, workspace, expected }) => {
+      const { runner } = await setup({ generated });
+      const { openSession } = await import('../../localDb/sessionOpening.js');
+      h.isWorkspacePrefsMigrated.mockReturnValue(true);
+      h.getWorkspacePref.mockReturnValue({ workspace: 'repo', effort: workspace });
+      fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+      const outcome = await runner.run({ ...request(), workspaceAlias: 'repo', effort: client });
+      expect(outcome.status).toBe('ok');
+      expect(vi.mocked(openSession).mock.calls.map(([input]) => input.body.effort)).toEqual([expected, expected]);
+      expect(fakeMaker.createSession.mock.calls.map(([opts]) => 'effort' in opts ? opts.effort : undefined))
+        .toEqual([expected, expected]);
+    });
+
     it('reports each fallback failure stage once without exposing diagnostics or replaying the request', async () => {
       const { runner, start, resolver, bind, commit } = await setup();
       const retrySharedAcp = vi.fn(start.retrySharedAcp);
@@ -6724,7 +6743,7 @@ describe('official hook plugin engine (acp) sessions', () => {
 
     it.each(['disabled', 'exhausted', 'cancelled', 'persisted', 'unknown', 'dispatched', 'unconfirmed', 'live', 'unsettled', 'race', 'timeout'] as const)(
       'does not replay or bind a failed start when %s', async scenario => {
-        const { runner, bind, commit, start } = await setup(scenario !== 'disabled');
+        const { runner, bind, commit, start } = await setup({ autoSwitch: scenario !== 'disabled' });
         const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
         const controller = new AbortController();
         fakeMaker.createSession.mockImplementationOnce(async () => {
