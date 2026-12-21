@@ -135,7 +135,9 @@ import {
   type DroppedFileItems,
 } from '@/lib/fileDrop';
 import {
+  draftHasContent,
   getDraft as getComposerDraft,
+  hasPendingDraftAttachments,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
   removeRemoteOptimisticDraftFragment,
   type RemoteOptimisticTransitionCheckpoint,
@@ -5483,6 +5485,10 @@ export function ChatInput({
           slashCommandRanges = rebaseInlineRangesAfterSlashCommandRewrite(slashCommandRanges, routedText, rewritten);
           routedText = rewritten;
         }
+        const clearsLocalHistory =
+          sourceSessionId && !deviceLinkDeviceId && !remoteHostId && !getSessionDeviceId(sourceSessionId) &&
+          !window.electronAPI.hostClientMode && !builtInSkillIntent && /^\/clear(?:\s|$)/i.test(routedText) &&
+          (mergedCommands.find((command) => command.name.toLowerCase() === 'clear')?.kind ?? 'desktop') === 'desktop';
         let recentUsageMarked = false;
         const markRecentPluginUsage = () => {
           if (!usedGhost || recentUsageMarked || sourceRemoteGhosts) return;
@@ -5494,7 +5500,9 @@ export function ChatInput({
             );
           });
         };
+        let sourceComposerCleared = false;
         const clearSentComposer = (options?: { preserveNewerContent?: boolean }) => {
+          if (options?.preserveNewerContent && sourceComposerCleared && !optimisticallyClearRemoteComposer) return;
           const editorOwnsSource = editorOwnsSourceDraft({
             editorDestroyed: editor.isDestroyed,
             editorStorageKey: storageKeyForDraftRef.current,
@@ -5517,19 +5525,22 @@ export function ChatInput({
           }
           if (!isCurrentComposer) {
             if (!optimisticallyClearRemoteComposer) {
-              if (editorOwnsSource) {
-                isRestoringRef.current = true;
-                try {
-                  editor.commands.clearContent(true);
-                } finally {
-                  isRestoringRef.current = false;
+              if (!options?.preserveNewerContent) {
+                if (editorOwnsSource) {
+                  isRestoringRef.current = true;
+                  try {
+                    editor.commands.clearContent(true);
+                  } finally {
+                    isRestoringRef.current = false;
+                  }
+                  historyIndexRef.current = -1;
+                  hydratedHistoryDocumentRef.current = null;
+                  draftRef.current = null;
                 }
-                historyIndexRef.current = -1;
-                hydratedHistoryDocumentRef.current = null;
-                draftRef.current = null;
+                if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
+                sourceComposerCleared = true;
+                return;
               }
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
-              return;
             }
             if (!options?.preserveNewerContent || !sourceStorageKey) {
               if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
@@ -5636,6 +5647,7 @@ export function ChatInput({
           hydratedHistoryDocumentRef.current = null;
           draftRef.current = null;
           if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
+          sourceComposerCleared = true;
         };
         let optimisticComposerRestored = false;
         const immediateRestoreClientId =
@@ -5663,6 +5675,18 @@ export function ChatInput({
             latestStorageKeyRef.current === sourceStorageKey &&
             storageKeyForDraftRef.current === sourceStorageKey &&
             !editor.isDestroyed;
+          const liveDraft = isCurrentComposer
+            ? {
+                text: isEditorEmpty(editor) ? null : editor.getJSON(),
+                attachments: latestAttachmentsRef.current,
+                browserComments: browserCommentsRef.current,
+              }
+            : undefined;
+          if (clearsLocalHistory && (
+            draftHasContent(liveDraft) ||
+            draftHasContent(getComposerDraft(sourceStorageKey)) ||
+            hasPendingDraftAttachments(sourceStorageKey)
+          )) return;
           const restored = restoreRemoteOptimisticDraft(
             sourceStorageKey,
             {
@@ -5674,13 +5698,7 @@ export function ChatInput({
               attachments: attachmentsBeforeOptimisticClear,
               browserComments: commentsBeforeOptimisticClear,
             },
-            isCurrentComposer
-              ? {
-                  text: isEditorEmpty(editor) ? null : editor.getJSON(),
-                  attachments: latestAttachmentsRef.current,
-                  browserComments: browserCommentsRef.current,
-                }
-              : undefined,
+            liveDraft,
             recoveryBatch ? { recoveryBatch } : undefined,
           );
           if (voiceDictation && restored.text && tiptapDocHasContent(restored.text)) {

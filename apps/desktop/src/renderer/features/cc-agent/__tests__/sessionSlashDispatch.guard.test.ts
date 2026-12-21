@@ -100,7 +100,7 @@ function clearHarness(remoteDeviceId?: string) {
   });
   env.window.electronAPI.maker.executeDesktopCommand = executeDesktopCommand;
   vi.stubGlobal('window', env.window);
-  const submit = () => h.handleSend('/clear', 'chosen-model', 'medium', 'ask', [], [], { onDeferredAccepted: accepted });
+  const submit = (message = '/clear') => h.handleSend(message, 'chosen-model', 'medium', 'ask', [], [], { onDeferredAccepted: accepted });
   return { ...h, submit, clearSession, executeDesktopCommand, accepted, catalog };
 }
 
@@ -119,6 +119,14 @@ it.each(['stay', 'discovery', 'accepted'])('starts one clear on the submitting t
   expect(h.accepted).toHaveBeenCalledOnce();
   expect(h.clearSession).toHaveBeenCalledOnce();
   expect(h.executeDesktopCommand).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+});
+
+it('handles a multiline /clear argument as part of the desktop command', async () => {
+  const h = clearHarness();
+  await expect(h.submit('/CLEAR\n\nNext draft')).resolves.toBe(true);
+  expect(h.clearSession).toHaveBeenCalledExactlyOnceWith('cold');
+  expect(h.accepted).toHaveBeenCalledOnce();
   expect(h.send).not.toHaveBeenCalled();
 });
 

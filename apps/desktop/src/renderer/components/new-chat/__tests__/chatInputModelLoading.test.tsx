@@ -15,6 +15,7 @@ import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedT
 import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { useAttachments } from '@/hooks/useAttachments';
 import { ChatInput } from '../ChatInput';
 import { SessionSubscriptionAccountProvider } from '../SessionSubscriptionAccount';
 import * as providerMemory from '@/state/providerModelMemory';
@@ -23,6 +24,7 @@ import { getEffortChangeCoordinator } from '../effortChangeQueue';
 import {
   appendBrowserCommentToDraft, clearDraft, clearDraftAndNotify, flushComposerDraftPersistence, getDraft as getComposerDraft,
   plainTextToTiptapDoc, resetComposerDraftSyncForTest, saveDraft as saveComposerDraft, setComposerDraftOwner,
+  trackPendingDraftAttachment,
 } from '@/lib/composerDraftStore';
 import { captureNewTaskDraftSubmission } from '@/features/cc-agent/newTaskDraftSubmission';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
@@ -2600,6 +2602,84 @@ function companionProps() {
   return { ...props, deviceLinkDeviceId: null, initialModel: 'fixture-chat', initialProviderId: 'openai' };
 }
 
+it.each([
+  { scenario: 'new text and image in place', switchTask: false, newText: 'Send only this new draft' },
+  { scenario: 'new text and image after switching', switchTask: true, newText: 'Send only this new draft' },
+  { scenario: 'new image only after switching', switchTask: true, newText: '' },
+  { scenario: 'new image still loading', switchTask: false, newText: '', pendingImage: true },
+  { scenario: 'no new draft', switchTask: false, newText: null },
+])('keeps the correct next send after a refused /clear ($scenario)', async ({ scenario, switchTask, newText, pendingImage }) => {
+  const source = `clear-recheck-source-${scenario}`;
+  const next = `clear-recheck-next-${scenario}`;
+  const command = '/CLEAR ignored argument';
+  const image = {
+    id: 'old-image', name: 'screenshot.png', path: 'clipboard://old-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const replacement = { ...image, id: 'new-image', path: 'clipboard://new-image', base64: 'AQ==' };
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>().mockResolvedValue(true);
+  const inputProps = { ...companionProps(), onSend };
+
+  function Composer({ task }: { task: string }) {
+    const attachmentState = useAttachments(task, task);
+    return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+  }
+
+  saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [image] });
+  const view = render(<Composer task={source} />);
+  const persistEffort = Promise.withResolvers<void>();
+  const pending = getEffortChangeCoordinator().enqueue(source, () => persistEffort.promise);
+  const send = () => fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+  let pendingAttachment: ReturnType<typeof trackPendingDraftAttachment> | undefined;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    expect(h.editor!.getText()).toBe(command);
+    await act(async () => { send(); });
+    expect(getComposerDraft(source)).toBeUndefined();
+    expect(onSend).not.toHaveBeenCalled();
+
+    if (pendingImage) {
+      pendingAttachment = trackPendingDraftAttachment(source);
+    } else if (newText !== null) {
+      await act(async () => {
+        h.editor!.commands.setContent(newText);
+        saveComposerDraft(source, { text: newText ? plainTextToTiptapDoc(newText) : null, attachments: [replacement] });
+      });
+    }
+    if (switchTask) {
+      view.rerender(<Composer task={next} />);
+      await act(async () => { h.editor!.commands.setContent('Other task draft'); });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(onSend).not.toHaveBeenCalled();
+    if (pendingAttachment) {
+      await act(async () => {
+        const draft = getComposerDraft(source);
+        saveComposerDraft(source, { text: draft?.text ?? null, attachments: [...(draft?.attachments ?? []), replacement] });
+        pendingAttachment?.release();
+      });
+    }
+    if (switchTask) {
+      expect(h.editor!.getText()).toBe('Other task draft');
+      view.rerender(<Composer task={source} />);
+    }
+
+    await act(async () => { persistEffort.resolve(); await pending; });
+    await act(async () => { send(); });
+    expect(onSend).toHaveBeenCalledOnce();
+    expect.soft(onSend.mock.calls[0][0]).toBe(newText ?? command);
+    expect.soft(onSend.mock.calls[0][4]?.map(({ id }) => id)).toEqual([newText === null ? image.id : replacement.id]);
+  } finally {
+    pendingAttachment?.release();
+    await act(async () => { persistEffort.resolve(); await pending; });
+    view.unmount();
+    vi.useRealTimers();
+    clearDraft(source);
+    clearDraft(next);
+  }
+});
+
 it('keeps text entered immediately after a plain send in the next draft', async () => {
   const onSend = vi.fn().mockResolvedValue(true);
   render(<ChatInput {...companionProps()} sessionId="queue-shortcut" onSend={onSend} />);
@@ -2612,6 +2692,73 @@ it('keeps text entered immediately after a plain send in the next draft', async 
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   expect(onSend.mock.calls[0][0]).toBe('First message');
   expect(h.editor!.getText()).toBe('Next draft');
+});
+
+it.each([
+  { scenario: 'text and image after switching', text: 'New draft after clear', image: true, switchTask: true, accepted: true },
+  { scenario: 'attachment only after switching', text: '', image: true, switchTask: true, accepted: true },
+  { scenario: 'retyped command in the same task', text: '/clear', image: false, switchTask: false, accepted: true },
+  { scenario: 'no new draft', text: '', image: false, switchTask: false, accepted: true },
+  { scenario: 'unaccepted after switching', text: 'New draft after clear', image: true, switchTask: true, accepted: false },
+  { scenario: 'unaccepted with retyped command', text: '/clear', image: false, switchTask: false, accepted: false },
+])('preserves draft ownership on a delayed /clear result ($scenario)', async ({ text, image, switchTask, accepted }) => {
+  const source = 'clear-origin-task';
+  const next = 'clear-next-task';
+  const reply = Promise.withResolvers<boolean>();
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+    async (_text, _model, _effort, _permission, _files, _mentions, options) => {
+      const sent = await reply.promise;
+      if (sent) options?.onDeferredAccepted?.();
+      return sent;
+    },
+  );
+  const inputProps = { ...companionProps(), onSend };
+  const view = render(<ChatInput {...inputProps} sessionId={source} draftKey={source} />);
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { h.editor!.commands.setContent('<p>/clear</p>'); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0][0]).toBe('/clear');
+    expect(h.editor!.getText()).toBe('');
+    expect(getComposerDraft(source)).toBeUndefined();
+
+    await act(async () => { h.editor!.commands.setContent(text); });
+    if (text) await waitFor(() => expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc(text)));
+    const replacementImage = {
+      id: 'replacement', name: 'replacement.png', path: 'clipboard://replacement', mimeType: 'image/png',
+      ext: '.png', size: 1, category: 'image' as const,
+    };
+    if (image) {
+      act(() => {
+        saveComposerDraft(source, {
+          text: text ? plainTextToTiptapDoc(text) : null,
+          attachments: [replacementImage],
+        });
+      });
+    }
+
+    if (switchTask) {
+      view.rerender(<ChatInput {...inputProps} sessionId={next} draftKey={next} />);
+      await act(async () => { h.editor!.commands.setContent('<p>Another task draft</p>'); });
+      await waitFor(() => expect(getComposerDraft(next)?.text).toEqual(plainTextToTiptapDoc('Another task draft')));
+    }
+    await act(async () => { reply.resolve(accepted); });
+
+    if (switchTask) {
+      expect(getComposerDraft(next)?.text).toEqual(plainTextToTiptapDoc('Another task draft'));
+      view.rerender(<ChatInput {...inputProps} sessionId={source} draftKey={source} />);
+    }
+    if (image) expect(getComposerDraft(source)?.attachments).toEqual([replacementImage]);
+    if (text) expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc(text));
+    await waitFor(() => expect(h.editor!.getText({ blockSeparator: '|' })).toBe(text));
+    expect(onSend).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => { reply.resolve(false); });
+    view.unmount();
+    clearDraft(source);
+    clearDraft(next);
+  }
 });
 
 it.each(['click', 'Tab', 'Enter'] as const)('keeps a recommendation alongside the call action and accepts it with %s', async (accept) => {
