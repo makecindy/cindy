@@ -56,7 +56,9 @@ export const MAX_CHAT_REVISIONS = 128;
 const memory = new Map<string, CachedChatPage>();
 const threadIndexMemory = new Map<string, CachedChatThreadIndex>();
 let revisions = new Map<string, number>();
+let persistedRevisions = new Map<string, number>();
 let activeReads = new Map<string, number>();
+let activeWrites = new Map<string, number>();
 let revisionCounter = 0;
 let writeToken = 0;
 const invalidated = new Set<(roomId: string) => void>();
@@ -88,18 +90,36 @@ export function releaseIdleChatMessageCaches(): number {
   let evicted = 0;
   for (const key of [...memory.keys()]) {
     const roomId = roomIdFromCacheKey(key);
-    if (retainedRooms.has(roomId) || queued.has(key) || pendingWriteValues.has(key) || activeReads.has(key)) {
+    const currentRev = revisions.get(key) ?? 0;
+    if (
+      retainedRooms.has(roomId)
+      || queued.has(key)
+      || pendingWriteValues.has(key)
+      || activeWrites.has(key)
+      || activeReads.has(key)
+      || persistedRevisions.get(key) !== currentRev
+    ) {
       continue;
     }
     memory.delete(key);
+    persistedRevisions.delete(key);
     evicted += 1;
   }
   for (const key of [...threadIndexMemory.keys()]) {
     const roomId = roomIdFromCacheKey(key);
-    if (retainedRooms.has(roomId) || queued.has(key) || pendingWriteValues.has(key) || activeReads.has(key)) {
+    const currentRev = revisions.get(key) ?? 0;
+    if (
+      retainedRooms.has(roomId)
+      || queued.has(key)
+      || pendingWriteValues.has(key)
+      || activeWrites.has(key)
+      || activeReads.has(key)
+      || persistedRevisions.get(key) !== currentRev
+    ) {
       continue;
     }
     threadIndexMemory.delete(key);
+    persistedRevisions.delete(key);
     evicted += 1;
   }
   if (evicted > 0) pruneRevisions();
@@ -109,7 +129,7 @@ export function releaseIdleChatMessageCaches(): number {
 registerMemoryPressureReleaser('chat-message-memory', releaseIdleChatMessageCaches);
 const DISK_WRITE_DELAY_MS = 400;
 type Authority = ReturnType<typeof historyDiskAuthority>;
-const queued = new Map<string, { value: unknown; cached: CachedChatPage | CachedChatThreadIndex; authority: Authority; settle: Array<(saved: boolean) => void>; timer: ReturnType<typeof setTimeout> }>();
+const queued = new Map<string, { value: unknown; cached: CachedChatPage | CachedChatThreadIndex; authority: Authority; epoch: number; revision: number; settle: Array<(saved: boolean) => void>; timer: ReturnType<typeof setTimeout> }>();
 let pendingWriteValues = new Map<string, { value: CachedChatPage | CachedChatThreadIndex; authority: Authority; token: number }>();
 const inFlightWrites = new Set<Promise<unknown>>();
 export const __testing = {
@@ -127,6 +147,7 @@ function pruneRevisions(): void {
       || threadIndexMemory.has(key)
       || queued.has(key)
       || pendingWriteValues.has(key)
+      || activeWrites.has(key)
       || activeReads.has(key)
     ) {
       continue;
@@ -141,11 +162,12 @@ function readRevision(key: string): number {
   pruneRevisions();
   return rev;
 }
-function bumpRevision(key: string): void {
+function bumpRevision(key: string): number {
   revisionCounter += 1;
   revisions.delete(key);
   revisions.set(key, revisionCounter);
   pruneRevisions();
+  return revisionCounter;
 }
 function beginActiveRead(key: string): () => void {
   const epoch = ownerEpoch;
@@ -179,6 +201,7 @@ function rememberChatPage(key: string, value: CachedChatPage): void {
     const oldest = memory.keys().next().value;
     if (oldest === undefined) break;
     memory.delete(oldest);
+    persistedRevisions.delete(oldest);
     if (queued.has(oldest)) void writeQueued(oldest);
   }
   pruneRevisions();
@@ -187,19 +210,49 @@ function writeQueued(key: string): Promise<boolean> {
   const entry = queued.get(key);
   if (!entry) return Promise.resolve(false);
   queued.delete(key); clearTimeout(entry.timer);
-  const epoch = ownerEpoch;
-  const pendingMap = pendingWriteValues;
+  const epoch = entry.epoch;
+  const isSameEpoch = epoch === ownerEpoch;
+  const pendingMap = isSameEpoch ? pendingWriteValues : null;
+  const writesMap = isSameEpoch ? activeWrites : null;
   const token = ++writeToken;
-  if (entry.authority.current()) {
+  const rev = entry.revision;
+  const isThreadIndex = isCachedChatThreadIndex(entry.cached);
+  if (pendingMap && entry.authority.current()) {
     pendingMap.set(key, { value: entry.cached, authority: entry.authority, token });
   }
+  if (writesMap) {
+    writesMap.set(key, (writesMap.get(key) ?? 0) + 1);
+  }
   const write = writeConversationDisk(entry.authority, shrinkChatValueForDisk(entry.value)).catch(() => false)
-    .then(saved => { for (const settle of entry.settle) settle(saved); return saved; });
+    .then(saved => {
+      if (writesMap) {
+        const remaining = (writesMap.get(key) ?? 1) - 1;
+        if (remaining <= 0) writesMap.delete(key);
+        else writesMap.set(key, remaining);
+      }
+      if (pendingMap?.get(key)?.token === token) pendingMap.delete(key);
+      if (epoch === ownerEpoch) {
+        const inMemory = isThreadIndex ? threadIndexMemory.has(key) : memory.has(key);
+        if (
+          saved
+          && entry.authority.current()
+          && !queued.has(key)
+          && !activeWrites.has(key)
+          && revisions.get(key) === rev
+          && inMemory
+        ) {
+          persistedRevisions.set(key, rev);
+        } else if (saved) {
+          persistedRevisions.delete(key);
+        }
+        pruneRevisions();
+      }
+      for (const settle of entry.settle) settle(saved);
+      return saved;
+    });
   inFlightWrites.add(write);
   void write.finally(() => {
     inFlightWrites.delete(write);
-    if (pendingMap.get(key)?.token === token) pendingMap.delete(key);
-    if (epoch === ownerEpoch) pruneRevisions();
   });
   return write;
 }
@@ -223,7 +276,9 @@ function own() {
     memory.clear();
     threadIndexMemory.clear();
     revisions = new Map();
+    persistedRevisions = new Map();
     activeReads = new Map();
+    activeWrites = new Map();
     pendingWriteValues = new Map();
     revisionCounter = 0;
   }
@@ -247,6 +302,7 @@ function rememberThreadIndex(key: string, value: CachedChatThreadIndex): void {
     const oldest = threadIndexMemory.keys().next().value;
     if (oldest === undefined) break;
     threadIndexMemory.delete(oldest);
+    persistedRevisions.delete(oldest);
     if (queued.has(oldest)) void writeQueued(oldest);
   }
   pruneRevisions();
@@ -279,6 +335,7 @@ export async function readChatThreadIndex(roomId: string): Promise<CachedChatThr
         version: 1, roomId: v.roomId, cursor: v.cursor, ...(v.revision !== undefined ? { revision: v.revision } : {}), mentionVersion: v.mentionVersion,
         result: { messages: v.messages, roots: v.roots, retryRoots: v.retryRoots, pendingEdits: new Set(v.pendingEdits) },
       });
+      if (!queued.has(key) && !activeWrites.has(key)) persistedRevisions.set(key, rev);
     }
     return peekChatThreadIndex(roomId);
   } finally {
@@ -290,21 +347,30 @@ export function cacheChatThreadIndex(roomId: string, value: CachedChatThreadInde
   const key = threadIndexKeyFor(roomId);
   const authority = historyDiskAuthority(device, key);
   if (!authority.current()) return;
-  bumpRevision(key);
+  const rev = bumpRevision(key);
+  persistedRevisions.delete(key);
   rememberThreadIndex(key, value);
   const serialized: SerializedChatThreadIndex = {
     version: 1, roomId: value.roomId, cursor: value.cursor, ...(value.revision !== undefined ? { revision: value.revision } : {}), mentionVersion: value.mentionVersion,
     messages: value.result.messages, roots: value.result.roots, retryRoots: value.result.retryRoots, pendingEdits: [...value.result.pendingEdits],
   };
   const waiting = queued.get(key);
-  if (waiting) { waiting.value = serialized; waiting.cached = value; waiting.authority = authority; }
-  else queued.set(key, { value: serialized, cached: value, authority, settle: [], timer: setTimeout(() => writeQueued(key), DISK_WRITE_DELAY_MS) });
+  if (waiting) {
+    waiting.value = serialized;
+    waiting.cached = value;
+    waiting.authority = authority;
+    waiting.epoch = ownerEpoch;
+    waiting.revision = rev;
+  } else {
+    queued.set(key, { value: serialized, cached: value, authority, epoch: ownerEpoch, revision: rev, settle: [], timer: setTimeout(() => writeQueued(key), DISK_WRITE_DELAY_MS) });
+  }
 }
 export function forgetChatThreadIndex(roomId: string): void {
   own();
   const key = threadIndexKeyFor(roomId);
   bumpRevision(key);
   threadIndexMemory.delete(key);
+  persistedRevisions.delete(key);
   pendingWriteValues.delete(key);
   const waiting = queued.get(key);
   if (waiting) { queued.delete(key); clearTimeout(waiting.timer); for (const settle of waiting.settle) settle(false); }
@@ -348,6 +414,7 @@ export async function readChatMessages(roomId: string, threadRootId?: string): P
     if (epoch !== ownerEpoch || !authority.current() || revision !== (revisions.get(key) ?? 0)) return null;
     if (value && value.page.snapshot.room.id === roomId && value.page.threadRootId === threadRootId) {
       rememberChatPage(key, value);
+      if (!queued.has(key) && !activeWrites.has(key)) persistedRevisions.set(key, revision);
     }
     return peekChatMessages(roomId, threadRootId);
   } finally {
@@ -359,12 +426,21 @@ export async function cacheChatMessages(roomId: string, value: CachedChatPage, a
   const key = keyFor(roomId, value.page.threadRootId);
   const authority = chatMessageCacheAuthority(roomId, value.page.threadRootId);
   if (!authority.current()) return false;
-  bumpRevision(key);
+  const rev = bumpRevision(key);
+  persistedRevisions.delete(key);
   rememberChatPage(key, value);
   return new Promise<boolean>(resolve => {
     const waiting = queued.get(key);
-    if (waiting) { waiting.value = value; waiting.cached = value; waiting.authority = authority; waiting.settle.push(resolve); }
-    else queued.set(key, { value, cached: value, authority, settle: [resolve], timer: setTimeout(() => writeQueued(key), DISK_WRITE_DELAY_MS) });
+    if (waiting) {
+      waiting.value = value;
+      waiting.cached = value;
+      waiting.authority = authority;
+      waiting.epoch = ownerEpoch;
+      waiting.revision = rev;
+      waiting.settle.push(resolve);
+    } else {
+      queued.set(key, { value, cached: value, authority, epoch: ownerEpoch, revision: rev, settle: [resolve], timer: setTimeout(() => writeQueued(key), DISK_WRITE_DELAY_MS) });
+    }
     if (!afterPaint) writeQueued(key);
   });
 }
@@ -375,7 +451,9 @@ export async function forgetChatMessages(roomId: string): Promise<void> {
   const keys = new Set([
     ...memory.keys(),
     ...revisions.keys(),
+    ...persistedRevisions.keys(),
     ...activeReads.keys(),
+    ...activeWrites.keys(),
     ...queued.keys(),
     ...pendingWriteValues.keys(),
     keyFor(roomId),
@@ -384,6 +462,7 @@ export async function forgetChatMessages(roomId: string): Promise<void> {
     if (JSON.parse(key)[0] !== roomId) continue;
     bumpRevision(key);
     memory.delete(key);
+    persistedRevisions.delete(key);
     pendingWriteValues.delete(key);
     const waiting = queued.get(key);
     if (waiting) { queued.delete(key); clearTimeout(waiting.timer); for (const settle of waiting.settle) settle(false); }

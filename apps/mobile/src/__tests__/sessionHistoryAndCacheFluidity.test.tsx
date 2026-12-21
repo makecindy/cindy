@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   diskReadGate: null as null | { promise: Promise<void>; release: () => void },
   diskReadGatesByKey: new Map<string, Array<{ promise: Promise<void>; release: () => void }>>(),
   diskWriteGatesByKey: new Map<string, Array<{ promise: Promise<void>; release: () => void }>>(),
+  diskWriteOutcomesByKey: new Map<string, boolean[]>(),
 }));
 
 const MockDeviceLinkCtx = createContext<any>(null);
@@ -124,6 +125,8 @@ vi.mock('@/session/remoteHistoryDiskCache', async () => {
       const keyedGate = h.diskWriteGatesByKey.get(scoped)?.shift();
       if (keyedGate) await keyedGate.promise;
       if (!authority.current()) return false;
+      const outcome = h.diskWriteOutcomesByKey.get(scoped)?.shift();
+      if (outcome === false) return false;
       h.disk.set(scoped, value);
       return true;
     },
@@ -246,6 +249,7 @@ beforeEach(async () => {
   h.diskReadGate = null;
   h.diskReadGatesByKey.clear();
   h.diskWriteGatesByKey.clear();
+  h.diskWriteOutcomesByKey.clear();
   await clearHomeSessionPrCache();
   container = document.createElement('div');
   root = createRoot(container);
@@ -785,5 +789,152 @@ describe('session history and cache fluidity regressions', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('does not evict unpersisted entries after failed disk writes, handles same-key/account/forget races, restores evictability on subsequent success, and stays LRU-bounded', async () => {
+    const cloudKey = 'u-fluidity:cloud-companion:actor-fail';
+    const chatPageKey = `u-fluidity:chat-server:${JSON.stringify(['room-fail', null])}`;
+    const threadIndexKey = `u-fluidity:chat-server:${JSON.stringify(['room-fail', '__thread_index__'])}`;
+    const makeCloudPage = (
+      actorId: string,
+      texts: string[],
+      clearedAtMs: number | null = null,
+    ): CachedCloudConversation => ({
+      roomId: `cloud-${actorId}`,
+      before: null,
+      clearedAtMs,
+      messages: texts.map((text, index) => ({
+        id: `cm-${actorId}-${index + 1}`,
+        seq: String(index + 1),
+        authorId: 'u1',
+        author: { kind: 'human', name: 'User' } as never,
+        content: [{ type: 'text', text } as never],
+      } as never)),
+    });
+    const chatText = (page: CachedChatPage | null) =>
+      (page?.page.messages[0]?.content[0] as { text?: string } | undefined)?.text;
+    const cloudTexts = (page: CachedCloudConversation | null) =>
+      page?.messages.map(message => (message.content[0] as { text?: string } | undefined)?.text) ?? [];
+
+    await cacheCloudConversation('actor-fail', makeCloudPage('actor-fail', ['before-clear'], null));
+    await cacheChatMessages('room-fail', makeChatPage('room-fail', '1'), false);
+    cacheChatThreadIndex('room-fail', makeThreadIndex('room-fail', '1'));
+    await flushChatMessageCache();
+
+    h.diskWriteOutcomesByKey.set(cloudKey, [false]);
+    h.diskWriteOutcomesByKey.set(chatPageKey, [false]);
+    h.diskWriteOutcomesByKey.set(threadIndexKey, [false]);
+
+    await cacheCloudConversation('actor-fail', makeCloudPage('actor-fail', [], 1_780_000_000_000));
+    await cacheChatMessages('room-fail', makeChatPage('room-fail', '2'), false);
+    cacheChatThreadIndex('room-fail', makeThreadIndex('room-fail', '2'));
+    await flushChatMessageCache();
+
+    runMemoryPressureReleasers();
+
+    const cloudAfterFail = await readCloudConversation('actor-fail');
+    const chatAfterFail = await readChatMessages('room-fail');
+    const indexAfterFail = await readChatThreadIndex('room-fail');
+    expect([
+      cloudAfterFail?.clearedAtMs ?? null,
+      cloudTexts(cloudAfterFail),
+      chatText(chatAfterFail),
+      indexAfterFail?.cursor,
+    ]).toEqual([1_780_000_000_000, [], '2', '2']);
+
+    await cacheCloudConversation('actor-fail', makeCloudPage('actor-fail', [], 1_780_000_000_000));
+    await cacheChatMessages('room-fail', makeChatPage('room-fail', '3'), false);
+    cacheChatThreadIndex('room-fail', makeThreadIndex('room-fail', '3'));
+    await flushChatMessageCache();
+
+    runMemoryPressureReleasers();
+
+    expect(peekCloudConversation('actor-fail')).toBeNull();
+    expect(peekChatMessages('room-fail')).toBeNull();
+    expect(peekChatThreadIndex('room-fail')).toBeNull();
+    expect((await readCloudConversation('actor-fail'))?.clearedAtMs).toBe(1_780_000_000_000);
+    expect(chatText(await readChatMessages('room-fail'))).toBe('3');
+    expect((await readChatThreadIndex('room-fail'))?.cursor).toBe('3');
+
+    const raceCloudKey = 'u-fluidity:cloud-companion:actor-race';
+    const slowWrite1Gate = enqueueGate(h.diskWriteGatesByKey, raceCloudKey);
+    const slowWrite1 = cacheCloudConversation('actor-race', makeCloudPage('actor-race', ['v1'], null));
+    const fastWrite2 = cacheCloudConversation('actor-race', makeCloudPage('actor-race', ['v2'], null));
+    await fastWrite2;
+    slowWrite1Gate.release();
+    await slowWrite1;
+
+    runMemoryPressureReleasers();
+    expect(cloudTexts(peekCloudConversation('actor-race'))).toEqual(['v2']);
+
+    const raceChatKey = `u-fluidity:chat-server:${JSON.stringify(['room-race', null])}`;
+    const slowChatGate = enqueueGate(h.diskWriteGatesByKey, raceChatKey);
+    const slowChat1 = cacheChatMessages('room-race', makeChatPage('room-race', 'chat-v1'), false);
+    const fastChat2 = cacheChatMessages('room-race', makeChatPage('room-race', 'chat-v2'), false);
+    await fastChat2;
+    slowChatGate.release();
+    await slowChat1;
+    await flushChatMessageCache();
+
+    runMemoryPressureReleasers();
+    expect(chatText(peekChatMessages('room-race'))).toBe('chat-v2');
+
+    const forgetRaceKey = 'u-fluidity:cloud-companion:actor-forget-race';
+    const forgetWriteGate = enqueueGate(h.diskWriteGatesByKey, forgetRaceKey);
+    const pendingBeforeForget = cacheCloudConversation('actor-forget-race', makeCloudPage('actor-forget-race', ['gone'], null));
+    await forgetCloudConversation('actor-forget-race');
+    forgetWriteGate.release();
+    await pendingBeforeForget;
+    expect(peekCloudConversation('actor-forget-race')).toBeNull();
+
+    const forgetChatRaceKey = `u-fluidity:chat-server:${JSON.stringify(['room-forget-race', null])}`;
+    const forgetChatGate = enqueueGate(h.diskWriteGatesByKey, forgetChatRaceKey);
+    const pendingChatBeforeForget = cacheChatMessages('room-forget-race', makeChatPage('room-forget-race', 'gone'), false);
+    await forgetChatMessages('room-forget-race');
+    forgetChatGate.release();
+    await pendingChatBeforeForget;
+    await flushChatMessageCache();
+    expect(peekChatMessages('room-forget-race')).toBeNull();
+
+    setMobileAuthOwner('u-switch-a');
+    const switchKeyA = 'u-switch-a:cloud-companion:actor-switch';
+    const switchWriteGate = enqueueGate(h.diskWriteGatesByKey, switchKeyA);
+    const writeFromA = cacheCloudConversation('actor-switch', makeCloudPage('actor-switch', ['acct-a'], null));
+    const switchChatKeyA = `u-switch-a:chat-server:${JSON.stringify(['room-switch', null])}`;
+    const switchChatGate = enqueueGate(h.diskWriteGatesByKey, switchChatKeyA);
+    const chatWriteFromA = cacheChatMessages('room-switch', makeChatPage('room-switch', 'acct-a-chat'), false);
+    setMobileAuthOwner('u-switch-b');
+    h.diskWriteOutcomesByKey.set('u-switch-b:cloud-companion:actor-switch', [false]);
+    h.diskWriteOutcomesByKey.set(`u-switch-b:chat-server:${JSON.stringify(['room-switch', null])}`, [false]);
+    await cacheCloudConversation('actor-switch', makeCloudPage('actor-switch', ['acct-b-unsaved'], null));
+    await cacheChatMessages('room-switch', makeChatPage('room-switch', 'acct-b-chat-unsaved'), false);
+    switchWriteGate.release();
+    switchChatGate.release();
+    await Promise.all([writeFromA, chatWriteFromA]);
+    await flushChatMessageCache();
+    runMemoryPressureReleasers();
+    expect(cloudTexts(peekCloudConversation('actor-switch'))).toEqual(['acct-b-unsaved']);
+    expect(chatText(peekChatMessages('room-switch'))).toBe('acct-b-chat-unsaved');
+
+    for (let i = 0; i < MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES + 8; i += 1) {
+      h.diskWriteOutcomesByKey.set(`u-switch-b:cloud-companion:actor-bound-${i}`, [false]);
+      await cacheCloudConversation(`actor-bound-${i}`, makeCloudPage(`actor-bound-${i}`, [`b-${i}`], null));
+    }
+    let retainedBoundCloud = 0;
+    for (let i = 0; i < MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES + 8; i += 1) {
+      if (peekCloudConversation(`actor-bound-${i}`)) retainedBoundCloud += 1;
+    }
+    expect(retainedBoundCloud).toBe(MAX_CLOUD_CONVERSATION_MEMORY_ENTRIES);
+
+    for (let i = 0; i < MAX_CHAT_PAGE_MEMORY_ENTRIES + 8; i += 1) {
+      h.diskWriteOutcomesByKey.set(`u-switch-b:chat-server:${JSON.stringify([`room-bound-${i}`, null])}`, [false]);
+      await cacheChatMessages(`room-bound-${i}`, makeChatPage(`room-bound-${i}`, `p-${i}`), false);
+    }
+    await flushChatMessageCache();
+    let retainedBoundChat = 0;
+    for (let i = 0; i < MAX_CHAT_PAGE_MEMORY_ENTRIES + 8; i += 1) {
+      if (peekChatMessages(`room-bound-${i}`)) retainedBoundChat += 1;
+    }
+    expect(retainedBoundChat).toBe(MAX_CHAT_PAGE_MEMORY_ENTRIES);
   });
 });

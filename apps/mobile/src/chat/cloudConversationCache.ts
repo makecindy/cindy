@@ -39,7 +39,9 @@ let owner = getMobileAuthOwner();
 let ownerEpoch = 0;
 const pages = new Map<string, CachedCloudConversation>();
 let revisions = new Map<string, number>();
+let persistedRevisions = new Map<string, number>();
 let activeReads = new Map<string, number>();
+let activeWrites = new Map<string, number>();
 let pendingWriteValues = new Map<string, { value: CachedCloudConversation; authority: Authority; token: number }>();
 let revisionCounter = 0;
 let writeToken = 0;
@@ -76,10 +78,18 @@ export function releaseIdleCloudConversationCaches(): number {
   own();
   let evicted = 0;
   for (const actorId of [...pages.keys()]) {
-    if (retainedActors.has(actorId) || pendingWriteValues.has(actorId) || activeReads.has(actorId)) {
+    const currentRev = revisions.get(actorId) ?? 0;
+    if (
+      retainedActors.has(actorId)
+      || pendingWriteValues.has(actorId)
+      || activeWrites.has(actorId)
+      || activeReads.has(actorId)
+      || persistedRevisions.get(actorId) !== currentRev
+    ) {
       continue;
     }
     pages.delete(actorId);
+    persistedRevisions.delete(actorId);
     evicted += 1;
   }
   if (evicted > 0) pruneRevisions();
@@ -96,7 +106,7 @@ function pruneRevisions(): void {
   if (revisions.size <= MAX_CLOUD_CONVERSATION_REVISIONS) return;
   for (const key of revisions.keys()) {
     if (revisions.size <= MAX_CLOUD_CONVERSATION_REVISIONS) break;
-    if (pages.has(key) || pendingWriteValues.has(key) || activeReads.has(key)) continue;
+    if (pages.has(key) || pendingWriteValues.has(key) || activeWrites.has(key) || activeReads.has(key)) continue;
     revisions.delete(key);
   }
 }
@@ -107,11 +117,12 @@ function readRevision(actorId: string): number {
   pruneRevisions();
   return rev;
 }
-function bumpRevision(actorId: string): void {
+function bumpRevision(actorId: string): number {
   revisionCounter += 1;
   revisions.delete(actorId);
   revisions.set(actorId, revisionCounter);
   pruneRevisions();
+  return revisionCounter;
 }
 function beginActiveRead(actorId: string): () => void {
   const epoch = ownerEpoch;
@@ -135,6 +146,7 @@ function rememberCloudConversation(actorId: string, page: CachedCloudConversatio
     const oldest = pages.keys().next().value;
     if (oldest === undefined) break;
     pages.delete(oldest);
+    persistedRevisions.delete(oldest);
   }
   pruneRevisions();
 }
@@ -147,7 +159,9 @@ function own() {
     ownerEpoch += 1;
     pages.clear();
     revisions = new Map();
+    persistedRevisions = new Map();
     activeReads = new Map();
+    activeWrites = new Map();
     pendingWriteValues = new Map();
     revisionCounter = 0;
   }
@@ -183,7 +197,10 @@ export async function readCloudConversation(actorId: string) {
     });
     if (epoch !== ownerEpoch || !authority.current()) return null;
     if (rev !== (revisions.get(actorId) ?? 0)) return peekCloudConversation(actorId);
-    if (saved && !pages.has(actorId)) rememberCloudConversation(actorId, saved);
+    if (saved && !pages.has(actorId)) {
+      rememberCloudConversation(actorId, saved);
+      if (!activeWrites.has(actorId)) persistedRevisions.set(actorId, rev);
+    }
     return peekCloudConversation(actorId);
   } finally {
     endRead();
@@ -195,21 +212,42 @@ export async function cacheCloudConversation(actorId: string, page: CachedCloudC
   if (!authority.current()) return;
   const epoch = ownerEpoch;
   const pendingMap = pendingWriteValues;
+  const writesMap = activeWrites;
   const token = ++writeToken;
-  bumpRevision(actorId);
+  const rev = bumpRevision(actorId);
+  persistedRevisions.delete(actorId);
   rememberCloudConversation(actorId, page);
   pendingMap.set(actorId, { value: page, authority, token });
+  writesMap.set(actorId, (writesMap.get(actorId) ?? 0) + 1);
+  let saved = false;
   try {
-    await writeConversationDisk(authority, shrinkCloudConversationForDisk(page));
+    saved = await writeConversationDisk(authority, shrinkCloudConversationForDisk(page));
   } finally {
+    const remaining = (writesMap.get(actorId) ?? 1) - 1;
+    if (remaining <= 0) writesMap.delete(actorId);
+    else writesMap.set(actorId, remaining);
     if (pendingMap.get(actorId)?.token === token) pendingMap.delete(actorId);
-    if (epoch === ownerEpoch) pruneRevisions();
+    if (epoch === ownerEpoch) {
+      if (
+        saved
+        && authority.current()
+        && !writesMap.has(actorId)
+        && revisions.get(actorId) === rev
+        && pages.has(actorId)
+      ) {
+        persistedRevisions.set(actorId, rev);
+      } else if (saved) {
+        persistedRevisions.delete(actorId);
+      }
+      pruneRevisions();
+    }
   }
 }
 export function forgetCloudConversation(actorId: string) {
   own();
   bumpRevision(actorId);
   pages.delete(actorId);
+  persistedRevisions.delete(actorId);
   pendingWriteValues.delete(actorId);
   pruneRevisions();
   invalidated.forEach(listener => listener(actorId));
