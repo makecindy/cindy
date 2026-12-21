@@ -2465,6 +2465,44 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
+  it.each([
+    ['NOVA', 'NOVA', false],
+    ['NOVA', 'Nova', false],
+    ['NOVA', 'nova', true],
+    ['jade', 'Nova', true],
+    [null, 'NOVA', false],
+    [null, 'nova', true],
+  ] as const)('checks disabled model %s before matching window %s to nova', async (disabledId, reportedId, exhausted) => {
+    const reporting = engine('hidden-' + disabledId + '-' + reportedId + ':dsh', 'Quota catalogue', {
+      reportsUsage: true, defaultModelAllowed: false,
+      models: [{ id: 'nova', displayName: 'Enabled model' }],
+      disabledModels: disabledId ? [{ id: disabledId, displayName: 'Disabled model' }] : undefined,
+    });
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: Date.now(),
+      windows: [
+        { label: 'Pool · weekly', remainingPercent: 64 },
+        { label: 'Pool · 5h', remainingPercent: 0, models: [reportedId], resetsAt: Date.now() + 3_600_000 },
+      ],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      renderDraftPicker({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId: 'nova' }, onSelect: vi.fn(),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Quota catalogue' }));
+      const header = await screen.findByLabelText(/64%/);
+      const row = screen.getByRole('option', { name: /Enabled model/ });
+      expect(header.textContent?.includes('quotaCard.exhausted')).toBe(exhausted);
+      expect(!!row.querySelector('[data-plugin-model-exhausted]')).toBe(exhausted);
+      expect(screen.queryByRole('option', { name: /Disabled model/ })).toBeNull();
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+    }
+  });
+
   it('keeps the shared limit and balance when the only scoped window belongs to another model', async () => {
     vi.useFakeTimers();
     const now = Date.now();

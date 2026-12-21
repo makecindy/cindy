@@ -222,12 +222,14 @@ function pluginUsageClockKey(
 
 function pickerQuotaUsage(engine: PluginEngineChoice, usage: GhostHarnessUsage | null) {
   if (!usage?.windows?.some((row) => row.models?.length)) return usage;
+  if (engine.defaultModelAllowed === false && !engine.disabledModels?.length) return usage;
   const catalog = new Map<string, string | null>();
   for (const { id } of engine.models) {
     const key = id.toLowerCase();
     if (!catalog.has(key)) catalog.set(key, id);
     else if (catalog.get(key) !== id) catalog.set(key, null);
   }
+  for (const { id } of engine.disabledModels ?? []) catalog.set(id.toLowerCase(), null);
   let changed = false;
   const windows = usage.windows.map((row) => {
     if (!row.models?.length) return row;
