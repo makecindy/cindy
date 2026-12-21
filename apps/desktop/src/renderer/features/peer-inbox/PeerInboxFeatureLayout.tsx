@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, SlidersHorizontal, Users } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -269,21 +269,57 @@ function peerInboxThreadSnapshotKey(snapshot: PeerInboxSnapshot, threadId: strin
 
 function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): PeerInboxThread {
   const [thread, setThread] = useState<PeerInboxThread>({ messages: [message], people: {} });
+  const owner = getDataOwnerGeneration();
+  const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
+  const threadId = message.threadId;
+  const currentMessage = useRef(message);
+  currentMessage.current = message;
   const snapshotKey = peerInboxThreadSnapshotKey(snapshot, message.threadId);
-  useEffect(() => {
-    let active = true;
+  const mounted = useRef(true);
+  const inFlightOwnerKey = useRef<string | null>(null);
+  const failed = useRef(false);
+  const lastSnapshot = useRef(snapshot);
+  const lastOwnerKey = useRef(ownerKey);
+
+  const load = useCallback(() => {
+    if (inFlightOwnerKey.current === ownerKey) return;
+    if (lastOwnerKey.current !== ownerKey) {
+      lastOwnerKey.current = ownerKey;
+      setThread({ messages: [currentMessage.current], people: {} });
+    }
+    inFlightOwnerKey.current = ownerKey;
+    failed.current = false;
     const requestOwner = getDataOwnerGeneration();
-    void window.electronAPI.getPeerInboxThread(message.threadId)
+    void window.electronAPI.getPeerInboxThread(threadId)
       .then((result) => {
-        if (!active || !result.ok || getDataOwnerGeneration() !== requestOwner) return;
+        if (!mounted.current || getDataOwnerGeneration() !== requestOwner) return;
+        if (!result.ok) {
+          failed.current = true;
+          return;
+        }
         const data = result.data as PeerInboxThread;
         if (data.messages.length > 0) {
           setThread({ messages: [...data.messages].sort(comparePeerInboxMessages), people: data.people ?? {} });
         }
       })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, [message.threadId, snapshotKey]);
+      .catch(() => {
+        if (mounted.current && getDataOwnerGeneration() === requestOwner) failed.current = true;
+      })
+      .finally(() => {
+        if (inFlightOwnerKey.current === ownerKey) inFlightOwnerKey.current = null;
+      });
+  }, [ownerKey, threadId]);
+
+  useEffect(() => () => { mounted.current = false; }, []);
+
+  useEffect(() => {
+    const changed = lastSnapshot.current !== snapshot;
+    lastSnapshot.current = snapshot;
+    if (changed && failed.current) load();
+  }, [load, snapshot]);
+
+  useEffect(() => { load(); }, [load, snapshotKey]);
+
   if (!thread.messages.some(item => item.id === message.id)) return { messages: [message], people: thread.people };
   const recalled = new Map(snapshot.messages.filter(item => item.threadId === message.threadId && item.recalled)
     .map(item => [item.id, item]));

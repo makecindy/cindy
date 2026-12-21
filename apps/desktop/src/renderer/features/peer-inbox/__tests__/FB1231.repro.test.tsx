@@ -223,6 +223,59 @@ it('records request churn, thread people fallback, recalled overlay and equal-ti
   ).toBe(true);
 });
 
+it.each([false, true])('retries a failed thread load once on the next snapshot (%s)', async (reject) => {
+  let calls = 0;
+  const historical = {
+    messages: [
+      msg('m1', peer, '1'),
+      msg('historical-peer', peer, '2', { text: 'recovered-history' }),
+    ],
+    people: { [peer]: { id: peer, name: 'Recovered Peer' } },
+  } satisfies PeerInboxThread;
+  vi.stubGlobal('electronAPI', {
+    getPeerInboxThread: vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        if (reject) throw new Error('synthetic reject');
+        return { ok: false as const, code: 'FAILED' as const };
+      }
+      return { ok: true as const, data: historical };
+    }),
+  });
+
+  const view = render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(calls).toBe(1));
+  expect(screen.queryByText('recovered-history')).toBeNull();
+
+  currentSnapshot = {
+    ...currentSnapshot,
+    settings: { ...currentSnapshot.settings!, revision: 2 },
+  };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(calls).toBe(2));
+  await screen.findByText('recovered-history');
+
+  const afterRecovery = calls;
+  currentSnapshot = {
+    ...currentSnapshot,
+    settings: { ...currentSnapshot.settings!, revision: 3 },
+  };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  expect(calls).toBe(afterRecovery);
+});
+
 it('drops a late thread response after the data owner changes', async () => {
   let resolveThread!: (result: { ok: true; data: PeerInboxThread }) => void;
   const request = vi.fn(
@@ -254,4 +307,52 @@ it('drops a late thread response after the data owner changes', async () => {
 
   expect(screen.queryByText('late-owner-response')).toBeNull();
   expect(screen.getAllByText('m1').length).toBeGreaterThan(0);
+});
+
+it('starts the new owner thread load while the old request is still pending', async () => {
+  const resolvers: Array<(result: { ok: true; data: PeerInboxThread }) => void> = [];
+  const request = vi.fn(
+    () => new Promise<{ ok: true; data: PeerInboxThread }>((resolve) => { resolvers.push(resolve); }),
+  );
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: request });
+  setDataOwnerGeneration('owner-a', 1);
+
+  const view = render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+  setDataOwnerGeneration('owner-b', 2);
+  currentSnapshot = {
+    ...currentSnapshot,
+    settings: { ...currentSnapshot.settings!, revision: 2 },
+  };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+  await act(async () => {
+    resolvers[0]({
+      ok: true,
+      data: {
+        messages: [msg('m1', peer, '1', { text: 'late-owner-response' })],
+        people: { [peer]: { id: peer, name: 'Late Owner' } },
+      },
+    });
+    resolvers[1]({
+      ok: true,
+      data: {
+        messages: [msg('m1', peer, '1', { text: 'new-owner-response' })],
+        people: { [peer]: { id: peer, name: 'New Owner' } },
+      },
+    });
+  });
+
+  expect(screen.queryByText('late-owner-response')).toBeNull();
+  expect(screen.getByText('new-owner-response')).toBeTruthy();
 });
