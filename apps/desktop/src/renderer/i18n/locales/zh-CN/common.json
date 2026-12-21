@@ -19238,6 +19238,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "本轮未缓存的输入和全部输出之和，不含缓存读写。"
     },
+    "groupContext": {
+      "recent": "只保留最近的消息",
+      "forward": "转发到群聊",
+      "share": "分享任务到群聊",
+      "user": "用户",
+      "notice": "只发送下方可编辑的已加载对话文字，不授权访问原任务。请检查敏感内容，群内伙伴可能自动回复。",
+      "noGroups": "暂无可发送的群聊",
+      "missing": "部分消息没有可转发的文字或尚未完成，请检查预览。",
+      "queued": "已加入「{{name}}」的发送队列",
+      "continue": "在新任务中继续",
+      "occupied": "新任务已有草稿，请先处理草稿再继续。"
+    },
     "shareImage": {
       "entry": "分享为图片",
       "title": "分享对话",

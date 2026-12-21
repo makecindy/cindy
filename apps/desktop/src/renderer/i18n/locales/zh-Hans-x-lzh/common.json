@@ -19229,6 +19229,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "此轮未缓存之输入与全部输出之和，不含缓存读写。"
     },
+    "groupContext": {
+      "recent": "仅留近讯",
+      "forward": "转发至群",
+      "share": "分享差事至群",
+      "user": "用户",
+      "notice": "仅发下列已载入之文字，可改之，原差事不开放。请核隐私，群中同伴或自答。",
+      "noGroups": "暂无可发之群",
+      "missing": "或有未竟之言、无文可转者，请核预览。",
+      "queued": "已列入「{{name}}」待发之列",
+      "continue": "另启差事续之",
+      "occupied": "新差事已有草稿，请先处置。"
+    },
     "shareImage": {
       "entry": "以图分享",
       "title": "分享言谈",

@@ -19494,6 +19494,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "Entradas não armazenadas em cache mais todas as saídas desta rodada. Não inclui leituras nem gravações em cache."
     },
+    "groupContext": {
+      "recent": "Manter só mensagens recentes",
+      "forward": "Encaminhar ao grupo",
+      "share": "Compartilhar tarefa com o grupo",
+      "user": "Usuário",
+      "notice": "Só será enviado o texto editável das mensagens carregadas. A tarefa continua privada. Verifique os dados confidenciais. Os assistentes podem responder automaticamente.",
+      "noGroups": "Nenhum grupo disponível",
+      "missing": "Há mensagens incompletas ou sem texto. Confira a prévia.",
+      "queued": "Na fila para {{name}}",
+      "continue": "Continuar em nova tarefa",
+      "occupied": "Conclua primeiro o rascunho de tarefa existente."
+    },
     "shareImage": {
       "entry": "Compartilhar como imagem",
       "title": "Compartilhar conversa",

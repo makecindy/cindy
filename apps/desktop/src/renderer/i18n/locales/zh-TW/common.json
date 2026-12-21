@@ -19237,6 +19237,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "本輪未快取的輸入與全部輸出總和，不含快取讀寫。"
     },
+    "groupContext": {
+      "recent": "只保留最近的訊息",
+      "forward": "轉傳到群組",
+      "share": "分享任務到群組",
+      "user": "使用者",
+      "notice": "只傳送下方可編輯的已載入對話文字，不授權存取原任務。請檢查敏感內容，群組夥伴可能自動回覆。",
+      "noGroups": "目前沒有可傳送的群組",
+      "missing": "部分訊息沒有可轉傳的文字或尚未完成，請檢查預覽。",
+      "queued": "已加入「{{name}}」的傳送佇列",
+      "continue": "在新任務中繼續",
+      "occupied": "新任務已有草稿，請先處理草稿再繼續。"
+    },
     "shareImage": {
       "entry": "分享為圖片",
       "title": "分享對話",

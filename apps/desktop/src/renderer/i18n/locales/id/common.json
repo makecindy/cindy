@@ -19321,6 +19321,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "Input yang tidak di-cache ditambah seluruh output pada giliran ini. Tidak termasuk pembacaan dan penulisan cache."
     },
+    "groupContext": {
+      "recent": "Simpan pesan terbaru saja",
+      "forward": "Teruskan ke grup",
+      "share": "Bagikan tugas ke grup",
+      "user": "Pengguna",
+      "notice": "Hanya teks yang bisa diedit dari pesan yang dimuat yang akan dikirim. Tugas asli tetap privat. Periksa data sensitif. Rekan dapat membalas otomatis.",
+      "noGroups": "Tidak ada grup tersedia",
+      "missing": "Beberapa pesan belum selesai atau tanpa teks. Periksa pratinjau.",
+      "queued": "Diantrekan untuk {{name}}",
+      "continue": "Lanjutkan di tugas baru",
+      "occupied": "Selesaikan draf tugas yang ada dahulu."
+    },
     "shareImage": {
       "entry": "Bagikan sebagai gambar",
       "title": "Bagikan obrolan",

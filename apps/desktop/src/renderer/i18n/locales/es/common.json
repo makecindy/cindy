@@ -19494,6 +19494,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "Entradas no almacenadas en caché más todas las salidas de este turno. No incluye lecturas ni escrituras de caché."
     },
+    "groupContext": {
+      "recent": "Conservar solo mensajes recientes",
+      "forward": "Reenviar al grupo",
+      "share": "Compartir tarea con el grupo",
+      "user": "Usuario",
+      "notice": "Solo se enviará el texto editable de los mensajes cargados. La tarea seguirá siendo privada. Revisa los datos sensibles. Los asistentes pueden responder automáticamente.",
+      "noGroups": "No hay grupos disponibles",
+      "missing": "Hay mensajes sin terminar o sin texto. Revisa la vista previa.",
+      "queued": "En cola para {{name}}",
+      "continue": "Continuar en una tarea nueva",
+      "occupied": "Termina primero el borrador de tarea pendiente."
+    },
     "shareImage": {
       "entry": "Compartir como imagen",
       "title": "Compartir conversación",

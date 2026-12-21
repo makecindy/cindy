@@ -19341,6 +19341,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "Uncached input plus all output this turn. Cache reads and writes are excluded."
     },
+    "groupContext": {
+      "recent": "Keep recent messages only",
+      "forward": "Forward to group",
+      "share": "Share session with group",
+      "user": "User",
+      "notice": "Only the editable text below from loaded messages will be sent. The original session stays private. Check for sensitive information. Buddies may reply automatically.",
+      "noGroups": "No groups available",
+      "missing": "Some messages are unfinished or have no text to forward. Check the preview.",
+      "queued": "Queued for {{name}}",
+      "continue": "Continue in a new session",
+      "occupied": "Finish your existing new session draft first."
+    },
     "shareImage": {
       "entry": "Share as Image",
       "title": "Share Conversation",

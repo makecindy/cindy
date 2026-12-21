@@ -19494,6 +19494,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "Entrées non mises en cache, plus toutes les sorties de ce tour. Les lectures et écritures du cache sont exclues."
     },
+    "groupContext": {
+      "recent": "Garder les derniers messages",
+      "forward": "Transférer au groupe",
+      "share": "Partager la tâche avec un groupe",
+      "user": "Utilisateur",
+      "notice": "Seul le texte modifiable des messages chargés sera envoyé. La tâche reste privée. Vérifiez les données sensibles. Les amis peuvent répondre automatiquement.",
+      "noGroups": "Aucun groupe disponible",
+      "missing": "Certains messages sont incomplets ou sans texte. Vérifiez l’aperçu.",
+      "queued": "En attente d’envoi à {{name}}",
+      "continue": "Continuer dans une nouvelle tâche",
+      "occupied": "Terminez d’abord le brouillon de tâche existant."
+    },
     "shareImage": {
       "entry": "Partager en image",
       "title": "Partager la conversation",

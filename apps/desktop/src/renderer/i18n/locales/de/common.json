@@ -19306,6 +19306,18 @@
       "tokenCount": "{{tokens}} tok",
       "claudeTokenCountHint": "Nicht zwischengespeicherte Eingaben plus alle Ausgaben dieses Durchlaufs. Cache-Lese- und Schreibvorgänge sind nicht enthalten."
     },
+    "groupContext": {
+      "recent": "Nur neueste Nachrichten behalten",
+      "forward": "An Gruppe weiterleiten",
+      "share": "Aufgabe mit Gruppe teilen",
+      "user": "Benutzer",
+      "notice": "Nur der bearbeitbare Text aus geladenen Nachrichten wird gesendet. Die Aufgabe bleibt privat. Prüfe vertrauliche Inhalte. Freunde können automatisch antworten.",
+      "noGroups": "Keine Gruppen verfügbar",
+      "missing": "Einige Nachrichten sind unvollständig oder ohne Text. Prüfe die Vorschau.",
+      "queued": "Für {{name}} vorgemerkt",
+      "continue": "In neuer Aufgabe fortfahren",
+      "occupied": "Schließe zuerst den vorhandenen Aufgabenentwurf ab."
+    },
     "shareImage": {
       "entry": "Als Bild teilen",
       "title": "Unterhaltung teilen",

@@ -287,7 +287,7 @@ export function MessageActionBar({
           }}
           disabled={inFlight}
           className={actionButtonClass}
-          aria-label={t('chat.shareImage.entry')}
+          aria-label={t(simplifiedBotConversation ? 'chat.shareImage.entry' : 'chat.shareImage.title')}
         >
           <Share
             size={14}
@@ -296,7 +296,7 @@ export function MessageActionBar({
           />
         </button>
       </Tooltip.Trigger>
-      <Tooltip.Content>{t('chat.shareImage.entry')}</Tooltip.Content>
+      <Tooltip.Content>{t(simplifiedBotConversation ? 'chat.shareImage.entry' : 'chat.shareImage.title')}</Tooltip.Content>
     </Tooltip.Root>
   );
 
@@ -648,7 +648,7 @@ export function MessageActionBar({
             className={MENU_ITEM_CLASS}
           >
             <Share size={14} strokeWidth={2} className="shrink-0" />
-            {t('chat.shareImage.entry')}
+            {t(simplifiedBotConversation ? 'chat.shareImage.entry' : 'chat.shareImage.title')}
           </DropdownMenuItem>
         )}
         {companionFooter && replyAction && (
