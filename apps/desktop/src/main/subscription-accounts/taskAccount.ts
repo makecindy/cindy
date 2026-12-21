@@ -96,7 +96,7 @@ export async function resetTaskSubscriptionBinding(
   sessionId: string,
   target: { providerId: SubscriptionProvider; accountId: string; via?: string } | undefined,
   assertCurrent: () => void,
-  onRollbackError?: () => void,
+  onRollbackError?: (error: unknown) => void,
 ): Promise<() => Promise<void>> {
   const restoreTask = await replaceTaskAccountBinding(sessionId, target, assertCurrent);
   try {
@@ -107,7 +107,7 @@ export async function resetTaskSubscriptionBinding(
       await restoreLegacy();
     };
   } catch (error) {
-    await restoreTask().catch(onRollbackError ?? (() => {}));
+    await restoreTask().catch((rollbackError) => { onRollbackError?.(rollbackError); });
     throw error;
   }
 }

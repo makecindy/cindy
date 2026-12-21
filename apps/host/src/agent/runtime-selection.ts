@@ -1278,6 +1278,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           if (targetAgentKind === 'acp') return { switched: false };
           const bound = accountId ? readSessionBoundSubscriptionAccount(sid, providerId) : undefined;
           const moves = accountChanges === true || (!!accountId && !!bound && bound !== accountId);
+          const warnPinFailure = (operation: 'bind' | 'clear' | 'rollback', error: unknown) => {
+            const raw = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+            const code = typeof raw === 'string' && /^[A-Z0-9_]{1,64}$/.test(raw) ? raw : 'UNKNOWN';
+            deps.log.warn('host subscription account pin failed during switch', { sessionId: sid, operation, code });
+          };
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -1301,15 +1306,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                     providerId: ref.kind,
                     accountId,
                     ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
-                  } : undefined, () => { assertRoute?.(); });
+                  } : undefined, () => { assertRoute?.(); }, (error) => warnPinFailure('rollback', error));
                 } } : {}),
                 commit: async () => {
                   const ref = resolveSubscriptionPoolProvider(providerId);
-                  const warnPinFailure = (operation: 'bind' | 'clear', error: unknown) => {
-                    const raw = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-                    const code = typeof raw === 'string' && /^[A-Z0-9_]{1,64}$/.test(raw) ? raw : 'UNKNOWN';
-                    deps.log.warn('host subscription account pin failed during switch', { sessionId: sid, operation, code });
-                  };
                   if (!moves && accountId && ref) {
                     await bindSessionSubscriptionAccount(sid, providerId, accountId, { assertCurrent: assertRoute })
                       .catch(error => { warnPinFailure('bind', error); return false; });

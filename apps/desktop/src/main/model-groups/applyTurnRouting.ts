@@ -299,6 +299,7 @@ export async function runModelGroupBeforeSend(
 
   let applyingDeferredChoice = false;
   let hardBlocked = false;
+  let unsavedRetirement = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
     const scheduledBaselineHold = !!(row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable);
@@ -398,7 +399,17 @@ export async function runModelGroupBeforeSend(
         agentDeviceId: row.agentDeviceId ?? undefined,
         accountId: liveAccountId,
       }) : null;
-      if (liveKey) {
+      const baselineExactKey = savedScheduledBaseline ? modelGroupCandidateKey({
+        agentKind: asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind)) ?? agentKind,
+        providerId: savedScheduledBaseline.providerId ?? '',
+        model: savedScheduledBaseline.model,
+        agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
+          ? savedScheduledBaseline.agentDeviceId ?? undefined
+          : (row.agentDeviceId ?? undefined),
+        accountId: savedScheduledBaseline.accountId ?? undefined,
+      }) : undefined;
+      const baselineRetargeted = !savedScheduledBaseline || baselineExactKey !== binding.pickedKey;
+      if (liveKey && baselineRetargeted) {
         const aligned = binding.alignment;
         const alignedMatchesLive = !!aligned && (aligned.targetKey === liveKey
           || (modelGroupCandidateAccountId(aligned.targetKey) === undefined
@@ -778,10 +789,12 @@ export async function runModelGroupBeforeSend(
           ? ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget, ports.assertRouteCurrent)
           : ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget);
         await retire?.catch((error) => {
+          ports.assertRouteCurrent?.();
           log.warn('model group failed to retire scheduled baseline after switch', {
             sessionId,
             error: error instanceof Error ? error.message : String(error),
           });
+          unsavedRetirement = true;
           throw error;
         });
       }
@@ -882,6 +895,10 @@ export async function runModelGroupBeforeSend(
             log.warn('model group alignment could not be applied', {
               sessionId, error: error instanceof Error ? error.name : 'unknown',
             });
+            if (unsavedRetirement) {
+              unsavedRetirement = false;
+              return { switched: false };
+            }
           } finally {
             release();
           }

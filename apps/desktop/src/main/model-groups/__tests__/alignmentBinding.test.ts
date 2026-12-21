@@ -1682,4 +1682,82 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('recover-marker')?.pickedKey).toBe(targetKey);
     expect(readModelGroupSessionBinding('recover-marker')?.recoveryTargetKey).toBeUndefined();
   });
+
+  it('keeps the alignment retryable when scheduled baseline retirement fails before clearing it', async () => {
+    prepare('retire-fail');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retireScheduledBaseline = vi.fn().mockRejectedValueOnce(
+      Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' }),
+    );
+    const first = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(async () => ({ switched: true })),
+      commitRoutePick: vi.fn(),
+      writeSwitchNote: vi.fn(async () => {}),
+      describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(() => '', cause, detail),
+      usesLocalSubscriptionAccounts: () => true,
+      retireScheduledBaseline,
+      assertRouteCurrent: vi.fn(),
+    }, 'retire-fail', { scheduled: true });
+    expect(first).toEqual({ switched: false });
+    expect(retireScheduledBaseline).toHaveBeenCalledTimes(1);
+    expect(readModelGroupSessionBinding('retire-fail')?.pickedKey).toBe(fromKey);
+    expect(readModelGroupSessionBinding('retire-fail')?.alignment).toEqual(alignment);
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const second = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+    }, 'retire-fail', { scheduled: true });
+    expect(second).toEqual({ switched: false });
+    expect(retargetScheduledBaseline).toHaveBeenCalledWith('retire-fail', rawBaseline, {
+      agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null,
+    });
+    expect(readModelGroupSessionBinding('retire-fail')?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding('retire-fail')?.alignment).toBeUndefined();
+  });
+
+  it('does not recover an accountless alignment while the live route still matches its source baseline', async () => {
+    const sessionId = 'recover-accountless-unexecuted';
+    const sameBase = { agentKind: 'codex' as const, providerId: to.providerId, model: to.model };
+    const accountAKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-a' });
+    expect(bindModelGroupSession(sessionId, selection, accountAKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const pending = { id: 'd'.repeat(64), routeId: selection.id, targetKey };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, accountId: 'acct-a', effort: null, fastMode: false,
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-a',
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(accountAKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(pending);
+  });
 });
