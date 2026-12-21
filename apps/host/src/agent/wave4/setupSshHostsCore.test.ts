@@ -26,7 +26,7 @@ async function fixture(t: TestContext) {
   const state = { current: true, connects: [] as string[], disconnects: [] as string[], connectError: null as Error | null,
     removeError: null as Error | null, refreshError: false, retireOnConnect: false, lease: true, keys: 0,
     checks: [] as { published: boolean; mutating: boolean }[], retireAt: 0, mutating: false,
-    beforeMutate: null as null | ((change: string) => Promise<void>) };
+    beforeMutate: null as null | ((change: string) => Promise<void>), onConnect: null as null | (() => Promise<void>) };
   const check = () => {
     state.checks.push({ published: /^Host box$/m.test(readFileSync(managed, 'utf8')), mutating: state.mutating });
     if (state.checks.length === state.retireAt) state.current = false;
@@ -77,6 +77,7 @@ async function fixture(t: TestContext) {
     },
     async connect(id) {
       state.connects.push(id);
+      await state.onConnect?.();
       if (state.retireOnConnect) state.current = false;
       if (state.connectError) throw state.connectError;
     },
@@ -230,4 +231,17 @@ test('setup SSH on Host publishes no host when the execution retires while the S
   assert.equal(result.outcome, 'failed');
   assert.deepEqual((await f.managedHosts()).map(host => host[0]), ['kept']);
   assert.deepEqual(f.state.connects, []);
+});
+
+test('setup SSH on Host does not remove a host another request changed before the connection check failed', async t => {
+  const f = await fixture(t);
+  f.state.connectError = Object.assign(new Error('auth'), { code: 'SSH_AUTH_FAILED' });
+  const mutations: string[] = [];
+  f.state.beforeMutate = async change => { mutations.push(change); };
+  f.state.onConnect = async () => {
+    await f.operations().update({ id: 'box', hostname: 'other.invalid', port: 22, user: 'them', authMethod: 'agent' });
+  };
+  assert.deepEqual(await f.writer.addSshHost(box, path.join(f.ssh, 'cindy')), { outcome: 'failed', code: 'SSH_AUTH_FAILED' });
+  assert.deepEqual(mutations, ['add']);
+  assert.deepEqual((await f.managedHosts()).map(host => host.slice(0, 2)), [['kept', 'kept.invalid'], ['box', 'other.invalid']]);
 });

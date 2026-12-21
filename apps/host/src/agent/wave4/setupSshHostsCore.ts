@@ -55,6 +55,8 @@ export function createSetupSshHostWriter(ports: SetupSshHostPorts, check: () => 
           check();
           await ports.disconnect(host.id).catch(() => {});
           check();
+          if (!await ours()) return { outcome: 'failed', code };
+          check();
           await ports.mutate('remove', { id: host.id }, check);
           return { outcome: 'failed', code };
         } catch {
