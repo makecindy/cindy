@@ -4,8 +4,11 @@
   bottom: 20px;
   z-index: var(--z-toast, 90);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+  box-sizing: border-box;
+  width: min(620px, calc(100vw - 32px));
   max-width: min(620px, calc(100vw - 32px));
   padding: 10px 12px;
   transform: translateX(-50%);
@@ -18,11 +21,14 @@
 
 .renderer-oom-recovery-notice__message {
   flex: 1;
+  min-width: 0;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .renderer-oom-recovery-notice button {
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
 }
 
 .renderer-oom-recovery-notice__close {
