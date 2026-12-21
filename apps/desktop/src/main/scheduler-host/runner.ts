@@ -3914,6 +3914,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
                     : routingBaseline.fastMode,
                   providerId: runtimeRouting.providerId,
                 };
+                if (live.agentKind === 'pi' && (preparedPiRoute?.model !== runtimeRouting.model
+                  || preparedPiRoute.providerId !== runtimeRouting.providerId)) {
+                  preparedPiRoute = await this.prepareQueuedPiRouting(
+                    schedule, sessionId, live, routingBaseline, ctx.signal,
+                  );
+                }
               }
             }
             const acceptedProviderId = routingBaseline.resolvedSelection

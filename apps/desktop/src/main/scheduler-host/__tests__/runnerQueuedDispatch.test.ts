@@ -4867,6 +4867,54 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(requiresModelSwitchRebuild.mock.calls.every(([model]) => model === 'saved-model')).toBe(true);
   });
 
+  it('reconciles Pi preparation after a pending selection restores the saved runtime before acceptance', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    let effectiveModel = 'fallback-model';
+    Object.assign(harness.session, { agentKind: 'pi', model: 'fallback-model' });
+    mocks.getSessionProvider.mockReturnValue('byom-a');
+    const queue = createQueueHarness({ busy: true });
+    const applyPiModelSelectionUnderLock = vi.fn(async (_id: string, model: string, providerId: string | null) => {
+      Object.assign(harness.session, { model });
+      mocks.getSessionProvider.mockReturnValue(providerId);
+      return { status: 'applied' as const };
+    });
+    const readSessionRuntimeProfile = vi.fn(async () => ({
+      effective: {
+        agentKind: 'pi' as const,
+        agentDeviceId: null,
+        model: effectiveModel,
+        providerId: 'byom-a',
+        effort: null,
+        fastMode: false as const,
+      },
+    }));
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'saved-model',
+      readSessionRuntimeProfile,
+      applyPiModelSelectionUnderLock,
+    });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi' }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const request = enqueueLast(queue);
+    request.onQueuedPermissions?.({ permissionMode: 'ask', planMode: false });
+    await request.onPreparing?.();
+    expect(applyPiModelSelectionUnderLock).toHaveBeenLastCalledWith(
+      SESSION_ID, 'fallback-model', 'byom-a',
+      { model: 'fallback-model', providerId: 'byom-a' },
+      expect.objectContaining({ refreshPiConfiguration: true, scheduledQueuePreparation: true }),
+    );
+    effectiveModel = 'saved-model';
+    Object.assign(harness.session, { model: 'saved-model' });
+    await request.onAccepted?.({ permissionMode: 'ask', planMode: false });
+    expect(applyPiModelSelectionUnderLock).toHaveBeenLastCalledWith(
+      SESSION_ID, 'saved-model', 'byom-a',
+      { model: 'saved-model', providerId: 'byom-a' },
+      expect.objectContaining({ refreshPiConfiguration: true, scheduledQueuePreparation: true }),
+    );
+    harness.emit({ type: 'done', data: {}, source: 'pi' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
   it('keeps an explicit null runtime provider for an override-free heartbeat', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(harness.session, {
