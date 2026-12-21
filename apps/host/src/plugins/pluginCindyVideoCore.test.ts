@@ -19,8 +19,11 @@ const notCharged = (f: Fixture) => {
 
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 
+const WAIT_BUDGET_MS = 60_000;
+
 async function until(check: () => boolean, label: string) {
-  for (let attempt = 0; attempt < 100_000; attempt += 1) {
+  const started = performance.now();
+  while (performance.now() - started < WAIT_BUDGET_MS) {
     if (check()) return;
     await turn();
   }
@@ -32,7 +35,8 @@ async function quiet(turns = 500) {
 }
 
 async function queryUntilSettled(f: Fixture, jobId: unknown) {
-  for (let attempt = 0; attempt < 10_000; attempt += 1) {
+  const started = performance.now();
+  while (performance.now() - started < WAIT_BUDGET_MS) {
     const result = await f.send({ kind: 'query_job', jobId });
     if (result.status !== 'running') return result;
     await turn();
@@ -248,6 +252,7 @@ test('settlement recovery never writes into another account database', async t =
   const f = await videoFixture(t);
   f.gw.settleOnContent = false;
   assert.equal((await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' })).ok, true);
+  f.videos!.settlement.stop();
   f.gw.tasks.get('video-task-1')!.settled = true;
   f.a.makeSettlementsDue();
   const b = await f.switchDatabase();
@@ -256,6 +261,25 @@ test('settlement recovery never writes into another account database', async t =
   await quiet();
   assert.equal(f.gw.polls.length, pollsBefore);
   assert.equal(f.a.settlements()[0]!.state, 'pending');
+  assert.deepEqual(b.settlements(), []);
+  assert.equal(b.charged(), 0);
+});
+
+test('a settlement lookup still in flight when the owner database switches writes into neither database', async t => {
+  const f = await videoFixture(t);
+  f.gw.settleOnContent = false;
+  assert.equal((await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' })).ok, true);
+  f.videos!.settlement.stop();
+  f.gw.tasks.get('video-task-1')!.settled = true;
+  assert.equal(f.a.makeSettlementsDue(), 1);
+  const polls = f.holdPolls();
+  f.videos!.settlement.start();
+  await polls.reached;
+  const b = await f.switchDatabase();
+  polls.open();
+  await quiet(3_000);
+  assert.equal(f.a.settlements()[0]!.state, 'pending');
+  assert.equal(f.a.charged(), 0);
   assert.deepEqual(b.settlements(), []);
   assert.equal(b.charged(), 0);
 });
@@ -315,6 +339,7 @@ test('a settlement lookup that straddles a Desktop takeover writes nothing; the 
   const f = await videoFixture(t);
   f.gw.settleOnContent = false;
   assert.equal((await f.send({ kind: 'gen_video', prompt: 'p', callId: 'c1' })).ok, true);
+  f.videos!.settlement.stop();
   f.gw.tasks.get('video-task-1')!.settled = true;
   f.a.makeSettlementsDue();
   const polls = f.holdPolls();
