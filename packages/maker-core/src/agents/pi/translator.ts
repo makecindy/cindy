@@ -825,6 +825,13 @@ function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean 
   });
 }
 
+function isLegacyPiColonRequest(body: Record<string, unknown>): boolean {
+  if (body.type === 'invalid_request_error') return true;
+  const upstream = !body.error && typeof body.message === 'string'
+    ? parsePiErrorObject(body.message.trim()) : body;
+  return piErrorObject(upstream?.error)?.type === 'invalid_request_error';
+}
+
 function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   const prefix = /^\s*400([:\s])/.exec(rawError);
   if (!prefix) return undefined;
@@ -849,7 +856,8 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   const modelUnavailable = (code ?? type) === 'model_not_found';
   if (!invalidRequest && !modelUnavailable) return undefined;
   const whitespaceDelimited = prefix[1] !== ':';
-  if (whitespaceDelimited && !modelUnavailable && (signals.usageLimit || hasPiRecoverySignal(root))) return undefined;
+  const legacyRequest = !whitespaceDelimited && isLegacyPiColonRequest(root);
+  if (!legacyRequest && !modelUnavailable && (signals.usageLimit || hasPiRecoverySignal(root))) return undefined;
   return {
     errorStatus: 400,
     modelUnavailable,

@@ -89,10 +89,22 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<
 
 describe('Bot candidate recovery', () => {
   describe.each(['agent_settled', 'auto_retry_end'] as const)('Pi %s', terminal => {
+    const reset = { type: 'invalid_request_error', code: 'ECONNRESET', message: 'Provider request failed' };
+    const wrappedReset = JSON.stringify({ error: reset });
     it.each([
       [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
+      ...['400 ', '400: '].flatMap(prefix => [
+        { message: JSON.stringify(reset) },
+        { detail: wrappedReset },
+        { error: { message: wrappedReset } },
+        { message: JSON.stringify({ message: wrappedReset }) },
+      ].map(body => [undefined, { raw: prefix + JSON.stringify(body), exhaustedReason: 'pi-gateway-drop' }, true, null, null] as const)),
+      [400, { raw: '400: ' + wrappedReset }, false, null, null],
+      [400, { raw: '400: ' + JSON.stringify({ message: wrappedReset }) }, false, null, null],
+      [400, { raw: '400: ' + JSON.stringify({ message: JSON.stringify({ type: 'invalid_request_error', message: 'Invalid field' }) }) }, false, null, null],
+      [undefined, { raw: '400: ' + JSON.stringify({ message: JSON.stringify({ type: 'invalid_request_error', message: 'Credits exhausted' }) }) }, true, null, null],
       ...[
-        { error: { type: 'invalid_request_error', code: 'ECONNRESET', message: 'Provider request failed' } },
+        { error: reset },
         { type: 'invalid_request_error', error: 'ECONNRESET' },
         { error: { type: 'invalid_request_error', message: 'Request failed', error: 'ECONNRESET' } },
         { type: 'invalid_request_error', message: 'Request failed', error: JSON.stringify({ error: 'ETIMEDOUT' }) },
