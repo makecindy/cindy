@@ -5,11 +5,27 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 
+internal class BackgroundWorkOwners {
+  private val lock = Any()
+  private val owners = mutableSetOf<Any>()
+
+  fun add(token: Any) {
+    synchronized(lock) { owners.add(token) }
+  }
+
+  fun removeAndIsEmpty(token: Any): Boolean = synchronized(lock) {
+    owners.remove(token)
+    owners.isEmpty()
+  }
+
+  fun isEmpty(): Boolean = synchronized(lock) { owners.isEmpty() }
+}
+
 class CindyBackgroundWorkService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
   override fun onCreate() { super.onCreate(); running = this }
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (owners.isEmpty()) stopSelf()
+    if (owners.isEmpty()) stopSelf(startId)
     return START_NOT_STICKY
   }
   override fun onDestroy() {
@@ -18,7 +34,8 @@ class CindyBackgroundWorkService : Service() {
   }
 
   companion object {
-    private val owners = mutableSetOf<Any>()
+    private val owners = BackgroundWorkOwners()
+    @Volatile
     private var running: CindyBackgroundWorkService? = null
 
     fun acquire(context: Context, token: Any): Boolean {
@@ -35,8 +52,7 @@ class CindyBackgroundWorkService : Service() {
     }
 
     fun release(token: Any) {
-      owners.remove(token)
-      if (owners.isEmpty()) running?.stopSelf()
+      if (owners.removeAndIsEmpty(token)) running?.stopSelf()
     }
   }
 }
