@@ -184,6 +184,7 @@ const fixture = vi.hoisted(() => ({
   liveScreen: undefined as string | undefined,
   getHost: (() => undefined) as () => string | undefined,
   platform: "ios",
+  backPress: null as null | (() => boolean),
   keyboardListeners: {} as Record<string, (event: unknown) => void>,
   views: {} as Record<string, any>,
   invoke: vi.fn(),
@@ -255,6 +256,16 @@ vi.mock("react-native", async () => {
       addEventListener: (_event: string, listener: (state: string) => void) => {
         fixture.appState = listener;
         return { remove() {} };
+      },
+    },
+    BackHandler: {
+      addEventListener: (_event: string, listener: () => boolean) => {
+        fixture.backPress = listener;
+        return {
+          remove: () => {
+            if (fixture.backPress === listener) fixture.backPress = null;
+          },
+        };
       },
     },
     Keyboard: {
@@ -592,6 +603,7 @@ beforeEach(async () => {
   fixture.hostIdle = false;
   fixture.exitProtection = undefined;
   fixture.views = {};
+  fixture.backPress = null;
   fixture.keyboardListeners = {};
   fixture.webViewProps = null;
   vi.useFakeTimers();
@@ -9591,6 +9603,14 @@ describe("live screen controls", () => {
         .click(),
     );
   };
+  const stops = () => requests().filter((r) => r.op === "stop");
+  const systemBack = () =>
+    act(() => {
+      if (fixture.backPress?.() !== true) {
+        root.unmount();
+        mounted = false;
+      }
+    });
 
   it("keeps an exit and identifies the device screen until its first frame", async () => {
     await open(undefined, undefined, false);
@@ -9777,5 +9797,83 @@ describe("live screen controls", () => {
       await vi.advanceTimersByTimeAsync(1100);
     });
     expect(geometry().at(-1)).toBe("1080x1920");
+  });
+
+  it("closes the open panel with Android Back and only leaves on the next one", async () => {
+    fixture.platform = "android";
+    await open();
+    expect(fixture.backPress).toBeNull();
+
+    openPanel();
+    systemBack();
+    expect(stops()).toEqual([]);
+    expect(goBackGuarded).not.toHaveBeenCalled();
+    expect(control("liveScreen.panelBackdrop")).toBeNull();
+    expect(control("liveScreen.controls")).not.toBeNull();
+    expect(fixture.backPress).toBeNull();
+
+    systemBack();
+    expect(stops()).toEqual([{ op: "stop", lease: "lease" }]);
+    expect(control("liveScreen.controls")).toBeNull();
+  });
+
+  it("ends zoom editing with Android Back and only leaves on the next one", async () => {
+    fixture.platform = "android";
+    await open();
+    expect(fixture.backPress).toBeNull();
+    choose("pictureZoom");
+    systemBack();
+    expect(stops()).toEqual([]);
+    expect(goBackGuarded).not.toHaveBeenCalled();
+    expect(control("liveScreen.zoomDone")).toBeNull();
+    expect(control("liveScreen.controls")).not.toBeNull();
+    expect(sent().slice(-2)).toEqual([
+      { type: "deviceTouch", enabled: true, maxTouches: 2 },
+      { type: "mode", mode: "touch" },
+    ]);
+    expect(fixture.backPress).toBeNull();
+
+    systemBack();
+    expect(stops()).toEqual([{ op: "stop", lease: "lease" }]);
+  });
+
+  it("leaves Android Back to the settings sheet it hides behind", async () => {
+    fixture.platform = "android";
+    await open();
+    openPanel();
+    act(() => control("liveScreen.settings")!.click());
+    expect(control("liveScreen.background")).not.toBeNull();
+    expect(control("liveScreen.panelBackdrop")).toBeNull();
+    expect(fixture.backPress).toBeNull();
+  });
+
+  it("drops Android Back while the route is covered and takes it back on return", async () => {
+    fixture.platform = "android";
+    await open();
+    openPanel();
+    expect(fixture.backPress).not.toBeNull();
+
+    fixture.focused = false;
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(control("liveScreen.panelBackdrop")).not.toBeNull();
+    expect(fixture.backPress).toBeNull();
+
+    fixture.focused = true;
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    expect(fixture.backPress).not.toBeNull();
+    const before = stops().length;
+    systemBack();
+    expect(stops()).toHaveLength(before);
+    expect(control("liveScreen.panelBackdrop")).toBeNull();
+  });
+
+  it("drops its Android Back listener when it unmounts with the panel open", async () => {
+    fixture.platform = "android";
+    await open();
+    openPanel();
+    expect(fixture.backPress).not.toBeNull();
+    act(() => root.unmount());
+    mounted = false;
+    expect(fixture.backPress).toBeNull();
   });
 });

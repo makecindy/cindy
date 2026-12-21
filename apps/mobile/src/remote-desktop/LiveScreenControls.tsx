@@ -19,6 +19,7 @@ import {
 } from "react";
 import {
   Animated,
+  BackHandler,
   PanResponder,
   Pressable,
   StyleSheet,
@@ -41,6 +42,7 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
+import { liveScreenBackAction } from "./liveScreen";
 
 export interface LiveScreenAction {
   key: string;
@@ -73,6 +75,7 @@ export interface LiveScreenControlsProps {
   onSettings(): void;
   onBack(): void;
   insets: { top: number; bottom: number; left: number; right: number };
+  focused: boolean;
   hidden?: boolean;
   labels: {
     menu: string;
@@ -111,7 +114,7 @@ const PanelGlass = createContext(false);
 type Bounds = { left: number; right: number; top: number; bottom: number };
 
 export function LiveScreenControls(props: LiveScreenControlsProps) {
-  const { insets, hidden, labels } = props;
+  const { focused, insets, hidden, labels } = props;
   const window = useWindowDimensions();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -222,6 +225,25 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
     wakeRef.current();
   };
   const zooming = props.picture.editing;
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const zoomDoneRef = useRef(props.picture.onDone);
+  zoomDoneRef.current = props.picture.onDone;
+  const backAction = liveScreenBackAction({
+    focused,
+    hidden: Boolean(hidden),
+    open,
+    zooming,
+  });
+  useEffect(() => {
+    if (!backAction) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (backAction === "panel") closeRef.current();
+      else zoomDoneRef.current();
+      return true;
+    });
+    return () => listener.remove();
+  }, [backAction]);
   const DeviceIcon =
     props.platform === "ipados"
       ? Tablet
