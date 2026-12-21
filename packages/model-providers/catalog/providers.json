@@ -2582,7 +2582,12 @@
           "supportsImageInput": true,
           "supportsToolCalls": true,
           "name": "Kimi K3",
-          "engines": ["codex", "pi"]
+          "engines": ["codex", "pi"],
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          }
         },
         {
           "id": "kimi-k2.7-code",

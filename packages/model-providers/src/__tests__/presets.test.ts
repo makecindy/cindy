@@ -630,6 +630,23 @@ describe('OpenCode bundled recommendations', () => {
 });
 
 describe('mergeWithBundled presets 兜底', () => {
+  it.each([['codex', false], ['pi', true]] as const)(
+    'applies the OpenCode Go Kimi K3 image capability for %s',
+    (agent, image) => {
+      const catalog = mergeWithBundled(minimalCatalog());
+      const preset = catalog.presets!.find(candidate => candidate.id === 'opencode-go')!;
+      const runtime = preset.runtimes[agent]!;
+      const model = runtime.models.find(candidate => candidate.id === 'kimi-k3')!;
+      const provider = buildUserProvider({
+        id: 'open-code-go', name: 'OpenCode Go',
+        runtimes: { [agent]: { ...runtime, catalogPresetId: preset.id, models: [model] } },
+      }, { presets: catalog.presets, modelRegistry: catalog.modelRegistry });
+      expect(provider.models[agent]?.[0]).toMatchObject({
+        id: 'kimi-k3', supportsImageInput: image, supportsToolCalls: true,
+      });
+    },
+  );
+
   it.each([
     ['opencode', 'amazon-ergo-1.0', 1_048_576, 131_072, false],
     ['opencode-go', 'deepseek-v4-pro', 1_000_000, 384_000, false],
