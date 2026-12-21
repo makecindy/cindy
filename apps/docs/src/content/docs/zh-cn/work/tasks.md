@@ -35,6 +35,7 @@ sources:
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/main/cindy-brain/fileOpenerSlot.ts"
   - "apps/desktop/src/main/bootstrap-electron.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
