@@ -23,7 +23,10 @@ import { fakeApi, memoryState } from '../../../companion-cloud/__tests__/fakes';
 import { COMPANION_MEMORY_PREFIX, createCompanionUploader } from '../../../companion-cloud/uploader';
 import { directoryIdentity } from '../../../workspace-migration/tree';
 import { requestWorkspaceMove, workspaceMoveStatus } from '../../../workspace-migration/service';
-import { clearSessionPersistState, noteSessionAgentKind, getAssistantSamplingRuntimeId } from '../../../messagePersistBroadcaster.desktop';
+import {
+  clearSessionPersistState, enqueueDurableWrite, enqueueUserMessageRewind,
+  noteSessionAgentKind, getAssistantSamplingRuntimeId,
+} from '../../../messagePersistBroadcaster.desktop';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -5788,6 +5791,89 @@ describe('Bots list unread projection', () => {
     expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({
       lastMessagePreview: 'Accepted reply', lastReplyAt: 2000,
     });
+  });
+
+  // #12190, DB tier. A settings save can commit while the shared message FIFO is
+  // occupied. The receipt must include its own queued chat without scanning other chats.
+  it.each(['same', 'other', 'unassigned'])('scopes the settings receipt to queued chat writes (%s)', async scope => {
+    const same = scope === 'same';
+    const sessionId = await canonicalFor('bot-1');
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    noteSessionAgentKind(sessionId, 'codex');
+    const runtimeId = getAssistantSamplingRuntimeId(sessionId);
+    expect(runtimeId).toBeTruthy();
+    insertMessage(sessionId, { id: 'live', role: 'assistant', content: 'Unconfirmed', createdAt: 1000,
+      agentMeta: { samplingAttemptPending: { runtimeId } } });
+    const list = vi.spyOn(assistantSamplingSettlements, 'list');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const writing = enqueueDurableWrite('chat-write', async () => {
+      await gate;
+      if (same) insertMessage(sessionId, { id: 'queued', role: 'user', content: 'Just sent', createdAt: 2000 });
+    }, undefined, same ? sessionId : scope === 'other' ? 'other-session' : undefined);
+    let receipt: unknown;
+    const save = invoke('local-db:bots:update', { id: 'bot-1', acceptSavedModelSelectionVersion: 1 })
+      .then(value => { receipt = value; });
+    const version = h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck();
+    try {
+      await vi.waitFor(() => expect(version.get('bot-1')).toBe(2));
+      if (same) {
+        expect(receipt).toBeUndefined();
+        release();
+      }
+      await vi.waitFor(() => expect(receipt).toMatchObject({ currentVersion: 2, lastMessagePreview: same ? 'Just sent' : null }));
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await Promise.all([writing, save]);
+      list.mockRestore();
+      clearSessionPersistState(sessionId);
+    }
+  });
+
+  it.each([
+    ['discarded steer', { discard: true, keepSessionMediaRefs: true }],
+    ['cancelled scheduled message', { discard: true }],
+  ] as const)('waits for the %s rewind before returning the saved preview', async (_, options) => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'valid', role: 'user', content: 'Valid', createdAt: 1000 });
+    insertMessage(sessionId, { id: 'cancelled', role: 'user', content: 'Cancelled', createdAt: 2000 });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const blocker = enqueueDurableWrite('other-chat', () => gate, undefined, 'other-session');
+    const rewind = enqueueUserMessageRewind(sessionId, 'cancelled', options);
+    let receipt: unknown;
+    const save = invoke('local-db:bots:update', { id: 'bot-1', acceptSavedModelSelectionVersion: 1 })
+      .then(value => { receipt = value; });
+    try {
+      const version = h.sqlite!.prepare('SELECT current_version FROM bot_profiles WHERE id = ?').pluck();
+      await vi.waitFor(() => expect(version.get('bot-1')).toBe(2));
+      expect(receipt).toBeUndefined();
+    } finally {
+      release();
+      await Promise.all([blocker, rewind, save]);
+    }
+    expect(receipt).toMatchObject({ currentVersion: 2, lastMessagePreview: 'Valid', lastMessageAt: 1000 });
+  });
+
+  it.each(['live', 'restarted'])('replays a %s settlement in the settings receipt', async source => {
+    const sessionId = await canonicalFor('bot-1');
+    noteSessionAgentKind(sessionId, 'codex');
+    const runtimeId = source === 'live' ? getAssistantSamplingRuntimeId(sessionId) : 'retired';
+    insertMessage(sessionId, { id: 'prior', role: 'assistant', content: 'Accepted reply', createdAt: 2000,
+      agentMeta: { samplingAttemptPending: { runtimeId }, turnCompleted: true } });
+    const { assistantSamplingSettlements, createAssistantSamplingSettlementStore } = await import('../../../assistantSamplingSettlement.js');
+    const store = source === 'live' ? assistantSamplingSettlements : createAssistantSamplingSettlementStore(
+      () => join(h.userDataDir, 'sampling-settlements', createHash('sha256').update(h.ownerScopeKey).digest('hex')),
+    );
+    store.put({ sessionId, persistId: 'prior', patch: { samplingAttemptPending: false } });
+    try {
+      await expect(invoke('local-db:bots:update', { id: 'bot-1', acceptSavedModelSelectionVersion: 1 }))
+        .resolves.toMatchObject({ currentVersion: 2, lastMessagePreview: 'Accepted reply' });
+      expect(store.list(sessionId)).toEqual([]);
+    } finally {
+      clearSessionPersistState(sessionId);
+    }
   });
 
   it.each(['local', 'remote'])('recovers an accepted intent through %s projection without creating a cloud host', async projection => {

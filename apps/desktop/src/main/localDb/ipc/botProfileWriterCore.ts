@@ -317,7 +317,8 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
   }
 
   async function updateBotProfile(raw: unknown, expectedVersion?: number,
-    validateAdditions?: (update: BotCapabilityUpdate) => Promise<void>, restored?: RestoredBotOrigin) {
+    validateAdditions?: (update: BotCapabilityUpdate) => Promise<void>, restored?: RestoredBotOrigin,
+    readReceipt = ports.readProfile) {
     const body =
       raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     const id = readText(body.id, 'botId', 128, true);
@@ -581,7 +582,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
           follower.role === 'canonical' && acceptsModelSelection ? 'model' : 'profile');
       }
     }
-    const profile = await ports.readProfile(client, id);
+    const profile = await readReceipt(client, id);
     owner.assertCurrent();
     ports.onChanged(id, 'updated');
     return profile;

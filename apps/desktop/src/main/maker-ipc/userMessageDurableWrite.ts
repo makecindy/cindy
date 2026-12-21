@@ -21,7 +21,8 @@ export interface UserMessageDurableWritePorts {
   usageLimitAutoResume: { noteUserAction(sessionId: string): void };
   startFallbackTurn(sessionId: string): void;
   getProviderGroupService(): { noteUserAction(sessionId: string, ownReconnectRecoverySignal?: AbortSignal): void } | null | undefined;
-  enqueueDurableWrite<T>(label: string, write: (ownerScope: DurableWriteOwnerScope) => Promise<T>): Promise<T>;
+  enqueueDurableWrite<T>(label: string, write: (ownerScope: DurableWriteOwnerScope) => Promise<T>,
+    canStart: undefined, sessionId: string): Promise<T>;
   getLastAssistantTranscriptUuid(sessionId: string): string | undefined;
   getSessionDbAgentKind(sessionId: string): Parameters<CreateDbMessage>[1]['agentKind'] | undefined;
   createDbMessage: CreateDbMessage;
@@ -93,7 +94,7 @@ export function createUserMessageDurableWrite({
           agentKind ? { ...enrichedMessage, agentKind } : enrichedMessage,
           scopedOpts,
         );
-      });
+      }, undefined, sessionId);
     } catch (err) {
       releasePendingOutcomeOnFailure();
       throw err;

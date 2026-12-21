@@ -14,6 +14,7 @@ import {
   createMessage as createDbMessage,
   findVisibleToolUseMessageByAliases,
   patchMessageAgentMetaWithResult,
+  rewindPersistedUserMessageAfterClear,
   updateMessageContent as updateDbMessageContent,
 } from './localDb/ipc/messages.js';
 
@@ -109,3 +110,11 @@ export const {
   clearCodexPlanRowsForSession,
   clearSessionPersistState,
 } = persistence;
+
+export const enqueueUserMessageRewind: typeof rewindPersistedUserMessageAfterClear = (sessionId, clientId, options) =>
+  enqueueDurableWrite(
+    `user-rewind:${sessionId}:${clientId}`,
+    () => rewindPersistedUserMessageAfterClear(sessionId, clientId, options),
+    undefined,
+    sessionId,
+  );

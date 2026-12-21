@@ -74,7 +74,7 @@ import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/mak
 
 export interface MessagePersistencePorts {
   onPersistenceError?: (error: unknown) => void;
-  assistantSamplingSettlements: typeof assistantSamplingSettlements;
+  assistantSamplingSettlements: Pick<typeof assistantSamplingSettlements, 'put' | 'list' | 'acknowledge'>;
   broadcastTap: Pick<
     typeof broadcastTap,
     'captureDataOwnerBroadcastScope' | 'isDataOwnerBroadcastScopeCurrent'
@@ -239,15 +239,29 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     );
   }
 
-  async function flushAssistantSamplingMetadata(sessionId: string, guard?: () => void): Promise<boolean> {
-    guard?.();
+  async function flushAssistantSamplingMetadata(
+    sessionId: string,
+    guard?: () => void,
+    preview?: { assertCurrent(): void; needsReplay(): Promise<boolean> },
+  ): Promise<boolean> {
+    const assertCurrent = guard ?? preview?.assertCurrent;
+    assertCurrent?.();
+    // Settings receipts read a preview, not a global persistence checkpoint.
+    // Wait for ordinary messages before checking for durable sampling outcomes.
+    if (preview && !failedWrites.length) {
+      await sessionWriteTails.get(sessionId);
+      assertCurrent?.();
+      const pending = await preview.needsReplay();
+      assertCurrent?.();
+      if (!pending && !failedWrites.length) return true;
+    }
     await drainSessionWrites(sessionId);
-    guard?.();
+    assertCurrent?.();
     const unsettled = assistantSamplingSettlements.list(sessionId);
     if (!unsettled.length) return true;
     for (const entry of unsettled) queueSamplingSettlement(entry, guard);
     await drainSessionWrites(sessionId);
-    guard?.();
+    assertCurrent?.();
     return assistantSamplingSettlements.list(sessionId).length === 0;
   }
 
@@ -828,8 +842,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     label: string,
     fn: (ownerScope: OwnerScope) => Promise<T> | T,
     canStart?: () => boolean,
+    sessionId: string | null = null,
   ): Promise<T> {
-    return queueDurableWrite(null, label, fn, canStart);
+    return queueDurableWrite(sessionId, label, fn, canStart);
   }
 
   function queueDurableWrite<T>(

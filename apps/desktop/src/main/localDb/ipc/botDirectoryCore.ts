@@ -55,6 +55,21 @@ export function canonicalReplyCompleted() {
       AND length(trim(json_extract(${messages.agentMeta}, '$.sourceGroup.groupId'))) > 0))`;
 }
 
+// An earlier process can leave a durable outcome even when this process has
+// never seen the session. Check the canonical chat after its queued writes land.
+export async function hasPendingPreviewReply(
+  db: DbClient['drizzle'], sessionId: string, runtimeId: string | null,
+): Promise<boolean> {
+  const [pending] = await db.select({ id: messages.id }).from(messages).where(and(
+    eq(messages.sessionId, sessionId),
+    eq(messages.role, 'assistant'),
+    isNull(messages.rewindAt),
+    sql`COALESCE(json_extract(${messages.agentMeta}, '$.samplingAttemptPending'), 0) != 0`,
+    runtimeId ? sql`json_extract(${messages.agentMeta}, '$.samplingAttemptPending.runtimeId') IS NOT ${runtimeId}` : undefined,
+  )).limit(1);
+  return !!pending;
+}
+
 export function canonicalReplyVisibility() {
   return [
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL)`,
