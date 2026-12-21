@@ -493,7 +493,8 @@ export function UnifiedModelList({
   modelPanel?: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const visibilityControls = offersVisibilityControls && !readOnly;
+  const managedMediaOnly = Boolean(provider.byokMediaModels?.length && !provider.agents.length && !provider.byokPluginEngine);
+  const visibilityControls = offersVisibilityControls && !readOnly && !managedMediaOnly;
   const modelPanel = offersModelPanel && !readOnly;
   const source = useModelSettingsSource();
   const { confirm } = useConfirmDialog();
@@ -977,7 +978,7 @@ export function UnifiedModelList({
       ));
     const label = localizedModelName(rep.name, t);
     const name = (
-      <span className="min-w-0 truncate text-14 font-medium" style={{ color }} title={row.byokOnlyModel ? label : undefined}>
+      <span className="min-w-0 truncate text-14 font-medium" style={{ color }} title={row.byokOnlyModel || provider.byokMediaModels?.some(item => item.id === row.id) ? label : undefined}>
         {label}
       </span>
     );
@@ -1094,17 +1095,22 @@ export function UnifiedModelList({
             {renderModelName(row, 'var(--text-secondary)')}
             {!groupedUpstreamAccess && <UpstreamApplicationGuide access={upstreamAccess} />}
           </div>
+        ) : managedMedia ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 [@container(min-width:560px)]:flex-row [@container(min-width:560px)]:items-center [@container(min-width:560px)]:justify-between [@container(min-width:560px)]:gap-3">
+            {renderModelName(row, state.ready ? 'var(--settings-section-title)' : 'var(--text-tertiary)')}
+            {managedMedia.currency && managedMedia.inputCostPerToken ? (
+              <span className="shrink-0 text-12 tabular-nums text-[var(--text-secondary)]">
+                {t('settings.providers.models.advanced.mediaPrice', {
+                  price: new Intl.NumberFormat(i18n.language, {
+                    style: 'currency', currency: managedMedia.currency, maximumFractionDigits: 6,
+                  }).format(1_000_000 * managedMedia.inputCostPerToken * (1 - (managedMedia.costDiscount ?? 0))),
+                })}
+              </span>
+            ) : null}
+          </div>
         ) : renderModelName(row, (capability ? capabilityOn && state.ready : state.ready && anyOn)
           ? 'var(--settings-section-title)' : 'var(--text-tertiary)')}
-        {managedMedia ? managedMedia.currency && managedMedia.inputCostPerToken ? (
-          <span className="shrink-0 text-12 tabular-nums text-[var(--text-secondary)]">
-            {t('settings.providers.models.advanced.mediaPrice', {
-              price: new Intl.NumberFormat(i18n.language, {
-                style: 'currency', currency: managedMedia.currency, maximumFractionDigits: 6,
-              }).format(1_000_000 * managedMedia.inputCostPerToken * (1 - (managedMedia.costDiscount ?? 0))),
-            })}
-          </span>
-        ) : null : (() => {
+        {!managedMedia && (() => {
           if (
             rep.displayPricing &&
             rep.currency &&
@@ -1142,7 +1148,7 @@ export function UnifiedModelList({
             </button>
           </Tip>
         )}
-        <span className="min-w-0 flex-1" />
+        {!managedMedia && <span className="min-w-0 flex-1" />}
         {paymentRequired && !upstreamAccess && (
           <span
             data-payment-required-unlock
@@ -1398,7 +1404,7 @@ export function UnifiedModelList({
             </div>
           ) : (
             <>
-            {groups.length > 0 && <div className="-mb-3">{factHeader}</div>}
+            {groups.length > 0 && !managedMediaOnly && <div className="-mb-3">{factHeader}</div>}
             {groups.map((g) => {
               const collapsed = showGroupHeaders && !query.trim() && isCollapsed(g.key);
               const userProvider = provider.source === 'user';
@@ -1442,7 +1448,8 @@ export function UnifiedModelList({
                       </span>
                     </button>
                   )}
-                  {visibilityControls && wholeGroupCapability && !collapsed && (
+                  {visibilityControls && wholeGroupCapability && !collapsed &&
+                    !g.rows.every(row => provider.byokMediaModels?.some(item => item.id === row.id)) && (
                     <span
                       className={cn('pb-1 text-11 leading-snug', showGroupHeaders && 'pl-6')}
                       style={{ color: 'var(--text-tertiary)' }}
