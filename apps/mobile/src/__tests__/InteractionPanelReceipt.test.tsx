@@ -840,9 +840,14 @@ it('keeps multiple selections and the free answer when moving back, remounting, 
   expect(readAskUserDraft(requestId)).toBeNull();
 });
 
-it.each(['option-first', 'supplement-first'])('submits an async single-select option with a supplement (%s)', async (order) => {
+it.each([
+  ['async', 'option-first'],
+  ['async', 'supplement-first'],
+  ['blocking', 'option-first'],
+  ['blocking', 'supplement-first'],
+] as const)('submits a %s single-select option with a supplement (%s)', async (delivery, order) => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, delivery: 'async',
+    kind: 'ask_user_question', requestId, ...(delivery === 'async' ? { delivery: 'async' } : {}),
     questions: [{ id: 'color', question: 'Color?', options: [{ label: 'Blue' }] }],
   } }]);
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
@@ -861,9 +866,9 @@ it.each(['option-first', 'supplement-first'])('submits an async single-select op
   });
 });
 
-it('restores an async single-select draft after changing questions and lets the user deselect before submitting', async () => {
+it.each(['async', 'blocking'] as const)('restores a %s single-select draft after changing questions and lets the user deselect before submitting', async (delivery) => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, delivery: 'async', questions: [
+    kind: 'ask_user_question', requestId, ...(delivery === 'async' ? { delivery: 'async' } : {}), questions: [
       { id: 'color', question: 'Color?', options: [{ label: 'Blue' }] },
       { id: 'shape', question: 'Shape?' },
     ],
@@ -892,13 +897,13 @@ it('restores an async single-select draft after changing questions and lets the 
   });
 });
 
-it.each(['blocking', 'constrained-async'])('keeps single-select options and custom text mutually exclusive (%s)', async (mode) => {
-  const constrained = mode === 'constrained-async';
+it.each(['constrained-blocking', 'constrained-async'] as const)('keeps single-select options and custom text mutually exclusive (%s)', async (mode) => {
+  const isAsync = mode === 'constrained-async';
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'ask_user_question', requestId, ...(constrained ? { delivery: 'async' } : {}),
+    kind: 'ask_user_question', requestId, ...(isAsync ? { delivery: 'async' } : {}),
     questions: [{
       id: 'color', question: 'Color?', options: [{ label: 'Blue' }],
-      ...(constrained ? { answerConstraints: { required: true } } : {}),
+      answerConstraints: { required: true },
     }],
   } }]);
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
