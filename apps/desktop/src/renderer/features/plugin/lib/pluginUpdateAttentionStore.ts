@@ -4,7 +4,7 @@ import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import {
   ignoredUpdateAttentionStorageKey,
-  pluginUpdateAttentionBatchKey,
+  mergeIgnoredPluginUpdateAttentionBatch,
   shouldShowPluginUpdateAttention,
   type PluginUpdateAttentionHold,
 } from '../../../../shared/pluginUpdateAttention';
@@ -54,11 +54,15 @@ function getSnapshot(): AttentionStoreSnapshot {
 }
 
 function readIgnoredBatchKey(storageKey: string): string | null {
+  if (memoryIgnoredBatchByStorageKey.has(storageKey)) {
+    const value = memoryIgnoredBatchByStorageKey.get(storageKey);
+    return value && value.length > 0 ? value : null;
+  }
   try {
     const value = window.localStorage.getItem(storageKey);
     return value && value.length > 0 ? value : null;
   } catch {
-    return memoryIgnoredBatchByStorageKey.get(storageKey) ?? null;
+    return null;
   }
 }
 
@@ -117,7 +121,10 @@ export function ignorePluginUpdateAttention(
   const ownerKey = attentionOwnerKey(mode, dataOwnerId, dataOwnerGeneration);
   const storageKey = ignoredUpdateAttentionStorageKey(mode, dataOwnerId);
   const persist = (holds: readonly PluginUpdateAttentionHold[]) => {
-    const batchKey = pluginUpdateAttentionBatchKey(holds);
+    const batchKey = mergeIgnoredPluginUpdateAttentionBatch(
+      readIgnoredBatchKey(storageKey),
+      holds,
+    );
     if (!batchKey) return;
     try {
       window.localStorage.setItem(storageKey, batchKey);

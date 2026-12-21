@@ -14,6 +14,7 @@ import { GHOST_INSTALL_MANIFEST_MAX_BYTES, isSafeGhostRelativePath } from '../..
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { parseCustomMarketPluginId, type PluginMarketItem, type PluginMarketLocalIconRequest,
   type PluginReviewTarget } from '../../../desktop/src/shared/pluginMarket.js';
+import type { PluginUpdateAttentionHold } from '../../../desktop/src/shared/pluginUpdateAttention.js';
 import { readBuiltinSeededIds, readBuiltinSeedVersion, seedIsNewerThanStore } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.js';
 import { readInstalledGhostManifestSnapshot } from '../../../desktop/src/main/installedGhostManifest.js';
 import { installedMarketManifestIdentity, verifyInstalledMarketManifest } from '../../../desktop/src/main/plugin-market/installedManifestIdentity.js';
@@ -621,6 +622,10 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     return removal?.hasPendingRemovalNotice() ?? false;
   }
 
+  function listAutomaticUpdateAttention(): PluginUpdateAttentionHold[] {
+    return removal?.listAutomaticUpdateAttention() ?? [];
+  }
+
   function hasPendingResumeSync(): boolean {
     return removal?.hasPendingResumeSync() ?? false;
   }
@@ -697,6 +702,7 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
   return {
     identity, service, put, project, localIcons,
     withWriteLock, reconcileServerRemovals, consumeRemovalNotice, hasPendingRemovalNotice,
+    listAutomaticUpdateAttention,
     hasPendingResumeSync, onWriteAuthorityResumed, startBackgroundSync,
     pendingIdleUpgradeCount, runIdleUpgradeCheck, notifyIdleGlobalBusyActivity,
     notifyIdleSystemResume, notifyIdleScreenLocked, recordSystemIdleSample,
@@ -882,6 +888,9 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     },
     hasPendingRemovalNotice() {
       return active?.hasPendingRemovalNotice() ?? false;
+    },
+    listAutomaticUpdateAttention(): PluginUpdateAttentionHold[] {
+      return active?.listAutomaticUpdateAttention() ?? [];
     },
     hasPendingResumeSync() {
       return active?.hasPendingResumeSync() ?? false;

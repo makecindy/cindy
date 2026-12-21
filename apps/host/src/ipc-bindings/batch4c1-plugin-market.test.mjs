@@ -112,6 +112,12 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
     () => '0.0.0-test',
     () => baseUrl,
   );
+  let attentionHolds = [{
+    source: 'server',
+    pluginId: PLUGIN_ID,
+    releaseKey: 'release-2',
+    contentKey: 'release-2',
+  }];
   const reads = createHostPluginMarketReads({
     api,
     endpoint: () => baseUrl,
@@ -122,6 +128,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
         code: 'PRECONDITION_FAILED',
       });
     },
+    listUpdateAttention: () => attentionHolds,
   });
   const bindings = pluginMarketIpcBindings({ pluginMarket: {
     reads, owner: () => owner, isBoundaryPending: () => boundaryPending,
@@ -158,6 +165,10 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   assert.equal(usageResult.days.length, 7);
   const preflight = await call('git-preflight');
   assert.equal(typeof preflight.ok, 'boolean');
+  const attention = await call('list-update-attention');
+  assert.deepEqual(attention, attentionHolds);
+  attentionHolds = [];
+  assert.deepEqual(await call('list-update-attention'), []);
   assert.deepEqual(tree(profile), before, 'market reads must not write the profile');
   assert.deepEqual(before, [], 'the fixture profile has no state to begin with');
 

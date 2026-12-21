@@ -36,6 +36,18 @@ export function pluginUpdateAttentionHoldKey(
   return [hold.source, hold.pluginId, hold.releaseKey, hold.contentKey].join('\u0000');
 }
 
+function holdPluginIdentityKey(
+  hold: Pick<PluginUpdateAttentionHold, 'source' | 'pluginId'>,
+): string {
+  return [hold.source, hold.pluginId].join('\u0000');
+}
+
+function storedHoldPluginIdentityKey(entry: string): string | null {
+  const parts = entry.split('\u0000');
+  if (parts.length < 4) return null;
+  return [parts[0], parts[1]].join('\u0000');
+}
+
 export function pluginUpdateAttentionBatchKey(
   holds: readonly PluginUpdateAttentionHold[],
 ): string {
@@ -43,6 +55,27 @@ export function pluginUpdateAttentionBatchKey(
     .map(pluginUpdateAttentionHoldKey)
     .sort()
     .join('\n');
+}
+
+export function mergeIgnoredPluginUpdateAttentionBatch(
+  previousBatchKey: string | null,
+  holds: readonly PluginUpdateAttentionHold[],
+): string {
+  if (holds.length === 0) return '';
+  const incomingPlugins = new Set(holds.map(holdPluginIdentityKey));
+  const keys = new Set<string>();
+  if (previousBatchKey) {
+    for (const entry of previousBatchKey.split('\n')) {
+      if (!entry) continue;
+      const pluginKey = storedHoldPluginIdentityKey(entry);
+      if (pluginKey !== null && incomingPlugins.has(pluginKey)) continue;
+      keys.add(entry);
+    }
+  }
+  for (const hold of holds) {
+    keys.add(pluginUpdateAttentionHoldKey(hold));
+  }
+  return [...keys].sort().join('\n');
 }
 
 export function ignoredUpdateAttentionStorageKey(

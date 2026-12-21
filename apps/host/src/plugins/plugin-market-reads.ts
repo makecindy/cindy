@@ -18,6 +18,7 @@ export interface PluginMarketReadsDeps {
   token: () => string | null;
   owner: () => PluginMarketOwner;
   assertCurrent: () => void;
+  listUpdateAttention?: () => PluginUpdateAttentionHold[] | Promise<PluginUpdateAttentionHold[]>;
 }
 
 export type HostPluginMarketRequest = <T>(apiPath: string, options: ApiFetchOptions) => Promise<T>;
@@ -40,7 +41,11 @@ export function createHostPluginMarketReads(deps: PluginMarketReadsDeps) {
   return {
     gitPreflight: (): Promise<GitPreflightResult> => checkGitPreflight(),
 
-    listUpdateAttention: async (): Promise<PluginUpdateAttentionHold[]> => [],
+    async listUpdateAttention(): Promise<PluginUpdateAttentionHold[]> {
+      deps.assertCurrent();
+      if (!deps.listUpdateAttention) return [];
+      return await deps.listUpdateAttention();
+    },
 
     async authorUsage(pluginId: string, signal?: AbortSignal) {
       if (!isValidPluginResourceId(pluginId)) return null;

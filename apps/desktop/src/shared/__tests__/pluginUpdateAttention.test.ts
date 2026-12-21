@@ -3,6 +3,7 @@ import {
   automaticUpdateRequiresConsent,
   dropMismatchedConsentHold,
   ignoredUpdateAttentionStorageKey,
+  mergeIgnoredPluginUpdateAttentionBatch,
   pluginUpdateAttentionBatchKey,
   shouldShowPluginUpdateAttention,
   visibleAttentionHolds,
@@ -121,5 +122,32 @@ describe('plugin update attention', () => {
     expect(dropMismatchedConsentHold(holds, 'key', 'release-2', 'same', notify)).toBe(true);
     expect(notify).not.toHaveBeenCalled();
     expect(holds.size).toBe(1);
+  });
+
+  it('merges ignored batches without dropping omitted holds while superseding updated plugins', () => {
+    const firstBatch = mergeIgnoredPluginUpdateAttentionBatch(null, [hold]);
+    const secondBatch = mergeIgnoredPluginUpdateAttentionBatch(firstBatch, [secondHold]);
+    expect(shouldShowPluginUpdateAttention({
+      holds: [hold, secondHold],
+      ignoredBatchKey: secondBatch,
+      sameOwner: true,
+      secondaryOrSidebarWindow: false,
+    })).toBe(false);
+
+    const holdNextRelease: PluginUpdateAttentionHold = {
+      ...hold,
+      releaseKey: 'release-3',
+      contentKey: 'release-3',
+    };
+    expect(shouldShowPluginUpdateAttention({
+      holds: [holdNextRelease, secondHold],
+      ignoredBatchKey: secondBatch,
+      sameOwner: true,
+      secondaryOrSidebarWindow: false,
+    })).toBe(true);
+
+    const thirdBatch = mergeIgnoredPluginUpdateAttentionBatch(secondBatch, [holdNextRelease]);
+    expect(thirdBatch).toBe(pluginUpdateAttentionBatchKey([holdNextRelease, secondHold]));
+    expect(mergeIgnoredPluginUpdateAttentionBatch(thirdBatch, [])).toBe('');
   });
 });

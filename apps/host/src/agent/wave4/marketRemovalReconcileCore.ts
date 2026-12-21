@@ -23,6 +23,7 @@ import { PluginMarketBackgroundSyncScheduler, type PluginMarketRetryTrigger } fr
 import { downloadVerifiedPluginObject } from '../../../../desktop/src/main/plugin-market/downloadVerifiedPluginCore.js';
 import { PluginMarketLedger } from '../../../../desktop/src/main/plugin-market/ledger.js';
 import type { PluginMarketRateLimitEvent } from '../../../../desktop/src/main/plugin-market/rateLimit.js';
+import type { PluginUpdateAttentionHold } from '../../../../desktop/src/shared/pluginUpdateAttention.js';
 import { PluginMarketService, type PluginMarketSnapshotOptions } from '../../../../desktop/src/main/plugin-market/service.js';
 import type { PluginMarketServicePorts } from '../../../../desktop/src/main/plugin-market/servicePorts.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -586,6 +587,9 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     },
   });
   service.configureIdleUpgradeGate(idleGate.config);
+  service.setConsentHoldsChangedListener(() => {
+    if (!closed) ports.onUpdateConsentHoldsChanged?.();
+  });
 
   function signalIfPending(): void {
     try {
@@ -737,6 +741,16 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     }
   }
 
+  function listAutomaticUpdateAttention(): PluginUpdateAttentionHold[] {
+    if (closed) return [];
+    try {
+      assertLiveDelivery();
+      return service.listAutomaticUpdateAttention();
+    } catch {
+      return [];
+    }
+  }
+
   function hasPendingResumeSync(): boolean {
     return !closed && pendingResumeSync;
   }
@@ -810,6 +824,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     startBackgroundSync,
     onWriteAuthorityResumed,
     hasPendingRemovalNotice,
+    listAutomaticUpdateAttention,
     hasPendingResumeSync,
     pendingIdleUpgradeCount,
     runIdleUpgradeCheck,

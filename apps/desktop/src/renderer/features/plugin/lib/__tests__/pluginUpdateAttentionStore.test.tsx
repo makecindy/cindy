@@ -150,7 +150,57 @@ describe('pluginUpdateAttentionStore', () => {
     expect(onUpdateConsentHoldsChanged).not.toHaveBeenCalled();
   });
 
-  it('falls back to in-memory ignore when localStorage rejects writes', async () => {
+  it('preserves previously ignored holds omitted from the current projection while still alerting on new releases', async () => {
+    render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+
+    act(() => {
+      ignorePluginUpdateAttention('local', 'owner-a', 1);
+    });
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    holds = [holdB];
+    await act(async () => {
+      listeners.forEach((listener) => listener());
+    });
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+
+    act(() => {
+      ignorePluginUpdateAttention('local', 'owner-a', 1);
+    });
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    holds = [holdA, holdB];
+    await act(async () => {
+      listeners.forEach((listener) => listener());
+    });
+    await waitFor(() => expect(listUpdateAttention).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    holds = [{ ...holdA, releaseKey: 'release-3', contentKey: 'release-3' }, holdB];
+    await act(async () => {
+      listeners.forEach((listener) => listener());
+    });
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+  });
+
+  it('falls back to in-memory ignore when localStorage rejects writes while reads still succeed', async () => {
+    render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError');
+    });
+    try {
+      act(() => {
+        ignorePluginUpdateAttention('local', 'owner-a', 1);
+      });
+      expect(screen.getByTestId('attention').textContent).toBe('off');
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it('falls back to in-memory ignore when localStorage rejects both reads and writes', async () => {
     render(<AttentionProbe />);
     await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

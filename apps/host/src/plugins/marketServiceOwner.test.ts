@@ -27,6 +27,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import type { MarketInstallAccess } from './market-install.js';
 import { createHostPluginRuntime } from './runtime.js';
 import { createHostMarketServiceOwner } from './marketServiceOwner.js';
+import { MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL } from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 
 const owner = 'market-reader';
 const id = 'c' + 'a'.repeat(24);
@@ -44,7 +45,10 @@ type Hop = { path: string; method: string; body: unknown; authorization: string 
 type Hook = (hop: Hop) => Promise<Response | void> | Response | void;
 type Services = Parameters<typeof createHostMarketServiceOwner>[0];
 
-async function fixture(t: TestContext, options: { install?: boolean; legacy?: boolean } = {}) {
+async function fixture(
+  t: TestContext,
+  options: { install?: boolean; legacy?: boolean; downloadFetch?: typeof fetch; urlOptions?: Services['urlOptions'] } = {},
+) {
   const cleanup = lifoCleanup(t);
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'market-owner-')));
   const oldApp = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -194,6 +198,7 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   cleanup.after(() => session.dispose());
   const hold = () => { state.held = true; state.generation++; };
   const reason = () => state.held ? 'profile held' : null;
+  const published: Array<{ channel: string; payload: unknown }> = [];
   const ports: Services = {
     plugins: runtime, profileDir: profile, layout: { version: '1.2.3', configDir: base, packaged: true },
     sessionControlAdmission: session, serverApi, admission: options.legacy ? { profile, assertCurrent: () => lease.assertCurrent() } : lease,
@@ -202,11 +207,14 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
     get accountUser() { return { id: state.account, membershipKind: 'personal' as const, orgId: null, orgSlug: null }; },
     inputQueue: { profileHoldReason: reason, profileHoldGeneration: () => state.generation },
     hostWriteRefusal: createHostWriteAdmission(reason, () => state.drain).reason,
+    ...(options.downloadFetch ? { downloadFetch: options.downloadFetch } : {}),
+    ...(options.urlOptions ? { urlOptions: options.urlOptions } : {}),
+    publish: (channel, payload) => { published.push({ channel, payload }); },
   };
   const commands = createHostMarketServiceOwner(ports);
   cleanup.after(() => commands.close());
   const target = () => commands['plugin-market:review-target'](open().request, { pluginId: id });
-  return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
+  return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports, published };
 }
 
 test('the ten market commands read an admitted profile without ledger recovery or installation writes', async t => {
@@ -979,4 +987,65 @@ test('closing the market waits for the previous catalog writer and refuses new c
   assert.equal(early, false);
   assert.equal(closed, true);
   await assert.rejects(async () => commands.withWriteLock(async () => {}));
+});
+
+test('reconcileServerRemovals surfaces automatic update consent holds through listAutomaticUpdateAttention', async t => {
+  const pkgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'market-attention-pkg-'));
+  t.after(() => fs.rm(pkgDir, { recursive: true, force: true }));
+  const nextReleaseId = 'c' + '2'.repeat(24);
+  const upgradedManifest = { ...manifest, version: '2.0.0', fs: true };
+  const upgradedBytes = await fs.readFile(
+    await writeTestCindyPackage(path.join(pkgDir, 'upgraded.cindy'), upgradedManifest, { 'main.js': '' }),
+  );
+  const upgradedSha = createHash('sha256').update(upgradedBytes).digest('hex');
+  const { commands, state, published } = await fixture(t, {
+    install: true,
+    downloadFetch: async () => new Response(upgradedBytes),
+    urlOptions: () => ({ developmentObjectOrigin: 'https://objects.invalid' }),
+  });
+  const upgradedPlugin = {
+    id, ghostId, scope: 'public', publisherKind: 'official', namespace: null, organizationId: null, defaultInstall: false,
+    name: upgradedManifest.name, description: null, author: null,
+    currentRelease: {
+      id: nextReleaseId, version: '2.0.0', sha256: upgradedSha,
+      sizeBytes: upgradedBytes.length, publishedAt: '2026-07-24T00:00:00.000Z',
+    },
+  };
+  state.after = (hop) => {
+    if (hop.path === '/api/plugins/catalog' || hop.path === '/api/plugins') {
+      return Response.json({ schemaVersion: 2, plugins: [upgradedPlugin], nextCursor: null });
+    }
+    if (hop.path === '/api/plugins/' + id) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: { ...upgradedPlugin, currentRelease: { ...upgradedPlugin.currentRelease, manifest: { ...upgradedManifest, namespace: null } } },
+      });
+    }
+    if (hop.path === `/api/plugins/${id}/releases/${nextReleaseId}/download`) {
+      return Response.json({
+        url: 'https://objects.invalid/upgraded.cindy',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        pluginId: id,
+        ghostId,
+        releaseId: nextReleaseId,
+        namespace: null,
+        sizeBytes: upgradedBytes.length,
+        sha256: upgradedSha,
+      });
+    }
+  };
+
+  assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+  await commands.reconcileServerRemovals({ trigger: 'owner-ready' });
+
+  assert.deepEqual(commands.listAutomaticUpdateAttention(), [{
+    source: 'server',
+    pluginId: id,
+    releaseKey: nextReleaseId,
+    contentKey: nextReleaseId,
+  }]);
+  assert.ok(published.some(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL));
+
+  state.active = false;
+  assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
 });
