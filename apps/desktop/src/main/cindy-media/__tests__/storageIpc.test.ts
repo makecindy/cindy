@@ -395,6 +395,37 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
     expect(await ledger.getBlobInfo(b.hash, db)).not.toBeNull();
   });
 
+  it('reports bytes already freed when a later draft update interrupts cleanup', async () => {
+    const removed = await seedBlob('free-first', { aged: true });
+    const retained = await seedBlob('keep-after-update', { aged: true });
+    const removeBlobFile = blobStore.deleteBlobFile;
+    let draftRevision = 0;
+    const deleteBlobFile = vi.spyOn(blobStore, 'deleteBlobFile').mockImplementation(async (...args) => {
+      await removeBlobFile(...args);
+      draftRevision++;
+    });
+    try {
+      const handlers = createStorageIpcHandlers({
+        db, legacyRootDir: legacyRoot,
+        getQueueScanTexts: () => [],
+        loadSnapshotPayloads: async () => [],
+        getRegisteredDraftUrls: () => draftRevision ? [retained.url] : [],
+        draftRevision: () => draftRevision,
+      });
+      const result = await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [removed.hash, retained.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+      });
+      expect(result.protectionComplete).toBe(false);
+      expect(result.zeroRef).toEqual({ deleted: 1, freedBytes: removed.bytes, skipped: 1 });
+      expect(result.freedBytes).toBe(removed.bytes);
+      expect(await ledger.getBlobInfo(retained.hash, db)).not.toBeNull();
+      expect(fs.readFileSync(blobStore.resolveHashRef(retained.hash, retained.ext).absPath, 'utf8')).toBe('keep-after-update');
+      expect(deleteBlobFile).toHaveBeenCalledTimes(1);
+    } finally {
+      deleteBlobFile.mockRestore();
+    }
+  });
+
   it('params 缺失抛 INVALID_PARAMS(规则 13)', async () => {
     await expect(
       makeHandlers().cleanup(undefined as never),
@@ -478,7 +509,11 @@ describe('fixed cache directories', () => {
 });
 
 describe('cleanup keeps media a committed document reports while protection is loading', () => {
-  it('withholds an aged blob reported by the replacement frame during the snapshot read', async () => {
+  it.each([true, false])('withholds an aged blob reported by a replacement frame (cleanup root enrolled: %s)', async (enrolled) => {
+    if (!enrolled) {
+      const { filterOutboxCandidates } = await import('../outboxProtection.js');
+      vi.mocked(filterOutboxCandidates).mockRestore();
+    }
     const { EventEmitter } = await import('node:events');
     const registry = await import('../draftUrlRegistry');
     const blob = await seedBlob('navigated-draft', { aged: true });
@@ -509,7 +544,7 @@ describe('cleanup keeps media a committed document reports while protection is l
       const result = await handlers.cleanup({
         draftUrls: [], zeroRefHashes: [blob.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
       });
-      expect(result.protectionComplete).toBe(true);
+      expect(result.protectionComplete).toBe(false);
       expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
       expect(await ledger.getBlobInfo(blob.hash, db)).not.toBeNull();
       expect(fs.readFileSync(blobStore.resolveHashRef(blob.hash, blob.ext).absPath, 'utf8')).toBe('navigated-draft');

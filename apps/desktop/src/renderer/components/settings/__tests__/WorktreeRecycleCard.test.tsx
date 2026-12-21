@@ -6,6 +6,7 @@ import { toast } from '@/lib/toast';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { formatPrecreatedWorktreePreservedMessage } from '../../../../shared/remotePrecreatedWorktreeLedger';
+import type { WorktreeStorageOverviewResponse } from '../../../../shared/worktreeWorkspaceClutter';
 import type { PendingRemotePrecreatedWorktree } from '../../../../shared/remotePrecreatedWorktreeLedger';
 
 const confirmMock = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
@@ -255,6 +256,147 @@ describe('worktree storage governance (P2)', () => {
     await screen.findByText(unavailableCount ? incomplete : empty);
     expect(screen.queryByText(unavailableCount ? empty : incomplete)).toBeNull();
     expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+  });
+
+  it.each([
+    { state: 'empty', incomplete: false },
+    { state: 'active', incomplete: false },
+    { state: 'pending', incomplete: true },
+    { state: 'legacy', incomplete: true },
+  ])('shows the $state result after retrying an incomplete project scan', async ({ state, incomplete }) => {
+    const project = '/projects/cleanup';
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    recentWorkdirs.mockReturnValue({
+      entries: [{ path: project, exists: true } as ReturnType<typeof useRecentWorkdirs>['entries'][number]],
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
+    const empty = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
+    const rescan = state === 'empty' ? empty : {
+      ...empty,
+      ...(state === 'pending' ? { probesPending: true } : {}),
+      repos: [{
+        baseRepo: project, name: 'confirmed project', idleCount: 0, safeCount: 0, activeCount: 1, safePaths: [],
+        totalIdleBytes: 0, safeReclaimableBytes: 0,
+        ...(state === 'legacy' ? {} : { candidateCount: 1, measuredCount: 0 }),
+      }],
+    };
+    const overview = vi.fn().mockResolvedValueOnce({ ...empty, unavailableCount: 1 }).mockResolvedValueOnce(rescan);
+    const cleanIdle = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
+        worktreeStorageOverview: vi.fn(),
+        worktreeStorageOverviewV3: overview,
+        worktreeCleanupIdle: cleanIdle,
+      },
+      configurable: true,
+    });
+
+    render(<WorktreeRecycleCard />);
+    await screen.findByText('settings.worktreeStorage.overviewIncomplete');
+    expect(overview).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' }));
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
+    expect(overview).toHaveBeenLastCalledWith(
+      true, false, overview.mock.calls[0][2], project, expect.objectContaining({ forceRefresh: true }),
+    );
+    if (state !== 'empty') await screen.findByText('confirmed project');
+    const emptyKey = 'settings.worktreeStorage.overviewEmpty';
+    const incompleteKey = 'settings.worktreeStorage.overviewIncomplete';
+    await screen.findByText(incomplete ? incompleteKey : emptyKey);
+    expect(screen.queryByText(incomplete ? emptyKey : incompleteKey)).toBeNull();
+    expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+    expect(cleanIdle).not.toHaveBeenCalled();
+  });
+
+  it('keeps the retry hint for a deferred V3 project scan with unchecked worktrees', async () => {
+    const project = '/projects/deferred';
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    recentWorkdirs.mockReturnValue({
+      entries: [{ path: project, exists: true } as ReturnType<typeof useRecentWorkdirs>['entries'][number]],
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
+    const overview = vi.fn().mockResolvedValue({
+      repos: [{
+        baseRepo: project, name: 'deferred', idleCount: 0, safeCount: 0, activeCount: 0, safePaths: [],
+        totalIdleBytes: 0, safeReclaimableBytes: 0, candidateCount: 3, measuredCount: 0,
+        nextCursor: 'deferred-cursor', retryLater: true,
+      }],
+      totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false, unavailableCount: 3,
+    });
+    const cleanIdle = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
+        worktreeStorageOverview: vi.fn(),
+        worktreeStorageOverviewV3: overview,
+        worktreeCleanupIdle: cleanIdle,
+      },
+      configurable: true,
+    });
+
+    render(<WorktreeRecycleCard />);
+    await screen.findByText('settings.worktreeStorage.overviewIncomplete');
+    expect(screen.getByRole('status').textContent).toBe('ccAgent.worktreeStorage.retryScanLater');
+    expect(screen.getByRole('button', { name: 'settings.worktreeStorage.rescan' })).toHaveProperty('disabled', false);
+    expect(screen.queryByText('settings.worktreeStorage.overviewEmpty')).toBeNull();
+    expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+    expect(cleanIdle).not.toHaveBeenCalled();
+  });
+
+  it('ignores the previous account overview before showing the new account’s empty project scan', async () => {
+    const project = '/projects/shared';
+    const recentWorkdirs = vi.mocked(useRecentWorkdirs);
+    recentWorkdirs.mockReturnValue({
+      entries: [{ path: project, exists: true } as ReturnType<typeof useRecentWorkdirs>['entries'][number]],
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+    });
+    onTestFinished(() => { recentWorkdirs.mockReset(); });
+    const previous = Promise.withResolvers<WorktreeStorageOverviewResponse>();
+    const current = Promise.withResolvers<WorktreeStorageOverviewResponse>();
+    const empty = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
+    const overview = vi.fn().mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+    const cleanIdle = vi.fn();
+    Object.defineProperty(window, 'electronAPI', {
+      value: {
+        worktreeRecycle: { list: vi.fn().mockResolvedValue([]) },
+        worktreeStorageOverview: vi.fn(),
+        worktreeStorageOverviewV3: (manual: boolean, cancel?: boolean, ...params: unknown[]) =>
+          cancel ? Promise.resolve(empty) : overview(manual, cancel, ...params),
+        worktreeCleanupIdle: cleanIdle,
+      },
+      configurable: true,
+    });
+
+    setDataOwnerGeneration('cleanup-first', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    render(<WorktreeRecycleCard />);
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(1));
+    await act(async () => setDataOwnerGeneration('cleanup-second', 2));
+    await act(async () => previous.resolve({
+      ...empty,
+      repos: [{
+        baseRepo: project, name: 'previous-account', idleCount: 1, safeCount: 1, activeCount: 0,
+        safePaths: [project + '/old'], totalIdleBytes: 10, safeReclaimableBytes: 10,
+      }],
+    }));
+    await waitFor(() => expect(overview).toHaveBeenCalledTimes(2));
+    expect(overview.mock.calls[1][2]).not.toBe(overview.mock.calls[0][2]);
+    expect(screen.getByText('settings.worktreeStorage.overviewNotScanned')).toBeTruthy();
+    expect(screen.queryByText('previous-account')).toBeNull();
+    expect(screen.queryByTestId('settings-clean-all-safe-btn')).toBeNull();
+    await act(async () => current.resolve(empty));
+    await screen.findByText('settings.worktreeStorage.overviewEmpty');
+    expect(cleanIdle).not.toHaveBeenCalled();
   });
 
   it('keeps the visible overview bounded to explicit reads and cancels its demand on unmount', async () => {

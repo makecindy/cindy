@@ -219,11 +219,19 @@ export function createStorageMaintenance(ports: {
         const tmpFilesRemoved = complete && params.cleanTmpFiles
           ? await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', assertCurrent)
           : 0;
-        const tmpFilesSkipped = !complete && params.cleanTmpFiles
+        let protectionComplete = complete;
+        if (protectionComplete) {
+          try {
+            assertCurrent?.();
+          } catch {
+            protectionComplete = false;
+          }
+        }
+        const tmpFilesSkipped = !protectionComplete && params.cleanTmpFiles
           ? (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length
           : 0;
         const result: StorageCleanupResult = {
-          protectionComplete: complete,
+          protectionComplete,
           zeroRef,
           cacheEvicted,
           deadDirs,

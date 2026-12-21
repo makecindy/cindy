@@ -502,6 +502,11 @@ export function WorktreeRecycleCard() {
   const totalSafeCount = overview ? overview.repos.reduce((sum, r) => sum + r.safeCount, 0) : 0;
   const hasUnavailableWorktrees = (overview?.unavailableCount ?? 0) > 0;
   const scopedOverview = Boolean(project || overview?.repos.some(repo => repo.candidateCount !== undefined));
+  const incompleteScopedOverview = scopedOverview && overview !== null && (
+    overview.probesPending === true || overview.repos.some(repo =>
+      repo.candidateCount === undefined || repo.candidateCount !== repo.activeCount || !!repo.nextCursor || repo.retryLater === true,
+    )
+  );
   const hasGovernanceApi =
     typeof window.electronAPI?.worktreeGetAutoCleanupPolicy === 'function' ||
     typeof window.electronAPI?.worktreeStorageOverview === 'function';
@@ -595,9 +600,9 @@ export function WorktreeRecycleCard() {
                           safeSize: overview.safeReclaimableBytes > 0 || (!scopedOverview && totalSafeCount === 0)
                             ? formatBytes(overview.safeReclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured'),
                         })
-                      : hasUnavailableWorktrees
+                      : hasUnavailableWorktrees || incompleteScopedOverview
                         ? t('settings.worktreeStorage.overviewIncomplete')
-                        : t(scopedOverview ? 'settings.worktreeStorage.overviewIncomplete' : 'settings.worktreeStorage.overviewEmpty')}
+                        : t('settings.worktreeStorage.overviewEmpty')}
                 </p>
                 {overview?.repos[0]?.retryLater && <p role="status" className="mt-0.5 text-11 text-[var(--text-secondary)]">
                   {t('ccAgent.worktreeStorage.retryScanLater')}
