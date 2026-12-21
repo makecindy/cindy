@@ -24,7 +24,7 @@ import { HOST_IPC_ROUTE_DOCUMENT_POLICY, HOST_IPC_ROUTE_ENTRIES } from '@cindy/m
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, hostIpcFingerprint, SETUP_HOST_EXECUTION_CHANNEL,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
@@ -72,7 +72,9 @@ import {
 } from '../../../desktop/src/main/maker-host/override-settings-file.js';
 import { providerOrderPortableSettings } from '../../../desktop/src/main/maker-host/provider-order-store.js';
 import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker-host/silentEncryptedRetryCore.js';
-import { getMemorySettingsStore } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
+import { getMemorySettingsStore, LEGACY_MAKER_MIGRATION_KEY } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
+import { createSilentStopAutoResumeSettingsFile } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.js';
+import { createCollaborationPortableSettings } from '../../../desktop/src/main/maker-ipc/collaborationSettingsCore.js';
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import { answerSetupWindow, dispatchSetupApply, installSetupHostApply, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -1829,7 +1831,7 @@ test('setup a refusal while fetching an allowed Skill does not reuse the old app
 });
 
 
-async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-window' | 'v4-window' | 'v4-host' | 'wrong-root' | 'one-key' = 'host',
+async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-window' | 'v4-window' | 'v4-host' | 'v5-host' | 'wrong-root' | 'one-key' = 'host',
   options: { liveOwner?: boolean; market?: true } = {}) {
   const skillsRoot = path.join(os.homedir(), '.agents', 'skills');
   await fs.rm(path.join(skillsRoot, 'notes'), { recursive: true, force: true });
@@ -1883,6 +1885,9 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       effects.endSession = () => admission?.dispose();
       t.after(effects.endSession);
       Object.assign(services, { sessionControlAdmission: admission, hostLog: { info() {}, warn() {} } });
+      services.hostMemorySettings = { profileDir: services.profileDir, getRuntime: () => null,
+        readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+        profileHoldGeneration: () => 0, assertWritable() {} };
       wiring = services as unknown as SharedWiringServices;
     },
     second(second) {
@@ -1897,13 +1902,14 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       if (mode === 'absent') second.setupExecution = undefined;
       if (mode === 'old-window' || mode === 'v4-window') second.setupExecution = (ports, source) =>
         production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, version: mode === 'v4-window' ? 4 : 1 } : op) }, source);
-      if (mode === 'v4-host') second.setupExecution = (ports, source) =>
-        production({ ...ports, async window(op) {
-          if (op.action !== 'capabilities') return ports.window(op);
-          const reply = await ports.window({ action: 'capabilities' });
-          if (reply?.setupHostExecution !== 4) throw Object.assign(new Error('Unsupported handoff'), { code: 'PRECONDITION_FAILED' });
-          return reply;
-        } }, source);
+      if (mode === 'v4-host' || mode === 'v5-host') second.setupExecution = (ports, source) => production({ ...ports, async window(op) {
+        if (op.action !== 'capabilities') return ports.window(op);
+        const reply = await ports.window(mode === 'v5-host' ? { action: 'capabilities', maxVersion: 5 } : { action: 'capabilities' });
+        if (!(mode === 'v5-host' ? [1, 2, 3, 4, 5] : [1, 2, 3, 4]).includes(reply?.setupHostExecution as number)) {
+          throw Object.assign(new Error('Original window cannot hand migration to this service'), { code: 'PRECONDITION_FAILED' });
+        }
+        return reply;
+      } }, source);
       if (mode === 'one-key') second.setupExecution = (ports, source) =>
         production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, selection: undefined } : op) }, source);
     },
@@ -1984,6 +1990,11 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
   });
   const shortcuts = new AppShortcutStore({ getFilePath: () => path.join(f.profile, APP_SHORTCUTS_FILE_NAME), platform: 'darwin' });
   const providerOrder = counted(providerOrderPortableSettings);
+  const quiet = { info() {}, warn() {} };
+  const auxiliaryPreview = portableOverrideSettings(createOverrideSettingsFile({
+    filePath: () => path.join(f.account, 'auxiliary-preview.json'), label: 'setup-auxiliary-preview', defaults: { models: [] as string[] },
+    normalize: raw => ({ models: (raw as { models: string[] }).models }), log: quiet,
+  }));
   const retry = createSilentEncryptedRetryStore({ getUserDataDir: () => f.profile });
   const start = () => {
     const fence = desktop.fence = createSetupApplyFence(() => f.account);
@@ -1996,7 +2007,10 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       access: () => ({ remoteControlEnabled: false, keepAwake: false }),
       looksNew: async () => true, legacyMigrated: () => false, checklistItemDone: item => effects.checklistDone(item),
       listDevices: unused, invokeRemote: unused,
-      settingsGroups: [{ id: 'collaboration', settings }, { id: 'memory', settings: portableOverrideSettings(getMemorySettingsStore(f.account)) },
+      settingsGroups: [{ id: 'windowBehavior', settings }, { id: 'memory', settings: counted(portableOverrideSettings(getMemorySettingsStore(f.account))) },
+        { id: 'collaboration', settings: counted(createCollaborationPortableSettings(f.profile, quiet)) },
+        { id: 'silentStopAutoResume', settings: counted(portableOverrideSettings(createSilentStopAutoResumeSettingsFile(() => f.profile, quiet))) },
+        { id: 'auxiliaryModels', settings: counted(auxiliaryPreview) },
         ...['appearance', 'lspMode', 'browserBackend'].map(id => ({ id, settings: counted({ readCustomized: () => ({}), applyPatch: unused }) })),
         { id: 'appShortcuts', samePlatformOnly: true, settings: counted(shortcuts.portableSettings()) },
         { id: 'providerOrder', settings: providerOrder },
@@ -2440,10 +2454,10 @@ test('setup apply hands two local Skills selected together to Host in one run', 
 
 async function mixedSelection(f: Awaited<ReturnType<typeof hostExecution>>) {
   f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
-    settings: [{ id: 'collaboration', values: { limit: 3 } }], transfer: 2 });
+    settings: [{ id: 'windowBehavior', values: { limit: 3 } }], transfer: 2 });
   const plan = await f.a.plan();
-  assert.deepEqual(plan.settings.map(item => [item.key, item.state]), [['settings:collaboration', 'ready']]);
-  return { planId: plan.planId, keys: ['skill:notes', 'settings:collaboration'], approvedPluginKeys: [] };
+  assert.deepEqual(plan.settings.map(item => [item.key, item.state]), [['settings:windowBehavior', 'ready']]);
+  return { planId: plan.planId, keys: ['skill:notes', 'settings:windowBehavior'], approvedPluginKeys: [] };
 }
 
 test('setup apply hands the local Skill of a mixed selection to Host and finishes the rest on Desktop once', async t => {
@@ -2452,13 +2466,13 @@ test('setup apply hands the local Skill of a mixed selection to Host and finishe
   const prepared = f.effects.prepared;
   const answer = await f.a.apply(request);
   assert.ok(f.effects.prepared > prepared, 'the Host scan joins shared Skill preparation');
-  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }, { key: 'settings:collaboration', outcome: 'done' }]);
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }, { key: 'settings:windowBehavior', outcome: 'done' }]);
   assert.deepEqual(answer.handledKeys, []);
   assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.continued], [1, 0, 1, 1]);
   assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
   assert.deepEqual([...new Set(f.effects.events.map(item => item.planId))], [request.planId]);
-  assert.ok(f.effects.events.some(item => item.key === 'settings:collaboration' && item.phase === 'done'));
+  assert.ok(f.effects.events.some(item => item.key === 'settings:windowBehavior' && item.phase === 'done'));
   assert.equal((await read(f.migration)).lastRun.sourceDeviceId, 'peer');
   await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
   const again = await f.a.plan();
@@ -2472,7 +2486,7 @@ test('setup apply keeps a mixed selection whole on Desktop when Host does not ac
       const f = await hostExecution(t, mode);
       const answer = await f.a.apply(await mixedSelection(f));
       assert.deepEqual(answer.results.map(item => [item.key, item.outcome]).sort(),
-        [['settings:collaboration', 'done'], ['skill:notes', 'done']]);
+        [['settings:windowBehavior', 'done'], ['skill:notes', 'done']]);
       assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.continued], [0, 1, 0]);
       assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
       assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
@@ -2480,24 +2494,93 @@ test('setup apply keeps a mixed selection whole on Desktop when Host does not ac
   }
 });
 
-test('setup apply leaves Host-owned memory settings untouched with or without a Skill', async t => {
+test('setup apply writes the selected memory settings on Host with or without a Skill', async t => {
   for (const withSkill of [true, false]) {
     await t.test(withSkill ? 'with a Skill' : 'alone', async t => {
       const f = await hostExecution(t);
       const file = path.join(f.account, 'memory-settings.json');
-      await fs.writeFile(file, JSON.stringify({ claudeCode: false }));
+      const migrated = { [LEGACY_MAKER_MIGRATION_KEY]: path.basename(f.account), claudeCode: false };
+      await fs.writeFile(file, JSON.stringify(migrated));
       f.session.value = snapshot({ skills: withSkill ? [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }] : [],
-        settings: [{ id: 'memory', values: { maker: false } }, { id: 'collaboration', values: { limit: 3 } }], transfer: 2 });
+        settings: [{ id: 'memory', values: { maker: false } }, { id: 'windowBehavior', values: { limit: 3 } }], transfer: 2 });
       const plan = await f.a.plan();
-      assert.deepEqual(plan.settings.map(item => [item.key, item.state]), [['settings:memory', 'ready'], ['settings:collaboration', 'ready']]);
-      const keys = [...(withSkill ? ['skill:notes'] : []), 'settings:memory', 'settings:collaboration'];
+      assert.deepEqual(plan.settings.map(item => [item.key, item.state]), [['settings:memory', 'ready'], ['settings:windowBehavior', 'ready']]);
+      const keys = [...(withSkill ? ['skill:notes'] : []), 'settings:memory', 'settings:windowBehavior'];
       const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
-      assert.deepEqual(answer.results.find(item => item.key === 'settings:memory'), { key: 'settings:memory', outcome: 'skipped' });
-      assert.deepEqual(answer.results.find(item => item.key === 'settings:collaboration'), { key: 'settings:collaboration', outcome: 'done' });
-      assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify({ claudeCode: false }));
-      assert.deepEqual([f.effects.host, f.effects.continued], withSkill ? [1, 1] : [0, 0]);
+      assert.deepEqual(answer.results, keys.map(key => ({ key, outcome: 'done' })));
+      assert.deepEqual(await read(file), { ...migrated, maker: false });
+      assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+      assert.deepEqual([f.effects.host, f.effects.desktopSettings, f.effects.continued], [withSkill ? 1 : 0, 0, 1]);
     });
   }
+});
+
+test('setup apply keeps memory skipped and Orca settings on Desktop when Host speaks an older handoff', async t => {
+  for (const mode of ['old-window', 'v4-host'] as const) {
+    await t.test(mode, async t => {
+      const f = await hostExecution(t, mode);
+      const file = path.join(f.account, 'memory-settings.json');
+      await fs.writeFile(file, JSON.stringify({ claudeCode: false }));
+      f.session.value = snapshot({ settings: [{ id: 'memory', values: { maker: false } },
+        { id: 'collaboration', values: { workerSoftLimit: 3, workerHardLimit: 6 } },
+        { id: 'silentStopAutoResume', values: { enabled: false } }], transfer: 2 });
+      const plan = await f.a.plan();
+      const keys = plan.settings.map(item => item.key);
+      assert.deepEqual(keys, ['settings:memory', 'settings:collaboration', 'settings:silentStopAutoResume']);
+      const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+      assert.deepEqual(answer.results.map(item => [item.key, item.outcome]).sort(), [['settings:collaboration', 'done'],
+        ['settings:memory', 'skipped'], ['settings:silentStopAutoResume', 'done']]);
+      assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify({ claudeCode: false }));
+      assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), { workerSoftLimit: 3, workerHardLimit: 6 });
+      assert.deepEqual(await read(path.join(f.profile, 'silent-stop-auto-resume-settings.json')), { enabled: false });
+      assert.deepEqual([f.effects.host, f.effects.desktopSettings, f.effects.continued], [0, 2, 0]);
+      assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
+    });
+  }
+});
+
+test('setup apply writes Orca collaboration and silent stop settings on Host into the business profile', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ settings: [{ id: 'collaboration', values: { workerSoftLimit: 3, workerHardLimit: 6 } },
+    { id: 'silentStopAutoResume', values: { enabled: false } }], transfer: 2 });
+  const plan = await f.a.plan();
+  const keys = ['settings:collaboration', 'settings:silentStopAutoResume'];
+  assert.deepEqual(plan.settings.map(item => [item.key, item.state]), keys.map(key => [key, 'ready']));
+  const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+  assert.deepEqual(answer.results, keys.map(key => ({ key, outcome: 'done' })));
+  assert.deepEqual([f.effects.desktopSettings, f.effects.continued], [0, 0]);
+  assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), { workerSoftLimit: 3, workerHardLimit: 6 });
+  assert.deepEqual(await read(path.join(f.profile, 'silent-stop-auto-resume-settings.json')), { enabled: false });
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  assert.deepEqual((await f.a.plan()).settings.map(item => item.state), ['present', 'present']);
+});
+
+test('setup apply reports a handed setting whose Host group is missing as skipped and finishes the rest', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
+    settings: [{ id: 'auxiliaryModels', values: { models: ['synthetic-model'] } },
+      { id: 'collaboration', values: { workerSoftLimit: 3, workerHardLimit: 6 } }], transfer: 2 });
+  const plan = await f.a.plan();
+  const keys = ['skill:notes', 'settings:auxiliaryModels', 'settings:collaboration'];
+  assert.deepEqual(plan.settings.map(item => [item.key, item.state]), keys.slice(1).map(key => [key, 'ready']));
+  const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+  assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }, { key: 'settings:collaboration', outcome: 'done' },
+    { key: 'settings:auxiliaryModels', outcome: 'skipped' }]);
+  assert.ok(f.installed());
+  assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), { workerSoftLimit: 3, workerHardLimit: 6 });
+  assert.deepEqual([f.effects.host, f.effects.desktopSettings, f.effects.continued], [1, 0, 0]);
+  assert.equal(sync.existsSync(path.join(f.account, 'auxiliary-preview.json')), false);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+test('setup apply reports a lone handed setting whose Host group is missing as skipped', async t => {
+  const f = await hostExecution(t);
+  f.session.value = snapshot({ settings: [{ id: 'auxiliaryModels', values: { models: ['synthetic-model'] } }], transfer: 2 });
+  const plan = await f.a.plan();
+  const answer = await f.a.apply({ planId: plan.planId, keys: ['settings:auxiliaryModels'], approvedPluginKeys: [] });
+  assert.deepEqual(answer.results, [{ key: 'settings:auxiliaryModels', outcome: 'skipped' }]);
+  assert.deepEqual([f.effects.desktopSettings, f.effects.continued], [0, 0]);
+  assert.equal(sync.existsSync(path.join(f.account, 'auxiliary-preview.json')), false);
 });
 
 test('setup preview keeps a memory settings file that became unreadable after a valid read', async t => {
@@ -2520,12 +2603,12 @@ test('setup apply installs a market or team Skill on Host after shared Skill pre
   for (const scope of ['market', 'team'] as const) {
     await t.test(scope, async t => {
       const f = await hostExecution(t, 'host', { market: true });
-      f.session.value = snapshot({ skills: [{ ...marketNotes, catalogScope: scope }], settings: [{ id: 'collaboration', values: { limit: 3 } }], transfer: 2 });
+      f.session.value = snapshot({ skills: [{ ...marketNotes, catalogScope: scope }], settings: [{ id: 'windowBehavior', values: { limit: 3 } }], transfer: 2 });
       const plan = await f.a.plan();
       assert.deepEqual(plan.skills.map(item => [item.key, item.state, item.localTransfer ?? null]), [['skill:notes', 'ready', null]]);
       const prepared = f.effects.prepared;
-      const answer = await f.a.apply({ planId: plan.planId, keys: ['skill:notes', 'settings:collaboration'], approvedPluginKeys: [] });
-      assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }, { key: 'settings:collaboration', outcome: 'done' }]);
+      const answer = await f.a.apply({ planId: plan.planId, keys: ['skill:notes', 'settings:windowBehavior'], approvedPluginKeys: [] });
+      assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' }, { key: 'settings:windowBehavior', outcome: 'done' }]);
       assert.ok(f.effects.prepared > prepared);
       assert.deepEqual(f.effects.fetched.slice(0, 2), [`/api/skills-hub/skills/notes?scope=${scope}`,
         `/api/skills-hub/skills/notes/download?version=1.0.0&scope=${scope}`]);
@@ -2544,11 +2627,11 @@ const hostOrder = { providerOrder: ['synthetic-b', 'synthetic-a'] };
 test('setup apply writes a Host-owned settings group on Host with a Skill and finishes window-owned settings on Desktop', async t => {
   const f = await hostExecution(t);
   f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
-    settings: [{ id: 'providerOrder', values: hostOrder }, { id: 'collaboration', values: { limit: 3 } }], transfer: 2 });
+    settings: [{ id: 'providerOrder', values: hostOrder }, { id: 'windowBehavior', values: { limit: 3 } }], transfer: 2 });
   const plan = await f.a.plan();
   assert.deepEqual(plan.settings.map(item => [item.key, item.state]),
-    [['settings:providerOrder', 'ready'], ['settings:collaboration', 'ready']]);
-  const keys = ['skill:notes', 'settings:providerOrder', 'settings:collaboration'];
+    [['settings:providerOrder', 'ready'], ['settings:windowBehavior', 'ready']]);
+  const keys = ['skill:notes', 'settings:providerOrder', 'settings:windowBehavior'];
   const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
   assert.deepEqual(answer.results, keys.map(key => ({ key, outcome: 'done' })));
   assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.desktopSettings, f.effects.continued], [1, 0, 0, 1]);
@@ -2557,6 +2640,47 @@ test('setup apply writes a Host-owned settings group on Host with a Skill and fi
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
   const again = await f.a.plan();
   assert.deepEqual([...again.skills, ...again.settings].map(item => item.state), ['present', 'present', 'present']);
+});
+
+test('setup apply still hands v4 settings and a Skill to a Host that only speaks v4', async t => {
+  for (const withSkill of [true, false]) {
+    await t.test(withSkill ? 'with a Skill' : 'settings only', async t => {
+      const f = await hostExecution(t, 'v4-host');
+      f.session.value = snapshot({ skills: withSkill ? [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }] : [],
+        settings: [{ id: 'providerOrder', values: hostOrder }], transfer: 2 });
+      const plan = await f.a.plan();
+      const keys = [...(withSkill ? ['skill:notes'] : []), 'settings:providerOrder'];
+      const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+      assert.deepEqual(answer.results, keys.map(key => ({ key, outcome: 'done' })));
+      assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.desktopSettings, f.effects.continued], [withSkill ? 1 : 0, 0, 0, 0]);
+      assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+      assert.equal(f.installed(), withSkill);
+      assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+    });
+  }
+});
+
+test('setup apply keeps v4 items on a v4 Host and continues the newer settings on Desktop', async t => {
+  const f = await hostExecution(t, 'v4-host');
+  const memory = path.join(f.account, 'memory-settings.json');
+  await fs.writeFile(memory, JSON.stringify({ claudeCode: false }));
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
+    settings: [{ id: 'providerOrder', values: hostOrder }, { id: 'memory', values: { maker: false } },
+      { id: 'collaboration', values: { workerSoftLimit: 3, workerHardLimit: 6 } }, { id: 'windowBehavior', values: { limit: 3 } }],
+    transfer: 2 });
+  const plan = await f.a.plan();
+  const keys = ['skill:notes', 'settings:providerOrder', 'settings:memory', 'settings:collaboration', 'settings:windowBehavior'];
+  assert.deepEqual(plan.settings.map(item => [item.key, item.state]), keys.slice(1).map(key => [key, 'ready']));
+  const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+  assert.deepEqual(answer.results.map(item => [item.key, item.outcome]).sort(), [['settings:collaboration', 'done'],
+    ['settings:memory', 'skipped'], ['settings:providerOrder', 'done'], ['settings:windowBehavior', 'done'], ['skill:notes', 'done']]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.desktopSettings, f.effects.continued], [1, 0, 1, 1]);
+  assert.ok(f.installed());
+  assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+  assert.equal(await fs.readFile(memory, 'utf8'), JSON.stringify({ claudeCode: false }));
+  assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), { workerSoftLimit: 3, workerHardLimit: 6 });
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
 });
 
 test('setup apply hands a selection of only Host-owned settings to Host without a Desktop continuation', async t => {
@@ -2576,13 +2700,13 @@ test('setup apply skips a Host-owned setting that a stale window preview offered
   assert.equal(await providerOrderPortableSettings.applyPatch(() => hostOrder), true);
   f.effects.staleView = () => ({});
   f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
-    settings: [{ id: 'providerOrder', values: hostOrder }, { id: 'collaboration', values: { limit: 3 } }], transfer: 2 });
+    settings: [{ id: 'providerOrder', values: hostOrder }, { id: 'windowBehavior', values: { limit: 3 } }], transfer: 2 });
   const plan = await f.a.plan();
   assert.deepEqual(plan.settings.map(item => item.state), ['ready', 'ready']);
   const answer = await f.a.apply({ planId: plan.planId,
-    keys: ['skill:notes', 'settings:providerOrder', 'settings:collaboration'], approvedPluginKeys: [] });
+    keys: ['skill:notes', 'settings:providerOrder', 'settings:windowBehavior'], approvedPluginKeys: [] });
   assert.deepEqual(answer.results, [{ key: 'skill:notes', outcome: 'done' },
-    { key: 'settings:providerOrder', outcome: 'skipped' }, { key: 'settings:collaboration', outcome: 'done' }]);
+    { key: 'settings:providerOrder', outcome: 'skipped' }, { key: 'settings:windowBehavior', outcome: 'done' }]);
   assert.deepEqual([f.effects.host, f.effects.desktopSettings, f.effects.continued], [1, 0, 1]);
   assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
   assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
@@ -2692,9 +2816,9 @@ test('setup apply keeps the Host result and reports the rest as failed when Desk
   const request = await mixedSelection(f);
   const answer = await f.a.apply(request);
   assert.deepEqual(answer.results.map(item => [item.key, item.outcome]),
-    [['skill:notes', 'done'], ['settings:collaboration', 'failed']]);
+    [['skill:notes', 'done'], ['settings:windowBehavior', 'failed']]);
   assert.ok(answer.results[1].code);
-  assert.deepEqual(answer.handledKeys, ['settings:collaboration']);
+  assert.deepEqual(answer.handledKeys, ['settings:windowBehavior']);
   assert.deepEqual(f.openSettings().readStrict(), { limit: 1 });
   assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.continued], [1, 0, 1]);
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
@@ -2704,8 +2828,8 @@ test('setup apply keeps the Host result and reports the rest as failed when Desk
   const later = await f.window(2);
   const plan = await later.plan();
   assert.deepEqual([plan.skills.map(item => item.state), plan.settings.map(item => item.state)], [['present'], ['ready']]);
-  const retry = await later.apply({ planId: plan.planId, keys: ['settings:collaboration'], approvedPluginKeys: [] });
-  assert.deepEqual(retry.results, [{ key: 'settings:collaboration', outcome: 'done' }]);
+  const retry = await later.apply({ planId: plan.planId, keys: ['settings:windowBehavior'], approvedPluginKeys: [] });
+  assert.deepEqual(retry.results, [{ key: 'settings:windowBehavior', outcome: 'done' }]);
   assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
   assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.archives, f.effects.continued], [1, 0, 1, 1]);
 });
@@ -3243,7 +3367,7 @@ test('setup profile writers hand back to Desktop only for shortcuts after Host m
 
 async function mixedProfilePlan(f: Awaited<ReturnType<typeof hostExecution>>) {
   const settings = [{ id: 'providerOrder', values: hostOrder }, ...profileGroups, ...browserGroup,
-    { id: 'collaboration', values: { limit: 3 } }];
+    { id: 'windowBehavior', values: { limit: 3 } }];
   f.session.value = snapshot({ skills: [marketNotes], settings, transfer: 2 });
   const plan = await f.a.plan();
   const keys = ['skill:notes', ...settings.map(item => 'settings:' + item.id)];
@@ -3302,3 +3426,21 @@ test('setup profile writers never replay a mixed v4 Host offer after losing the 
   assert.deepEqual(f.openSettings().readStrict(), { limit: 1 });
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
 });
+
+for (const mode of ['v4-host', 'v5-host', 'host'] as const) {
+  test('setup profile writers preserve each generation in a combined request on ' + mode, async t => {
+    const f = await hostExecution(t, mode);
+    const groups = [{ id: 'providerOrder', values: hostOrder },
+      { id: 'collaboration', values: { workerSoftLimit: 3, workerHardLimit: 6 } }, ...profileGroups];
+    const result = await applyProfileGroups(f, groups);
+    assert.deepEqual(result.results.map(item => [item.key, item.outcome]).sort(), groups.map(group =>
+      ['settings:' + group.id, mode === 'host' || ['providerOrder', 'collaboration'].includes(group.id) ? 'done' : 'skipped']).sort());
+    assert.deepEqual([f.effects.desktopSettings, f.effects.continued], mode === 'v4-host' ? [1, 1] : [0, 0]);
+    assert.deepEqual(await read(path.join(f.account, 'provider-order-prefs.json')), hostOrder);
+    assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), { workerSoftLimit: 3, workerHardLimit: 6 });
+    for (const name of ['appearance', 'lsp-mode']) {
+      assert.equal(sync.existsSync(path.join(f.profile, name + '-settings.json')), mode === 'host');
+    }
+    assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  });
+}

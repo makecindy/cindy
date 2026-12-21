@@ -321,6 +321,7 @@ import {
   getSessionTextSnapshot,
   onInteractionMessage,
   onInteractionResolved,
+  reconcileAsyncQuestionNotPending,
   onThinkingEvent,
   getSessionThinkingSnapshots,
   clearSessionThinkingSnapshots,
@@ -5400,6 +5401,47 @@ it('persists empty ask_user closes as cancelled and saves skippedKeys and answer
     displayName: 'Fico',
     memberId: 'm2',
   });
+});
+
+it('converges a stale async ask_user row after a not_pending result', async () => {
+  const request = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-not-pending',
+    delivery: 'async' as const,
+    questions: [{ question: 'Still needed?' }],
+  };
+  const persistId = onInteractionMessage(SESSION, request);
+  expect(persistId).toBeTruthy();
+
+  reconcileAsyncQuestionNotPending(SESSION, request.requestId);
+  await drainPersistQueue();
+
+  const raw = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === persistId)?.[2];
+  const payload = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+  expect(payload.status).toBe('cancelled');
+  expect(payload.answers).toEqual({});
+});
+
+it('keeps an answered async ask_user row authoritative after a not_pending result', async () => {
+  const request = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-answered-before-not-pending',
+    delivery: 'async' as const,
+    questions: [{ question: 'Which scope?' }],
+  };
+  const persistId = onInteractionMessage(SESSION, request);
+  expect(persistId).toBeTruthy();
+
+  onInteractionResolved(SESSION, persistId, 'ask_user_question', request, {
+    answers: { 'Which scope?': 'read-only' },
+  });
+  reconcileAsyncQuestionNotPending(SESSION, request.requestId);
+  await drainPersistQueue();
+
+  const raw = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === persistId)?.[2];
+  const payload = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Record<string, unknown>;
+  expect(payload.status).toBe('answered');
+  expect(payload.answers).toEqual({ 'Which scope?': 'read-only' });
 });
 
 const { withAccountMessageEditAdmission } = await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');

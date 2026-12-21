@@ -789,21 +789,30 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     ]);
     const keys = request.keys.filter((key) => hosted.has(key));
     if (!keys.length) return null;
-    const restKeys = request.keys.filter((key) => !hosted.has(key));
-    if (setupTransferKeys(stored.plan, new Set(restKeys)).length) return null;
-    const rest = restKeys.length ? {
-      planId: request.planId, keys: restKeys,
+    const restOf = (restKeys: readonly string[]) => restKeys.length ? {
+      planId: request.planId, keys: [...restKeys],
       approvedPluginKeys: request.approvedPluginKeys.filter((key) => restKeys.includes(key)),
     } : null;
+    const restKeys = request.keys.filter((key) => !hosted.has(key));
+    if (setupTransferKeys(stored.plan, new Set(restKeys)).length) return null;
+    let rest = restOf(restKeys);
     stored.scope?.assertCurrent();
     stored.applying = true;
     let settled = false;
+    const hostRequest = {
+      planId: request.planId, deviceId: stored.plan.source.deviceId, name: stored.plan.source.name,
+      snapshot: structuredClone(stored.snapshot), keys, continues: rest !== null,
+    };
     return {
-      request: {
-        planId: request.planId, deviceId: stored.plan.source.deviceId, name: stored.plan.source.name,
-        snapshot: structuredClone(stored.snapshot), keys, continues: rest !== null,
+      request: hostRequest,
+      get rest() { return rest; },
+      deferToDesktop(moved: readonly string[]) {
+        if (settled || !moved.length || moved.some((key) => !hostRequest.keys.includes(key)) ||
+            moved.length >= hostRequest.keys.length) setupError('SETUP_PLAN_EXPIRED', 'Migration plan expired');
+        hostRequest.keys = hostRequest.keys.filter((key) => !moved.includes(key));
+        rest = restOf(request.keys.filter((key) => !hostRequest.keys.includes(key)));
+        hostRequest.continues = true;
       },
-      rest,
       check() {
         requireCurrent(owner, stored.scope?.assertCurrent);
         if (settled || plans.get(request.planId) !== stored || stored.expiresAt <= deps.now()) {

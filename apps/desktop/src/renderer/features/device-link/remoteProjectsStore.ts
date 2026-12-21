@@ -26,6 +26,7 @@ import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSi
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
 import { clearCachedMessages } from './mirrorCacheClient';
 import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
+import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import {
   completePendingRemoteCreation,
   retainFailedRemoteCreation,
@@ -1237,6 +1238,9 @@ const actions = {
       detailPatchEpoch.set(detailKey, detailPatchEpoch.get(detailKey)! + 1);
     }
     const deleted = patch.status === 'deleted';
+    if (patch.status === 'archived' || deleted) {
+      removeRemoteSessionActivityEntry(sessionId, deviceId);
+    }
     if (deleted) clearCachedMessages(deviceId, sessionId);
     if (deleted) {
       if (creationPreviews.get(sessionId)?.row.deviceLinkDeviceId === deviceId) {

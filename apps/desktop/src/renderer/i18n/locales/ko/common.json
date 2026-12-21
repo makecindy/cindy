@@ -14053,6 +14053,7 @@
         "cancel": "취소",
         "dismissFailed": "닫기",
         "scheduledToast": "다음 Cindy 재시작 시 이동하도록 예약했습니다",
+        "restartRefused": "이번에는 Cindy를 다시 시작하지 못했습니다. 이동 예약은 그대로입니다. 잠시 후 다시 시작해 보세요",
         "cancelledToast": "워크스페이스 이동이 취소되었습니다",
         "previewTitle": "워크스페이스 이동 준비 완료",
         "previewSummary": "파일 크기: {{size}}",
@@ -17833,7 +17834,10 @@
         "customTitle": "이 모델을 사용하기 전에",
         "customHint": "사용 전에 신청해야 합니다. 클릭하여 자세한 내용을 확인하세요.",
         "provider": "제공자: {{provider}}",
-        "destination": "{{domain}} 열기"
+        "destination": "{{domain}} 열기",
+        "pluginPreparation": "이용 자격이 확인되면 Cindy가 필요한 플러그인을 준비합니다. 처음 사용할 때는 도구를 다운로드하고 로그인해야 할 수 있습니다.",
+        "pluginPreparationMixed": "이용 자격이 확인된 뒤 연결된 플러그인을 사용하면 Cindy가 플러그인을 준비합니다. 처음 사용할 때는 도구를 다운로드하고 로그인해야 할 수 있습니다.",
+        "pluginSettingsLocked": "이용 자격을 얻은 뒤 연결된 플러그인을 설정할 수 있습니다."
       },
       "hidden": "숨김",
       "modelListAria": "모델 목록",

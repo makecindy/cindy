@@ -127,6 +127,7 @@ import { docThumbSnippetType, iconSize, iconStroke, radius, spacing, typeScale }
 
 const GRID_COLUMNS = 3;
 const NOTICE_DISMISS_MS = 2500;
+const REVALIDATE_MIN_INTERVAL_MS = 10_000;
 const SEARCH_FILES_CAP = 20000;
 
 export default function RemoteFileBrowserScreen() {
@@ -222,6 +223,7 @@ function RemoteFileBrowserContent() {
   const showConnectionBanner = useShowConnectionBanner(status, bannerError, connectionIssue, deviceUnresponsive);
 
   const loadSeqRef = useRef(0);
+  const lastLoadStartedAtRef = useRef(0);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sortModeRef = useRef(sortMode);
@@ -291,6 +293,7 @@ function RemoteFileBrowserContent() {
   const loadDirectory = useCallback(async (opts?: { refreshing?: boolean }) => {
     if (!deviceId || !workdir) return;
     const seq = ++loadSeqRef.current;
+    lastLoadStartedAtRef.current = Date.now();
     const hasCached = rawEntriesRef.current.length > 0;
     if (opts?.refreshing) setRefreshing(true);
     else if (!hasCached) setLoading(true);
@@ -738,6 +741,12 @@ function RemoteFileBrowserContent() {
       const owner = `files-watch:${sessionId}:${relPath}`;
       const topics = [fsWatchTopic(workdir), `session:${sessionId}`];
       void subscribe(owner, deviceId, topics).catch(() => undefined);
+      if (
+        rawEntriesRef.current.length > 0
+        && Date.now() - lastLoadStartedAtRef.current > REVALIDATE_MIN_INTERVAL_MS
+      ) {
+        void loadDirectory();
+      }
       const off = onFileBrowserWatchEvent((event) => {
         if (event.workdir !== workdir) return;
         if (watchReloadTimerRef.current) clearTimeout(watchReloadTimerRef.current);

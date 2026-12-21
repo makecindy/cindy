@@ -17,7 +17,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 import { runSetupHostExecution } from '../agent/wave4/setupHostExecutionCore.js';
 import { createSetupMarketSkillInstall, type SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
-import { hostSetupSettingsGroups, type SetupProfileServices } from './setup-settings-groups.js';
+import { hostSetupProfileSettingsGroups, hostSetupSettingsGroups, type SetupOwnerExecution, type SetupProfileServices } from './setup-settings-groups.js';
 import { hostSetupSkillNetwork } from './setup-skill-network.js';
 import type { SetupHostExecutor, SetupLink } from '../agent/wave4/setupMigrationCore.js';
 import type { SharedWiringServices } from './wiring/services.js';
@@ -32,7 +32,8 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   return {
     platform: process.platform,
     network,
-    settingsGroups: (ports, source, writer) => hostSetupSettingsGroups(s, ports, source, writer),
+    settingsGroups: (ports, source, writer) => [...hostSetupSettingsGroups(s, ports, source, writer),
+      ...hostSetupProfileSettingsGroups(s.profileDir, s.hostLog)],
     userDataDir: getUserDataDir,
     setSkillEnabled: setCindySkillEnabled,
     async scanSkills() {
@@ -59,6 +60,7 @@ export interface SetupHostExecutionSources {
   scanSkills(): Promise<readonly Skill[]>;
   network?: SetupSkillNetwork;
   settingsGroups(ports: Parameters<SetupHostExecutor>[0], source: Parameters<SetupHostExecutor>[1], writer: () => void): readonly SetupSettingsGroup[];
+  ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];
   setSkillEnabled: typeof setCindySkillEnabled;
   identity(): { userId: string | null; dataOwnerId: string | null };
   changed(): void;
@@ -105,7 +107,8 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
         marketNames: async () => new Set(), localSkills: setupLocalSkillState(() => list()),
         mcpIds: async () => new Set(), providerIds: async () => new Set(), builtinTools: async () => new Map(),
         access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: () => new Set(),
-        sshHostIds: async () => new Set(), settingsGroups: sources.settingsGroups(ports, source, writer),
+        sshHostIds: async () => new Set(), settingsGroups: [...sources.settingsGroups(ports, source, writer),
+          ...sources.ownerSettingsGroups?.({ root: ports.root, owner, admission: ports.admission, writer }) ?? []],
         readState: () => store.readStrict(), writeState: unsupported,
         updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value), {
           assertWritable: () => { ports.admission(); writer(); check(); }, preserveDefaults: true, publishLocked,

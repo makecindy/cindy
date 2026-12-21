@@ -4,7 +4,7 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 5;
+export const SETUP_HOST_EXECUTION_VERSION = 6;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
 
@@ -18,7 +18,10 @@ export const SETUP_HOST_SETTINGS_GROUPS = [
   'subagentModels',
 ] as const;
 
+export const SETUP_HOST_V5_SETTINGS_GROUPS = ['auxiliaryModels', 'collaboration', 'memory', 'silentStopAutoResume'] as const;
+
 const HOST_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_SETTINGS_GROUPS.map(id => `settings:${id}`));
+const HOST_V5_SETTINGS_KEYS: ReadonlySet<string> = new Set(SETUP_HOST_V5_SETTINGS_GROUPS.map(id => `settings:${id}`));
 
 export function isSetupHostSkill(item: { state: string; localTransfer?: true },
   version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
@@ -26,7 +29,8 @@ export function isSetupHostSkill(item: { state: string; localTransfer?: true },
 }
 
 export function isSetupHostSettingsKey(key: string, version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
-  return version >= (PROFILE_WRITER_KEYS.has(key) ? 5 : 4) && HOST_SETTINGS_KEYS.has(key);
+  if (PROFILE_WRITER_KEYS.has(key)) return version >= 6;
+  return (version >= 4 && HOST_SETTINGS_KEYS.has(key)) || (version >= 5 && HOST_V5_SETTINGS_KEYS.has(key));
 }
 
 export function isSetupHostSettings(item: { key: string; state: string },
@@ -35,7 +39,7 @@ export function isSetupHostSettings(item: { key: string; state: string },
 }
 
 export function isSetupHostExecutionKey(key: unknown): key is string {
-  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key));
+  return typeof key === 'string' && (key.startsWith('skill:') || HOST_SETTINGS_KEYS.has(key) || HOST_V5_SETTINGS_KEYS.has(key));
 }
 
 export type SetupHostExecutionRequest = {
@@ -59,6 +63,7 @@ export function createSetupWindowHandoff(input: {
   fence: Pick<ReturnType<typeof createSetupApplyFence>, 'seal'>;
   binding: SetupWriterBinding;
   request: SetupHostExecutionRequest;
+  deferToDesktop(keys: readonly string[]): void;
   current(): void;
   sameRoot(root: unknown, profile: unknown): void;
   progress(progress: SetupMigrationProgress): void;
@@ -76,19 +81,22 @@ export function createSetupWindowHandoff(input: {
   };
   return {
     get results() { return finished; },
-    get skipped() { return version === 4 ? profileKeys : []; },
+    get skipped() { return version !== undefined && version < 6 ? profileKeys : []; },
     get offer() { return offer; },
     async answer(op: Op): Promise<unknown> {
       input.current();
       switch (op.action) {
         case 'capabilities': {
           if (version !== undefined) expired();
-          const mixed = profileKeys.length > 0 && profileKeys.length < request.keys.length;
           const maximum = typeof op.maxVersion === 'number' ? op.maxVersion : 4;
-          if (mixed && maximum < SETUP_HOST_EXECUTION_VERSION) {
-            keys = request.keys.filter(key => !PROFILE_WRITER_KEYS.has(key));
+          const supported = request.keys.some(key => key.startsWith('skill:') || isSetupHostSettingsKey(key, maximum));
+          if (supported && maximum < 5) {
+            const deferred = request.keys.filter(key => HOST_V5_SETTINGS_KEYS.has(key));
+            if (deferred.length) input.deferToDesktop(deferred);
           }
-          version = keys.some(key => PROFILE_WRITER_KEYS.has(key)) ? SETUP_HOST_EXECUTION_VERSION : 4;
+          keys = supported && maximum < 6 ? request.keys.filter(key => !PROFILE_WRITER_KEYS.has(key)) : request.keys;
+          version = keys.some(key => PROFILE_WRITER_KEYS.has(key)) ? SETUP_HOST_EXECUTION_VERSION
+            : keys.some(key => HOST_V5_SETTINGS_KEYS.has(key)) ? 5 : 4;
           return { setupHostExecution: version };
         }
         case 'handoff': {

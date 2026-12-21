@@ -102,7 +102,7 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
     const inflight = new Set<Promise<unknown>>();
     const root = native.executionRoot!();
     const handoff = createSetupWindowHandoff({
-      fence, request,
+      fence, request, deferToDesktop: keys => reserved.deferToDesktop(keys),
       binding: { owner: dataOwner, profile: root, instance: port.instance, document: document.id },
       current: () => { if (!open) expired(); verify(); },
       sameRoot(hostRoot, hostProfile) {
