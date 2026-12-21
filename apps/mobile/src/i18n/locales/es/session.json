@@ -802,6 +802,7 @@
     "dismissNotice": "Cerrar aviso",
     "ignore": "Ignorar",
     "executionResultUnavailable": "No se puede recuperar el resultado de la ejecución. La continuación automática se ha detenido. Pide al asistente que verifique el resultado de la ejecución existente.",
+    "worktreeReservationConflict": "Otros archivos o carpetas impidieron el cambio de versión. Se conservó todo. Solo si este espacio de trabajo sigue pendiente de preparación, revisa también los elementos ocultos en el equipo que ejecuta la tarea. Deja .git en su sitio, mueve solo los elementos adicionales confirmados y reintenta.",
     "unexecutedToolMarkup": "El modelo escribió una llamada a una herramienta como texto. No se pudo confirmar la ejecución, por lo que este turno no se completó.",
     "codexReconnectStalled": "No se pudo restablecer la conexión con el modelo en 2 minutos.",
     "reconnectAutoResumeDisabled": "La continuación automática está desactivada.",

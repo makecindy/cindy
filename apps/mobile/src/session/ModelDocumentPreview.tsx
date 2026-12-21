@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { File } from "expo-file-system";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
+import { useWebViewLifetime } from "@/session/useWebViewLifetime";
 import { RotateCcw } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
@@ -29,6 +30,12 @@ export function ModelDocumentPreview({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [ready, setReady] = useState(false);
+  const renderer = useWebViewLifetime(data ? uri : null, retry);
+  const fail = () => {
+    if (!renderer.finish()) return;
+    setFailed(true);
+    setData(null);
+  };
   useEffect(() => {
     let canceled = false;
     setData(null);
@@ -66,6 +73,7 @@ export function ModelDocumentPreview({
     <View style={{ flex: 1, backgroundColor: colors.surface }}>
       {html && !failed ? (
         <WebView
+          key={`${uri}:${retry}`}
           ref={web}
           source={{ html }}
           originWhitelist={["about:*"]}
@@ -73,10 +81,12 @@ export function ModelDocumentPreview({
             request.url === "about:blank"
           }
           onMessage={(event) => {
+            if (!renderer.isCurrent()) return;
             if (event.nativeEvent.data === "ready") setReady(true);
-            if (event.nativeEvent.data === "error") setFailed(true);
+            if (event.nativeEvent.data === "error") fail();
           }}
-          onError={() => setFailed(true)}
+          onError={fail}
+          onRenderProcessGone={fail}
           onContentProcessDidTerminate={() => setFailed(true)}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}

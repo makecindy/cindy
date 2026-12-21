@@ -123,6 +123,8 @@ Desktop BYOK 任务复用 `hostModelRouting` 会话契约：只有安装回执�
 
 企业 BYOK 目录 v3 可选能力 `byok_plugin_engines` 使用现有 `X-Cindy-Model-Capabilities` 请求头。服务端在 v3 响应顶层以 `capabilities: ["byok_plugin_engines"]` 确认能力，声明并收到确认的客户端接收供应商 `pluginEngine: { market: "organization", pluginId, ghostId, name }` 和模型 `pluginEngine: { wireProtocol: "anthropic-messages" }`。模型可仅有插件引擎，此时 `agents: []`，不伪造内置引擎路由；未协商时保留原解析规则。能力集合随目录缓存保存，能力变化不做同 revision 内容比较。缓存不能授予本次运行的绑定授权；请求失败或旧服务端返回未确认能力的目录时，仍可保留本次运行最后一次确认的绑定。旧响应照常更新普通模型，但不能授予新绑定或判定解绑。同一供应商的连接换代不撤销绑定；如果旧响应明确给出的模型 nativeApi 与已确认的 wireProtocol 不同，则在本次运行中按供应商与模型暂停该插件路由；后续未确认的目录即使显示格式匹配、没有给出格式或省略了模型，也不会解除暂停。重新收到确认能力且通过校验的目录时再判断；切换账号清除暂停记录。模型行手动重试或审阅安装会先刷新目录；没有取到确认时只提示稍后再试，不开始安装。已经关联的成员安装不能借未知状态恢复到不限供应商。账号切换时绑定授权失效。绑定要求当前企业市场、ghostId 和已核实的 pluginId 交付身份；规范 ID 对应市场区域别名时，以按规范 ID 请求返回的实际交付 ID 写入账本和维护路径，另记规范绑定 ID。非法绑定或模型插件字段暂停授权而不解释为解绑，未协商或未成功取得实时目录同样不触发卸载；管理员授权不写入成员批准回执。绑定安装复用市场下载与账本，按 ID 取详情，不依赖市场可见列表或默认安装开关。后续维护使用账本内 pluginId 经 `POST /api/plugins/resolve?usage=none` 获取版本摘要与下架通知，复用现有空闲静默升级与下架卸载流程。绑定安装由供应商管理，解绑先撤权再卸载；此前已有的成员安装不接管，解绑后仅按独立成员批准恢复旧行为。
 
+企业 BYOK 目录 v3 可通过同一请求头单独声明 `byok_upstream_guide_copy`。响应顶层回显客户端已声明的支持能力，空目录也可回显。仅在双方确认且供应商带原有 `upstreamAccess` 时读取同级可选对象 `upstreamGuide: { hint?, description? }`。客户端归一化换行并去除首尾空白，按 Unicode 码点分别限制为 100 和 500 字符，拒绝非法代理项、控制字符和双向控制符，正文允许 LF。非法文案只丢对应字段。原锁对象字段保持不变，旧客户端和 Host 可读取带新字段的本机加密快照。未确认文案能力的目录不继承此前文案，包括保留旧插件绑定时。插件授权仍单独以 `byok_plugin_engines` 为准。文案仅在本机桌面展示为纯文本，设备连接和供应商分享目录剔除该字段。
+
 BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改写为当次授权模型；真凭证只在 Main 向受信任 HTTPS 上游注入，不跟随重定向。保留 BYOK 专有 `byok_relay_*` 错误码和错误脱敏规则。不新增 ACP、Device Link 通道或发送失败码；启动时撤权的消息沿用「未发送」，只有手动重试才重新校验。同账号远程操作及共享访客输入仍以执行电脑当前账号复核授权和归属用量；第一版不支持 Node Host 上的 BYOK、跨电脑执行或通过供应商分享借用。`models.byokPluginRelay` 只说明宿主支持企业 BYOK，不表示某条路由可用。
 
 
@@ -269,6 +271,16 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ### 本机 SSH 密钥生成与加载
 
 `maker:remote-ssh:generate-key` 与 `maker:remote-ssh:add-key-to-agent` 在客户端模式下由 Desktop 原窗口执行，Host 只签发操作标识。Desktop 依次发送 `offer`、`begin`、`settle`：`begin` 在原生写入前核对当前账号、写者租约和 hold 代次，`settle` 结清这次操作。渲染端的调用和返回保持不变，也不能传入步骤参数。同一个标识只能开始一次、结清一次。回执丢失时 Desktop 报告结果未知，不会重做。旧 Desktop 维持原状：客户端模式下这两项不可用，独立模式照旧在本地执行。Host 不提供这两条通道时，新 Desktop 直接拒绝，不改由本地写入。口令、选定的文件和 SSH agent 都留在 Desktop，不发给 Host。
+
+### 本机 SSH 主机增删改
+
+`maker:remote-ssh:add`、`maker:remote-ssh:update` 与 `maker:remote-ssh:remove` 在客户端模式下由 Host 写入 `~/.ssh/config`、Cindy 受管配置和主机偏好，入参与返回沿用 Desktop 原通道。Desktop 与 Host 写 `~/.ssh` 时都持有同一把 `~/.cindy/.locks/ssh-directory-writer.lock`：Desktop 增删改主机、钉选和改名设备主机都在锁内完成；Host 拿不到锁时返回 `SSH_CONFIG_CONCURRENT_MODIFICATION`，不做部分写入，同一 profile 上有存活的独立 Desktop 时拒绝写入。只有带发布版本和提交的打包版 Host 开放这三条通道：打包版 Host 只接受同一发布的 Desktop 附着，附着的 Desktop 一定按这把锁写入，并登记在 `host-client-singleton` 下。开发版或未打包的 Host 返回 `UNSUPPORTED_CAPABILITY`，与此前客户端模式下的不可用一致。未附着的旧 Desktop 或使用其他 profile 根的 Desktop 不持这把锁，仍可能与 Host 并发写 `~/.ssh`。
+
+### 设备主机读取与 Codex 登录同步
+
+`ssh-device-hosts:request` 仍由 Desktop 的设备钉选控制器处理，入参与返回不变。`read` 与 `restore` 在 `~/.cindy/.locks/ssh-directory-writer.lock` 内执行，与 Host 写 `~/.ssh` 互斥：锁被占用超过 12 秒时返回 `SSH_CONFIG_CONCURRENT_MODIFICATION`，无法创建锁时返回 `SSH_CONFIG_IO_FAILED`，两种情况都不读写设备记录。
+
+`maker:remote-ssh:sync-codex-auth` 在客户端模式下由 Host 执行：读取本机 Codex 登录，经原 SSH 连接写入远端。推送前复核 hold、owner 和原窗口；推送发出后的回包按已提交写入交付。远程主机上有进行中的轮次时，Host 不中断它，返回 `daemonRestart: { ok: true, deferred: true }`，轮次结束后再重启远端 Codex 服务；没有轮次时立即重启。尚未开始的重复重启合并为一次。`deferred` 是新增的可选字段，界面据此提示「将在当前任务结束后生效」，不认识它的旧界面按「已同步」提示。Desktop 本地通道仍立即重启，不返回该字段。Host 尚未接管 SSH 运行时时返回 `UNSUPPORTED_CAPABILITY`。
 
 ## 远程插件预览的同源跳转
 

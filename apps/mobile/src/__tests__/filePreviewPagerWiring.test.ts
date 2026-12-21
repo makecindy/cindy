@@ -35,7 +35,7 @@ describe('remote file preview pager wiring', () => {
 
   it('exposes source readiness only on the visible loaded text page', () => {
     const textPage = source.slice(source.indexOf('function TextPreviewPage('), source.indexOf('function ImagePreviewPage('));
-    const sourceList = textPage.match(/<TextDocumentPreview\s[\s\S]*?text=\{state.lines.join\("\\n"\)\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
+    const sourceList = textPage.match(/<TextDocumentPreview\s[\s\S]*?text=\{previewText\}[\s\S]*?lines=\{state\.lines\}[\s\S]*?testID=\{visible \? 'filePreview.sourceReady' : undefined\}/);
     expect(sourceList).not.toBeNull();
     const loadingBranch = textPage.indexOf("state.status === 'loading' ? (");
     const unavailableBranch = textPage.indexOf("state.status === 'unavailable' ? (");
@@ -261,7 +261,7 @@ describe('导航门:只放行同文档锚点与首份文档加载(review P1)', (
   });
 
   it('闩由 onLoadEnd 合上,换 html 时重置(渲染期比对,不用弱 key)', () => {
-    expect(source_reader).toContain('onLoadEnd={() => { documentSettledRef.current = true; }}');
+    expect(source_reader).toContain('onLoadEnd={() => { if (renderer.isCurrent()) documentSettledRef.current = true; }}');
     expect(source_reader).toContain('lastHtmlRef.current !== guardedHtml');
     expect(source_reader).toContain('documentSettledRef.current = false');
     expect(source_reader).not.toContain('key={guardedHtml.length}');

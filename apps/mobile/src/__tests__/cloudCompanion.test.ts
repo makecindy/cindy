@@ -117,6 +117,21 @@ describe('cloud companion rows', () => {
       `![mine](cindy-media://blobs/${hash}.png)`,
     ]);
   });
+  it('orders tied cloud messages beyond safe integers after replacing duplicate IDs, without mutating the source', () => {
+    const base = { authorId: id(1), author: { kind: 'bot', name: '' }, createdAt: '2026-10-13T00:00:00Z', deleted: false, threadRootId: null };
+    const entry = (n: number, seq: string, text: string): ChatMessage => ({
+      ...base, id: id(n), seq, content: [{ type: 'text', text }],
+    });
+    const messages = [
+      entry(1, '9007199254740993', 'older copy'),
+      entry(2, '9007199254740992', 'first'),
+      entry(1, '9007199254740993', 'updated'),
+      entry(3, '9007199254740994', 'removed'),
+      { ...entry(3, '9007199254740994', 'removed'), deleted: true },
+    ].map(message => Object.freeze(message));
+    expect(cloudCompanionMessages(Object.freeze(messages), id(1)).map(item => item.text)).toEqual(['first', 'updated']);
+  });
+
   it('orders by message time, so older history uploaded later still appears first', () => {
     const at = (n: number, time: string): ChatMessage => ({ id: id(n), seq: String(n), authorId: id(9), author: { kind: 'human', name: '' },
       createdAt: time, deleted: false, threadRootId: null, content: [{ type: 'text', text: `m${n}` }] });

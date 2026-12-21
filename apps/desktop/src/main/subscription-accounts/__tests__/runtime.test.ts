@@ -395,6 +395,7 @@ import {
   resetRoutedTaskSubscriptionAccount,
   validateRoutedSubscriptionAccount,
   acquireSubscriptionAccount,
+  codexSubscriptionAccountForHistoryHome,
   codexPoolResetAccountGone,
   codexResetProviderIdForAccount,
   hasUnavailableSubscriptionPoolAccount,
@@ -2133,6 +2134,22 @@ it('finishes account removal when clearing its custom name fails', async () => {
 });
 
 describe('read-only subscription usage', () => {
+  it('keeps catalog, cooling and usage reads available while provider writes are frozen', async () => {
+    h.pools.anthropic = { strategy: 'rotate', accounts: [account('default')] };
+    h.pools.openai = { strategy: 'rotate', accounts: [account('default')] };
+    const { freezeDesktopProviders, runDesktopProviderWork } = await import('../../provider-group/writeBarrierCore.js');
+    const freeze = freezeDesktopProviders();
+    try {
+      expect(() => isSubscriptionPoolAccountCooling('anthropic', 'default')).not.toThrow();
+      expect(() => readSubscriptionPoolCodexModels('openai')).not.toThrow();
+      expect(() => readSubscriptionPoolClaudeModels('anthropic')).not.toThrow();
+      await expect(readSubscriptionPoolResetAt('anthropic', { agentKind: 'claude-code' })).resolves.toSatisfy(value => value === null || typeof value === 'number');
+      await expect(runDesktopProviderWork(async () => 'write')).rejects.toThrow(/Provider writer not drained/);
+    } finally {
+      freeze.resume();
+    }
+  });
+
   it.each(['anthropic', 'openai'] as const)('projects each %s account without native identity or secret fields', async provider => {
     h.pools[provider] = { strategy: 'rotate', accounts: [account('default'), account('second')] };
     h.read.mockImplementation(async (_kind: string, directory: string) => ({ authenticated: true,
@@ -8452,6 +8469,10 @@ describe('native account assignment on the executing computer', () => {
       const profiles: Array<string | undefined> = [];
       for (const sessionId of ['implicit-a', 'implicit-b']) {
         const handle = await agent.startSession({ ...options, sessionId });
+        if (kind === 'claude-code') {
+          expect(start.mock.calls.at(-1)![0].providerId).toBeUndefined();
+          expect(getSessionSubscriptionAccount(sessionId)?.contextProviderId).toBe('anthropic');
+        }
         profiles.push(start.mock.calls.at(-1)![0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir);
         await handle.close();
       }
@@ -8848,6 +8869,36 @@ describe('unbound Codex history account recovery', () => {
     };
     return { row, deps };
   }
+  it.each(['multiple', 'private', 'disconnected', 'mixed', 'moved'] as const)(
+    'does not infer an active default from Cindy history for a %s pool', mode => {
+      h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+      if (mode === 'multiple') h.pools.openai.accounts.push(account('second'));
+      if (mode === 'private') h.shared = false;
+      if (mode === 'disconnected') h.pools.openai.disconnected = true;
+      if (mode === 'mixed') h.apiMembers = [{ ...account('key'), connectionId: 'api', providerId: 'openai' }];
+      if (mode === 'moved') h.placement = { 'openai:default': 'other' };
+      expect(codexSubscriptionAccountForHistoryHome(h.codexHome, 'old-task')).toBeUndefined();
+    });
+  it('resumes unbound Cindy home history through the sole shared OpenAI profile', async () => {
+    const { row, deps } = fixture();
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    deps.resolveCodexHistoryHome.mockResolvedValue(h.codexHome);
+    const start = vi.fn(async (_opts: StartSessionOptions) => ({ id: 'legacy', close: async () => {} }));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent,
+      { getState: h.legacyRead, resolveCodexHistoryHome: deps.resolveCodexHistoryHome });
+    const handle = await agent.startSession({
+      sessionId: 'old-task', providerId: 'openai', model: row.model, resumeSessionId: 'legacy',
+    } as StartSessionOptions);
+    try {
+      const [options] = start.mock.calls[0];
+      expect(options.resumeSessionId).toBe('legacy');
+      expect(options[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/default');
+      expect(h.bindings.get('task:old-task')?.accountId).toBe('default');
+      expect(h.bindings.get('native:legacy')?.accountId).toBe('default');
+    } finally {
+      await handle.close();
+    }
+  });
   it.each(['removed', 'paused'] as const)('rebuilds Cindy home history when the system account is %s', async state => {
     const { row, deps } = fixture();
     deps.resolveCodexHistoryHome.mockResolvedValue(h.codexHome);

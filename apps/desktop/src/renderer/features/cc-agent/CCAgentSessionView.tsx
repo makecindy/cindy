@@ -159,6 +159,7 @@ import {
 } from '@/components/new-chat/SessionSubscriptionAccount';
 import {
   bindModelGroupSession,
+  deviceLinkNameSources,
   stageSessionModelGroup,
   isModelGroupSwitchOfferCurrent,
   modelGroupLocationNameFrom,
@@ -3015,8 +3016,15 @@ function CCAgentSessionContent({
     return rawModelGroupSwitchOffer;
   }, [rawModelGroupSwitchOffer, isSafetyRefusalOffer, refusedCanonicalModel]);
   const modelGroupSwitchLocationName = useMemo(
-    () => modelGroupLocationNameFrom(selectableDevices, providerShareDeviceName),
-    [selectableDevices, providerShareDeviceName],
+    () => modelGroupLocationNameFrom(
+      deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices,
+      {
+        shareName: providerShareDeviceName,
+        isReceivedShare: isReceivedProviderShare,
+        remoteLocations: controlledModelRoute.devices,
+      },
+    ),
+    [deviceDirectory, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices],
   );
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
@@ -5827,6 +5835,7 @@ function CCAgentSessionContent({
     return proceed;
   }, [vendorAuthGate, cindyMakeInputLocked]);
 
+  const failedModelPickerRecoveryClientIdRef = useRef<string | null>(null);
   const getCurrentRecoveryClientId = useCallback((): string | null => {
     const rec = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
     const raw = rec?.kind === 'active-turn'
@@ -5836,6 +5845,11 @@ function CCAgentSessionContent({
         : null;
     return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
   }, [sessionId]);
+
+  const handleOpenFailedModelPicker = useCallback(() => {
+    failedModelPickerRecoveryClientIdRef.current = getCurrentRecoveryClientId();
+    sharedTaskRecovery.openModelPicker();
+  }, [getCurrentRecoveryClientId, sharedTaskRecovery]);
 
   const handleRetry = useCallback((_retryText?: string, capturedRecoveryClientId?: string | null) => {
     if (isHistoryRecoveryPending()) return;
@@ -5849,6 +5863,23 @@ function CCAgentSessionContent({
         log.warn('retryLastError failed', error);
       });
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
+
+  const handleModelPickerSelectionApplied = useCallback(async (options?: { expectedSwitchRevision?: number }) => {
+    const capturedRecoveryClientId = failedModelPickerRecoveryClientIdRef.current;
+    failedModelPickerRecoveryClientIdRef.current = null;
+    if (isSafetyRefusalOffer || isHistoryRecoveryPending() || !capturedRecoveryClientId
+      || options?.expectedSwitchRevision === undefined) return;
+    if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
+    invalidateHistoryRecoveryNavigation();
+    await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
+    if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
+    const recovery = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
+    if (recovery?.kind !== 'queue-head') return;
+    await retryLastError(capturedRecoveryClientId, {
+      expectedQueueHeadClientId: capturedRecoveryClientId,
+      expectedSwitchRevision: options.expectedSwitchRevision,
+    });
+  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, isSafetyRefusalOffer, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {
     if (!sessionId || !session || !canSwitchToClaudeSubscription) return;
@@ -6779,7 +6810,7 @@ function CCAgentSessionContent({
     && !sessionBinding.unavailable && !sessionHandoffPreparing && !awaitingSessionCreation && !creationFailed
     && !activeQueueComposerEdit && session?.source !== 'review'
     && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive
-    ? sharedTaskRecovery.openModelPicker : undefined;
+    ? handleOpenFailedModelPicker : undefined;
   const takeoverPicker = Boolean(takeoverMask && reselectFailedModel && sharedTaskRecovery.modelPickerRequest);
   const queueNotices = <>
             {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
@@ -7690,6 +7721,7 @@ function CCAgentSessionContent({
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   key={takeoverPicker ? 'takeover-picker' : 'composer'}
                   modelPickerOnly={takeoverPicker}
+                  onModelPickerSelectionApplied={takeoverPicker ? handleModelPickerSelectionApplied : undefined}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
                   onModelPickerRequestConsumed={takeoverPicker ? undefined : sharedTaskRecovery.consumeModelPickerRequest}
                   onModelPickerIdleClose={takeoverPicker

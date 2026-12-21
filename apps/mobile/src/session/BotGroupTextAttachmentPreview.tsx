@@ -255,10 +255,10 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
             <DiagramDocumentPreview source={state.text} name={fileName} />
           ) : null}
           {state.status === "ready" && !source && kind === 'html' ? (
-            <HtmlFileReader html={state.text} javaScriptEnabled={false} testID="groupChat.server.attachmentHtmlPreview" />
+            <HtmlFileReader onFailure={() => setState({ status: 'failed' })} html={state.text} javaScriptEnabled={false} testID="groupChat.server.attachmentHtmlPreview" />
           ) : null}
           {state.status === 'ready' && !source && kind === 'markdown' ? (
-            <MarkdownFileReader markdown={state.text} imageSources={NO_EXTERNAL_IMAGES} testID="groupChat.server.attachmentMarkdownPreview" />
+            <MarkdownFileReader onFailure={() => setState({ status: 'failed' })} markdown={state.text} imageSources={NO_EXTERNAL_IMAGES} testID="groupChat.server.attachmentMarkdownPreview" />
           ) : null}
           {state.status === 'ready' &&
           (source || kind === "json" || kind === "text") ? (
