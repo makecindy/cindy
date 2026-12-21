@@ -13505,6 +13505,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       <ComposerActivityPill
         label={t('session.screen.backgroundTasksRunning', { taskCount: backgroundTaskCount })}
         live
+        tabularNums
       />
     ) : undefined;
   const prDeviceId = deviceId && !isSharedTaskPeer(deviceId) && !sessionManagedByHost && currentSession?.orcaRole !== 'worker'
