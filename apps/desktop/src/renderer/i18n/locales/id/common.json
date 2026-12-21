@@ -17902,7 +17902,10 @@
         "customTitle": "Sebelum menggunakan model ini",
         "customHint": "Ajukan permohonan sebelum menggunakan model ini. Klik untuk melihat detail.",
         "provider": "Penyedia: {{provider}}",
-        "destination": "Membuka {{domain}}"
+        "destination": "Membuka {{domain}}",
+        "pluginPreparation": "Setelah akses dikonfirmasi, Cindy akan menyiapkan plugin yang diperlukan. Saat pertama kali menggunakan, kamu mungkin perlu mengunduh alat dan masuk.",
+        "pluginPreparationMixed": "Setelah akses dikonfirmasi, Cindy akan menyiapkan plugin yang diperlukan jika kamu menggunakannya. Saat pertama kali menggunakan, kamu mungkin perlu mengunduh alat dan masuk.",
+        "pluginSettingsLocked": "Dapatkan akses sebelum menyiapkan plugin yang diperlukan."
       },
       "hidden": "Disembunyikan",
       "modelListAria": "Daftar model",

@@ -17834,7 +17834,10 @@
         "customTitle": "使用前须知",
         "customHint": "使用前需先申请，点击查看说明",
         "provider": "供应商：{{provider}}",
-        "destination": "将前往 {{domain}}"
+        "destination": "将前往 {{domain}}",
+        "pluginPreparation": "资格确认后，Cindy 会自动准备所需插件。首次使用可能还需下载工具并登录。",
+        "pluginPreparationMixed": "资格确认后，若使用配套插件，Cindy 会自动准备所需插件。首次使用可能还需下载工具并登录。",
+        "pluginSettingsLocked": "需先开通访问资格，开通后可配置配套插件。"
       },
       "hidden": "已隐藏",
       "modelListAria": "模型列表",

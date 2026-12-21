@@ -17924,7 +17924,10 @@
         "customTitle": "Vor der Nutzung dieses Modells",
         "customHint": "Vor der Nutzung ist ein Antrag nötig. Klicke hier für Details.",
         "provider": "Anbieter: {{provider}}",
-        "destination": "Öffnet {{domain}}"
+        "destination": "Öffnet {{domain}}",
+        "pluginPreparation": "Sobald dein Zugriff bestätigt ist, bereitet Cindy das nötige Plugin vor. Bei der ersten Nutzung musst du möglicherweise ein Tool herunterladen und dich anmelden.",
+        "pluginPreparationMixed": "Sobald dein Zugriff bestätigt ist, bereitet Cindy das nötige Plugin vor, wenn du es nutzt. Bei der ersten Nutzung musst du möglicherweise ein Tool herunterladen und dich anmelden.",
+        "pluginSettingsLocked": "Für die Einrichtung des nötigen Plugins brauchst du zuerst Zugriff."
       },
       "hidden": "Ausgeblendet",
       "modelListAria": "Modellliste",

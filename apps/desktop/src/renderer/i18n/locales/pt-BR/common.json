@@ -18089,7 +18089,10 @@
         "customTitle": "Antes de usar este modelo",
         "customHint": "É necessário fazer uma solicitação antes do uso. Clique para ver os detalhes.",
         "provider": "Provedor: {{provider}}",
-        "destination": "Abre {{domain}}"
+        "destination": "Abre {{domain}}",
+        "pluginPreparation": "Assim que o acesso for confirmado, Cindy vai preparar o plugin necessário. No primeiro uso, talvez seja preciso baixar uma ferramenta e entrar na conta.",
+        "pluginPreparationMixed": "Assim que o acesso for confirmado, Cindy vai preparar o plugin necessário se você o usar. No primeiro uso, talvez seja preciso baixar uma ferramenta e entrar na conta.",
+        "pluginSettingsLocked": "Obtenha acesso antes de configurar o plugin necessário."
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",

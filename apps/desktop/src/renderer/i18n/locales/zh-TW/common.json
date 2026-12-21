@@ -17834,7 +17834,10 @@
         "customTitle": "使用前須知",
         "customHint": "使用前需先申請，點選查看說明",
         "provider": "供應商：{{provider}}",
-        "destination": "將前往 {{domain}}"
+        "destination": "將前往 {{domain}}",
+        "pluginPreparation": "資格確認後，Cindy 會自動準備所需插件。首次使用可能還需下載工具並登入。",
+        "pluginPreparationMixed": "資格確認後，若使用配套插件，Cindy 會自動準備所需插件。首次使用可能還需下載工具並登入。",
+        "pluginSettingsLocked": "請先開通存取資格，再設定配套插件。"
       },
       "hidden": "已隱藏",
       "subscriptionDirectDisabled": {
