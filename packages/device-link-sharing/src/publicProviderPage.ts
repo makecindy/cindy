@@ -8,6 +8,7 @@ export const providerShareInvitationHtml = `<!doctype html>
 <p id="intro">Continue in Cindy on your computer to review this provider share.</p>
 <div id="actions" hidden><a id="open">Open Cindy</a>
 <p id="fallback"><span id="fallbackBefore"></span> <button id="copy" type="button">Copy link</button></p>
+<p id="alternate" hidden><a id="alternateOpen"></a></p>
 <p id="status" role="status" aria-live="polite"></p>
 <p class="download"><a id="download" href="https://cindy.app" rel="noreferrer">Download Cindy</a></p></div>
 <noscript>Enable JavaScript to open this link in Cindy.</noscript></main></body></html>`;
@@ -44,11 +45,11 @@ export const providerShareInvitationScript = String.raw`(() => {
   const server = page.origin + page.pathname.slice(0, -suffix.length);
   const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const mobileCopy = {
-    'en': ['Continue in the Cindy app to review this provider share.', 'If Cindy didn’t open, tap Open Cindy. You can also open the link on a computer.'],
-    'zh-CN': ['在 Cindy App 中查看并接收这个供应商分享。', '如果没有自动跳转，请点「打开 Cindy」。也可以在电脑上打开该链接。'],
-    'zh-TW': ['在 Cindy App 中查看並接受這個供應商分享。', '如果沒有自動跳轉，請點「開啟 Cindy」。也可以在電腦上開啟此連結。'],
-    'ja': ['Cindy アプリでプロバイダーの共有を確認してください。', '自動で開かない場合は「Cindy を開く」をタップしてください。コンピューターでもリンクを開けます。'],
-    'ko': ['Cindy 앱에서 제공자 공유를 확인하세요.', '자동으로 열리지 않으면 Cindy 열기를 누르세요. 컴퓨터에서도 링크를 열 수 있습니다.']
+    'en': ['Continue in the Cindy app to review this provider share.', 'If Cindy didn’t open, tap Open Cindy. You can also open the link on a computer.', 'Open Cindy Global', 'Open Cindy Mainland China'],
+    'zh-CN': ['在 Cindy App 中查看并接收这个供应商分享。', '如果没有自动跳转，请点「打开 Cindy」。也可以在电脑上打开该链接。', '打开 Cindy 国际版', '打开 Cindy 中国大陆版'],
+    'zh-TW': ['在 Cindy App 中查看並接受這個供應商分享。', '如果沒有自動跳轉，請點「開啟 Cindy」。也可以在電腦上開啟此連結。', '開啟 Cindy 國際版', '開啟 Cindy 中國大陸版'],
+    'ja': ['Cindy アプリでプロバイダーの共有を確認してください。', '自動で開かない場合は「Cindy を開く」をタップしてください。コンピューターでもリンクを開けます。', 'Cindy グローバル版を開く', 'Cindy 中国本土版を開く'],
+    'ko': ['Cindy 앱에서 제공자 공유를 확인하세요.', '자동으로 열리지 않으면 Cindy 열기를 누르세요. 컴퓨터에서도 링크를 열 수 있습니다.', 'Cindy 글로벌 버전 열기', 'Cindy 중국 본토 버전 열기']
   }[locale];
   el('download').href = app === 'cindycn' ? 'https://cindy.com.cn' : 'https://cindy.app';
   if (mobile) el('intro').textContent = mobileCopy[0];
@@ -60,8 +61,14 @@ export const providerShareInvitationScript = String.raw`(() => {
     catch { el('status').textContent = text[8]; }
   });
   el('fallbackBefore').textContent = text[10];
-  const scheme = mobile ? app : 'cindy';
-  el('open').href = scheme + '://provider-share/join?invitation=' + encodeURIComponent(token) + '&server=' + encodeURIComponent(server);
+  const launchUrl = scheme => scheme + '://provider-share/join?invitation=' + encodeURIComponent(token) + '&server=' + encodeURIComponent(server);
+  el('open').href = launchUrl(mobile ? app : 'cindy');
+  if (mobile) {
+    const alternate = app === 'cindycn' ? 'cindy' : 'cindycn';
+    el('alternateOpen').href = launchUrl(alternate);
+    el('alternateOpen').textContent = mobileCopy[alternate === 'cindy' ? 2 : 3];
+    el('alternate').hidden = false;
+  }
   el('actions').hidden = false;
   // Browsers may require a gesture for custom protocols. The visible link always remains available.
   try { location.href = el('open').href; } catch { /* The user can retry with the button. */ }

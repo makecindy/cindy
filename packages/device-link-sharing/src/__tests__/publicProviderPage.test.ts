@@ -16,8 +16,8 @@ function openPage(href: string, browser: typeof mac, blockLaunch = false, script
   const launch = vi.fn<(url: string) => void>(() => { if (blockLaunch) throw new Error('Browser requires a gesture'); });
   const timers: Array<() => void> = [];
   const elements = Object.fromEntries(
-    ['actions', 'open', 'copy', 'download', 'fallbackBefore', 'title', 'intro', 'status'].map(id => [
-      id, { hidden: id === 'actions', href: '', textContent: '', click: undefined as undefined | (() => Promise<void>),
+    ['actions', 'open', 'copy', 'download', 'fallbackBefore', 'title', 'intro', 'status', 'alternate', 'alternateOpen'].map(id => [
+      id, { hidden: id === 'actions' || id === 'alternate', href: '', textContent: '', click: undefined as undefined | (() => Promise<void>),
         addEventListener(_type: string, listener: () => Promise<void>) { this.click = listener; } },
     ]),
   );
@@ -49,6 +49,20 @@ describe('public provider share invitation', () => {
     expect(elements.actions.hidden).toBe(false);
     expect(elements.open.hidden).toBe(false);
     expect(elements.download.href).toBe(download);
+    expect(elements.alternate.hidden).toBe(browser === mac);
+    expect(launch).toHaveBeenCalledExactlyOnceWith(elements.open.href);
+  });
+
+  it.each([
+    ['cindycn', 'cindy', 'Open Cindy Global'],
+    ['cindy', 'cindycn', 'Open Cindy Mainland China'],
+  ])('offers the other production app when a %s invitation is sent across regions', (app, alternate, label) => {
+    const { elements, launch } = openPage(origin + publicPath + '#' + relayToken + '?app=' + app, android);
+    const link = new URL(elements.alternateOpen.href);
+    expect(link.protocol).toBe(alternate + ':');
+    expect(link.searchParams.get('invitation')).toBe(relayToken);
+    expect(link.searchParams.get('server')).toBe(origin);
+    expect(elements.alternateOpen.textContent).toBe(label);
     expect(launch).toHaveBeenCalledExactlyOnceWith(elements.open.href);
   });
 
