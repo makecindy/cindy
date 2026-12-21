@@ -21,6 +21,7 @@ const log = createLogger('plugin-cindy-images');
 export interface HostPluginCindyImageSources {
   modelAccess(): HostPluginModelAccessSource | null;
   holdGeneration(): number;
+  assertWritable(): void;
 }
 
 export function createHostPluginCindyImagePorts(sources: HostPluginCindyImageSources): HostPluginCindyImagePorts {
@@ -46,7 +47,7 @@ export function createHostPluginCindyImagePorts(sources: HostPluginCindyImageSou
     modelAccess,
     inflightLimit: hostPluginInflightLimit,
     invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
-    captureWriter: () => captureHostMediaWriter(() => sources.holdGeneration()),
+    captureWriter: () => captureHostMediaWriter(() => sources.holdGeneration(), () => sources.assertWritable()),
     blobs: hostBlobStore,
     journal: hostMediaJournal,
   };

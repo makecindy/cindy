@@ -1735,6 +1735,7 @@ import { EventEmitter, once } from 'node:events';
 import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, isRepeatedSignedOutAttachment, readDelegatedMigrationScope, readDelegatedWorkspaceMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWorkspaceMigrationWindow } from './workspace-migration/startupWindow.js';
+import { registerDbSlimmingStartupWindow, type DbSlimmingStartupWindow } from './localDb/dbSlimmingStartupWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -1742,6 +1743,7 @@ import { connectHostPlatformClient } from './host-platform/client.desktop.js';
 import {
   createMaintenanceWindowPickerBridge,
   isMaintenanceDirectoryPickerChannel,
+  maintenanceDirectoryPickerPurpose,
 } from './localDb/maintenanceWindowPickerAdapterCore.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
@@ -1774,6 +1776,7 @@ const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefault
 announceHostWindowKey(hostDelegation());
 let terminalStream: import('@cindy/maker-shared/host-event-stream').HostWallpaperStream | undefined;
 let capturePickerDocument: ((sender: Electron.WebContents, event?: Electron.IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
+let dbSlimmingStartupWindow: DbSlimmingStartupWindow | undefined;
 let localModeHost: LocalModeHost & {
   apply(auth: authManager.AuthState): Promise<void>;
 } | undefined;
@@ -2310,7 +2313,9 @@ function installHostClientMode(): boolean {
     isMainShellUrl: isMainShellWindowUrl,
     windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
-    resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+    resolveTitle: purpose => purpose === 'database-backup'
+      ? t('settings.about.storage.dbSlimmingBackupDirectoryDialogTitle')
+      : t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
   const pluginWindowAccess = {
     readOwner: () => {
@@ -2394,10 +2399,13 @@ function installHostClientMode(): boolean {
         return nativeOAuthWindow(ipcProxy, document, captureWindowAction(event), entry.channel, args);
       }
       if (isSshKeyAction(entry.channel)) return sshKeyActionWindow(event, entry, args, document);
+      if (entry.channel === 'local-db:maintenance:cancel-startup' && dbSlimmingStartupWindow) {
+        return dbSlimmingStartupWindow.cancel(event, () => ipcProxy.invoke(entry, args, document));
+      }
       if (isMaintenanceDirectoryPickerChannel(entry.channel)) {
         return maintenanceDirectoryPicker.withDocumentWindow(event, document, () =>
           ipcProxy.invoke(entry, args, document),
-        );
+        maintenanceDirectoryPickerPurpose(entry.channel));
       }
       if (isConsentChannel(entry.channel)) {
         const accept = hostWindowRoles.consent(event, document, entry.channel, {
@@ -10988,20 +10996,26 @@ const registerIpcHandlers = () => {
         localDbMaintenanceHandlers.openLastBackupDirectory(),
       );
     });
-    ipcMain.handle('local-db:maintenance:startup-progress', (event) => {
-      assertTrustedAppRendererEvent(event);
-      return getDbSlimmingStartupProgress();
-    });
     ipcMain.handle('local-db:maintenance:cancel-startup', (event) => {
       assertTrustedAppRendererEvent(event);
       return localDbMaintenanceHandlers.cancelStartup();
     });
-    subscribeDbSlimmingStartupProgress((progress) => {
-      const target = mainWindowRef;
-      if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
-      target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
-    });
     const migrationDelegation = hostDelegation();
+    if (migrationDelegation) dbSlimmingStartupWindow = registerDbSlimmingStartupWindow(ipcMain,
+      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
+        waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
+      readDelegatedWorkspaceMigrationScope, assertTrustedAppRendererEvent);
+    else {
+      ipcMain.handle('local-db:maintenance:startup-progress', (event) => {
+        assertTrustedAppRendererEvent(event);
+        return getDbSlimmingStartupProgress();
+      });
+      subscribeDbSlimmingStartupProgress((progress) => {
+        const target = mainWindowRef;
+        if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
+        target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
+      });
+    }
     if (migrationDelegation) registerMigrationWindow(ipcMain,
       { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
         waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,

@@ -163,6 +163,46 @@ async function readBoundStartupProgress<
   return null;
 }
 
+export async function postBoundStartupAction<
+  TScope extends { readonly owner: string; readonly generation: number; readonly realm: string | null },
+>(
+  options: { readonly route: StartupProgressRoute; readonly allowNullRealm: boolean },
+  config: MigrationConfig,
+  signal: AbortSignal,
+  current: (scope: TScope, instanceId: string) => boolean,
+  action: { readonly path: string; readonly body: (scope: TScope) => unknown },
+): Promise<{ readonly status: number; readonly body: unknown } | null> {
+  const instanceId = config.instanceId ?? config.confirmedInstance?.();
+  if (!instanceId) throw new UnsupportedStartupProgress('Startup progress attachment unavailable');
+  const target = options.route;
+  const headers: Record<string, string> = { authorization: 'Bearer ' + config.token,
+    'x-cindy-host-instance': instanceId, [target.challenge]: randomUUID() };
+  if (!config.instanceId) headers.connection = 'close';
+  const bound = await fetch(config.baseUrl + target.bind, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]), method: 'POST', headers, redirect: 'error',
+  });
+  if (bound.status === 204) { await bound.body?.cancel(); return null; }
+  if (bound.status === 404) {
+    await bound.body?.cancel();
+    throw new UnsupportedStartupProgress('Host does not support startup progress');
+  }
+  if (!bound.ok) { await bound.body?.cancel(); throw new Error('Host refused startup progress binding'); }
+  const binding = await bound.json();
+  const realmValid = typeof binding.realm === 'string' || (options.allowNullRealm && binding.realm === null);
+  if (typeof binding.handle !== 'string' || typeof binding.owner !== 'string' || !binding.owner
+    || !realmValid || !Number.isSafeInteger(binding.generation)) throw new Error('Invalid startup progress binding');
+  const scope = { owner: binding.owner, realm: binding.realm, generation: binding.generation } as TScope;
+  if (binding.challenge !== headers[target.challenge] || !current(scope, instanceId)) throw new Error('Startup progress scope changed');
+  signal.throwIfAborted();
+  const reply = await fetch(config.baseUrl + action.path, {
+    signal, method: 'POST', redirect: 'error',
+    headers: { ...headers, [target.header]: binding.handle, 'content-type': 'application/json' },
+    body: JSON.stringify(action.body(scope)),
+  });
+  const body: unknown = await reply.json().catch(() => null);
+  return { status: reply.status, body };
+}
+
 export async function observeHostStartupProgress<
   TScope extends { readonly owner: string; readonly generation: number; readonly realm: string | null },
   TProgress,

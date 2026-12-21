@@ -31,6 +31,7 @@ import { bindConsentTransport, isConsentPath } from './agent/wave4/privacyConsen
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import {
+  HOST_DB_SLIMMING_STARTUP_PROGRESS as dbSlimmingStartup,
   HOST_MIGRATION_PROGRESS as migration,
   HOST_WORKSPACE_MIGRATION_PROGRESS as workspaceMigration,
   SKILLHUB_LOCAL_STATE_CHANGED,
@@ -378,9 +379,12 @@ export function createHostServer(input) {
         }
       }
       const migrationPath = url.pathname === migration.path || url.pathname === migration.bind
-        || url.pathname === workspaceMigration.path || url.pathname === workspaceMigration.bind;
+        || url.pathname === workspaceMigration.path || url.pathname === workspaceMigration.bind
+        || url.pathname === dbSlimmingStartup.path || url.pathname === dbSlimmingStartup.bind
+        || url.pathname === dbSlimmingStartup.cancel;
       const migrationHeader = request.headers[migration.header] !== undefined
-        || request.headers[workspaceMigration.header] !== undefined;
+        || request.headers[workspaceMigration.header] !== undefined
+        || request.headers[dbSlimmingStartup.header] !== undefined;
       if (migrationPath || migrationHeader) {
         if (!migrationPath || !isTrustedNativeClient() || stopping || ownerPaused || logoutFlight) {
           send(response, 403, { error: 'PERMISSION_DENIED' }); return;
