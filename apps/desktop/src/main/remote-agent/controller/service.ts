@@ -1221,7 +1221,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         : findReceivedShare(shareId, { existingLease: true }))?.status === 'active'
         && providerShareAccessEpoch(shareId) === authorizedAccessEpoch && activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
       let offPermissionChange = () => {};
-      let nextRenewAt = openingDirectRoute?.renewAt ?? Date.now();
+      const renewalPhaseMs = createHash('sha256').update(sessionId).digest().readUInt32BE(0) % RENEWAL_TICK_MS;
+      const staggeredRenewAt = (renewAt: number) => {
+        if ((!statusBatch && !openingDirectRoute?.standby) || renewAt <= Date.now()) return renewAt;
+        const spreadMs = Math.min(RENEWAL_TICK_MS, Math.max(0, wallDeadline - renewAt) / 2);
+        return renewAt + spreadMs * renewalPhaseMs / RENEWAL_TICK_MS;
+      };
+      let nextRenewAt = staggeredRenewAt(openingDirectRoute?.renewAt ?? Date.now());
       let authorizedModel = handle.model;
       let changingModel = false;
       let renewing = false;
@@ -1302,7 +1308,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         rememberSharedTaskAuthorization(input.deviceId, sessionId, agentKind, model,
           { ...directTasks.get(taskKey)!, direct: true });
         armLeaseExpiry();
-        nextRenewAt = directTasks.get(taskKey)!.renewAt;
+        nextRenewAt = staggeredRenewAt(directTasks.get(taskKey)!.renewAt);
         if (permissionCurrent()) reusedHistory = false;
       };
       let grantTurn = Promise.resolve();
@@ -1332,7 +1338,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         authorizedUntil = Math.min(authorizedUntil, restored.authorizedUntil ?? authorizedUntil);
         leaseDeadline = Math.min(leaseDeadline, restored.leaseDeadline ?? leaseDeadline);
         wallDeadline = Math.min(wallDeadline, restored.wallDeadline ?? wallDeadline);
-        nextRenewAt = Math.min(nextRenewAt, restored.renewAt ?? nextRenewAt);
+        if (restored.renewAt !== undefined) nextRenewAt = Math.min(nextRenewAt, staggeredRenewAt(restored.renewAt));
         armLeaseExpiry();
       });
       const confirmExistingExecutor = async (isCurrent: () => boolean, force = false): Promise<void> => {
@@ -1403,7 +1409,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       const scheduleRenewal = (delay?: number) => {
         if (stopped) return;
         if (renewTimer) clearTimeout(renewTimer);
-        const wait = delay ?? Math.min(RENEWAL_TICK_MS, Math.max(1_000, nextRenewAt - Date.now()));
+        const remaining = nextRenewAt - Date.now();
+        const wait = delay ?? (remaining > 0 ? Math.min(RENEWAL_TICK_MS, remaining) : 1_000);
         renewTimer = setTimeout(() => {
           void renew().finally(() => scheduleRenewal());
         }, Math.max(1, Math.ceil(wait)));
@@ -1434,7 +1441,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       };
       if (deps.renewSharedProviderLink) {
         const phase = statusBatch || openingDirectRoute?.standby
-          ? Math.min(nextRenewAt - Date.now(), createHash('sha256').update(sessionId).digest().readUInt32BE(0) % RENEWAL_TICK_MS)
+          ? Math.min(nextRenewAt - Date.now(), renewalPhaseMs)
           : RENEWAL_TICK_MS;
         scheduleRenewal(phase);
       }
