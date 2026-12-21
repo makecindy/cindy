@@ -559,6 +559,7 @@ export interface SchedulerRunnerRuntime {
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
   rewindPersistedUserMessageAfterClear: typeof import('../localDb/ipc/messages.js').rewindPersistedUserMessageAfterClear;
   getSessionRowSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionRowSnapshot;
+  getLocalCodexRuntime?(sessionId: string): { model?: string; providerId?: string | null };
   getSessionFsSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionFsSnapshot;
   touchUserSendInDb: typeof import('../localDb/ipc/sessions.js').touchUserSendInDb;
   wireSessionToIpc: typeof import('../maker-ipc/register.js').wireSessionToIpc;
@@ -1981,7 +1982,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
               currentCodexProxyActive: liveSession.codexProxyActive,
               currentCodexThreadModelProviderId: liveSession.codexThreadModelProviderId,
               nextProviderId: schedule.providerId?.trim() || row?.providerId || null,
-              nextModel: schedule.model?.trim() || meta?.model || liveSession.model,
+              nextModel: schedule.model?.trim() ||
+                this.followedCodexModel(schedule, liveSession, row?.providerId ?? null) ||
+                meta?.model || liveSession.model,
             })
           ) {
             holder.releaseAgentSwitchLock?.();
@@ -2058,7 +2061,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         resumeSessionId = meta?.sdkSessionId;
         heartbeatWorkingDir = meta?.workDir;
         if (meta?.workspaceKind) heartbeatWorkspace = { workspaceKind: meta.workspaceKind, projectDir: meta.projectDir };
-        heartbeatModel = meta?.model;
+        heartbeatModel = this.followedCodexModel(schedule, row, row.providerId ?? null) ?? meta?.model;
         heartbeatEffort = meta?.effort;
         heartbeatAgentKind = meta?.agentKind;
         heartbeatFastMode = meta?.fastMode;
@@ -4307,6 +4310,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return { model, providerId };
   }
 
+  private followedCodexModel(
+    schedule: Schedule,
+    target: Pick<SessionRowSnapshot, 'agentKind' | 'agentDeviceId' | 'remoteHostId'>,
+    providerId: string | null,
+  ): string | undefined {
+    if (!schedule.targetSessionId || target.agentKind !== 'codex' || target.agentDeviceId || target.remoteHostId ||
+      hasScheduledModelOverride(schedule) || schedule.modelGroup?.trim() || schedule.modelAgentKind ||
+      schedule.modelAgentDeviceId !== undefined) return undefined;
+    const active = this.runtime.getLocalCodexRuntime?.(schedule.targetSessionId);
+    return active?.providerId === providerId ? active.model : undefined;
+  }
+
   private async applyQueuedHeartbeatRouting(
     schedule: Schedule,
     live: NonNullable<ReturnType<Maker['getSession']>>,
@@ -4383,12 +4398,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const explicitRoute = baseline.explicitRoute;
     const explicitModel = schedule.model?.trim() ? schedule.model : undefined;
     const sameEngineBaseline = !baseline.agentKind || baseline.agentKind === live.agentKind;
+    const currentProviderId = getSessionProvider(live.id) ?? (sameEngineBaseline ? baseline.providerId : null);
     const targetModel =
       explicitModel ??
+      (sameEngineBaseline ? this.followedCodexModel(schedule, live, currentProviderId) : undefined) ??
       (sameEngineBaseline && baseline.model?.trim() ? baseline.model : undefined) ??
       live.model;
     const explicitProviderId = schedule.providerId?.trim() ? schedule.providerId.trim() : null;
-    const currentProviderId = getSessionProvider(live.id) ?? (sameEngineBaseline ? baseline.providerId : null);
     let applyProviderId = explicitProviderId;
     if (!live.agentDeviceId && this.deps.checkModelRoute) {
       const routeProviderId = explicitProviderId ?? currentProviderId;
