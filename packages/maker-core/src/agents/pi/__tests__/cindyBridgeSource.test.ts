@@ -1110,22 +1110,6 @@ describe('cindy-bridge extension source', () => {
     expect(await callback({ payload }, { ...ctx(33_699), model: { ...model, api: 'openai-responses' } })).toBe(payload);
     sandbox.modelRequestControlActive = true;
     sandbox.runtimeModelControl = vi.fn(async () => ({ request: { max_tokens: 70_000, messages: [{ role: 'user', content: 'short' }] } }));
-    const explicit = await callback({ payload: {
-      max_tokens: 384_000, messages: [{ role: 'user', content: 'short' }],
-      tools: [{ type: 'function', function: { name: 'read' } }], temperature: 0.3,
-    } }, {
-      model: { api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 384_000 },
-      ui: { notify: vi.fn() },
-    });
-    expect(explicit.max_tokens).toBe(70_000);
-    expect(explicit.tools).toEqual([{ type: 'function', function: { name: 'read' } }]);
-    expect(explicit.temperature).toBe(0.3);
-    expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      phase: 'payload', request: expect.objectContaining({ max_tokens: 384_000 }),
-    }));
-    sandbox.runtimeModelControl = vi.fn(async () => ({ request: {
-      max_tokens: 70_000, messages: [{ role: 'user', content: 'short' }],
-    }, requestMode: 'replace' as const }));
     const replaced = await callback({ payload: {
       max_tokens: 384_000, messages: [{ role: 'user', content: 'short' }],
       tools: [{ type: 'function', function: { name: 'read' } }], temperature: 0.3,
@@ -1133,14 +1117,31 @@ describe('cindy-bridge extension source', () => {
       model: { api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 384_000 },
       ui: { notify: vi.fn() },
     });
+    expect(replaced.max_tokens).toBe(70_000);
     expect(replaced.tools).toBeUndefined();
     expect(replaced.temperature).toBeUndefined();
+    expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      phase: 'payload', request: expect.objectContaining({ max_tokens: 384_000 }),
+    }));
+    sandbox.runtimeModelControl = vi.fn(async () => ({ request: {
+      max_tokens: 70_000, messages: [{ role: 'user', content: 'short' }],
+    }, requestMode: 'merge' as const }));
+    const merged = await callback({ payload: {
+      max_tokens: 384_000, messages: [{ role: 'user', content: 'short' }],
+      tools: [{ type: 'function', function: { name: 'read' } }], temperature: 0.3,
+    } }, {
+      model: { api: 'openai-completions', contextWindow: 1_048_576, maxTokens: 384_000 },
+      ui: { notify: vi.fn() },
+    });
+    expect(merged.max_tokens).toBe(70_000);
+    expect(merged.tools).toEqual([{ type: 'function', function: { name: 'read' } }]);
+    expect(merged.temperature).toBe(0.3);
     const signal = new AbortController().signal;
     const geminiConfig = { maxOutputTokens: 8096, thinkingConfig: { thinkingBudget: 1024 }, abortSignal: signal };
     sandbox.runtimeModelControl = vi.fn(async () => ({ request: {
       contents: [{ role: 'user', parts: [{ text: 'Folded context' }] }],
       config: { maxOutputTokens: 8096, abortSignal: { invalid: true } },
-    }, requestMode: 'replace' as const }));
+    } }));
     const gemini = await callback({ payload: { contents: [], config: geminiConfig } }, {
       ...ctx(1), model: { api: 'google-generative-ai', id: 'gemini-fixture', provider: 'fixture' },
     });
@@ -1150,6 +1151,14 @@ describe('cindy-bridge extension source', () => {
     expect(gemini.contents).toEqual([{ role: 'user', parts: [{ text: 'Folded context' }] }]);
     expect((gemini.config as typeof geminiConfig).thinkingConfig).toBeUndefined();
     expect((gemini.config as typeof geminiConfig).abortSignal).toBe(signal);
+    sandbox.runtimeModelControl = vi.fn(async () => ({ request: {
+      contents: [{ role: 'user', parts: [{ text: 'Folded context' }] }],
+      config: { maxOutputTokens: 4096 },
+    }, requestMode: 'merge' as const }));
+    const mergedGemini = await callback({ payload: { contents: [], config: geminiConfig } }, {
+      ...ctx(1), model: { api: 'google-generative-ai', id: 'gemini-fixture', provider: 'fixture' },
+    });
+    expect(mergedGemini.config).toEqual({ maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 1024 }, abortSignal: signal });
 
     sandbox.modelRequestControlActive = false;
     const call = (id: unknown, name: unknown) => ({ id, type: 'function', function: { name, arguments: '{}' } });

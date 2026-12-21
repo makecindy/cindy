@@ -1324,7 +1324,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  it('retains native tool declarations when request control returns a partial payload', { timeout: 30_000 }, async () => {
+  it('retains native tool declarations when request control explicitly merges a partial payload', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-tools-'));
     let handle: AgentSessionHandle | undefined;
     const before = seenRequests.length;
@@ -1339,7 +1339,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       await handle.send({ type: 'user', content: 'Reply briefly.' }, {
         [MODEL_REQUEST_CONTROL]: async input => input.phase === 'select'
           ? {}
-          : { request: { model: input.request!.model, messages: input.request!.messages } },
+          : { request: { model: input.request!.model, messages: input.request!.messages }, requestMode: 'merge' as const },
       });
       expect((await done)?.data).toMatchObject({ status: 'completed' });
       const body = JSON.parse(seenRequests[before]!.body);

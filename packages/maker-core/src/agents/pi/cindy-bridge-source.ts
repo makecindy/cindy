@@ -5662,14 +5662,14 @@ export default async function cindyBridge(piApi: any) {
       const response = await runtimeModelControl(ctx, { phase: 'payload', provider: model.provider,
         model: model.id, request });
       if (response.request) {
-        if (response.requestMode === 'replace') {
-          next = geminiConfig ? { ...response.request,
-            config: { ...response.request.config, abortSignal: geminiConfig.abortSignal },
-          } : response.request;
-        } else {
+        if (response.requestMode === 'merge') {
           next = geminiConfig ? { ...next, ...response.request,
             config: { ...geminiConfig, ...response.request.config, abortSignal: geminiConfig.abortSignal },
           } : { ...next, ...response.request };
+        } else {
+          next = geminiConfig ? { ...response.request,
+            config: { ...response.request.config, abortSignal: geminiConfig.abortSignal },
+          } : response.request;
         }
       }
     }
