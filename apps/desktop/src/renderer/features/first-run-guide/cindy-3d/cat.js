@@ -78,25 +78,28 @@ function blueRim(piece, intensity) {
   };
 }
 
-let model;
 const modelUrl = new URL('./assets/kitten.glb', import.meta.url).href;
 
-export function loadCatModel() {
-  model ??= new GLTFLoader()
-    .loadAsync(modelUrl)
-    .then((loaded) => {
-      markSharedSceneResources(loaded.scene);
-      return loaded;
-    })
-    .catch((error) => {
-      model = undefined;
-      throw error;
-    });
-  return model;
+export function createCatModelLoader(load = () => new GLTFLoader().loadAsync(modelUrl)) {
+  let model;
+  return () => {
+    model ??= load()
+      .then((loaded) => {
+        markSharedSceneResources(loaded.scene);
+        return loaded;
+      })
+      .catch((error) => {
+        model = undefined;
+        throw error;
+      });
+    return model;
+  };
 }
 
-export async function makeCat(parent, pose) {
-  const scene = (await loadCatModel()).scene.clone();
+export const loadCatModel = createCatModelLoader();
+
+export function makeCat(parent, pose, model) {
+  const scene = model.scene.clone();
   const face = scene.getObjectByName('Head');
   const body = scene.getObjectByName('Body');
   const threads = scene.getObjectByName('Whiskers');

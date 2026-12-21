@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as THREE from 'three';
 import { Cindy3DOnboarding, type Cindy3DOnboardingCopy } from '../Cindy3DOnboarding';
@@ -11,11 +11,13 @@ const mock = {
   dispose: vi.fn(),
 };
 
-vi.doMock('three/addons/loaders/GLTFLoader.js', () => ({
-  GLTFLoader: class {
-    loadAsync = mock.load;
-  },
-}));
+type LoadModel = () => Promise<ReturnType<typeof makeModel>>;
+let loadModel: LoadModel;
+
+vi.doMock('../cindy-3d/cat.js', async (importOriginal) => {
+  const cat = await importOriginal<Record<string, unknown>>();
+  return { ...cat, loadCatModel: () => loadModel() };
+});
 
 vi.doMock('three', async (importOriginal) => {
   const three = await importOriginal<typeof THREE>();
@@ -71,13 +73,16 @@ function makeModel() {
   return { scene, geometry, material, texture };
 }
 
-function openGuide() {
+async function openGuide() {
   const view = render(
     <Dialog.Root open>
       <Cindy3DOnboarding copy={copy} onSkip={vi.fn()} onComplete={vi.fn()} />
     </Dialog.Root>,
   );
   const guide = view.container.querySelector('.cindy-3d-onboarding')!;
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
   return {
     ...view,
     canvas: guide.querySelector('canvas')!,
@@ -85,8 +90,7 @@ function openGuide() {
   };
 }
 
-beforeEach(() => {
-  vi.resetModules();
+beforeEach(async () => {
   vi.clearAllMocks();
   mock.load.mockReset();
   vi.stubGlobal('WebGL2RenderingContext', class {});
@@ -99,6 +103,10 @@ beforeEach(() => {
           }
         : {}) as never,
   );
+  const { createCatModelLoader } = await vi.importActual<{
+    createCatModelLoader: (load: LoadModel) => LoadModel;
+  }>('../cindy-3d/cat.js');
+  loadModel = createCatModelLoader(mock.load);
 });
 
 afterEach(() => {
@@ -109,20 +117,44 @@ afterEach(() => {
 
 it('retries a failed kitten load when the guide reopens', async () => {
   mock.load.mockRejectedValueOnce(new Error('GLB 503')).mockResolvedValue(makeModel());
-  const first = openGuide();
-  await waitFor(() => expect(first.mode()).toBe('still'));
+  const first = await openGuide();
+  expect(first.mode()).toBe('still');
+  expect(vi.mocked(HTMLCanvasElement.prototype.getContext).mock.contexts).not.toContain(
+    first.canvas,
+  );
   first.unmount();
 
-  const second = openGuide();
-  await waitFor(() => expect(second.mode()).toBe('webgl'));
+  const second = await openGuide();
+  expect(second.mode()).toBe('webgl');
   expect(mock.load).toHaveBeenCalledTimes(2);
+});
+
+it('reuses a pending kitten request across unmount and reentry without acquiring an old context', async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof makeModel>>();
+  mock.load.mockReturnValue(pending.promise);
+  const first = await openGuide();
+  expect(mock.load).toHaveBeenCalledTimes(1);
+  first.unmount();
+
+  const second = await openGuide();
+  expect(second.mode()).toBe('loading');
+  await act(async () => {
+    pending.resolve(makeModel());
+    await pending.promise;
+  });
+  expect(second.mode()).toBe('webgl');
+  expect(mock.load).toHaveBeenCalledTimes(1);
+  expect(mock.compile).toHaveBeenCalledTimes(1);
+  const contexts = vi.mocked(HTMLCanvasElement.prototype.getContext).mock.contexts;
+  expect(contexts).not.toContain(first.canvas);
+  expect(contexts).toContain(second.canvas);
 });
 
 it('keeps the poster after context loss while the kitten is loading', async () => {
   const pending = Promise.withResolvers<ReturnType<typeof makeModel>>();
   mock.load.mockReturnValue(pending.promise);
-  const first = openGuide();
-  await waitFor(() => expect(mock.load).toHaveBeenCalledTimes(1));
+  const first = await openGuide();
+  expect(mock.load).toHaveBeenCalledTimes(1);
 
   act(() => first.canvas.dispatchEvent(new Event('webglcontextlost')));
   expect(first.mode()).toBe('still');
@@ -134,16 +166,40 @@ it('keeps the poster after context loss while the kitten is loading', async () =
   expect(mock.compile).not.toHaveBeenCalled();
   first.unmount();
 
-  const second = openGuide();
-  await waitFor(() => expect(second.mode()).toBe('webgl'));
+  const second = await openGuide();
+  expect(second.mode()).toBe('webgl');
+  expect(mock.load).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the poster and disposes the stage when context is lost during compilation', async () => {
+  const compilation = Promise.withResolvers<void>();
+  mock.load.mockResolvedValue(makeModel());
+  mock.compile.mockReturnValueOnce(compilation.promise);
+  const first = await openGuide();
+  expect(first.mode()).toBe('loading');
+  expect(mock.compile).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(HTMLCanvasElement.prototype.getContext).mock.contexts).toContain(first.canvas);
+
+  act(() => first.canvas.dispatchEvent(new Event('webglcontextlost')));
+  expect(first.mode()).toBe('still');
+  await act(async () => {
+    compilation.resolve();
+    await compilation.promise;
+  });
+  expect(first.mode()).toBe('still');
+  expect(mock.dispose).toHaveBeenCalledTimes(1);
+  first.unmount();
+
+  const second = await openGuide();
+  expect(second.mode()).toBe('webgl');
   expect(mock.load).toHaveBeenCalledTimes(1);
 });
 
 it('disposes stage-owned kitten resources and retains the cached model for reentry', async () => {
   const model = makeModel();
   mock.load.mockResolvedValue(model);
-  const first = openGuide();
-  await waitFor(() => expect(first.mode()).toBe('webgl'));
+  const first = await openGuide();
+  expect(first.mode()).toBe('webgl');
   const head = mock.compile.mock.calls[0][0].getObjectByName('Head') as THREE.Mesh<
     THREE.BufferGeometry,
     THREE.MeshBasicMaterial
@@ -163,8 +219,8 @@ it('disposes stage-owned kitten resources and retains the cached model for reent
   expect(sharedMaterial).not.toHaveBeenCalled();
   expect(sharedTexture).not.toHaveBeenCalled();
 
-  const second = openGuide();
-  await waitFor(() => expect(second.mode()).toBe('webgl'));
+  const second = await openGuide();
+  expect(second.mode()).toBe('webgl');
   expect(mock.load).toHaveBeenCalledTimes(1);
   expect(mock.dispose).toHaveBeenCalledTimes(1);
 });

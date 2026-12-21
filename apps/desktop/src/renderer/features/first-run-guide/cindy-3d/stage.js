@@ -6,14 +6,14 @@ import { disposeSceneResources, isolateSceneResources } from './resources.js';
 
 export async function createStage(canvas, count, signal) {
   signal?.throwIfAborted();
+  const model = await loadCatModel();
+  signal?.throwIfAborted();
   const context = canvas.getContext('webgl2', {
     alpha: true,
     antialias: true,
     powerPreference: 'high-performance',
   });
   if (!context) throw new Error('当前浏览器不支持 WebGL 2');
-  await loadCatModel();
-  signal?.throwIfAborted();
   const renderer = new THREE.WebGLRenderer({ canvas, context, alpha: true, antialias: true });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.autoClear = false;
@@ -50,14 +50,12 @@ export async function createStage(canvas, count, signal) {
       room.dispose();
       pmrem.dispose();
     }
-    for (let index = 0; index < count; index++) slides.push(buildStage(scene, index));
-    await Promise.all(slides.map((slide) => slide.ready));
+    for (let index = 0; index < count; index++) slides.push(buildStage(scene, index, model));
     signal?.throwIfAborted();
     isolateSceneResources(scene);
     await renderer.compileAsync(scene, camera);
     signal?.throwIfAborted();
   } catch (error) {
-    await Promise.allSettled(slides.map((slide) => slide.ready));
     dispose();
     throw error;
   }

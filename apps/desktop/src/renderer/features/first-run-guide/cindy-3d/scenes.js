@@ -175,7 +175,7 @@ function accents(near, far, first) {
   };
 }
 
-export function buildStage(parent, index) {
+export function buildStage(parent, index, model) {
   const first = index === 0;
   const anchor = place(parent, new THREE.Group());
   const hero = place(anchor, new THREE.Group());
@@ -198,16 +198,12 @@ export function buildStage(parent, index) {
   }
   const kittenAnchor = index === 3 ? place(hero, new THREE.Group()) : null;
   const animate = [welcome, tasks, devices, launch][index](hero, kittenAnchor);
-  let kitten;
-  const ready =
+  const kitten =
     first || kittenAnchor
-      ? makeCat(kittenAnchor || hero, first ? 'welcome' : 'rest').then((update) => {
-          kitten = update;
-        })
-      : Promise.resolve();
+      ? makeCat(kittenAnchor || hero, first ? 'welcome' : 'rest', model)
+      : undefined;
   return {
     anchor,
-    ready,
     move(state) {
       const { turn, hover, sway, dark } = state;
       if (first) {
