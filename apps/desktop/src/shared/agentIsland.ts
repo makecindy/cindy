@@ -50,6 +50,7 @@ export interface AgentIslandSessionSnapshot {
   activityLines: AgentIslandActivityLine[];
   startedAt: number;
   lastActivityAt: number;
+  sessionInstanceId?: string;
   turnGeneration?: number;
   errorOccurredAt?: number;
 }
@@ -64,6 +65,7 @@ export interface AgentIslandSessionActivity
   completionToken?: string;
   completionNotification?: 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
+  sessionInstanceId?: string;
   errorOccurredAtMs?: number;
   phase: AgentIslandSessionPhase;
   interactionKind?: AgentIslandInteractionKind;

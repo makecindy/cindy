@@ -100,11 +100,26 @@ export class GhostTaskEventIndex {
       && typeof (event.state.activity as { turnGeneration?: unknown }).turnGeneration === 'number'
       ? (event.state.activity as { turnGeneration: number }).turnGeneration
       : undefined;
+    const stateSessionInstanceId = event.kind === 'state'
+      ? (typeof event.sessionInstanceId === 'string' && event.sessionInstanceId.length > 0
+        ? event.sessionInstanceId
+        : (event.state.activity
+          && typeof event.state.activity === 'object'
+          && typeof (event.state.activity as { sessionInstanceId?: unknown }).sessionInstanceId === 'string'
+          && (event.state.activity as { sessionInstanceId: string }).sessionInstanceId.length > 0
+          ? (event.state.activity as { sessionInstanceId: string }).sessionInstanceId
+          : undefined))
+      : undefined;
     const isSharedGuest = sharedGuest
       || event.sharedGuest === true
       || isSharedGuestTurnEvent(
         event.sessionId,
-        stateTurnGeneration !== undefined ? { sessionTurnGeneration: stateTurnGeneration } : undefined,
+        stateTurnGeneration !== undefined
+          ? {
+              ...(stateSessionInstanceId ? { sessionInstanceId: stateSessionInstanceId } : {}),
+              sessionTurnGeneration: stateTurnGeneration,
+            }
+          : undefined,
       )
       || (event.kind === 'message' && Boolean((event.message.agentMeta as { sharedTaskAuthor?: unknown } | undefined)?.sharedTaskAuthor));
     let data: GhostTaskEventData;

@@ -388,7 +388,12 @@ function sessionActivitySnapshotsEqual(
 function canonicalSessionActivity(
   activity: AgentIslandSessionActivity,
 ): SessionActivitySnapshot {
-  const { compactDetail: _compactDetail, summaryFormat: _summaryFormat, ...snapshot } = activity;
+  const {
+    compactDetail: _compactDetail,
+    summaryFormat: _summaryFormat,
+    sessionInstanceId: _sessionInstanceId,
+    ...snapshot
+  } = activity;
   return {
     ...snapshot,
     workflow: snapshot.workflow ? { ...snapshot.workflow } : null,
@@ -1200,12 +1205,18 @@ export class AgentIslandService {
     const hydrated = this.hydrateMeta(meta);
     if (isSharedGuestTurnEvent(hydrated.sessionId, event)) {
       this.pendingSharedGuestStateSessions.add(hydrated.sessionId);
-    } else if (
-      typeof event.sessionTurnGeneration === 'number'
-      && this.state.sessions.get(hydrated.sessionId)?.turnGeneration !== null
-      && this.state.sessions.get(hydrated.sessionId)?.turnGeneration !== event.sessionTurnGeneration
-    ) {
-      this.pendingSharedGuestStateSessions.delete(hydrated.sessionId);
+    } else {
+      const existing = this.state.sessions.get(hydrated.sessionId);
+      const instanceChanged = typeof event.sessionInstanceId === 'string'
+        && event.sessionInstanceId.length > 0
+        && existing?.sessionInstanceId !== null
+        && existing?.sessionInstanceId !== event.sessionInstanceId;
+      const generationChanged = typeof event.sessionTurnGeneration === 'number'
+        && existing?.turnGeneration !== null
+        && existing?.turnGeneration !== event.sessionTurnGeneration;
+      if (instanceChanged || generationChanged) {
+        this.pendingSharedGuestStateSessions.delete(hydrated.sessionId);
+      }
     }
     const providerTurnId = providerTurnIdFromAgentEvent(event);
     const replacementPending =
@@ -2444,12 +2455,20 @@ export class AgentIslandService {
         const stateTurnGeneration = typeof current?.turnGeneration === 'number'
           ? current.turnGeneration
           : undefined;
+        const stateSessionInstanceId = typeof current?.sessionInstanceId === 'string' && current.sessionInstanceId.length > 0
+          ? current.sessionInstanceId
+          : undefined;
         const activeGuest = isSharedGuestTurnActive(sessionId);
         const sharedGuest = activeGuest
           || this.pendingSharedGuestStateSessions.has(sessionId)
           || isSharedGuestTurnEvent(
             sessionId,
-            stateTurnGeneration !== undefined ? { sessionTurnGeneration: stateTurnGeneration } : undefined,
+            stateTurnGeneration !== undefined
+              ? {
+                  ...(stateSessionInstanceId ? { sessionInstanceId: stateSessionInstanceId } : {}),
+                  sessionTurnGeneration: stateTurnGeneration,
+                }
+              : undefined,
           );
         if (!activeGuest && (!current || current.phase === 'completed' || current.phase === 'error')) {
           this.pendingSharedGuestStateSessions.delete(sessionId);
@@ -2461,6 +2480,7 @@ export class AgentIslandService {
             activity: current ? canonicalSessionActivity(current) : null,
             changedAtMs,
           },
+          ...(stateSessionInstanceId ? { sessionInstanceId: stateSessionInstanceId } : {}),
           ...(sharedGuest ? { sharedGuest: true as const } : {}),
         }, getSafeDataOwnerPushStamp());
       }

@@ -206,6 +206,7 @@ interface AgentIslandSessionState {
   startedAt: number;
   sortActivityAt: number;
   lastActivityAt: number;
+  sessionInstanceId: string | null;
   turnGeneration: number | null;
   activityGeneration: number;
   sourceDeviceId: string | null;
@@ -670,8 +671,13 @@ export function applyAgentIslandEvent(
 
   const session = getOrCreateSession(state, meta, now);
   applyMeta(session, meta);
-  if (foreground && typeof event.sessionTurnGeneration === 'number') {
-    session.turnGeneration = event.sessionTurnGeneration;
+  if (foreground) {
+    if (typeof event.sessionInstanceId === 'string' && event.sessionInstanceId.length > 0) {
+      session.sessionInstanceId = event.sessionInstanceId;
+    }
+    if (typeof event.sessionTurnGeneration === 'number') {
+      session.turnGeneration = event.sessionTurnGeneration;
+    }
   }
   if (event.type === 'compact_boundary') {
     if (!foreground || !session.running || session.workingPhase !== 'compacting') return false;
@@ -2965,6 +2971,7 @@ function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSe
     startedAt: now,
     sortActivityAt: now,
     lastActivityAt: now,
+    sessionInstanceId: null,
     turnGeneration: null,
     activityGeneration: nextActivityGeneration(),
     sourceDeviceId: null,
@@ -3067,6 +3074,7 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     activityLines: session.activityLines,
     startedAt: session.startedAt,
     lastActivityAt: session.lastActivityAt,
+    ...(session.sessionInstanceId !== null ? { sessionInstanceId: session.sessionInstanceId } : {}),
     ...(session.turnGeneration !== null ? { turnGeneration: session.turnGeneration } : {}),
     ...(session.phase === 'error' && session.errorOccurredAt !== null ? { errorOccurredAt: session.errorOccurredAt } : {}),
   };

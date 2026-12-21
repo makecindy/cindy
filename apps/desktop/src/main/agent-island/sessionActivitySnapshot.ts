@@ -25,6 +25,7 @@ export function toSessionActivity(s: AgentIslandSessionSnapshot): AgentIslandSes
     ...(s.completionToken ? { completionToken: s.completionToken } : {}),
     ...(s.completionNotification ? { completionNotification: s.completionNotification } : {}),
     ...(s.turnInboxPolicy ? { turnInboxPolicy: s.turnInboxPolicy } : {}),
+    ...(s.sessionInstanceId ? { sessionInstanceId: s.sessionInstanceId } : {}),
     ...(s.errorOccurredAt !== undefined ? { errorOccurredAtMs: s.errorOccurredAt } : {}),
     ...projectSessionActivity({
       sessionId: s.sessionId,

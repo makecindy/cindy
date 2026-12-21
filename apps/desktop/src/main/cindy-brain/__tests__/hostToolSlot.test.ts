@@ -1498,6 +1498,34 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
     expect(payload(await sendGroup('from next owner generation projected task-state'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(4);
 
+    applyAgentIslandEvent(islandState, { sessionId: 'steered-task-state-session', agentKind: 'codex' }, {
+      type: 'status' as const,
+      source: 'codex' as const,
+      sessionInstanceId: 'inst-steered-recreated',
+      sessionTurnGeneration: 1,
+      data: { isRunning: true, status: 'running' },
+    } as never, 5_000);
+    applyAgentIslandEvent(islandState, { sessionId: 'steered-task-state-session', agentKind: 'codex' }, {
+      type: 'done' as const,
+      source: 'codex' as const,
+      sessionInstanceId: 'inst-steered-recreated',
+      sessionTurnGeneration: 1,
+      data: {},
+    } as never, 6_000);
+    const projectedRecreated = buildAllSessionActivitySnapshots(islandState, 6_000)
+      .map(toSessionActivity)
+      .find(item => item.sessionId === 'steered-task-state-session');
+    expect(projectedRecreated?.turnGeneration).toBe(1);
+    expect(projectedRecreated?.sessionInstanceId).toBe('inst-steered-recreated');
+    eventIndex.publish({
+      kind: 'state',
+      sessionId: 'steered-task-state-session',
+      sessionInstanceId: 'inst-steered-recreated',
+      state: { activity: { ...projectedRecreated, sessionInstanceId: undefined } },
+    }, ownerStamp, () => gateway);
+    expect(payload(await sendGroup('from recreated session instance reusing generation 1'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(5);
+
     failedGen = 2;
     failedTerminal = { generation: 0, kind: 'none' };
     eventIndex.publishTool('first-event-error-guest', {
@@ -1508,7 +1536,7 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
       data: { message: 'owner error', isTerminal: true },
     }, ownerStamp, () => gateway);
     expect(payload(await sendGroup('from next owner generation tool notification'))).toMatchObject({ ok: true, group_id: ROOM_ID });
-    expect(posted).toHaveLength(5);
+    expect(posted).toHaveLength(6);
   } finally {
     broker.destroyAll();
   }
