@@ -124,6 +124,23 @@ it('preserves one video renderer retry after resuming an interrupted load and re
   expect(onStatusChange).toHaveBeenCalledTimes(1);
 });
 
+it('uses the loopback HTTP origin as baseUrl for local audio streams to avoid Android mixed-content blocking', () => {
+  const loopbackUrl = `http://127.0.0.1:41234/${'a'.repeat(43)}`;
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio',
+    mimeType: 'audio/mpeg',
+    url: loopbackUrl,
+  })));
+  expect(state.props.source.baseUrl).toBe('http://127.0.0.1:41234/');
+
+  act(() => root.render(createElement(RemoteMediaPlayerWebView, {
+    kind: 'audio',
+    mimeType: 'audio/mpeg',
+    url: 'https://fixture.invalid/recording.mp3',
+  })));
+  expect(state.props.source.baseUrl).toBe('https://xdt-maker-mobile.local');
+});
+
 it.each([true, false])('returns to the poster after Android renderer loss (didCrash=%s) until playback is requested', didCrash => {
   act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
   act(() => state.play());

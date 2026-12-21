@@ -524,6 +524,7 @@ describe('plugin Host tool entry', () => {
       dispatcher: { onRuntimeState: noop },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(),
+      routineEvents: { stateChanged: noop },
     }).runtime;
     const ghost = fixture().ghost;
     try {

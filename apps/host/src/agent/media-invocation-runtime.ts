@@ -6,7 +6,9 @@ import {
   configureMediaInvocationRuntime,
 } from '../../../desktop/src/main/cindy-media/invocationServiceCore.js';
 import { downloadMediaResultWith, MediaDownloadError } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
+import { createVideoTaskContent } from '../../../desktop/src/main/cindy-media/videoTaskContentCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { createReservedMediaResolver, RESERVED_VIDEO_MIME_BY_EXT, reservedVideoHosts } from '../../../desktop/src/main/reservedMediaUrlCore.js';
 import { resolveGatewayConnectionWith } from '../../../desktop/src/main/model-access/gatewayConnectionCore.js';
 import {
   configureMediaModelServerAccess,
@@ -22,6 +24,7 @@ import { prepareGatewayMediaBillingWith } from '../../../desktop/src/main/usage/
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
+import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
@@ -37,11 +40,12 @@ export interface HostMediaInvocationPorts {
   holdGeneration(): number;
 }
 
-export function captureHostMediaWriter(holdGeneration: () => number): () => void {
+export function captureHostMediaWriter(holdGeneration: () => number, assertWritable?: () => void): () => void {
   const captured = getCurrentDbClientSnapshot();
   if (!captured) throw new MediaDownloadError('CONNECTION_UNAVAILABLE', '当前账号的本地数据尚未就绪');
   const hold = holdGeneration();
   return () => {
+    assertWritable?.();
     if (holdGeneration() !== hold) {
       throw new MediaDownloadError('PROFILE_HELD', '媒体调用期间本机资料曾交给桌面端处理，本次结果不再写入');
     }
@@ -97,10 +101,10 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     },
     blobStore: hostBlobStore,
     imageCache: { resolveSafe: () => unsupported('Host image generation does not read cached local images') },
-    videoCache: null,
+    videoCache: { resolveSafe: createReservedMediaResolver('xdt-video', reservedVideoHosts(() => getUserDataDir()), RESERVED_VIDEO_MIME_BY_EXT) },
     ingestMedia: (...args) => hostMediaIngest.ingestMedia(...args),
     downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
-    videoTaskContent: null,
+    videoTaskContent: createVideoTaskContent((url, init) => hostOutbound.outboundFetch(url, init)),
     prepareGatewayMediaBilling: input => prepareGatewayMediaBillingWith({
       getGatewayMediaBillingCurrency: () => ports.billingCurrency(),
       enqueueDurableWrite: async (_label, write) => {

@@ -118,6 +118,55 @@ it('pins the native drop folder once without clicking or replacing the clipboard
   expect(await readFile(path.join(root, 'two.txt'), 'utf8')).toBe('second');
 });
 
+it('uses the full 255-unit drop name if available', async () => {
+  const { options } = fixture();
+  const name = 'a'.repeat(251) + '.txt';
+  const source = path.join(folder, name);
+  await writeFile(source, 'new');
+  expect(await transferViewerFiles({ paths: [source], point }, options)).toBe(true);
+  expect(await readFile(path.join(root, name), 'utf8')).toBe('new');
+});
+
+it.each([251, 252, 255])('keeps both files when a %i-unit name is taken during a drop', async length => {
+  const { options: { request } } = fixture();
+  const name = 'a'.repeat(length - 4) + '.txt';
+  const { id } = await request({ action: 'begin', point, entries: [{ path: name, size: 1 }] }) as { id: string };
+  await request({ action: 'write', id, offset: 0, data: 'YQ==' });
+  await writeFile(path.join(root, name), 'old');
+  await request({ action: 'commit', id });
+  const saved = 'a'.repeat(247) + ' (2).txt';
+  expect(await readFile(path.join(root, name), 'utf8')).toBe('old');
+  expect(await readFile(path.join(root, saved), 'utf8')).toBe('a');
+  expect((await readdir(root)).sort()).toEqual([name, saved, 'two.txt', '资料'].sort());
+});
+
+it('makes space for two-digit numbers on an Explorer paste without overwriting earlier copies', async () => {
+  const f = fixture(undefined, async () => ({ window: '17', folder: root, paths: [] }));
+  const original = path.join(root, 'b'.repeat(251) + '.txt');
+  await writeFile(original, 'new');
+  f.local.paths = [original];
+  for (let n = 2; n < 10; n++) await writeFile(path.join(root, 'b'.repeat(247) + ` (${n}).txt`), 'old');
+  expect(await transferViewerFiles('paste', f.options)).toBe(true);
+  expect(await readFile(path.join(root, 'b'.repeat(247) + ' (9).txt'), 'utf8')).toBe('old');
+  expect(await readFile(path.join(root, 'b'.repeat(246) + ' (10).txt'), 'utf8')).toBe('new');
+});
+
+it('numbers drops without splitting surrogate pairs, losing the suffix or misplacing nested files', async () => {
+  const { options } = fixture();
+  const stem = 'c'.repeat(246);
+  const file = path.join(root, stem + '🍐.txt');
+  const longExt = path.join(root, 'x.' + 'y'.repeat(253));
+  const dir = path.join(root, 'd'.repeat(251) + '.dir');
+  await writeFile(file, 'fruit');
+  await writeFile(longExt, 'long');
+  await mkdir(dir);
+  await writeFile(path.join(dir, 'child'), 'nested');
+  expect(await transferViewerFiles({ paths: [file, longExt, dir], point }, options)).toBe(true);
+  expect(await readFile(path.join(root, stem + ' (2).txt'), 'utf8')).toBe('fruit');
+  expect(await readFile(path.join(root, 'x.' + 'y'.repeat(249) + ' (2)'), 'utf8')).toBe('long');
+  expect(await readFile(path.join(root, 'd'.repeat(251) + ' (2)', 'child'), 'utf8')).toBe('nested');
+});
+
 it('copies a fresh host selection to the local file clipboard without exposing source paths', async () => {
   const { options, local, paths } = fixture();
   const request = vi.fn(options.request);
