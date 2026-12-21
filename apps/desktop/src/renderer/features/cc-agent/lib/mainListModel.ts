@@ -680,6 +680,11 @@ function entryDeviceId(entry: MainListEntry): string | null {
   return entry.sessions[0]?.deviceLinkDeviceId ?? null;
 }
 
+export interface DeviceSectionProjectOrder {
+  projectOrder: FilterProjectOrder;
+  manualProjectOrder: readonly string[];
+}
+
 export function splitEntriesByDevice(
   entries: readonly MainListEntry[],
   deviceOrder: readonly string[],
@@ -688,6 +693,7 @@ export function splitEntriesByDevice(
     sortBy?: FilterSortBy;
     projectOrder?: FilterProjectOrder;
     manualProjectOrder?: readonly string[];
+    deviceProjectOrders?: ReadonlyMap<string | null, DeviceSectionProjectOrder>;
     projectKeyScope?: ProjectKeyComparisonScope;
     priorityContext?: MainListPriorityContext;
   } = {},
@@ -726,6 +732,17 @@ export function splitEntriesByDevice(
     else sections.set(key, [entry]);
   }
 
+  const optionsForDevice = (deviceId: string | null) => {
+    const override = options.deviceProjectOrders?.get(deviceId);
+    return override
+      ? {
+          ...options,
+          projectOrder: override.projectOrder,
+          manualProjectOrder: override.manualProjectOrder,
+        }
+      : options;
+  };
+
   const orderedIds: Array<string | null> = [null, ...deviceOrder];
   const result: MainListDeviceSection[] = [];
   for (const id of orderedIds) {
@@ -733,7 +750,7 @@ export function splitEntriesByDevice(
     if (sectionEntries) {
       result.push({
         deviceId: id,
-        entries: sortSectionEntries(sectionEntries, options),
+        entries: sortSectionEntries(sectionEntries, optionsForDevice(id)),
       });
       sections.delete(id);
     }
@@ -743,7 +760,7 @@ export function splitEntriesByDevice(
     .filter(([, sectionEntries]) => sectionEntries.length > 0)
     .map(([deviceId, sectionEntries]) => ({
       deviceId,
-      entries: sortSectionEntries(sectionEntries, options),
+      entries: sortSectionEntries(sectionEntries, optionsForDevice(deviceId)),
     }))
     .sort(
       (a, b) =>

@@ -77,7 +77,11 @@ import {
   projectOrderWriteLedger,
   resolveDisplayedProjectOrder,
 } from '@cindy/maker-shared/project-order-sync';
-import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
+import {
+  useEffectiveSelectedMachineId,
+  useMachineSwitcher,
+} from '@/features/device-link/useMachineSwitcher';
+import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import {
   controllerManualOrderForDevice,
   projectOrderWriteScopeForSelection,
@@ -100,6 +104,7 @@ import {
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
   sidebarNarrowFilterCount,
+  snapshotManualProjectOrder,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
 import { ModeFolderListIcon } from '@/components/sidebar/TaskListModeToggle';
@@ -221,6 +226,7 @@ export interface SidebarPluginHarness {
 export interface SidebarFilterPopoverProps {
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
+  visualProjectKeys?: readonly string[];
   dialogueCount?: number;
   pluginHarnesses?: readonly SidebarPluginHarness[];
   hasRemoteDevices?: boolean;
@@ -512,6 +518,7 @@ function PluginHarnessMenuItem({
 export function SidebarFilterPopover({
   filter,
   allKnownProjects,
+  visualProjectKeys,
   dialogueCount = 0,
   pluginHarnesses = [],
   hasRemoteDevices = false,
@@ -525,9 +532,17 @@ export function SidebarFilterPopover({
   const inboxMode = taskListMode === 'inbox';
   const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
+  const switcherDevices = useMachineSwitcher().devices;
+  const switcherRemoteDeviceIds = switcherDevices.map((device) => device.deviceId);
   const localHostProjectOrder = useLocalHostProjectOrder();
-  const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
-  const projectOrderScope = projectOrderWriteScopeForSelection(selectedMachineForOrder);
+  const remoteHostProjectOrders = useRemoteHostProjectOrders(
+    selectedMachineForOrder,
+    switcherRemoteDeviceIds,
+  );
+  const projectOrderScope = projectOrderWriteScopeForSelection(
+    selectedMachineForOrder,
+    switcherRemoteDeviceIds,
+  );
   const isContextMode = contextMenuPos !== undefined;
   const {
     status,
@@ -621,86 +636,108 @@ export function SidebarFilterPopover({
       .map((choice) => t(choice.key === 'plugin' ? 'sidebar.tabs.plugins' : `ccAgent.sidebar.groupSummary.${choice.key}`))
       .join(t('ccAgent.sidebar.taskInfoSummarySeparator')) || t('ccAgent.sidebar.filterSummaryNone');
   const sortByValue = optionLabel(SORT_BY_OPTIONS, sortBy, t);
+  const snapshotForTargetDevice = (deviceId: string | null) =>
+    deviceId === null ? localHostProjectOrder.snapshot : remoteHostProjectOrders.orders.get(deviceId);
+  const hostManualForTargetDevice = (deviceId: string | null) => {
+    const snap = snapshotForTargetDevice(deviceId);
+    return deviceId === null
+      ? (snap?.manualProjectOrder ?? [])
+      : (controllerManualOrderForDevice(deviceId, snap) ?? []);
+  };
+  const groupedHostTargets: Array<string | null> | null =
+    projectOrderScope.kind === 'viewer' && groupBy === 'project' && groupDevice && switcherRemoteDeviceIds.length > 0
+      ? selectedMachineForOrder === MACHINE_ALL
+        ? [null, ...switcherRemoteDeviceIds]
+        : [...new Set(selectedMachineForOrder.map((id) => (id === MACHINE_LOCAL ? null : id)))]
+      : null;
   const hostSnapshotForWrite =
-    projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
-      ? localHostProjectOrder.snapshot
-      : projectOrderScope.kind === 'host' && projectOrderScope.deviceId
-        ? remoteHostProjectOrders.orders.get(projectOrderScope.deviceId)
-        : undefined;
-  const scopedProjectOrder: FilterProjectOrder = resolveDisplayedProjectOrder(
-    projectOrderScope,
-    hostSnapshotForWrite,
-    { manualProjectOrder, projectOrder },
-    projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
-      ? localHostProjectOrder.snapshot.manualProjectOrder
-      : projectOrderScope.kind === 'host' && projectOrderScope.deviceId
-        ? (controllerManualOrderForDevice(projectOrderScope.deviceId, hostSnapshotForWrite) ?? [])
-        : [],
-  ).projectOrder;
+    projectOrderScope.kind === 'host'
+      ? snapshotForTargetDevice(projectOrderScope.deviceId)
+      : undefined;
+  const scopedProjectOrder: FilterProjectOrder = groupedHostTargets
+    ? groupedHostTargets.some(
+        (deviceId) =>
+          resolveDisplayedProjectOrder(
+            { kind: 'host', deviceId },
+            snapshotForTargetDevice(deviceId),
+            { manualProjectOrder, projectOrder },
+            hostManualForTargetDevice(deviceId),
+          ).projectOrder === 'custom',
+      )
+      ? 'custom'
+      : 'activity'
+    : resolveDisplayedProjectOrder(
+        projectOrderScope,
+        hostSnapshotForWrite,
+        { manualProjectOrder, projectOrder },
+        projectOrderScope.kind === 'host'
+          ? hostManualForTargetDevice(projectOrderScope.deviceId)
+          : [],
+      ).projectOrder;
+  const visualSeedKeysForDevice = (deviceId: string | null): string[] => {
+    const matchesDevice = (key: string) =>
+      deviceId === null
+        ? key.startsWith('local:')
+        : key.startsWith(`device:${encodeURIComponent(deviceId)}:`);
+    const hostKeys = allKnownProjects.map((project) => project.projectKey).filter(matchesDevice);
+    const visualKeys = (
+      visualProjectKeys && visualProjectKeys.length > 0
+        ? visualProjectKeys
+        : allKnownProjects.map((project) => project.projectKey)
+    ).filter(matchesDevice);
+    return snapshotManualProjectOrder(visualKeys, hostKeys, projectKeyScope);
+  };
+  const applyTargetDeviceProjectOrder = (deviceId: string | null, next: FilterProjectOrder): boolean => {
+    const snap = snapshotForTargetDevice(deviceId);
+    const targetScope = { kind: 'host' as const, deviceId };
+    if (projectOrderWriteLedger(targetScope, snap) === 'viewer') return false;
+    const existingManual = hostManualForTargetDevice(deviceId);
+    const desiredManual =
+      next === 'custom'
+        ? existingManual.length > 0
+          ? existingManual
+          : visualSeedKeysForDevice(deviceId)
+        : existingManual;
+    if (deviceId === null) {
+      void localHostProjectOrder
+        .apply({
+          manualProjectOrder: desiredManual,
+          projectOrder: next,
+        })
+        .then((result) => {
+          if (result.kind === 'unavailable') setViewerProjectOrder(next);
+        });
+      return true;
+    }
+    void remoteHostProjectOrders
+      .apply(deviceId, {
+        manualProjectOrder: desiredManual,
+        projectOrder: next,
+      })
+      .then((result) => {
+        if (result.kind === 'unavailable') setViewerProjectOrder(next);
+      });
+    return true;
+  };
   const setProjectOrder = (next: FilterProjectOrder) => {
-    if (
-      projectOrderScope.kind === 'viewer' ||
-      groupBy !== 'project' ||
-      projectOrderWriteLedger(projectOrderScope, hostSnapshotForWrite) === 'viewer'
-    ) {
+    if (groupBy !== 'project') {
       setViewerProjectOrder(next);
       return;
     }
-    const hostKeys =
-      projectOrderScope.deviceId === null
-        ? allKnownProjects
-            .map((project) => project.projectKey)
-            .filter((key) => key.startsWith('local:'))
-        : allKnownProjects
-            .map((project) => project.projectKey)
-            .filter((key) =>
-              key.startsWith(`device:${encodeURIComponent(projectOrderScope.deviceId!)}:`),
-            );
-    if (next === 'custom') {
-      if (projectOrderScope.deviceId === null) {
-        void localHostProjectOrder
-          .apply({
-            manualProjectOrder:
-              localHostProjectOrder.snapshot.manualProjectOrder.length > 0
-                ? localHostProjectOrder.snapshot.manualProjectOrder
-                : hostKeys,
-            projectOrder: 'custom',
-          })
-          .then((result) => {
-            if (result.kind === 'unavailable') setViewerProjectOrder('custom');
-          });
-        return;
+    if (groupedHostTargets) {
+      let fellBackToViewer = false;
+      for (const deviceId of groupedHostTargets) {
+        if (!applyTargetDeviceProjectOrder(deviceId, next)) fellBackToViewer = true;
       }
-      const current =
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? hostKeys;
-      void remoteHostProjectOrders
-        .apply(projectOrderScope.deviceId, {
-          manualProjectOrder: current,
-          projectOrder: 'custom',
-        })
-        .then((result) => {
-          if (result.kind === 'unavailable') setViewerProjectOrder('custom');
-        });
+      if (fellBackToViewer) setViewerProjectOrder(next);
       return;
     }
-    if (projectOrderScope.deviceId === null) {
-      void localHostProjectOrder.apply({
-        manualProjectOrder: localHostProjectOrder.snapshot.manualProjectOrder,
-        projectOrder: 'activity',
-      });
-      return;
+    if (
+      projectOrderScope.kind === 'viewer' ||
+      !applyTargetDeviceProjectOrder(projectOrderScope.deviceId, next)
+    ) {
+      setViewerProjectOrder(next);
     }
-    void remoteHostProjectOrders.apply(projectOrderScope.deviceId, {
-      manualProjectOrder:
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? [],
-      projectOrder: 'activity',
-    });
   };
   const projectValue =
     projects === 'all'

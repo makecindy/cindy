@@ -284,6 +284,44 @@ export function resolveProjectOrderWriteScope(
   return { kind: 'host', deviceId: only === localSentinel ? null : only };
 }
 
+export function resolveEffectiveProjectOrderScope(
+  selection: 'all' | readonly string[] | null | undefined,
+  localSentinel: string,
+  remoteDeviceIds: readonly string[],
+): ProjectOrderWriteScope {
+  if ((selection == null || selection === 'all') && remoteDeviceIds.length === 0) {
+    return { kind: 'host', deviceId: null };
+  }
+  return resolveProjectOrderWriteScope(selection, localSentinel);
+}
+
+export function resolveMobileProjectOrderScope(
+  selectedDeviceId: string | null | undefined,
+  remoteDeviceIds: readonly string[],
+): ProjectOrderWriteScope {
+  if (selectedDeviceId) {
+    return { kind: 'host', deviceId: selectedDeviceId };
+  }
+  if (remoteDeviceIds.length === 1) {
+    return { kind: 'host', deviceId: remoteDeviceIds[0]! };
+  }
+  return { kind: 'viewer' };
+}
+
+export function resolveDeviceSectionProjectOrder(
+  deviceId: string | null,
+  hostSnapshot: SyncedProjectOrderSnapshot | undefined,
+  viewer: { projectOrder: SyncedProjectOrderMode; manualProjectOrder: readonly string[] },
+  hostManualProjectOrder: readonly string[],
+): { projectOrder: SyncedProjectOrderMode; manualProjectOrder: readonly string[] } {
+  return resolveDisplayedProjectOrder(
+    { kind: 'host', deviceId },
+    hostSnapshot,
+    viewer,
+    hostManualProjectOrder,
+  );
+}
+
 export type ProjectOrderLedger = 'viewer' | 'host';
 
 export function projectOrderLedgerForScope(scope: ProjectOrderWriteScope): ProjectOrderLedger {

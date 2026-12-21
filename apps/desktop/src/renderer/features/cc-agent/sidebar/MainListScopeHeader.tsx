@@ -54,6 +54,7 @@ function HeaderActionButton({ label, Icon, onClick, disabled }: HeaderAction): R
 export function MainListScopeHeader({
   filter,
   allKnownProjects,
+  visualProjectKeys,
   dialogueCount = 0,
   pluginHarnesses,
   hasRemoteDevices,
@@ -62,6 +63,7 @@ export function MainListScopeHeader({
 }: {
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
+  visualProjectKeys?: readonly string[];
   dialogueCount?: number;
   pluginHarnesses?: readonly SidebarPluginHarness[];
   hasRemoteDevices: boolean;
@@ -94,6 +96,7 @@ export function MainListScopeHeader({
               <SidebarFilterPopover
                 filter={filter}
                 allKnownProjects={allKnownProjects}
+                visualProjectKeys={visualProjectKeys}
                 dialogueCount={dialogueCount}
                 pluginHarnesses={pluginHarnesses}
                 hasRemoteDevices={hasRemoteDevices}

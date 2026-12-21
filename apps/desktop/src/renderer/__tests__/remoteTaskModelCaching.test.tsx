@@ -1332,4 +1332,32 @@ describe('remote task model caching and loading avoidance', () => {
     ).toHaveLength(4);
     third.unmount();
   });
+
+  it('fetches remote host project orders in all-machines mode when known remote device ids are provided', async () => {
+    const invoke = vi.fn().mockResolvedValue({
+      authoritative: true,
+      available: true,
+      manualProjectOrder: ['local:/proj-b', 'local:/proj-a'],
+      projectOrder: 'custom',
+    });
+    installElectronApi({
+      invoke,
+      onRemotePush: () => () => {},
+      onPeerLinkReset: () => () => {},
+      onPeerLinkReopened: () => () => {},
+      onStatusChanged: () => () => {},
+    });
+
+    const hook = renderHook(() => useRemoteHostProjectOrders('all', ['dev-all-1']));
+    await waitFor(() =>
+      expect(hook.result.current.orders.get('dev-all-1')?.manualProjectOrder).toEqual([
+        'local:/proj-b',
+        'local:/proj-a',
+      ]),
+    );
+    expect(
+      invoke.mock.calls.filter(([id, ch]) => id === 'dev-all-1' && ch === SIDEBAR_GET_PROJECT_ORDER_CHANNEL),
+    ).toHaveLength(1);
+    hook.unmount();
+  });
 });

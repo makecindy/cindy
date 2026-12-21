@@ -13,7 +13,10 @@ import {
   remapControllerOrderToHost,
   remapHostOrderToController,
   remapHostProjectKeyToController,
+  resolveDeviceSectionProjectOrder,
   resolveDisplayedProjectOrder,
+  resolveEffectiveProjectOrderScope,
+  resolveMobileProjectOrderScope,
   resolveProjectOrderWriteScope,
   shouldPersistViewerSortAfterHostActivity,
   reconcileManualProjectOrder,
@@ -319,5 +322,64 @@ describe('project order write routing', () => {
       manualProjectOrder: [],
       projectOrder: 'activity',
     })).toBe('host');
+  });
+
+  it('resolves desktop all-machines selection to local host when no remote computers exist', () => {
+    expect(resolveEffectiveProjectOrderScope('all', 'local', [])).toEqual({
+      kind: 'host',
+      deviceId: null,
+    });
+    expect(resolveEffectiveProjectOrderScope('all', 'local', ['dev-b'])).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveEffectiveProjectOrderScope(['dev-b'], 'local', ['dev-b'])).toEqual({
+      kind: 'host',
+      deviceId: 'dev-b',
+    });
+  });
+
+  it('resolves mobile all-devices selection to the sole host when only one computer exists', () => {
+    expect(resolveMobileProjectOrderScope(null, ['dev-a'])).toEqual({
+      kind: 'host',
+      deviceId: 'dev-a',
+    });
+    expect(resolveMobileProjectOrderScope(null, ['dev-a', 'dev-b'])).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveMobileProjectOrderScope('dev-b', ['dev-a', 'dev-b'])).toEqual({
+      kind: 'host',
+      deviceId: 'dev-b',
+    });
+  });
+
+  it('resolves per-device section project order from each host snapshot with unavailable fallback', () => {
+    const viewer = {
+      projectOrder: 'custom' as const,
+      manualProjectOrder: ['device:dev-a:/viewer-first', 'device:dev-a:/viewer-second'],
+    };
+    const hostCustom = {
+      authoritative: true,
+      available: true,
+      manualProjectOrder: ['local:/second', 'local:/first'],
+      projectOrder: 'custom' as const,
+    };
+    const unavailable = {
+      authoritative: false,
+      available: false,
+      manualProjectOrder: [],
+      projectOrder: 'activity' as const,
+    };
+    expect(
+      resolveDeviceSectionProjectOrder(
+        'dev-a',
+        hostCustom,
+        viewer,
+        ['device:dev-a:/second', 'device:dev-a:/first'],
+      ),
+    ).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:dev-a:/second', 'device:dev-a:/first'],
+    });
+    expect(resolveDeviceSectionProjectOrder('dev-a', unavailable, viewer, [])).toEqual(viewer);
   });
 });

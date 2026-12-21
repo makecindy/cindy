@@ -36,7 +36,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { DialogueGroupMenu } from '../DialogueGroupMenu';
-import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
+import {
+  useEffectiveSelectedMachineId,
+  useMachineSwitcher,
+} from '@/features/device-link/useMachineSwitcher';
 import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import {
   useRemoteDevices,
@@ -55,7 +58,9 @@ import {
 import { ProjectImportRow } from './ProjectImportRow';
 import {
   projectOrderWriteLedger,
+  resolveDeviceSectionProjectOrder,
   resolveDisplayedProjectOrder,
+  type ProjectOrderWriteScope,
 } from '@cindy/maker-shared/project-order-sync';
 import {
   controllerManualOrderForDevice,
@@ -96,6 +101,7 @@ import {
   holdViewedPriorityRank,
   onlineDeviceSectionIds,
   splitEntriesByDevice,
+  type DeviceSectionProjectOrder,
   type MainListDeviceSection,
   type MainListEntry,
   type MainListPriorityContext,
@@ -329,14 +335,22 @@ export function ProjectsSection({
   );
   const reducedMotion = useReducedMotion();
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
+  const switcherDevices = useMachineSwitcher().devices;
+  const switcherRemoteDeviceIds = useMemo(
+    () => switcherDevices.map((device) => device.deviceId),
+    [switcherDevices],
+  );
   const localHostProjectOrder = useLocalHostProjectOrder();
-  const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
+  const remoteHostProjectOrders = useRemoteHostProjectOrders(
+    selectedMachineForOrder,
+    switcherRemoteDeviceIds,
+  );
   const { mode: taskListMode } = useTaskListMode();
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   const projectOrderScope = useMemo(
-    () => projectOrderWriteScopeForSelection(selectedMachineForOrder),
-    [selectedMachineForOrder],
+    () => projectOrderWriteScopeForSelection(selectedMachineForOrder, switcherRemoteDeviceIds),
+    [selectedMachineForOrder, switcherRemoteDeviceIds],
   );
   const hostSnapshotForDisplay =
     projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
@@ -367,6 +381,47 @@ export function ProjectsSection({
       localHostProjectOrder.snapshot.manualProjectOrder,
     ],
   );
+  const deviceProjectOrders = useMemo(() => {
+    const map = new Map<string | null, DeviceSectionProjectOrder>();
+    const viewer = {
+      projectOrder: filter.projectOrder,
+      manualProjectOrder: filter.manualProjectOrder,
+    };
+    map.set(
+      null,
+      resolveDeviceSectionProjectOrder(
+        null,
+        localHostProjectOrder.snapshot,
+        viewer,
+        localHostProjectOrder.snapshot.manualProjectOrder,
+      ),
+    );
+    const remoteIds = new Set<string>([
+      ...switcherRemoteDeviceIds,
+      ...(remoteDeviceIndex?.keys() ?? []),
+      ...remoteHostProjectOrders.orders.keys(),
+    ]);
+    for (const deviceId of remoteIds) {
+      const snapshot = remoteHostProjectOrders.orders.get(deviceId);
+      map.set(
+        deviceId,
+        resolveDeviceSectionProjectOrder(
+          deviceId,
+          snapshot,
+          viewer,
+          controllerManualOrderForDevice(deviceId, snapshot) ?? [],
+        ),
+      );
+    }
+    return map;
+  }, [
+    filter.projectOrder,
+    filter.manualProjectOrder,
+    localHostProjectOrder.snapshot,
+    switcherRemoteDeviceIds,
+    remoteDeviceIndex,
+    remoteHostProjectOrders.orders,
+  ]);
   const customProjectOrder =
     filter.groupBy === 'project' && displayedProjectOrder.projectOrder === 'custom';
   const projectDragEnabled = customProjectOrder;
@@ -386,9 +441,13 @@ export function ProjectsSection({
         visibleBefore: readonly string[];
         collapsedEntries?: readonly MainListEntry[];
         move?: VisibleProjectReorderMove;
+        deviceId?: string | null;
       },
     ) => {
-      const scope = projectOrderWriteScopeForSelection(selectedMachineForOrder);
+      const scope: ProjectOrderWriteScope =
+        context.deviceId !== undefined
+          ? { kind: 'host', deviceId: context.deviceId }
+          : projectOrderWriteScopeForSelection(selectedMachineForOrder, switcherRemoteDeviceIds);
       const hostSnapshot =
         scope.kind === 'host' && scope.deviceId === null
           ? localHostProjectOrder.snapshot
@@ -472,6 +531,7 @@ export function ProjectsSection({
       remoteProjectCatalogsForOrder,
       remoteHostProjectOrders,
       selectedMachineForOrder,
+      switcherRemoteDeviceIds,
       localPlatform,
       projectComparisonKey,
     ],
@@ -752,6 +812,7 @@ export function ProjectsSection({
       sortBy: filter.sortBy,
       projectOrder: displayedProjectOrder.projectOrder,
       manualProjectOrder: displayedProjectOrder.manualProjectOrder,
+      deviceProjectOrders,
       priorityContext,
     }).map(section => ({ ...section, entries: applyProjectOrderHold(section.entries, heldKeys, projectComparisonKey) }));
   }, [
@@ -765,9 +826,22 @@ export function ProjectsSection({
     filter.sortBy,
     displayedProjectOrder.projectOrder,
     displayedProjectOrder.manualProjectOrder,
+    deviceProjectOrders,
     localPlatform,
     priorityContext,
   ]);
+  const visualProjectKeys = useMemo(
+    () =>
+      (deviceGroupingActive
+        ? baseDeviceSections.flatMap((section) => section.entries)
+        : mixedEntries
+      )
+        .filter(
+          (entry): entry is Extract<MainListEntry, { kind: 'project' }> => entry.kind === 'project',
+        )
+        .map((entry) => entry.project.projectKey),
+    [deviceGroupingActive, baseDeviceSections, mixedEntries],
+  );
   const deviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive || visibleProjectImports.length === 0) return baseDeviceSections;
     const present = new Set(baseDeviceSections.map((section) => section.deviceId));
@@ -1273,6 +1347,7 @@ export function ProjectsSection({
         onLocateSession={onLocateSession}
         filter={filter}
         allKnownProjects={allKnownProjects}
+        visualProjectKeys={visualProjectKeys}
         dialogueCount={dialogueCount}
         pluginHarnesses={pluginHarnesses}
         hasRemoteDevices={deviceGroupingAvailable}
@@ -1476,10 +1551,14 @@ export function ProjectsSection({
                           const sectionImports = visibleProjectImports.filter(
                             (item) => item.deviceId === section.deviceId,
                           );
+                          const sectionCustomProjectOrder =
+                            filter.groupBy === 'project' &&
+                            (deviceProjectOrders.get(section.deviceId)?.projectOrder ??
+                              displayedProjectOrder.projectOrder) === 'custom';
                           return (
                             <>
                               {renderProjectImportRows(sectionImports, true)}
-                              {customProjectOrder ? (
+                              {sectionCustomProjectOrder ? (
                                 <>
                                   {sectionView.visibleEntries
                                     .filter((entry) => entry.kind === 'cindy-make-group')
@@ -1493,6 +1572,7 @@ export function ProjectsSection({
                                       handleReorder(newOrder, {
                                         visibleBefore: sectionProjects.map(getProjectId),
                                         collapsedEntries,
+                                        deviceId: section.deviceId,
                                       })
                                     }
                                     onReorderMove={(move: SortableReorderMove) =>
@@ -1500,9 +1580,10 @@ export function ProjectsSection({
                                         visibleBefore: sectionProjects.map(getProjectId),
                                         collapsedEntries,
                                         move,
+                                        deviceId: section.deviceId,
                                       })
                                     }
-                                    disabled={!projectDragEnabled}
+                                    disabled={!sectionCustomProjectOrder}
                                     reducedMotion={reducedMotion}
                                     handle={MANUAL_PROJECT_SORT_HANDLE}
                                     filter={MANUAL_PROJECT_SORT_FILTER}

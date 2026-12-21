@@ -897,3 +897,50 @@ it('keeps silently completed tasks out of Pending after the offline sweep drops 
     .flatMap(item => item.kind === 'session' ? [item.item.session.id] : []);
   expect(ids.sort()).toEqual(['older-host', 'ordinary', 'silent-then-notify']);
 });
+
+it('applies per-device host project orders independently in grouped all-devices mode', () => {
+  const projA1 = {
+    ...projectGroup('device:mac:/a1', '2026-12-20T05:00:00.000Z', [listItem('a1', '2026-12-20T05:00:00.000Z')]),
+    deviceId: 'mac',
+    deviceName: 'Mac',
+  };
+  const projA2 = {
+    ...projectGroup('device:mac:/a2', '2026-12-20T01:00:00.000Z', [listItem('a2', '2026-12-20T01:00:00.000Z')]),
+    deviceId: 'mac',
+    deviceName: 'Mac',
+  };
+  const projB1 = {
+    ...projectGroup('device:win:/b1', '2026-12-20T06:00:00.000Z', [listItem('b1', '2026-12-20T06:00:00.000Z')]),
+    deviceId: 'win',
+    deviceName: 'Win',
+  };
+  const projB2 = {
+    ...projectGroup('device:win:/b2', '2026-12-20T02:00:00.000Z', [listItem('b2', '2026-12-20T02:00:00.000Z')]),
+    deviceId: 'win',
+    deviceName: 'Win',
+  };
+  const home = presentation({
+    projects: [projA1, projA2, projB1, projB2],
+    deviceFilters: [
+      { id: 'all', deviceId: null, label: 'All', available: true, selected: true, sessionCount: 4, state: 'online', statusLabel: '', waitingCount: 0 },
+      { id: 'mac', deviceId: 'mac', label: 'Mac', available: true, selected: false, sessionCount: 2, state: 'online', statusLabel: '', waitingCount: 0 },
+      { id: 'win', deviceId: 'win', label: 'Win', available: true, selected: false, sessionCount: 2, state: 'online', statusLabel: '', waitingCount: 0 },
+    ],
+  });
+  const sections = buildHomeSections(home, true, false, {
+    groupDevice: true,
+    projectOrder: 'activity',
+    deviceProjectOrders: new Map([
+      ['mac', { projectOrder: 'custom', manualProjectOrder: ['device:mac:/a2', 'device:mac:/a1'] }],
+      ['win', { projectOrder: 'activity', manualProjectOrder: [] }],
+    ]),
+  });
+  expect(sections.find((s) => s.key === 'device:mac')?.data.map((r) => r.key)).toEqual([
+    'device:mac:/a2',
+    'device:mac:/a1',
+  ]);
+  expect(sections.find((s) => s.key === 'device:win')?.data.map((r) => r.key)).toEqual([
+    'device:win:/b1',
+    'device:win:/b2',
+  ]);
+});

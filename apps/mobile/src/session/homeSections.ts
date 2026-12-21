@@ -72,6 +72,11 @@ export type HomeSection<Row extends HomeRow = HomeRow> = {
 
 export const HOME_MAIN_SECTION_KEY = 'main';
 
+export interface DeviceSectionProjectOrder {
+  projectOrder: HomeProjectOrder;
+  manualProjectOrder: readonly string[];
+}
+
 export interface HomeSectionOptions {
   groupDevice?: boolean;
   pinnedSort?: HomePinnedSort;
@@ -85,6 +90,7 @@ export interface HomeSectionOptions {
   sortBy?: HomeListSortBy;
   projectOrder?: HomeProjectOrder;
   manualProjectOrder?: readonly string[];
+  deviceProjectOrders?: ReadonlyMap<string, DeviceSectionProjectOrder>;
   priorityContext?: HomeListPriorityContext;
   dialogueTitle?: string;
   sourceLabel?: string;
@@ -134,7 +140,15 @@ export function buildHomeSections(
       const title = hideDeviceHeading
         ? null
         : labels.get(id) ?? contents.projects[0]?.deviceName ?? i18n.t('devices.presentation.home.unknownComputer');
-      const rows = buildMainRows({ ...home, ...contents }, groupByProject, options).map(row => {
+      const deviceOrder = options.deviceProjectOrders?.get(id);
+      const sectionOptions = deviceOrder
+        ? {
+            ...options,
+            projectOrder: deviceOrder.projectOrder,
+            manualProjectOrder: deviceOrder.manualProjectOrder,
+          }
+        : options;
+      const rows = buildMainRows({ ...home, ...contents }, groupByProject, sectionOptions).map(row => {
         if (row.kind !== 'dialogue' && row.kind !== 'automation' && row.kind !== 'im') return row;
         const scopedKey = key + ':' + row.key;
         return { ...row, key: scopedKey, project: { ...row.project, key: scopedKey, deviceId: id || null } };

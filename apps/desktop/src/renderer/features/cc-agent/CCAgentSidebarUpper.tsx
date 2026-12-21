@@ -1393,8 +1393,15 @@ function ExpandedView({
     custom: filter.projectOrder === 'custom',
     keys: filter.manualProjectOrder,
   });
-  const { orders: remoteHostProjectOrders } = useRemoteHostProjectOrders(selectedMachineId);
   const switcherDevices = useSwitcherDevices();
+  const switcherRemoteDeviceIds = useMemo(
+    () => switcherDevices.map((device) => device.deviceId),
+    [switcherDevices],
+  );
+  const { orders: remoteHostProjectOrders } = useRemoteHostProjectOrders(
+    selectedMachineId,
+    switcherRemoteDeviceIds,
+  );
   const remoteDeviceIndex = useMemo(
     () => buildSidebarDeviceIndex(switcherDevices),
     [switcherDevices],
@@ -1922,7 +1929,7 @@ function ExpandedView({
   const [dialogueSortBy, setDialogueSortBy] = useState<DialogueSortBy>('recency');
 
   const hostProjectSort = useMemo(() => {
-    const scope = projectOrderWriteScopeForSelection(selectedMachineId);
+    const scope = projectOrderWriteScopeForSelection(selectedMachineId, switcherRemoteDeviceIds);
     const hostSnapshot =
       scope.kind === 'host' && scope.deviceId === null
         ? localHostProjectOrder.snapshot
@@ -1948,6 +1955,7 @@ function ExpandedView({
     localHostProjectOrder.snapshot,
     remoteHostProjectOrders,
     selectedMachineId,
+    switcherRemoteDeviceIds,
   ]);
 
   const trackRunningRecency =

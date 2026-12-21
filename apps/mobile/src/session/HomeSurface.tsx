@@ -342,8 +342,9 @@ import {
   createProjectOrderFetchFence,
   isHostProjectOrderReachable,
   projectOrderWriteLedger,
+  resolveDeviceSectionProjectOrder,
   resolveDisplayedProjectOrder,
-  resolveProjectOrderWriteScope,
+  resolveMobileProjectOrderScope,
   UNAVAILABLE_PROJECT_ORDER_SNAPSHOT,
   type SyncedProjectOrderSnapshot,
 } from '@cindy/maker-shared/project-order-sync';
@@ -356,6 +357,7 @@ import {
   homeRowsShareRenderData,
   homeRowBefore,
   isFolderHomeRow,
+  type DeviceSectionProjectOrder,
   type HomeRow,
   type HomeSection,
 } from '@/session/homeSections';
@@ -552,6 +554,7 @@ type ProjectHeaderLayout = { height: number; key: string; y: number };
 
 type ProjectDragSession = {
   count: number;
+  deviceId: string | null;
   height: number;
   hoverIndex: number;
   key: string;
@@ -976,6 +979,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const reloadHostProjectOrderRef = useRef<(() => Promise<void>) | null>(null);
   const projectOrderFetchFenceRef = useRef(createProjectOrderFetchFence());
   const visualProjectKeysRef = useRef<string[]>([]);
+  const visualProjectKeysByDeviceRef = useRef<Map<string, string[]>>(new Map());
   const homeRootRef = useRef<ViewInstance>(null);
   const projectHeaderRefs = useRef(new Map<string, ViewInstance>());
   const projectOptionOpenersRef = useRef(new Map<string, () => void>());
@@ -2766,15 +2770,22 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           if (!fence.shouldApplyFetch(deviceId, tokens.get(deviceId) ?? 0)) continue;
           if (result.kind === 'ok') rememberRemoteProjectOrderStamp(deviceId, result.snapshot.ownerStamp);
         }
+        let applied = false;
         setHostProjectOrders((current) => {
           const next = new Map(current);
           for (const [deviceId, result] of entries) {
             if (!fence.shouldApplyFetch(deviceId, tokens.get(deviceId) ?? 0)) continue;
-            if (result.kind === 'ok') next.set(deviceId, result.snapshot);
-            else if (result.kind === 'unavailable') next.set(deviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
+            if (result.kind === 'ok') {
+              next.set(deviceId, result.snapshot);
+              applied = true;
+            } else if (result.kind === 'unavailable') {
+              next.set(deviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
+              applied = true;
+            }
           }
           return next;
         });
+        if (applied) resetDisplayOrder();
         pendingIds = entries.filter(([, result]) => result.kind === 'transient').map(([id]) => id);
         return pendingIds.length > 0;
       };
@@ -2797,6 +2808,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         || !ids.includes(deviceId)
       ) return;
       fence.noteLiveUpdate(deviceId);
+      resetDisplayOrder();
       setHostProjectOrders((current) => {
         const next = new Map(current);
         next.set(deviceId, snapshot);
@@ -2809,7 +2821,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (reloadHostProjectOrderRef.current === reload) reloadHostProjectOrderRef.current = null;
       unsubscribe();
     };
-  }, [accountGeneration, connectionEpoch, projectOrderDeviceIds, invoke]);
+  }, [accountGeneration, connectionEpoch, projectOrderDeviceIds, invoke, resetDisplayOrder]);
   const revokedTipDeviceName = useMemo(
     () => revokedTipDeviceId
       ? deviceModels.find((item) => item.deviceId === revokedTipDeviceId)?.name ?? t('devices.list.thisComputer')
@@ -3047,24 +3059,55 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     setPriorityHoldEpoch((epoch) => epoch + 1);
   }, [priorityContext]);
-  const selectedHostOrder = selectedDeviceId ? hostProjectOrders.get(selectedDeviceId) : undefined;
+  const projectOrderScope = useMemo(
+    () => resolveMobileProjectOrderScope(selectedDeviceId, projectOrderDeviceIds),
+    [selectedDeviceId, projectOrderDeviceIds],
+  );
+  const singleHostDeviceId = projectOrderScope.kind === 'host' ? projectOrderScope.deviceId : null;
+  const selectedHostOrder = singleHostDeviceId ? hostProjectOrders.get(singleHostDeviceId) : undefined;
   const hostManualProjectOrder = useMemo(
-    () => selectedDeviceId && selectedHostOrder
-      ? controllerKeysFromHost(selectedDeviceId, selectedHostOrder)
+    () => singleHostDeviceId && selectedHostOrder
+      ? controllerKeysFromHost(singleHostDeviceId, selectedHostOrder)
       : [],
-    [selectedDeviceId, selectedHostOrder],
+    [singleHostDeviceId, selectedHostOrder],
   );
   const displayed = useMemo(
     () => resolveDisplayedProjectOrder(
-      resolveProjectOrderWriteScope(selectedDeviceId ? [selectedDeviceId] : 'all', 'local'),
+      projectOrderScope,
       selectedHostOrder,
       { manualProjectOrder, projectOrder },
       hostManualProjectOrder,
     ),
-    [selectedDeviceId, selectedHostOrder, manualProjectOrder, projectOrder, hostManualProjectOrder],
+    [projectOrderScope, selectedHostOrder, manualProjectOrder, projectOrder, hostManualProjectOrder],
   );
   const displayedProjectOrder = displayed.projectOrder;
   const displayedManualProjectOrder = displayed.manualProjectOrder;
+  const deviceProjectOrders = useMemo(() => {
+    const map = new Map<string, DeviceSectionProjectOrder>();
+    const viewer = { manualProjectOrder, projectOrder };
+    const ids = new Set<string>([...projectOrderDeviceIds, ...hostProjectOrders.keys()]);
+    for (const deviceId of ids) {
+      const snapshot = hostProjectOrders.get(deviceId);
+      map.set(
+        deviceId,
+        resolveDeviceSectionProjectOrder(
+          deviceId,
+          snapshot,
+          viewer,
+          snapshot ? controllerKeysFromHost(deviceId, snapshot) : [],
+        ),
+      );
+    }
+    return map;
+  }, [projectOrderDeviceIds, hostProjectOrders, manualProjectOrder, projectOrder]);
+  const effectiveMenuProjectOrder = useMemo(() => {
+    if (singleHostDeviceId || !groupByDevice || projectOrderDeviceIds.length === 0) {
+      return displayedProjectOrder;
+    }
+    return projectOrderDeviceIds.some((id) => deviceProjectOrders.get(id)?.projectOrder === 'custom')
+      ? 'custom'
+      : 'activity';
+  }, [singleHostDeviceId, groupByDevice, projectOrderDeviceIds, deviceProjectOrders, displayedProjectOrder]);
   const displayedHome = taskListMode === 'inbox' && inboxHome ? inboxHome : home;
   const displayedStatus = taskListMode === 'inbox' ? 'all' : statusFilter;
   const sharedGroup = useMemo(() => splitSharedHomeGroup(displayedHome, ownedSharedTasks, {
@@ -3259,15 +3302,39 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         groupIm,
         groupDialogue,
         manualProjectOrder: displayedManualProjectOrder,
+        deviceProjectOrders: groupByDevice ? deviceProjectOrders : undefined,
         priorityContext: sortPriorityContext,
         projectOrder: displayedProjectOrder,
         sortBy,
       });
     },
-    [inboxSectionsRaw, inboxCollapsed, displayedManualProjectOrder, displayedProjectOrder,
+    [inboxSectionsRaw, inboxCollapsed, displayedManualProjectOrder, displayedProjectOrder, deviceProjectOrders,
       homeForTaskList, groupByDevice, pinnedSort, pinnedOrder, groupAutomation, groupIm, groupByProject, groupDialogue, pinnedCollapsed,
       sortPriorityContext, sortBy, t],
   );
+  const projectOrderDisplaySignature = useMemo(() => {
+    if (groupByDevice && !singleHostDeviceId) {
+      return projectOrderDeviceIds.map((id) => {
+        const resolved = deviceProjectOrders.get(id);
+        return [
+          id,
+          resolved?.projectOrder ?? 'activity',
+          resolved?.projectOrder === 'custom' ? resolved.manualProjectOrder : [],
+        ];
+      });
+    }
+    return [
+      displayedProjectOrder,
+      displayedProjectOrder === 'custom' ? displayedManualProjectOrder : [],
+    ];
+  }, [
+    groupByDevice,
+    singleHostDeviceId,
+    projectOrderDeviceIds,
+    deviceProjectOrders,
+    displayedProjectOrder,
+    displayedManualProjectOrder,
+  ]);
   const collapsedDeviceStatusBySection = useMemo(() => {
     const map = new Map<string, ReturnType<typeof resolveMobileCollapsedGroupStatus>>();
     if (collapsedProjectKeys.length === 0) return map;
@@ -3285,7 +3352,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     return map;
   }, [sortedHomeSections, collapsedProjectKeys, runningSessionIds]);
   const displayOrderScope = JSON.stringify([preferenceOwner, selectedDeviceId, taskListMode, groupDevice, groupByProject, groupDialogue, groupAutomation, groupIm,
-    sortBy, statusFilter, projectFilter, teammateFilter, vendorFilter, lastActivityFilter, hideAutomations, hideIm, hideTaskCreated, searchQuery]);
+    sortBy, statusFilter, projectFilter, teammateFilter, vendorFilter, lastActivityFilter, hideAutomations, hideIm, hideTaskCreated, searchQuery, projectOrderDisplaySignature]);
   displayOrderScopeRef.current = displayOrderScope;
   useEffect(() => {
     if (homeListCacheHydrated && homeCacheUserId && remoteSessionStore.getSessions().length) {
@@ -3333,6 +3400,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     [sections],
   );
   if (displayedProjectOrder !== 'custom') visualProjectKeysRef.current = visibleProjectKeys;
+  for (const section of sections) {
+    if (!section.key.startsWith('device:')) continue;
+    const sectionDeviceId = section.key.slice('device:'.length);
+    if (deviceProjectOrders.get(sectionDeviceId)?.projectOrder !== 'custom') {
+      visualProjectKeysByDeviceRef.current.set(
+        sectionDeviceId,
+        section.data
+          .filter((row): row is Extract<HomeRow, { kind: 'project' }> => row.kind === 'project')
+          .map((row) => row.project.key),
+      );
+    }
+  }
 
   useFocusEffect(
     useCallback(() => {
@@ -3688,7 +3767,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     resetDisplayOrder();
     let nextPatch = patch;
     if (
-      !selectedDeviceId
+      !singleHostDeviceId
       && patch.projectOrder === 'custom'
       && projectOrder !== 'custom'
       && manualProjectOrder.length === 0
@@ -3729,49 +3808,71 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       setTaskListMode(nextPatch.taskListMode);
       homeListRef.current?.getScrollResponder()?.scrollTo({ y: 0, animated: false });
     }
-    if (selectedDeviceId && nextPatch.projectOrder) {
-      if (!isHostProjectOrderReachable(hostProjectOrders.get(selectedDeviceId))) {
+    const targetHostDeviceIds = nextPatch.projectOrder
+      ? singleHostDeviceId
+        ? [singleHostDeviceId]
+        : groupByDevice && projectOrderDeviceIds.length > 0
+          ? projectOrderDeviceIds
+          : []
+      : [];
+    if (targetHostDeviceIds.length > 0 && nextPatch.projectOrder) {
+      const desiredOrder = nextPatch.projectOrder;
+      let anyUnreachable = false;
+      for (const deviceId of targetHostDeviceIds) {
+        const currentSnapshot = hostProjectOrders.get(deviceId);
+        if (!isHostProjectOrderReachable(currentSnapshot)) {
+          anyUnreachable = true;
+          continue;
+        }
+        const deviceHostKeys = currentSnapshot ? controllerKeysFromHost(deviceId, currentSnapshot) : [];
+        const deviceAllKeys = home.projects
+          .filter((project) => project.kind !== 'cindy-make' && project.deviceId === deviceId)
+          .map((project) => project.key);
+        const deviceVisualKeys = visualProjectKeysByDeviceRef.current.get(deviceId)
+          ?? visualProjectKeysRef.current.filter((key) => deviceAllKeys.includes(key));
+        const manualOrderForDevice = desiredOrder === 'custom'
+          ? (deviceHostKeys.length > 0
+            ? deviceHostKeys
+            : snapshotManualProjectOrder(deviceVisualKeys, deviceAllKeys))
+          : deviceHostKeys;
+        void applyHostProjectOrder(invoke, deviceId, {
+          manualProjectOrder: manualOrderForDevice,
+          knownHostKeys: currentSnapshot?.manualProjectOrder,
+          ownerStamp: currentSnapshot?.ownerStamp,
+          projectOrder: desiredOrder,
+        }).then((result) => {
+          if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
+          if (result.kind === 'unavailable') {
+            resetDisplayOrder();
+            projectOrderFetchFenceRef.current.noteLiveUpdate(deviceId);
+            setHostProjectOrders((current) => {
+              const next = new Map(current);
+              next.set(deviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
+              return next;
+            });
+            setProjectOrder(desiredOrder);
+            if (nextPatch.manualProjectOrder !== undefined) {
+              setManualProjectOrder(nextPatch.manualProjectOrder);
+            }
+            void saveHomeViewPreferences(nextPatch, taskListMode);
+            return;
+          }
+          if (result.kind !== 'ok') return;
+          resetDisplayOrder();
+          projectOrderFetchFenceRef.current.noteLiveUpdate(deviceId);
+          setHostProjectOrders((current) => {
+            const next = new Map(current);
+            next.set(deviceId, result.snapshot);
+            return next;
+          });
+        });
+      }
+      if (anyUnreachable) {
         if (nextPatch.projectOrder !== undefined) setProjectOrder(nextPatch.projectOrder);
         if (nextPatch.manualProjectOrder !== undefined) setManualProjectOrder(nextPatch.manualProjectOrder);
         void saveHomeViewPreferences(nextPatch, taskListMode);
         return;
       }
-      void applyHostProjectOrder(invoke, selectedDeviceId, {
-        manualProjectOrder: nextPatch.projectOrder === 'custom'
-          ? snapshotManualProjectOrder(
-            visualProjectKeysRef.current,
-            home.projects.filter((project) => project.kind !== 'cindy-make').map((project) => project.key),
-          )
-          : hostManualProjectOrder,
-        knownHostKeys: hostProjectOrders.get(selectedDeviceId)?.manualProjectOrder,
-        ownerStamp: hostProjectOrders.get(selectedDeviceId)?.ownerStamp,
-        projectOrder: nextPatch.projectOrder,
-      }).then((result) => {
-        if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
-        if (result.kind === 'unavailable') {
-          resetDisplayOrder();
-          projectOrderFetchFenceRef.current.noteLiveUpdate(selectedDeviceId);
-          setHostProjectOrders((current) => {
-            const next = new Map(current);
-            next.set(selectedDeviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
-            return next;
-          });
-          if (nextPatch.projectOrder !== undefined) setProjectOrder(nextPatch.projectOrder);
-          if (nextPatch.manualProjectOrder !== undefined) {
-            setManualProjectOrder(nextPatch.manualProjectOrder);
-          }
-          void saveHomeViewPreferences(nextPatch, taskListMode);
-          return;
-        }
-        if (result.kind !== 'ok') return;
-        resetDisplayOrder();
-        projectOrderFetchFenceRef.current.noteLiveUpdate(selectedDeviceId);
-        setHostProjectOrders((current) => {
-          const next = new Map(current);
-          next.set(selectedDeviceId, result.snapshot);
-          return next;
-        });
-      });
       const { projectOrder: _hostOrder, manualProjectOrder: _hostKeys, ...viewerPatch } = nextPatch;
       if (Object.keys(viewerPatch).length > 0) void saveHomeViewPreferences(viewerPatch, taskListMode);
       return;
@@ -3779,7 +3880,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (nextPatch.projectOrder !== undefined) setProjectOrder(nextPatch.projectOrder);
     if (nextPatch.manualProjectOrder !== undefined) setManualProjectOrder(nextPatch.manualProjectOrder);
     void saveHomeViewPreferences(nextPatch, taskListMode);
-  }, [accountGeneration, animateListChange, home.projects, hostManualProjectOrder, hostProjectOrders, invoke, manualProjectOrder.length, projectOrder, selectedDeviceId, resetDisplayOrder, saveHomeViewPreferences, taskListMode, setTaskFilters, setInboxFilters]);
+  }, [accountGeneration, animateListChange, groupByDevice, home.projects, hostProjectOrders, invoke, manualProjectOrder.length, projectOrder, projectOrderDeviceIds, singleHostDeviceId, resetDisplayOrder, saveHomeViewPreferences, taskListMode, setTaskFilters, setInboxFilters]);
 
   const beginProjectDrag = useCallback((input: {
     absoluteY: number;
@@ -3809,6 +3910,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
     const deviceSection = sections.find(section => section.key.startsWith('device:')
       && section.data.some(row => row.key === input.key));
+    const targetDeviceId = deviceSection
+      ? (deviceSection.key.slice('device:'.length) || singleHostDeviceId)
+      : singleHostDeviceId;
     const keys = deviceSection
       ? deviceSection.data.filter(row => row.kind === 'project').map(row => row.key)
       : visibleProjectKeys;
@@ -3825,6 +3929,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (!self) return;
       const session: ProjectDragSession = {
         count: input.count,
+        deviceId: targetDeviceId,
         height: self.height,
         hoverIndex: projectDropIndexFromY(layouts.filter((item) => item.key !== input.key), input.absoluteY),
         key: input.key,
@@ -3866,7 +3971,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (pending === 0) finish();
       });
     }
-  }, [accountGeneration, projectDragY, sections, visibleProjectKeys, swipeRegistry]);
+  }, [accountGeneration, projectDragY, sections, singleHostDeviceId, visibleProjectKeys, swipeRegistry]);
 
   const moveProjectDrag = useCallback((absoluteY: number) => {
     projectDragHoldControllerRef.current.move(absoluteY);
@@ -3891,10 +3996,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     projectDragRef.current = null;
     setProjectDrag(null);
     if (!session || !moved) return;
-    const scope = resolveProjectOrderWriteScope(selectedDeviceId ? [selectedDeviceId] : 'all', 'local');
+    const targetDeviceId = session.deviceId;
+    const scope = targetDeviceId
+      ? { kind: 'host' as const, deviceId: targetDeviceId }
+      : resolveMobileProjectOrderScope(selectedDeviceId, projectOrderDeviceIds);
     const ledger = projectOrderWriteLedger(
       scope,
-      selectedDeviceId ? hostProjectOrders.get(selectedDeviceId) : undefined,
+      targetDeviceId ? hostProjectOrders.get(targetDeviceId) : undefined,
     );
     const persistViewer = (next: string[]) => {
       if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
@@ -3905,11 +4013,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       void saveHomeViewPreferences({ projectOrder: 'custom', manualProjectOrder: next });
     };
     const mountedKeysByY = session.layouts.map((item) => item.key);
-    if (ledger === 'host' && selectedDeviceId) {
+    if (ledger === 'host' && targetDeviceId) {
       const hostWritable = new Set(home.projects
-        .filter((item) => item.kind !== 'cindy-make' && item.deviceId === selectedDeviceId)
+        .filter((item) => item.kind !== 'cindy-make' && item.deviceId === targetDeviceId)
         .map((item) => item.key));
-      const visibleKeys = visibleProjectKeys.filter((key) => hostWritable.has(key));
+      const visibleKeys = session.visibleKeys.filter((key) => hostWritable.has(key));
       const dropIndex = resolveVirtualizedDropIndex(
         visibleKeys,
         mountedKeysByY,
@@ -3918,8 +4026,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       );
       if (dropIndex === null) return;
       const currentKeys = controllerKeysFromHost(
-        selectedDeviceId,
-        hostProjectOrders.get(selectedDeviceId) ?? UNAVAILABLE_PROJECT_ORDER_SNAPSHOT,
+        targetDeviceId,
+        hostProjectOrders.get(targetDeviceId) ?? UNAVAILABLE_PROJECT_ORDER_SNAPSHOT,
       );
       const next = reorderVisibleProjectByDropIndex(
         currentKeys.length > 0 ? currentKeys : visibleKeys,
@@ -3928,18 +4036,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         dropIndex,
       );
       if (!next) return;
-      void applyHostProjectOrder(invoke, selectedDeviceId, {
-        knownHostKeys: hostProjectOrders.get(selectedDeviceId)?.manualProjectOrder,
+      void applyHostProjectOrder(invoke, targetDeviceId, {
+        knownHostKeys: hostProjectOrders.get(targetDeviceId)?.manualProjectOrder,
         manualProjectOrder: next,
-        ownerStamp: hostProjectOrders.get(selectedDeviceId)?.ownerStamp,
+        ownerStamp: hostProjectOrders.get(targetDeviceId)?.ownerStamp,
         projectOrder: 'custom',
       }).then((result) => {
         if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
         if (result.kind === 'unavailable') {
-          projectOrderFetchFenceRef.current.noteLiveUpdate(selectedDeviceId);
+          projectOrderFetchFenceRef.current.noteLiveUpdate(targetDeviceId);
           setHostProjectOrders((current) => {
             const nextOrders = new Map(current);
-            nextOrders.set(selectedDeviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
+            nextOrders.set(targetDeviceId, UNAVAILABLE_PROJECT_ORDER_SNAPSHOT);
             return nextOrders;
           });
           persistViewer(next);
@@ -3947,10 +4055,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }
         if (result.kind !== 'ok') return;
         resetDisplayOrder();
-        projectOrderFetchFenceRef.current.noteLiveUpdate(selectedDeviceId);
+        projectOrderFetchFenceRef.current.noteLiveUpdate(targetDeviceId);
         setHostProjectOrders((current) => {
           const nextOrders = new Map(current);
-          nextOrders.set(selectedDeviceId, result.snapshot);
+          nextOrders.set(targetDeviceId, result.snapshot);
           return nextOrders;
         });
       });
@@ -3971,7 +4079,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     );
     if (!next) return;
     persistViewer(next);
-  }, [accountGeneration, home.projects, hostProjectOrders, invoke, manualProjectOrder, selectedDeviceId, visibleProjectKeys, resetDisplayOrder]);
+  }, [accountGeneration, home.projects, hostProjectOrders, invoke, manualProjectOrder, projectOrderDeviceIds, selectedDeviceId, resetDisplayOrder]);
 
   const visiblePins = useMemo(
     () => orderedPinnedItems(filteredHome.pinned, pinnedSort, pinnedOrder),
@@ -4282,6 +4390,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       : item.project.deviceId ?? null;
     const hideRemoteIcon = section.key.startsWith('device:') || selectedDeviceId !== null;
     const remoteDisconnected = Boolean(rowDeviceId && disconnectedDeviceIds.has(rowDeviceId));
+    const sectionDeviceId = section.key.startsWith('device:') ? section.key.slice('device:'.length) : null;
+    const rowProjectDragEnabled = sectionDeviceId
+      ? (deviceProjectOrders.get(sectionDeviceId)?.projectOrder ?? displayedProjectOrder) === 'custom'
+      : displayedProjectOrder === 'custom';
     return (
     <HomeListRow
       inboxMode={taskListMode === 'inbox'}
@@ -4304,9 +4416,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       onOpenSession={openSession}
       onShowOptions={showSessionOptions}
       onToggleAutomationGroup={toggleAutomationGroup}
-      onProjectDragEnd={displayedProjectOrder === 'custom' ? endProjectDrag : undefined}
-      onProjectDragMove={displayedProjectOrder === 'custom' ? moveProjectDrag : undefined}
-      onProjectDragStart={displayedProjectOrder === 'custom' ? beginProjectDrag : undefined}
+      onProjectDragEnd={rowProjectDragEnabled ? endProjectDrag : undefined}
+      onProjectDragMove={rowProjectDragEnabled ? moveProjectDrag : undefined}
+      onProjectDragStart={rowProjectDragEnabled ? beginProjectDrag : undefined}
       onPinnedDragEnd={pinnedDragEnabled ? endPinnedDrag : undefined}
       onPinnedDragMove={pinnedDragEnabled ? movePinnedDrag : undefined}
       onPinnedDragStart={pinnedDragEnabled ? beginPinnedDrag : undefined}
@@ -4346,6 +4458,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     movePinnedTask,
     pinnedDrag,
     pinnedDragEnabled,
+    deviceProjectOrders,
     displayedProjectOrder,
     showAllDialogueSessions,
     visibleProjectKeys,
@@ -4413,13 +4526,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     projectFilter,
     pluginFilter,
     teammateFilter: effectiveTeammateFilter,
-    projectOrder: displayedProjectOrder,
+    projectOrder: effectiveMenuProjectOrder,
     sortBy,
     statusFilter,
     taskInfoFields,
     vendorFilter,
     viewMode,
-  }), [taskListMode, groupDevice, hasDeviceGroups, hideAutomations, hideIm, hideTaskCreated, displayedProjectOrder, groupAutomation, groupIm, groupByProject, groupDialogue, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, sortBy, statusFilter, taskInfoFields, vendorFilter, viewMode]);
+  }), [taskListMode, groupDevice, hasDeviceGroups, hideAutomations, hideIm, hideTaskCreated, effectiveMenuProjectOrder, groupAutomation, groupIm, groupByProject, groupDialogue, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, sortBy, statusFilter, taskInfoFields, vendorFilter, viewMode]);
   const archivedReminder = taskListMode === 'tasks' && statusFilter === 'archived';
   const displayA11y = archivedReminder
     ? t('devices.list.a11y.openDisplaySettingsWithStatus', { status: t('devices.list.search.filter.status.archived') })
