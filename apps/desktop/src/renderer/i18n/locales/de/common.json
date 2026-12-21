@@ -5597,6 +5597,8 @@
         "codexResetCredits": "{{count}} Credits zum Zurücksetzen des Limits"
       },
       "localAccount": {
+        "usePi": "Lokale Pi-Anmeldung verwenden",
+        "piUnavailable": "Die lokale Pi-Anmeldung ist nicht mehr verfügbar. Melde dich mit Google an.",
         "useClaude": "Mit Claude Code anmelden",
         "unavailable": "Das integrierte Claude Code ist noch nicht bereit. Versuche es in Kürze erneut."
       },
@@ -29260,7 +29262,8 @@
       "markDone": "Als erledigt markieren",
       "markOpen": "Als offen markieren",
       "openTask": "Aufgabe öffnen",
-      "recalled": "Der Absender hat diese Nachricht zurückgezogen."
+      "recalled": "Der Absender hat diese Nachricht zurückgezogen.",
+      "handleHere": "Auf diesem Computer bearbeiten"
     },
     "note": {
       "person": "Cindy bearbeitet sie in der Aufgabe für {{name}}.",
@@ -29285,7 +29288,7 @@
       "minutes": "{{n}} Min.",
       "cap": "Automatik-Limit pro Person",
       "capValue": "{{n}} pro Stunde",
-      "hint": "Nur dieser Computer bearbeitet Nachrichten, und das ändert sich nur, wenn du wechselst. Was bei Eingang passiert, kannst du pro Person festlegen."
+      "hint": "Antworten kehren automatisch zu dem Computer und der Aufgabe zurück, die die Nachricht gesendet haben."
     },
     "mode": {
       "person": "Eine Aufgabe pro Person",
@@ -29331,6 +29334,7 @@
       "request": "Anfrage senden",
       "requested": "Anfrage gesendet. Wartet auf Annahme",
       "already": "Ihr könnt euch bereits Nachrichten senden",
+      "incoming": "Die Person hat eine Anfrage gesendet. Nimm sie unter Nachrichten an.",
       "self": "Das ist dein eigener Kartencode",
       "notFound": "Niemand hat diesen Kartencode",
       "hint": "Sende diesen Code an jemanden. Nach der Anfrage nimmst du sie in Nachrichten an."

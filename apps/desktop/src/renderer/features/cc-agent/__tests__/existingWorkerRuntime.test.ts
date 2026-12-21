@@ -6,7 +6,7 @@ import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { modelGroupCandidateKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pickWorkerMergedRoute, readWorkerRuntime,
+  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pendingWorkerSourceRoute, pickWorkerMergedRoute, readWorkerRuntime,
   resolveWorkerRuntimeTarget, saveWorkerRuntime, selectWorkerModelGroup, workerRuntimeFeatures, workerRuntimeSelection,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, type WorkerRuntimeTarget, type WorkerRuntimeRead,
 } from '../existingWorkerRuntime';
@@ -196,6 +196,25 @@ describe('runtime writes', () => {
       workerRuntimeFeatures(remoteTarget, modern), async () => { throw new WorkerRuntimeUnavailable('scope'); }))
       .rejects.toThrow('scope');
     expect(api.invoke).not.toHaveBeenCalled();
+  });
+
+  it('shows the pending source model without replacing the active runtime or a different selection', async () => {
+    const selection = { type: 'route' as const, id: 'next' };
+    const candidate = { agentKind: 'codex' as const, providerId: 'pool', model: 'new-model' };
+    const route = { id: selection.id, name: 'Next', strategy: 'order' as const, candidates: [candidate],
+      parent: { id: 'pool', name: 'Pool', model: 'new-model' } };
+    const binding = { selection, routeName: route.name, pendingSwitch: true, isSourceRoute: true, autoSwitch: true };
+    api.getSessionBinding.mockResolvedValue(binding);
+    const read = await readWorkerRuntime(localTarget, team, current);
+    expect(pendingWorkerSourceRoute(read, { routes: [route] })).toEqual({ binding, model: 'new-model' });
+    expect(read.pending?.model).toBe(settings.model);
+    expect(read.effective.model).toBe(settings.model);
+    expect(pendingWorkerSourceRoute(read, { routes: [] })).toEqual({ binding, model: undefined });
+    const disabled = { ...route, candidates: [{ ...candidate, off: true }] };
+    expect(pendingWorkerSourceRoute(read, { routes: [disabled] })?.model).toBeUndefined();
+    expect(pendingWorkerSourceRoute({ ...read, binding: { ...binding, pendingSwitch: false } }, { routes: [route] })).toBeUndefined();
+    expect(pendingWorkerSourceRoute({ ...read, binding: { ...binding, isSourceRoute: false } }, { routes: [route] })).toBeUndefined();
+    expect(pendingWorkerSourceRoute({ ...read, pending: read.effective }, { routes: [route] })).toBeUndefined();
   });
 
   it('follows the route effort instead of the previous model effort when no route task effort is chosen', async () => {

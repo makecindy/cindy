@@ -9,12 +9,15 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { migrationScope, type IncomingMigration } from './journal.js';
+import { taskGitRecoveryStamp } from './taskGitCore.js';
+import { verifyTaskImages } from './taskImageCore.js';
 
 type Receive = Extract<TaskMigrationRequest, { action: 'receive' }>;
 type Incoming = Extract<TaskMigrationRequest, { action: 'receive' | 'receipt' | 'cancel-receive' }>;
 type Scope = { root: string; db: DbClient; assertCurrent(): void };
 
 function conflict(): never { throw new Error('MIGRATION_ID_CONFLICT'); }
+const digestText = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 export function copyDigest(request: Receive) {
   return createHash('sha256').update(JSON.stringify(request)).digest('hex');
@@ -33,11 +36,34 @@ export function ownedCopyDirectory(record: IncomingMigration, root: string) {
     selected.children.length === 1 && selected.children[0][0] === record.workingDir && !selected.worktree;
 }
 
-export function verifyCommittedCopyProject(record: IncomingMigration) {
-  if (!record.copyProof || copyDirectory(record.workingDir) !== record.copyProof.directory) conflict();
+export function projectDatabaseIdentity(client: Pick<DbClient, 'withMemberDatabase'>) {
+  const name = client.withMemberDatabase?.(db => db.name);
+  if (!name || !path.isAbsolute(name)) conflict();
+  const stat = lstatSync(name, { bigint: true });
+  if (!stat.isFile() || !stat.ino || stat.nlink !== 1n) conflict();
+  return [realpathSync.native(name), stat.dev, stat.ino, stat.birthtimeNs].join(':');
 }
 
-const digestText = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+export type RepositoryProof = { stamp: string; database: string; recovery: string };
+
+export function captureTaskRepository(client: DbClient, root: string, stamp: string): RepositoryProof {
+  return { stamp, database: projectDatabaseIdentity(client), recovery: taskGitRecoveryStamp(root, stamp) };
+}
+
+export function verifyTaskRepository(client: DbClient, root: string, proof: RepositoryProof) {
+  if (!proof || proof.database !== projectDatabaseIdentity(client) || !digestText(proof.stamp) ||
+      !digestText(proof.recovery) || taskGitRecoveryStamp(root) !== proof.recovery) conflict();
+}
+
+export function verifyCommittedCopyProject(client: DbClient, record: IncomingMigration) {
+  const proof = record.copyProof;
+  if (!proof || copyDirectory(record.workingDir) !== proof.directory) conflict();
+  if (proof.repository) {
+    if (!proof.dividerId) conflict();
+    verifyTaskRepository(client, record.workingDir, proof.repository);
+  }
+  if (proof.images && proof.images.database !== projectDatabaseIdentity(client)) conflict();
+}
 
 function validMoveProof(record: IncomingMigration) {
   const proof = record.copyProof;
@@ -65,7 +91,7 @@ function stamp(file: string) {
 
 export async function reconcilePeerCopy(
   scope: Scope, request: Incoming, record: IncomingMigration, peer: string,
-  self: () => string, delivery: () => void,
+  self: () => string, delivery: () => void, retain?: (check: () => void) => void,
 ): Promise<IncomingMigration> {
   const proof = record.copyProof;
   const caller = getDeviceLinkInvokeContext();
@@ -86,10 +112,12 @@ export async function reconcilePeerCopy(
   const initial = stamp(file);
   const parent = copyDirectory(path.dirname(file));
   let committed = false;
+  let assets: (() => void) | undefined;
   function authorized() {
     delivery();
     journal.assertCurrent();
-    if (committed) verifyCommittedCopyProject(record);
+    if (committed) verifyCommittedCopyProject(scope.db, record);
+    assets?.();
     if (db !== getCurrentDbClientSnapshot() || self() !== record.receiverDeviceId ||
         caller !== getDeviceLinkInvokeContext() || caller?.controllerDeviceId !== peer ||
         copyDirectory(path.dirname(file)) !== parent) conflict();
@@ -98,8 +126,25 @@ export async function reconcilePeerCopy(
     authorized();
     if (initial !== stamp(file) || !isDeepStrictEqual(journal.readIncoming(record.id), record)) conflict();
   }
+  async function verifyAssets() {
+    committed = true;
+    current();
+    if (!proof?.images && !proof?.repository) return;
+    const images = proof.images ? await verifyTaskImages(scope.db, record.id, proof.images, current) : undefined;
+    const check = () => {
+      verifyCommittedCopyProject(scope.db, record);
+      images?.();
+    };
+    check();
+    assets = check;
+    retain?.(check);
+    current();
+  }
   current();
-  if (record.stage === 'active' && !record.commitPending) return record;
+  if (record.stage === 'active' && !record.commitPending) {
+    if ((proof.images || proof.repository) && record.move?.autoContinue && !record.move.continued) await verifyAssets();
+    return record;
+  }
   if (record.stage !== 'receiving' || record.commitPending !== true) conflict();
   const row = await db.client.queryOne<{ matched: number }>(
     `SELECT EXISTS (
@@ -123,8 +168,7 @@ export async function reconcilePeerCopy(
     current();
     if (divider?.id !== proof.dividerId) conflict();
   }
-  committed = true;
-  current();
+  await verifyAssets();
   const active = { ...record, stage: 'active' as const, commitPending: false };
   const writable = () => {
     scope.assertCurrent();

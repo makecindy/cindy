@@ -7,12 +7,32 @@ export default {
   real: 'WorkerTeamView, existing member identity editor and WorkerListToolbar details',
   notCovered: 'Uses isolated example data without an account, network calls or real Host writes',
   cases: {
+    'pending-route': { about: 'Existing member pending route names its next model in both the status and picker', viewport: { width: 480, height: 340 } },
+    'pending-effort': { about: 'Pending route shows the edited task effort before saving', viewport: { width: 480, height: 340 } },
+    'pending-reset': { about: 'Clearing the task effort removes the previous pending override', viewport: { width: 480, height: 340 } },
     default: { about: 'Existing member selected, identity dirty, append action blocked' },
     'pending-model': { about: 'Reopening an existing worker shows the chosen model ahead of a stale runtime projection' },
     'read-only': { about: 'Older execution host only shows member details' },
     pencil: { about: 'The detail pencil is keyboard accessible', viewport: { width: 520, height: 380 } },
   },
   async check(page, ui) {
+    if (['pending-route', 'pending-effort', 'pending-reset'].includes(ui.case)) {
+      const runtime = page.locator('[data-existing-runtime]');
+      const status = runtime.getByRole('status');
+      const trigger = runtime.getByRole('button').first();
+      await trigger.waitFor();
+      await ui.capture('runtime');
+      if (ui.role === 'after') {
+        assert.match(await status.innerText(), /GPT-5\.4/i);
+        assert.match(await trigger.innerText(), /GPT-5\.4/i);
+        const label = await trigger.getAttribute('aria-label');
+        assert.match(label, /gpt-4o.*GPT-5\.4/is);
+        const next = label.slice(label.search(/GPT-5\.4/i));
+        assert.equal(next.includes(await ui.t('effortLevels.low')), ui.case === 'pending-route');
+        assert.equal(next.includes(await ui.t('effortLevels.high')), ui.case === 'pending-effort');
+      }
+      return;
+    }
     if (ui.case === 'pencil') {
       const pill = page.getByRole('button', { name: '开发 5', exact: true });
       await pill.hover();
