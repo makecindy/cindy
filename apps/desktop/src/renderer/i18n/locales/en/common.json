@@ -12297,11 +12297,12 @@
         "projects": "Projects",
         "schedules": "Schedules",
         "memory": "Memory",
+        "partners": "Buddies",
         "customProviders": "Custom providers",
         "nativeSubscriptions": "Claude / Codex subscriptions"
       },
       "transferNote": "Moves to this account",
-      "hint": "Plugins need reinstalling · Choose “Not now” and we won’t ask again",
+      "hint": "Plugins, MCP connections and buddy chats don’t carry over · Choose “Not now” and we won’t ask again",
       "accept": "Bring over",
       "decline": "Not now",
       "adoptingTitle": "Bringing content over…",

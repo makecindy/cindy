@@ -7,6 +7,7 @@ export interface GuestAdoptionDbSelection {
   tasks: boolean;
   projects: boolean;
   schedules: boolean;
+  partners: boolean;
   customProviders: boolean;
 }
 
@@ -14,6 +15,7 @@ export interface GuestAdoptionDbSummary {
   tasks: number;
   projects: number;
   schedules: number;
+  partners: number;
   customProviders: number;
 }
 
@@ -59,13 +61,21 @@ const NEVER_ADOPTED_MEDIA_REF_KINDS = [
 
 const TASK_MEDIA_REF_KINDS = ['message', 'session-attachment', 'import'] as const;
 
+const SESSION_KEYED_MEDIA_REF_KINDS = ['session-attachment', 'import'] as const;
+
+const PARTNER_MEDIA_REF_KINDS = ['bot-avatar'] as const;
+
+const PARTNER_SOURCE = "source = 'bot'";
+
+const OWN_SOURCE = "(source IS NULL OR source <> 'bot')";
+
 const NOT_ACCOUNT_CONTENT_MEDIA_REF_KINDS = ['integration-cache', 'profile-avatar'] as const;
 
-const TASK_ORIGIN_COLUMNS = [
-  ['media_refs', 'origin_session_id'],
-  ['ghost_cards', 'session_id'],
-  ['im_notification_origins', 'session_id'],
-] as const;
+const TASK_ORIGIN_COLUMNS: readonly (readonly [string, string, string | null])[] = [
+  ['media_refs', 'origin_session_id', `ref_kind NOT IN (${sqlList(PARTNER_MEDIA_REF_KINDS)})`],
+  ['ghost_cards', 'session_id', null],
+  ['im_notification_origins', 'session_id', null],
+];
 
 const TASK_DETACHED_COLUMNS = [['bot_direct_messages', 'bridge_session_id']] as const;
 
@@ -119,8 +129,18 @@ function countVisibleTasks(db: SnapshotDb): number {
 function countSchedules(db: SnapshotDb): number {
   if (!hasTable(db, 'schedules')) return 0;
   return hasColumn(db, 'schedules', 'source')
-    ? countRows(db, "SELECT count(*) AS n FROM schedules WHERE source IS NULL OR source <> 'bot'")
+    ? countRows(db, `SELECT count(*) AS n FROM schedules WHERE ${OWN_SOURCE}`)
     : countRows(db, 'SELECT count(*) AS n FROM schedules');
+}
+
+function countPartners(db: SnapshotDb): number {
+  if (!hasTable(db, 'bot_profiles')) return 0;
+  const conditions = [
+    hasColumn(db, 'bot_profiles', 'status') ? "status IN ('active', 'paused', 'error')" : null,
+    hasColumn(db, 'bot_profiles', 'hidden_at') ? 'hidden_at IS NULL' : null,
+  ].filter((condition) => condition !== null);
+  const filter = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+  return countRows(db, `SELECT count(*) AS n FROM bot_profiles${filter}`);
 }
 
 function countTable(db: SnapshotDb, table: string): number {
@@ -191,6 +211,7 @@ export function readGuestAdoptionDbSummary(dbFile: string): GuestAdoptionDbSumma
       tasks: countVisibleTasks(db),
       projects: countProjects(db),
       schedules: countSchedules(db),
+      partners: countPartners(db),
       customProviders: countTable(db, 'custom_providers'),
     };
   } finally {
@@ -251,10 +272,51 @@ async function deleteInBatches(
   }
 }
 
+interface PrunedRows {
+  where: string | null;
+}
+
+function splitByPartner(db: SnapshotDb, table: string, keepOwn: boolean, keepPartners: boolean): PrunedRows | null {
+  if (!hasTable(db, table) || (keepOwn && keepPartners)) return null;
+  if (!keepOwn && !keepPartners) return { where: null };
+  if (!hasColumn(db, table, 'source')) return keepOwn ? null : { where: null };
+  return { where: keepOwn ? PARTNER_SOURCE : OWN_SOURCE };
+}
+
+function prunedSessions(db: SnapshotDb, selection: GuestAdoptionDbSelection): PrunedRows | null {
+  return splitByPartner(db, 'sessions', selection.tasks, selection.partners);
+}
+
+function prunedSchedules(db: SnapshotDb, selection: GuestAdoptionDbSelection): PrunedRows | null {
+  return splitByPartner(db, 'schedules', selection.schedules, selection.partners);
+}
+
+function sessionsWhere(where: string): string {
+  return `SELECT id FROM sessions WHERE ${where}`;
+}
+
+function messagesOf(sessions: PrunedRows): string | null {
+  return sessions.where === null ? null : `session_id IN (${sessionsWhere(sessions.where)})`;
+}
+
+function chatJobsOf(sessions: PrunedRows): string {
+  const messages = messagesOf(sessions);
+  return messages === null
+    ? "source = 'chat'"
+    : `source = 'chat' AND source_id IN (SELECT id FROM messages WHERE ${messages})`;
+}
+
+function countWhere(db: SnapshotDb, table: string, where: string | null): number {
+  if (!hasTable(db, table)) return 0;
+  return countRows(db, `SELECT count(*) AS n FROM ${quoted(table)}${where === null ? '' : ` WHERE ${where}`}`);
+}
+
 function removedMediaRefKinds(selection: GuestAdoptionDbSelection): string[] {
-  return selection.tasks
-    ? [...NEVER_ADOPTED_MEDIA_REF_KINDS]
-    : [...NEVER_ADOPTED_MEDIA_REF_KINDS, ...TASK_MEDIA_REF_KINDS];
+  return [
+    ...NEVER_ADOPTED_MEDIA_REF_KINDS,
+    ...(selection.tasks || selection.partners ? [] : TASK_MEDIA_REF_KINDS),
+    ...(selection.partners ? [] : PARTNER_MEDIA_REF_KINDS),
+  ];
 }
 
 async function removeUnofferedMedia(
@@ -283,42 +345,57 @@ function estimatePruneRows(db: SnapshotDb, selection: GuestAdoptionDbSelection):
       `SELECT count(*) AS n FROM media_refs WHERE ref_kind IN (${sqlList(removedMediaRefKinds(selection))})`,
     );
   }
-  if (!selection.tasks) {
-    total += countTable(db, 'messages') + countTable(db, 'sessions');
-    if (hasTable(db, 'embedding_jobs')) {
-      total += countRows(db, "SELECT count(*) AS n FROM embedding_jobs WHERE source = 'chat'");
-    }
+  const sessions = prunedSessions(db, selection);
+  if (sessions) {
+    total += countWhere(db, 'sessions', sessions.where) + countWhere(db, 'messages', messagesOf(sessions));
+    total += countWhere(db, 'embedding_jobs', chatJobsOf(sessions));
   }
-  if (!selection.schedules) total += countTable(db, 'schedules');
+  const schedules = prunedSchedules(db, selection);
+  if (schedules) total += countWhere(db, 'schedules', schedules.where);
+  if (!selection.partners) total += countTable(db, 'bot_profiles');
   if (!selection.projects) for (const table of PROJECT_TABLES) total += countTable(db, table);
   if (!selection.customProviders) total += countTable(db, 'custom_providers');
   return total;
 }
 
-async function removeTasks(db: SnapshotDb, progress: PruneProgress): Promise<void> {
+async function removeSessions(db: SnapshotDb, sessions: PrunedRows, progress: PruneProgress): Promise<void> {
+  const quiet = new PruneProgress(0, undefined);
+  const refersToPruned = (column: string) =>
+    sessions.where === null
+      ? `${quoted(column)} IS NOT NULL`
+      : `${quoted(column)} IN (${sessionsWhere(sessions.where)})`;
   if (hasTable(db, 'embedding_jobs')) {
+    const chatJobs = chatJobsOf(sessions);
     if (hasTable(db, 'deleted_chat_vector_rows')) {
-      db.exec(
-        "INSERT OR IGNORE INTO deleted_chat_vector_rows (rowid) SELECT rowid FROM embedding_jobs WHERE source = 'chat'",
-      );
+      db.exec(`INSERT OR IGNORE INTO deleted_chat_vector_rows (rowid) SELECT rowid FROM embedding_jobs WHERE ${chatJobs}`);
     }
-    await deleteInBatches(db, 'embedding_jobs', "source = 'chat'", progress);
+    await deleteInBatches(db, 'embedding_jobs', chatJobs, progress);
   }
-  if (hasTable(db, 'messages')) await deleteInBatches(db, 'messages', null, progress);
-  for (const table of TASK_INDEX_TABLES) {
-    if (hasTable(db, table)) await deleteInBatches(db, table, null, new PruneProgress(0, undefined));
+  if (hasTable(db, 'messages')) await deleteInBatches(db, 'messages', messagesOf(sessions), progress);
+  if (sessions.where === null) {
+    for (const table of TASK_INDEX_TABLES) {
+      if (hasTable(db, table)) await deleteInBatches(db, table, null, quiet);
+    }
+  } else if (hasMediaTables(db) && hasColumn(db, 'media_refs', 'ref_id')) {
+    await deleteInBatches(
+      db,
+      'media_refs',
+      `ref_kind IN (${sqlList(SESSION_KEYED_MEDIA_REF_KINDS)}) AND ${refersToPruned('ref_id')}`,
+      quiet,
+    );
   }
-  for (const [table, column] of TASK_ORIGIN_COLUMNS) {
+  for (const [table, column, kept] of TASK_ORIGIN_COLUMNS) {
     if (hasTable(db, table) && hasColumn(db, table, column)) {
-      await deleteInBatches(db, table, `${quoted(column)} IS NOT NULL`, new PruneProgress(0, undefined));
+      const pruned = refersToPruned(column);
+      await deleteInBatches(db, table, kept === null ? pruned : `${pruned} AND ${kept}`, quiet);
     }
   }
   for (const [table, column] of TASK_DETACHED_COLUMNS) {
     if (hasTable(db, table) && hasColumn(db, table, column)) {
-      db.exec(`UPDATE ${quoted(table)} SET ${quoted(column)} = NULL WHERE ${quoted(column)} IS NOT NULL`);
+      db.exec(`UPDATE ${quoted(table)} SET ${quoted(column)} = NULL WHERE ${refersToPruned(column)}`);
     }
   }
-  if (hasTable(db, 'sessions')) await deleteInBatches(db, 'sessions', null, progress);
+  await deleteInBatches(db, 'sessions', sessions.where, progress);
 }
 
 export async function pruneGuestAdoptionSnapshot(
@@ -338,9 +415,8 @@ export async function pruneGuestAdoptionSnapshot(
     for (const table of NEVER_ADOPTED_TABLES) {
       if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
     }
-    if (!selection.schedules && hasTable(db, 'schedules')) {
-      await deleteInBatches(db, 'schedules', null, progress);
-    }
+    const schedules = prunedSchedules(db, selection);
+    if (schedules) await deleteInBatches(db, 'schedules', schedules.where, progress);
     if (!selection.projects) {
       for (const table of PROJECT_TABLES) {
         if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
@@ -349,7 +425,11 @@ export async function pruneGuestAdoptionSnapshot(
     if (!selection.customProviders && hasTable(db, 'custom_providers')) {
       await deleteInBatches(db, 'custom_providers', null, progress);
     }
-    if (!selection.tasks) await removeTasks(db, progress);
+    if (!selection.partners && hasTable(db, 'bot_profiles')) {
+      await deleteInBatches(db, 'bot_profiles', null, progress);
+    }
+    const sessions = prunedSessions(db, selection);
+    if (sessions) await removeSessions(db, sessions, progress);
     await removeUnofferedMedia(db, selection, progress);
     db.pragma('journal_mode = DELETE');
     onProgress?.(1);

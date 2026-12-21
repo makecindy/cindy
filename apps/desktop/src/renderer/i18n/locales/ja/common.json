@@ -12234,11 +12234,12 @@
         "projects": "プロジェクト",
         "schedules": "スケジュールタスク",
         "memory": "メモリ",
+        "partners": "仲間",
         "customProviders": "カスタムプロバイダー",
         "nativeSubscriptions": "Claude / Codex サブスクリプション"
       },
       "transferNote": "このアカウントに移動",
-      "hint": "プラグインは再インストールが必要です · 「今はしない」を選ぶと今後は確認しません",
+      "hint": "プラグイン、MCP 接続、仲間とのチャットは引き継がれません · 「今はしない」を選ぶと今後は確認しません",
       "accept": "引き継ぐ",
       "decline": "今はしない",
       "adoptingTitle": "引き継いでいます…",

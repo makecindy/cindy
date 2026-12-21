@@ -184,7 +184,7 @@ export function inspectGuestAdoptionOffer(
   const guestDb = deps.ownerDbPath(deps.guestOwnerId);
   const db = deps.fileExists(guestDb)
     ? deps.readDbSummary(guestDb)
-    : { tasks: 0, projects: 0, schedules: 0, customProviders: 0 };
+    : { tasks: 0, projects: 0, schedules: 0, partners: 0, customProviders: 0 };
   const counts: GuestAdoptionCounts = {
     ...db,
     memory: deps.countMemoryFiles(deps.guestOwnerId),
@@ -233,6 +233,7 @@ function databaseSelection(selection: GuestAdoptionSelection) {
     tasks: selection.tasks,
     projects: selection.projects,
     schedules: selection.schedules,
+    partners: selection.partners,
     customProviders: selection.customProviders,
   };
 }

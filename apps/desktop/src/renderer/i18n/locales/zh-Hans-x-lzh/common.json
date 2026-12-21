@@ -12234,11 +12234,12 @@
         "projects": "案",
         "schedules": "定时差事",
         "memory": "记忆",
+        "partners": "同伴",
         "customProviders": "自定供方",
         "nativeSubscriptions": "Claude / Codex 订阅"
       },
       "transferNote": "转归此名籍",
-      "hint": "法器须重装 · 择「暂不」则不复问",
+      "hint": "法器、MCP 之联与同伴之谈皆不随迁 · 择「暂不」则不复问",
       "accept": "携入",
       "decline": "暂不",
       "adoptingTitle": "携入中…",

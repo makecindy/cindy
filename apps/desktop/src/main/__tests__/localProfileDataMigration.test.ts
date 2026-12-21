@@ -993,7 +993,7 @@ describe('adoptLocalProfileDatabase', () => {
 
     await expect(
       adoptLocalProfileDatabase('owner-a', deps, {
-        selection: { tasks: true, projects: true, schedules: true, customProviders: false },
+        selection: { tasks: true, projects: true, schedules: true, partners: true, customProviders: false },
       }),
     ).resolves.toMatchObject({ status: 'adopted' });
 

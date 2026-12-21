@@ -12401,11 +12401,12 @@
         "projects": "Proyectos",
         "schedules": "Tareas programadas",
         "memory": "Memoria",
+        "partners": "Amigos",
         "customProviders": "Proveedores personalizados",
         "nativeSubscriptions": "Suscripciones de Claude / Codex"
       },
       "transferNote": "Pasa a esta cuenta",
-      "hint": "Los complementos deben reinstalarse · Si eliges «Ahora no», no volveremos a preguntar",
+      "hint": "Los complementos, las conexiones MCP y los chats con amigos no se traen · Si eliges «Ahora no», no volveremos a preguntar",
       "accept": "Traer",
       "decline": "Ahora no",
       "adoptingTitle": "Trayendo contenido…",

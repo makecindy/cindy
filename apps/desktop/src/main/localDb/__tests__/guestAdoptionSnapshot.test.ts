@@ -46,7 +46,9 @@ const REVIEWED_SESSION_REFERENCES = new Set([
   'video_settlements.session_id',
 ]);
 
-const ALL = { tasks: true, projects: true, schedules: true, customProviders: true };
+const ALL = { tasks: true, projects: true, schedules: true, partners: true, customProviders: true };
+
+const NONE = { tasks: false, projects: false, schedules: false, partners: false, customProviders: false };
 
 let dir = '';
 let template = '';
@@ -100,6 +102,53 @@ function seed(file: string): void {
     db.prepare(
       "INSERT INTO media_refs (id, hash, ref_kind, ref_id, origin_session_id, created_at) VALUES ('mr-1', 'h', 'message', 'm-1', 's-visible', ?)",
     ).run(now);
+  } finally {
+    db.close();
+  }
+}
+
+function seedPartner(file: string): void {
+  const db = createBetterSqliteDatabase(file);
+  try {
+    const now = 1_700_000_000_000;
+    db.prepare(
+      `INSERT INTO sessions (id, status, source, user_send_at, created_at, updated_at) VALUES ('s-bot', 'active', 'bot', ${now}, ${now}, ${now})`,
+    ).run();
+    const profile = db.prepare(
+      `INSERT INTO bot_profiles (id, display_name, status, hidden_at, canonical_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ${now}, ${now})`,
+    );
+    profile.run('bot-1', 'Fixture', 'active', null, 's-bot');
+    profile.run('bot-archived', 'Archived', 'archived', null, null);
+    profile.run('bot-hidden', 'Hidden', 'active', now, null);
+    db.prepare(`INSERT INTO bot_profile_versions (id, bot_id, version, created_at) VALUES ('v-1', 'bot-1', 1, ${now})`).run();
+    db.prepare(
+      `INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('l-1', 'bot-1', 's-bot', 'canonical', ${now})`,
+    ).run();
+    db.prepare(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('m-bot', 'c-bot', 's-bot', 'user', 'hello buddy', ${now})`,
+    ).run();
+    db.prepare(
+      `INSERT INTO embedding_jobs (source, source_id, model_id, vec_table, scheduled_at) VALUES ('chat', 'm-bot', 'fixture', 'chat_messages_vec_v1', ${now})`,
+    ).run();
+    const blob = db.prepare(
+      'INSERT INTO media_blobs (hash, ext, mime_type, bytes, is_cache, created_at, last_access_at) VALUES (?, ?, ?, 1, 0, 1, 1)',
+    );
+    blob.run('h-avatar', 'png', 'image/png');
+    blob.run('h-bot-file', 'png', 'image/png');
+    const ref = db.prepare(
+      'INSERT INTO media_refs (id, hash, ref_kind, ref_id, origin_session_id, created_at) VALUES (?, ?, ?, ?, ?, 1)',
+    );
+    ref.run('r-avatar', 'h-avatar', 'bot-avatar', 'bot-1', 's-visible');
+    ref.run('r-bot-file', 'h-bot-file', 'session-attachment', 's-bot', null);
+  } finally {
+    db.close();
+  }
+}
+
+function ids(file: string, sql: string): unknown[] {
+  const db = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
+  try {
+    return db.prepare(sql).pluck().all();
   } finally {
     db.close();
   }
@@ -186,6 +235,7 @@ describe('guest adoption snapshot', () => {
         'bot_direct_messages',
         'hook_group_messages',
         'hook_group_context_cursors',
+        'bot_profiles',
       ]);
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
       const blocking: string[] = [];
@@ -210,7 +260,73 @@ describe('guest adoption snapshot', () => {
   it('counts only tasks a person can see', () => {
     const file = freshDb();
     seed(file);
-    expect(readGuestAdoptionDbSummary(file)).toEqual({ tasks: 3, projects: 2, schedules: 1, customProviders: 1 });
+    expect(readGuestAdoptionDbSummary(file)).toEqual({
+      tasks: 3,
+      projects: 2,
+      schedules: 1,
+      partners: 0,
+      customProviders: 1,
+    });
+  });
+
+  it('offers partners as their own item, apart from tasks and schedules', () => {
+    const file = freshDb();
+    seed(file);
+    seedPartner(file);
+    expect(readGuestAdoptionDbSummary(file)).toEqual({
+      tasks: 3,
+      projects: 2,
+      schedules: 1,
+      partners: 1,
+      customProviders: 1,
+    });
+  });
+
+  it('leaves partners behind with their chats and routines when unchecked, keeping the person’s own tasks', async () => {
+    const file = freshDb();
+    seed(file);
+    seedPartner(file);
+    await pruneGuestAdoptionSnapshot(file, { ...ALL, partners: false });
+    for (const table of ['bot_profiles', 'bot_profile_versions', 'bot_session_links']) {
+      expect(read<number>(file, `SELECT count(*) FROM ${table}`)).toBe(0);
+    }
+    expect(read<number>(file, "SELECT count(*) FROM sessions WHERE source = 'bot'")).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
+    expect(ids(file, 'SELECT id FROM messages ORDER BY id')).toEqual(['m-1']);
+    expect(ids(file, "SELECT source_id FROM embedding_jobs WHERE source = 'chat'")).toEqual(['m-1']);
+    expect(read<number>(file, 'SELECT count(*) FROM deleted_chat_vector_rows')).toBe(1);
+    expect(ids(file, 'SELECT id FROM schedules ORDER BY id')).toEqual(['sch-1']);
+    expect(ids(file, 'SELECT id FROM media_refs ORDER BY id')).toEqual(['mr-1']);
+    expect(ids(file, 'SELECT hash FROM media_blobs ORDER BY hash')).toEqual(['h']);
+    const db = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
+    try {
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps partners with their chats and routines when only tasks and schedules are unchecked', async () => {
+    const file = freshDb();
+    seed(file);
+    seedPartner(file);
+    await pruneGuestAdoptionSnapshot(file, { ...ALL, tasks: false, schedules: false });
+    expect(ids(file, 'SELECT id FROM bot_profiles ORDER BY id')).toEqual(['bot-1', 'bot-archived', 'bot-hidden']);
+    expect(read<number>(file, 'SELECT count(*) FROM bot_session_links')).toBe(1);
+    expect(ids(file, 'SELECT id FROM sessions')).toEqual(['s-bot']);
+    expect(read<string | null>(file, "SELECT canonical_session_id FROM bot_profiles WHERE id = 'bot-1'")).toBe('s-bot');
+    expect(ids(file, 'SELECT id FROM messages')).toEqual(['m-bot']);
+    expect(read<number>(file, 'SELECT count(*) FROM messages_fts')).toBe(1);
+    expect(ids(file, "SELECT source_id FROM embedding_jobs WHERE source = 'chat'")).toEqual(['m-bot']);
+    expect(read<number>(file, 'SELECT count(*) FROM deleted_chat_vector_rows')).toBe(1);
+    expect(ids(file, 'SELECT id FROM schedules')).toEqual(['sch-bot']);
+    expect(ids(file, 'SELECT id FROM media_refs ORDER BY id')).toEqual(['r-avatar', 'r-bot-file']);
+    const db = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
+    try {
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 
   it('treats a migrated database without user content as empty', () => {
@@ -298,9 +414,16 @@ describe('guest adoption snapshot', () => {
     const memoryOnly = freshDb();
     seed(memoryOnly);
     insertMedia(memoryOnly);
-    await pruneGuestAdoptionSnapshot(memoryOnly, { tasks: false, projects: false, schedules: false, customProviders: false });
-    expect(kinds(memoryOnly)).toEqual(['bot-avatar']);
-    expect(blobs(memoryOnly)).toBe(1);
+    await pruneGuestAdoptionSnapshot(memoryOnly, NONE);
+    expect(kinds(memoryOnly)).toEqual([]);
+    expect(blobs(memoryOnly)).toBe(0);
+
+    const partnersOnly = freshDb();
+    seed(partnersOnly);
+    insertMedia(partnersOnly);
+    await pruneGuestAdoptionSnapshot(partnersOnly, { ...NONE, partners: true });
+    expect(kinds(partnersOnly)).toEqual(['bot-avatar']);
+    expect(blobs(partnersOnly)).toBe(1);
 
     const everything = freshDb();
     seed(everything);
@@ -344,7 +467,7 @@ describe('guest adoption snapshot', () => {
   });
 
   it('keeps every offered item when all are selected, but never carries MCP connections or private chats', async () => {
-    for (const selection of [ALL, { tasks: false, projects: false, schedules: false, customProviders: false }]) {
+    for (const selection of [ALL, NONE]) {
       const file = freshDb();
       seed(file);
       const db = createBetterSqliteDatabase(file);
@@ -421,7 +544,7 @@ describe('guest adoption snapshot', () => {
   it('drops schedules, projects and custom model services on request', async () => {
     const file = freshDb();
     seed(file);
-    await pruneGuestAdoptionSnapshot(file, { ...ALL, projects: false, schedules: false, customProviders: false });
+    await pruneGuestAdoptionSnapshot(file, { ...ALL, projects: false, schedules: false, partners: false, customProviders: false });
     expect(read<number>(file, 'SELECT count(*) FROM schedules')).toBe(0);
     expect(read<number>(file, 'SELECT count(*) FROM schedule_runs')).toBe(0);
     expect(read<number>(file, 'SELECT count(*) FROM recent_workdirs')).toBe(0);

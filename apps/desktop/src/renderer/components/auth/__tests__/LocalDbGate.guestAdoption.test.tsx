@@ -30,8 +30,8 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => authState.current }));
 
 import { LocalDbGate } from '../LocalDbGate';
 
-const OFFER = { counts: { tasks: 3, projects: 2, schedules: 0, memory: 0, customProviders: 1, nativeSubscriptions: 0 } };
-const EVERYTHING = { tasks: true, projects: true, schedules: false, memory: false, customProviders: true, nativeSubscriptions: false };
+const OFFER = { counts: { tasks: 3, projects: 2, schedules: 0, memory: 0, partners: 0, customProviders: 1, nativeSubscriptions: 0 } };
+const EVERYTHING = { tasks: true, projects: true, schedules: false, memory: false, partners: false, customProviders: true, nativeSubscriptions: false };
 
 type EnsureReady = ElectronAPI['localDb']['ensureReady'];
 

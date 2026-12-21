@@ -3,6 +3,7 @@ export const GUEST_ADOPTION_ITEMS = [
   'projects',
   'schedules',
   'memory',
+  'partners',
   'customProviders',
   'nativeSubscriptions',
 ] as const;

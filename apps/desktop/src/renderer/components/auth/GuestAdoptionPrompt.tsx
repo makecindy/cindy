@@ -33,6 +33,7 @@ const COUNTED_ITEMS: ReadonlySet<GuestAdoptionItem> = new Set([
   'tasks',
   'projects',
   'schedules',
+  'partners',
   'customProviders',
 ]);
 

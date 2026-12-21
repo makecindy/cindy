@@ -12298,11 +12298,12 @@
         "projects": "Projekte",
         "schedules": "Geplante Aufgaben",
         "memory": "Gedächtnis",
+        "partners": "Freunde",
         "customProviders": "Benutzerdefinierte Anbieter",
         "nativeSubscriptions": "Claude-/Codex-Abos"
       },
       "transferNote": "Wechselt zu diesem Konto",
-      "hint": "Plugins müssen neu installiert werden · Nach „Nicht jetzt“ fragen wir nicht mehr",
+      "hint": "Plugins, MCP-Verbindungen und Freunde-Chats werden nicht übernommen · Nach „Nicht jetzt“ fragen wir nicht mehr",
       "accept": "Übernehmen",
       "decline": "Nicht jetzt",
       "adoptingTitle": "Inhalte werden übernommen…",

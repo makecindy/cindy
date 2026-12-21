@@ -12234,11 +12234,12 @@
         "projects": "專案",
         "schedules": "定時任務",
         "memory": "記憶",
+        "partners": "夥伴",
         "customProviders": "自訂供應商",
         "nativeSubscriptions": "Claude / Codex 訂閱"
       },
       "transferNote": "轉到此帳號",
-      "hint": "插件需重新安裝 · 選「暫不」後不再詢問",
+      "hint": "插件、MCP 連線和夥伴聊天不會帶過去 · 選「暫不」後不再詢問",
       "accept": "帶入",
       "decline": "暫不",
       "adoptingTitle": "正在帶入…",

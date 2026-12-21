@@ -12281,11 +12281,12 @@
         "projects": "Proyek",
         "schedules": "Tugas terjadwal",
         "memory": "Memori",
+        "partners": "Rekan",
         "customProviders": "Penyedia kustom",
         "nativeSubscriptions": "Langganan Claude / Codex"
       },
       "transferNote": "Pindah ke akun ini",
-      "hint": "Plugin perlu dipasang ulang · Pilih “Nanti” dan kami tidak akan bertanya lagi",
+      "hint": "Plugin, koneksi MCP, dan obrolan rekan tidak ikut dibawa · Pilih “Nanti” dan kami tidak akan bertanya lagi",
       "accept": "Bawa",
       "decline": "Nanti",
       "adoptingTitle": "Membawa konten…",

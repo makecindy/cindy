@@ -19,6 +19,7 @@ const ALL: GuestAdoptionSelection = {
   projects: true,
   schedules: true,
   memory: true,
+  partners: true,
   customProviders: true,
   nativeSubscriptions: true,
 };
@@ -35,7 +36,7 @@ function harness(overrides: Partial<GuestAdoptionCoreDeps> = {}) {
       records.set(ownerId, contents);
     },
     readGuestDataOwner: () => ({ status: 'claimed', ownerId: OWNER }),
-    readDbSummary: () => ({ tasks: 12, projects: 3, schedules: 0, customProviders: 2 }),
+    readDbSummary: () => ({ tasks: 12, projects: 3, schedules: 0, partners: 0, customProviders: 2 }),
     isDbEmpty: () => true,
     isOwnerDbOpen: () => false,
     countMemoryFiles: (ownerId) => (ownerId === GUEST ? 4 : 0),
@@ -64,7 +65,7 @@ describe('guest adoption offer', () => {
   it('offers only the items the guest actually has', () => {
     const { deps } = harness();
     expect(inspectGuestAdoptionOffer(deps, OWNER)).toEqual({
-      counts: { tasks: 12, projects: 3, schedules: 0, memory: 4, customProviders: 2, nativeSubscriptions: 1 },
+      counts: { tasks: 12, projects: 3, schedules: 0, memory: 4, partners: 0, customProviders: 2, nativeSubscriptions: 1 },
     });
   });
 
@@ -88,7 +89,7 @@ describe('guest adoption offer', () => {
 
   it('stays quiet when the guest has nothing to bring', () => {
     const { deps } = harness({
-      readDbSummary: () => ({ tasks: 0, projects: 0, schedules: 0, customProviders: 0 }),
+      readDbSummary: () => ({ tasks: 0, projects: 0, schedules: 0, partners: 0, customProviders: 0 }),
       countMemoryFiles: () => 0,
       inspectNativeSubscriptions: () => 0,
     });
@@ -129,7 +130,7 @@ describe('resolveGuestAdoption', () => {
     expect(deps.adoptDatabase).toHaveBeenCalledWith(
       OWNER,
       expect.objectContaining({
-        selection: { tasks: false, projects: true, schedules: false, customProviders: true },
+        selection: { tasks: false, projects: true, schedules: false, partners: false, customProviders: true },
       }),
     );
     expect(deps.copyOwnerFiles).toHaveBeenCalledWith(GUEST, OWNER, { projects: true, memory: true });

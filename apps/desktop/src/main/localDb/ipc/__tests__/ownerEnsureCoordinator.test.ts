@@ -57,7 +57,7 @@ describe('createOwnerEnsureCoordinator', () => {
   });
 
   it('returns a preflight block without opening the owner and forwards the user decision', async () => {
-    const offer = { counts: { tasks: 2, projects: 0, schedules: 0, memory: 0, customProviders: 0, nativeSubscriptions: 0 } };
+    const offer = { counts: { tasks: 2, projects: 0, schedules: 0, memory: 0, partners: 0, customProviders: 0, nativeSubscriptions: 0 } };
     const ensure = vi.fn(async () => ({ ready: true as const }));
     const prepare = vi.fn(async (_id: string, _recovery?: unknown, request?: { guestAdoption?: unknown }) =>
       request?.guestAdoption ? undefined : { ready: false as const, guestAdoption: offer });
