@@ -1,3 +1,4 @@
+import { shareTextGraphemes } from "./conversationShareGraphemes";
 import { splitRichAnswer } from "@cindy/maker-shared/rich-answer";
 import {
   layoutConversationShareRichAnswer,
@@ -99,7 +100,7 @@ export function layoutConversationShareRichBody(
         });
         fragment = "";
       };
-      for (const char of Array.from(
+      for (const char of shareTextGraphemes(
         run.text.replace(/\r\n?/g, "\n").replace(/\t/g, "    "),
       )) {
         const units = run.monospace

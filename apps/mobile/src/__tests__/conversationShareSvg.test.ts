@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { redactSensitiveText } from "@cindy/maker-shared/error-redaction";
 
 import { i18n } from "@/i18n";
 import { createConversationShareAssetGate } from "@/session/conversationShareAssetGate";
-import { conservativeArialGlyphWidthEm } from "@/session/conversationShareRichSvg";
+import { typeScale } from "@/theme/tokens";
+import {
+  conservativeArialGlyphWidthEm,
+  layoutConversationShareRichBody,
+} from "@/session/conversationShareRichSvg";
 import {
   buildConversationShareSvgLayout,
   conversationShareSvgRenderSize,
@@ -31,6 +35,33 @@ const colors = {
 };
 
 describe("ConversationShareSvg", () => {
+  it.each([true, false])(
+    "keeps graphemes intact at both wrap boundaries (Intl.Segmenter: %s)",
+    (native) => {
+      if (!native) {
+        vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+      }
+      try {
+        const prefix = "中".repeat(16);
+        for (const cluster of ["👩‍💻", "🇨🇳", "👍🏽", "e\u0301", "✈️"]) {
+          const body = prefix + cluster + "尾";
+          const expected = [prefix + cluster, "尾"];
+          expect(wrapSvgText(body, 263, 15)).toEqual(expected);
+          const rich = layoutConversationShareRichBody(
+            { clientId: "m", kind: "assistant", body },
+            colors,
+            0,
+            0,
+            typeScale.bodyLarge * 17.3,
+          );
+          expect(rich.textBlocks.flatMap((block) => block.lines)).toEqual(expected);
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it.each(["user", "assistant"] as const)(
     "preserves mixed attachment order through every image fallback combination for %s",
     (kind) => {
