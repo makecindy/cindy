@@ -238,9 +238,12 @@ describe('overloadAutoRetry decision matrix', () => {
     });
 
     it('keeps a network failure recoverable and an ordinary invalid request terminal', () => {
-      const network = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const unreachable = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const transient = { reason: 'acp-request-failed', message: 'Network error: upstream connection reset (ECONNRESET)' };
       const invalid = { ...fields, message: 'invalid argument' };
-      expect(decideChannelFallbackRecovery({ ...recovery, errorData: network, modelGroupAutoSwitch: true }))
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: unreachable, modelGroupAutoSwitch: true }))
+        .toMatchObject({ action: 'switch-model-group', accountUnavailable: true, cause: 'unavailable' });
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: transient, modelGroupAutoSwitch: true }))
         .toMatchObject({ action: 'retry-same-source' });
       expect(isChannelFallbackCandidateError(invalid)).toBe(false);
     });

@@ -1,4 +1,8 @@
 import type { RemoteDesktopDisplay } from '@cindy/device-link';
+import { app } from 'electron';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   DESKTOP_AUDIO_RETRY_MS,
@@ -189,7 +193,7 @@ vi.mock('../viewerDisplay', () => ({
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({
-  app: { on: vi.fn(), getPath: () => '/tmp/cindy-test', commandLine: { getSwitchValue: () => '' } },
+  app: { on: vi.fn(), getPath: () => '/tmp/cindy-test', getFileIcon: vi.fn(), commandLine: { getSwitchValue: () => '' } },
   powerMonitor: {
     on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn),
     removeListener: (name: string, fn: () => void) => {
@@ -776,6 +780,31 @@ it('points to the stable macOS bundle and never requests main-app access for a g
   expect(await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }))).toMatchObject({
     screenRecording: 'unknown', accessibility: 'unknown',
   });
+});
+
+it('uses the dedicated standby icon even after caching a nonempty file icon for the same bundle', async ({ onTestFinished }) => {
+  const profile = await mkdtemp(join(tmpdir(), 'standby-icon-'));
+  onTestFinished(() => rm(profile, { recursive: true, force: true }));
+  vi.spyOn(app, 'getPath').mockReturnValue(profile);
+  const contents = join(profile, 'remote-desktop-service', 'state', 'CindyRemoteDaemon.app', 'Contents');
+  const resources = join(contents, 'Resources');
+  await mkdir(contents, { recursive: true });
+  await writeFile(join(contents, 'Info.plist'), '');
+  const fileIcon = 'data:image/png;base64,AAAA';
+  vi.mocked(app.getFileIcon).mockResolvedValueOnce({ isEmpty: () => false, toDataURL: () => fileIcon } as Electron.NativeImage);
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: false, control: false, macSupervisor: true });
+  const read = () => {
+    h.daemonBridge.mockReturnValueOnce({ isDesktopStandby: true, desktopPermissions });
+    return h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
+  };
+  expect(await read()).toMatchObject({ permissionAppIcon: fileIcon });
+  await mkdir(resources);
+  expect(await read()).toMatchObject({ permissionAppName: 'CindyRemoteDaemon', permissionAppIcon: fileIcon });
+  await writeFile(join(resources, 'RemoteDesktop.icns'), '');
+  const dedicated = await read();
+  expect(dedicated.permissionAppName).toBe('Cindy Remote Desktop');
+  expect(dedicated.permissionAppIcon).toBeUndefined();
+  expect((await read()).permissionAppIcon).toBeUndefined();
 });
 
 it('reports standby daemon permissions as granted on macOS without falling back to main app missing status', async () => {

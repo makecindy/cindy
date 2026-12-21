@@ -11,6 +11,8 @@ import {
   ACCESS_FAILURE_SCENARIOS, PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runAccessFailureScenario, runParityScenario,
   type ParityServer,
 } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
+import { parityRow } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
+import type { ProviderShareListAgentNet } from './wave4/providerShareListMergeCore.ts';
 import { PARITY_GOLDEN } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParityGolden.ts';
 import { assembleHostReceivedShares } from '../test-support/received-shares.ts';
 
@@ -63,6 +65,25 @@ test('with encrypted-only or Agent-Net sharing on, the Host reports the list una
   assert.equal(server.hits, 1, 'nothing was asked of the server once Agent-Net sharing is on');
   assert.deepEqual(guest.list(), []);
   assert.equal(guest.state(), 'unavailable');
+});
+
+test('with an Agent-Net list port, encrypted-only sharing lists received shares over the relay and confirms the list', async t => {
+  const server = createParityServer();
+  const relay = { server: 'https://relay.fixture.invalid', networkId: 'account:fixture', rootPublicKey: 'r'.repeat(43) };
+  const reads: string[] = [];
+  const agentNet = (): ProviderShareListAgentNet => ({
+    device: () => 'host-fixture-device',
+    selected: () => ({ v: 2, kind: 'provider-share', resourceId: 'pending-resource', ...relay, region: 'global', hostDeviceId: 'host-fixture-device' }),
+    active: () => true, allowsLegacy: () => false, known: () => [], services: () => [], hosts: () => true,
+    read: async (_route, listPath) => { reads.push(listPath); return { shares: [{ ...parityRow('relayed'), hostDeviceId: 'owner-mac' }] }; },
+    rememberHost: () => null, rememberGuest: () => null, rememberAliases: () => {}, retireGuest: () => {},
+  });
+  const { guest, policy } = hostShares(t, server, { agentNet });
+  policy.set(true);
+  guest.start();
+  await settle();
+  assert.deepEqual([guest.state(), guest.list().map(share => share.shareId), server.hits], ['confirmed', ['relayed'], 0]);
+  assert.deepEqual(reads, ['/api/device-link/provider-shares/received']);
 });
 
 const HOST_ACCESS_FAILURE_TAIL: Record<string, { epochs: number[]; events: string[] }[]> = {

@@ -34,6 +34,14 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
+  - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
+  - "apps/desktop/src/main/cindy-brain/fileOpenerSlot.ts"
+  - "apps/desktop/src/main/bootstrap-electron.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
@@ -55,7 +63,7 @@ sources:
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
 verified: 2026-12-20
-verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
+verifiedRevision: 51d39b08f9307b7ba560e8e654261ec71e08c733
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -126,6 +134,12 @@ verifiedRevision: 5614056a6e10558e07f8525d9f5761b179dab32a
 ## 恢复已归档任务的 worktree
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+
+## 用插件打开文件
+
+在桌面端，右键点击消息中的本地文件链接，选择**用「插件名」打开**。如果多个插件支持同一扩展名，你可以每次单独选择。这个选择不会改变默认打开方式或左键点击行为。
+
+菜单只列出已启用且获准打开该类型文件的插件。如果所选插件未能打开文件，可以重新右键选择其他方式。其他电脑上的文件和缓存的附件不显示插件选项。
 
 ## 回到之前的一轮提问
 

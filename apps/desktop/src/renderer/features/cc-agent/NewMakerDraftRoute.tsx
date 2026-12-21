@@ -36,7 +36,7 @@ import {
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
-import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, deviceLinkNameSources, modelGroupLocationNameFrom, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
+import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, deviceLinkNameSources, modelGroupLocationNameFrom, routeSourceNameForSelf, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
 import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup } from '../model-groups/draftModelGroupRouting';
 import {
   attachedSourceRouteForPluginEngine,
@@ -49,6 +49,7 @@ import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, 
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
 import type { GhostModelRoute, GhostPickerModel } from '../../../shared/ghost';
 import { deviceDisplayName } from '@/lib/deviceName';
+import { selfDeviceName } from '@/components/settings/deviceLabels';
 import { useRemoteDraftDefaults, useRemoteDraftSelection, useRemoteDraftPush } from './useRemoteDraftDefaults';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 
@@ -1205,17 +1206,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     deviceLinkRemoteAgentSupported,
     effectiveAgentDeviceId,
   ]);
-  const modelGroupLocationName = useMemo(
-    () => modelGroupLocationNameFrom(
-      deviceDirectory ? deviceLinkNameSources(deviceDirectory) : selectableDevices,
-      {
-        shareName: providerShareDeviceName,
-        isReceivedShare: isReceivedProviderShare,
-        remoteLocations: controlledModelRoute.devices,
-      },
-    ),
-    [deviceDirectory, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices],
-  );
+  const { modelGroupLocationName, draftAgentLocationName } = useMemo(() => {
+    const options = {
+      shareName: providerShareDeviceName,
+      isReceivedShare: isReceivedProviderShare,
+      remoteLocations: controlledModelRoute.devices,
+    };
+    const locationName = (nameForSelf?: (device: DeviceLinkDeviceView) => string) =>
+      modelGroupLocationNameFrom(
+        deviceDirectory ? deviceLinkNameSources(deviceDirectory, nameForSelf) : selectableDevices,
+        options,
+      );
+    return {
+      modelGroupLocationName: locationName(routeSourceNameForSelf(effectiveDeviceLinkDeviceId)),
+      draftAgentLocationName: locationName(selfDeviceName),
+    };
+  }, [deviceDirectory, effectiveDeviceLinkDeviceId, selectableDevices, providerShareDeviceName, isReceivedProviderShare, controlledModelRoute.devices]);
   const catalogDeviceId = modelCatalogKey(
     effectiveAgentDeviceId ?? effectiveDeviceLinkDeviceId, controlledModelRoute.catalogHostDeviceId,
   );
@@ -10401,7 +10407,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                           isDeviceLinkDraft
                             ? 'ccAgent.draft.agentDeviceElsewhereBanner'
                             : 'ccAgent.draft.agentDeviceBanner',
-                          { device: deviceDisplayName(effectiveAgentDeviceId ?? '', draft.agentDeviceName) },
+                          { device: draftAgentLocationName(effectiveAgentDeviceId, draft.agentDeviceName) },
                         )}
                     </span>
                   </div>

@@ -3690,6 +3690,9 @@
         "confirmCleanupNoSize": "Limpiar",
         "cleanupProtectionUnavailable": "Cindy no pudo comprobar qué archivos siguen en uso. Vuelve a intentar la limpieza más tarde.",
         "cleanupInterrupted": "La limpieza se detuvo porque Cindy no pudo comprobar qué archivos siguen en uso. Espacio liberado: {{size}}. Elementos omitidos: {{skipped}}. Inténtalo más tarde.",
+        "cleanupTmpDone": "Archivos temporales eliminados: {{removed}}.",
+        "cleanupTmpIncomplete": "Archivos temporales eliminados: {{removed}}. No se pudieron eliminar {{skipped}}. Inténtalo de nuevo más tarde.",
+        "cleanupPartial": "Se liberaron {{size}}. Elementos sin limpiar: {{skipped}}. Inténtalo de nuevo más tarde.",
         "cleanupDoneToast": "Liberado {{size}}",
         "cleanupFailed": "Error de limpieza",
         "cleanupResult": "Limpieza finalizada; se liberaron {{size}}. {{skipped}} elementos se omitieron de forma segura porque su estado cambió",
@@ -15763,6 +15766,7 @@
       "generate": "Crear amigo",
       "modelRequired": "Elige un modelo disponible arriba para continuar.",
       "remoteDefaultModelRequired": "Configura un modelo predeterminado disponible para los amigos en {{device}} y vuelve a intentarlo.",
+      "remoteModelSyncRequired": "La configuración de modelos de {{device}} aún no se ha sincronizado. Conecta la aplicación de escritorio y vuelve a intentarlo tras la sincronización.",
       "remoteCreateUnconfirmed": "No se ha confirmado la creación en {{device}}. Vuelve a intentarlo para abrir el mismo amigo.",
       "modelFollowsDefault": "Usa el modelo predeterminado para amigos.",
       "modelForThisBot": "Esta selección se aplica solo a este amigo.",
@@ -19813,6 +19817,7 @@
       "revealImage": "Mostrar imagen en la carpeta",
       "revealImageSidebar": "Mostrar en el explorador de archivos",
       "openInBrowser": "Abrir en el navegador",
+      "openWithPlugin": "Abrir con {{name}}",
       "openWithApp": "Abrir con la aplicación predeterminada",
       "openWithAppFailed": "No se pudo abrir",
       "saveAs": "Guardar como…",
@@ -29624,7 +29629,8 @@
       "markDone": "Marcar como atendido",
       "markOpen": "Marcar como pendiente",
       "openTask": "Abrir tarea",
-      "recalled": "El remitente retiró este mensaje."
+      "recalled": "El remitente retiró este mensaje.",
+      "handleHere": "Atender en este ordenador"
     },
     "note": {
       "person": "Cindy lo atenderá en la tarea de {{name}}.",
@@ -29649,7 +29655,7 @@
       "minutes": "{{n}} min",
       "cap": "Límite automático por persona",
       "capValue": "{{n}} por hora",
-      "hint": "Solo este ordenador atiende los mensajes, y solo cambia si lo cambias tú. Puedes definir qué ocurre al llegar para cada persona."
+      "hint": "Las respuestas vuelven automáticamente al ordenador y a la tarea que enviaron el mensaje."
     },
     "mode": {
       "person": "Una tarea por persona",
@@ -29695,6 +29701,7 @@
       "request": "Enviar solicitud",
       "requested": "Solicitud enviada. A la espera de que acepte",
       "already": "Ya podéis enviaros mensajes",
+      "incoming": "Ha enviado una solicitud. Acéptala en Mensajes.",
       "self": "Este es tu propio código de tarjeta",
       "notFound": "Nadie tiene este código de tarjeta",
       "hint": "Envía este código a alguien. Cuando envíe la solicitud, acéptala en Mensajes."
