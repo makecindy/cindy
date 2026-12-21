@@ -6,6 +6,7 @@ import type { createHostGroupStorage, HostGroupWriterPolicy } from '../../../ass
 import type { HostGroupScheduling, HostProviderGroupRuntime, HostProviderGroupRuntimeDeps } from '../../provider-group-runtime.js';
 import type { ProviderGroupCommandPorts } from './commandCore.js';
 import { createProviderGroupHostOwner, type ProviderGroupHostCommandOwner } from './hostOwnerCore.js';
+import type { ProviderGroupShareGuestPort } from './remoteManage.js';
 
 type Unsubscribe = () => void;
 type Lease = NonNullable<ReturnType<HostProviderGroupCommandSources['admission']>>;
@@ -13,7 +14,7 @@ type Link = NonNullable<ReturnType<HostProviderGroupRuntimeDeps['deviceLink']>>;
 type Remote = ProviderGroupCommandPorts['remote'];
 type ReceivedShares = NonNullable<HostProviderGroupRuntimeDeps['receivedShares']>;
 type ShareDirectory = NonNullable<HostProviderGroupRuntimeDeps['shareDirectory']>;
-type OwnedRemote = 'lifetime' | 'localDeviceId' | 'captureRemoteAccess' | 'invalidateCatalog';
+type OwnedRemote = 'lifetime' | 'localDeviceId' | 'captureRemoteAccess' | 'invalidateCatalog' | 'shareGuest' | 'shareDirectory';
 
 export interface ProviderGroupHostScope {
   readOwnerStamp(): HostIpcOwnerStamp | null;
@@ -27,11 +28,18 @@ export interface ProviderGroupHostScope {
   onInvalidated(listener: () => void): Unsubscribe;
 }
 
-export interface ProviderGroupShareSources {
-  readonly receivedShares?: ReceivedShares;
-  readonly shareDirectory?: ShareDirectory;
-  readonly cutover: Omit<HostProviderGroupCutoverPorts, 'remote'> & { readonly remote: Omit<Remote, OwnedRemote> };
+export interface ProviderGroupReceivedShareAccess extends ReceivedShares {
+  requests(): { refresh(reason: string): Promise<unknown> };
 }
+
+export interface ProviderGroupSharePorts {
+  receivedShares(): ProviderGroupReceivedShareAccess | null;
+  shareDirectory(): ShareDirectory | null;
+  onReceivedChanged(listener: () => void): Unsubscribe;
+  shareChanged(providerId?: string): void;
+}
+
+export type ProviderGroupCutoverSources = Omit<HostProviderGroupCutoverPorts, 'remote'> & { readonly remote: Omit<Remote, OwnedRemote> };
 
 export interface ProviderGroupWriterSlot {
   policy(): HostGroupWriterPolicy | null;
@@ -50,7 +58,8 @@ export interface ProviderGroupHostRuntimeSources {
   readonly command: Pick<HostProviderGroupCommandSources,
     'reads' | 'captureDocument' | 'publish' | 'tapBroadcast' | 'invokeRemoteAgent' | 'selfDeviceId' | 'notifyFastPolicyChanged'>;
   accounts(): HostProviderGroupCommandSources['accounts'];
-  share(lifetime: AbortSignal): ProviderGroupShareSources;
+  readonly share: ProviderGroupSharePorts;
+  cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   createRuntime(deps: HostProviderGroupRuntimeDeps): HostProviderGroupRuntime;
   createCommand(sources: HostProviderGroupCommandSources): ProviderGroupHostCommandOwner;
   warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED'): void;
@@ -66,6 +75,10 @@ export interface ProviderGroupHostBundle {
 
 function retired(): never {
   throwIpcError('PRECONDITION_FAILED', 'Provider group owner retired');
+}
+
+function unreachable(): never {
+  throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot reach shared computers yet');
 }
 
 export function createProviderGroupWriterSlot(): ProviderGroupWriterSlot {
@@ -95,8 +108,7 @@ function pinScheduling(scheduling: HostGroupScheduling | undefined, lifetime: Ab
   };
 }
 
-function pinReceivedShares(shares: ReceivedShares | undefined, live: () => boolean): ReceivedShares | undefined {
-  if (!shares) return undefined;
+function pinReceivedShares(shares: ReceivedShares, live: () => boolean): ReceivedShares {
   return {
     list(options) {
       if (!live()) retired();
@@ -110,10 +122,9 @@ function pinReceivedShares(shares: ReceivedShares | undefined, live: () => boole
   };
 }
 
-function pinShareDirectory<D extends ShareDirectory | null | undefined>(directory: D, live: () => boolean): D {
-  if (!directory) return directory;
+function pinShareDirectory(directory: ShareDirectory, live: () => boolean): ShareDirectory {
   const check = () => { if (!live()) retired(); };
-  const pinned: ShareDirectory = {
+  return {
     captureShareGuestAccess(shareId) {
       check();
       const access = directory.captureShareGuestAccess(shareId);
@@ -124,7 +135,29 @@ function pinShareDirectory<D extends ShareDirectory | null | undefined>(director
       return directory.readCatalog(shareId, args, { ...guard, assertCurrent() { check(); guard.assertCurrent(); } });
     },
   };
-  return pinned as D;
+}
+
+function readShares(ports: ProviderGroupSharePorts) {
+  const received: ReceivedShares = {
+    list: options => ports.receivedShares()?.list(options) ?? [],
+    accessEpoch: shareId => ports.receivedShares()?.accessEpoch(shareId) ?? 0,
+    state: () => ports.receivedShares()?.state() ?? 'unavailable',
+  };
+  const directory: ShareDirectory = {
+    captureShareGuestAccess: shareId => (ports.shareDirectory() ?? unreachable()).captureShareGuestAccess(shareId),
+    readCatalog: (shareId, args, guard) => (ports.shareDirectory() ?? unreachable()).readCatalog(shareId, args, guard),
+  };
+  return { received, directory };
+}
+
+function pinShareGuest(ports: ProviderGroupSharePorts, received: ReceivedShares, live: () => boolean): ProviderGroupShareGuestPort {
+  return {
+    ...pinReceivedShares(received, live),
+    async refresh(reason) {
+      if (!live()) retired();
+      await ports.receivedShares()?.requests().refresh(reason ?? 'remote-group');
+    },
+  };
 }
 
 export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntimeSources) {
@@ -136,7 +169,8 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
     const db = getCurrentDbClientSnapshot();
     const lease = scope.admission();
     if (!stamp?.dataOwnerId || !db || db.userId !== stamp.dataOwnerId || !lease) return null;
-    return [stamp.dataOwnerId, stamp.ownerGeneration, scope.ownerKey(), db, lease, scope.profileHoldGeneration(), scope.deviceLink()];
+    return [stamp.dataOwnerId, stamp.ownerGeneration, scope.ownerKey(), db, lease, scope.profileHoldGeneration(), scope.deviceLink(),
+      sources.share.shareDirectory() !== null];
   }
 
   function open(lifetime: AbortSignal, key: readonly unknown[]): ProviderGroupHostBundle {
@@ -169,7 +203,9 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
     sources.writer.bind(policy);
     cleanups.push(() => sources.writer.release(policy));
     try {
-      const share = sources.share(lifetime);
+      const cutover = sources.cutover(lifetime);
+      const shares = readShares(sources.share);
+      const readsSharedComputers = sources.share.shareDirectory() !== null;
       const scheduling = pinScheduling(sources.runtime.scheduling, lifetime, live);
       const runtime = sources.createRuntime({
         ...sources.runtime,
@@ -179,8 +215,8 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         deviceLink: () => (live() ? link : null),
         groups: storage.groups,
         listBindings: storage.bindings.listProviderGroupBindings,
-        receivedShares: pinReceivedShares(share.receivedShares, live),
-        shareDirectory: pinShareDirectory(share.shareDirectory, live),
+        receivedShares: pinReceivedShares(shares.received, live),
+        ...(readsSharedComputers ? { shareDirectory: pinShareDirectory(shares.directory, live) } : {}),
       });
       if (link) cleanups.push(runtime.attachDeviceLink(link));
       const captureRemoteAccess = (deviceId: string) => {
@@ -195,9 +231,10 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         readsSharedComputers: runtime.readsSharedComputers,
         captureRemoteAccess,
       };
-      const { remote } = share.cutover;
+      const { remote } = cutover;
       const command = sources.createCommand({
         ...sources.command,
+        shareChanged: providerId => { if (live()) sources.share.shareChanged(providerId); },
         profileDir: sources.profileDir,
         storage,
         runtime: reads,
@@ -207,14 +244,15 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         isHeldForDesktop: () => !live(),
         profileHoldGeneration: () => scope.profileHoldGeneration(),
         cutover: {
-          ...share.cutover,
+          ...cutover,
           remote: {
             ...remote,
             lifetime,
             localDeviceId: () => sources.command.reads.localDeviceId(),
             captureRemoteAccess,
             invalidateCatalog: deviceId => runtime.directory.invalidate(deviceId),
-            shareDirectory: pinShareDirectory(remote.shareDirectory, live),
+            shareGuest: pinShareGuest(sources.share, shares.received, live),
+            shareDirectory: pinShareDirectory(shares.directory, live),
           },
         },
       });
@@ -232,7 +270,10 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
   const owner = createProviderGroupHostOwner<ProviderGroupHostBundle>({
     identity,
     open,
-    onInvalidated: listener => scope.onInvalidated(listener),
+    onInvalidated(listener) {
+      const offs = [scope.onInvalidated(listener), sources.share.onReceivedChanged(listener)];
+      return () => { for (const off of offs) off(); };
+    },
     onOpenFailed: () => sources.warn('PROVIDER_GROUP_OWNER_OPEN_FAILED'),
     onCloseFailed: () => sources.warn('PROVIDER_GROUP_OWNER_CLOSE_FAILED'),
   });

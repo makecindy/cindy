@@ -23,6 +23,7 @@ import { admitHostProfile } from '../agent/handover-admission.js';
 import { createProfileHoldNotifier } from '../agent/profile-hold.js';
 import type { HostGroupScheduling } from '../agent/provider-group-runtime.js';
 import { createProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
+import { createHostShareAccess, type ScopedShareRuntime } from '../agent/wave4/providerShareAccessCore.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { PROVIDER_GROUP_COMMAND_IPC } from '../ipc-bindings/provider-group.js';
@@ -44,7 +45,7 @@ const config = { strategy: 'expiring', autoSwitch: true, members: [LOCAL_MEMBER]
 const save = { action: 'save', providerId: 'anthropic', config };
 const saveOff = { ...save, config: { ...config, autoSwitch: false } };
 const refused = (op: string): never => throwIpcError('UNSUPPORTED_CAPABILITY', op + ' belongs to the cutover package');
-type Share = ReturnType<ProviderGroupWiringServices['providerGroup']['share']>;
+type Cutover = ReturnType<ProviderGroupWiringServices['providerGroup']['cutover']>;
 
 function fakeLink() {
   const closed = new Set<(deviceId: string) => void>(), pushes = new Set<(...event: unknown[]) => void>();
@@ -113,7 +114,11 @@ async function fixture(t: TestContext) {
   const views = [claude()];
   const state = {
     beforeMutation: async () => {},
-    shareFails: false,
+    cutoverFails: false,
+    shareRuntime: null as ScopedShareRuntime | null,
+    shareRuntimeListeners: new Set<() => void>(),
+    receivedListeners: new Set<(changed: boolean) => void>(),
+    shareChanged: [] as (string | undefined)[],
     effects: [] as string[],
     warnings: [] as string[],
     accountListeners: new Set<unknown>(),
@@ -135,20 +140,50 @@ async function fixture(t: TestContext) {
   const owner = getActiveDataOwnerPushStamp;
   const controllers = createHostConfirmations({ current: () => !!owner().dataOwnerId });
   cleanup.after(() => controllers.close());
-  const share = (): Share => {
-    if (state.shareFails) throw new Error('share runtime unavailable');
-    return {
-      receivedShares: { list: () => [], accessEpoch: () => 0, state: () => 'confirmed' },
-      cutover: {
-        reshare: { summary: () => null, refreshIfStale: () => {}, kick: reason => state.effects.push('reshare ' + reason) },
-        notifyShareCatalogChanged: id => state.effects.push('catalog ' + id),
-        accounts: { refreshAccountQuota: async () => refused('quota'), rebalanceDecision: async () => refused('rebalance'), rebalancePreference: async () => refused('rebalance') },
-        remote: {
-          shareGuest: { list: () => [], accessEpoch: () => 0, state: () => 'confirmed' }, deviceLink: () => null, revocation: () => null,
-          readDeviceCatalog: async () => refused('remote'), onApprovalWatchRegistered: () => refused('remote'), forgetWatchedRequest: () => {},
-          shareDirectory: { captureShareGuestAccess: () => refused('share'), readCatalog: async () => refused('share') },
-        } as unknown as Share['cutover']['remote'],
+  function shareRuntime(generation: number): ScopedShareRuntime {
+    const runtime: ScopedShareRuntime = {
+      current: () => state.shareRuntime === runtime,
+      receivedShares: {
+        list: () => [], accessEpoch: () => generation, state: () => 'confirmed',
+        onChanged(listener) {
+          state.receivedListeners.add(listener);
+          return () => { state.receivedListeners.delete(listener); };
+        },
+        requests: { refresh: async () => {} } as unknown as ScopedShareRuntime['receivedShares']['requests'],
+        snapshot: () => refused('snapshot'),
+        reads: { changeSequence: () => generation, resolveWhenReady: async () => refused('resolve') },
       },
+      shareDirectory: { captureShareGuestAccess: () => refused('share'), readCatalog: async () => refused('share') },
+      owned: { loaded: () => [], onChanged: () => () => {} },
+    };
+    return runtime;
+  }
+  function swapShareRuntime(next: ScopedShareRuntime | null) {
+    state.shareRuntime = next;
+    for (const listener of [...state.shareRuntimeListeners]) listener();
+  }
+  state.shareRuntime = shareRuntime(1);
+  const access = createHostShareAccess({
+    live: () => state.shareRuntime,
+    onRuntimeChanged(listener) {
+      state.shareRuntimeListeners.add(listener);
+      return () => { state.shareRuntimeListeners.delete(listener); };
+    },
+  });
+  const share: ProviderGroupWiringServices['providerGroup']['share'] = {
+    ...access,
+    shareChanged: providerId => { state.shareChanged.push(providerId); },
+  };
+  const cutover = (): Cutover => {
+    if (state.cutoverFails) throw new Error('cutover ports unavailable');
+    return {
+      reshare: { summary: () => null, refreshIfStale: () => {}, kick: reason => state.effects.push('reshare ' + reason) },
+      notifyShareCatalogChanged: id => state.effects.push('catalog ' + id),
+      accounts: { refreshAccountQuota: async () => refused('quota'), rebalanceDecision: async () => refused('rebalance'), rebalancePreference: async () => refused('rebalance') },
+      remote: {
+        deviceLink: () => null, revocation: () => null,
+        readDeviceCatalog: async () => refused('remote'), onApprovalWatchRegistered: () => refused('remote'), forgetWatchedRequest: () => {},
+      } as unknown as Cutover['remote'],
     };
   };
   const services: ProviderGroupWiringServices = {
@@ -188,6 +223,7 @@ async function fixture(t: TestContext) {
       },
       accounts: { credentials: () => null, readKey: () => null },
       share,
+      cutover,
     },
   };
   const wired = wireProviderGroup(services);
@@ -242,7 +278,7 @@ async function fixture(t: TestContext) {
   const groupsFile = () => ownerScopedUserDataPath('provider-group-prefs.json');
   const files = [groupsFile(), ownerScopedUserDataPath('provider-group-fast-policy.json'), ownerScopedUserDataPath('provider-group-bindings.json')];
   return {
-    open, state, link, writer, storage, wired, holds, useDb,
+    open, state, link, writer, storage, wired, holds, useDb, shareRuntime, swapShareRuntime,
     clearDb: () => clearCurrentDbClient(),
     snapshot: () => files.map(file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)),
     drained: async () => assert.equal(await holds.mayRelease(), true),
@@ -260,6 +296,7 @@ test('one owner per account, DB and admission answers reads and writes and holds
   const saved = await w.invoke(save) as ProviderGroupView;
   assert.deepEqual(saved.config?.members.map(member => member.key), ['local']);
   assert.ok(f.state.effects.includes('fast policy'), String(f.state.effects));
+  assert.deepEqual(f.state.shareChanged, ['anthropic']);
   const first = f.wired.providerGroupCommand();
   assert.ok(first);
   assert.equal(f.wired.providerGroupCommand(), first);
@@ -439,14 +476,51 @@ test('closing the wiring keeps a profile hold release waiting until a write stil
   assert.equal(f.wired.providerGroupCommand(), null);
 });
 
+test('the real share access feeds the group: a new share generation is read in place, and the share runtime stopping or starting hands the writer to a new owner', async t => {
+  const f = await fixture(t), w = await f.open();
+  const candidates = () => w.invoke({ action: 'candidates', providerId: 'anthropic' });
+  assert.ok(Array.isArray(await candidates()));
+  const first = f.wired.providerGroupCommand(), firstWriter = f.writer.policy();
+  assert.ok(first && firstWriter);
+  assert.equal(f.state.shareRuntimeListeners.size, 1);
+  assert.equal(f.state.receivedListeners.size, 1);
+
+  f.swapShareRuntime(f.shareRuntime(2));
+  assert.equal(f.wired.providerGroupCommand(), first);
+  assert.equal(f.writer.policy(), firstWriter);
+  assert.equal(f.wired.providerGroup()!.receivedShareState(), 'confirmed');
+  assert.ok(Array.isArray(await candidates()));
+  assert.equal(f.state.receivedListeners.size, 1);
+
+  f.swapShareRuntime(null);
+  assert.equal(f.wired.providerGroupCommand(), null);
+  assert.throws(() => firstWriter.check(), /PRECONDITION_FAILED/);
+  await f.drained();
+  assert.equal(f.writer.policy(), null);
+  await assert.rejects(candidates(), /UNSUPPORTED_CAPABILITY: Host shared computer list is unavailable/);
+  const second = f.wired.providerGroupCommand(), secondWriter = f.writer.policy();
+  assert.ok(second && second !== first && secondWriter && secondWriter !== firstWriter);
+
+  f.swapShareRuntime(f.shareRuntime(3));
+  assert.equal(f.wired.providerGroupCommand(), null);
+  assert.throws(() => secondWriter.check(), /PRECONDITION_FAILED/);
+  await f.drained();
+  assert.ok(Array.isArray(await candidates()));
+  assert.ok(f.wired.providerGroupCommand() !== second);
+
+  await f.wired.close();
+  assert.equal(f.state.shareRuntimeListeners.size, 0);
+  assert.equal(f.state.receivedListeners.size, 0);
+});
+
 test('an owner that cannot open leaves the writer free, reports it, and the next command opens normally', async t => {
   const f = await fixture(t), w = await f.open();
-  f.state.shareFails = true;
+  f.state.cutoverFails = true;
   await assert.rejects(w.invoke({ action: 'list' }), /PRECONDITION_FAILED: Provider group command owner unavailable/);
   assert.equal(f.writer.policy(), null);
   assert.equal(f.link.pushes.size, 0);
   assert.deepEqual(f.state.warnings, ['PROVIDER_GROUP_OWNER_OPEN_FAILED']);
-  f.state.shareFails = false;
+  f.state.cutoverFails = false;
   await w.invoke(save);
   assert.ok(f.writer.policy());
   await f.wired.close();
