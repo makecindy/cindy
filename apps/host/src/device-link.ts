@@ -2014,6 +2014,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let packagePeer: ReturnType<typeof createHostPackageFilePeer> | undefined;
   let taskCopyPeerAttachments: ReturnType<typeof createHostTaskCopyPeerAttachmentTransport> | null = null;
   let taskCopyInbound: ReturnType<typeof createTaskMigrationInboundHandler> | null = null;
+  const taskMigrationActivity = new Set<object>();
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
     allowBotGroupViewTopics: !!groupEntry,
     supportsOwnedWorkerWorktree: false,
@@ -3815,10 +3816,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!sshAccess) throw new Error('SSH access is not available on this Host');
       return runSshAccessCommand(sshAccess, action, body);
     },
+    trackTaskMigrationActivity(admit: boolean): () => void {
+      if (admit) {
+        try {
+          if (closed) throw new Error('closed');
+          deps.maintenance?.assertAccepting();
+        } catch {
+          throw new Error('MIGRATION_HOST_NOT_READY');
+        }
+      }
+      const token = {};
+      taskMigrationActivity.add(token);
+      return () => { taskMigrationActivity.delete(token); };
+    },
     maintenanceActivity(): { ownerStamp: HostIpcOwnerStamp; count: number | null; settled: boolean } {
       if (closed) {
         return stopSettled
-          ? { ownerStamp: runtimeOwner, count: 0, settled: true }
+          ? { ownerStamp: runtimeOwner, count: taskMigrationActivity.size, settled: !taskMigrationActivity.size }
           : { ownerStamp: runtimeOwner, count: null, settled: false };
       }
       if (
@@ -3847,6 +3861,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       const count = dispatch.maintenanceActiveCount()
         + pending.size
+        + taskMigrationActivity.size
         + outboundInvokesInFlight
         + receiptLinks.size
         + guardedReads.works().length

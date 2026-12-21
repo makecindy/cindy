@@ -86,6 +86,7 @@ const status = 'maker:android:status';
 const sources = 'setup-migration:sources';
 const dismiss = 'setup-migration:dismiss';
 const reset = 'task-export-directory:reset';
+const taskCopy = 'task-copy:request';
 const taskManagement = 'task-management:request';
 const entries = HOST_IPC_FAMILIES['wave4-device-ops'];
 
@@ -684,6 +685,29 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
   }
   return { ...f, restart, openSettings, settings, settingsPath, openLayout, layoutFile, layoutPath, ledger: path.join(f.account, 'setup-migration-apply.json'), disconnect, a: await window(1), b: await window(2), effects: state };
 }
+
+test('task-copy:request answers its original window over HTTP with typed migration refusals and stays closed to Device Link', async t => {
+  const f = await fixture(t, { services(services) {
+    Object.assign(services, { agentGraph: { maker: { getSession: () => undefined } }, currentGateway: () => null, busy: new Set<string>() });
+    Object.assign(services.inputQueue as object, { isTurnRunning: () => false, hasPendingQueuedWork: () => false, drainHistories: async () => {} });
+  } });
+  const a = await f.open();
+  const caps = { supported: true, deviceId: 'self', copyEstimate: true };
+  const refused = async (reply: Promise<{ status: number; body: any }>, message: string) =>
+    assert.deepEqual(await reply.then(r => [r.status, r.body.error]), [409, { code: 'PRECONDITION_FAILED', message }]);
+
+  assert.deepEqual(await ok(a.invoke(taskCopy, null, { action: 'caps' })), caps);
+  await refused(a.invoke(taskCopy, null, { action: 'move' }), 'MIGRATION_INVALID_REQUEST');
+  await refused(a.invoke(taskCopy, 'peer', { action: 'caps' }), 'MIGRATION_ACCESS_REVOKED');
+  assert.equal((await a.invoke(taskCopy, null)).body.error.code, 'INVALID_PARAMS');
+  f.transport.remote = true;
+  await rejected(a.invoke(taskCopy, null, { action: 'caps' }));
+  f.transport.remote = false;
+  f.hold();
+  await rejected(a.invoke(taskCopy, null, { action: 'caps' }));
+  f.state.held = false;
+  assert.deepEqual(await ok(a.invoke(taskCopy, null, { action: 'caps' })), caps);
+});
 
 test('setup guide commits once on disk and dismissal shares the original owner file', async t => {
   const f = await setupWindows(t);

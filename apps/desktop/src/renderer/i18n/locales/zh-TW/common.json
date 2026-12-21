@@ -20947,10 +20947,10 @@
       "savedModel": {
         "loading": "正在連線至所選模型…",
         "checkFailed": "無法檢查所選模型",
-        "engine": "所選引擎無法使用，請為本次任務選擇模型",
-        "source": "所選來源無法使用，請為本次任務選擇模型",
-        "model": "所選模型無法使用，請為本次任務選擇模型",
-        "thisTaskOnly": "所選模型僅用於本次任務"
+        "engine": "所選引擎無法使用，請選擇其他模型",
+        "source": "所選來源無法使用，請選擇其他模型",
+        "model": "所選模型無法使用，請選擇其他模型",
+        "recentEffortOnly": "歷史推理強度僅用於本次任務"
       },
       "deviceStillLoading": "遠端裝置仍在載入中，請稍候",
       "remoteDefaultsLoadFailed": "無法讀取遠端裝置設定。請檢查連線，Cindy 正在重試。",

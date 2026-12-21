@@ -2855,6 +2855,10 @@ function isLocalSleepItem(item: AgentInputQueuedMessage): boolean {
   return isLocalSleepExecution(item, getSelfDeviceId());
 }
 
+function shouldDeferRemoteAutoBridge(createOpts: { remoteHostId?: string | null; agentDeviceId?: string | null }): boolean {
+  return REMOTE_AGENT_WAKE_GATE.isHeld() && !isLocalSleepExecution({ createOpts }, getSelfDeviceId());
+}
+
 function isLocalSleepWait(record: SavedNetworkRecoveryWait): boolean {
   return record.errorReason === REMOTE_RUN_ENDED_REASON || (record.reason !== 'remote-device' && isLocalSleepItem(record.item));
 }
@@ -2993,6 +2997,7 @@ function cancelSavedNetworkRecoveryWaitForUser(sessionId: string): void {
 export function suspendNetworkRecoveryWaits(): void {
   networkRecoverySuspended = true;
   networkRecoveryAutoResume.suspend();
+  agentInputCoordinatorHolder?.releaseRemoteAutoBridgeWaits();
   for (const [sessionId, pending] of savedNetworkRecoveryWaits) {
     agentInputCoordinatorHolder?.unloadNetworkRecovery(sessionId, pending.token);
   }
@@ -9767,6 +9772,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     listProviders: (opts) => getDesktopProviderService().listProviders(opts),
     getScopeKey: () => getActiveAppSession().generation,
     refreshCatalog: () => refreshActiveCatalogFromSourceWithChange(),
+    refreshStandaloneCodex: async (providerId, assertCurrent) => {
+      if (!codexAccountState(providerId).authenticated) return false;
+      return maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId, assertCurrent });
+    },
     refreshProvider: (providerId) =>
       refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,
@@ -18070,7 +18079,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onPeerInboxChanged: () => peerInboxHolder.noteChanged(),
     onAccountChangesResumed: (missed) => {
       desktopProviderUseResumed(missed);
-      if (missed) peerInboxHolder.noteChanged();
+      peerInboxHolder.noteChanged();
     },
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
@@ -20468,6 +20477,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const workerInputs = new WeakSet<object>();
   const orcaInterAgentDispatcher: OrcaInterAgentDispatcher = createOrcaInterAgentDispatcher({
+    shouldDeferRemoteAutoBridge,
     planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
     directWorkerRecovery: {
       getInputAbortSignal: id => inputCoordinator.getInputAbortSignal(id),
@@ -25805,6 +25815,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
     sessionReadHint: confirmedSessionReadHint,
+    remoteAutoBridgeWake: {
+      shouldDefer: (sessionId, item) =>
+        shouldDeferRemoteAutoBridge(maker.getSession(sessionId) ?? item.createOpts),
+      subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake,
+    },
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
       try {
@@ -26483,8 +26498,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await restoreSavedNetworkRecoveryWait(sessionId);
       const snapshot = await loadAgentInputQueueSnapshotState(sessionId);
       const filtered = snapshot.items.filter(item => !isRetiredGroupWelcomeInput(item));
-      if (filtered.length === snapshot.items.length) return snapshot;
-      return inheritSnapshotLoadedDbClient({ ...snapshot, items: filtered }, snapshot);
+      const lacksAutoBridgeRoute = (item: AgentInputQueuedMessage) => item.origin?.kind === 'orca' &&
+        item.origin.autoBridge === true && !item.createOpts.agentDeviceId && !item.createOpts.remoteHostId;
+      const agentDeviceId = filtered.some(lacksAutoBridgeRoute) ? await readSessionAgentDeviceId(sessionId) : null;
+      if (!agentDeviceId && filtered.length === snapshot.items.length) return snapshot;
+      const items = agentDeviceId ? filtered.map(item => lacksAutoBridgeRoute(item)
+        ? { ...item, createOpts: { ...item.createOpts, agentDeviceId } } : item) : filtered;
+      return inheritSnapshotLoadedDbClient({ ...snapshot, items }, snapshot);
     },
     getPersistedClientIds: getPersistedInputClientIds,
     getQueueAttachmentReceipts: (sid, cid) => queuedAttachmentOwnership.getCurrentReceipts(sid, cid),
