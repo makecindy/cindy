@@ -95,6 +95,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
   const stageViewRef = useRef<Cindy3DStage | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const frameRef = useRef<((now: number) => void) | undefined>(undefined);
+  const drawRequestedRef = useRef(true);
   const positionRef = useRef(0);
   const activeRef = useRef(0);
   const timeRef = useRef(0);
@@ -120,6 +121,17 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
     });
   }, []);
 
+  const cancelFrame = useCallback(() => {
+    if (animationFrameRef.current === null) return;
+    window.cancelAnimationFrame(animationFrameRef.current);
+    animationFrameRef.current = null;
+  }, []);
+
+  const requestDraw = useCallback(() => {
+    drawRequestedRef.current = true;
+    scheduleFrame();
+  }, [scheduleFrame]);
+
   const updateActive = useCallback((next: number, keepPreview = false) => {
     activeRef.current = next;
     setActive(next);
@@ -144,9 +156,9 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
           Math.min(0.46, 0.162 + remaining * 0.174) / (1 + Math.min(0.38, Math.abs(speed) * 0.29));
         motionRef.current = { from: current, start: timeRef.current, duration };
       }
-      scheduleFrame();
+      requestDraw();
     },
-    [pages.length, scheduleFrame, updateActive],
+    [pages.length, requestDraw, updateActive],
   );
 
   const goRef = useRef(go);
@@ -174,6 +186,12 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
       const value = query?.matches ?? false;
       reducedRef.current = value;
       setReduced(value);
+      if (value && motionRef.current) {
+        motionRef.current = null;
+        positionRef.current = activeRef.current;
+        setPosition(activeRef.current);
+      }
+      requestDraw();
     };
     updateReduced();
     query?.addEventListener('change', updateReduced);
@@ -190,7 +208,8 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
     };
     const onVisibilityChange = () => {
       previousRef.current = 0;
-      scheduleFrame();
+      if (document.hidden) cancelFrame();
+      else requestDraw();
     };
     window.addEventListener('keydown', onKeyDown);
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -199,7 +218,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [scheduleFrame]);
+  }, [cancelFrame, requestDraw]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -211,7 +230,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
       if (disposed) return;
       readyRef.current = true;
       setRenderMode('still');
-      scheduleFrame();
+      requestDraw();
     };
     const onContextLost = () => {
       stageViewRef.current?.dispose();
@@ -220,7 +239,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
     };
     const resize = () => {
       stageViewRef.current?.resize();
-      scheduleFrame();
+      requestDraw();
     };
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
     observer?.observe(stage);
@@ -251,12 +270,12 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
         view.resize();
         readyRef.current = true;
         setRenderMode('webgl');
-        scheduleFrame();
+        requestDraw();
       })
       .catch(showStill);
 
     return cleanup;
-  }, [pages.length, scheduleFrame]);
+  }, [pages.length, requestDraw]);
 
   useEffect(() => {
     frameRef.current = (now) => {
@@ -273,6 +292,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
             if (reducedRef.current) {
               positionRef.current = next;
               setPosition(next);
+              drawRequestedRef.current = true;
             } else {
               motionRef.current = {
                 from: positionRef.current,
@@ -298,20 +318,25 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
         }
       }
 
-      stageViewRef.current?.draw(
-        positionRef.current,
-        reducedRef.current ? 0 : timeRef.current,
-        dark,
-        reducedRef.current,
-      );
-      const keepDrawing = renderMode === 'webgl' && !document.hidden;
+      if (!reducedRef.current || drawRequestedRef.current) {
+        drawRequestedRef.current = false;
+        stageViewRef.current?.draw(
+          positionRef.current,
+          reducedRef.current ? 0 : timeRef.current,
+          dark,
+          reducedRef.current,
+        );
+      }
+      const keepDrawing = renderMode === 'webgl' && !reducedRef.current && !document.hidden;
       if (keepDrawing || motionRef.current !== null || autoPlayingRef.current) scheduleFrame();
+      else previousRef.current = 0;
     };
-    scheduleFrame();
+    requestDraw();
     return () => {
       frameRef.current = undefined;
+      cancelFrame();
     };
-  }, [dark, renderMode, scheduleFrame, updateActive]);
+  }, [cancelFrame, dark, renderMode, requestDraw, scheduleFrame, updateActive]);
 
   const startAutoPlay = () => {
     if (autoPlayingRef.current) {
@@ -326,12 +351,11 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
     setActive(0);
     positionRef.current = 0;
     setPosition(0);
-    scheduleFrame();
+    requestDraw();
   };
 
   const toggleTheme = () => {
     setDark((current) => !current);
-    scheduleFrame();
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -353,7 +377,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
       initial: Math.round(origin),
       stamp: event.timeStamp,
     };
-    scheduleFrame();
+    requestDraw();
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -365,7 +389,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
     const nextPosition = boundedPosition + (desired - boundedPosition) * 0.14;
     positionRef.current = nextPosition;
     setPosition(nextPosition);
-    scheduleFrame();
+    requestDraw();
   };
 
   const currentPosters = dark ? darkPosters : lightPosters;
