@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { place } from './shapes.js';
+import { markSharedSceneResources } from './resources.js';
 
 function pivot(parent, pieces, ...origin) {
   const joint = place(parent, new THREE.Group(), ...origin);
@@ -81,10 +82,16 @@ let model;
 const modelUrl = new URL('./assets/kitten.glb', import.meta.url).href;
 
 export function loadCatModel() {
-  model ??= new GLTFLoader().loadAsync(modelUrl).catch((error) => {
-    model = undefined;
-    throw error;
-  });
+  model ??= new GLTFLoader()
+    .loadAsync(modelUrl)
+    .then((loaded) => {
+      markSharedSceneResources(loaded.scene);
+      return loaded;
+    })
+    .catch((error) => {
+      model = undefined;
+      throw error;
+    });
   return model;
 }
 

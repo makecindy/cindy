@@ -3,6 +3,7 @@ import { MarchingCubes } from 'three/addons/objects/MarchingCubes.js';
 import { box, mesh, place, polymer, red, shade, solid } from './shapes.js';
 import { makeCat } from './cat.js';
 import { tasks, devices, launch, welcome } from './objects.js';
+import { sharedResources } from './resources.js';
 
 function cloudShape() {
   const resolution = 42;
@@ -42,6 +43,8 @@ function cloudShape() {
 
 const cloudGeometry = cloudShape();
 const cloudFinish = polymer(0xfffaff, { roughness: 0.96, clearcoat: 0, specularIntensity: 0.063 });
+sharedResources.add(cloudGeometry);
+sharedResources.add(cloudFinish);
 const blueLight = { value: 0 };
 cloudFinish.onBeforeCompile = (shader) => {
   shader.uniforms.blueLight = blueLight;

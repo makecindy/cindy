@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { sharedResources } from './resources.js';
 
 export function polymer(color, options = {}) {
   return new THREE.MeshPhysicalMaterial({
@@ -140,6 +141,9 @@ function softTexture() {
 }
 
 const falloff = softTexture();
+for (const resource of [red, blue, white, ink, silver, ball, falloff]) {
+  sharedResources.add(resource);
+}
 export function shade(parent, width, height, opacity, ...position) {
   const material = new THREE.MeshBasicMaterial({
     color: 0x0c0713,
