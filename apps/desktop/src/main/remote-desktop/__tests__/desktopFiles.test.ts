@@ -118,6 +118,59 @@ it('pins the native drop folder once without clicking or replacing the clipboard
   expect(await readFile(path.join(root, 'two.txt'), 'utf8')).toBe('second');
 });
 
+it('makes room for a growing copy number without replacing any earlier drop', async () => {
+  const { options } = fixture();
+  const stem = 'r'.repeat(251);
+  const file = path.join(folder, stem + '.dat');
+  const original = path.join(root, stem + '.dat');
+  await writeFile(file, 'incoming');
+  await writeFile(original, 'original');
+  const taken = Array.from({ length: 8 }, (_, i) => path.join(root, stem.slice(0, 247) + ' (' + (i + 2) + ').dat'));
+  for (const name of taken) await writeFile(name, 'earlier');
+  expect(await transferViewerFiles({ paths: [file], point }, options)).toBe(true);
+  expect(await readFile(path.join(root, stem.slice(0, 246) + ' (10).dat'), 'utf8')).toBe('incoming');
+  for (const name of taken) expect(await readFile(name, 'utf8')).toBe('earlier');
+  expect(await readFile(original, 'utf8')).toBe('original');
+  expect(await readFile(file, 'utf8')).toBe('incoming');
+});
+
+it('keeps whole characters and the extension when only part of a character fits', async () => {
+  const { options } = fixture();
+  const prefix = 's'.repeat(246);
+  const name = prefix + '🧭.log';
+  const file = path.join(folder, name);
+  await writeFile(file, 'entry');
+  expect(await transferViewerFiles({ paths: [file], point }, options)).toBe(true);
+  expect(await readFile(path.join(root, name), 'utf8')).toBe('entry');
+  await writeFile(file, 'second entry');
+  expect(await transferViewerFiles({ paths: [file], point }, options)).toBe(true);
+  expect(await readFile(path.join(root, prefix + ' (2).log'), 'utf8')).toBe('second entry');
+  expect(await readFile(path.join(root, name), 'utf8')).toBe('entry');
+});
+
+it('keeps the number visible when the extension alone would consume the entire name', async () => {
+  const { options } = fixture();
+  const name = 'z.' + 'v'.repeat(253);
+  const file = path.join(folder, name);
+  await writeFile(file, 'new');
+  await writeFile(path.join(root, name), 'original');
+  expect(await transferViewerFiles({ paths: [file], point }, options)).toBe(true);
+  expect(await readFile(path.join(root, name.slice(0, 251) + ' (2)'), 'utf8')).toBe('new');
+  expect(await readFile(path.join(root, name), 'utf8')).toBe('original');
+});
+
+it('publishes children inside the shortened duplicate directory even when its name contains a dot', async () => {
+  const { options } = fixture();
+  const name = 'd'.repeat(248) + '.cache';
+  const dir = path.join(folder, name);
+  await mkdir(dir);
+  await writeFile(path.join(dir, 'child'), 'inside');
+  await mkdir(path.join(root, name));
+  expect(await transferViewerFiles({ paths: [dir], point }, options)).toBe(true);
+  expect(await readFile(path.join(root, name.slice(0, 251) + ' (2)', 'child'), 'utf8')).toBe('inside');
+  expect(await readdir(path.join(root, name))).toEqual([]);
+});
+
 it('copies a fresh host selection to the local file clipboard without exposing source paths', async () => {
   const { options, local, paths } = fixture();
   const request = vi.fn(options.request);

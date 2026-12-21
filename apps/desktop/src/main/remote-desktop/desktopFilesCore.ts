@@ -101,6 +101,25 @@ export class DesktopFileSource {
   }
 }
 
+function numberedDropName(name: string, ext: string, index: number): string {
+  const suffix = ' (' + index + ')';
+  const room = 255 - suffix.length;
+  const size = (text: string) => process.platform === 'win32' || process.platform === 'darwin'
+    ? text.length : Buffer.byteLength(text);
+  const fit = (text: string, limit: number) => {
+    if (size(text) <= limit) return text;
+    let end = 0;
+    for (const char of text) {
+      limit -= size(char);
+      if (limit < 0) break;
+      end += char.length;
+    }
+    return text.slice(0, end);
+  };
+  const stem = fit(name.slice(0, name.length - ext.length), room - size(ext));
+  return stem ? stem + suffix + ext : fit(name, room) + suffix;
+}
+
 export class DesktopFileSink {
   private index = 0;
   private written = 0;
@@ -226,7 +245,7 @@ export class DesktopFileSink {
       const ext = entry.size === null ? '' : path.extname(name);
       for (let n = 1; ; n++) {
         check();
-        const out = path.join(dest, n === 1 ? name : name.slice(0, name.length - ext.length) + ' (' + n + ')' + ext);
+        const out = path.join(dest, n === 1 ? name : numberedDropName(name, ext, n));
         try {
           if (entry.size === null) {
             await mkdir(out, { mode: 0o700 });
