@@ -45,6 +45,10 @@ export function invalidateProviderShareGuestPrefsCache(): void {
   cache = null;
 }
 
+export function dropProviderShareGuestPrefsReadCache(): void {
+  cache = null;
+}
+
 function currentFile(quiet = false): string | null {
   try {
     return resolvePath ? resolvePath() : null;

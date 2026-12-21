@@ -13,6 +13,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: warnings, error
 
 import {
   configureProviderShareGuestPrefs,
+  dropProviderShareGuestPrefsReadCache,
   flushProviderShareGuestPrefs,
   forgetProviderShareGuestPrefs,
   invalidateProviderShareGuestPrefsCache,
@@ -92,6 +93,18 @@ describe('provider share guest prefs', () => {
     vi.spyOn(fsp, 'rename').mockImplementationOnce(async (...args) => { await rename(...args); held = true; });
     await forgetProviderShareGuestPrefs('late', guard);
     expect(stored().shares).toEqual({});
+  });
+
+  it('re-reads the file without failing a save that is still pending', async () => {
+    await setProviderShareCredentialConsent('kept', 'global', true);
+    const pending = setProviderShareCredentialConsent('later', 'cn', true);
+    dropProviderShareGuestPrefsReadCache();
+    expect(isProviderShareCredentialConsentSkipped('kept')).toBe(true);
+    await pending;
+    expect(stored().shares).toEqual({
+      kept: { region: 'global', skipCredentialConsent: true },
+      later: { region: 'cn', skipCredentialConsent: true },
+    });
   });
 
   it.each(['mkdir', 'writeFile', 'rename'] as const)('does not publish or retry a failed trust update when %s fails', async (operation) => {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   forgetProviderShareGuestPrefs,
-  invalidateProviderShareGuestPrefsCache,
+  dropProviderShareGuestPrefsReadCache,
   isProviderShareCredentialConsentSkipped,
   retryProviderShareGuestPrefsRemovals,
   setProviderShareCredentialConsent,
@@ -43,7 +43,7 @@ function valid(check: () => void) {
 export function createHostProviderShareGuestPrefs(writable: () => void): NonNullable<HostReceivedSharesDeps['guestPrefs']> {
   return {
     isCredentialConsentSkipped(shareId, mode) {
-      invalidateProviderShareGuestPrefsCache();
+      dropProviderShareGuestPrefsReadCache();
       return isProviderShareCredentialConsentSkipped(shareId, mode);
     },
     retryRemovals: () => valid(writable) ? retryProviderShareGuestPrefsRemovals(writable) : undefined,
@@ -94,7 +94,7 @@ export function createHostProviderShareGuestLocal(deps: HostProviderShareGuestLo
     setCredentialConsent: (shareId, region, skip, guard) =>
       setProviderShareCredentialConsent(shareId, region, skip, () => { deps.writable(); guard(); }),
     credentialConsentSkipped(shareId) {
-      invalidateProviderShareGuestPrefsCache();
+      dropProviderShareGuestPrefsReadCache();
       return isProviderShareCredentialConsentSkipped(shareId);
     },
   };
