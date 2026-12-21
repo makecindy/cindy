@@ -52,8 +52,8 @@ export type PendingFolder = string | { path: string; source: 'task' } | { path: 
 export interface UseAttachmentsReturn {
   attachments: AttachedFile[];
   hasAttachments: boolean;
-  addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
-  addFilesWithCount: (fileList: FileList | readonly File[]) => Promise<number>;
+  addFiles: (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void>;
+  getAttachmentsCount: () => number;
   addClipboardImage: (blob: Blob) => Promise<void>;
   rejections: AttachmentRejection[];
   dismissRejection: (id: string) => void;
@@ -87,14 +87,14 @@ interface TrackedAttachmentScope extends AttachmentOperationScope {
   pending: ReturnType<typeof trackPendingDraftAttachment> | undefined;
 }
 
-async function withAttachmentDestination<T>(
+async function withAttachmentDestination(
   scope: AttachmentOperationScope,
   storageKey: string | undefined,
-  run: (scope: TrackedAttachmentScope) => Promise<T>,
-): Promise<T> {
+  run: (scope: TrackedAttachmentScope) => Promise<void>,
+): Promise<void> {
   const pending = storageKey ? trackPendingDraftAttachment(storageKey) : undefined;
   try {
-    return await run({ ...scope, pending });
+    await run({ ...scope, pending });
   } finally {
     pending?.release();
   }
@@ -171,6 +171,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   const { t } = useTranslation();
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
   const attachmentsRef = useRef<AttachedFile[]>(attachments);
+  const committedAttachmentsRef = useRef<AttachedFile[]>(attachments);
   const mountedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
@@ -207,22 +208,25 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     setRejections([]);
   }, []);
 
-  const appendAttachments = useCallback((items: readonly AttachedFile[]): number => {
-    if (items.length === 0) return 0;
+  const appendAttachments = useCallback((items: readonly AttachedFile[]) => {
+    if (items.length === 0) return;
     const knownIds = new Set(attachmentsRef.current.map((file) => file.id));
-    const added = items.filter((file) => !knownIds.has(file.id));
-    if (added.length === 0) return 0;
-    attachmentsRef.current = [...attachmentsRef.current, ...added];
+    attachmentsRef.current = [
+      ...attachmentsRef.current,
+      ...items.filter((file) => !knownIds.has(file.id)),
+    ];
     setAttachments((prev) => {
       const prevIds = new Set(prev.map((file) => file.id));
       const next = [...prev, ...items.filter((file) => !prevIds.has(file.id))];
       attachmentsRef.current = next;
       return next;
     });
-    return added.length;
   }, []);
 
-  attachmentsRef.current = attachments;
+  if (committedAttachmentsRef.current !== attachments) {
+    committedAttachmentsRef.current = attachments;
+    attachmentsRef.current = attachments;
+  }
 
   const isAttachmentOperationScopeCurrent = useCallback(
     (scope: AttachmentOperationScope): boolean =>
@@ -251,12 +255,13 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, []);
 
   const settleAttachmentsForScope = useCallback(
-    (scope: TrackedAttachmentScope, items: readonly AttachedFile[]) => {
+    (scope: TrackedAttachmentScope, items: readonly AttachedFile[], onBeforeCommit?: () => void) => {
       if (items.length === 0) return;
       const { storageKey: destination, liveScope, active } = getAttachmentDestination(scope);
       if (liveScope) {
-        const appendedCount = appendAttachments(items);
-        return { storageKey: destination, appendedCount };
+        onBeforeCommit?.();
+        appendAttachments(items);
+        return { storageKey: destination };
       }
       if (!active || !destination) {
         for (const item of items) cleanupRemovedCachedImage(item);
@@ -273,7 +278,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         },
         { silent: true, preserveRemoteOptimisticRecovery: true },
       );
-      return { storageKey: destination, appendedCount: 0 };
+      return { storageKey: destination };
     },
     [appendAttachments, getAttachmentDestination],
   );
@@ -343,12 +348,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     }
   }, [getAttachmentDestination, pushScopedRejections, t]);
 
-  const settleUserAddedAttachments = useCallback((scope: TrackedAttachmentScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources): number => {
-    const destination = settleAttachmentsForScope(scope, files);
+  const settleUserAddedAttachments = useCallback((scope: TrackedAttachmentScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources, onBeforeCommit?: () => void) => {
+    const destination = settleAttachmentsForScope(scope, files, onBeforeCommit);
     if (destination && sources && readPluginUiEntries('composer.attachment').length) {
       void withAttachmentDestination(scope, destination.storageKey, tracked => processAddedFiles(tracked, files, sources));
     }
-    return destination?.appendedCount ?? 0;
   }, [settleAttachmentsForScope, processAddedFiles]);
 
   useEffect(() => {
@@ -484,7 +488,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, []);
 
   const readAddedFiles = useCallback(
-    async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[]) => {
+    async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[], onBeforeCommit?: () => void) => {
       const attachmentCountAtStart = attachmentsRef.current.length;
       setRejections([]);
       type RawFile = { name: string; path: string; size: number; file: File };
@@ -579,7 +583,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           }),
         ),
       ]);
-      if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return 0;
+      if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
 
       const webmMimeOverrides = new Map<string, string>();
       for (const [key, mime] of webmMimeEntries) {
@@ -620,7 +624,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         return overrideMime ? { ...item, mimeType: overrideMime } : item;
       });
       const valid = [...validKnown, ...validInferred];
-      if (valid.length === 0) return 0;
+      if (valid.length === 0) return;
 
       const newAttachments: AttachedFile[] = [];
       const pluginSources = readPluginUiEntries('composer.attachment').length
@@ -746,7 +750,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         }
       }
 
-      return settleUserAddedAttachments(operationScope, newAttachments, pluginSources);
+      settleUserAddedAttachments(operationScope, newAttachments, pluginSources, onBeforeCommit);
     },
     [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
@@ -819,15 +823,13 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
-  const addFilesWithCount = useCallback(async (fileList: FileList | readonly File[]): Promise<number> => {
+  const addFiles = useCallback(async (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => {
     const scope = attachmentOperationScopeRef.current;
-    if (!isAttachmentDraftScopeActive(scope)) return 0;
-    return withAttachmentDestination(scope, scope.storageKey, tracked => readAddedFiles(tracked, fileList));
+    if (!isAttachmentDraftScopeActive(scope)) return;
+    await withAttachmentDestination(scope, scope.storageKey, tracked => readAddedFiles(tracked, fileList, options?.onBeforeCommit));
   }, [readAddedFiles]);
 
-  const addFiles = useCallback(async (fileList: FileList | readonly File[]): Promise<void> => {
-    await addFilesWithCount(fileList);
-  }, [addFilesWithCount]);
+  const getAttachmentsCount = useCallback(() => attachmentsRef.current.length, []);
 
   const addClipboardImage = useCallback(async (blob: Blob) => {
     const scope = attachmentOperationScopeRef.current;
@@ -841,6 +843,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       cleanupRemovedCachedImage(removed);
     }
     if (removed) cleanupStagedChatAttachmentFiles([removed]);
+    attachmentsRef.current = attachmentsRef.current.filter((f) => f.id !== id);
     setAttachments((prev) => {
       const next = prev.filter((f) => f.id !== id);
       attachmentsRef.current = next;
@@ -893,7 +896,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     attachments,
     hasAttachments: attachments.length > 0,
     addFiles,
-    addFilesWithCount,
+    getAttachmentsCount,
     addClipboardImage,
     rejections,
     dismissRejection,

@@ -42,7 +42,8 @@ export interface UseGroupAttachmentDropOptions {
   scopeKey: string;
   enabled: boolean;
   attachmentsCount: number;
-  addFiles: (files: readonly File[]) => Promise<number | void> | number | void;
+  getAttachmentsCount?: () => number;
+  addFiles: (files: readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void> | void;
   onBeforeAttach?: () => void;
 }
 
@@ -57,6 +58,7 @@ export function useGroupAttachmentDrop({
   scopeKey,
   enabled,
   attachmentsCount,
+  getAttachmentsCount,
   addFiles,
   onBeforeAttach,
 }: UseGroupAttachmentDropOptions): UseGroupAttachmentDropReturn {
@@ -65,36 +67,28 @@ export function useGroupAttachmentDrop({
   const [dropRejections, setDropRejections] = useState<AttachmentRejection[]>([]);
   const dragCounterRef = useRef(0);
   const pendingCountRef = useRef(0);
-  const awaitingCommitCountRef = useRef(0);
-  const lastAttachmentsCountRef = useRef(attachmentsCount);
   const mountedRef = useRef(true);
   const scopeEpochRef = useRef(0);
   const generationRef = useRef(0);
   const scopeKeyRef = useRef(scopeKey);
   const enabledRef = useRef(enabled);
   const attachmentsCountRef = useRef(attachmentsCount);
+  const getAttachmentsCountRef = useRef(getAttachmentsCount);
   const addFilesRef = useRef(addFiles);
   const onBeforeAttachRef = useRef(onBeforeAttach);
 
   if (scopeKeyRef.current !== scopeKey) {
     scopeKeyRef.current = scopeKey;
     pendingCountRef.current = 0;
-    awaitingCommitCountRef.current = 0;
-    lastAttachmentsCountRef.current = attachmentsCount;
     scopeEpochRef.current += 1;
     generationRef.current += 1;
-  } else if (attachmentsCount !== lastAttachmentsCountRef.current) {
-    const delta = attachmentsCount - lastAttachmentsCountRef.current;
-    lastAttachmentsCountRef.current = attachmentsCount;
-    if (delta > 0 && awaitingCommitCountRef.current > 0) {
-      awaitingCommitCountRef.current = Math.max(0, awaitingCommitCountRef.current - delta);
-    }
   }
   if (enabledRef.current !== enabled) {
     enabledRef.current = enabled;
     if (!enabled) generationRef.current += 1;
   }
   attachmentsCountRef.current = attachmentsCount;
+  getAttachmentsCountRef.current = getAttachmentsCount;
   addFilesRef.current = addFiles;
   onBeforeAttachRef.current = onBeforeAttach;
 
@@ -108,7 +102,6 @@ export function useGroupAttachmentDrop({
     return () => {
       mountedRef.current = false;
       pendingCountRef.current = 0;
-      awaitingCommitCountRef.current = 0;
       scopeEpochRef.current += 1;
       generationRef.current += 1;
     };
@@ -214,7 +207,7 @@ export function useGroupAttachmentDrop({
         withinSize.push(file);
       }
 
-      const occupied = attachmentsCountRef.current + pendingCountRef.current + awaitingCommitCountRef.current;
+      const occupied = (getAttachmentsCountRef.current?.() ?? attachmentsCountRef.current) + pendingCountRef.current;
       const remainingSlots = Math.max(0, BOT_GROUP_ATTACHMENTS_MAX - occupied);
       const accepted = withinSize.slice(0, remainingSlots);
       if (withinSize.length > remainingSlots) {
@@ -236,31 +229,24 @@ export function useGroupAttachmentDrop({
         const reserveScope = attachmentScope;
         const reserveScopeEpoch = dropScopeEpoch;
         let released = false;
-        const releaseReserved = (committedCount: number | undefined) => {
+        const releaseReserved = () => {
           if (released) return;
           released = true;
           if (scopeKeyRef.current === reserveScope && scopeEpochRef.current === reserveScopeEpoch) {
             pendingCountRef.current = Math.max(0, pendingCountRef.current - reserved);
-            const awaiting = committedCount === undefined
-              ? reserved
-              : Math.min(reserved, Math.max(0, committedCount));
-            awaitingCommitCountRef.current += awaiting;
           }
         };
-        let pending: Promise<number | void> | number | void;
+        let pending: Promise<void> | void;
         try {
-          pending = addFilesRef.current(accepted);
+          pending = addFilesRef.current(accepted, { onBeforeCommit: releaseReserved });
         } catch (error) {
-          releaseReserved(0);
+          releaseReserved();
           throw error;
         }
         if (typeof pending === 'object' && pending !== null && typeof pending.then === 'function') {
-          void pending.then(
-            (addedCount) => releaseReserved(typeof addedCount === 'number' ? addedCount : undefined),
-            () => releaseReserved(0),
-          );
+          void pending.then(releaseReserved, releaseReserved);
         } else {
-          releaseReserved(typeof pending === 'number' ? pending : undefined);
+          releaseReserved();
         }
       }
     };

@@ -2046,7 +2046,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     scopeKey: attachmentScope,
     enabled: canDropAttachments,
     attachmentsCount: attachmentState.attachments.length,
-    addFiles: attachmentState.addFilesWithCount,
+    getAttachmentsCount: attachmentState.getAttachmentsCount,
+    addFiles: attachmentState.addFiles,
     onBeforeAttach: pauseMentionReading,
   });
 

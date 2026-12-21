@@ -409,7 +409,6 @@ describe('useGroupAttachmentDrop', () => {
       for (const resolve of resolvers) resolve();
       await Promise.resolve();
     });
-    rerender({ attachmentsCount: 20 });
 
     addFiles.mockReset();
     addFiles.mockResolvedValue(undefined);
@@ -442,20 +441,28 @@ describe('useGroupAttachmentDrop', () => {
     expect(addFiles.mock.calls[0]?.[0]).toHaveLength(5);
   });
 
-  it('keeps settled reservations until attachmentsCount reflects them and frees rejected slots immediately', async () => {
-    const addResolvers: Array<(count?: number) => void> = [];
-    const addFiles = vi.fn((_files: readonly File[]) => new Promise<number | void>((resolve) => {
-      addResolvers.push(resolve);
-    }));
-    const { result, rerender } = renderHook(
-      ({ attachmentsCount }: { attachmentsCount: number }) =>
-        useGroupAttachmentDrop({
-          scopeKey: 'bot-group:g1:thread:r1',
-          enabled: true,
-          attachmentsCount,
-          addFiles,
+  it('reads live getAttachmentsCount across onBeforeCommit handoff, clears, removals, and rejections before rerender', async () => {
+    let liveCount = 0;
+    const addResolvers: Array<{
+      files: readonly File[];
+      onBeforeCommit?: () => void;
+      resolve: () => void;
+      reject: (err: Error) => void;
+    }> = [];
+    const addFiles = vi.fn(
+      (files: readonly File[], options?: { onBeforeCommit?: () => void }) =>
+        new Promise<void>((resolve, reject) => {
+          addResolvers.push({ files, onBeforeCommit: options?.onBeforeCommit, resolve, reject });
         }),
-      { initialProps: { attachmentsCount: 0 } },
+    );
+    const { result } = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:r1',
+        enabled: true,
+        attachmentsCount: 0,
+        getAttachmentsCount: () => liveCount,
+        addFiles,
+      }),
     );
 
     const classifyResolvers: Array<(value: { kind: 'share' | 'directory' | 'other' }) => void> = [];
@@ -465,7 +472,7 @@ describe('useGroupAttachmentDrop', () => {
       }),
     );
 
-    const first15 = Array.from({ length: 15 }, (_, idx) => makeFile(`settled-${idx}.pdf`, 128));
+    const first15 = Array.from({ length: 15 }, (_, idx) => makeFile(`live-${idx}.pdf`, 128));
     const second10 = Array.from({ length: 10 }, (_, idx) => makeFile(`gap-${idx}.pdf`, 128));
     act(() => {
       result.current.dropHandlers.onDrop(
@@ -485,7 +492,10 @@ describe('useGroupAttachmentDrop', () => {
     });
 
     await act(async () => {
-      addResolvers[0]?.(15);
+      const first = addResolvers[0]!;
+      first.onBeforeCommit?.();
+      liveCount += first.files.length;
+      first.resolve();
       await Promise.resolve();
     });
     await act(async () => {
@@ -500,42 +510,62 @@ describe('useGroupAttachmentDrop', () => {
       'bots.groupChat.composer.tooManyAttachments',
     );
 
-    rerender({ attachmentsCount: 15 });
     await act(async () => {
-      addResolvers[1]?.(5);
+      addResolvers[1]!.reject(new Error('read failed'));
       await Promise.resolve();
     });
-    rerender({ attachmentsCount: 20 });
-    rerender({ attachmentsCount: 0 });
+    liveCount = 0;
 
-    const rejected20 = Array.from({ length: 20 }, (_, idx) => makeFile(`empty-${idx}.pdf`, 128));
-    addFiles.mockReset();
-    addFiles.mockResolvedValue(0);
-    await act(async () => {
-      result.current.dropHandlers.onDrop(
-        makeDragEvent({
-          types: ['Files'],
-          files: rejected20 as unknown as FileList,
-          items: rejected20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
-        }),
-      );
-      await Promise.resolve();
-    });
-
-    addFiles.mockReset();
-    addFiles.mockResolvedValue(20);
-    const retry20 = Array.from({ length: 20 }, (_, idx) => makeFile(`retry-${idx}.pdf`, 128));
+    const batch20 = Array.from({ length: 20 }, (_, idx) => makeFile(`clear-${idx}.pdf`, 128));
     act(() => {
       result.current.dropHandlers.onDrop(
         makeDragEvent({
           types: ['Files'],
-          files: retry20 as unknown as FileList,
-          items: retry20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+          files: batch20 as unknown as FileList,
+          items: batch20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
         }),
       );
     });
-    expect(addFiles).toHaveBeenCalledOnce();
-    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(20);
+    expect(addFiles).toHaveBeenCalledTimes(3);
+    expect(addFiles.mock.calls[2]?.[0]).toHaveLength(20);
+
+    await act(async () => {
+      addResolvers[2]!.resolve();
+      await Promise.resolve();
+    });
+
+    liveCount = 5;
+    const add3 = Array.from({ length: 3 }, (_, idx) => makeFile(`delta-${idx}.pdf`, 128));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: add3 as unknown as FileList,
+          items: add3.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    await act(async () => {
+      const batch = addResolvers[3]!;
+      batch.onBeforeCommit?.();
+      liveCount += batch.files.length;
+      liveCount -= 2;
+      batch.resolve();
+      await Promise.resolve();
+    });
+
+    const fill20 = Array.from({ length: 20 }, (_, idx) => makeFile(`fill-${idx}.pdf`, 128));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: fill20 as unknown as FileList,
+          items: fill20.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(addFiles).toHaveBeenCalledTimes(5);
+    expect(addFiles.mock.calls[4]?.[0]).toHaveLength(14);
   });
 
   it('resets dragOver on capture-phase drop even when a sibling target stops propagation', () => {
@@ -607,8 +637,6 @@ describe('useGroupAttachmentDrop', () => {
       resolvePending();
       await Promise.resolve();
     });
-    rerender({ enabled: true, attachmentsCount: 20 });
-    rerender({ enabled: true, attachmentsCount: 0 });
 
     addFiles.mockReset();
     addFiles.mockResolvedValue(undefined);

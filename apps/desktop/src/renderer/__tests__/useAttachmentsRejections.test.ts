@@ -887,6 +887,43 @@ describe('useAttachments inline rejections', () => {
     clearDraft('win-paste');
   });
 
+  it('keeps getAttachmentsCount synchronous across addFiles commit, unrelated rerender, removeFile, and clearFiles', async () => {
+    const file = new File(['pdf'], 'report.pdf', { type: 'application/pdf' });
+    Object.assign(window.electronAPI, {
+      getFilePath: vi.fn(() => '/tmp/report.pdf'),
+      stageChatAttachment: vi.fn(async () => ({ success: false, error: 'skip' })),
+      readFileForAttachment: vi.fn(async () => ({ success: true, data: '' })),
+    });
+    const { result, rerender, unmount } = renderHook(() => useAttachments('sync-count-session'));
+    let countAtBeforeCommit = -1;
+    await act(async () => {
+      await result.current.addFiles([file], {
+        onBeforeCommit: () => {
+          countAtBeforeCommit = result.current.getAttachmentsCount();
+        },
+      });
+      expect(result.current.getAttachmentsCount()).toBe(1);
+    });
+    expect(countAtBeforeCommit).toBe(0);
+    rerender();
+    expect(result.current.getAttachmentsCount()).toBe(1);
+
+    const addedId = result.current.attachments[0]!.id;
+    act(() => {
+      result.current.removeFile(addedId);
+      expect(result.current.getAttachmentsCount()).toBe(0);
+    });
+
+    await act(async () => {
+      await result.current.addFiles([file]);
+      expect(result.current.getAttachmentsCount()).toBe(1);
+      result.current.clearFiles();
+      expect(result.current.getAttachmentsCount()).toBe(0);
+    });
+    unmount();
+    clearDraft('sync-count-session');
+  });
+
   it('rejects an empty screenshot without caching or adding a file card', async () => {
     const cacheImageFromBuffer = vi.fn();
     Object.assign(window.electronAPI, { cacheImageFromBuffer, readImageFromClipboard: async () => null });
