@@ -3,7 +3,7 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ registrations: 0, dark: false, language: 'en', barEdge: 'top',
+const h = vi.hoisted(() => ({ registrations: 0, dark: false, language: 'en', barEdge: 'right',
   nativePresses: new Map<string, () => void>(),
 }));
 type Options = { left?: ReactNode; right?: ReactNode; headerTitle?: (() => ReactNode) | string; headerTintColor?: string };
@@ -19,7 +19,7 @@ function Toolbar({ children, placement }: { children?: ReactNode; placement: str
 }
 function Button({ accessibilityLabel, onPress, disabled, icon }: any) {
   h.nativePresses.set(accessibilityLabel, onPress);
-  return <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress} data-icon={typeof icon === 'string' ? icon : undefined} />;
+  return <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress} data-icon={typeof icon === 'string' ? icon : undefined} data-native-item={icon != null || undefined} />;
 }
 function Box({ children, testID, style }: any) { return <div data-testid={testID} style={style}>{children}</div>; }
 vi.mock('expo-router', () => ({ Stack: {
@@ -86,7 +86,7 @@ function Navigator({ page }: { page: () => ReactNode }) {
     </div>)}</nav>
   </Registry.Provider>;
 }
-beforeEach(() => { h.registrations = 0; h.dark = false; h.language = 'en'; h.barEdge = 'top'; h.nativePresses.clear(); });
+beforeEach(() => { h.registrations = 0; h.dark = false; h.language = 'en'; h.barEdge = 'right'; h.nativePresses.clear(); });
 afterEach(cleanup);
 const names = {
   desktop: 'en:remoteDesktop.title', files: 'en:session.presentation.overview.actions.files.a11y',
@@ -94,6 +94,7 @@ const names = {
 };
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 function setup(horizontal: boolean) {
+  h.barEdge = horizontal ? 'none' : 'right';
   let task = 'A', plugin = false;
   let available = true, detailsOnly = false, filesDisabled = false, live = false, list = true, portrait = false;
   let title = 'Task', notice: string | null = null, tag = 'Tag', automation = false, syncing = false, rename = true;
@@ -225,11 +226,32 @@ it.each([false, true])('opens a plugin alongside a live screen on both iOS toolb
   page.change({ plugin: true, live: true });
   press('Play'); press('Live screen');
   const latePlay = h.nativePresses.get('Play')!;
-  fireEvent.contextMenu(screen.getByRole('button', { name: 'Play' }));
+  if (horizontal) fireEvent.contextMenu(screen.getByRole('button', { name: 'Play' }));
+  else press(names.details);
   page.change({ task: 'B' }); press('Play');
   page.change({ plugin: false });
   expect(screen.queryByRole('button', { name: 'Play' })).toBeNull();
   press(names.desktop);
   latePlay();
   expect(page.actions).toEqual(['A:play', 'A:live', 'A:details', 'B:play', 'B:desktop']);
+});
+
+it('hands Duo individual right toolbar items and restores the horizontal group on unfolding', () => {
+  const page = setup(false);
+  const nativeItems = () => Array.from(page.view.container.querySelectorAll('nav [data-native-item]'),
+    item => item.getAttribute('aria-label'));
+  expect(nativeItems()).toEqual([names.desktop, names.files, names.details]);
+  page.change({ plugin: true, live: true });
+  expect(nativeItems()).toEqual(['Play', 'Live screen', names.details]);
+  page.change({ detailsOnly: true });
+  expect(nativeItems()).toEqual([names.details]);
+  h.barEdge = 'none';
+  page.change({ detailsOnly: false });
+  expect(nativeItems()).toEqual([]);
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'Play' }));
+  h.barEdge = 'right';
+  page.change({ task: 'B' });
+  expect(nativeItems()).toEqual(['Play', 'Live screen', names.details]);
+  press('Play');
+  expect(page.actions).toEqual(['A:details', 'B:play']);
 });

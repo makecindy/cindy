@@ -3509,7 +3509,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
   }, [homeHeaderWidth, homeTitleSlotFrame, reportHomeTitleSlot]);
 
+  const { canOpenSession } = indexedSearch;
   const openSession = useCallback((item: RemoteSessionListItem, fromFork = false) => {
+    if (!canOpenSession(item)) return;
     const pressedAt = performance.now();
     if (swipeRegistry.closeOpenRow() && !fromFork) return;
     holdViewedPriorityRank(homeViewedPriorityHold, item.session.id, priorityContextRef.current);
@@ -3533,7 +3535,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const href = { pathname: '/sessions/[sessionId]', params: { ...target } } as const;
     rememberTask(href);
     guardedPush(href);
-  }, [guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
+  }, [canOpenSession, guardedPush, rememberTask, swipeRegistry, t, workerTargets]);
 
   const homePriorityItemsRef = useRef(homePriorityItems);
   homePriorityItemsRef.current = homePriorityItems;
