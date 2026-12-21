@@ -1,4 +1,4 @@
-import { createGhostProductionCallbacks, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
+import { createGhostProductionCallbacks, hostAgentRequests, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { projectGhostRoster } from '../../../../../host/src/plugins/roster-changed.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
@@ -71,6 +71,7 @@ describe('instance retirement', () => {
       node: { stopAndWait: async () => { await exit.promise; if (scenario === 'exit-failed') throw Error('exit failed'); } },
       known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
       download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
+      agentRequests: hostAgentRequests(),
       log: { warn }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
@@ -153,6 +154,7 @@ describe('instance retirement', () => {
       node: { stopAndWait: async () => {} },
       known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
       download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
+      agentRequests: hostAgentRequests(),
       log: { warn }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
@@ -212,7 +214,7 @@ describe('instance retirement', () => {
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox, pluginPipe,
-      cardDelivery: hostCardDelivery(),
+      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(),
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
     let stopSettled = false;

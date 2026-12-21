@@ -603,6 +603,9 @@ describe('MCP copy evidence through the service state boundary', () => {
 
 
 const HOST_OWNED_GROUPS = [
+  { id: 'browserBackend', values: { kind: 'external' } },
+  { id: 'appearance', values: { density: 1.1 } },
+  { id: 'lspMode', values: { enabled: true } },
   { id: 'memory', values: { maker: true } },
   { id: 'auxiliaryModels', values: { models: ['codex-gpt-5.4-mini'] } },
 ];

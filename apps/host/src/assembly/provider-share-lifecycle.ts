@@ -29,7 +29,7 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources) {
         lists: { ...lists, isAuthenticated: lifecycle.current }, directory,
         owned: { ...owned, lifecycle, memberReady: lifecycle.events.memberReady },
       });
-      return { ...snapshot.owned, stop: snapshot.stop };
+      return { ...snapshot.owned, captureMemberCommit: snapshot.captureMemberCommit, stop: snapshot.stop };
     },
   });
 }
