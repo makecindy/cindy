@@ -14,7 +14,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   const results: SetupMigrationResult[] = [];
   const targets = new Map<string, string>();
   const execution = deps.execution;
-  const resumedSettings = new Map<string, string[]>();
+  const resumedSettings = new Map<string, Record<string, unknown>>();
   if (!execution) return { keys, results, targets, resumedSettings };
 
   const handled = new Set<string>();
@@ -99,14 +99,17 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       const group = deps.settingsGroup(item.id);
       if (!values || !Object.keys(values).length || !group) return false;
       let matchesLockedState = false;
+      let previous: Record<string, unknown> = {};
       let remaining = false;
       const changed = await group.applyPatch(local => {
         deps.assertCurrent();
         const { apply, kept } = splitSettingsValues(values, local);
         if (recorded) {
-          matchesLockedState = Object.keys(values).every(name => !recorded.has(name) ||
-            (Object.prototype.hasOwnProperty.call(local, name) && !kept.includes(name)));
+          const names = Object.keys(values).filter(name => recorded.has(name));
+          const keepEdits = item.id === 'appShortcuts' && recorded.settled;
+          matchesLockedState = names.every(name => Object.hasOwn(local, name) && (keepEdits || !kept.includes(name)));
           remaining = Object.keys(apply).length > 0;
+          if (matchesLockedState && remaining) previous = Object.fromEntries(names.map(name => [name, local[name]]));
         } else {
           matchesLockedState = !Object.keys(apply).length && !kept.length;
         }
@@ -114,7 +117,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       }, deps.assertCurrent);
       const confirmed = changed === false && matchesLockedState;
       if (confirmed && remaining && recorded) {
-        resumedSettings.set(item.key, Object.keys(values).filter(name => recorded.has(name)));
+        resumedSettings.set(item.key, previous);
         return 'resume';
       }
       return confirmed;
