@@ -29,6 +29,7 @@ import type { HostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginPipeQueries } from './pluginPipeQueryCore.js';
+import type { HostPluginRoutineEvents } from './pluginRoutineEventsCore.js';
 
 export interface HostPluginPipeCardRecord {
   ghostId: string;
@@ -93,6 +94,7 @@ export interface HostPluginPipePorts {
     call: Omit<HostPluginWorkspaceCall, 'getGhost' | 'isLive' | 'signal'>;
   };
   cindyRequests?: HostPluginCindyRequests;
+  routineEvents?: Pick<HostPluginRoutineEvents, 'handle'>;
   focusedSessionOf?(document: string): string | null;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
   changeChecks?: Pick<HostPluginChangeChecks, 'request' | 'result'>;
@@ -411,6 +413,9 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         const updated = ports.replaceRecommendations(id, request?.items);
         if (updated.ok) ports.publishRecommendationsChanged();
         return updated;
+      }
+      if (type === 'routine-request' && ports.routineEvents) {
+        return await ports.routineEvents.handle(ghost, payload, () => isLive() && isWritable());
       }
       if ((type === 'cindy-request' || type === 'model-request') && ports.cindyRequests?.handles(payload)) {
         if (!canWrite()) throw new Error(rejectionMessage());
