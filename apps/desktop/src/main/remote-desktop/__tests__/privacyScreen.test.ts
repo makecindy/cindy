@@ -1444,6 +1444,7 @@ it('renders privacy screen HTML without infinite CSS animations while preserving
 });
 
 it('steps privacy mask drift from main process every interval, removes previous CSS keys, syncs new displays, and resets on replacePage and stop', async () => {
+  usePlatform('darwin');
   vi.useFakeTimers();
   const f = fixture();
   try {
