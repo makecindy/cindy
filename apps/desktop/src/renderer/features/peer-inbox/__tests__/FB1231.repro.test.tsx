@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from 'react';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -467,6 +468,50 @@ it('supplements an in-flight refresh when an unchanged list snapshot recalls an 
   await waitFor(() => expect(screen.queryByText('old-reply-text')).toBeNull());
   expect(screen.getByText('peerInbox.detail.recalled')).toBeTruthy();
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('re-arms the mounted guard after effect replay', async () => {
+  const request = vi.fn(async () => ({
+    ok: true as const,
+    data: { messages: [msg('m1', peer, '1', { text: 'effect-replay-response' })], people: {} },
+  }));
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: request });
+
+  render(
+    <StrictMode>
+      <MemoryRouter initialEntries={['/messages']}>
+        <PeerInboxFeatureLayout />
+      </MemoryRouter>
+    </StrictMode>,
+  );
+
+  await screen.findByText('effect-replay-response');
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('drops a late thread response after unmount', async () => {
+  let resolveThread!: (result: { ok: true; data: PeerInboxThread }) => void;
+  const request = vi.fn(
+    () => new Promise<{ ok: true; data: PeerInboxThread }>((resolve) => { resolveThread = resolve; }),
+  );
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: request });
+
+  const view = render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  view.unmount();
+
+  await act(async () => {
+    resolveThread({
+      ok: true,
+      data: { messages: [msg('m1', peer, '1', { text: 'late-unmount-response' })], people: {} },
+    });
+  });
+
+  expect(view.container.textContent).toBe('');
 });
 
 it('drops a late thread response after the data owner changes', async () => {
