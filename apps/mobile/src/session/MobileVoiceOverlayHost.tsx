@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   AppState,
   BackHandler,
@@ -64,6 +65,16 @@ export function MobileVoiceOverlayHost() {
     getMobileVoiceOverlaySnapshot,
     getMobileVoiceOverlaySnapshot,
   );
+  const announcedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!state) {
+      announcedForRef.current = null;
+      return;
+    }
+    if (state.phase !== 'listening' || announcedForRef.current === state.sessionId) return;
+    announcedForRef.current = state.sessionId;
+    AccessibilityInfo.announceForAccessibility(state.strings.listening);
+  }, [state]);
   if (!state) return null;
   return <MobileVoiceOverlaySurface state={state} />;
 }
