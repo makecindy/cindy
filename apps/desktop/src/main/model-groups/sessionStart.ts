@@ -11,14 +11,17 @@ import {
   type ModelGroupRouteNoteBody,
   type ModelGroupTranslate,
 } from '../../shared/modelGroupRouteNoteText.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
 
+import type { ModelGroupResolveLimits } from './resolver.js';
 import type { AppliedModelGroupBinding } from './sessionBindings.js';
 
 const log = createLogger('model-groups:session-start');
 
 export interface ModelGroupSessionStartPorts {
-  resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  resolve(request: ModelGroupResolveRequest, limits?: ModelGroupResolveLimits): Promise<ModelGroupResolveResult>;
+  discardDecision?(decisionId: string): void;
   commit(decisionId: string): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
@@ -107,6 +110,30 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
         },
         token,
       };
+    },
+    discard(token: string): void {
+      const item = prepared.get(token);
+      prepared.delete(token);
+      if (item?.result.decisionId) ports.discardDecision?.(item.result.decisionId);
+    },
+    async retrySharedAcp(token: string, attempted: ReadonlySet<string>, hasImages: boolean) {
+      const item = prepared.get(token);
+      if (!item || item.result.outcome !== 'routed') return null;
+      const { route } = item.result;
+      if (route.agentKind !== 'acp' || !route.agentDeviceId || !attempted.has(route.agentDeviceId)) return null;
+      const eligible = (candidate: typeof route) => candidate.agentKind === 'acp' && candidate.model === route.model
+        && !!candidate.agentDeviceId && isProviderShareAgentDeviceId(candidate.agentDeviceId)
+        && !attempted.has(candidate.agentDeviceId);
+      const result = await ports.resolve({ selection: item.selection, context: { hasImages } }, {
+        autoSwitchCandidate: eligible,
+      });
+      if (prepared.get(token) !== item || result.outcome !== 'routed' || !eligible(result.route)) {
+        if (result.decisionId) ports.discardDecision?.(result.decisionId);
+        return null;
+      }
+      if (item.result.decisionId) ports.discardDecision?.(item.result.decisionId);
+      prepared.set(token, { ...item, result, at: ports.now() });
+      return { route: result.route };
     },
     async canRoute(groupId: string, options: { localOnly?: boolean; sshHostId?: string } = {}): Promise<boolean> {
       const result = await ports.resolve({

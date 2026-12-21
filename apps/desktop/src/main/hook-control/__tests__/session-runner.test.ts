@@ -646,6 +646,7 @@ describe('hook task model selection on next send', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5353,6 +5354,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5384,6 +5386,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5416,6 +5419,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5439,6 +5443,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     const bridge = {
       resolve: vi.fn(),
       prepare: vi.fn(),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(),
       dispatched: vi.fn(),
     };
@@ -6627,6 +6632,103 @@ describe('official hook plugin engine (acp) sessions', () => {
     );
   });
 
+  describe('new IM tasks with ordered shared ACP sources', () => {
+    const providerId = 'acp-plugin:agy-acp:agy';
+    const model = 'gemini-4-neon';
+    const request = () => baseReq({ source: { im: 'feishu', channelId: 'channel' } as never });
+    const unavailable = () => new Error('No subscription account is available');
+
+    async function setup(autoSwitch = true) {
+      const { createModelGroupResolver } = await import('../../model-groups/resolver.js');
+      const { createModelGroupSessionStart } = await import('../../model-groups/sessionStart.js');
+      h.isWorkspacePrefsMigrated.mockReturnValue(false);
+      h.readImDefaultSettings.mockReturnValue({ ...IM_DEFAULT_SETTINGS, modelGroup: 'ordered' });
+      const devices = ['share:A', 'share:B'];
+      const resolver = createModelGroupResolver({
+        config: () => ({ routes: [{
+          id: 'ordered', name: 'Ordered', strategy: 'order', ...(!autoSwitch ? { autoSwitch: false as const } : {}),
+          candidates: devices.map(agentDeviceId => ({ agentKind: 'acp' as const, providerId, model, agentDeviceId })),
+        }] }),
+        views: async () => [], agents: () => [], harnessInstalled: async () => true,
+        quotaWindows: async () => new Map(), scope: () => 'owner', now: () => 1000,
+        locations: async () => ({ locations: devices.map(agentDeviceId => ({ agentDeviceId })) }),
+        remotePluginEngines: async () => [{
+          key: 'agy-acp:agy', providerId, ghostId: 'agy-acp', harnessId: 'agy', name: 'ACP',
+          availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
+          models: [{ id: model, displayName: 'Neon', efforts: ['high'] }],
+          permissionModes: [{ id: 'ask' }], defaultPermissionMode: 'ask',
+        } as never],
+      });
+      const bind = vi.fn();
+      const commit = vi.fn(resolver.commit);
+      const writeNote = vi.fn();
+      const start = createModelGroupSessionStart({
+        resolve: resolver.resolve, discardDecision: resolver.discard, commit, bind, writeNote,
+        t: key => key, locale: () => 'en', locationName: id => id,
+        now: () => 1000, createToken: () => 'prepared',
+      });
+      registerModelGroupStartBridge({ ...start, resolve: resolver.resolve });
+      return { runner: createMakerHookSessionRunner({ log }), bind, commit, writeNote, start, resolver };
+    }
+
+    afterEach(() => registerModelGroupStartBridge(null));
+
+    it.each(['legacy', 'remote'] as const)('starts on B after a %s rejection, dispatches once and keeps A first', async kind => {
+      const { runner, bind, commit, writeNote, resolver } = await setup();
+      const live = { ...makeFakeSession('sess-new'), agentKind: 'acp' as const };
+      const rejection = kind === 'legacy' ? unavailable() : Object.assign(unavailable(), {
+        phase: 'start', name: 'AgentStartupStoppedError',
+      });
+      fakeMaker.createSession.mockRejectedValueOnce(rejection).mockResolvedValueOnce(live);
+      const outcome = await runner.run(request());
+      expect(outcome.status).toBe('ok');
+      expect(fakeMaker.createSession.mock.calls.map(([opts]) => opts)).toEqual(
+        ['share:A', 'share:B'].map(agentDeviceId => expect.objectContaining({
+          id: 'sess-new', agentKind: 'acp', agentDeviceId, providerId, model,
+        })),
+      );
+      expect(live.send).toHaveBeenCalledOnce();
+      expect(h.calls.filter(call => call === 'created:sess-new')).toHaveLength(1);
+      expect(bind).toHaveBeenCalledExactlyOnceWith('sess-new', { type: 'route', id: 'ordered' }, expect.stringContaining('share:B'));
+      expect(commit).toHaveBeenCalledOnce();
+      expect(writeNote).toHaveBeenCalledOnce();
+      expect(await resolver.resolve({ selection: { type: 'route', id: 'ordered' } })).toMatchObject({
+        outcome: 'routed', route: { agentDeviceId: 'share:A' },
+      });
+    });
+
+    it.each(['disabled', 'exhausted', 'cancelled', 'persisted', 'unknown', 'dispatched', 'unconfirmed', 'live', 'unsettled', 'race', 'timeout'] as const)(
+      'does not replay or bind a failed start when %s', async scenario => {
+        const { runner, bind, commit, start } = await setup(scenario !== 'disabled');
+        const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+        const controller = new AbortController();
+        fakeMaker.createSession.mockImplementationOnce(async () => {
+          if (scenario === 'cancelled') controller.abort();
+          if (scenario === 'persisted') vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ status: 'active' } as never);
+          if (scenario === 'unknown') vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(new Error('unreadable'));
+          if (scenario === 'race') vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ status: 'active' } as never);
+          if (scenario === 'unsettled') throw Object.assign(unavailable(), { phase: 'start', name: 'AgentStartupCleanupPendingError' });
+          if (scenario === 'timeout') throw new Error('[REMOTE_AGENT_TIMEOUT] timed out');
+          if (scenario === 'dispatched') throw Object.assign(unavailable(), { dispatched: true });
+          if (scenario === 'unconfirmed') throw Object.assign(unavailable(), { name: 'TurnDispatchUnconfirmedError' });
+          if (scenario === 'live') fakeMaker.getSession.mockReturnValueOnce(makeFakeSession('sess-new'));
+          throw unavailable();
+        });
+        if (scenario === 'exhausted') fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+        const outcome = await runner.run({ ...request(), cancelSignal: controller.signal });
+        expect(outcome.status).toBe('error');
+        expect(fakeMaker.createSession).toHaveBeenCalledTimes(scenario === 'exhausted' ? 2 : 1);
+        start.attach('sess-new', 'prepared');
+        start.dispatched('sess-new', 'message');
+        expect(bind).not.toHaveBeenCalled();
+        expect(commit).not.toHaveBeenCalled();
+        expect(h.createMessage).not.toHaveBeenCalled();
+        expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('attaches Smart Routing modelGroupStart for new and createOnly acp hook sessions before startSession', async () => {
     const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     h.isWorkspacePrefsMigrated.mockReturnValue(false);
@@ -6638,6 +6740,7 @@ describe('official hook plugin engine (acp) sessions', () => {
     const bridge = {
       resolve: vi.fn(),
       prepare: vi.fn(),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn((sessionId: string, token: string) => {
         order.push(`attach:${sessionId}:${token}`);
       }),
