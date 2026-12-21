@@ -75,4 +75,47 @@ describe('Ghost media handover', () => {
     expect(resolvePanelMedia).toHaveBeenCalledExactlyOnceWith(uri, 'attach', undefined, '');
     expect(mocks.saveDraft).not.toHaveBeenCalled();
   });
+
+  it('discards late resolved video without modifying draft or showing toast when target became stale', async () => {
+    let active = true;
+    let resolveMedia!: (value: unknown) => void;
+    const resolvePanelMedia = vi.fn(() => new Promise((resolve) => { resolveMedia = resolve; }));
+    vi.stubGlobal('electronAPI', { ghosts: { resolvePanelMedia } });
+
+    const pending = attachGhostMediaToSession({ uri, sourceToken: 'tok' }, 'thread-a', translate, {
+      isCurrent: () => active,
+    });
+    active = false;
+    resolveMedia({ kind: 'video', absPath: '/blobs/clip.mp4', name: 'clip.mp4', ext: '.mp4', size: 42, mimeType: 'video/mp4' });
+    await pending;
+
+    expect(mocks.saveDraft).not.toHaveBeenCalled();
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
+  });
+
+  it('discards late cached image and cleans up cache when target became stale during cacheMediaForSession', async () => {
+    let active = true;
+    let resolveCache!: (value: unknown) => void;
+    const resolvePanelMedia = vi.fn().mockResolvedValue({ url: 'cindy-media://blobs/pic.png' });
+    const cacheMediaForSession = vi.fn(() => new Promise((resolve) => { resolveCache = resolve; }));
+    const cleanupCachedImages = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', {
+      ghosts: { resolvePanelMedia },
+      cacheMediaForSession,
+      cleanupCachedImages,
+    });
+
+    const pending = attachGhostMediaToSession({ uri, sourceToken: 'tok' }, 'thread-a', translate, {
+      isCurrent: () => active,
+    });
+    await vi.waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledOnce());
+    active = false;
+    resolveCache({ name: 'pic.png', ext: '.png', size: 42, mimeType: 'image/png', url: 'xdt-image://cache/pic.png' });
+    await pending;
+
+    expect(mocks.saveDraft).not.toHaveBeenCalled();
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(cleanupCachedImages).toHaveBeenCalledWith(['xdt-image://cache/pic.png']);
+  });
 });

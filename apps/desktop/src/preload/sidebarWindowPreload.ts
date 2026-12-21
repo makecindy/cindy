@@ -364,7 +364,42 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return '';
     }
   },
+  readFileForAttachment: (params: {
+    filePath: string;
+    encoding: 'base64' | 'utf8';
+    maxSize?: number;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    data?: string;
+    size: number;
+    truncated?: boolean;
+  }> => ipcRenderer.invoke('read-file-for-attachment', params),
+  peekFileHeader: (params: {
+    filePath: string;
+    bytes?: number;
+  }): Promise<{
+    success: boolean;
+    error?: string;
+    data?: string;
+    actualBytes: number;
+    totalSize: number;
+  }> => ipcRenderer.invoke('peek-file-header', params),
+  stageChatAttachment: (params: {
+    sourcePath: string;
+    suggestedName: string;
+  }): Promise<unknown> => ipcRenderer.invoke('chat-attachment:stage', params),
+  cleanupStagedChatAttachments: (filePaths: readonly string[]): Promise<void> =>
+    ipcRenderer.invoke('chat-attachment:cleanup', filePaths),
+  cacheImageFromPath: (params: {
+    sessionId: string;
+    sourcePath: string;
+    originalName: string;
+  }): Promise<{ url: string; filename: string }> =>
+    ipcRenderer.invoke('image-cache:from-path', params),
   cacheImageFromBuffer: (params: unknown): Promise<unknown> => ipcRenderer.invoke('image-cache:from-buffer', params),
+  cleanupCachedImages: (urls: string[]): Promise<void> =>
+    ipcRenderer.invoke('image-cache:cleanup-files', urls),
   onRsbBrowserFocusUrlBar: (cb: () => void): (() => void) => onPayload('rsb:browser-focus-url-bar', cb),
 
   ghosts: {
@@ -664,6 +699,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         list: (body: { botId: string; rootSessionId: string }): Promise<unknown> =>
           ipcRenderer.invoke('local-db:bots:dm-thread:list', body),
       },
+    },
+    sessionShare: {
+      classifyPath: (request: { path: string }): Promise<{ kind: 'share' | 'directory' | 'other' }> =>
+        ipcRenderer.invoke('local-db:session-share:classify-path', request),
     },
     rightSidebarTabs: {
       list: (input: unknown): Promise<unknown> => ipcRenderer.invoke('local-db:right-sidebar-tabs:list', input),

@@ -46,12 +46,16 @@ export async function attachGhostMediaToSession(
   source: string | GhostMediaHandover,
   sessionId: string,
   t: TFunction,
+  options?: { isCurrent?: () => boolean },
 ): Promise<void> {
+  const isCurrent = () => options?.isCurrent?.() ?? true;
+  if (!isCurrent()) return;
   try {
     const { uri, sourceToken } = typeof source === 'string' ? { uri: source } : source;
     const resolved = sourceToken === undefined
       ? await window.electronAPI.ghosts.resolvePanelMedia(uri)
       : await window.electronAPI.ghosts.resolvePanelMedia(uri, 'attach', undefined, sourceToken);
+    if (!isCurrent()) return;
     if (resolved.kind === 'video') {
       appendDraftAttachment(sessionId, {
         id: crypto.randomUUID(),
@@ -66,6 +70,12 @@ export async function attachGhostMediaToSession(
       return;
     }
     const meta = await window.electronAPI.cacheMediaForSession({ url: resolved.url, sessionId });
+    if (!isCurrent()) {
+      if (meta.url?.startsWith('xdt-image://')) {
+        void window.electronAPI.cleanupCachedImages?.([meta.url])?.catch(() => undefined);
+      }
+      return;
+    }
     appendDraftAttachment(sessionId, {
       id: crypto.randomUUID(),
       name: meta.name,
@@ -79,6 +89,7 @@ export async function attachGhostMediaToSession(
     });
     toast.success(t('chat.media.sentToChat'));
   } catch (err) {
+    if (!isCurrent()) return;
     toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
   }
 }

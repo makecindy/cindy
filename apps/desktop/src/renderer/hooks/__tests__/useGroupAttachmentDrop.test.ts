@@ -1,0 +1,365 @@
+/** @vitest-environment jsdom */
+
+import { act, renderHook } from '@testing-library/react';
+import type { DragEvent } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  toastWarning: vi.fn(),
+  attachGhostMediaToSession: vi.fn(),
+  isGlobalDropIntercepted: vi.fn(() => false),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+vi.mock('@/lib/toast', () => ({
+  toast: { warning: mocks.toastWarning, error: vi.fn(), success: vi.fn() },
+}));
+
+vi.mock('@/cindy-brain/ghostMediaHandover', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/cindy-brain/ghostMediaHandover')>();
+  return {
+    ...actual,
+    attachGhostMediaToSession: mocks.attachGhostMediaToSession,
+  };
+});
+
+vi.mock('@/lib/globalDropIntercept', () => ({
+  isGlobalDropIntercepted: mocks.isGlobalDropIntercepted,
+}));
+
+import { COMPOSER_ATTACHMENT_MIME } from '@/lib/composerDrop';
+import {
+  BOT_GROUP_ATTACHMENT_MAX_BYTES,
+  isGroupAttachmentDrag,
+  useGroupAttachmentDrop,
+} from '../useGroupAttachmentDrop';
+import { GHOST_MEDIA_HANDOVER_MIME } from '../../../shared/ghost';
+
+function makeFile(name: string, size = 128, type = 'application/pdf'): File {
+  const file = new File(['x'], name, { type });
+  Object.defineProperty(file, 'size', { value: size });
+  return file;
+}
+
+function makeFileItem(file: File, isDirectory = false): DataTransferItem {
+  return {
+    kind: 'file',
+    type: file.type,
+    getAsFile: () => file,
+    webkitGetAsEntry: () => ({ isDirectory }),
+  } as unknown as DataTransferItem;
+}
+
+function makeDragEvent(dataTransfer: Partial<DataTransfer>): DragEvent<HTMLElement> {
+  const preventDefault = vi.fn();
+  const stopPropagation = vi.fn();
+  const dt = {
+    types: [] as string[],
+    files: [] as unknown as FileList,
+    items: [] as unknown as DataTransferItemList,
+    getData: () => '',
+    dropEffect: 'none',
+    ...dataTransfer,
+  };
+  return {
+    dataTransfer: dt as DataTransfer,
+    nativeEvent: {} as globalThis.DragEvent,
+    preventDefault,
+    stopPropagation,
+  } as unknown as DragEvent<HTMLElement>;
+}
+
+describe('isGroupAttachmentDrag', () => {
+  it('recognizes OS file drags and Ghost media drags while ignoring web links and composer-internal drags', () => {
+    expect(isGroupAttachmentDrag({ types: ['Files'], getData: () => '' })).toBe(true);
+    expect(isGroupAttachmentDrag({ types: [GHOST_MEDIA_HANDOVER_MIME], getData: () => '' })).toBe(true);
+    expect(
+      isGroupAttachmentDrag({
+        types: ['text/uri-list'],
+        getData: (type: string) =>
+          type === 'text/uri-list' ? `cindy-ghost://helper/media/${'a'.repeat(64)}.png` : '',
+      }),
+    ).toBe(true);
+    expect(
+      isGroupAttachmentDrag({
+        types: ['text/uri-list'],
+        getData: (type: string) => (type === 'text/uri-list' ? 'https://example.com' : ''),
+      }),
+    ).toBe(false);
+    expect(isGroupAttachmentDrag({ types: ['text/uri-list'], getData: () => '' })).toBe(false);
+    expect(
+      isGroupAttachmentDrag({
+        types: ['Files', COMPOSER_ATTACHMENT_MIME],
+        getData: () => '',
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('useGroupAttachmentDrop', () => {
+  const classifyPath = vi.fn();
+  const getFilePath = vi.fn((file: File) => `/tmp/${file.name}`);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.isGlobalDropIntercepted.mockReturnValue(false);
+    classifyPath.mockResolvedValue({ kind: 'other' });
+    vi.stubGlobal('electronAPI', {
+      getFilePath,
+      localDb: {
+        sessionShare: {
+          classifyPath,
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('tracks nested drag counter and resets overlay on Escape, blur, dragend, or web link drag', () => {
+    const addFiles = vi.fn();
+    const { result } = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:r1',
+        enabled: true,
+        attachmentsCount: 0,
+        addFiles,
+      }),
+    );
+
+    const webLinkEvent = makeDragEvent({
+      types: ['text/uri-list'],
+      getData: (type: string) => (type === 'text/uri-list' ? 'https://example.com' : ''),
+    });
+    act(() => {
+      result.current.dropHandlers.onDragEnter(webLinkEvent);
+      result.current.dropHandlers.onDrop(webLinkEvent);
+    });
+    expect(result.current.dragOver).toBe(false);
+    expect(webLinkEvent.preventDefault).not.toHaveBeenCalled();
+    expect(addFiles).not.toHaveBeenCalled();
+
+    const fileDrag = makeDragEvent({ types: ['Files'] });
+    act(() => {
+      result.current.dropHandlers.onDragEnter(fileDrag);
+      result.current.dropHandlers.onDragEnter(fileDrag);
+    });
+    expect(result.current.dragOver).toBe(true);
+
+    act(() => {
+      result.current.dropHandlers.onDragLeave(fileDrag);
+    });
+    expect(result.current.dragOver).toBe(true);
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(result.current.dragOver).toBe(false);
+
+    act(() => {
+      result.current.dropHandlers.onDragEnter(fileDrag);
+    });
+    expect(result.current.dragOver).toBe(true);
+    act(() => {
+      window.dispatchEvent(new Event('dragend'));
+    });
+    expect(result.current.dragOver).toBe(false);
+
+    act(() => {
+      result.current.dropHandlers.onDragEnter(fileDrag);
+    });
+    expect(result.current.dragOver).toBe(true);
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(result.current.dragOver).toBe(false);
+  });
+
+  it('blocks drops when disabled while preventing default and stopping propagation', () => {
+    const addFiles = vi.fn();
+    const { result } = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:r1',
+        enabled: false,
+        attachmentsCount: 0,
+        addFiles,
+      }),
+    );
+
+    const file = makeFile('invoice.pdf');
+    const enterEvent = makeDragEvent({ types: ['Files'] });
+    const overEvent = makeDragEvent({ types: ['Files'] });
+    const dropEvent = makeDragEvent({
+      types: ['Files'],
+      files: [file] as unknown as FileList,
+      items: [makeFileItem(file)] as unknown as DataTransferItemList,
+    });
+
+    act(() => {
+      result.current.dropHandlers.onDragEnter(enterEvent);
+      result.current.dropHandlers.onDragOver(overEvent);
+      result.current.dropHandlers.onDrop(dropEvent);
+    });
+
+    expect(result.current.dragOver).toBe(false);
+    expect(enterEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(enterEvent.stopPropagation).toHaveBeenCalledOnce();
+    expect(overEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(overEvent.stopPropagation).toHaveBeenCalledOnce();
+    expect(overEvent.dataTransfer.dropEffect).toBe('none');
+    expect(dropEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(dropEvent.stopPropagation).toHaveBeenCalledOnce();
+    expect(addFiles).not.toHaveBeenCalled();
+    expect(mocks.attachGhostMediaToSession).not.toHaveBeenCalled();
+  });
+
+  it('discards late async path classification and marks Ghost media handover stale after switching scope', async () => {
+    const addFiles = vi.fn();
+    let resolveClassify!: (value: { kind: 'share' | 'directory' | 'other' }) => void;
+    classifyPath.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveClassify = resolve;
+        }),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ scopeKey, enabled }: { scopeKey: string; enabled: boolean }) =>
+        useGroupAttachmentDrop({
+          scopeKey,
+          enabled,
+          attachmentsCount: 0,
+          addFiles,
+        }),
+      { initialProps: { scopeKey: 'bot-group:g1:thread:r1', enabled: true } },
+    );
+
+    const file = makeFile('late.pdf');
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: [file] as unknown as FileList,
+          items: [] as unknown as DataTransferItemList,
+        }),
+      );
+    });
+
+    rerender({ scopeKey: 'bot-group:g1:thread:r2', enabled: true });
+
+    await act(async () => {
+      resolveClassify({ kind: 'other' });
+      await Promise.resolve();
+    });
+    expect(addFiles).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+
+    const ghostUri = `cindy-ghost://helper/media/${'b'.repeat(64)}.png`;
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['text/uri-list', GHOST_MEDIA_HANDOVER_MIME],
+          getData: (type: string) =>
+            type === 'text/uri-list'
+              ? ghostUri
+              : type === GHOST_MEDIA_HANDOVER_MIME
+                ? JSON.stringify({ uri: ghostUri, sourceToken: 'tok-1' })
+                : '',
+        }),
+      );
+    });
+    expect(mocks.attachGhostMediaToSession).toHaveBeenCalledOnce();
+    const options = mocks.attachGhostMediaToSession.mock.calls[0]?.[3] as { isCurrent: () => boolean };
+    expect(options.isCurrent()).toBe(true);
+
+    rerender({ scopeKey: 'bot-group:g1:thread:r3', enabled: true });
+    expect(options.isCurrent()).toBe(false);
+  });
+
+  it('rejects oversized files and excess files above 20 while attaching only valid files within limit', () => {
+    const addFiles = vi.fn();
+    const { result } = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:r1',
+        enabled: true,
+        attachmentsCount: 0,
+        addFiles,
+      }),
+    );
+
+    const files21 = Array.from({ length: 21 }, (_, idx) => makeFile(`doc-${idx}.pdf`, 1024));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: files21 as unknown as FileList,
+          items: files21.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+
+    expect(addFiles).toHaveBeenCalledOnce();
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(20);
+    expect(result.current.dropRejections.map((r) => r.message)).toContain(
+      'bots.groupChat.composer.tooManyAttachments',
+    );
+
+    addFiles.mockClear();
+    const oversized = makeFile('huge.pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1);
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: [oversized] as unknown as FileList,
+          items: [makeFileItem(oversized)] as unknown as DataTransferItemList,
+        }),
+      );
+    });
+
+    expect(addFiles).not.toHaveBeenCalled();
+    expect(result.current.dropRejections.map((r) => r.message)).toContain(
+      'bots.groupChat.errors.attachmentTooLarge',
+    );
+
+    const rejectionId = result.current.dropRejections[0]!.id;
+    act(() => {
+      result.current.dismissDropRejection(rejectionId);
+    });
+    expect(result.current.dropRejections).toHaveLength(0);
+  });
+
+  it('classifies unclassified folder drops via sessionShare.classifyPath and warns without attaching', async () => {
+    const addFiles = vi.fn();
+    classifyPath.mockResolvedValueOnce({ kind: 'directory' });
+
+    const { result } = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:r1',
+        enabled: true,
+        attachmentsCount: 0,
+        addFiles,
+      }),
+    );
+
+    const folder = makeFile('docs-folder', 0, '');
+    await act(async () => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: [folder] as unknown as FileList,
+          items: [] as unknown as DataTransferItemList,
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(classifyPath).toHaveBeenCalledWith({ path: '/tmp/docs-folder' });
+    expect(mocks.toastWarning).toHaveBeenCalledWith('bots.groupChat.composer.folderNotSupported');
+    expect(addFiles).not.toHaveBeenCalled();
+  });
+});
