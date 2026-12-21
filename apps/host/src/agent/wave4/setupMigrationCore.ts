@@ -18,7 +18,7 @@ export type SetupLink = Pick<ReturnType<typeof createHostDeviceLink>,
 type Plan = { proof: string; planId: string; peer: string; expires: number; check(delivering?: boolean): void };
 type Request = { ticket?: string; deviceId?: string; consume?: string; planId?: string; recheck?: boolean; pendingOnly?: boolean };
 export type SetupHostExecutor = (ports: Omit<SetupHostExecutionPorts, 'service'>,
-  source: { link: SetupLink; peer: string; owner: string }) => Promise<SetupMigrationApplyResponse>;
+  source: { link: SetupLink; peer: string; owner: string; req: HostIpcHandlerContext; grant: Wave4Scope }) => Promise<SetupMigrationApplyResponse>;
 
 function expired(): never {
   return throwIpcError('SETUP_PLAN_EXPIRED', 'Original migration request unavailable');
@@ -124,7 +124,7 @@ export function createSetupMigrationHost(input: {
         retain(retire) { retiring.set(root, { retire }); },
         window: async op => await bridge.call({ ...op, channel, ticket: body.ticket, document: registration.document,
           deviceId: peer }, grant.signal) as Record<string, unknown>,
-      }, { link, peer, owner });
+      }, { link, peer, owner, req, grant });
       committed = true;
       delivery();
       if (continues) {

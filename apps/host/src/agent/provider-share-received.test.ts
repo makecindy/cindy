@@ -98,3 +98,35 @@ for (const name of ACCESS_FAILURE_SCENARIOS) {
     assert.deepEqual(trace.map(step => ({ epochs: step.epochs, events: step.events })), HOST_ACCESS_FAILURE_TAIL[name]);
   });
 }
+
+test('guest requests read the confirmed list and forward settled requests and preference retries to the Host ports', async t => {
+  const server = createParityServer();
+  const settled: string[] = [];
+  let retries = 0;
+  const { guest } = hostShares(t, server, {
+    guestPrefs: { isCredentialConsentSkipped: () => false, retryRemovals: () => { retries++; } },
+    guestEvents: { settled: state => { settled.push(`${state.requestId}:${state.status}`); } },
+  });
+  server.reply({ rows: ['a'] });
+  guest.start();
+  await settle();
+  assert.equal(guest.requests.notifies(), true);
+  assert.equal(guest.requests.find('a')?.memberId, 'member-a');
+  assert.equal(guest.requests.find('missing'), null);
+  assert.ok(retries > 0, 'a confirmed list retries pending preference removals');
+  const session = guest.requests.session();
+  assert.equal(session.shareOfMember('member-a'), 'a');
+  session.settled({ requestId: 'request-1', status: 'approved', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' }, null);
+  assert.deepEqual(settled, ['request-1:approved']);
+});
+
+test('without Host request ports the guest stays quiet and reports that request updates cannot be delivered', async t => {
+  const server = createParityServer();
+  const { guest } = hostShares(t, server);
+  server.reply({ rows: ['a'] });
+  guest.start();
+  await settle();
+  assert.equal(guest.requests.notifies(), false);
+  guest.requests.session().settled({ requestId: 'request-1', status: 'approved', pairingCode: '1234', expiresAt: '2030-01-01T00:00:00.000Z' }, null);
+  assert.equal(guest.requests.find('a')?.shareId, 'a');
+});

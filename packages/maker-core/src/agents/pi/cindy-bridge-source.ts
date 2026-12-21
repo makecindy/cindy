@@ -28,6 +28,7 @@ import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
+import { limitSkillPromptDescriptions } from './skill-prompt-budget.js';
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -5222,12 +5223,18 @@ export default async function cindyBridge(piApi: any) {
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
+  const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;
   // shell environments and independent subagents strip it before spawning.
   const taskSystemPrompt = taskSystemPromptFile ? readFileSync(taskSystemPromptFile, 'utf8') : '';
   if (taskSystemPrompt) pi.on('before_agent_start', (event: any) => ({
     systemPrompt: event.systemPrompt + '\n\n' + taskSystemPrompt,
   }));
+  pi.on('before_agent_start', (event: any) => {
+    const systemPrompt = typeof event.systemPrompt === 'string' ? event.systemPrompt : '';
+    const limited = limitSkillPromptDescriptions(systemPrompt);
+    return limited === undefined ? undefined : { systemPrompt: limited };
+  });
   if (localHostToolsOnly) {
     const allowed = new Set(['cindy_mcp_list_tools', 'cindy_mcp_call_tool']);
     const isolate = () => pi.setActiveTools([...allowed]);
