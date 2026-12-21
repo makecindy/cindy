@@ -386,6 +386,7 @@ import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
+import { createHostPluginCindyTextModelPorts } from './assembly/plugin-cindy-text-models.js';
 import { createHostPluginCindySearchPorts } from './assembly/plugin-cindy-search.js';
 import { createHostPluginCindyVideoPorts } from './assembly/plugin-cindy-videos.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
@@ -1977,8 +1978,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindyVideos: createHostPluginCindyVideoPorts({ modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
+    cindyTextModels: createHostPluginCindyTextModelPorts({ graph: () => agentGraph, gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess, auxiliaryModels: () => hostAuxiliaryModels, pricing: () => usagePricing.getGatewayModelPricing(), holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
+    agentTaskHandoff: () => groupTaskHandoff,
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
@@ -4051,6 +4054,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get hostSsh() { return hostSsh; },
   get mcpProviders() { return currentMcpProviders; },
   get orca() { return orca; },
+  get setupBrowser() { return platformTools?.browser ?? null; },
   get platformClient() { return platformClient; },
   get pluginGateway() { return pluginGateway; },
   get plugins() { return plugins; },

@@ -314,6 +314,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
             ne(sessions.source, 'bot'),
             ne(sessions.source, 'review'),
             or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+            isNull(sessions.orcaRemoteLead),
           ),
         )
         .orderBy(desc(sessions.userSendAt), desc(sessions.updatedAt));

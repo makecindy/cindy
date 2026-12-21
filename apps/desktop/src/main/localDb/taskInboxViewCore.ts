@@ -477,13 +477,11 @@ export async function queryVisibleTaskInboxRows(
     isNull(sessions.hiddenAt),
     sourceFilter,
     or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+    isNull(sessions.orcaRemoteLead),
     sql.raw(remoteVisibleSessionSql('sessions')),
   ];
   if (options.sessionIds) {
     conds.push(inArray(sessions.id, [...options.sessionIds]));
-  }
-  if (options.remoteVisibleOnly) {
-    conds.push(isNull(sessions.orcaRemoteLead));
   }
   const baseQuery = db
     .select({
@@ -957,7 +955,7 @@ export async function readTaskInboxViewFromDb(
         conds.push(inArray(sessions.id, [...args.sessionIds]));
       }
     }
-    if (remoteVisibleOnly) conds.push(isNull(sessions.orcaRemoteLead));
+    conds.push(isNull(sessions.orcaRemoteLead));
     if (archivedCountSql === undefined) {
       const [counted] = await db
         .select({ total: sql<number>`count(*)` })
