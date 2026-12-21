@@ -3631,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "No se pudo elegir una carpeta de respaldo. Inténtalo de nuevo.",
         "dbSlimmingScanFailed": "No se pudo escanear la base de datos. Inténtalo de nuevo.",
         "dbSlimmingScheduleFailed": "No se pudo programar la limpieza de la base de datos. Vuelve a escanear e inténtalo de nuevo.",
+        "dbSlimmingRestartRefused": "Cindy no pudo reiniciarse para limpiar la base de datos. No se cambió nada. Vuelve a intentarlo más tarde",
         "dbSlimmingBackupMissing": "No se pudo encontrar la última copia de seguridad de limpieza.",
         "dbSlimmingBackupOpenFailed": "No se pudo abrir la ubicación de la copia de seguridad de limpieza. Inténtalo de nuevo.",
         "dbSlimmingReportTasks": "Se limpiarán {{deleted}} tareas eliminadas temporalmente y {{archived}} tareas archivadas",
@@ -23648,6 +23649,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automatización y su historial se eliminan 7 días después de vencer. Los errores sin leer aplazan la limpieza. Las tareas vinculadas se conservan.",
       "label": "Fecha y hora de finalización",
       "clear": "Borrar",
       "hint": "Déjalo vacío para no limitarlo. Horario de {{timezone}}. Después de esta fecha y hora no se iniciarán nuevas ejecuciones automáticas; las ya iniciadas podrán finalizar.",

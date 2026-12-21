@@ -321,7 +321,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
   });
 
   const sessionStart = createModelGroupSessionStart({
-    resolve: (request) => runtime.resolver.resolve(request),
+    resolve: (request, limits) => runtime.resolver.resolve(request, limits),
+    discardDecision: id => runtime.resolver.discard(id),
     commit: (decisionId) => {
       try {
         runtime.resolver.commit(decisionId);
@@ -359,6 +360,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     commit: (decisionId) => runtime.resolver.commit(decisionId),
     refresh: () => runtime.refreshAutoModelGroupRoutes({ waitRemote: false }),
     prepare: sessionStart.prepare,
+    discard: sessionStart.discard,
+    retrySharedAcp: sessionStart.retrySharedAcp,
     attach: sessionStart.attach,
     dispatched: sessionStart.dispatched,
   });

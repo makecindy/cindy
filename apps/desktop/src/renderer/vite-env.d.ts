@@ -5816,6 +5816,9 @@ interface ElectronAPI {
       schedule: (
         input: import('../shared/localDbMaintenance').DbSlimmingScheduleInput,
       ) => Promise<import('../shared/localDbMaintenance').DbSlimmingScheduleResult>;
+      restartOutcome: (
+        attempt: string,
+      ) => Promise<import('../shared/localDbMaintenance').DbSlimmingRestartOutcomeResult>;
       getLastResult: () => Promise<import('../shared/localDbMaintenance').DbSlimmingResult | null>;
       openLastBackupDirectory: () => Promise<{ opened: boolean }>;
       getStartupProgress: () => Promise<

@@ -1060,11 +1060,11 @@ describe('private topic input admission', () => {
   it.each(['local', 'remote', 'during preparation', 'valid anchor'] as const)('admits input only while the open topic anchor is visible (%s)', async mode => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER, list_message_count INTEGER);
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
       CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, agent_meta TEXT, created_at INTEGER);
-      INSERT INTO sessions VALUES ('chat', 'bot', 'active', NULL, NULL), ('topic', 'bot', 'active', NULL, NULL);
+      INSERT INTO sessions (id, source, status, remote_host_id, cleared_at) VALUES ('chat', 'bot', 'active', NULL, NULL), ('topic', 'bot', 'active', NULL, NULL);
       INSERT INTO bot_profiles VALUES ('bot', 'active', 'chat');
       INSERT INTO bot_session_links VALUES ('chat', 'bot', 'canonical', NULL, NULL), ('topic', 'bot', 'thread', 'dm-thread:chat:anchor', NULL);
       INSERT INTO messages VALUES ('chat', 'anchor', 'assistant', NULL, NULL, 1);
@@ -1208,7 +1208,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
     setCurrentDbClient({
@@ -1297,7 +1297,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
     setCurrentDbClient({
@@ -6804,10 +6804,10 @@ describe('AgentInputCoordinator send transaction', () => {
       const next = new Database(':memory:');
       const initialise = (sqlite: Database.Database) => {
         sqlite.exec(`
-          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER, list_message_count INTEGER);
           CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
             tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER);
-          INSERT INTO sessions VALUES ('oversized-notice', 'active', NULL), ('other-task', 'active', NULL);
+          INSERT INTO sessions (id, status, cleared_at) VALUES ('oversized-notice', 'active', NULL), ('other-task', 'active', NULL);
           INSERT INTO messages VALUES ('old-row', 'oversized-notice', 'original', 'user', '"first input"',
             NULL, '{"sourceDevice":{"platform":"ios"}}', NULL, NULL, 100);
           INSERT INTO messages VALUES ('other-row', 'other-task', 'original', 'user', '"other prompt"',
@@ -20829,7 +20829,7 @@ describe('Orca report durable recovery', () => {
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
     setCurrentDbClient(db, 'report-admission-test');

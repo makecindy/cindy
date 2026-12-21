@@ -243,7 +243,7 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
         method: options.method, body: options.body,
         baseUrl: () => { assertCurrent(); return deps.endpoint(); },
         beforeDispatch: assertCurrent,
-        authAdmission: () => !deps.isProfileHeld() && deps.ownerScopeKey() === identity,
+        authAdmission: () => !deps.isProfileHeld() && deps.ownerScopeKey() === identity && options.isCurrent(),
         timeoutMs: 1500, transientGatewayRetries: 1, cache: 'no-store', logLabel: '/api/device-link/provider-shares',
         redactErrorDetails: true, allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES,
       });

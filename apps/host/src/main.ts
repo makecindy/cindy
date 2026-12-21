@@ -385,6 +385,9 @@ import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspac
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
+import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
+import { createHostPluginCindySearchPorts } from './assembly/plugin-cindy-search.js';
+import { createHostPluginCindyVideoPorts } from './assembly/plugin-cindy-videos.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
@@ -1621,6 +1624,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     publish: status => {
       eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status });
       listProviders.noteCredentialStatus(status);
+      plugins?.noteModelAccessChanged();
     },
     onKeyChanged: () => agentGraph?.gatewayRestart.schedule(),
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -1969,6 +1973,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
     oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,
       modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
+    cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess,
+      holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
+    cindyVideos: createHostPluginCindyVideoPorts({ modelAccess: () => modelAccess,
+      holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
+    cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
+      holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
@@ -3989,8 +3999,16 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
 });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const modelServices = createModelServices({ maintenance: wiredMaintenance, operation: modelOperation, modelAccess: () => modelAccess, pricing: usagePricing });
+const hostMemorySettings = assembleMakerMemorySettings({
+  taskWriteAdmission,
+  profileDir,
+  onChanged: publishMemorySettingsChanged,
+  getGraph: () => agentGraph,
+  getManager: () => makerMemory,
+});
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  hostMemorySettings: hostMemorySettings.memorySettings,
   llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
   registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
@@ -4015,7 +4033,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   hostProviderSettings, hostSessionStop, hostTaskSummary, hostWriteRefusal, inputQueue,
   peerInbox: () => hostPeerInbox?.inbox() ?? null,
   insertSessionMessage, interactionBroker, isHostCompanionModelVisible, layout, listProviders,
-  maintenanceBridge: maintenanceSupervision.bridge,
+  maintenanceBridge: maintenanceSupervision.bridge, databaseMaintenanceSupervision: maintenanceSupervision.databaseMaintenance,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
   messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
@@ -4089,13 +4107,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       getManager: () => makerMemory,
       profileHold: () => inputQueue.profileHoldReason(),
     },
-    ...assembleMakerMemorySettings({
-      taskWriteAdmission,
-      profileDir,
-      onChanged: publishMemorySettingsChanged,
-      getGraph: () => agentGraph,
-      getManager: () => makerMemory,
-    }),
+    ...hostMemorySettings,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {

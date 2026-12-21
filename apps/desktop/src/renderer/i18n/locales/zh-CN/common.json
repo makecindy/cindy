@@ -3545,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "无法选择备份目录，请重试",
         "dbSlimmingScanFailed": "无法扫描数据库，请重试",
         "dbSlimmingScheduleFailed": "无法安排数据库清理，请重新扫描后重试",
+        "dbSlimmingRestartRefused": "这次没能重启来清理数据库，数据没有改动，请稍后重试",
         "dbSlimmingBackupMissing": "没有找到最近一次清理备份",
         "dbSlimmingBackupOpenFailed": "无法打开清理备份位置，请重试",
         "dbSlimmingReportTasks": "将清理软删除任务 {{deleted}} 个、归档任务 {{archived}} 个",
@@ -23249,6 +23250,7 @@
       }
     },
     "deadline": {
+      "retention": "到期 7 天后自动清理此自动化和运行记录，保留关联任务。如有未读的失败记录，会暂缓清理。",
       "label": "截止时间",
       "clear": "清除",
       "hint": "留空不限制。时间按 {{timezone}} 显示；到期后不再自动运行，已开始的运行会继续完成。",

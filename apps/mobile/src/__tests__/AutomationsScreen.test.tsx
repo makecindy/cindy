@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import AutomationsScreen, { SYNCING_NOTICE_DELAY_MS } from '@/scheduler/AutomationsScreen';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
-import { clearAutomationsMemoryCache } from '@/scheduler/useAutomationsData';
+import { clearAutomationsMemoryCache, MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
 
 const foreground = vi.hoisted(() => ({
   state: 'active',
@@ -881,6 +881,55 @@ describe('AutomationsScreen', () => {
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:list-runs', ['sched-pr', 40]);
     expect(container.querySelector('[data-testid="automations.run.run-22"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.detail.loadMoreRuns"]')).toBeNull();
+  });
+
+  it.each([
+    { total: MAX_RUNS_LIMIT, capped: true },
+    { total: 60, capped: false },
+  ])('explains a run history that stopped at the cap only once no more runs can load ($total runs on the computer)', async ({ total, capped }) => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[] = []) => {
+      if (channel === 'maker:schedule:list') {
+        return [{
+          id: 'sched-cap', name: 'Hourly sync', prompt: 'Sync', kind: 'cron', cronExpr: '0 * * * *',
+          timezone: 'Asia/Shanghai', recurring: true, status: 'active',
+        }];
+      }
+      if (channel === 'maker:schedule:list-runs') {
+        const limit = Number(args[1] ?? 15);
+        return Array.from({ length: Math.min(limit, total) }, (_, i) => ({
+          id: `run-${i + 1}`, scheduleId: 'sched-cap', status: 'skipped', firedAt: 100_000 - i,
+        }));
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    const byId = (id: string) => container.querySelector<HTMLElement>(`[data-testid="automations.${id}"]`);
+    await act(async () => byId('row.sched-cap')!.click());
+    await flush();
+
+    const capText = () => byId('detail.runsCapped')?.textContent ?? null;
+    expect(capText()).toBeNull();
+    let loads = 0;
+    while (byId('detail.loadMoreRuns') && loads < 10) {
+      expect(capText()).toBeNull();
+      loads += 1;
+      await act(async () => byId('detail.loadMoreRuns')!.click());
+      await flush();
+    }
+    expect(loads).toBeGreaterThan(0);
+    expect(byId('detail.loadMoreRuns')).toBeNull();
+    expect(capText()).toBe(capped ? `automations.detail.runsCapped:{"count":${MAX_RUNS_LIMIT}}` : null);
+    const lastRun = byId(`run.run-${Math.min(total, MAX_RUNS_LIMIT)}`)!;
+    expect(lastRun).not.toBeNull();
+    if (capped) {
+      expect(lastRun.compareDocumentPosition(byId('detail.runsCapped')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   it('renders fast computer items immediately while a slow peer is still syncing, delays the syncing banner to prevent flicker, and retries only failed computers', async () => {

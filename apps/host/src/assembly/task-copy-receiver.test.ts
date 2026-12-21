@@ -13,7 +13,9 @@ import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../../d
 import { buildPlainFile } from '../../../desktop/src/main/session-share/xdtshareCrypto.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
 import { createRecoveryArchive } from '../../../desktop/src/main/worktree/recoveryArchiveIO.js';
-import { taskCopyHost as fixture } from '../test-support/taskCopyHost.js';
+import { createArrivalQueue } from '../test-support/taskArrivalQueue.js';
+import { taskCopyHost as fixture, type TaskCopyHostOptions } from '../test-support/taskCopyHost.js';
+import { until } from '../test-support/taskCopyLive.js';
 import { captureTaskCopyReceiver } from './task-copy-receiver.js';
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -72,8 +74,8 @@ async function material(f: Fixture, options: { media?: number; peer?: string } =
   return { files, workspace, upload };
 }
 
-async function incomingCopy(t: TestContext) {
-  const f = await fixture(t);
+async function incomingCopy(t: TestContext, options: TaskCopyHostOptions = {}) {
+  const f = await fixture(t, {}, options);
   const endpoint = target(f);
   const { files, workspace, upload } = await material(f);
   const receive = { ...endpoint.request, action: 'receive', targetProject: null, files };
@@ -98,7 +100,8 @@ test('Host receiver offers plain ACP copies only and refuses other requests befo
   assert.deepEqual(await invoke({ action: 'caps' }),
     { supported: true, deviceId: 'self', projects: [], agents: ['acp'], acpProviders: [f.providerId] });
   const resources = { transferBytes: 1, unpackedBytes: 1, contextBytes: 1, manifestBytes: 1, repositoryBytes: 0, entries: 1 };
-  assert.deepEqual(await invoke({ action: 'preflight', targetProject: null, resources }), { supported: true, deviceId: 'self' });
+  assert.deepEqual(await invoke({ action: 'preflight', targetProject: null, resources }),
+    { supported: true, deviceId: 'self', peerCopy: 1, peerMove: 1 });
   await assert.rejects(invoke({ action: 'preflight', targetProject: null, resources: { ...resources, repositoryBytes: 1 } }), /MIGRATION_UNSUPPORTED/);
   await assert.rejects(invoke({ action: 'preflight', targetProject: f.root, resources }), /MIGRATION_UNSUPPORTED/);
   await assert.rejects(invoke({ action: 'preflight', targetProject: null, resources: { ...resources, transcriptBytes: 1 } }), /MIGRATION_UNSUPPORTED/);
@@ -129,6 +132,18 @@ test('Host receiver imports a peer-bound encrypted workspace and SQLite session 
   assert.deepEqual(await f.leftovers(), [record.workingDir].map(dir => path.basename(dir)));
 });
 
+test('Host receiver refuses a copy that does not fit its memory budget before any journal, project or SQLite write, and imports it once it fits', async t => {
+  const f = await incomingCopy(t);
+  const resources = { transferBytes: 4096, unpackedBytes: 4096, contextBytes: 2048, manifestBytes: 2048, repositoryBytes: 0, entries: 1 };
+  f.pinMemory(1024);
+  await assert.rejects(f.invoke({ action: 'preflight', targetProject: null, resources }), /MIGRATION_NO_MEMORY/);
+  await assert.rejects(f.invoke(f.receive), /MIGRATION_NO_MEMORY/);
+  assert.deepEqual([f.count(), f.journal.readIncoming(f.request.id), await f.leftovers()], [0, null, []]);
+  f.pinMemory(1024 ** 3);
+  assert.equal((await f.invoke(f.receive)).stage, 'active');
+  assert.equal(f.count(), 1);
+});
+
 test('Host receiver refuses unsupported copy content before any journal, project or SQLite write', async t => {
   const f = await incomingCopy(t);
   const changed = (files: Partial<typeof f.files> & Record<string, unknown>) => ({ ...f.receive, files: { ...f.files, ...files } });
@@ -138,8 +153,10 @@ test('Host receiver refuses unsupported copy content before any journal, project
   assert.deepEqual(await fs.readdir(f.journal.root).catch(() => []), []);
   const foreign = await f.upload(Buffer.from(JSON.stringify(f.workspace)), 'other');
   await assert.rejects(f.invoke(changed({ manifest: foreign })));
-  const moved = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: { autoContinue: false } })));
-  await assert.rejects(f.invoke(changed({ manifest: moved })), /MIGRATION_INVALID_MANIFEST/);
+  const moved = async (move: unknown) => changed({ manifest: await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move }))) });
+  await assert.rejects(f.invoke(await moved({ autoContinue: 'yes' })), /MIGRATION_INVALID_MANIFEST/);
+  await assert.rejects(f.invoke(await moved({ autoContinue: false, sourceWorkingDir: '/elsewhere', prefs: {} })), /MIGRATION_UNSUPPORTED/);
+  await assert.rejects(f.invoke(await moved({ autoContinue: true })), /MIGRATION_UNSUPPORTED/);
   const escaped = structuredClone(f.workspace);
   (escaped.archive.files as Record<string, unknown>)['../outside'] = (escaped.archive.files as Record<string, unknown>)['note.md'];
   await assert.rejects(f.invoke(changed({ manifest: await f.upload(Buffer.from(JSON.stringify(escaped))) })), /MIGRATION_INVALID_MANIFEST/);
@@ -156,6 +173,68 @@ test('Host receiver refuses unsupported copy content before any journal, project
   f.harness.availability.state = 'available';
   assert.equal((await f.invoke(f.receive)).stage, 'cancelled');
   assert.equal(f.count(), 0);
+});
+
+test('Host receiver imports a move without auto-continue with its arrival divider and reports it as a move', async t => {
+  const f = await incomingCopy(t);
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: { autoContinue: false } })));
+  const result = await f.invoke({ ...f.receive, files: { ...f.files, manifest } });
+  assert.equal(result.stage, 'active');
+  assert.deepEqual(result.handoff, { id: f.request.id, sourceDeviceId: 'peer', sourceSessionId: 'original', digest: result.handoff?.digest, move: true });
+  assert.deepEqual(await f.invoke(f.status), result);
+  const record = f.journal.readIncoming(f.request.id)!;
+  assert.deepEqual(record.move, { autoContinue: false, divided: true });
+  assert.deepEqual(f.raw.prepare('SELECT id, role, agent_meta AS meta FROM messages WHERE client_id = ?').all('task-move:' + f.request.id + ':in'),
+    [{ id: record.copyProof!.dividerId, role: 'assistant', meta: JSON.stringify({ taskMove: { direction: 'in', from: '', to: '' } }) }]);
+  assert.equal(f.count(), 1);
+});
+
+test('Host receiver delivers a journaled arrival continuation exactly once after its input queue restarts', async t => {
+  const sent: string[] = [];
+  let restart!: () => Promise<void>;
+  let live!: ReturnType<typeof createArrivalQueue>;
+  const f = await incomingCopy(t, { queue: (raw, lease) => {
+    const start = () => createArrivalQueue(raw, sent, { profile: lease.profile, current: () => lease });
+    live = start();
+    restart = async () => { await live.dispose(); live = start(); };
+    t.after(() => live.dispose());
+    return new Proxy({}, { get: (_, key) => {
+      const value = Reflect.get(live, key);
+      return typeof value === 'function' ? value.bind(live) : value;
+    } });
+  } });
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: { autoContinue: true } })));
+  assert.equal((await f.invoke({ ...f.receive, files: { ...f.files, manifest } })).stage, 'active');
+  const record = f.journal.readIncoming(f.request.id)!;
+  const modes = f.raw.prepare('SELECT permission_mode AS permissionMode, plan_mode_enabled AS planMode FROM sessions WHERE id = ?');
+  assert.deepEqual(modes.get(f.request.id), { permissionMode: 'ask', planMode: 0 });
+  f.raw.prepare("UPDATE sessions SET permission_mode = 'acceptEdits', plan_mode_enabled = 1 WHERE id = ?").run(f.request.id);
+  const busy = await live.maker.createSession({ id: f.request.id, agentKind: 'acp', workingDir: record.workingDir });
+  busy.running = true;
+  const enqueue = live.enqueue;
+  live.enqueue = (async (...args: Parameters<typeof enqueue>) => {
+    await enqueue(...args);
+    throw new Error('synthetic crash after the continuation was queued');
+  }) as typeof enqueue;
+  await assert.rejects(f.invoke(f.status), /synthetic crash/);
+  const clientId = 'task-move-continue:' + f.request.id;
+  const queued = f.journal.readIncoming(f.request.id)!;
+  assert.deepEqual([queued.move, sent], [{ autoContinue: true, divided: true }, []]);
+  assert.match(queued.copyProof?.prompt ?? '', /moved from another computer to this computer/);
+  assert.match(String((f.raw.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get(f.request.id) as { payload: string }).payload), new RegExp(clientId));
+  await restart();
+  const settled = await f.invoke(f.status);
+  assert.deepEqual(settled.handoff, {
+    id: f.request.id, sourceDeviceId: 'peer', sourceSessionId: 'original', digest: settled.handoff?.digest, move: true, continuation: 'accepted',
+  });
+  await until(() => sent.length > 0, 'restored continuation dispatch');
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].includes(queued.copyProof!.prompt!));
+  const { permissionMode, planMode } = live.maker.sessions.get(f.request.id)!.options;
+  assert.deepEqual({ permissionMode, planMode }, { permissionMode: 'acceptEdits', planMode: true });
+  assert.deepEqual(await f.invoke(f.status), settled);
+  assert.deepEqual(f.raw.prepare("SELECT role FROM messages WHERE client_id = ?").all(clientId), [{ role: 'user' }]);
+  assert.equal(sent.length, 1);
 });
 
 for (const [event, recoveries] of [
