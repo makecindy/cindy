@@ -11,7 +11,9 @@ type Check = () => void;
 type Receipt = Extract<RemoteAgentRequest, { op: 'direct-usage' }>;
 type Forget = Extract<RemoteAgentRequest, { op: 'forget' }>;
 type Guard = { check: Check; signal: AbortSignal };
-type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet'>;
+type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet'> & {
+  settleRegistration?(saved: boolean): void;
+};
 
 export interface ShareDirectJournalScope {
   ownerScope: string;
@@ -170,22 +172,26 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
       const last = rows(store).filter(row => sameTask(row, task)).at(-1);
       if (!last || !committed(store, last) || !allowed(last, store)) return null;
       const peer = providerShareGuestPeer(last.shareId, last.memberId, last.guestDeviceId);
-      return { last, peer, guest: lifecycle.captureExecutionGuest(peer) };
+      return { last, guest: lifecycle.captureExecutionGuest(peer) };
     }));
     guard.current();
     if (!result) return null;
-    const { guest, last, peer } = result;
+    const { guest, last } = result;
+    const store = scope.openUsage(() => { throw new Error('Read-only direct restore'); });
+    const latest = rows(store).filter(row => sameTask(row, task)).at(-1);
+    if (!latest || !sameRoute(latest, last) || latest.memberJoinedAt !== last.memberJoinedAt ||
+        !committed(store, latest) || !allowed(latest, store)) return null;
     guest.assertCurrent();
-    requireCurrent(scope.executorAllowed(last.executorDeviceId) && scope.targetAllowed(last) &&
-      access.modelAllowed?.(peer, last.providerId, last.model));
-    return last;
+    guard.current();
+    return latest;
   }
 
-  async function revoke(group: Route[], initial: Route, guard: ReturnType<typeof capture>) {
+  async function revoke(group: Route[], initial: Route, guard: ReturnType<typeof capture>, previous?: Route) {
     const sibling = await transaction(guard, async store => {
       requireCurrent(lifecycle.complete());
       return rows(store).some(other => directPairKey(other) === directPairKey(initial) &&
-        !sameTask(other, initial) && committed(store, other) && allowed(other, store));
+        (!sameTask(other, initial) || (previous && sameRoute(other, previous))) &&
+        committed(store, other) && allowed(other, store));
     });
     const results = await Promise.allSettled([
       (async () => {
@@ -219,32 +225,50 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     const pin = { ...guard, check };
     check();
     const lease = await transport.renew(previous, pin);
-    check();
-    requireCurrent(lease.generation && lease.generation !== previous.generation &&
-      lease.generation !== provisional.generation && lease.expiresAt > Date.now());
     const next: Route = {
       ...previous, generation: lease.generation, expiresAt: lease.expiresAt,
       linkedShareAgentNet: lease.linkedShareAgentNet, createdAt: undefined, committedAt: undefined,
     };
-    if (next.standbyLimit !== scope.standbyLimit(next)) {
-      requireCurrent(!next.standbyOnly);
-      delete next.standbyLimit;
+    const fresh = lease.generation && lease.generation !== previous.generation &&
+      lease.generation !== provisional.generation;
+    let registered = false;
+    let epoch: number;
+    try {
+      check();
+      requireCurrent(fresh && Number.isFinite(next.expiresAt) && next.expiresAt > Date.now());
+      if (next.standbyLimit !== scope.standbyLimit(next)) {
+        requireCurrent(!next.standbyOnly);
+        delete next.standbyLimit;
+      }
+      epoch = await transaction(pin, async store => {
+        const task = rows(store).filter(r => sameTask(r, next));
+        requireCurrent(task.at(-1)?.generation === provisional.generation &&
+          task.some(r => sameRoute(r, previous)) && allowed(previous, store) && allowed(next, store));
+        const cleanupEpoch = await store.registerDirectReceiptRoute(next);
+        registered = true;
+        return cleanupEpoch;
+      });
+    } catch (error) {
+      if (lease.settleRegistration) lease.settleRegistration(registered);
+      else if (!registered && fresh) await revoke([], next, guard, previous);
+      throw error;
     }
+    lease.settleRegistration?.(true);
+    const admit = () => {
+      check();
+      requireCurrent(next.expiresAt > Date.now() && scope.targetAllowed(next) &&
+        (next.standbyLimit === undefined || next.standbyLimit === scope.standbyLimit(next)));
+    };
+    const grantGuard = { ...guard, check: admit };
     let sent = false;
     let committing = false;
     try {
-      const epoch = await transaction(pin, async store => {
-        const task = rows(store).filter(r => sameTask(r, next));
-        requireCurrent(task.at(-1)?.generation === provisional.generation &&
-          task.some(r => sameRoute(r, previous)) && allowed(previous, store));
-        return store.registerDirectReceiptRoute(next);
-      });
-      check();
+      admit();
       sent = true;
-      await transport.grant(next, epoch, pin);
-      check();
+      await transport.grant(next, epoch, grantGuard);
+      admit();
       committing = true;
-      await transaction(pin, async store => {
+      await transaction(grantGuard, async store => {
         const task = rows(store).filter(r => sameTask(r, next));
         requireCurrent(task.at(-1)?.generation === next.generation && allowed(next, store));
         await store.commitDirectReceiptRoute(next);
@@ -254,7 +278,7 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
       guard.check();
       if (committing && await transaction(guard, async store =>
         rows(store).some(r => sameRoute(r, next) && r.committedAt !== undefined))) throw error;
-      await revoke(sent ? [next] : [], next, guard);
+      await revoke(sent ? [next] : [], next, guard, previous);
       await transaction(guard, async store => store.markDirectReceiptRouteRevoked(next));
       throw error;
     }
@@ -268,9 +292,11 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
       const group = active.filter(r => sameExecutor(r, initial));
       const last = group.at(-1);
       if (!last || !sameRoute(last, initial)) return null;
-      const latest = active.filter(r => sameTask(r, last)).at(-1);
+      const task = active.filter(r => sameTask(r, last));
+      const latest = task.at(-1);
       const previous = group.filter(r => committed(store, r) && allowed(r, store)).at(-1);
-      const retained = latest === last || (latest?.committedAt === undefined && !last.standbyOnly);
+      const retained = latest === last || (latest?.committedAt === undefined &&
+        task.filter(row => row.committedAt !== undefined).at(-1) === last);
       return { group, current: retained && committed(store, last) && allowed(last, store),
         repair: latest === last && last.committedAt === undefined && previous };
     });

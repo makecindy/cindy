@@ -387,8 +387,8 @@ for (const cause of ['write', 'reply', 'after commit'] as const) {
       assert.ok(!f.calls.includes('revoke-' + issued));
       assert.ok(!f.calls.includes('pair'));
     } else {
-      assert.ok(f.calls.includes('revoke-' + issued));
-      assert.ok(f.calls.includes('pair'));
+      assert.deepEqual(f.calls, ['revoke-' + previous.generation, 'revoke-' + issued]);
+      assert.ok(f.active().some(row => row.generation === f.route.generation && row.committedAt !== undefined));
       assert.ok(f.active().every(row => row.generation !== issued));
     }
   });
@@ -491,4 +491,236 @@ test('pending cleanup cannot be sent after the roster changes before dispatch', 
   };
   await assert.rejects(f.membership.forgetDirect(target, () => { assert.ok(current); }, f.controller.signal));
   assert.deepEqual(f.calls, []);
+});
+
+for (const reason of ['guest', 'executor', 'target', 'model', 'standby'] as const) {
+  test('compensates an issued generation before registration after a change of ' + reason, async t => {
+    const f = await fixture(t);
+    const route = reason === 'standby' ? { ...f.route, standbyOnly: true as const, standbyLimit: 2 } : f.route;
+    await f.save(route);
+    const provisional = { ...route, generation: randomUUID() };
+    await f.save(provisional, false);
+    const issued = randomUUID();
+    const pairs: string[] = [];
+    f.scope.transport.renew = async () => {
+      if (reason === 'guest') {
+        f.state.guest++;
+        f.scope.access.guestAccess = () => null;
+      }
+      if (reason === 'executor') f.state.executor = false;
+      if (reason === 'target') f.state.allowed = false;
+      if (reason === 'model') f.scope.access.modelAllowed = () => false;
+      if (reason === 'standby') f.scope.standbyLimit = () => 1;
+      return { generation: issued, expiresAt: Date.now() + 60_000 };
+    };
+    f.scope.transport.revokePair = async row => { pairs.push(row.generation); };
+    await assert.rejects(f.journal.reconcile());
+    assert.deepEqual(pairs, [issued]);
+    assert.deepEqual(f.calls, ['revoke-' + provisional.generation]);
+    assert.ok(!f.active().some(row => row.generation === issued));
+  });
+}
+
+test('failed renewal leaves a committed generation on the same pair authorized', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const provisional = { ...f.route, generation: randomUUID() };
+  await f.save(provisional, false);
+  const issued = randomUUID();
+  f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+  f.scope.transport.grant = async () => { throw new Error('offline'); };
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.calls, ['revoke-' + provisional.generation, 'revoke-' + issued]);
+  assert.ok(f.active().some(row => row.generation === f.route.generation && row.committedAt !== undefined));
+});
+
+test('a provisional replacement on a second device keeps the committed standby available', async t => {
+  const f = await fixture(t);
+  const standby = { ...f.route, standbyOnly: true as const, standbyLimit: 2 };
+  await f.save(standby);
+  const replacement = { ...standby, generation: randomUUID(), executorDeviceId: 'second' };
+  await f.save(replacement, false);
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['revoke-' + replacement.generation, 'pair']);
+  assert.equal((await f.journal.restore(standby))?.generation, standby.generation);
+});
+
+for (const reason of ['cleanup', 'revocation', 'handoff', 'limit', 'expiry', 'membership'] as const) {
+  test('restore refuses a stale ledger snapshot after ' + reason, async t => {
+    const f = await fixture(t);
+    const route = reason === 'limit' ? { ...f.route, standbyOnly: true as const, standbyLimit: 2 } : f.route;
+    await f.save(route);
+    let changed = false;
+    f.scope.withWriter = async work => {
+      await work(() => {});
+      if (changed) return;
+      changed = true;
+      if (reason === 'cleanup') await f.open().enqueueDirectCleanup(route.ownerScope, () => true);
+      if (reason === 'revocation') await f.open().markDirectReceiptRouteRevoked(route);
+      if (reason === 'handoff') await f.save({ ...route, generation: randomUUID(), executorDeviceId: 'other' });
+      if (reason === 'limit') f.scope.standbyLimit = () => 1;
+      if (reason === 'expiry') t.mock.method(Date, 'now', () => route.expiresAt);
+      if (reason === 'membership') {
+        await f.open().reconcileMemberGenerations(route.ownerScope, route.ownerDeviceId, [{
+          shareId: route.shareId, members: [{ memberId: route.memberId, joinedAt: 'rejoined' }],
+        }]);
+      }
+    };
+    assert.equal(await f.journal.restore(route), null);
+  });
+}
+
+for (const phase of ['writer', 'owner', 'policy'] as const) {
+  test('returns the unregistered cleanup to the original issuer after losing ' + phase, async t => {
+    const f = await fixture(t);
+    await f.save(f.route);
+    const provisional = { ...f.route, generation: randomUUID() };
+    await f.save(provisional, false);
+    const settled: boolean[] = [];
+    f.scope.transport.renew = async () => {
+      f.state[phase]++;
+      return { generation: randomUUID(), expiresAt: Date.now() + 60_000,
+        settleRegistration(saved: boolean) { settled.push(saved); } };
+    };
+    await assert.rejects(f.journal.reconcile());
+    assert.deepEqual(settled, [false]);
+    assert.deepEqual(f.calls, ['revoke-' + provisional.generation]);
+  });
+}
+
+test('registered recovery transfers cleanup to the ledger before grant', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.save({ ...f.route, generation: randomUUID() }, false);
+  const issued = randomUUID();
+  const settled: boolean[] = [];
+  f.scope.transport.renew = async () => ({
+    generation: issued, expiresAt: Date.now() + 60_000,
+    settleRegistration(saved: boolean) {
+      assert.ok(f.active().some(row => row.generation === issued && row.committedAt === undefined));
+      settled.push(saved);
+    },
+  });
+  f.scope.transport.grant = async () => { assert.deepEqual(settled, [true]); };
+  await f.journal.reconcile();
+  assert.deepEqual(settled, [true]);
+  assert.equal((await f.journal.restore(f.route))?.generation, issued);
+});
+
+test('a completed standby replacement retires the previous pairing', async t => {
+  const f = await fixture(t);
+  const first = { ...f.route, standbyOnly: true as const, standbyLimit: 2 };
+  const next = { ...first, generation: randomUUID(), executorDeviceId: 'second' };
+  await f.save(first);
+  await f.save(next);
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['revoke-' + first.generation, 'pair']);
+  assert.equal((await f.journal.restore(first))?.generation, next.generation);
+});
+
+test('an ineligible standby is retired even with a pending handoff', async t => {
+  const f = await fixture(t);
+  const first = { ...f.route, standbyOnly: true as const, standbyLimit: 2 };
+  await f.save(first);
+  await f.save({ ...first, generation: randomUUID(), executorDeviceId: 'second' }, false);
+  f.scope.standbyLimit = () => 1;
+  await f.journal.reconcile();
+  assert.deepEqual(f.active(), []);
+  assert.equal(f.calls.filter(c => c === 'pair').length, 2);
+});
+
+test('failed recovery still revokes the issued pair when the original route loses access', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const provisional = { ...f.route, generation: randomUUID() };
+  await f.save(provisional, false);
+  const issued = randomUUID();
+  const pairs: string[] = [];
+  f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+  f.scope.transport.revokePair = async row => { pairs.push(row.generation); };
+  f.scope.transport.grant = async () => { f.state.allowed = false; };
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(pairs, [issued]);
+  assert.deepEqual(f.calls, ['revoke-' + provisional.generation, 'revoke-' + issued]);
+});
+
+test('recovery protects a different session even if the original session lost its target', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const sibling = { ...f.route, sessionId: 'sibling', generation: randomUUID() };
+  await f.save(sibling);
+  const provisional = { ...f.route, generation: randomUUID() };
+  await f.save(provisional, false);
+  const issued = randomUUID();
+  f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+  f.scope.transport.grant = async () => {
+    f.scope.targetAllowed = row => row.sessionId === sibling.sessionId;
+  };
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.calls, ['revoke-' + provisional.generation, 'revoke-' + issued]);
+  assert.equal((await f.journal.restore(sibling))?.generation, sibling.generation);
+});
+
+test('an unfinished third handoff keeps only the most recently committed standby', async t => {
+  const f = await fixture(t);
+  const first = { ...f.route, standbyOnly: true as const, standbyLimit: 2 };
+  const second = { ...first, generation: randomUUID(), executorDeviceId: 'second' };
+  await f.save(first);
+  await f.save(second);
+  await f.save({ ...first, generation: randomUUID(), executorDeviceId: 'third' }, false);
+  await f.journal.reconcile();
+  assert.deepEqual(f.active().map(row => row.generation), [second.generation]);
+  assert.equal(f.calls.filter(c => c === 'pair').length, 2);
+});
+
+test('the provisional generation may not be used as the renewed grant', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const pending = { ...f.route, generation: randomUUID() };
+  await f.save(pending, false);
+  f.scope.transport.renew = async () => pending;
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.calls, ['revoke-' + pending.generation]);
+  assert.equal(f.active().length, 2);
+});
+
+for (const phase of ['owner', 'policy', 'writer'] as const) {
+  test('the ledger keeps cleanup if registration was durable before losing ' + phase, async t => {
+    const f = await fixture(t);
+    await f.save(f.route);
+    await f.save({ ...f.route, generation: randomUUID() }, false);
+    const issued = randomUUID();
+    const settled: boolean[] = [];
+    f.scope.transport.renew = async () => {
+      f.scope.withWriter = async work => {
+        await work(() => {});
+        f.state[phase]++;
+      };
+      return { generation: issued, expiresAt: Date.now() + 60_000,
+        settleRegistration(saved: boolean) { settled.push(saved); } };
+    };
+    await assert.rejects(f.journal.reconcile());
+    assert.ok(f.active().some(row => row.generation === issued && row.committedAt === undefined));
+    assert.deepEqual(settled, [true]);
+    assert.ok(!f.calls.some(call => call.startsWith('grant-')));
+  });
+}
+
+test('renewed standby is checked again after registering and before sending', async t => {
+  const f = await fixture(t);
+  const standby = { ...f.route, standbyOnly: true as const, standbyLimit: 2 };
+  await f.save(standby);
+  await f.save({ ...standby, generation: randomUUID() }, false);
+  const issued = randomUUID();
+  f.scope.transport.renew = async () => {
+    f.scope.withWriter = async work => {
+      await work(() => {});
+      f.scope.standbyLimit = () => 1;
+    };
+    return { generation: issued, expiresAt: Date.now() + 60_000 };
+  };
+  await assert.rejects(f.journal.reconcile());
+  assert.ok(!f.calls.some(call => call.startsWith('grant-')));
+  assert.ok(f.calls.includes('pair'));
+  assert.ok(!f.active().some(row => row.generation === issued));
 });
