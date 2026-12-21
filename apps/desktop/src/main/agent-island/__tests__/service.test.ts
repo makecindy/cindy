@@ -1301,6 +1301,7 @@ describe('AgentIslandService native publishing', () => {
       remoteHostId: 'ssh-a',
     });
     service.handleUserPrompt({ sessionId: 'ssh', workingDir: '/one/repo', remoteHostId: 'ssh-a' }, 'build');
+    service.handleSessionMetadataPatch('ssh', { title: 'Early update', workingDir: '/one/repo' });
     expect(service.getLocalTaskOverview()).toEqual([]);
     await Promise.resolve();
     service.handleUserPrompt({ sessionId: 'local', workingDir: '/one/repo' }, 'build');
@@ -1309,6 +1310,29 @@ describe('AgentIslandService native publishing', () => {
     expect(service.getForegroundTaskActivity().runningCount).toBe(2);
     service.handleSessionMetadataPatch('ssh', { workingDir: '/one/repo' });
     expect(service.getLocalTaskOverview().map(row => row.sessionId)).toEqual(['local']);
+  });
+
+  it('hides previous completions from the island and phone except explicit notifications', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    service.setEnabled(false);
+    const complete = (sessionId: string, notify: boolean) => {
+      const meta = { sessionId, workingDir: '/repo' };
+      service.handleUserPrompt(meta, 'build');
+      service.handleAgentEvent(meta, {
+        type: 'done', source: 'codex', data: { result: 'done' },
+        ...(notify ? { agentMeta: { turnInboxPolicy: 'notify' as const } } : {}),
+      });
+    };
+    complete('previous', false);
+    expect(service.getForegroundTaskActivity().unreadCount).toBe(1);
+    mocks.readMutedProjects.mockReturnValue(['local:/repo']);
+    service.handleProjectMuteChanged();
+    expect(service.getForegroundTaskActivity().unreadCount).toBe(0);
+    complete('quiet', false);
+    expect(service.getLocalTaskOverview()).toEqual([]);
+    complete('explicit', true);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1, selected: { sessionId: 'explicit' } });
   });
 
   it('「消息免打扰」只把任务从岛面拿掉，侧栏活动快照照旧保留', async () => {

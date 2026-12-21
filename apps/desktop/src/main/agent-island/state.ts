@@ -844,17 +844,18 @@ export function applyAgentIslandEvent(
     session.permissionRequestId = null;
     session.permissionCanAllowForSession = false;
     session.detailSource = null;
-    completeAgentIslandSession(state, session, now, {
-      suppressAttention: options.suppressCompletionAttention === true,
-      preserveAttention: options.preserveCompletionAttention === true,
-    });
-    if (session.sourceDeviceId === null && !session.groupChat && session.phase === 'completed') {
+    if (session.sourceDeviceId === null && !session.groupChat
+      && (session.phase !== 'error' || session.completionAllowedAfterTerminalError)) {
       const policy = event.agentMeta?.turnInboxPolicy;
       state.turnInboxPolicies.delete(session.sessionId);
       if (policy === 'silent' || policy === 'notify') {
         state.turnInboxPolicies.set(session.sessionId, { policy, at: now });
       }
     }
+    completeAgentIslandSession(state, session, now, {
+      suppressAttention: options.suppressCompletionAttention === true,
+      preserveAttention: options.preserveCompletionAttention === true,
+    });
     return true;
   }
 
@@ -3118,7 +3119,9 @@ function isSessionDisplaySuppressed(
   options: { applySidebarVisibility?: boolean } = {},
 ): boolean {
   if (state.displaySuppressedSessionIds.has(session.sessionId)) return true;
-  if (session.projectMuted && session.phase === 'running') return true;
+  if (session.projectMuted && (session.phase === 'running' ||
+    (session.phase === 'completed' && (session.sourceDeviceId !== null ||
+      state.turnInboxPolicies.get(session.sessionId)?.policy !== 'notify')))) return true;
   if (options.applySidebarVisibility === false) return false;
   return isSessionSidebarHidden(state, session) && !isSidebarHiddenAllowedOnIsland(session);
 }

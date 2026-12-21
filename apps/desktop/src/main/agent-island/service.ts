@@ -1609,7 +1609,7 @@ export class AgentIslandService {
     if (!this.projectMutes) return;
     this.projectMutes = undefined;
     for (const [id, session] of this.state.sessions) {
-      if (session.sourceDeviceId === null && session.projectMuted && session.phase === 'running') {
+      if (session.sourceDeviceId === null && session.projectMuted && isAgentIslandSessionDisplaySuppressed(this.state, id)) {
         this.baselineSoundSessionIds.add(id);
       }
     }
@@ -1928,7 +1928,7 @@ export class AgentIslandService {
       projectDir: patch.projectDir !== undefined ? patch.projectDir : current.projectDir,
       workspaceKind: patch.workspaceKind !== undefined ? patch.workspaceKind : current.workspaceKind,
     };
-    this.commitMetadata(sessionId, next);
+    this.commitMetadata(sessionId, next, current.companion === undefined && !!this.state.sessions.get(sessionId)?.projectKey);
   }
 
   handleCompanionProfileChanged(botId: string): void {
@@ -1979,13 +1979,14 @@ export class AgentIslandService {
     );
   }
 
-  private commitMetadata(sessionId: string, meta: AgentIslandCachedMetadata): void {
+  private commitMetadata(sessionId: string, meta: AgentIslandCachedMetadata, preserveProjectKey = false): void {
     this.metadataCache.set(sessionId, meta);
     const { companion } = meta;
     const patched = patchAgentIslandMetadata(this.state, {
       sessionId,
-      projectKey: sessionHostProjectKey({ ...meta, companion: { taskProjectDir: meta.taskProjectDir } })
-        ?? (meta.workspaceKind === 'dialogue' ? null : undefined),
+      projectKey: preserveProjectKey ? undefined : sessionHostProjectKey({
+        ...meta, companion: { taskProjectDir: meta.taskProjectDir },
+      }),
       title: meta.title,
       workingDir: meta.workingDir,
       projectDir: meta.projectDir,
@@ -2013,7 +2014,9 @@ export class AgentIslandService {
     return {
       ...meta,
       ...membership,
-      projectKey: sessionHostProjectKey({ ...membership, companion: { taskProjectDir: cached?.taskProjectDir } }) ?? undefined,
+      projectKey: cached && cached.companion === undefined && this.state.sessions.get(meta.sessionId)?.projectKey
+        ? undefined
+        : sessionHostProjectKey({ ...membership, companion: { taskProjectDir: cached?.taskProjectDir } }) ?? undefined,
       title: cached?.title ?? null,
       ...(cached?.companion !== undefined ? { companion: cached.companion?.companion ?? null } : {}),
     };

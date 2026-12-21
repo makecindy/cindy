@@ -137,9 +137,11 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     expect(sync({ ...running, phase: 'error', attention: true }).events).toMatchObject([{ kind: 'error' }]);
     sync(running);
     expect(sync({ ...running, phase: 'completed', attention: true }).events).toEqual([]);
+    expect(buildAgentIslandDisplayState(state, 2000).sessions).toEqual([]);
     sync(running);
     expect(sync({ ...running, phase: 'completed', attention: true, turnInboxPolicy: 'notify' }).events)
       .toMatchObject([{ kind: 'done' }]);
+    expect(buildAgentIslandDisplayState(state, 2000).sessions).toMatchObject([{ phase: 'completed' }]);
   });
 
   it('carries project membership through the complete remote island projection', () => {

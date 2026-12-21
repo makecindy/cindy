@@ -79,7 +79,7 @@ export function buildAgentIslandRemoteSessionInputs(
       ...remoteActivityInput(activity),
       ...(projectMuted && activity.phase === 'running' ? { projectMuted: true } : {}),
       ...(projectMuted && activity.phase === 'completed' && activity.turnInboxPolicy !== 'notify'
-        ? { completionNotification: 'silent' as const }
+        ? { projectMuted: true, completionNotification: 'silent' as const }
         : {}),
     });
   }

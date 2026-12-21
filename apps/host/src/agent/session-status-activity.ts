@@ -37,6 +37,8 @@ import {
 } from '../../../desktop/src/main/agent-island/state.js';
 import { SessionActivityRelay } from '../../../desktop/src/main/agent-island/sessionActivityRelay.js';
 import { projectHostTaskActivity } from '../../../desktop/src/main/device-link/taskActivity.js';
+import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.js';
+import { resolveProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import {
   isSessionNotificationsMutedSync,
   noteSessionNotificationsMuted,
@@ -79,7 +81,12 @@ export interface HostSessionActivityTrackerPorts {
     source?: string | null;
   } | null>;
   manualUnreadStorageScope?: () => { userDataDir: string; ownerId: string } | null;
+  readMutedProjects?: () => readonly string[];
   readSessionMeta?: (sessionId: string) => Promise<{
+    projectDir?: string | null;
+    remoteHostId?: string | null;
+    workspaceKind?: string | null;
+    companion?: { taskProjectDir?: string | null } | null;
     title?: string | null;
     workingDir?: string | null;
     agentKind?: string | null;
@@ -96,7 +103,11 @@ export interface HostSessionActivityTrackerPorts {
 
 interface SessionMetaEntry {
   title?: string;
-  workingDir?: string;
+  workingDir?: string | null;
+  projectDir?: string | null;
+  remoteHostId?: string | null;
+  workspaceKind?: string | null;
+  companion?: { taskProjectDir?: string | null } | null;
   agentKind?: AgentIslandSessionMeta['agentKind'];
 }
 
@@ -159,6 +170,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const clearTimer = ports.clearTimer ?? ((timer) => clearTimeout(timer));
   const streamCoalesceMs = Math.max(0, ports.streamCoalesceMs ?? STREAM_PUBLISH_COALESCE_MS);
   const isSessionMuted = ports.isSessionMuted ?? isSessionNotificationsMutedSync;
+  let projectMutes: { mutedProjects: readonly string[]; platform: string } | undefined;
   const isOrcaWorker = ports.isOrcaWorker ?? isKnownOrcaWorkerSession;
   const state = createAgentIslandState();
   const relay = new SessionActivityRelay(ports.emit, {
@@ -170,7 +182,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   });
   const metaCache = new Map<string, SessionMetaEntry>();
   const hydratedSessions = new Set<string>();
-  const hydratingSessions = new Set<string>();
+  const hydratingSessions = new Map<string, Record<string, unknown>>();
   const stoppingSessions = new Set<string>();
   const stoppedSessions = new Map<string, number>();
   const archivedSessions = new Set<string>();
@@ -255,6 +267,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       sessionId,
       ...(cached?.title ? { title: cached.title } : {}),
       ...(cached?.workingDir ? { workingDir: cached.workingDir } : {}),
+      projectDir: cached?.projectDir,
+      workspaceKind: cached?.workspaceKind,
+      projectKey: cached ? sessionHostProjectKey(cached) : undefined,
       ...(cached?.agentKind ? { agentKind: cached.agentKind } : {}),
     };
   };
@@ -267,8 +282,16 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       next.title = patch.title.trim();
       changed = true;
     }
-    if (typeof patch.workingDir === 'string' && patch.workingDir.trim()) {
-      next.workingDir = patch.workingDir.trim();
+    for (const field of ['workingDir', 'projectDir', 'workspaceKind', 'remoteHostId'] as const) {
+      const value = patch[field];
+      if (typeof value !== 'string' && value !== null) continue;
+      next[field] = value;
+      changed = true;
+    }
+    const companion = patch.companion;
+    if (companion === null || (companion && typeof companion === 'object')) {
+      next.companion = companion && 'taskProjectDir' in companion && typeof companion.taskProjectDir === 'string'
+        ? { taskProjectDir: companion.taskProjectDir } : null;
       changed = true;
     }
     const agentKind = normalizeAgentKind(patch.agentKind);
@@ -282,24 +305,29 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
   const ensureSessionMetaHydrated = (sessionId: string) => {
     if (disposed || !ports.readSessionMeta) return;
-    if (metaCache.get(sessionId)?.title || hydratedSessions.has(sessionId) || hydratingSessions.has(sessionId)) return;
-    hydratingSessions.add(sessionId);
+    if ((hydratedSessions.has(sessionId) && metaCache.has(sessionId)) || hydratingSessions.has(sessionId)) return;
+    const pendingPatch: Record<string, unknown> = {};
+    hydratingSessions.set(sessionId, pendingPatch);
     void ports.readSessionMeta(sessionId).then((row) => {
+      if (disposed || hydratingSessions.get(sessionId) !== pendingPatch) return;
       hydratingSessions.delete(sessionId);
-      if (disposed) return;
       lruAdd(hydratedSessions, sessionId, MAX_HYDRATED_SESSIONS);
-      if (!row) return;
-      const updated = updateMetaCache(sessionId, row as Record<string, unknown>);
-      if (updated && state.sessions.has(sessionId)) {
-        if (patchAgentIslandMetadata(state, { sessionId, ...updated })) publishNow();
-      }
+      if (row) updateMetaCache(sessionId, { ...row, ...pendingPatch });
+      if (!state.sessions.has(sessionId)) return;
+      if (row) patchAgentIslandMetadata(state, hydrateMeta(sessionId));
+      publishNow();
     }).catch(() => {
+      if (hydratingSessions.get(sessionId) !== pendingPatch) return;
       hydratingSessions.delete(sessionId);
+      if (!disposed && state.sessions.has(sessionId)) publishNow();
     });
   };
 
   const syncDisplaySuppression = () => {
     for (const [sessionId, session] of state.sessions) {
+      projectMutes ??= { platform: process.platform, mutedProjects: ports.readMutedProjects?.() ?? [] };
+      session.projectMuted = (projectMutes.mutedProjects.length > 0 && hydratingSessions.has(sessionId))
+        || resolveProjectNotificationsMuted(projectMutes, session.projectKey);
       setAgentIslandSessionDisplaySuppressed(
         state,
         sessionId,
@@ -559,6 +587,12 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     handleEvent(event: Record<string, unknown>): void {
       if (disposed) return;
 
+      if (event.type === 'project_aliases_changed') {
+        projectMutes = undefined;
+        scheduleForegroundPublish();
+        return;
+      }
+
       if (event.type === 'schedule_event' && event.event && typeof event.event === 'object') {
         const scheduleEvent = event.event as SchedulerEvent;
         if (scheduleEvent.type === 'session-bound' && scheduleEvent.sessionId) {
@@ -746,6 +780,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           pendingAutoResumeErrors.delete(id);
           metaCache.delete(id);
           hydratedSessions.delete(id);
+          hydratingSessions.delete(id);
           const hadHold = silencedRelayHolds.release(id);
           clearSilencedRunForSession(id);
           sessionHadAttentionAtRunStart.delete(id);
@@ -768,9 +803,15 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           if (typeof source.notificationsMuted === 'boolean') {
             noteSessionNotificationsMuted(id, source.notificationsMuted);
           }
+          const pending = hydratingSessions.get(id);
+          if (pending) {
+            for (const key of ['title', 'workingDir', 'projectDir', 'remoteHostId', 'workspaceKind', 'companion', 'agentKind']) {
+              if (source[key] !== undefined) pending[key] = source[key];
+            }
+          }
           const updated = updateMetaCache(id, source);
           if (state.sessions.has(id)) {
-            const metaChanged = updated ? patchAgentIslandMetadata(state, { sessionId: id, ...updated }) : false;
+            const metaChanged = updated ? patchAgentIslandMetadata(state, hydrateMeta(id)) : false;
             if (metaChanged || typeof source.notificationsMuted === 'boolean') publishNow();
           }
         }
@@ -1037,6 +1078,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     },
 
     reset(): void {
+      projectMutes = undefined;
       if (foregroundTimer) {
         clearTimer(foregroundTimer);
         foregroundTimer = null;
