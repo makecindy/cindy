@@ -374,6 +374,12 @@ describe('ChatThreadPanel drag-and-drop attachments', () => {
           <ChatThreadPanel group={group} rootId="root-1" onClose={vi.fn()} />
         </Tooltip.Provider>,
       );
+      if (rootLoaded) {
+        await waitFor(() => expect(mocks.thread).toHaveBeenCalledOnce());
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
       const aside = container.querySelector('aside')!;
       const folder = makeDiskFile('project-dir', '', 0);
       const dataTransfer = makeFileTransfer([folder], { unclassified: true });
@@ -553,5 +559,73 @@ describe('ChatThreadPanel drag-and-drop attachments', () => {
     } finally {
       window.removeEventListener('drop', windowDropSpy);
     }
+  });
+
+  it('discards late classifyPath result and clears overlay when embedded tab becomes hidden (visible -> false)', async () => {
+    const group = makeGroup();
+    const root = group.messages[0]!;
+    mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false, following: true });
+    let resolveClassify!: (value: { kind: 'share' | 'directory' | 'other' }) => void;
+    mocks.classifyPath.mockImplementation(
+      () => new Promise((resolve) => {
+        resolveClassify = resolve;
+      }),
+    );
+
+    const view = render(
+      <Tooltip.Provider>
+        <ChatThreadPanel group={group} rootId="root-1" embedded visible onClose={vi.fn()} />
+      </Tooltip.Provider>,
+    );
+    await screen.findByRole('textbox');
+    const aside = view.container.querySelector('aside')!;
+
+    const dir = makeDiskFile('late-folder', '', 0);
+    const dataTransfer = makeFileTransfer([dir], { unclassified: true });
+    fireEvent.dragEnter(aside, { dataTransfer });
+    expect(screen.getByTestId('bot-group-thread-drop-overlay')).toBeTruthy();
+
+    fireEvent.drop(aside, { dataTransfer });
+    fireEvent.dragEnter(aside, { dataTransfer });
+    expect(screen.getByTestId('bot-group-thread-drop-overlay')).toBeTruthy();
+
+    view.rerender(
+      <Tooltip.Provider>
+        <ChatThreadPanel group={group} rootId="root-1" embedded visible={false} onClose={vi.fn()} />
+      </Tooltip.Provider>,
+    );
+    expect(screen.queryByTestId('bot-group-thread-drop-overlay')).toBeNull();
+
+    await act(async () => {
+      resolveClassify({ kind: 'directory' });
+      await Promise.resolve();
+    });
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+    expect(getDraft(botGroupThreadDraftKey('g1', 'root-1'))?.attachments ?? []).toHaveLength(0);
+  });
+
+  it('shows oversized drop rejection in collapsed topic-mode main group composer', async () => {
+    const topicGroup = makeGroup({
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+    });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup });
+
+    const { container } = render(
+      <Tooltip.Provider>
+        <ConfirmDialogProvider>
+          <FeatureSidebarSlotProvider isCollapsed={false}>
+            <BotGroupChatView />
+          </FeatureSidebarSlotProvider>
+        </ConfirmDialogProvider>
+      </Tooltip.Provider>,
+    );
+    await screen.findByTestId('bot-group-new-topic-button');
+
+    const main = container.querySelector('main')!;
+    const huge = makeDiskFile('oversized.pdf', 'application/pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1);
+    fireEvent.drop(main, { dataTransfer: makeFileTransfer([huge]) });
+
+    expect(await screen.findByText('bots.groupChat.errors.attachmentTooLarge')).toBeTruthy();
   });
 });

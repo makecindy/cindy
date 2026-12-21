@@ -1,4 +1,5 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createAttachmentSelection } from './attachmentSelectionCore';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { invokeOpenPath } from './openPath';
@@ -75,6 +76,13 @@ function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T): void => cb(payload);
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
+}
+
+const selectedAttachments = process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+  ? createAttachmentSelection((file) => webUtils.getPathForFile(file))
+  : null;
+if (selectedAttachments) {
+  onPayload('auth:state-change', () => selectedAttachments.clear());
 }
 
 let windowHidden = true;
@@ -359,7 +367,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('image-cache:read-base64', params),
   getFilePath: (file: File): string => {
     try {
-      return webUtils.getPathForFile(file);
+      return selectedAttachments?.remember(file) ?? webUtils.getPathForFile(file);
     } catch {
       return '';
     }
@@ -388,7 +396,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stageChatAttachment: (params: {
     sourcePath: string;
     suggestedName: string;
-  }): Promise<unknown> => ipcRenderer.invoke('chat-attachment:stage', params),
+  }): Promise<unknown> =>
+    selectedAttachments
+      ? selectedAttachments
+          .consume(params.sourcePath, params.suggestedName)
+          .then((input) => ipcRenderer.invoke('chat-attachment:stage', input))
+      : ipcRenderer.invoke('chat-attachment:stage', params),
   cleanupStagedChatAttachments: (filePaths: readonly string[]): Promise<void> =>
     ipcRenderer.invoke('chat-attachment:cleanup', filePaths),
   cacheImageFromPath: (params: {
@@ -396,7 +409,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sourcePath: string;
     originalName: string;
   }): Promise<{ url: string; filename: string }> =>
-    ipcRenderer.invoke('image-cache:from-path', params),
+    selectedAttachments
+      ? selectedAttachments
+          .consume(params.sourcePath, params.originalName, params.sessionId)
+          .then((input) => ipcRenderer.invoke('image-cache:from-path', input))
+      : ipcRenderer.invoke('image-cache:from-path', params),
   cacheImageFromBuffer: (params: unknown): Promise<unknown> => ipcRenderer.invoke('image-cache:from-buffer', params),
   cleanupCachedImages: (urls: string[]): Promise<void> =>
     ipcRenderer.invoke('image-cache:cleanup-files', urls),

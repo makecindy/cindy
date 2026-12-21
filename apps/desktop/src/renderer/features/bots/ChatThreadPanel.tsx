@@ -796,7 +796,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   };
   const attachmentScope = botGroupThreadDraftKey(group.id, rootId);
   const attachmentState = useAttachments(attachmentScope);
-  const canDropAttachments = !sharing && !readOnly && Boolean(root && !root.deleted && !root.locked);
+  const canDropAttachments = visible && !sharing && !readOnly && Boolean(root && !root.deleted && !root.locked);
   const {
     dragOver,
     dropHandlers,

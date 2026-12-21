@@ -851,11 +851,32 @@ export function BotGroupComposer({
     );
   }
 
+  const rejectionStrip =
+    attachmentState.rejections.length > 0 || (extraRejections?.length ?? 0) > 0 ? (
+      <div className="pointer-events-none absolute bottom-full left-0 right-0 z-page-float mb-2 flex flex-col items-center gap-1 px-3">
+        <AttachmentRejectionStrip
+          rejections={
+            extraRejections?.length
+              ? [...attachmentState.rejections, ...extraRejections]
+              : attachmentState.rejections
+          }
+          onDismiss={(id) => {
+            if (extraRejections?.some((item) => item.id === id)) {
+              onDismissExtraRejection?.(id);
+              return;
+            }
+            attachmentState.dismissRejection(id);
+          }}
+        />
+      </div>
+    ) : null;
+
   const topicComposerExpanded = !topicMode || thread || topicComposerOpen;
   if (!topicComposerExpanded) {
     return (
       <div data-bot-group-composer className={BOT_GROUP_COMPOSER_DOCK}>
-        <div className={cn(BOT_GROUP_COMPOSER_COLUMN, 'flex items-center justify-start gap-3')}>
+        <div className={cn(BOT_GROUP_COMPOSER_COLUMN, 'relative flex items-center justify-start gap-3')}>
+          {rejectionStrip}
           <button
             type="button"
             data-testid="bot-group-new-topic-button"
@@ -890,22 +911,7 @@ export function BotGroupComposer({
           {...voice.noticeProps}
           className="mb-2"
         />
-        {(attachmentState.rejections.length > 0 || (extraRejections?.length ?? 0) > 0) ? (
-          <div className="pointer-events-none absolute bottom-full left-0 right-0 z-page-float mb-2 flex flex-col items-center gap-1 px-3">
-            <AttachmentRejectionStrip
-              rejections={extraRejections?.length
-                ? [...attachmentState.rejections, ...extraRejections]
-                : attachmentState.rejections}
-              onDismiss={(id) => {
-                if (extraRejections?.some((item) => item.id === id)) {
-                  onDismissExtraRejection?.(id);
-                  return;
-                }
-                attachmentState.dismissRejection(id);
-              }}
-            />
-          </div>
-        ) : null}
+        {rejectionStrip}
         {aboveCard}
         {mention.list}
         <div ref={setWinterField} className="relative w-full">

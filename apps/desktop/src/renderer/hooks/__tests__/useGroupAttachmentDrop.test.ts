@@ -362,4 +362,115 @@ describe('useGroupAttachmentDrop', () => {
     expect(mocks.toastWarning).toHaveBeenCalledWith('bots.groupChat.composer.folderNotSupported');
     expect(addFiles).not.toHaveBeenCalled();
   });
+
+  it('enforces the 20-file cap across rapid consecutive drops and concurrent classifyPath updates', async () => {
+    const resolvers: Array<() => void> = [];
+    const addFiles = vi.fn((_files: readonly File[]) => new Promise<void>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    const { result, rerender } = renderHook(
+      ({ attachmentsCount }: { attachmentsCount: number }) =>
+        useGroupAttachmentDrop({
+          scopeKey: 'bot-group:g1:thread:r1',
+          enabled: true,
+          attachmentsCount,
+          addFiles,
+        }),
+      { initialProps: { attachmentsCount: 0 } },
+    );
+
+    const first15 = Array.from({ length: 15 }, (_, idx) => makeFile(`a-${idx}.pdf`, 128));
+    const next10 = Array.from({ length: 10 }, (_, idx) => makeFile(`b-${idx}.pdf`, 128));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: first15 as unknown as FileList,
+          items: first15.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: next10 as unknown as FileList,
+          items: next10.map((f) => makeFileItem(f)) as unknown as DataTransferItemList,
+        }),
+      );
+    });
+
+    expect(addFiles).toHaveBeenCalledTimes(2);
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(15);
+    expect(addFiles.mock.calls[1]?.[0]).toHaveLength(5);
+    expect(result.current.dropRejections.map((r) => r.message)).toContain(
+      'bots.groupChat.composer.tooManyAttachments',
+    );
+
+    await act(async () => {
+      for (const resolve of resolvers) resolve();
+      await Promise.resolve();
+    });
+
+    addFiles.mockReset();
+    addFiles.mockResolvedValue(undefined);
+    const classifyResolvers: Array<(value: { kind: 'share' | 'directory' | 'other' }) => void> = [];
+    classifyPath.mockImplementation(
+      () => new Promise((resolve) => {
+        classifyResolvers.push(resolve);
+      }),
+    );
+
+    rerender({ attachmentsCount: 0 });
+    const unclassified10 = Array.from({ length: 10 }, (_, idx) => makeFile(`u-${idx}.pdf`, 128));
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: unclassified10 as unknown as FileList,
+          items: [] as unknown as DataTransferItemList,
+        }),
+      );
+    });
+
+    rerender({ attachmentsCount: 15 });
+    await act(async () => {
+      for (const resolve of classifyResolvers) resolve({ kind: 'other' });
+      await Promise.resolve();
+    });
+
+    expect(addFiles).toHaveBeenCalledOnce();
+    expect(addFiles.mock.calls[0]?.[0]).toHaveLength(5);
+  });
+
+  it('resets dragOver on capture-phase drop even when a sibling target stops propagation', () => {
+    const addFiles = vi.fn();
+    const { result } = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:r1',
+        enabled: true,
+        attachmentsCount: 0,
+        addFiles,
+      }),
+    );
+
+    act(() => {
+      result.current.dropHandlers.onDragEnter(makeDragEvent({ types: ['Files'] }));
+    });
+    expect(result.current.dragOver).toBe(true);
+
+    const sibling = document.createElement('div');
+    document.body.appendChild(sibling);
+    const stopDrop = (event: Event) => {
+      event.stopPropagation();
+    };
+    sibling.addEventListener('drop', stopDrop);
+    try {
+      act(() => {
+        sibling.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+      });
+      expect(result.current.dragOver).toBe(false);
+    } finally {
+      sibling.removeEventListener('drop', stopDrop);
+      sibling.remove();
+    }
+  });
 });

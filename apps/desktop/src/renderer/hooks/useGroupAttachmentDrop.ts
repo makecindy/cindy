@@ -64,6 +64,7 @@ export function useGroupAttachmentDrop({
   const [dragOver, setDragOver] = useState(false);
   const [dropRejections, setDropRejections] = useState<AttachmentRejection[]>([]);
   const dragCounterRef = useRef(0);
+  const pendingCountRef = useRef(0);
   const mountedRef = useRef(true);
   const generationRef = useRef(0);
   const scopeKeyRef = useRef(scopeKey);
@@ -74,6 +75,7 @@ export function useGroupAttachmentDrop({
 
   if (scopeKeyRef.current !== scopeKey) {
     scopeKeyRef.current = scopeKey;
+    pendingCountRef.current = 0;
     generationRef.current += 1;
   }
   if (enabledRef.current !== enabled) {
@@ -93,6 +95,7 @@ export function useGroupAttachmentDrop({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      pendingCountRef.current = 0;
       generationRef.current += 1;
     };
   }, []);
@@ -113,12 +116,12 @@ export function useGroupAttachmentDrop({
     };
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('dragend', resetDrag);
-    window.addEventListener('drop', resetDrag);
+    window.addEventListener('drop', resetDrag, true);
     window.addEventListener('blur', resetDrag);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('dragend', resetDrag);
-      window.removeEventListener('drop', resetDrag);
+      window.removeEventListener('drop', resetDrag, true);
       window.removeEventListener('blur', resetDrag);
     };
   }, [dragOver, resetDrag]);
@@ -178,7 +181,6 @@ export function useGroupAttachmentDrop({
     }
 
     setDropRejections([]);
-    let reservedCount = attachmentsCountRef.current;
     const attach = (items: Pick<DroppedFileItems, 'files' | 'directories'>) => {
       if (!isCurrent()) return;
       if (items.directories.length > 0) {
@@ -197,7 +199,8 @@ export function useGroupAttachmentDrop({
         withinSize.push(file);
       }
 
-      const remainingSlots = Math.max(0, BOT_GROUP_ATTACHMENTS_MAX - reservedCount);
+      const occupied = attachmentsCountRef.current + pendingCountRef.current;
+      const remainingSlots = Math.max(0, BOT_GROUP_ATTACHMENTS_MAX - occupied);
       const accepted = withinSize.slice(0, remainingSlots);
       if (withinSize.length > remainingSlots) {
         nextRejections.push(
@@ -213,8 +216,15 @@ export function useGroupAttachmentDrop({
       }
 
       if (accepted.length > 0) {
-        reservedCount += accepted.length;
-        void addFilesRef.current(accepted);
+        const reserved = accepted.length;
+        pendingCountRef.current += reserved;
+        const reserveScope = attachmentScope;
+        const reserveGeneration = dropGeneration;
+        void Promise.resolve(addFilesRef.current(accepted)).finally(() => {
+          if (scopeKeyRef.current === reserveScope && generationRef.current === reserveGeneration) {
+            pendingCountRef.current = Math.max(0, pendingCountRef.current - reserved);
+          }
+        });
       }
     };
 
