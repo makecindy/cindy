@@ -2084,16 +2084,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
         resumeSessionId = meta?.sdkSessionId;
         heartbeatWorkingDir = meta?.workDir;
         if (meta?.workspaceKind) heartbeatWorkspace = { workspaceKind: meta.workspaceKind, projectDir: meta.projectDir };
-        const runtimeOverride = !schedule.model?.trim()
+        const refreshedRuntimeOverride = !schedule.model?.trim()
           ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId)
           : null;
-        heartbeatModel = runtimeOverride?.model ?? meta?.model;
-        heartbeatEffort = runtimeOverride?.effort ?? meta?.effort;
-        heartbeatAgentKind = runtimeOverride?.agentKind ?? meta?.agentKind;
-        heartbeatFastMode = runtimeOverride?.fastMode ?? meta?.fastMode;
-        heartbeatProviderId = runtimeOverride?.providerId ?? row?.providerId ?? null;
+        heartbeatModel = refreshedRuntimeOverride?.model ?? meta?.model;
+        heartbeatEffort = refreshedRuntimeOverride?.effort ?? meta?.effort;
+        heartbeatAgentKind = refreshedRuntimeOverride?.agentKind ?? meta?.agentKind;
+        heartbeatFastMode = refreshedRuntimeOverride?.fastMode ?? meta?.fastMode;
+        heartbeatProviderId = refreshedRuntimeOverride
+          ? refreshedRuntimeOverride.providerId
+          : (row?.providerId ?? null);
         heartbeatAgentDeviceId = !row.remoteHostId
-          ? runtimeOverride?.agentDeviceId ?? row.agentDeviceId || undefined
+          ? (refreshedRuntimeOverride?.agentDeviceId ?? row.agentDeviceId) || undefined
           : undefined;
         heartbeatPermissions = routinePermissionSnapshot(undefined, {
           permissionMode: row.permissionMode,
