@@ -636,9 +636,12 @@ function UnifiedModelPickerSheetBody(
   const customModelGroupManaged = !!p.unified.modelGroups?.managedMeta && !p.unified.modelGroups.managedMeta.isSourceRoute;
   const modelGroupActive = customModelGroupManaged
     || (!!p.unified.modelGroups?.rows.some((row) => row.selected) && !p.unified.modelGroups?.managedMeta);
-  const pluginEngineOptions = p.unified.pluginEngines
-    ? (modelGroupActive ? { ...p.unified.pluginEngines, active: null } : p.unified.pluginEngines)
-    : undefined;
+  const pluginEngineOptions = useMemo(
+    () => p.unified.pluginEngines
+      ? (modelGroupActive ? { ...p.unified.pluginEngines, active: null } : p.unified.pluginEngines)
+      : undefined,
+    [modelGroupActive, p.unified.pluginEngines],
+  );
   const onPluginEnginesOpen = pluginEngineOptions?.onOpen;
   const onPluginEnginesOpenRef = useRef(onPluginEnginesOpen);
   onPluginEnginesOpenRef.current = onPluginEnginesOpen;
