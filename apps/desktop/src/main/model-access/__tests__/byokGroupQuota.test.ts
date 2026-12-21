@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ByokQuotaGroup } from '../../../shared/modelAccess.js';
 import { buildOrganizationConsoleUsageUrl } from '../../consoleHandoff.js';
-import { ServerApiError } from '../../serverApiClient.js';
+import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient.js';
 import { createByokGroupQuotaReader, parseByokGroupQuota, type ByokGroupQuotaOwner } from '../byokGroupQuota.js';
 
 const model = 'byok-openai/gpt-6.3-astra';
@@ -16,8 +16,8 @@ const activeGroup = { ...exhaustedGroup, accessGroupId: 'nova', modelIds: ['byok
 function setup() {
   let now = 1000;
   let owner: ByokGroupQuotaOwner | null = { realm: 'cn', organizationId: 'org-1', memberId: 'member-1', baseUrl: 'https://model.example.test' };
-  const fetch = vi.fn(async (_path: string, _options: unknown): Promise<unknown> => quota());
-  const consoleUsageUrl = vi.fn(async () => 'https://console.example.test/orgs/org-1/personal/overview');
+  const fetch = vi.fn(async (_path: string, _options: ApiFetchOptions): Promise<unknown> => quota());
+  const consoleUsageUrl = vi.fn(async (): Promise<string | null> => 'https://console.example.test/orgs/org-1/personal/overview');
   const onInvalidResponse = vi.fn();
   const reader = createByokGroupQuotaReader({ owner: () => owner, fetch, consoleUsageUrl, onInvalidResponse, now: () => now });
   return { reader, fetch, consoleUsageUrl, onInvalidResponse, advance: (ms: number) => { now += ms; },
@@ -140,6 +140,164 @@ describe('BYOK group quota', () => {
     expect(await pending).toMatchObject({ groups: [] });
     expect(await reader.read()).toMatchObject({ groups: quota().groups });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the new cycle on the shared read when the first response crosses a reset within budget', async () => {
+    const { reader, fetch, advance, consoleUsageUrl } = setup();
+    const firstResponse = Promise.withResolvers<unknown>();
+    const secondResponse = Promise.withResolvers<unknown>();
+    const secondStarted = Promise.withResolvers<void>();
+    const newCycle = { ...exhaustedGroup, spend: 0, resetAt: new Date(141_000).toISOString() };
+    fetch.mockReturnValueOnce(firstResponse.promise).mockImplementationOnce(() => {
+      secondStarted.resolve();
+      return secondResponse.promise;
+    });
+    advance(39_900);
+    const pending = reader.read();
+    expect(reader.read()).toBe(pending);
+    advance(100);
+    firstResponse.resolve({ ...quota(), groups: [exhaustedGroup] });
+    await Promise.race([secondStarted.promise, pending]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(reader.read()).toBe(pending);
+    const firstOptions = fetch.mock.calls[0]![1];
+    const secondOptions = fetch.mock.calls[1]![1];
+    expect(firstOptions.timeoutMs).toBe(8_000);
+    expect(secondOptions.timeoutMs).toBe(7_900);
+    expect(secondOptions.signal).toBe(firstOptions.signal);
+    secondResponse.resolve({ ...quota(), groups: [newCycle] });
+    expect(await pending).toMatchObject({ groups: [newCycle] });
+    expect(await reader.read()).toBe(await pending);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(consoleUsageUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a reset crossed during the usage link lookup even when an older group was already expired', async () => {
+    const { reader, fetch, advance, consoleUsageUrl } = setup();
+    const newCycle = { ...activeGroup, spend: 0, resetAt: new Date(141_000).toISOString() };
+    fetch.mockResolvedValueOnce({ ...quota(), groups: [activeGroup, exhaustedGroup] })
+      .mockResolvedValueOnce({ ...quota(), groups: [newCycle] });
+    consoleUsageUrl.mockImplementationOnce(async () => {
+      advance(100);
+      return null;
+    });
+    advance(69_900);
+    expect(await reader.read()).toMatchObject({ groups: [newCycle], consoleUsageUrl: null });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1]![1].timeoutMs).toBe(7_900);
+    expect(consoleUsageUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the second request when the remaining budget is exactly zero', async () => {
+    const { reader, fetch, advance } = setup();
+    fetch.mockImplementationOnce(async () => {
+      advance(8_000);
+      return { ...quota(), groups: [exhaustedGroup] };
+    });
+    advance(39_900);
+    expect(await reader.read()).toMatchObject({ groups: [] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { kind: 'an empty list', groups: [] },
+    { kind: 'only groups without a reset time', groups: quota().groups },
+  ])('does not follow up for $kind', async ({ groups }) => {
+    const { reader, fetch, advance } = setup();
+    fetch.mockImplementationOnce(async () => {
+      advance(100);
+      return { ...quota(), groups };
+    });
+    expect(await reader.read()).toMatchObject({ groups });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, 100])('backs off if the second response still has expired groups after %s ms', async secondDelay => {
+    const { reader, fetch, advance, consoleUsageUrl } = setup();
+    const survivor = quota().groups[0]!;
+    const first = { ...exhaustedGroup, accessGroupId: 'orion', modelIds: ['byok-example/orion'], models: ['Orion'] };
+    const second = { ...activeGroup, resetAt: new Date(41_050).toISOString() };
+    fetch.mockImplementationOnce(async () => {
+      advance(100);
+      return { ...quota(), groups: [first, second, survivor] };
+    }).mockImplementationOnce(async () => {
+      advance(secondDelay);
+      const expired = secondDelay === 0 ? first : second;
+      return { ...quota(), groups: [expired, survivor] };
+    });
+    advance(39_900);
+    expect(await reader.read()).toMatchObject({ groups: [survivor] });
+    advance(4_999);
+    expect(await reader.read()).toMatchObject({ groups: [survivor] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(consoleUsageUrl).toHaveBeenCalledTimes(1);
+    advance(1);
+    expect(await reader.read()).toMatchObject({ groups: [survivor] });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['502', apiError(502), 30_000],
+    ['429', apiError(429, 61_000), 20_000],
+    ['offline', new Error('offline'), 30_000],
+  ] as const)('keeps the valid first-response groups and the existing backoff after a second-read %s', async (_, error, delay) => {
+    const { reader, fetch, advance, consoleUsageUrl } = setup();
+    fetch.mockImplementationOnce(async () => {
+      advance(100);
+      return { ...quota(), groups: [activeGroup, exhaustedGroup] };
+    }).mockRejectedValueOnce(error);
+    advance(39_900);
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    advance(delay - 1);
+    expect(await reader.read()).toMatchObject({ groups: [activeGroup] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(consoleUsageUrl).toHaveBeenCalledTimes(1);
+    advance(1);
+    expect(await reader.read()).toMatchObject({ groups: quota().groups });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['unauthorized', 'invalid'])('clears the first snapshot if the second response is %s', async outcome => {
+    const { reader, fetch, advance, onInvalidResponse } = setup();
+    fetch.mockImplementationOnce(async () => {
+      advance(100);
+      return { ...quota(), groups: [activeGroup, exhaustedGroup] };
+    });
+    if (outcome === 'unauthorized') fetch.mockRejectedValueOnce(apiError(401));
+    else fetch.mockResolvedValueOnce({ ...quota(), organizationId: 'other' });
+    advance(39_900);
+    expect(await reader.read()).toBeNull();
+    expect(await reader.read()).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(onInvalidResponse).toHaveBeenCalledTimes(outcome === 'invalid' ? 1 : 0);
+  });
+
+  it('aborts the shared controller and discards the second response on account change', async () => {
+    const { reader, fetch, advance, changeOwner } = setup();
+    const response = Promise.withResolvers<unknown>();
+    const secondStarted = Promise.withResolvers<void>();
+    fetch.mockImplementationOnce(async () => {
+      advance(100);
+      return { ...quota(), groups: [activeGroup, exhaustedGroup] };
+    }).mockImplementationOnce(() => {
+      secondStarted.resolve();
+      return response.promise;
+    });
+    advance(39_900);
+    const pending = reader.read();
+    await Promise.race([pending, secondStarted.promise]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const { signal } = fetch.mock.calls[1]![1];
+    expect(signal?.aborted).toBe(false);
+    changeOwner({ realm: 'cn', organizationId: 'org-1', memberId: 'member-2', baseUrl: 'https://model.example.test' });
+    expect(signal?.aborted).toBe(true);
+    fetch.mockResolvedValueOnce(quota('USD'));
+    expect(await reader.read()).toMatchObject({ currency: 'USD' });
+    response.resolve(quota());
+    expect(await pending).toBeNull();
+    expect(await reader.read()).toMatchObject({ currency: 'USD' });
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it.each([undefined, 'no date'])('keeps the invalid-response fallback for resetAt %s', async invalidResetAt => {

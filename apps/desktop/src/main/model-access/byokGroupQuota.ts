@@ -3,6 +3,7 @@ import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../shared/modelA
 import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.js';
 
 const PATH = '/api/model-access/personal/usage/group-limits';
+const REQUEST_BUDGET_MS = 8_000;
 const FRESH_MS = 60_000;
 const MAX_AGE_MS = 5 * 60_000;
 const EXPIRED_RESPONSE_RETRY_MS = 5_000;
@@ -100,31 +101,44 @@ export function createByokGroupQuotaReader(ports: {
 
   async function refresh(current: CacheEntry, owner: ByokGroupQuotaOwner, controller: AbortController) {
     try {
-      const requestStartedAt = now();
-      const raw = await ports.fetch(PATH, {
-        baseUrl: owner.baseUrl, method: 'GET', cache: 'no-store', timeoutMs: 8_000, signal: controller.signal,
-        skipAutoRefresh: true, skipSessionInvalidation: true, transientGatewayRetries: 0, redactErrorDetails: true,
-        logLabel: PATH, expectedErrors: [{ status: 401 }, { status: 403 }, { status: 404 }, { status: 429 }],
-        beforeHop: () => {
-          if (!stillCurrent(current)) throw new ServerApiError('PRECONDITION_FAILED', 409, 'Quota account changed');
-        },
-      });
-      if (!stillCurrent(current)) return null;
-      const parsed = parseByokGroupQuota(raw, owner.organizationId);
-      if (!parsed) {
-        ports.onInvalidResponse();
-        current.snapshot = null;
-        current.retryAt = now() + FRESH_MS;
-        return null;
+      const firstStartedAt = now();
+      let consoleUsageUrl: string | null = null;
+      for (let round = 0; round < 2; round += 1) {
+        const startedAt = round === 0 ? firstStartedAt : now();
+        const remainingMs = REQUEST_BUDGET_MS - (startedAt - firstStartedAt);
+        if (remainingMs <= 0) break;
+        const raw = await ports.fetch(PATH, {
+          baseUrl: owner.baseUrl, method: 'GET', cache: 'no-store', timeoutMs: remainingMs, signal: controller.signal,
+          skipAutoRefresh: true, skipSessionInvalidation: true, transientGatewayRetries: 0, redactErrorDetails: true,
+          logLabel: PATH, expectedErrors: [{ status: 401 }, { status: 403 }, { status: 404 }, { status: 429 }],
+          beforeHop: () => {
+            if (!stillCurrent(current)) throw new ServerApiError('PRECONDITION_FAILED', 409, 'Quota account changed');
+          },
+        });
+        if (!stillCurrent(current)) return null;
+        const parsed = parseByokGroupQuota(raw, owner.organizationId);
+        if (!parsed) {
+          ports.onInvalidResponse();
+          current.snapshot = null;
+          current.retryAt = now() + FRESH_MS;
+          return null;
+        }
+        if (round === 0 && parsed.groups.length > 0) {
+          consoleUsageUrl = await ports.consoleUsageUrl(owner).catch(() => null);
+          if (!stillCurrent(current)) return null;
+        }
+        current.snapshot = { ...parsed, consoleUsageUrl };
+        current.fetchedAt = now();
+        const earliestResetAt = earliestQuotaReset(parsed.groups);
+        current.freshUntil = Math.min(current.fetchedAt + FRESH_MS, earliestResetAt);
+        const retryCutoff = round === 0 ? startedAt : current.fetchedAt;
+        current.retryAt = earliestResetAt <= retryCutoff ? current.fetchedAt + EXPIRED_RESPONSE_RETRY_MS : 0;
+        current.failures = 0;
+        if (round === 0) {
+          const crossedReset = earliestQuotaReset(unexpiredQuotaGroups(parsed.groups, startedAt)) <= current.fetchedAt;
+          if (!crossedReset) break;
+        }
       }
-      const consoleUsageUrl = parsed.groups.length ? await ports.consoleUsageUrl(owner).catch(() => null) : null;
-      if (!stillCurrent(current)) return null;
-      current.snapshot = { ...parsed, consoleUsageUrl };
-      current.fetchedAt = now();
-      const earliestResetAt = earliestQuotaReset(parsed.groups);
-      current.freshUntil = Math.min(current.fetchedAt + FRESH_MS, earliestResetAt);
-      current.retryAt = earliestResetAt <= requestStartedAt ? current.fetchedAt + EXPIRED_RESPONSE_RETRY_MS : 0;
-      current.failures = 0;
       return current.fetchedAt < current.freshUntil ? current.snapshot : stale(current, current.fetchedAt);
     } catch (error) {
       if (!stillCurrent(current)) return null;
