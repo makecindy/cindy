@@ -167,6 +167,12 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
       return emptyList()
     }
 
+    fun of(row: WidgetSource, accounts: List<WidgetSource>): AccountKey =
+      row.sourceId?.takeIf { row.children.isEmpty() }?.let { id -> accounts.firstOrNull { it.id == id } }?.let(::AccountKey) ?: AccountKey(row)
+
+    fun entry(encoded: String, sources: List<WidgetSource>, accounts: List<WidgetSource>): WidgetSource? =
+      matches(decode(encoded), sources, accounts).firstOrNull()?.takeIf { it.first === it.second }?.first
+
     fun matching(keys: List<String>, sources: List<WidgetSource>, accounts: List<WidgetSource>): List<WidgetSource> =
       keys.mapNotNull { matches(decode(it), sources, accounts).firstOrNull()?.first }.distinctBy { it.id }
 
@@ -177,7 +183,7 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
       val before = hidden(keys, sources, accounts)
       keys.removeAll { covers(it, source, sources, accounts) }
       val after = hidden(keys, sources, accounts)
-      sources.filter { it.id != source.id && it.id in before && it.id !in after }.forEach { keys.add(AccountKey(it).encoded) }
+      sources.filter { it.id != source.id && it.id in before && it.id !in after }.forEach { keys.add(of(it, accounts).encoded) }
     }
 
     fun hidden(keys: List<String>, sources: List<WidgetSource>, accounts: List<WidgetSource>): Set<String> {

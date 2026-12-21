@@ -40,6 +40,7 @@ struct AccountEntity: AppEntity {
   let key: AccountKey
   var sourceLogo: String? = nil
   var subtitle: String? = nil
+  var title: String? = nil
 
   var id: String { key.encoded }
 
@@ -49,7 +50,7 @@ struct AccountEntity: AppEntity {
   var displayRepresentation: DisplayRepresentation {
     let logo = sourceLogo ?? widgetDisplayLogo(id: key.id, name: key.name, logo: key.logo)
     let image = logo.map { DisplayRepresentation.Image(named: "logo-\($0)") }
-    return DisplayRepresentation(title: "\(key.name)", subtitle: subtitle.map { "\($0)" }, image: image)
+    return DisplayRepresentation(title: "\(title ?? key.name)", subtitle: subtitle.map { "\($0)" }, image: image)
   }
 }
 
@@ -65,16 +66,17 @@ struct AccountQuery: EntityQuery {
     let sources = snapshot.map { $0.groupedSources ?? $0.sources } ?? []
     return identifiers.map {
       let key = AccountKey(encoded: $0)
-      let found = (snapshot?.canonical(key) ?? key).locate(in: sources, accounts: snapshot?.sources ?? [])
-      return AccountEntity(key: key, sourceLogo: found?.top.displayLogo,
-                           subtitle: found.flatMap { $0.node.id == $0.top.id ? $0.top.pickerSubtitle : nil })
+      let found = key.locate(in: sources, accounts: snapshot?.sources ?? [])
+      let entry = found.flatMap { $0.node.id == $0.top.id ? $0.top : nil }
+      return AccountEntity(key: key, sourceLogo: found?.top.displayLogo, subtitle: entry?.pickerSubtitle, title: entry?.name)
     }
   }
 
   func suggestedEntities() async throws -> [AccountEntity] {
     let snapshot = currentSnapshot()
-    return (snapshot.map { $0.groupedSources ?? $0.sources } ?? []).map {
-      AccountEntity(key: AccountKey(source: $0), sourceLogo: $0.displayLogo, subtitle: $0.pickerSubtitle)
+    guard let snapshot else { return [] }
+    return (snapshot.groupedSources ?? snapshot.sources).map {
+      AccountEntity(key: snapshot.key(for: $0), sourceLogo: $0.displayLogo, subtitle: $0.pickerSubtitle, title: $0.name)
     }
   }
 

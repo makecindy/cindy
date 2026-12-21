@@ -174,10 +174,9 @@ struct WidgetSnapshot: Decodable {
     return opaque ? nil : overview
   }
 
-  func canonical(_ key: AccountKey) -> AccountKey {
-    guard groupedSources == nil, let overview = overviewSources,
-          let leaf = overview.flatMap({ $0.nodes(where: { $0.id == key.id && $0.sourceId != nil }) }).first,
-          key.identifies(leaf), let account = sources.first(where: { $0.id == leaf.sourceId }) else { return key }
+  func key(for row: WidgetSource) -> AccountKey {
+    guard (row.children ?? []).isEmpty, let id = row.sourceId,
+          let account = sources.first(where: { $0.id == id }) else { return AccountKey(source: row) }
     return AccountKey(source: account)
   }
 }
@@ -219,8 +218,8 @@ enum WidgetState: Decodable {
   func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
     let overview = snapshot.overviewSources
-    let pinnedKeys = (pinned ?? []).map { snapshot.canonical(AccountKey(encoded: $0)) }
-    let hiddenKeys = (hidden ?? []).map { snapshot.canonical(AccountKey(encoded: $0)) }
+    let pinnedKeys = (pinned ?? []).map(AccountKey.init(encoded:))
+    let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
     let accounts = snapshot.sources
     let sources = pinnedKeys.isEmpty && hiddenKeys.isEmpty ? [] : snapshot.groupedSources ?? accounts
     var hiddenIDs = Set(hiddenKeys.flatMap { $0.matches(in: sources, accounts: accounts).map(\.node.id) })
@@ -298,7 +297,7 @@ struct AccountKey {
     return []
   }
 
-  func identifies(_ source: WidgetSource) -> Bool {
+  private func identifies(_ source: WidgetSource) -> Bool {
     source.id == id && (source.hasStableIdentity || resembles(source))
   }
 
@@ -319,21 +318,23 @@ struct WidgetExpansion {
   }
 
   static func current(scope: String, now: Date) -> WidgetExpansion? {
-    guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group),
-          let stored = defaults.dictionary(forKey: key),
-          stored["scope"] as? String == scope,
-          let path = stored["path"] as? [String], !path.isEmpty,
-          let at = stored["at"] as? Double else { return nil }
-    let until = Date(timeIntervalSince1970: at + lifetime)
-    return until > now ? WidgetExpansion(path: path, until: until) : nil
+    guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return nil }
+    return live(defaults.dictionary(forKey: key) ?? [:], now: now)[scope]
   }
 
   static func set(_ path: [String], scope: String, now: Date = Date()) {
     guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return }
-    if path.isEmpty {
-      defaults.removeObject(forKey: key)
-    } else {
-      defaults.set(["scope": scope, "path": path, "at": now.timeIntervalSince1970], forKey: key)
+    var stored = (defaults.dictionary(forKey: key) ?? [:]).filter { live([$0.key: $0.value], now: now)[$0.key] != nil }
+    stored[scope] = path.isEmpty ? nil : ["path": path, "at": now.timeIntervalSince1970]
+    if stored.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(stored, forKey: key) }
+  }
+
+  static func live(_ stored: [String: Any], now: Date) -> [String: WidgetExpansion] {
+    stored.compactMapValues { value in
+      guard let entry = value as? [String: Any], let path = entry["path"] as? [String], !path.isEmpty,
+            let at = entry["at"] as? Double else { return nil }
+      let until = Date(timeIntervalSince1970: at + lifetime)
+      return until > now ? WidgetExpansion(path: path, until: until) : nil
     }
   }
 }

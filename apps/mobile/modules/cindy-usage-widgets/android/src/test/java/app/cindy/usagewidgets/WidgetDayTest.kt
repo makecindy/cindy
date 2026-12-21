@@ -108,6 +108,14 @@ class WidgetDayTest {
     assertEquals(listOf("m:g"), sameName.shown(hidden = listOf(key("c", "codex", "ChatGPT"), key("b", "codex", "bob"))))
     assertEquals(listOf("m:g"), sameName.shown(hidden = listOf(key("p:codex", "codex", "ChatGPT"))))
 
+    val singles = state(flat, listOf(member("a", "ChatGPT", "codex"), member("g", "Grok", "grok")))
+    val singleRows = singles.snapshotOrNull!!.pickerSources()
+    val saved = AccountKey.of(singleRows[0], singles.snapshotOrNull!!.sources).encoded
+    assertEquals(key("a", "codex", "alice"), saved)
+    assertEquals("ChatGPT", AccountKey.entry(saved, singleRows, singles.snapshotOrNull!!.sources)?.name)
+    assertEquals(listOf("m:g"), singles.shown(hidden = listOf(saved)))
+    assertEquals("p:codex", AccountKey.of(nested.snapshotOrNull!!.pickerSources()[1].children[0], nested.snapshotOrNull!!.sources).id)
+
     val treeless = state(flat, listOf(source("p:codex", "ChatGPT", "codex", ""","accountCount":2"""), member("g", "Grok", "grok")))
     assertEquals(listOf("a", "b", "g"), treeless.snapshotOrNull!!.pickerSources().map { it.id })
     assertEquals(listOf("p:codex", "m:g"), treeless.shown())

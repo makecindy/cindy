@@ -178,7 +178,7 @@ class ComputerConfigActivity : Activity() {
         val key = AccountKey.decode(encoded)
         val logo = AccountKey.matching(listOf(encoded), sources, accounts).firstOrNull()?.displayLogo
           ?: widgetDisplayLogo(key.id, key.name, key.logo)
-        accountsBox.addView(row(logo, key.name) {
+        accountsBox.addView(row(logo, AccountKey.entry(encoded, sources, accounts)?.name ?: key.name) {
           addView(glyphButton("↑", text("configMoveUp"), index > 0) { move(index, -1) })
           addView(glyphButton("↓", text("configMoveDown"), index < pinned.size - 1) { move(index, 1) })
           addView(glyphButton("✕", text("configRemove"), true) {
@@ -197,7 +197,7 @@ class ComputerConfigActivity : Activity() {
           typeface = WidgetPainter.systemFace(Weight.Medium)
           gravity = Gravity.CENTER
           background = shape(Color.TRANSPARENT, withAlpha(pal.plenty, 0.5f), 14, 1)
-          setOnClickListener { pickPinned(addable) }
+          setOnClickListener { pickPinned(addable, accounts) }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(8) })
       }
       accountsBox.addView(hint(text("configPinnedHint")))
@@ -216,7 +216,7 @@ class ComputerConfigActivity : Activity() {
           )
           setOnCheckedChangeListener { _, checked ->
             AccountKey.unhide(hidden, source, sources, accounts)
-            if (checked) hidden.add(AccountKey(source).encoded)
+            if (checked) hidden.add(AccountKey.of(source, accounts).encoded)
           }
         }
         accountsBox.addView(row(source.displayLogo, source.name, source.pickerSubtitle) { addView(switch) })
@@ -230,11 +230,11 @@ class ComputerConfigActivity : Activity() {
       renderAccounts()
     }
 
-    private fun pickPinned(addable: List<WidgetSource>) {
+    private fun pickPinned(addable: List<WidgetSource>, accounts: List<WidgetSource>) {
       AlertDialog.Builder(ui)
         .setTitle(text("configPinned"))
         .setItems(addable.map { source -> listOfNotNull(source.name, source.pickerSubtitle).joinToString("\n") }.toTypedArray()) { _, which ->
-          pinned.add(AccountKey(addable[which]).encoded)
+          pinned.add(AccountKey.of(addable[which], accounts).encoded)
           renderAccounts()
         }
         .show()
