@@ -64,7 +64,6 @@ export function createRemoteResourceCollectionCooldown(
     while (cleared.size > maxEntries) {
       const oldest = cleared.entries().next().value;
       if (!oldest) break;
-      clearedFloor = Math.max(clearedFloor, oldest[1]);
       cleared.delete(oldest[0]);
     }
   };
@@ -136,7 +135,7 @@ const statusListeners = new Set<(payload: RemoteResourceDeviceLinkStatus) => voi
 const reopenListeners = new Set<(deviceId: string) => void>();
 const ownershipResumeListeners = new Set<() => void>();
 let epochCounter = 0;
-let evictedEpochFloor = 0;
+let resetEpochBase = 0;
 let observedApi: RemoteResourceDeviceLinkWatchApi | undefined;
 let detachWatch: (() => void) | null = null;
 
@@ -159,17 +158,16 @@ function bumpPeerEpoch(deviceId: string): void {
   peerEpochs.delete(normalized);
   peerEpochs.set(normalized, epochCounter);
   while (peerEpochs.size > MAX_TRACKED_PEERS) {
-    const oldest = peerEpochs.entries().next().value;
-    if (!oldest) break;
-    evictedEpochFloor = Math.max(evictedEpochFloor, oldest[1]);
-    peerEpochs.delete(oldest[0]);
+    const oldest = peerEpochs.keys().next().value;
+    if (oldest === undefined) break;
+    peerEpochs.delete(oldest);
   }
   remoteResourceCollectionCooldown.clearDevice(normalized);
 }
 
 function resetAllPeers(): void {
   epochCounter += 1;
-  evictedEpochFloor = epochCounter;
+  resetEpochBase = epochCounter;
   peerEpochs.clear();
   knownPeerVersions.clear();
   presenceOfflinePeers.clear();
@@ -217,6 +215,7 @@ function ensurePeerWatch(api: RemoteResourceDeviceLinkWatchApi): void {
       knownPeerVersions.delete(id);
       if (event?.offline) presenceOfflinePeers.add(id);
       bumpPeerEpoch(id);
+      if (!event?.offline) notifyReopen(id);
     }),
     api.onAccessRevoked?.((event) => {
       if (observedApi !== api) return;
@@ -290,7 +289,7 @@ subscribeDataOwnerGeneration(() => {
 });
 
 export function getRemoteResourcePeerEpoch(deviceId: string): number {
-  return peerEpochs.get(deviceId.trim()) ?? evictedEpochFloor;
+  return peerEpochs.get(deviceId.trim()) ?? resetEpochBase;
 }
 
 export function noteRemoteResourcePeerVersion(
@@ -347,6 +346,6 @@ export function __resetRemoteResourceCollectionCooldownForTests(): void {
   knownPeerVersions.clear();
   presenceOfflinePeers.clear();
   epochCounter = 0;
-  evictedEpochFloor = 0;
+  resetEpochBase = 0;
   remoteResourceCollectionCooldown.clear();
 }

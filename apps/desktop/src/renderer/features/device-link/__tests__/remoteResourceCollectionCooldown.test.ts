@@ -133,12 +133,51 @@ describe('remoteResourceCollectionCooldown', () => {
     expect(cooldown.recordMiss(peerAGroups, missGroups, 2_004, preClearSince)).toBe(false);
     expect(cooldown.recordMiss(peerAGroups, missGroups, 2_005, cooldown.begin())).toBe(true);
 
+    const peerCGroups = { ownerScope: 'owner-1', deviceId: 'dev-c', collectionId: 'bot-groups', epoch: 1 };
     const beforeEvictedClears = cooldown.begin();
     cooldown.clearScope(peerAGroups);
     cooldown.clearScope(peerATeammates);
     cooldown.clearScope(peerBGroups);
-    expect(cooldown.recordMiss(peerAGroups, missGroups, 2_006, beforeEvictedClears)).toBe(false);
+    expect(cooldown.recordMiss(peerBGroups, missGroups, 2_006, beforeEvictedClears)).toBe(false);
+    expect(cooldown.recordMiss(peerCGroups, missGroups, 2_006, beforeEvictedClears)).toBe(true);
+    expect(cooldown.active(peerCGroups, 2_007)).toBe(true);
     expect(cooldown.recordMiss(peerAGroups, missGroups, 2_007, cooldown.begin())).toBe(true);
+  });
+
+  it('keeps the epoch of a never-bumped peer stable while unrelated peers are evicted', () => {
+    expect(noteRemoteResourcePeerVersion('dev-stable', '0.1.190')).toBe(false);
+    const before = getRemoteResourcePeerEpoch('dev-stable');
+    for (let i = 0; i < 300; i += 1) {
+      noteRemoteResourcePeerVersion(`dev-noise-${i}`, '1');
+      noteRemoteResourcePeerVersion(`dev-noise-${i}`, '2');
+    }
+    expect(getRemoteResourcePeerEpoch('dev-stable')).toBe(before);
+    expect(getRemoteResourcePeerEpoch('dev-noise-299')).toBeGreaterThan(before);
+  });
+
+  it('asks consumers to re-read after an online peer link reset but waits for presence recovery after an offline reset', () => {
+    const cbs: {
+      reset: ((payload: { deviceId: string; offline?: boolean }) => void) | null;
+      presence: ((payload: { deviceId: string; online: boolean; remoteControlEnabled?: boolean; appVersion?: string }) => void) | null;
+    } = { reset: null, presence: null };
+    const api = {
+      onPeerLinkReset: vi.fn((cb) => { cbs.reset = cb; return () => { cbs.reset = null; }; }),
+      onPresenceChanged: vi.fn((cb) => { cbs.presence = cb; return () => { cbs.presence = null; }; }),
+    };
+    const onReopen = vi.fn();
+    const off = subscribeRemoteResourcePeerEvents(api, { onStatus: vi.fn(), onPeerReopen: onReopen });
+
+    const epoch0 = getRemoteResourcePeerEpoch('dev-a');
+    cbs.reset?.({ deviceId: 'dev-a' });
+    expect(getRemoteResourcePeerEpoch('dev-a')).toBeGreaterThan(epoch0);
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    expect(onReopen).toHaveBeenLastCalledWith('dev-a');
+
+    cbs.reset?.({ deviceId: 'dev-a', offline: true });
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    cbs.presence?.({ deviceId: 'dev-a', online: true, remoteControlEnabled: true });
+    expect(onReopen).toHaveBeenCalledTimes(2);
+    off();
   });
 
   it('dispatches shared deviceLink peer invalidation events once across multiple consumers and resets on owner switch', () => {
