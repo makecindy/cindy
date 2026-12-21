@@ -91,6 +91,25 @@ describe('Bot candidate recovery', () => {
   describe.each(['agent_settled', 'auto_retry_end'] as const)('Pi %s', terminal => {
     it.each([
       [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
+      ...[
+        { error: { type: 'invalid_request_error', code: 'ECONNRESET', message: 'Provider request failed' } },
+        { type: 'invalid_request_error', code: 503, message: 'Provider request failed' },
+        { type: 'invalid_request_error', error: { type: 'ETIMEDOUT', message: 'Provider request failed' } },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: { detail: 'socket hang up' } }) },
+        { type: 'invalid_request_error', error: { message: 'Request failed', detail: 'fetch failed' } },
+      ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body), exhaustedReason: 'pi-gateway-drop' }, true, null, null] as const),
+      [undefined, {
+        raw: '400 {"type":"invalid_request_error","code":"CERT_REVOKED","message":"Connection error."}',
+        exhaustedReason: 'tls-certificate-error',
+      }, true, null, 'connection'],
+      [undefined, {
+        raw: '400 {"type":"invalid_request_error","code":"CERT_REVOKED","message":"Provider request failed"}',
+      }, terminal === 'auto_retry_end', null, 'connection'],
+      [undefined, { raw: '400 {"type":"invalid_request_error","detail":"Response API in-stream error"}' }, false, 'transient', 'transient'],
+      [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
+        error: { param: 'ECONNRESET', request_id: 'req-503', message: 'Invalid field' },
+      }) }) }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","code":"ECONNRESET","message":"Invalid field"}' }, false, null, null],
       [undefined, {
         raw: '400 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"Account unavailable"}}',
         usageLimit: true,
@@ -211,6 +230,10 @@ describe('Bot candidate recovery', () => {
         }
         const quota = typeof body === 'object' && 'usageLimit' in body ? body.usageLimit : status === 429;
         expect(signals.usageLimit).toBe(quota ? true : undefined);
+        if (typeof body === 'object' && 'exhaustedReason' in body) {
+          expect(signals.reason).toBe(terminal === 'auto_retry_end' ? body.exhaustedReason : undefined);
+          expect(isInterruptedTurnError({ ...signals, message })).toBe(terminal === 'agent_settled');
+        }
         expect(isBotCandidateUnavailable({ ...signals, message })).toBe(available);
         expect(modelGroupFailureScope({ ...signals, message })).toBe(terminal === 'auto_retry_end' ? exhaustedScope : settledScope);
       } finally {

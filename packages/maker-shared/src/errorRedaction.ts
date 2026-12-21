@@ -518,12 +518,10 @@ export function matchesBotCandidateAccountText(text: string): boolean {
   return /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(text);
 }
 
-export function isProviderRecoverySignal(value: unknown): boolean {
-  return typeof value === 'string' && !value.trimStart().startsWith('{') && (
-    billingCodes.has(value) || /^billing_error$/i.test(value) || matchesProviderAuthenticationText(value)
-    || matchesProviderOverloadText(value) || matchesProviderUsageLimitText(value)
-    || matchesDeterministicUsageExhaustionText(value) || matchesBotCandidateAccountText(value)
-  );
+export function matchesProviderRecoveryText(text: string): boolean {
+  return billingCodes.has(text) || /^billing_error$/i.test(text) || matchesProviderAuthenticationText(text)
+    || matchesProviderOverloadText(text) || matchesProviderUsageLimitText(text)
+    || matchesDeterministicUsageExhaustionText(text) || matchesBotCandidateAccountText(text);
 }
 
 export function readProviderBillingCode(status: number | undefined, body: string): ProviderBillingCode | undefined {

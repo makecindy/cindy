@@ -15,12 +15,12 @@ import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResu
 import {
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
-  isProviderRecoverySignal,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
   isTlsCertificateError,
   TLS_CERTIFICATE_ERROR_REASON,
   matchesDeterministicUsageExhaustionText,
+  matchesProviderRecoveryText,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   type NonSecretErrorSignals,
@@ -785,6 +785,16 @@ function isPiAbortedRequest(error: string): boolean {
   return /^Request was aborted[.!]?$/i.test(error.trim());
 }
 
+function isPiTransportError(message: string): boolean {
+  return isNetworkishErrorMessage(message) || isStreamInterruptedErrorMessage(message) || isPiAbortedRequest(message);
+}
+
+function isPiRecoverySignal(value: unknown): boolean {
+  const text = typeof value === 'number' ? String(value) : value;
+  if (typeof text !== 'string' || text.trimStart().startsWith('{')) return false;
+  return matchesProviderRecoveryText(text) || isPiTransportError(text) || isTlsCertificateError(text);
+}
+
 function piErrorObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
@@ -815,7 +825,7 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
     invalidRequest ||= body.type === 'invalid_request_error' || type === 'invalid_request_error';
 
     const details = [error?.message, body.message, error?.detail, body.detail];
-    preserveRecovery ||= [body.code, body.type, error?.code, error?.type, ...details].some(isProviderRecoverySignal);
+    preserveRecovery ||= [body.code, body.type, error?.code, error?.type, ...details].some(isPiRecoverySignal);
     const text = details.find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
     detail = text ?? detail;
     if (depth === 2 || (!text && !error?.error)) break;
@@ -881,12 +891,7 @@ function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string;
 function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
   if (message.stopReason === 'error') return true;
   if (message.stopReason !== 'aborted') return false;
-  const errorMessage = message.errorMessage?.trim() ?? '';
-  return errorMessage.length > 0 && (
-    isNetworkishErrorMessage(errorMessage)
-    || isStreamInterruptedErrorMessage(errorMessage)
-    || isPiAbortedRequest(errorMessage)
-  );
+  return isPiTransportError(message.errorMessage?.trim() ?? '');
 }
 
 function toolResultFullText(result: unknown): string {
