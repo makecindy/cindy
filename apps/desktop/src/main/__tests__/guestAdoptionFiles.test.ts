@@ -4,7 +4,12 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ownerScopedPath } from '../dataOwnerPath.js';
-import { copyGuestOwnerFiles, countOwnerMemoryFiles } from '../guestAdoptionFiles.js';
+import {
+  copyGuestOwnerFiles,
+  countOwnerMemoryFiles,
+  discardGuestOwnerFileCopies,
+  forgetGuestOwnerFileCopies,
+} from '../guestAdoptionFiles.js';
 
 const roots: string[] = [];
 
@@ -63,5 +68,45 @@ describe('guest adoption files', () => {
 
     await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: false });
     expect(fs.readFileSync(owner('project-icons.json'), 'utf8')).toBe('guest-icons');
+  });
+
+  it('undoes only the files it copied when the adoption is abandoned', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('model-groups.json'), 'guest-groups');
+    write(guest('provider-order-prefs.json'), 'guest-order');
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    write(guest('maker-memory', '-work-app', 'project_notes.md'), 'guest-project-memory');
+    write(owner('model-groups.json'), 'owner-groups');
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: true, memory: true });
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(true);
+    fs.appendFileSync(owner('guest-adoption-copied-files.jsonl'), `${JSON.stringify(guest('model-groups.json'))}\nnot-json\n`);
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+
+    expect(fs.readFileSync(owner('model-groups.json'), 'utf8')).toBe('owner-groups');
+    expect(fs.existsSync(owner('provider-order-prefs.json'))).toBe(false);
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+    expect(fs.existsSync(owner('maker-memory', '-work-app', 'project_notes.md'))).toBe(false);
+    expect(fs.existsSync(owner('guest-adoption-copied-files.jsonl'))).toBe(false);
+    expect(fs.readFileSync(guest('model-groups.json'), 'utf8')).toBe('guest-groups');
+    expect(countOwnerMemoryFiles(userData, 'owner-a')).toBe(0);
+    await expect(discardGuestOwnerFileCopies(userData, 'owner-a')).resolves.toBeUndefined();
+  });
+
+  it('keeps copied files once the adoption finishes', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    await forgetGuestOwnerFileCopies(userData, 'owner-a');
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+
+    expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
+    expect(fs.existsSync(owner('guest-adoption-copied-files.jsonl'))).toBe(false);
   });
 });

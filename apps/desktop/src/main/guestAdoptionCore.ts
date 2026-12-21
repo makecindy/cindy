@@ -20,6 +20,7 @@ export type GuestAdoptionRecordStatus = 'adopting' | 'adopted' | 'declined';
 export interface GuestAdoptionRecord {
   status: GuestAdoptionRecordStatus;
   selection?: GuestAdoptionSelection;
+  nativeTransferPending?: true;
   decidedAt: number;
 }
 
@@ -35,8 +36,10 @@ export interface GuestAdoptionCoreDeps {
   isOwnerDbOpen(ownerId: string): boolean;
   countMemoryFiles(ownerId: string): number;
   copyOwnerFiles(fromOwnerId: string, toOwnerId: string, selection: GuestAdoptionFileSelection): Promise<void>;
+  discardCopiedOwnerFiles(ownerId: string): Promise<void>;
+  forgetCopiedOwnerFiles(ownerId: string): Promise<void>;
   inspectNativeSubscriptions(ownerId: string): number;
-  transferNativeSubscriptions(ownerId: string): void;
+  transferNativeSubscriptions(ownerId: string): boolean;
   keepNativeSubscriptionsWithGuest(ownerId: string): void;
   adoptDatabase(
     ownerId: string,
@@ -73,6 +76,7 @@ export function parseGuestAdoptionRecord(raw: string | null): GuestAdoptionRecor
       status: value.status as GuestAdoptionRecordStatus,
       decidedAt: value.decidedAt,
       ...(selection ? { selection } : {}),
+      ...(value.nativeTransferPending === true ? { nativeTransferPending: true as const } : {}),
     };
   } catch {
     return null;
@@ -88,8 +92,14 @@ function writeRecord(
   ownerId: string,
   status: GuestAdoptionRecordStatus,
   selection?: GuestAdoptionSelection,
+  nativeTransferPending = false,
 ): void {
-  const record: GuestAdoptionRecord = { status, decidedAt: deps.now(), ...(selection ? { selection } : {}) };
+  const record: GuestAdoptionRecord = {
+    status,
+    decidedAt: deps.now(),
+    ...(selection ? { selection } : {}),
+    ...(nativeTransferPending ? { nativeTransferPending: true as const } : {}),
+  };
   deps.writeRecord(ownerId, JSON.stringify(record));
 }
 
@@ -153,9 +163,9 @@ function createProgressReporter(
 ) {
   const prunes = !selection.tasks || !selection.projects || !selection.schedules || !selection.customProviders;
   const ranges: Record<GuestAdoptionPhase, [number, number]> = {
-    copying: [0, prunes ? 0.7 : 0.88],
-    pruning: [0.7, 0.88],
-    files: [0.88, 0.96],
+    files: [0, 0.08],
+    copying: [0.08, prunes ? 0.76 : 0.96],
+    pruning: [0.76, 0.96],
     finishing: [0.96, 1],
   };
   let lastPhase: GuestAdoptionPhase | null = null;
@@ -193,6 +203,39 @@ async function adoptDatabase(
   }
 }
 
+function databaseCommitted(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
+  const targetDb = deps.ownerDbPath(ownerId);
+  try {
+    return deps.fileExists(targetDb) && !deps.isDbEmpty(targetDb);
+  } catch {
+    return false;
+  }
+}
+
+function settleNativeSubscriptions(
+  deps: GuestAdoptionCoreDeps,
+  ownerId: string,
+  selection: GuestAdoptionSelection,
+): boolean {
+  try {
+    if (selection.nativeSubscriptions) return deps.transferNativeSubscriptions(ownerId);
+    deps.keepNativeSubscriptionsWithGuest(ownerId);
+    return true;
+  } catch {
+    return !selection.nativeSubscriptions;
+  }
+}
+
+async function finishAdoption(
+  deps: GuestAdoptionCoreDeps,
+  ownerId: string,
+  selection: GuestAdoptionSelection,
+): Promise<void> {
+  const settled = settleNativeSubscriptions(deps, ownerId, selection);
+  writeRecord(deps, ownerId, 'adopted', selection, !settled);
+  await deps.forgetCopiedOwnerFiles(ownerId).catch(() => undefined);
+}
+
 async function applyAdoption(
   deps: GuestAdoptionCoreDeps,
   ownerId: string,
@@ -201,21 +244,26 @@ async function applyAdoption(
   listener: GuestAdoptionProgressListener | undefined,
 ): Promise<void> {
   const report = createProgressReporter(selection, resumed, listener);
-  await adoptDatabase(deps, ownerId, selection, {
-    replaceEmptyTarget: (targetDb) => !deps.isOwnerDbOpen(ownerId) && deps.isDbEmpty(targetDb),
-    onProgress: (phase, fraction) => {
-      if (phase !== 'publishing') report(phase, fraction);
-    },
-  });
-  report('files', 0);
-  await deps.copyOwnerFiles(deps.guestOwnerId, ownerId, {
-    projects: selection.projects,
-    memory: selection.memory,
-  });
+  if (!resumed || !databaseCommitted(deps, ownerId)) {
+    report('files', 0);
+    try {
+      await deps.copyOwnerFiles(deps.guestOwnerId, ownerId, {
+        projects: selection.projects,
+        memory: selection.memory,
+      });
+      await adoptDatabase(deps, ownerId, selection, {
+        replaceEmptyTarget: (targetDb) => !deps.isOwnerDbOpen(ownerId) && deps.isDbEmpty(targetDb),
+        onProgress: (phase, fraction) => {
+          if (phase !== 'publishing') report(phase, fraction);
+        },
+      });
+    } catch (error) {
+      await deps.discardCopiedOwnerFiles(ownerId).catch(() => undefined);
+      throw error;
+    }
+  }
   report('finishing', 0);
-  if (selection.nativeSubscriptions) deps.transferNativeSubscriptions(ownerId);
-  else deps.keepNativeSubscriptionsWithGuest(ownerId);
-  writeRecord(deps, ownerId, 'adopted', selection);
+  await finishAdoption(deps, ownerId, selection);
   report('finishing', 1);
 }
 
@@ -231,10 +279,18 @@ export async function resolveGuestAdoption(
   if (record?.status === 'adopted' && record.selection) {
     const settled = await deps.adoptDatabase(ownerId, { selection: databaseSelection(record.selection) });
     if (settled.status === 'failed') throw new Error(`guest adoption database check failed: ${settled.error}`);
+    if (record.nativeTransferPending && settleNativeSubscriptions(deps, ownerId, record.selection)) {
+      writeRecord(deps, ownerId, 'adopted', record.selection);
+    }
     return { kind: 'adopted' };
   }
   if (record?.status === 'adopting' && record.selection) {
     if (decision?.accept === false) {
+      if (databaseCommitted(deps, ownerId)) {
+        await finishAdoption(deps, ownerId, record.selection);
+        return { kind: 'adopted' };
+      }
+      await deps.discardCopiedOwnerFiles(ownerId);
       writeRecord(deps, ownerId, 'declined');
       deps.keepNativeSubscriptionsWithGuest(ownerId);
       return { kind: 'declined' };

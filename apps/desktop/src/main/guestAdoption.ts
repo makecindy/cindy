@@ -16,7 +16,12 @@ import {
   type GuestAdoptionCoreDeps,
   type GuestAdoptionResolution,
 } from './guestAdoptionCore.js';
-import { copyGuestOwnerFiles, countOwnerMemoryFiles } from './guestAdoptionFiles.js';
+import {
+  copyGuestOwnerFiles,
+  countOwnerMemoryFiles,
+  discardGuestOwnerFileCopies,
+  forgetGuestOwnerFileCopies,
+} from './guestAdoptionFiles.js';
 import {
   isGuestAdoptionTargetDbEmpty,
   readGuestAdoptionDbSummary,
@@ -68,9 +73,12 @@ export function createProductionGuestAdoptionDeps(
     countMemoryFiles: (ownerId) => countOwnerMemoryFiles(userDataDir, ownerId),
     copyOwnerFiles: (fromOwnerId, toOwnerId, selection) =>
       copyGuestOwnerFiles(userDataDir, fromOwnerId, toOwnerId, selection),
+    discardCopiedOwnerFiles: (ownerId) => discardGuestOwnerFileCopies(userDataDir, ownerId),
+    forgetCopiedOwnerFiles: (ownerId) => forgetGuestOwnerFileCopies(userDataDir, ownerId),
     inspectNativeSubscriptions: (ownerId) => inspectLocalNativeProviderAuthTransfer(ownerId).length,
     transferNativeSubscriptions: (ownerId) => {
       migrateLocalNativeProviderAuthBindings(ownerId);
+      return inspectLocalNativeProviderAuthTransfer(ownerId).length === 0;
     },
     keepNativeSubscriptionsWithGuest: (ownerId) => {
       claimLocalNativeProviderAuthWithoutTransfer(ownerId);

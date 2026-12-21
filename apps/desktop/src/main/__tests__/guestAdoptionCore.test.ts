@@ -38,8 +38,10 @@ function harness(overrides: Partial<GuestAdoptionCoreDeps> = {}) {
     isOwnerDbOpen: () => false,
     countMemoryFiles: (ownerId) => (ownerId === GUEST ? 4 : 0),
     copyOwnerFiles: vi.fn(async () => undefined),
+    discardCopiedOwnerFiles: vi.fn(async () => undefined),
+    forgetCopiedOwnerFiles: vi.fn(async () => undefined),
     inspectNativeSubscriptions: () => 1,
-    transferNativeSubscriptions: vi.fn(),
+    transferNativeSubscriptions: vi.fn(() => true),
     keepNativeSubscriptionsWithGuest: vi.fn(),
     adoptDatabase: vi.fn(async (_ownerId, options) => {
       options.onProgress?.('copying', 0.5);
@@ -180,6 +182,111 @@ describe('resolveGuestAdoption', () => {
     await expect(resolveGuestAdoption(skipped.deps, OWNER, { accept: false })).resolves.toEqual({
       kind: 'declined',
     });
+  });
+
+  it('copies files before publishing the database, so the database is the last step', async () => {
+    const order: string[] = [];
+    const { deps } = harness({
+      copyOwnerFiles: vi.fn(async () => {
+        order.push('files');
+      }),
+      adoptDatabase: vi.fn(async () => {
+        order.push('database');
+        return { status: 'adopted' as const, sourceDb: 'a', targetDb: 'b' };
+      }),
+      transferNativeSubscriptions: vi.fn(() => {
+        order.push('subscriptions');
+        return true;
+      }),
+    });
+    await resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL });
+    expect(order).toEqual(['files', 'database', 'subscriptions']);
+    expect(deps.forgetCopiedOwnerFiles).toHaveBeenCalledWith(OWNER);
+    expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+  });
+
+  it('leaves nothing behind when a failed copy is skipped', async () => {
+    const failedDatabase = harness({
+      adoptDatabase: vi.fn(async () => ({ status: 'failed' as const, error: 'disk full' })),
+    });
+    await expect(
+      resolveGuestAdoption(failedDatabase.deps, OWNER, { accept: true, selection: ALL }),
+    ).rejects.toThrow('disk full');
+    expect(failedDatabase.deps.discardCopiedOwnerFiles).toHaveBeenCalledTimes(1);
+    expect(failedDatabase.files.has(`/data/${OWNER}.db`)).toBe(false);
+    await expect(
+      resolveGuestAdoption(failedDatabase.deps, OWNER, { accept: false }),
+    ).resolves.toEqual({ kind: 'declined' });
+    expect(failedDatabase.deps.discardCopiedOwnerFiles).toHaveBeenCalledTimes(2);
+    expect(failedDatabase.deps.keepNativeSubscriptionsWithGuest).toHaveBeenCalledWith(OWNER);
+
+    const failedFiles = harness({
+      copyOwnerFiles: vi.fn(async () => {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }),
+    });
+    await expect(
+      resolveGuestAdoption(failedFiles.deps, OWNER, { accept: true, selection: ALL }),
+    ).rejects.toThrow('permission denied');
+    expect(failedFiles.deps.adoptDatabase).not.toHaveBeenCalled();
+    expect(failedFiles.deps.discardCopiedOwnerFiles).toHaveBeenCalledTimes(1);
+    await expect(resolveGuestAdoption(failedFiles.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(failedFiles.files.has(`/data/${OWNER}.db`)).toBe(false);
+  });
+
+  it('finishes instead of declining once the database was already published', async () => {
+    const { deps, records, files } = harness({ isDbEmpty: () => false });
+    records.set(
+      OWNER,
+      JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }),
+    );
+    files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: false })).resolves.toEqual({ kind: 'adopted' });
+    expect(deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.status).toBe('adopted');
+
+    const resumed = harness({ isDbEmpty: () => false });
+    resumed.records.set(
+      OWNER,
+      JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }),
+    );
+    resumed.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(resumed.deps, OWNER, undefined)).resolves.toEqual({ kind: 'adopted' });
+    expect(resumed.deps.copyOwnerFiles).not.toHaveBeenCalled();
+    expect(resumed.deps.adoptDatabase).not.toHaveBeenCalled();
+    expect(resumed.deps.transferNativeSubscriptions).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('retries a subscription that could not be moved instead of reporting it done', async () => {
+    const transferNativeSubscriptions = vi.fn<GuestAdoptionCoreDeps['transferNativeSubscriptions']>(
+      () => false,
+    );
+    const { deps, records } = harness({ transferNativeSubscriptions });
+    await expect(resolveGuestAdoption(deps, OWNER, { accept: true, selection: ALL })).resolves.toEqual({
+      kind: 'adopted',
+    });
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)).toMatchObject({
+      status: 'adopted',
+      nativeTransferPending: true,
+    });
+
+    transferNativeSubscriptions.mockImplementation(() => {
+      throw new Error('binding lock unavailable');
+    });
+    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({ kind: 'adopted' });
+    expect(parseGuestAdoptionRecord(records.get(OWNER) ?? null)?.nativeTransferPending).toBe(true);
+
+    transferNativeSubscriptions.mockReturnValue(true);
+    await expect(resolveGuestAdoption(deps, OWNER, undefined)).resolves.toEqual({ kind: 'adopted' });
+    const settled = parseGuestAdoptionRecord(records.get(OWNER) ?? null);
+    expect(settled?.status).toBe('adopted');
+    expect(settled?.nativeTransferPending).toBeUndefined();
+    expect(transferNativeSubscriptions).toHaveBeenCalledTimes(3);
+
+    await resolveGuestAdoption(deps, OWNER, undefined);
+    expect(transferNativeSubscriptions).toHaveBeenCalledTimes(3);
   });
 
   it('falls back to the existing behaviour when there is nothing to ask', async () => {
