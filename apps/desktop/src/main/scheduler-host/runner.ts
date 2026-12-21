@@ -2093,7 +2093,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         heartbeatWorkingDir = meta?.workDir;
         if (meta?.workspaceKind) heartbeatWorkspace = { workspaceKind: meta.workspaceKind, projectDir: meta.projectDir };
         const refreshedRuntimeOverride = !schedule.model?.trim()
-          ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId)
+          ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId, row.providerId)
           : null;
         heartbeatRuntime = this.followedCodexRuntime(schedule, row, row.providerId ?? null);
         heartbeatModel = refreshedRuntimeOverride?.model ?? heartbeatRuntime?.model ?? meta?.model;
