@@ -101,9 +101,9 @@ test('Host receiver offers plain ACP copies only and refuses other requests befo
     { supported: true, deviceId: 'self', projects: [], agents: ['acp'], acpProviders: [f.providerId] });
   const resources = { transferBytes: 1, unpackedBytes: 1, contextBytes: 1, manifestBytes: 1, repositoryBytes: 0, entries: 1 };
   assert.deepEqual(await invoke({ action: 'preflight', targetProject: null, resources }),
-    { supported: true, deviceId: 'self', peerCopy: 1, peerMove: 1 });
+    { supported: true, deviceId: 'self', peerCopy: 1, peerMove: 1, peerProject: 1 });
   await assert.rejects(invoke({ action: 'preflight', targetProject: null, resources: { ...resources, repositoryBytes: 1 } }), /MIGRATION_UNSUPPORTED/);
-  await assert.rejects(invoke({ action: 'preflight', targetProject: f.root, resources }), /MIGRATION_UNSUPPORTED/);
+  await assert.rejects(invoke({ action: 'preflight', targetProject: f.root, resources }), /MIGRATION_TARGET_UNKNOWN/);
   await assert.rejects(invoke({ action: 'preflight', targetProject: null, resources: { ...resources, transcriptBytes: 1 } }), /MIGRATION_UNSUPPORTED/);
   for (const action of ['status', 'retry', 'cancel', 'move-info']) {
     await assert.rejects(invoke({ action, sessionId: 'task' }), /MIGRATION_UNSUPPORTED/);
@@ -144,12 +144,108 @@ test('Host receiver refuses a copy that does not fit its memory budget before an
   assert.equal(f.count(), 1);
 });
 
+test('Host receiver creates a copy in a fresh folder inside a listed existing project, never overwriting, and replays it once', async t => {
+  const f = await incomingCopy(t);
+  const project = path.join(f.root, 'existing-project');
+  await fs.mkdir(project);
+  await fs.writeFile(path.join(project, 'note.md'), 'kept');
+  const resources = { transferBytes: 1, unpackedBytes: 1, contextBytes: 1, manifestBytes: 1, repositoryBytes: 0, entries: 1 };
+  await assert.rejects(f.invoke({ action: 'preflight', targetProject: project, resources }), /MIGRATION_TARGET_UNKNOWN/);
+  f.raw.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(project, 1);
+  assert.deepEqual((await f.invoke({ action: 'caps' })).projects, [project]);
+  assert.equal((await f.invoke({ action: 'preflight', targetProject: project, resources })).peerProject, 1);
+  await assert.rejects(f.invoke({ ...f.receive, targetProject: path.join(project, 'nested') }), /MIGRATION_TARGET_UNKNOWN/);
+  const result = await f.invoke({ ...f.receive, targetProject: project });
+  assert.equal(result.stage, 'active');
+  assert.deepEqual(await f.invoke({ ...f.receive, targetProject: project }), result);
+  await assert.rejects(f.invoke(f.receive), /MIGRATION_ID_CONFLICT/);
+  const record = f.journal.readIncoming(f.request.id)!;
+  assert.equal(path.dirname(record.workingDir), project);
+  assert.match(path.basename(record.workingDir), /^cindy-[0-9a-f]{8}-/);
+  assert.equal(record.selectedProject?.project, project);
+  assert.equal(await fs.readFile(path.join(record.workingDir, 'note.md'), 'utf8'), 'example');
+  assert.equal(await fs.readFile(path.join(project, 'note.md'), 'utf8'), 'kept');
+  assert.deepEqual(f.raw.prepare('SELECT working_dir AS dir FROM sessions').all(), [{ dir: record.workingDir }]);
+  assert.deepEqual(await f.leftovers(), []);
+});
+
+for (const event of ['rejected', 'hold'] as const) {
+  test('Host receiver removes only its own files from an existing project after a ' + event + ' import and keeps user files', async t => {
+    const f = await incomingCopy(t);
+    const project = path.join(f.root, 'existing-project');
+    await fs.mkdir(project);
+    f.raw.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(project, 1);
+    const original = f.client.tx;
+    let calls = 0;
+    f.client.tx = async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
+      if (name !== 'session.importShare' || ++calls > 1) return original(name, input, transfer, check);
+      const dir = JSON.parse(sync.readFileSync(f.file, 'utf8')).workingDir;
+      if (event === 'hold') { f.hold(); f.state.held = false; return original(name, input, transfer, check); }
+      await fs.writeFile(path.join(dir, 'mine.md'), 'user');
+      check!();
+      throw new Error('SQLITE_CONSTRAINT');
+    };
+    const receive = { ...f.receive, targetProject: project };
+    await assert.rejects(f.invoke(receive));
+    const unsent = await read(f.file);
+    assert.deepEqual([unsent.stage, unsent.commitPending, f.count()], ['receiving', false, 0]);
+    if (event === 'hold') await fs.writeFile(path.join(unsent.workingDir, 'mine.md'), 'user');
+    const next = target(f);
+    const result = await next.invoke(receive);
+    assert.equal(result.stage, 'active');
+    const record = f.journal.readIncoming(f.request.id)!;
+    assert.notEqual(record.workingDir, unsent.workingDir);
+    assert.deepEqual([f.count(), calls], [1, 2]);
+    assert.equal(await fs.readFile(path.join(unsent.workingDir, 'mine.md'), 'utf8'), 'user');
+    assert.deepEqual((await fs.readdir(project)).sort(), [path.basename(record.workingDir), path.basename(unsent.workingDir)].sort());
+  });
+}
+
+test('Host receiver deletes an untouched unsent copy from an existing project before retrying it', async t => {
+  const f = await incomingCopy(t);
+  const project = path.join(f.root, 'existing-project');
+  await fs.mkdir(project);
+  f.raw.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(project, 1);
+  const original = f.client.tx;
+  let calls = 0;
+  f.client.tx = async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
+    if (name === 'session.importShare' && ++calls === 1) { f.hold(); f.state.held = false; }
+    return original(name, input, transfer, check);
+  };
+  const receive = { ...f.receive, targetProject: project };
+  await assert.rejects(f.invoke(receive));
+  const unsent = await read(f.file);
+  assert.equal(await fs.readFile(path.join(unsent.workingDir, 'note.md'), 'utf8'), 'example');
+  assert.equal((await target(f).invoke(receive)).stage, 'active');
+  assert.deepEqual(await fs.readdir(project), [path.basename(f.journal.readIncoming(f.request.id)!.workingDir)]);
+});
+
+test('Host receiver refuses task copies while this Host is preparing maintenance, before any write', async t => {
+  let accepting = true;
+  const f = await incomingCopy(t);
+  const tracked: boolean[] = [];
+  Object.assign(f.link, { trackTaskMigrationActivity(admit: boolean) {
+    if (admit && !accepting) throw new Error('MIGRATION_HOST_NOT_READY');
+    tracked.push(admit);
+    return () => {};
+  } });
+  accepting = false;
+  await assert.rejects(f.invoke(f.receive), /MIGRATION_HOST_NOT_READY/);
+  assert.deepEqual([f.count(), await f.leftovers(), tracked], [0, [], []]);
+  await absent(f.file);
+  assert.equal((await f.invoke(f.request)).stage, 'cancelled');
+  assert.deepEqual(tracked, [false]);
+  accepting = true;
+  assert.equal((await f.invoke(f.receive)).stage, 'cancelled');
+  assert.equal(f.count(), 0);
+});
+
 test('Host receiver refuses unsupported copy content before any journal, project or SQLite write', async t => {
   const f = await incomingCopy(t);
   const changed = (files: Partial<typeof f.files> & Record<string, unknown>) => ({ ...f.receive, files: { ...f.files, ...files } });
   await assert.rejects(f.invoke(changed({ repository: f.files.manifest })), /MIGRATION_UNSUPPORTED/);
   await assert.rejects(f.invoke(changed({ transcripts: [f.files.manifest] })), /MIGRATION_UNSUPPORTED/);
-  await assert.rejects(f.invoke({ ...f.receive, targetProject: f.root }), /MIGRATION_UNSUPPORTED/);
+  await assert.rejects(f.invoke({ ...f.receive, targetProject: f.root }), /MIGRATION_TARGET_UNKNOWN/);
   assert.deepEqual(await fs.readdir(f.journal.root).catch(() => []), []);
   const foreign = await f.upload(Buffer.from(JSON.stringify(f.workspace)), 'other');
   await assert.rejects(f.invoke(changed({ manifest: foreign })));

@@ -1,10 +1,11 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { mock } from 'node:test';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
 import { createArrivalQueue } from './taskArrivalQueue.js';
 import { taskCopyHost } from './taskCopyHost.js';
-import { captureLinkLogs, startCopyLink } from './taskCopyLive.js';
+import { captureLinkLogs, copyMaintenance, startCopyLink } from './taskCopyLive.js';
 
 const [url, mode] = process.argv.slice(2);
 if (!process.send || !url) throw new Error('relay url missing');
@@ -32,7 +33,8 @@ const f = await taskCopyHost(context, {}, { deviceId: 'peer', remote: 'self', ta
     return queue;
   } }) });
 captureLinkLogs(path.join(f.profile, 'logs'));
-link = await startCopyLink(step => { steps.push(step); }, f.profile, 'peer', url, f.state);
+const maintenance = copyMaintenance();
+link = await startCopyLink(step => { steps.push(step); }, f.profile, 'peer', url, f.state, undefined, maintenance.drain);
 let rollback = false;
 const tx = f.client.tx.bind(f.client);
 f.client.tx = (async (name: string, input: unknown, transfer?: unknown[], check?: () => void) => {
@@ -44,8 +46,18 @@ f.client.tx = (async (name: string, input: unknown, transfer?: unknown[], check?
   return tx(name, input, transfer, check);
 }) as typeof f.client.tx;
 
-process.on('message', (message: { op: string; id?: string }) => {
+process.on('message', async (message: { op: string; id?: string }) => {
   if (message.op === 'rollback-next-import') rollback = true;
+  if (message.op === 'maintain') maintenance.begin();
+  if (message.op === 'resume') maintenance.end();
+  if (message.op === 'project') {
+    const project = path.join(f.root, 'existing-project');
+    await fs.mkdir(project);
+    await fs.writeFile(path.join(project, 'note.md'), 'kept');
+    f.raw.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(project, 1);
+    process.send!({ op: message.op, project });
+    return;
+  }
   if (message.op === 'fail-before' || message.op === 'fail-after') failEnqueue = message.op === 'fail-before' ? 'before' : 'after';
   if (message.op === 'tamper') {
     f.raw.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(message.id);
