@@ -1741,9 +1741,13 @@ function ghostRosterItem(ghost: InstalledGhost, name = ghost.manifest.name) {
   };
 }
 
-function getGhostRosterPrompt({ workingDir }: { workingDir?: string }): string {
-  if (!workingDir) return '';
-  const items = visibleChipGhosts(workingDir).map(ghost => ghostRosterItem(ghost,
+function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
+  const trimmed = workingDir?.trim();
+  if (!trimmed) return { prompt: '', visibleCount: null };
+  const manager = getGhostManager();
+  const ghosts = visibleChipGhosts(trimmed, manager.list());
+  const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
+  const items = ghosts.map(ghost => ghostRosterItem(ghost,
     ghost.namespace === 'local'
       ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
       : typeof ghost.namespace === 'string'
@@ -1751,7 +1755,11 @@ function getGhostRosterPrompt({ workingDir }: { workingDir?: string }): string {
         : ghost.publishingSource?.kind === 'public-market'
           ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
   ));
-  return buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined);
+  return { prompt: buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined), visibleCount: scanComplete ? items.length : null };
+}
+
+function getGhostRosterPrompt(ctx: { workingDir?: string }): string {
+  return getGhostRosterSnapshot(ctx).prompt;
 }
 
 
@@ -3433,5 +3441,5 @@ function getCindyGhostsMcpDeps(
   } satisfies CindyGhostsMcpDeps;
   return mcpDeps;
 }
-return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance };
+return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getGhostRosterSnapshot, getCindyGhostsMcpDeps, resolveAgentPluginTool, isAgentPluginToolAvailableByInstance };
 }

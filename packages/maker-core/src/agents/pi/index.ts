@@ -3454,6 +3454,21 @@ export class PiAgent extends BaseAgent {
       });
     }
 
+    const shouldReadLocalRoster = !(opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile) || hostedGuest)
+      && !(hosted && opts.ghostRosterSnapshot !== undefined);
+    let rosterSnapshot: { prompt: string; visibleCount: number | null } = { prompt: '', visibleCount: null };
+    if (shouldReadLocalRoster) {
+      try {
+        if (this.deps.getGhostRosterSnapshot) rosterSnapshot = this.deps.getGhostRosterSnapshot({ workingDir: opts.workingDir });
+        else if (this.deps.getGhostRosterPrompt) rosterSnapshot = { prompt: this.deps.getGhostRosterPrompt({ workingDir: opts.workingDir }), visibleCount: null };
+      } catch (err) {
+        this.deps.logger.warn('pi ghost roster snapshot failed, continuing with direct ghost calls', { message: err instanceof Error ? err.message : String(err) });
+        rosterSnapshot = { prompt: '', visibleCount: null };
+      }
+    }
+    let directGhostCall = true;
+    if (!remote && !hosted && !hardReadOnly && !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && opts.workingDir.trim() && rosterSnapshot.visibleCount === 0) directGhostCall = false;
+    const initialDirectGhostCall = directGhostCall;
     let mcpBridge: PiExtraSpawnConfig['mcpBridge'] = null;
     let mcpEnv: PiExtraSpawnConfig['mcpEnv'] = {};
     let disposeSessionCtx: (() => void) | undefined;
@@ -3515,6 +3530,7 @@ export class PiAgent extends BaseAgent {
           },
         );
         mcpBridge = extra?.mcpBridge ?? null;
+        if (mcpBridge && !directGhostCall) mcpBridge = { ...mcpBridge, directGhostCall: false };
         mcpEnv = extra?.mcpEnv ?? {};
         disposeSessionCtx = extra?.disposeSessionCtx;
         closeSessionInstance = extra?.closeSessionInstance;
@@ -3564,12 +3580,12 @@ export class PiAgent extends BaseAgent {
         });
       }
     }
-    const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
+    const localGhostRoster = () => rosterSnapshot.prompt;
     const ghostRosterPrompt = opts.remoteHostId || hardReadOnly || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
-        : localGhostRoster();
+        : rosterSnapshot.prompt;
     const promptSourceEntries: Array<[string, string | undefined]> = [
       ['delivery', reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt?.trim()],
       ['profile', reviewMode ? undefined : opts.botProfilePrompt?.trim()],
@@ -7476,7 +7492,8 @@ export class PiAgent extends BaseAgent {
           buildContext(false, nextVendorOptions),
         );
         if (!nextExtra) return { status: 'requires-recycle' };
-        const nextBridge = nextExtra.mcpBridge ?? null;
+        let nextBridge = nextExtra.mcpBridge ?? null;
+        if (nextBridge && !initialDirectGhostCall && nextBridge.directGhostCall === undefined) nextBridge = { ...nextBridge, directGhostCall: false };
         const nextEnv = nextExtra.mcpEnv ?? {};
         const discardNext = (): void => {
           try { nextExtra.closeSessionInstance?.(); } catch {}

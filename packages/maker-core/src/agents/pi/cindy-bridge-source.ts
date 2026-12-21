@@ -4376,7 +4376,7 @@ class CindyMcpGateway {
     return this.executeResolvedCall(resolved, signal);
   }
 
-  register(pi: any, options: { botMemoryFacade?: boolean } = {}): void {
+  register(pi: any, options: { botMemoryFacade?: boolean; directGhostCall?: boolean } = {}): void {
     // Aborted turns may approve a call that Pi never executes.
     pi.on?.('agent_end', () => { this.approvedDefinitions.clear(); });
     pi.on?.('tool_result', (event: any) => {
@@ -4485,7 +4485,7 @@ class CindyMcpGateway {
       });
     }
 
-    const ghostCall = this.resolveDirectGhostCall({});
+    const ghostCall = options.directGhostCall === false ? null : this.resolveDirectGhostCall({});
     if (ghostCall) {
       pi.registerTool({
         name: CINDY_GHOST_CALL_TOOL,
@@ -5278,7 +5278,7 @@ export default async function cindyBridge(piApi: any) {
         const raw = await ctx.ui.input('cindy:provider-refresh', JSON.stringify({ nonce }));
         let inspect = false;
         let toolRequest;
-        let mcpSync: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean } | undefined;
+        let mcpSync: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean } | undefined;
         let mcpSyncEnv: Record<string, string> | undefined;
         try {
           const request = JSON.parse(raw);
@@ -5672,7 +5672,7 @@ export default async function cindyBridge(piApi: any) {
     googleMergeRejectedRecovery = filtered.googleMerge;
     return { messages: filtered.messages };
   });
-  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
+  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
   const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
@@ -6375,7 +6375,7 @@ export default async function cindyBridge(piApi: any) {
   // ── MCP 桥 ────────────────────────────────────────────────────────────────
   const raw = process.env.CINDY_PI_MCP_BRIDGE;
   if (!raw) return;
-  let cfg: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean };
+  let cfg: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean };
   try {
     cfg = JSON.parse(raw);
   } catch {
@@ -6435,7 +6435,7 @@ export default async function cindyBridge(piApi: any) {
   }));
   if (servers.length > 0) {
     try {
-      mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true });
+      mcpGateway.register(pi, { botMemoryFacade: cfg.botMemoryFacade === true, directGhostCall: cfg.directGhostCall !== false });
       syncMcpGateway = async (nextCfg, nextEnv) => {
         const incomingEnv = nextEnv ?? {};
         const nextSecretNames = new Set<string>();
@@ -6467,12 +6467,15 @@ export default async function cindyBridge(piApi: any) {
           mcpServerFingerprints.delete(existingName);
           mcpTrackedServerNames.delete(existingName);
         }
+        const nextDirectGhostCall = typeof nextCfg.directGhostCall === 'boolean'
+          ? nextCfg.directGhostCall : cfg.directGhostCall !== false;
         const nextBotMemoryFacade = typeof nextCfg.botMemoryFacade === 'boolean'
           ? nextCfg.botMemoryFacade : cfg.botMemoryFacade === true;
         process.env.CINDY_PI_MCP_BRIDGE = JSON.stringify({
           token: nextToken,
           servers: deduped,
           ...(nextBotMemoryFacade ? { botMemoryFacade: true } : {}),
+          ...(nextDirectGhostCall === false ? { directGhostCall: false } : {}),
         });
         const failedServers: string[] = [];
         await Promise.all(deduped.map(async (server) => {
