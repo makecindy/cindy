@@ -714,7 +714,7 @@ describe('model advanced editor', () => {
       runtimes: { [agent]: { ...runtime, models: [{ id, name: id, interfaceId }] } },
     }, {
       modelRegistry: BUNDLED_CATALOG.modelRegistry,
-      presets: [{ ...preset, runtimes: { ...preset.runtimes, [agent]: {
+      publishedPresets: [{ ...preset, runtimes: { ...preset.runtimes, [agent]: {
         ...preset.runtimes[agent]!,
         models: [{ id, name: id, discoveredMetadata: { maxOutputTokens: 131_072, supportsImageInput: false } }],
       } } }],

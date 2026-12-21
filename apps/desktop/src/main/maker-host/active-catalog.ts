@@ -1871,7 +1871,12 @@ function installActiveCatalog(
   baseUnverifiedXdMediaKinds = nextUnverifiedXdMediaKinds;
   if (customConfigs) {
     custom = customConfigs.map((config) =>
-      buildUserProvider(config, { modelRegistry: projectionRegistry, presets: catalog.presets, getDiscoveredModelMetadata }),
+      buildUserProvider(config, {
+        modelRegistry: projectionRegistry,
+        presets: catalog.presets,
+        publishedPresets: authorityCatalog?.presets,
+        getDiscoveredModelMetadata,
+      }),
     );
   }
   markChanged();
@@ -1946,6 +1951,7 @@ export function commitModelPlaneFromCatalog(
       buildUserProvider(config, {
         modelRegistry: trustedCustomProviderRegistry,
         presets: (base ?? BUNDLED_CATALOG).presets,
+        publishedPresets: piGatewayAuthorityCatalog?.presets,
         getDiscoveredModelMetadata,
       }),
     );
@@ -1991,6 +1997,7 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
     buildUserProvider(config, {
       modelRegistry: trustedCustomProviderRegistry,
       presets: (base ?? BUNDLED_CATALOG).presets,
+      publishedPresets: piGatewayAuthorityCatalog?.presets,
       getDiscoveredModelMetadata,
     }),
   );

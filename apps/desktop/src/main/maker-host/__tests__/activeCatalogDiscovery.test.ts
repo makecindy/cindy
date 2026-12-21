@@ -4,6 +4,9 @@ import { mapCodexModelsToCatalog } from '../codexModelMapping.js';
 import {
   BUNDLED_CATALOG,
   buildUserProvider,
+  mergeWithBundled,
+  providerPresetOAuth,
+  providerPresetOAuthRuntimes,
   type AgentKind,
   type Catalog,
   type CatalogModel,
@@ -14,6 +17,8 @@ import {
   getCindyModelContextWindow,
   getCindyModelEffortBaseline,
   setActiveCatalog,
+  setCustomProviderConfigs,
+  setCustomProviders,
   setAnthropicDiscoveredModels,
   setDiscoveredCodexModels,
   setXaiDiscoveredModels,
@@ -77,6 +82,54 @@ function legacyCatalog(): Catalog {
 }
 
 describe('active-catalog discovered augment', () => {
+  it('uses MiniMax plan specs offline and honors only declarations from the published preset', () => {
+    const id = 'MiniMax-M2.7';
+    const highspeed = 'MiniMax-M2.7-highspeed';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtimes = providerPresetOAuthRuntimes(preset);
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const config = {
+      id: 'minimax-plan-specs', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes: Object.fromEntries(agents.map(agent => [agent, {
+        ...runtimes[agent]!, models: [id, highspeed].map(modelId => ({ id: modelId, name: modelId })),
+      }])),
+    };
+    const projected = () => getActiveCatalog().providers
+      .find(provider => provider.id === config.id)!.models;
+    const assertOffline = () => {
+      for (const agent of agents) {
+        for (const modelId of [id, highspeed]) {
+          expect(projected()[agent]!.find(model => model.id === modelId)).toMatchObject({
+            contextWindow: 1_000_000, maxOutput: 524_288, supportsImageInput: true,
+          });
+        }
+      }
+    };
+    const published = {
+      ...BUNDLED_CATALOG,
+      presets: [{ ...preset, runtimes: { codex: {
+        ...preset.runtimes.codex!,
+        models: [{ id, name: id, discoveredMetadata: { maxOutputTokens: 131_072, supportsImageInput: false } }],
+      } } }],
+    };
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      setCustomProviderConfigs([config]);
+      assertOffline();
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      expect(projected().codex![0]).toMatchObject({
+        contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
+      });
+      expect(projected().pi![0]).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: true });
+      setActiveCatalog(BUNDLED_CATALOG);
+      assertOffline();
+    } finally {
+      setCustomProviders([]);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   it('keeps a future subscription model inherited window unverified', () => {
     setActiveCatalog(structuredClone(BUNDLED_CATALOG));
     setDiscoveredCodexModels([{ ...fake('gpt-7-sol'), discoveredMetadata: {}, contextWindowVerified: false }]);
