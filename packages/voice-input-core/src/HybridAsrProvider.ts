@@ -228,22 +228,26 @@ export class HybridAsrProvider implements AsrProvider {
     if (token !== this.runToken || this.stopped) return;
 
     const cloudMayBeBehind = this.cloudLatest?.type === 'partial' || this.cloudLatest === priorCloud;
-    if (this.cloudFailed || cloudOutcome !== 'ok' || !this.cloudLatest
+    const localMayCatchUp = this.preferLocalFinalOnSlowStart && this.cloudLatest?.type === 'partial'
+      && (!this.localLatest || isTranscriptPrefix(this.localLatest, this.cloudLatest));
+    if (this.cloudFailed || cloudOutcome !== 'ok' || !this.cloudLatest || localMayCatchUp
       || (cloudMayBeBehind && cloudBehindLocal(this.cloudLatest, this.localLatest))) {
       await localFlush;
       if (token !== this.runToken || this.stopped) return;
     }
     const localConfirmedAtStop = this.localLatest !== priorLocal && this.localLatest?.type === 'stable';
 
-    const cloudText = this.cloudLatest?.text.trim();
-    const localText = !this.localFailed && this.localLatest?.text.trim();
-    const incompleteCloud = localText && this.localLatest?.type === 'stable'
-      && (this.cloudLatest?.type === 'partial' || (this.cloudLatest === priorCloud && localConfirmedAtStop))
-      && cloudBehindLocal(this.cloudLatest, this.localLatest);
+    const cloudCandidate = submissionCandidate(this.cloudLatest);
+    const localCandidate = submissionCandidate(this.localLatest);
+    const cloudText = cloudCandidate?.text.trim();
+    const localText = !this.localFailed && localCandidate?.text.trim();
+    const incompleteCloud = localText && localCandidate?.type === 'stable'
+      && (cloudCandidate?.type === 'partial' || (this.cloudLatest === priorCloud && localConfirmedAtStop))
+      && cloudBehindLocal(cloudCandidate, localCandidate);
     if (cloudText && (
       (!this.cloudFailed && cloudOutcome === 'ok' && !incompleteCloud)
-      || !localText || (this.localLatest?.type === 'partial' && this.cloudLatest?.type === 'stable'
-        && isTranscriptPrefix(this.localLatest, this.cloudLatest))
+      || !localText || (localCandidate?.type === 'partial' && cloudCandidate?.type === 'stable'
+        && isTranscriptPrefix(localCandidate, cloudCandidate))
     )) {
       this.previewSource = 'cloud';
       this.fallbackActivated = false;
@@ -355,7 +359,7 @@ export class HybridAsrProvider implements AsrProvider {
         if (this.fallbackActivated || this.cloudFailed) {
           this.emitPreview('local', event);
         } else if (this.previewSource !== 'cloud') {
-          this.emitPreview('local', { type: 'partial', text: event.text, at: event.at });
+          this.emitPreview('local', { ...event, type: 'partial' });
         }
         break;
       case 'error':
@@ -481,7 +485,7 @@ export class HybridAsrProvider implements AsrProvider {
     this.fallbackReason ??= reason;
     this.emitStatus();
     if (!alreadyActive && this.localLatest) {
-      this.emitPreview('local', { type: 'partial', text: this.localLatest.text, at: Date.now() });
+      this.emitPreview('local', { ...this.localLatest, type: 'partial', at: Date.now() });
     }
   }
 
@@ -513,6 +517,12 @@ export class HybridAsrProvider implements AsrProvider {
   private emitStatus(): void {
     this.onStatusChanged?.(this.getStatus());
   }
+}
+
+function submissionCandidate(event: TranscriptEvent | null): TranscriptEvent | null {
+  return event?.type === 'partial' && event.submissionText !== undefined
+    ? { ...event, text: event.submissionText }
+    : event;
 }
 
 function transcriptContent(text: string): string {

@@ -227,7 +227,7 @@ vi.mock("react-native-reanimated", async () => {
           set value(next: number | Animation) {
             cancel(cell);
             if (typeof next === "number") current = next;
-            else if (runtime.immediate) {
+            else if (runtime.immediate || (!next.decay && current === next.target)) {
               current = next.target;
               next.done?.(true);
             } else cell.animation = next;
@@ -1330,6 +1330,15 @@ const pinch = () => gestures().find((g) => g.kind === "Pinch")!;
 function fire(gesture: GestureNode, name: string, event = {}, success = true) {
   act(() => gesture.handlers[name]?.(event, success));
 }
+function advanceAnimationsHalfway() {
+  for (const cell of runtime.values) {
+    const animation = cell.animation;
+    if (!animation) continue;
+    cell.animation = undefined;
+    cell.value = (cell.value + animation.target) / 2;
+    cell.animation = animation;
+  }
+}
 function finishAnimations() {
   act(() => {
     for (const cell of runtime.values) {
@@ -1380,6 +1389,22 @@ describe("image viewer gesture lifecycle", () => {
     },
   );
 
+  it("keeps horizontal motion in sync with zoom on a wide image with no vertical travel", () => {
+    mount();
+    act(() => runtime.nodes.get("Image").onLoad({ source: { width: 1800, height: 780 } }));
+    const tap = () => fire(doubleTap(), "onEnd", { x: 330, y: 410 });
+    const fit = { x: 0, y: 0, scale: 1 };
+    const zoomed = { x: -195, y: 0, scale: 2.5 };
+    for (const [start, end] of [[fit, zoomed], [zoomed, fit]]) {
+      tap();
+      expect(transform()).toEqual(start);
+      advanceAnimationsHalfway();
+      expect(transform()).toEqual({ x: -97.5, y: 0, scale: 1.75 });
+      finishAnimations();
+      expect(transform()).toEqual(end);
+    }
+  });
+
   it("rapid double taps toggle the animation destination even before the first frame", () => {
     mount();
     doubleTapAtCorner();
@@ -1395,14 +1420,7 @@ describe("image viewer gesture lifecycle", () => {
       doubleTapAtCorner();
       finishAnimations();
       doubleTapAtCorner();
-      const moving = runtime.values.filter((v) => v.animation);
-      for (const cell of moving) {
-        const animation = cell.animation!;
-        cell.animation = undefined;
-        const half = (cell.value + animation.target) / 2;
-        cell.value = half;
-        cell.animation = animation;
-      }
+      advanceAnimationsHalfway();
       const gesture = kind === "pan" ? pan() : pinch();
       fire(gesture, "onStart", { focalX: 200, focalY: 400 });
       if (kind === "pan")

@@ -5535,6 +5535,8 @@
         "codexResetCredits": "限额重计之券 {{count}} 张"
       },
       "localAccount": {
+        "usePi": "用此机 Pi 登录",
+        "piUnavailable": "此机 Pi 登录之凭证已不可用，可用 Google 名籍登录。",
         "useClaude": "以 Claude Code 登门",
         "unavailable": "内置 Claude Code 尚未就绪，请稍候再试。"
       },
@@ -20941,10 +20943,10 @@
       "savedModel": {
         "loading": "方连所择模型…",
         "checkFailed": "未能察所择模型",
-        "engine": "所择引擎不可用，请为此务另择模型",
-        "source": "所择来源不可用，请为此务另择模型",
-        "model": "所择模型不可用，请为此务另择模型",
-        "thisTaskOnly": "所择模型仅用于此务"
+        "engine": "所择引擎不可用，请另择模型",
+        "source": "所择来源不可用，请另择模型",
+        "model": "所择模型不可用，请另择模型",
+        "recentEffortOnly": "旧思考深度仅用于此务"
       },
       "deviceStillLoading": "远程设备犹方载，请稍候",
       "remoteDefaultsLoadFailed": "不能读远程设备之配置。请察连接，Cindy 方再试。",
