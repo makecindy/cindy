@@ -16,16 +16,23 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   readInstalledGhostsSnapshot: () => installedGhostsMock.list,
 }));
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: vi.fn() },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock('@/features/bots/botStore', () => ({ useBotProfiles: () => [] }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { subscribe: () => () => {}, findById: () => null } }));
-vi.mock('@/features/device-link/remoteProjectsStore', () => ({ useRemoteProjectSessions: () => [] }));
+vi.mock('@/features/device-link/remoteProjectsStore', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessions: () => [],
+}));
 vi.mock('../lib/openSideChatTab', () => ({ canOpenSideChat: () => false, openSideChatTab: vi.fn() }));
 
 import { TabStrip } from '../TabBar';
 import { useTabCreationMenu } from '../lib/useTabCreationMenu';
+import '../plugins/side-chat';
 import type { TabState } from '../types';
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { makerChatStore } from '@/lib/makerChatStore';
 
 function StripWithMenu(props: Omit<ComponentProps<typeof TabStrip>, 'creationMenu'>) {
   const menu = useTabCreationMenu({ sessionId: 'task-1', subagentsAvailable: false, onSelect: vi.fn() });
@@ -174,6 +181,57 @@ describe('TabStrip context menu · popped-out windows', () => {
 });
 
 afterEach(() => cleanup());
+
+it('shows the running accent on the inactive side chat until its remote reply finishes', () => {
+  const sideChat = { id: 'side-tab', kind: 'side-chat' as const, state: { sessionId: 'child', deviceId: 'studio' } };
+  const runningLabel = 'ccAgent.sidebar.status.running';
+  render(
+    <TabStrip
+      tabs={[TABS[0], sideChat]}
+      activeTabId={null}
+      onActivate={vi.fn()}
+      onClose={vi.fn()}
+      onReorder={vi.fn()}
+      creationMenu={{ items: [], select: vi.fn() }}
+    />,
+  );
+  try {
+    expect(screen.queryByRole('img', { name: runningLabel })).toBeNull();
+    act(() => applyRemoteSessionActivity('another-device', { sessionId: 'child', phase: 'running' }));
+    expect(screen.queryByRole('img', { name: runningLabel })).toBeNull();
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'child', phase: 'running' }));
+    const indicator = screen.getByRole('img', { name: runningLabel });
+    expect(indicator.closest('[data-tab-pill]')?.getAttribute('data-tab-pill')).toBe(sideChat.id);
+    expect(indicator.classList.contains('text-[var(--status-bar-accent)]')).toBe(true);
+    act(() => applyRemoteSessionActivity('studio', { sessionId: 'child', phase: 'completed' }));
+    expect(screen.queryByRole('img', { name: runningLabel })).toBeNull();
+  } finally {
+    act(() => clearRemoteSessionActivity());
+  }
+});
+
+it('follows the local side chat turn while its tab is inactive', () => {
+  const sessionId = 'local-side-chat-child';
+  const runningLabel = 'ccAgent.sidebar.status.running';
+  render(
+    <TabStrip
+      tabs={[{ id: 'local-side-tab', kind: 'side-chat', state: { sessionId, deviceId: null } }]}
+      activeTabId={null}
+      onActivate={vi.fn()}
+      onClose={vi.fn()}
+      onReorder={vi.fn()}
+      creationMenu={{ items: [], select: vi.fn() }}
+    />,
+  );
+  const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {
+    sessionId, isRunning, status: isRunning ? 'Working' : 'Done', tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+  });
+  expect(screen.queryByRole('img', { name: runningLabel })).toBeNull();
+  act(() => update(true));
+  expect(screen.queryByRole('img', { name: runningLabel })).toBeTruthy();
+  act(() => update(false));
+  expect(screen.queryByRole('img', { name: runningLabel })).toBeNull();
+});
 
 describe('TabStrip 中键关闭 tab', () => {
   it('renders the collaboration tab fallback label when the plugin is not registered', () => {
