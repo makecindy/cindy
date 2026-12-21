@@ -244,8 +244,11 @@ function AddPerson() {
   const cardBusyRef = useRef(false);
   const cardRequestRef = useRef(0);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const loadCard = useCallback(() => {

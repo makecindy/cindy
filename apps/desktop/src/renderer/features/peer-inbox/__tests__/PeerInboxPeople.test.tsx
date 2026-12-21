@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { StrictMode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { DEFAULT_PEER_INBOX_PREFERENCES, type PeerInboxActionResult, type PeerInboxSnapshot } from '@/../shared/peerInbox';
@@ -61,6 +62,14 @@ it('shows a card failure and allows one guarded manual retry', async () => {
   expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
 });
 
+it('keeps the card response live after StrictMode effect replay', async () => {
+  render(<StrictMode><MemoryRouter><PeerInboxPeople snapshot={snapshot} onBack={() => undefined} /></MemoryRouter></StrictMode>);
+  await openAddPerson();
+
+  await act(async () => h.cards.shift()!({ ok: true, data: { token: 'STRICTMODE-CARD' } }));
+  expect(await screen.findByText('STRICTMODE-CARD')).toBeTruthy();
+});
+
 it('requests a fresh card when the failed dialog is reopened', async () => {
   render(<MemoryRouter><PeerInboxPeople snapshot={snapshot} onBack={() => undefined} /></MemoryRouter>);
   await openAddPerson();
@@ -72,6 +81,31 @@ it('requests a fresh card when the failed dialog is reopened', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   fireEvent.click(screen.getByRole('button', { name: 'peerInbox.people.add' }));
   await waitFor(() => expect(h.cards).toHaveLength(1));
+});
+
+it('reuses a successful card when the same dialog is reopened', async () => {
+  render(<MemoryRouter><PeerInboxPeople snapshot={snapshot} onBack={() => undefined} /></MemoryRouter>);
+  await openAddPerson();
+
+  await act(async () => h.cards.shift()!({ ok: true, data: { token: 'SAME-CARD' } }));
+  expect(await screen.findByText('SAME-CARD')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'peerInbox.people.add' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'peerInbox.people.add' }));
+  expect(await screen.findByText('SAME-CARD')).toBeTruthy();
+  expect(h.cards).toHaveLength(0);
+});
+
+it('does not issue a duplicate request while the first card request is pending', async () => {
+  render(<MemoryRouter><PeerInboxPeople snapshot={snapshot} onBack={() => undefined} /></MemoryRouter>);
+  await openAddPerson();
+
+  fireEvent.click(screen.getByRole('button', { name: 'peerInbox.people.add' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'peerInbox.people.add' }));
+  await screen.findByRole('dialog');
+  expect(h.cards).toHaveLength(1);
 });
 
 it('ignores a late card response after the owner view is remounted', async () => {
