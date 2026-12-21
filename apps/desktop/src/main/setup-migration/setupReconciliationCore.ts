@@ -14,10 +14,10 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   const results: SetupMigrationResult[] = [];
   const targets = new Map<string, string>();
   const execution = deps.execution;
-  if (!execution) return { keys, results, targets };
+  const resumedSettings = new Map<string, string[]>();
+  if (!execution) return { keys, results, targets, resumedSettings };
 
   const handled = new Set<string>();
-  const resume = new Set<string>();
   async function reconcile(key: string, target: string,
     matches: (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean>, finish?: () => Promise<void> | undefined) {
     targets.set(key, target);
@@ -32,7 +32,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       await execution.check();
     }
     if (!input.keys.has(key)) return;
-    if (confirmed && resume.has(key)) {
+    if (confirmed && resumedSettings.has(key)) {
       keys.add(key);
       return;
     }
@@ -113,7 +113,9 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
         return {};
       }, deps.assertCurrent);
       const confirmed = changed === false && matchesLockedState;
-      if (confirmed && remaining) resume.add(item.key);
+      if (confirmed && remaining && recorded) {
+        resumedSettings.set(item.key, Object.keys(values).filter(name => recorded.has(name)));
+      }
       return confirmed;
     });
   }
@@ -123,5 +125,5 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       results.push({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' });
     }
   }
-  return { keys, results, targets };
+  return { keys, results, targets, resumedSettings };
 }
