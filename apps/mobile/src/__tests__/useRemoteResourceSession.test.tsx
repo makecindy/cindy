@@ -477,6 +477,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
     emptyComposerDocument: () => ({ version: 1, nodes: [] }), hydrateComposerMessageReferenceBodies: hydrate,
     composerDocumentsEqual: (left: unknown, right: unknown) => left === right,
     resolvePastedSessionLinkLabel: vi.fn(), applyComposerDocument, mobileDurableOutbox: { add },
+    exitQuestionReading: vi.fn(),
     requestMessageListFollowLatest: () => { throw new Error('send-continued-after-cancellation'); },
   };
   const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
