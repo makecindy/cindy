@@ -530,6 +530,10 @@ export class VoiceConversationController {
         const result = await this.deps.api.setCallSleeping(callId, false);
         if (!current() || this.sleeping) return;
         this.inputGeneration = result.inputGeneration;
+        this.questionPending = this.deps.isQuestionPending?.() ?? false;
+        const sync = this.deps.api.setRealtimeQuestion?.(callId, this.questionPending);
+        if (sync) await sync.catch(() => undefined);
+        if (!current() || this.sleeping) return;
         if (!this.state.muted) {
           const capturing = this.openMicrophone(epoch);
           this.pendingCapture = capturing.catch(() => undefined);

@@ -1555,6 +1555,27 @@ describe('continuous wake dialogue', () => {
     expect(f.player.play).toHaveBeenCalledOnce();
     f.controller.end();
   });
+
+  it('synchronizes a question that became pending during sleep before reopening realtime input', async () => {
+    const f = fixture(undefined, true);
+    const setRealtimeQuestion = vi.fn(async () => undefined);
+    Object.assign(f.api, { setRealtimeQuestion });
+    await f.controller.start(realtime);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    setRealtimeQuestion.mockClear();
+
+    f.questionPending.mockReturnValue(true);
+    f.controller.refreshQuestion();
+    expect(setRealtimeQuestion).not.toHaveBeenCalled();
+
+    f.controller.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setRealtimeQuestion).toHaveBeenCalledWith('call-1', true);
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    f.controller.end();
+  });
 });
 
 const streamingReply = (content: string, complete = false): ChatMessage => ({

@@ -770,7 +770,8 @@ describe('WakeWordRuntime', () => {
       wake.detected?.(detection);
     });
     expect(screen.getByTestId('path').textContent).toBe('/bots/bot-1/session/session-1');
-    expect(sendVoiceCallCommand).toHaveBeenCalledExactlyOnceWith({
+    expect(sendVoiceCallCommand).toHaveBeenCalledTimes(1);
+    expect(sendVoiceCallCommand).toHaveBeenCalledWith({
       type: 'resume',
       sessionId: 'session-1',
       wakeEpoch: 1,
@@ -818,6 +819,31 @@ describe('WakeWordRuntime', () => {
       wake.detected?.(detection);
     });
     expect(sendVoiceCallCommand).not.toHaveBeenCalled();
+  });
+
+  it('keeps the sleeping call when a refreshed capture epoch makes the pending resume obsolete', async () => {
+    const sleeping = makeCallStatus('sleeping');
+    vi.mocked(useVoiceCallStatus).mockReturnValue(sleeping);
+    vi.mocked(getVoiceCallStatus).mockReturnValue(sleeping);
+    renderRuntime();
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 1 });
+    });
+    vi.mocked(sendVoiceCallCommand).mockResolvedValueOnce(false);
+    await act(async () => {
+      wake.detected?.(detection);
+    });
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 2 });
+      await Promise.resolve();
+    });
+    expect(sendVoiceCallCommand).toHaveBeenCalledExactlyOnceWith({
+      type: 'resume',
+      sessionId: 'session-1',
+      wakeEpoch: 1,
+    });
+    expect(vi.mocked(sendVoiceCallCommand).mock.calls.map((call) => call[0].type)).not.toContain('end');
+    expect(vi.mocked(sendVoiceCallCommand).mock.calls.map((call) => call[0].type)).not.toContain('start');
   });
 
   it('ends a sleeping call for another companion and starts the detected one after it closes', async () => {

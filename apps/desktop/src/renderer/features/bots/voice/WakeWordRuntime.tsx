@@ -214,25 +214,18 @@ export function WakeWordRuntime() {
             .catch(() => false)
             .then((accepted) => {
               if (accepted === null || attemptId !== attemptRef.current) return;
-              if (accepted) {
-                setPendingTiming({
-                  timing: {
-                    botId: detection.bot.id,
-                    sessionId: detection.sessionId,
-                    detectedAt: detection.detectedAt,
-                    readyAt,
-                    startAcceptedAt: Date.now(),
-                    startAccepted: true,
-                  },
-                  seenOpen: true,
-                });
-                return;
-              }
-              awaitingCloseRef.current = true;
-              void sendVoiceCallCommand({ type: 'end', sessionId: status.sessionId }).catch(
-                () => false,
-              );
-              setPending(detection);
+              if (!accepted) return;
+              setPendingTiming({
+                timing: {
+                  botId: detection.bot.id,
+                  sessionId: detection.sessionId,
+                  detectedAt: detection.detectedAt,
+                  readyAt,
+                  startAcceptedAt: Date.now(),
+                  startAccepted: true,
+                },
+                seenOpen: true,
+              });
             });
           return;
         }
