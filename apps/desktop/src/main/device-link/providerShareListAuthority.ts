@@ -1,7 +1,7 @@
 import { PROVIDER_SHARE_AUTHORITY_GRACE_MS } from '@cindy/device-link';
 
 import { getPowerSleepTime } from '../sleepAware.js';
-import type { IpcErrorCode } from '../../shared/ipc-errors.js';
+import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 
 export interface ProviderListTime { wall: number; mono: number; suspendedMs?: number }
 export interface ProviderListConfirmed extends ProviderListTime { expired?: true }
@@ -72,3 +72,31 @@ export const PROVIDER_SHARE_ACTIONABLE_CODES: Readonly<Record<string, IpcErrorCo
   PROVIDER_SHARE_NOT_HOST_DEVICE: 'PROVIDER_SHARE_NOT_HOST_DEVICE',
   PROVIDER_SHARE_CROSS_REGION_DISABLED: 'PROVIDER_SHARE_CROSS_REGION_DISABLED',
 };
+
+export function rethrowProviderShareError(error: unknown): never {
+  const row = error && typeof error === 'object'
+    ? error as { code?: unknown; statusCode?: unknown; status?: unknown; httpStatus?: unknown; retryAt?: unknown }
+    : {};
+  const code = row.code;
+  const mapped = typeof code === 'string' && Object.hasOwn(PROVIDER_SHARE_ACTIONABLE_CODES, code) ? PROVIDER_SHARE_ACTIONABLE_CODES[code] : undefined;
+  const status = typeof row.statusCode === 'number' ? row.statusCode
+    : typeof row.status === 'number' ? row.status
+      : typeof row.httpStatus === 'number' ? row.httpStatus : undefined;
+  const retryAt = typeof row.retryAt === 'number' && Number.isFinite(row.retryAt) ? row.retryAt : undefined;
+  const rateLimited = code === 'RATE_LIMITED' || status === 429;
+  if (mapped) {
+    const ipcError = createIpcError(mapped, 'Provider share request rejected');
+    if (rateLimited) {
+      Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
+    }
+    throw ipcError;
+  }
+  if (code === 'NETWORK_ERROR') {
+    const ipcError = createIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share service unreachable');
+    if (rateLimited) {
+      Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
+    }
+    throw ipcError;
+  }
+  throw error;
+}
