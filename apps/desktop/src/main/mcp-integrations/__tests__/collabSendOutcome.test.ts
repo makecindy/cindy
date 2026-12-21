@@ -30,6 +30,7 @@ const mockState = vi.hoisted(() => ({
     _sessionInstanceId: string | undefined,
   ) => ({ ok: true as const })),
   capturedProvidersConfig: null as null | Record<string, unknown>,
+  hostDevicesReaderPorts: null as null | import('../historyDevices.js').DesktopHostDevicesReaderPorts,
   afterSelectCompanion: null as null | (() => void),
   invitationSession: null as null | { instanceId: string; stablePermissionModeState: { mode: string; generation: number } },
   invitationInput: null as null | { key: string; boundary: string; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
@@ -81,6 +82,17 @@ vi.mock('../../task-migration/moveFence.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../task-migration/moveFence.js')>()),
   movedTaskRejection: mockState.movedTaskRejection,
 }));
+
+vi.mock('../historyDevices.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../historyDevices.js')>();
+  return {
+    ...actual,
+    createDesktopHostDevicesReader: (ports: import('../historyDevices.js').DesktopHostDevicesReaderPorts) => {
+      mockState.hostDevicesReaderPorts = ports;
+      return actual.createDesktopHostDevicesReader(ports);
+    },
+  };
+});
 
 vi.mock('@cindy/mcps', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/mcps')>();
@@ -221,6 +233,44 @@ const botCapabilities = {
   list: vi.fn(async () => ({ ok: true as const, capabilities: [] })),
   select: vi.fn(async () => ({ ok: true as const, joined: true, effective: 'next-turn' as const })),
 };
+
+it('wires the host device directory and blocks non-account input', () => {
+  const listDeviceDirectory = vi.fn();
+  try {
+    createDesktopMcpProviders({
+      botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote: vi.fn(), machineDirectory: { listDeviceDirectory } as never,
+    });
+    const ports = mockState.hostDevicesReaderPorts!;
+    expect(ports.listDeviceDirectory).toBe(listDeviceDirectory);
+    mockState.invitationOwner = true;
+    expect(ports.isSharedSessionBlocked('task')).toBe(false);
+    mockState.invitationOwner = false;
+    expect(ports.isSharedSessionBlocked('task')).toBe(true);
+  } finally {
+    mockState.invitationOwner = true;
+    mockState.hostDevicesReaderPorts = null;
+  }
+});
+
+it('wires the plugin market search fallback to the frozen server policy', () => {
+  createDesktopMcpProviders({
+    botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+  });
+  const browser = mockState.capturedProvidersConfig!.browser as {
+    pluginMarketSearchAvailable(context: { vendorOptions?: Record<string, unknown> }): boolean;
+  };
+  expect(browser.pluginMarketSearchAvailable({})).toBe(true);
+  expect(browser.pluginMarketSearchAvailable({ vendorOptions: {
+    [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: ['memory'], cindyRuntimeMcpServerNames: [],
+  } })).toBe(false);
+  expect(browser.pluginMarketSearchAvailable({ vendorOptions: {
+    [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: ['memory'], cindyRuntimeMcpServerNames: ['cindy'],
+  } })).toBe(true);
+});
 
 it.each(['darwin', 'win32', 'linux'])('advertises input handoff only from a capable tool host (%s)', async platform => {
   const { createXdtHelperMcpServer } = await vi.importActual<typeof import('@cindy/mcps')>('@cindy/mcps');

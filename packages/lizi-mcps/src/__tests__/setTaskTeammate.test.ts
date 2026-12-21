@@ -9,6 +9,15 @@ function parse(result: { content: Array<{ type: string; text?: string }> }) {
   return JSON.parse(block.text) as Record<string, unknown>;
 }
 
+it('discloses that the assigned teammate can search task history', () => {
+  const registry = new XdtHelperToolRegistry();
+  registerSetTaskTeammateTool(registry, {
+    getSessionContext: () => ({ sessionId: 'caller', agentKind: 'claude-code', workingDir: '/repo' }),
+    setTaskTeammate: vi.fn(),
+  });
+  expect(registry.get('set_task_teammate')?.description).toContain('挂靠后该伙伴可检索此任务的历史记录');
+});
+
 it('attaches and detaches tasks using explicit session_ids or caller sessionId', async () => {
   const setTaskTeammate = vi.fn<SetTaskTeammateCallback>(async ({ sessionIds, teammateId }) => ({
     ok: true as const,

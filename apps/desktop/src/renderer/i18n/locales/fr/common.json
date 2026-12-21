@@ -298,7 +298,8 @@
   },
   "taskActionConfirmation": {
     "title": "Confirmer l'action sur la tâche",
-    "once": "Vérifiez ci-dessous la cible, l'action et le contenu complet. « Autoriser » s'applique à cette action une seule fois."
+    "once": "Vérifiez ci-dessous la cible, l'action et le contenu complet. « Autoriser » s'applique à cette action une seule fois.",
+    "teammateHistoryAccess": "Après l’affectation, ce partenaire peut rechercher dans l’historique de ces tâches."
   },
   "logSupport": {
     "title": "Journaux et retours",
