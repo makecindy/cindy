@@ -88,6 +88,8 @@ function makeDeps(over: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
     refreshProviders: vi.fn(async () => {}),
     broadcastChanged: vi.fn(() => {}),
     invalidateCodex: vi.fn(async () => {}),
+    noteRemovedCustomMcp: vi.fn(),
+    customMcpRegistryEpoch: vi.fn(() => 7),
     ...over,
   };
 }
@@ -434,6 +436,8 @@ describe('mcp:custom:* CRUD handlers', () => {
     await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
     const res = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, 'mytools');
     expect(res).toEqual({ ok: true });
+    expect(deps.customMcpRegistryEpoch).toHaveBeenCalledOnce();
+    expect(deps.noteRemovedCustomMcp).toHaveBeenCalledWith('mytools', 7);
     expect(await listCustomMcpServers()).toEqual([]);
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, 'mytools')).resolves.toEqual({
       ok: true,
