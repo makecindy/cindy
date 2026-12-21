@@ -1157,16 +1157,44 @@ test('targets-request records a steered note against the turn it actually joined
   const live = f.maker.getSession(f.taskId)!;
   assert.equal((await send('second', 'Second note')).data.delivery, 'queue');
   let validations = 0;
-  const joined = await f.queue.pluginTaskQueue().enqueueTarget(f.taskId, 'plugin-target:joined', 'Joined note',
+  const joined: unknown[] = [];
+  const delivery = await f.queue.pluginTaskQueue().enqueueTarget(f.taskId, 'plugin-target:joined', 'Joined note',
     { pluginId: 'query-full' }, 'steer', async () => {
       if (++validations !== 2) return;
       live.emit({ type: 'done', data: { status: 'completed' } });
       await waitUntil(() => live.sent.length === 2 && live.running, 'the second note must start the next turn');
-    }, { files: [], assertPending() {}, onQueueAcceptanceStarted() {}, onSteerAccepted() {} });
-  assert.deepEqual(joined, { delivery: 'steer', execution: { instanceId: live.instanceId, generation: live.generation } });
+    }, { files: [], assertPending() {}, onQueueAcceptanceStarted() {}, onSteerAccepted(execution: unknown) { joined.push(execution); } });
+  assert.equal(delivery, 'steer');
+  assert.deepEqual(joined, [{ instanceId: live.instanceId, generation: live.generation }]);
   assert.equal(live.generation, 2);
   assert.equal(live.steerMessages.length, 1);
   assert.match((live.steerMessages[0] as { content: string }).content, /Joined note$/);
+});
+
+test('targets-request settles a steered note whose turn ends before the steer finishes persisting', async t => {
+  const f = await boundTargetQueue(t);
+  const target = { kind: 'task', id: f.taskId };
+  const send = (requestKey: string, text: string, extra: object = {}) =>
+    f.call({ kind: 'send', requestKey, target, text, ...extra });
+  const terminal = (requestKey: string) => (f.db.prepare(`SELECT json_extract(payload, '$.terminal') AS terminal
+    FROM plugin_task_requests WHERE operation = 'target' AND request_key = ?`).get(requestKey) as { terminal: string | null }).terminal;
+  assert.equal((await send('first', 'First note')).data.delivery, 'queue');
+  await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 1, 'first note must start a turn');
+  const live = f.maker.getSession(f.taskId)!;
+  const steer = live.steer;
+  live.steer = async (...args: Parameters<typeof steer>) => {
+    await steer(...args);
+    live.emit({ type: 'done', data: { status: 'completed' } });
+    await waitUntil(() => terminal('first') !== null, 'the turn must settle before the steer returns');
+  };
+  assert.equal((await send('late', 'Late note', { delivery: 'steer' })).data.delivery, 'steer');
+  live.steer = steer;
+  assert.equal(live.steerMessages.length, 1);
+  await waitUntil(async () => (await f.call({ kind: 'get', requestKey: 'late' })).data.settled === true,
+    'the steered note must settle with the turn it joined');
+  const late = (await f.call({ kind: 'get', requestKey: 'late' })).data;
+  assert.deepEqual(late.result, JSON.parse(terminal('first')!));
+  assert.deepEqual(late.result, { instanceId: live.instanceId, generation: 1, outcome: 'completed' });
 });
 
 test('tasks-request serves own tasks, runs, messages, and single-writer setHidden with isolation and write-authority fences', async t => {

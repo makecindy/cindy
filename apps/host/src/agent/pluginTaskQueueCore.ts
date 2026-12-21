@@ -184,14 +184,13 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
     },
     async enqueueTarget(id: string, clientId: string, text: string, sourcePlugin: { pluginId: string; name?: string },
       delivery: PluginTargetQueueDelivery, validate: () => Promise<void>,
-      content: Omit<TaskContent, 'contextFiles'> & { onSteerAccepted(): void }): Promise<{ delivery: PluginTargetQueueDelivery; execution: SessionExecutionIdentity | null }> {
+      content: Omit<TaskContent, 'contextFiles'> & { onSteerAccepted(execution: SessionExecutionIdentity | null): void }): Promise<PluginTargetQueueDelivery> {
       const guard = async () => {
         check();
         await validate();
         check();
       };
       await guard();
-      let steered: SessionExecutionIdentity | null = null;
       const outcome: TargetQueueOutcome = await owner.enqueue(id, taskInput(clientId, text, { ...content, contextFiles: [] }), {
         assertTaskPending: content.assertPending,
         onQueueAcceptanceStarted: content.onQueueAcceptanceStarted,
@@ -208,8 +207,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         taskActionDeliveryGuard: guard,
         onSteerAccepted(turn) {
           const instanceId = (turn?.session as { instanceId?: unknown } | undefined)?.instanceId;
-          steered = turn && typeof instanceId === 'string' ? { instanceId, generation: turn.turnGeneration } : null;
-          content.onSteerAccepted();
+          content.onSteerAccepted(turn && typeof instanceId === 'string' ? { instanceId, generation: turn.turnGeneration } : null);
         },
       });
       check();
@@ -218,9 +216,9 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
           : outcome.errorCode === 'NOT_FOUND' ? 'TARGET_UNAVAILABLE' : outcome.errorCode ?? 'HOST_NOT_READY');
       }
       if (outcome?.ok !== true) throw targetDeliveryError('HOST_NOT_READY');
-      if (outcome.wakeKind === 'steered') return { delivery: 'steer', execution: steered };
+      if (outcome.wakeKind === 'steered') return 'steer';
       if (outcome.steerFallbackReason === 'STEER_UNCERTAIN') throw targetDeliveryError('DELIVERY_UNCERTAIN');
-      return { delivery: 'queue', execution: null };
+      return 'queue';
     },
     async targetSettled(id: string, clientId: string, assertCurrent: () => void): Promise<boolean> {
       const guard = () => { check(); assertCurrent(); };

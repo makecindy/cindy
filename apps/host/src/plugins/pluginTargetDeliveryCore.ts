@@ -54,6 +54,8 @@ export interface HostPluginTargetDelivery {
   reset(): void;
 }
 
+const RECENT_TERMINALS = 64;
+
 const fail = (code: string): never => {
   throw Object.assign(new Error(code), { code });
 };
@@ -61,10 +63,29 @@ const fail = (code: string): never => {
 export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPorts): HostPluginTargetDelivery {
   const scope = new AsyncLocalStorage<{ guard: () => void; queue: PluginTaskQueue | null }>();
   const running = new Map<string, { taskId: string; execution: SessionExecutionIdentity }>();
+  const ended = new Map<string, PluginTargetTerminal>();
   const settling = new Set<Promise<unknown>>();
   let epoch = 0;
   let settledReadFailing = false;
   const current = () => scope.getStore() ?? fail('HOST_NOT_READY');
+  const executionKey = (taskId: string, execution: SessionExecutionIdentity) =>
+    JSON.stringify([taskId, execution.instanceId, execution.generation]);
+  const saveTerminal = (clientId: string, taskId: string, terminal: PluginTargetTerminal) => {
+    const generation = epoch;
+    const write = (async () => {
+      const store = ports.store(() => {
+        if (generation !== epoch) fail('PERMISSION_DENIED');
+      });
+      await store.settle(clientId, taskId, terminal);
+    })().catch(error => log.warn('plugin target terminal receipt could not be saved', { code: (error as { code?: unknown })?.code }));
+    settling.add(write);
+    void write.finally(() => settling.delete(write));
+  };
+  const track = (clientId: string, taskId: string, execution: SessionExecutionIdentity) => {
+    const terminal = ended.get(executionKey(taskId, execution));
+    if (terminal) saveTerminal(clientId, taskId, terminal);
+    else running.set(clientId, { taskId, execution });
+  };
   const slot = new PluginTargetSlot();
   slot.adapter = {
     store: () => ports.store(current().guard),
@@ -87,14 +108,16 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
         guard();
       };
       await validate();
+      const generation = epoch;
       let started = false;
-      const accepted = await deliverAttachments(images, guard, files => queue.enqueueTarget(
+      return deliverAttachments(images, guard, files => queue.enqueueTarget(
         taskId, clientId, text, sourcePlugin, delivery, validate, {
           ...(options?.context ? { context: options.context } : {}),
           files,
           assertPending: guard,
-          onSteerAccepted() {
+          onSteerAccepted(execution) {
             started = true;
+            if (execution && generation === epoch) track(clientId, taskId, execution);
           },
           onQueueAcceptanceStarted() {
             if (started) return;
@@ -103,8 +126,6 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
           },
         },
       ), { sessionId: taskId, retainStaged: () => started });
-      if (accepted.execution) running.set(clientId, { taskId, execution: accepted.execution });
-      return accepted.delivery;
     },
     async withdraw(taskId, clientId, guard) {
       guard();
@@ -159,25 +180,18 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
       };
       await scope.run({ guard, queue: ports.queue() }, () => slot.assertQueuedDelivery(sessionId, item.clientId));
       guard();
-      running.set(item.clientId, { taskId: sessionId, execution });
+      track(item.clientId, sessionId, execution);
     },
     settled(sessionId, execution, outcome, outputMessageId) {
-      const generation = epoch;
+      const terminal = { ...execution, outcome, ...(outputMessageId ? { outputMessageId } : {}) };
+      const key = executionKey(sessionId, execution);
+      ended.delete(key);
+      ended.set(key, terminal);
+      if (ended.size > RECENT_TERMINALS) ended.delete(ended.keys().next().value!);
       for (const [clientId, entry] of running) {
         if (entry.taskId !== sessionId || !isSameSessionExecution(entry.execution, execution)) continue;
         running.delete(clientId);
-        const write = (async () => {
-          const store = ports.store(() => {
-            if (generation !== epoch) fail('PERMISSION_DENIED');
-          });
-          await store.settle(clientId, sessionId, {
-            ...execution,
-            outcome,
-            ...(outputMessageId ? { outputMessageId } : {}),
-          });
-        })().catch(error => log.warn('plugin target terminal receipt could not be saved', { code: (error as { code?: unknown })?.code }));
-        settling.add(write);
-        void write.finally(() => settling.delete(write));
+        saveTerminal(clientId, sessionId, terminal);
       }
     },
     flush() {
@@ -186,6 +200,7 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     reset() {
       epoch += 1;
       running.clear();
+      ended.clear();
     },
   };
 }
