@@ -388,6 +388,28 @@ describe('detached last-turn history', () => {
     expect(chat.enterView).not.toHaveBeenCalled();
   });
 
+  it('reports outsideWorkspace only when the active last turn includes an outside-workspace change set', () => {
+    chat.snapshot = {
+      messages: [
+        msg({ clientId: 'u-old', role: 'user', content: 'older' }),
+        msg({ clientId: 'a-old', role: 'assistant', content: 'done' }),
+        msg({ clientId: 'u-last', role: 'user', content: 'latest' }),
+        msg({ clientId: 'a-last', role: 'assistant', content: 'done' }),
+      ],
+    };
+    chat.changeSets = [
+      { ...mkChangeSet('old', 'u-old', '/repo', []), state: 'partial', incompleteReasons: ['outside-workspace'] },
+    ];
+    const { result, rerender } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect(result.current.outsideWorkspace).toBe(false);
+
+    chat.changeSets = [
+      { ...mkChangeSet('latest', 'u-last', '/repo', []), state: 'partial', incompleteReasons: ['outside-workspace'] },
+    ];
+    rerender();
+    expect(result.current.outsideWorkspace).toBe(true);
+  });
+
   it('starts a separate read after switching away from a shared read', () => {
     window.history.replaceState(null, '', '/?sidebarWindow=1');
     chat.historyLoaded = true;
