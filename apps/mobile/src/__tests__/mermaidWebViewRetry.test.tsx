@@ -87,6 +87,7 @@ vi.mock('@/theme', () => ({
 }));
 
 import { MermaidDiagramWebView } from '@/session/mermaidWebView';
+import { clearMermaidWebViewHtmlCache } from '@/session/mermaidWebViewHtml';
 import { RichContentContext } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 
@@ -131,6 +132,59 @@ describe('MermaidDiagramWebView runtime retry recovery', () => {
     });
 
     expect(mocks.loadMermaidRuntime).toHaveBeenCalledTimes(2);
+    expect(mocks.webViewMounts).toBe(1);
+    expect(mocks.webViewHtml).toContain('window.mermaid=');
+  });
+
+  it('keeps a mounted Mermaid preview intact after shared runtime and HTML serialization caches are cleared', async () => {
+    mocks.cached = MERMAID_RUNTIME_JS;
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->B', height: 220 }));
+    });
+    expect(mocks.webViewMounts).toBe(1);
+    const initialHtml = mocks.webViewHtml;
+    expect(initialHtml).toContain('window.mermaid=');
+
+    mocks.cached = null;
+    clearMermaidWebViewHtmlCache();
+
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->B', height: 260 }));
+    });
+
+    expect(mocks.webViewMounts).toBe(1);
+    expect(mocks.loadMermaidRuntime).not.toHaveBeenCalled();
+    expect(mocks.webViewHtml).toBe(initialHtml);
+
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->C', height: 260 }));
+    });
+
+    expect(mocks.loadMermaidRuntime).not.toHaveBeenCalled();
+    expect(mocks.webViewHtml).toContain('window.mermaid=');
+    expect(mocks.webViewHtml).toContain('A--\\u003eC');
+  });
+
+  it('completes an in-flight Mermaid runtime load even when shared caches are cleared mid-flight', async () => {
+    let resolveLoad!: (value: string) => void;
+    mocks.loadMermaidRuntime.mockReturnValueOnce(new Promise<string>((resolve) => {
+      resolveLoad = resolve;
+    }));
+
+    await act(async () => {
+      root.render(createElement(MermaidDiagramWebView, { source: 'flowchart LR; A-->B', fill: true }));
+    });
+    expect(mocks.webViewMounts).toBe(0);
+
+    mocks.cached = null;
+    clearMermaidWebViewHtmlCache();
+
+    await act(async () => {
+      resolveLoad(MERMAID_RUNTIME_JS);
+      await Promise.resolve();
+    });
+
+    expect(mocks.loadMermaidRuntime).toHaveBeenCalledTimes(1);
     expect(mocks.webViewMounts).toBe(1);
     expect(mocks.webViewHtml).toContain('window.mermaid=');
   });

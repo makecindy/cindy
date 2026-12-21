@@ -30,8 +30,14 @@ vi.mock('expo-image', () => ({
     clearDiskCache: trim.clearImageDiskCache,
   },
 }));
+const mermaidHtmlLoad = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/session/mermaidWebViewHtml', async (importOriginal) => {
+  mermaidHtmlLoad.count += 1;
+  return importOriginal<typeof import('@/session/mermaidWebViewHtml')>();
+});
 vi.mock('@/session/webviewRuntimeAssets', () => ({
   clearWebViewRuntimeCache: trim.clearWebViewRuntimeCache,
+  getCachedMermaidRuntime: () => null,
 }));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: (name: string) => name === 'CindyHistoryPressure' && trim.available ? {
@@ -128,7 +134,7 @@ vi.mock('react-native', () => ({
     return <div data-input={pointerEvents} aria-hidden={accessibilityElementsHidden} data-layout={JSON.stringify(style)}>{children}</div>;
   },
 }));
-import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
+import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, releaseAndroidIdleMemoryCaches, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
 import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
@@ -328,6 +334,36 @@ describe('resident five-task message lists outside route lifetimes', () => {
     } finally {
       unregisterBroken();
       unregisterIdle();
+    }
+  });
+
+  it('clears Mermaid HTML runtime cache only on Android without eagerly loading mermaidWebViewHtml on cleanup', async () => {
+    trim.platform = 'android';
+    releaseAndroidIdleMemoryCaches();
+    expect(mermaidHtmlLoad.count).toBe(0);
+
+    const { buildMermaidWebViewHtml, clearMermaidWebViewHtmlCache } = await import('@/session/mermaidWebViewHtml');
+    expect(mermaidHtmlLoad.count).toBe(1);
+    const runtimeJs = 'window.mermaid={version:"android-only-probe"};';
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      clearMermaidWebViewHtmlCache();
+      const firstHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(1);
+
+      trim.platform = 'ios';
+      releaseAndroidIdleMemoryCaches();
+      expect(buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs })).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(1);
+
+      trim.platform = 'android';
+      releaseAndroidIdleMemoryCaches();
+      const rebuiltHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(rebuiltHtml).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(2);
+    } finally {
+      clearMermaidWebViewHtmlCache();
+      stringifySpy.mockRestore();
     }
   });
 
