@@ -561,6 +561,7 @@ import { SheetSurface } from '@/session/SheetSurface';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from '@/session/contextSheetModel';
 import {
   buildWorktreeCreateRequest,
+  createWorktreeProbeRetryTracker,
   formatWorktreeCreateFailure,
   isExactRemoteSessionClaimed,
   isValidWorktreeBranchPreferenceSnapshot,
@@ -3579,6 +3580,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     })();
   }, [activePluginEngine, draft.agentKind, patchDraft]);
 
+  const worktreeProbeActive = pluginScreenFocused && pluginAppActive;
+  const worktreeProbeActiveRef = useRef(worktreeProbeActive);
+  worktreeProbeActiveRef.current = worktreeProbeActive;
+  const [worktreeDetectRetry] = useState(() => createWorktreeProbeRetryTracker({
+    isActive: () => worktreeProbeActiveRef.current,
+    onRetry: () => setWorktreeDetectRetryNonce((value) => value + 1),
+  }));
+  const [worktreeBranchPreferencePullRetry] = useState(() => createWorktreeProbeRetryTracker({
+    isActive: () => worktreeProbeActiveRef.current,
+    shouldRetry: () => worktreeBranchPreferenceReadyKeyRef.current !== worktreeBranchPreferenceSyncKeyRef.current,
+    onRetry: () => setWorktreeBranchPreferencePullRetryNonce((value) => value + 1),
+  }));
+
   useEffect(() => {
     const cwd = draft.workspaceKind === 'project' ? draft.workingDir.trim() : '';
     const seq = ++worktreeDetectSeqRef.current;
@@ -3587,8 +3601,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       workingDir: cwd,
       probeGeneration: `${worktreeConnectionEpoch}\u0000${worktreePresenceEpoch}`,
     };
+    worktreeDetectRetry.sync(
+      `${selectedDeviceId ?? ''}\u0000${cwd}\u0000${deviceLinkStatus}\u0000${worktreeConnectionEpoch}\u0000${worktreePresenceEpoch}`,
+    );
     let cancelled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const initialEligibility: NewSessionWorktreeEligibility = initialWorktreeProbeEligibility({
       hasDevice: Boolean(selectedDeviceId),
       hasWorkingDir: cwd.length > 0,
@@ -3613,6 +3629,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setWorktreeProbe({ target, eligibility: initialEligibility });
     }
     if (!selectedDeviceId || !cwd || deviceLinkStatus !== 'online') return undefined;
+    worktreeDetectRetry.begin();
     const cacheScope = captureWorktreeRepoCacheScope();
     void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
@@ -3621,6 +3638,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       .then((result) => {
         putCachedWorktreeDetectCwd(cacheScope, selectedDeviceId, cwd, result);
         if (cancelled || seq !== worktreeDetectSeqRef.current) return;
+        worktreeDetectRetry.succeeded();
         const eligibility = resolveWorktreeEligibility(result, cwd);
         worktreeEligibilityRef.current = eligibility;
         setWorktreeProbe({
@@ -3643,15 +3661,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             ? { supportsRecoveryKeyDiscard: false }
             : {}),
         });
-        if (eligibility.status === 'recovering') {
-          retryTimer = setTimeout(() => {
-            if (!cancelled) setWorktreeDetectRetryNonce((value) => value + 1);
-          }, 1_500);
-        }
+        if (eligibility.status === 'recovering') worktreeDetectRetry.failed();
       });
     return () => {
       cancelled = true;
-      if (retryTimer) clearTimeout(retryTimer);
+      worktreeDetectRetry.dispose();
     };
   }, [
     worktreeConnectionEpoch,
@@ -3663,6 +3677,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     draft.workingDir,
     maker,
     openLink,
+    worktreeDetectRetry,
   ]);
 
   useEffect(() => {
@@ -3690,16 +3705,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       || deviceLinkStatus !== 'online'
       || worktreeEligibility.status !== 'eligible'
       || (!branchSelectsWorktreeSource && !worktreeBranchSheetOpen)
-    ) return;
+    ) {
+      worktreeBranchPreferencePullRetry.sync(null);
+      return;
+    }
     const target = {
       deviceId: selectedDeviceId,
       workingDir: draft.workspaceKind === 'project' ? draft.workingDir.trim() : '',
     };
+    worktreeBranchPreferencePullRetry.sync(
+      `${selectedDeviceId}\u0000${target.workingDir}\u0000${deviceLinkStatus}\u0000${worktreeConnectionEpoch}\u0000${worktreePresenceEpoch}`,
+    );
     const baseRepo = worktreeEligibility.baseRepo;
     const syncKey = worktreeBranchPreferenceSyncKey;
     const key = worktreeBranchPreferenceKey;
     let cancelled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const currentRead = worktreeBranchPreferenceAuthorityReadRef.current;
     if (currentRead?.syncKey !== syncKey) {
       worktreeBranchPreferenceAuthorityReadRef.current = {
@@ -3717,6 +3737,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       return undefined;
     }
     const markReady = () => {
+      worktreeBranchPreferencePullRetry.succeeded();
       worktreeBranchPreferenceReadyKeyRef.current = syncKey;
       setWorktreeBranchPreferenceReadyKey(syncKey);
       setWorktreeBranchPreferenceErrorKey(null);
@@ -3726,17 +3747,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setWorktreeBranchPreferenceReadyKey(null);
       setWorktreeBranchPreferenceErrorKey(key);
     };
-    const scheduleRetry = () => {
-      if (retryTimer) return;
-      retryTimer = setTimeout(() => {
-        if (
-          !cancelled
-          && worktreeBranchPreferenceReadyKeyRef.current !== syncKey
-        ) {
-          setWorktreeBranchPreferencePullRetryNonce((value) => value + 1);
-        }
-      }, 1_500);
-    };
+    worktreeBranchPreferencePullRetry.begin();
     void withTransientRemoteRetry(async () => {
       await openLink(selectedDeviceId);
       return maker.getNewMakerWorktreeBranchPref(baseRepo);
@@ -3758,7 +3769,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           const transaction = worktreeBranchPreferenceTransactionRef.current;
           if (transaction?.key === key && transaction.status === 'unknown') {
             markUnavailable();
-            scheduleRetry();
+            worktreeBranchPreferencePullRetry.failed();
             return;
           }
           remoteSessionStore.clearNewMakerWorktreeBranchPreference(selectedDeviceId, baseRepo);
@@ -3773,11 +3784,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           );
           if (newerPush !== null) return;
           markUnavailable();
-          scheduleRetry();
+          worktreeBranchPreferencePullRetry.failed();
           return;
         }
         setWorktreeBranchCompatibilitySelection(null);
         remoteSessionStore.setNewMakerWorktreeBranchPreference(selectedDeviceId, snapshot);
+        worktreeBranchPreferencePullRetry.succeeded();
       })
       .catch((err: unknown) => {
         const latestTarget = worktreeBranchTargetRef.current;
@@ -3801,11 +3813,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           return;
         }
         markUnavailable();
-        scheduleRetry();
+        worktreeBranchPreferencePullRetry.failed();
       });
     return () => {
       cancelled = true;
-      if (retryTimer) clearTimeout(retryTimer);
+      worktreeBranchPreferencePullRetry.dispose();
     };
   }, [
     worktreeConnectionEpoch,
@@ -3822,7 +3834,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchSheetOpen,
     worktreeBranchPreferenceKey,
     worktreeBranchPreferenceSyncKey,
+    worktreeBranchPreferencePullRetry,
   ]);
+
+  useEffect(() => {
+    if (!worktreeProbeActive) return;
+    worktreeDetectRetry.resume();
+    worktreeBranchPreferencePullRetry.resume();
+  }, [worktreeProbeActive, worktreeDetectRetry, worktreeBranchPreferencePullRetry]);
 
   useEffect(() => {
     const read = worktreeBranchPreferenceAuthorityReadRef.current;
