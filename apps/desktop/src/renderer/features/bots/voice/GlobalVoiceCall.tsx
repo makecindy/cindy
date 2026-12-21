@@ -272,6 +272,7 @@ function HostedVoiceCall({
       open={open}
       bot={bot}
       sessionId={sessionId}
+      wakeEpoch={wakeEpoch}
       messages={messages}
       blocked={blocked}
       questionPending={questionAsked && questionVisible}

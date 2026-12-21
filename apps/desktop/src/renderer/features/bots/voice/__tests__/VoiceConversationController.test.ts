@@ -1595,6 +1595,31 @@ describe('continuous wake dialogue', () => {
     expect(f.api.end).not.toHaveBeenCalled();
     f.controller.end();
   });
+
+  it('keeps publishing the sleeping phase until Main confirms the hotword wake', async () => {
+    const f = fixture(undefined, true);
+    await f.controller.start(realtime);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    let confirm!: () => void;
+    f.api.setCallSleeping.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          confirm = () => resolve({ inputGeneration: 1 });
+        }),
+    );
+
+    f.controller.wake(9);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.api.setCallSleeping).toHaveBeenLastCalledWith('call-1', false, 9);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+
+    confirm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    f.controller.end();
+  });
 });
 
 const streamingReply = (content: string, complete = false): ChatMessage => ({

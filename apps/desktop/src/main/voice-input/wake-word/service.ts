@@ -43,9 +43,13 @@ const REFRESH_DEBOUNCE_MS = 250;
 const DETECTION_COOLDOWN_MS = 3000;
 const MAX_AUDIO_BYTES = 32_000;
 const MAX_DIAGNOSTIC_CHARS = 200;
-const UNC_PATH_RE = /\\\\[^\s"'\x60|\\]+\\[^\s"'\x60|]+/g;
-const WINDOWS_DRIVE_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'\x60|]+/g;
-const POSIX_ABS_PATH_RE = /(?<![A-Za-z0-9:])\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+| [A-Za-z0-9._-]+)*\/?(?:[A-Za-z0-9._-]+ )*[A-Za-z0-9._-]*/g;
+const PATH_SEGMENT = '[^\\s/\\\\"\x60|<>:*?]+';
+const UNC_PATH_RE = new RegExp(`\\\\\\\\${PATH_SEGMENT}\\\\${PATH_SEGMENT}(?:[\\\\ ]${PATH_SEGMENT})*`, 'g');
+const WINDOWS_DRIVE_PATH_RE = new RegExp(`\\b[A-Za-z]:[\\\\/]${PATH_SEGMENT}(?:[\\\\/]${PATH_SEGMENT}| ${PATH_SEGMENT})*`, 'g');
+const POSIX_ABS_PATH_RE = new RegExp(
+  `(?<![A-Za-z0-9:])\\/${PATH_SEGMENT}(?:\\/${PATH_SEGMENT}| ${PATH_SEGMENT})*`,
+  'g',
+);
 
 type WakeWordTarget = {
   bot: {

@@ -833,6 +833,30 @@ describe('WakeWordService', () => {
     });
   });
 
+  it.each([
+    'C:\\Client Alpha\\PrivateRepo\\sessions.db',
+    '/data/客户甲/私有项目/sessions.db',
+    '\\\\fileserver\\share dir\\sessions.db',
+  ])('masks the complete diagnostic path %s', async (location) => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    m.ensure = async () => {
+      throw new Error(`canonical lookup failed at ${location}`);
+    };
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.logWarn.mockClear();
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const warning = m.logWarn.mock.calls.find(([message]) => message === 'wake word trigger failed');
+    const logged = (warning?.[1] as { error?: string } | undefined)?.error ?? '';
+    expect(logged).toContain('canonical lookup failed at <path>');
+    for (const fragment of ['Alpha', 'PrivateRepo', '客户甲', '私有项目', 'share dir', 'sessions.db'])
+      expect(logged).not.toContain(fragment);
+  });
+
   it('notifies the renderer when a wake target has no canonical session', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => botRows);

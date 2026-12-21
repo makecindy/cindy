@@ -524,7 +524,7 @@ export class VoiceConversationController {
     const current = () =>
       this.enabled && epoch === this.epoch && this.callId === callId && !this.blocked;
     this.sleeping = false;
-    this.patch({ phase: 'microphone', error: null, reconnecting: null });
+    this.patch({ error: null, reconnecting: null });
     void (async () => {
       try {
         const result =
@@ -532,6 +532,7 @@ export class VoiceConversationController {
             ? await this.deps.api.setCallSleeping(callId, false)
             : await this.deps.api.setCallSleeping(callId, false, wakeEpoch);
         if (!current() || this.sleeping) return;
+        this.patch({ phase: 'microphone' });
         this.inputGeneration = result.inputGeneration;
         this.questionPending = this.deps.isQuestionPending?.() ?? false;
         const sync = this.deps.api.setRealtimeQuestion?.(callId, this.questionPending);
