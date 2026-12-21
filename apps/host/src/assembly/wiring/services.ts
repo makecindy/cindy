@@ -94,6 +94,8 @@ import type { createHostSshRuntime } from '../../ssh/runtime.js';
 import { createReleasedSshLaunchFence } from '../../ssh/sshLaunchFenceCore.js';
 import type { HostAssemblySources } from '../context.js';
 import { createSetupHostExecution, hostSetupExecutionSources } from '../setup-host-execution.js';
+import { hostSetupOwnerSettingsGroups } from '../setup-settings-groups.js';
+import type { MakerMemorySettingsDeps } from '../../ipc-bindings/maker-memory-settings.js';
 
 const releasedSshLaunchFence = createReleasedSshLaunchFence(hostPackagedReleaseIdentity);
 
@@ -143,6 +145,7 @@ export interface SharedWiringServices extends LivePorts {
   readonly skillhubMarketFetch?: (ctx: { signal: AbortSignal }) => import('../../../../desktop/src/main/skillhub/marketService.js').SkillhubMarketFetcher;
   readonly sessionControlAdmission: SessionControlAdmission | undefined;
   readonly taskWriteAdmission: HostAssemblySources['localDbAdmission'];
+  readonly hostMemorySettings?: MakerMemorySettingsDeps['memorySettings'];
 }
 
 type SessionLease = NonNullable<ReturnType<SessionControlAdmission['current']>> & { assertDeliveryCurrent?(): void };
@@ -811,7 +814,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
-    setupExecution: createSetupHostExecution(hostSetupExecutionSources(s, {
+    setupExecution: createSetupHostExecution({ ...hostSetupExecutionSources(s, {
       maker: () => { check(); return graph?.maker; },
       managedRoots: () => {
         check();
@@ -819,7 +822,8 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
         return plugins?.manager.managedRootDirs() ?? [];
       },
       prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
-    })),
+    }), ownerSettingsGroups: execution => hostSetupOwnerSettingsGroups(execution,
+      { memory: s.hostMemorySettings, auxiliary: source.auxiliary }) }),
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },

@@ -23,6 +23,7 @@ import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   createOverrideSettingsFile,
   portableOverrideSettings,
+  type LockedPublication,
   type OverrideSettingsState,
 } from '../maker-host/override-settings-file.js';
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
@@ -411,6 +412,7 @@ function isAuxiliaryModelCustomized(): boolean {
 async function writeAuxiliaryModelSettingsPatch(
   patch: AuxiliaryModelSettingsPatch,
   beforeWrite?: () => void,
+  publishLocked?: LockedPublication,
 ): Promise<void> {
   await store.updateAtomic(() => {
     beforeWrite?.();
@@ -422,7 +424,7 @@ async function writeAuxiliaryModelSettingsPatch(
       if (legacyVoice) markLegacyVoiceMigrationComplete();
     }
     return patch;
-  });
+  }, publishLocked ? { publishLocked } : undefined);
   log.info('auxiliary model settings written', {
     customizedKeys: store.readState().customizedKeys,
     models: store.read().models.length,

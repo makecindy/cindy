@@ -218,6 +218,11 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
       readHealth: () => service.readAuxiliaryModelHealthForWindow(),
       readRouteHealth: (sessionId?: string) => routeHealth.getAuxiliaryModelHealthSnapshot(sessionId),
     },
+    migration: {
+      readState: () => settings.readAuxiliaryModelSettingsState(),
+      importSettings: (models: unknown, guard: Parameters<typeof core.importAuxiliaryModelSettings>[1]) =>
+        gated(() => core.importAuxiliaryModelSettings(models, guard)),
+    },
   };
 }
 

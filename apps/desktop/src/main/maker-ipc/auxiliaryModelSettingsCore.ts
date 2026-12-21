@@ -3,6 +3,7 @@ import type { Catalog, ModelDisableOverrides } from '@cindy/model-providers';
 
 import {
   isValidAuxiliaryModelListInput,
+  isValidAuxiliaryModelRefInput,
   type AuxiliaryModelOption,
   type AuxiliaryModelSettings,
   type AuxiliaryModelSettingsPatch,
@@ -16,10 +17,11 @@ import {
   isUtilityModelProviderKind,
   utilityTransportLabel,
 } from '../../shared/utilityModelProfiles.js';
-import { auxiliaryRouteRefId, parseAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
+import { AUXILIARY_MODEL_CHAIN_MAX, auxiliaryRouteRefId, parseAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
 import { auxiliaryFailureReason } from '../../shared/auxiliaryModelHealth.js';
 import type { AppSettingsSection, AppSettingsWriteGuard } from '../app-settings/service.js';
 import { validateTitleOutput } from '../maker-host/title-output-validation.js';
+import type { LockedPublication } from '../maker-host/override-settings-file.js';
 import type { createAuxiliaryModelSettingsStore } from '../utility-model/auxiliaryModelSettingsStoreCore.js';
 import type { buildAuxiliaryRouteOptions } from '../utility-model/auxiliaryRouteRefsCore.js';
 import { trustedHttpError } from '../utility-model/auxiliaryUpstreamError.js';
@@ -350,6 +352,36 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     }
   }
 
+  async function importAuxiliaryModelSettings(
+    models: unknown,
+    guard?: { assertWritable(): void; publishLocked?: LockedPublication },
+  ): Promise<boolean> {
+    if (!Array.isArray(models)) return false;
+    const owner = ports.ownerScopeKey();
+    const saved = ports.readSettings().models;
+    const allowed = allowedPins();
+    const persisted = new Set(saved);
+    const next: string[] = [];
+    for (const entry of models) {
+      if (next.length >= AUXILIARY_MODEL_CHAIN_MAX) break;
+      if (!isValidAuxiliaryModelRefInput(entry) || next.includes(entry)) continue;
+      if (!isUtilityModelProviderKind(entry) && !allowed.has(entry) && !persisted.has(entry)) continue;
+      next.push(entry);
+    }
+    if (next.length === 0 || JSON.stringify(next) === JSON.stringify(saved)) return false;
+    const assertCurrent = () => {
+      if (ports.isSessionBoundaryPending() || ports.ownerScopeKey() !== owner) throwIpcError('INVALID_PARAMS', 'Session changed');
+      guard?.assertWritable();
+    };
+    assertCurrent();
+    await ports.writeSettingsPatch({ models: next }, assertCurrent, guard?.publishLocked);
+    if (ports.ownerScopeKey() === owner && !ports.isSessionBoundaryPending()) {
+      ports.retainRoutes(ports.getEffectiveChain(), true);
+    }
+    ports.refreshHealth();
+    return true;
+  }
+
   async function testAuxiliarySettings(rawPatch: unknown): Promise<AuxiliaryModelSettingsTestResult> {
     try {
       const allowed = allowedPins();
@@ -395,6 +427,7 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     readSettingsForWindow,
     updateAuxiliarySettings,
     testAuxiliarySettings,
+    importAuxiliaryModelSettings,
     dismissNoticeForWindow,
     runtimeSettingsSection,
   };
