@@ -374,6 +374,74 @@ it('routes a hotword resume through Main even while the local host owns other co
   expect(local).toHaveBeenCalledExactlyOnceWith({ type: 'resume', sessionId: 'a', wakeEpoch: 3 });
 });
 
+it('ends a sleeping call through Main after the host rerenders without a new presentation', async () => {
+  vi.useFakeTimers();
+  render(<MainWindow />);
+  await begin();
+  expect(lastStartedCallId).not.toBe('');
+  fireEvent.click(screen.getByText('go-b'));
+  await act(async () => {});
+
+  let resolved: (() => void) | null = null;
+  end.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        resolved = resolve;
+      }),
+  );
+  let accepted = false;
+  await act(async () => {
+    accepted = await sendVoiceCallCommand({
+      type: 'end',
+      sessionId: 'a',
+      wakeEpoch: 7,
+    });
+  });
+  expect(accepted).toBe(true);
+  expect(end).toHaveBeenCalledExactlyOnceWith(lastStartedCallId, 7);
+  expect(vi.mocked(window.electronAPI.voiceConversation.publishCallStatus).mock.calls.at(-1)?.[0])
+    .toMatchObject({ status: { open: false, sessionId: 'a' } });
+
+  await act(async () => {
+    resolved?.();
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  expect(publishCallStatus).toHaveBeenLastCalledWith({ status: null });
+  expect(document.querySelector('.companion-voice-toolbar')).toBeNull();
+});
+
+it('publishes a closed status while Main tears down a cross-buddy wake and restores it on refusal', async () => {
+  render(<MainWindow />);
+  await begin();
+  const local = window.electronAPI.voiceConversation;
+  vi.mocked(local.end).mockClear();
+  vi.mocked(local.publishCallStatus).mockClear();
+
+  const deferredEnd = Promise.withResolvers<Awaited<ReturnType<typeof end>>>();
+  vi.mocked(local.end).mockImplementationOnce(
+    () =>
+      deferredEnd.promise,
+  );
+  await act(async () => {
+    expect(
+      await sendVoiceCallCommand({ type: 'end', sessionId: 'a', wakeEpoch: 7 }),
+    ).toBe(true);
+  });
+  expect(vi.mocked(local.publishCallStatus).mock.calls.at(-1)?.[0]).toMatchObject({
+    status: { open: false, sessionId: 'a' },
+  });
+
+  await act(async () => {
+    deferredEnd.reject(new Error('VOICE_WAKE_REVOKED'));
+  });
+  expect(vi.mocked(local.publishCallStatus).mock.calls.at(-1)?.[0]).toMatchObject({
+    status: { open: true, sessionId: 'a' },
+  });
+  expect(screen.getByTestId('page-a').querySelector('.companion-voice-toolbar')).toBeTruthy();
+});
+
 it('pauses for a permission prompt of a task that is not on screen', async () => {
   render(<MainWindow />);
   await begin();
