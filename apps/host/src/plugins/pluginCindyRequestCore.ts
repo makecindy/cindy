@@ -11,6 +11,7 @@ import {
   type HostPluginOneshotRequestScope,
   type HostPluginOneshotTextPorts,
 } from './pluginOneshotTextCore.js';
+import { createHostPluginCindySearch, HOST_CINDY_SEARCH_KINDS, type HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 
 export const HOST_CINDY_REQUEST_KINDS: ReadonlySet<string> = new Set(['deposit_media', 'release_media']);
 
@@ -29,6 +30,7 @@ export interface HostPluginCindyRequestPorts {
   compensationScope(ownerKey: string): MediaRefCompensationScope;
   sniff(buffer: Uint8Array): string | null;
   oneshot?: HostPluginOneshotTextPorts;
+  search?: HostPluginCindySearchPorts & { pendingCallSignal(ghostId: string, callId: string): AbortSignal | null };
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
@@ -41,7 +43,7 @@ export interface HostPluginCindyRequests {
 }
 
 export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts): HostPluginCindyRequests {
-  const calls = new AsyncLocalStorage<{ isLive(): boolean; signal?: AbortSignal }>();
+  const calls = new AsyncLocalStorage<{ isLive(): boolean; signal?: AbortSignal; ghostId: string; callId?: string }>();
   const notConnected = () => { throw new Error('UNSUPPORTED_CAPABILITY: this Host service is not connected'); };
   const requireOwner = () => {
     const owner = ports.owner();
@@ -66,8 +68,23 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
     };
     return { refused, ...(call?.signal ? { signal: call.signal } : {}) };
   };
-  const kinds = new Set([...HOST_CINDY_REQUEST_KINDS, ...(ports.oneshot ? ['oneshot_text'] : [])]);
+  const search = ports.search
+    ? createHostPluginCindySearch(ports.search, {
+      owner: () => ports.owner()?.key ?? null,
+      capture: () => {
+        const call = calls.getStore();
+        const signal = call?.callId ? ports.search?.pendingCallSignal(call.ghostId, call.callId) ?? null : null;
+        return { ...captureOneshotGuard(), call: signal };
+      },
+    })
+    : null;
+  const kinds = new Set([
+    ...HOST_CINDY_REQUEST_KINDS,
+    ...(ports.oneshot ? ['oneshot_text'] : []),
+    ...(search ? HOST_CINDY_SEARCH_KINDS : []),
+  ]);
   const slot = new GhostCindySlot({
+    ...(search ? search.shared : {}),
     getGhost: id => ports.getGhost(id),
     getOwnerScopeKey: () => ports.owner()?.key ?? '',
     isOwnerBoundaryPending: () => ports.owner() === null,
@@ -106,12 +123,16 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
       return ledger.removeGhostDepositRef({ hash, ghostId }, owner.db);
     },
     ...(ports.oneshot ? createHostPluginOneshotText(ports.oneshot, id => ports.getGhost(id), captureOneshotGuard) : {}),
+    ...(search ? search.deps : {}),
     ...(ports.log ? { log: ports.log } : {}),
   });
 
   return {
     handles: payload => kinds.has(String((payload as { kind?: unknown } | null)?.kind)),
-    handle: (id, payload, isLive, signal) =>
-      calls.run({ isLive, ...(signal ? { signal } : {}) }, () => slot.handleModelRequest(id, payload)),
+    handle: (id, payload, isLive, signal) => {
+      const callId = (payload as { callId?: unknown } | null)?.callId;
+      return calls.run({ isLive, ...(signal ? { signal } : {}), ghostId: id, ...(typeof callId === 'string' ? { callId } : {}) },
+        () => slot.handleModelRequest(id, payload));
+    },
   };
 }

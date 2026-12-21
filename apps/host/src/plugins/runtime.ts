@@ -129,6 +129,7 @@ import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/se
 import { createHostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginOneshotTextPorts } from './pluginOneshotTextCore.js';
+import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
@@ -180,6 +181,7 @@ interface PluginRuntimeOptions {
   assets?: Awaited<ReturnType<typeof prepareHostPluginAssets>>;
   scheduleDeferredRestartCheck?(check: () => void): () => void;
   oneshotText?: Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'>;
+  cindySearch?: Omit<HostPluginCindySearchPorts, 'claims'>;
 }
 
 const DEFERRED_RESTART_CHECK_MS = 5_000;
@@ -737,6 +739,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     ...(options.oneshotText ? { oneshot: {
       ...options.oneshotText,
+      pendingCallSignal: (id: string, callId: string) => dispatcher.getPendingCallSignal(id, callId),
+    } } : {}),
+    ...(options.cindySearch ? { search: {
+      ...options.cindySearch,
+      claims: {
+        claim: (...call: Parameters<GhostPipeDispatcher['claimPendingCall']>) => dispatcher.claimPendingCall(...call),
+        settle: (...call: Parameters<GhostPipeDispatcher['settlePendingCallClaim']>) => dispatcher.settlePendingCallClaim(...call),
+      },
       pendingCallSignal: (id: string, callId: string) => dispatcher.getPendingCallSignal(id, callId),
     } } : {}),
     log,
