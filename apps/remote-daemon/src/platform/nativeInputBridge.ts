@@ -88,6 +88,10 @@ export class NativeInputBridge {
   private readonly resolveDisplay: NativeInputBridgeOptions['resolveDisplay'];
   private child: ChildProcessWithoutNullStreams | null = null;
   private activeDisplay: NativeInputDisplayBounds | null = null;
+  private readonly displays = new Map<string, NativeInputDisplayBounds>();
+  private readonly leaseDisplays = new Map<string, string>();
+  private childReady: Promise<void> | null = null;
+  private childStarted = false;
   private generation = 0;
   private queuedBytes = 0;
   private writing: Promise<void> = Promise.resolve();
@@ -187,7 +191,21 @@ export class NativeInputBridge {
     }
   }
 
-  async start(displayId: string, onFailure?: () => void): Promise<void> {
+  async start(displayId: string, onFailure?: () => void, lease?: string): Promise<void> {
+    if (!this.resolveServeArgs && this.child && this.child.exitCode === null && this.child.signalCode === null) {
+      const display = await this.resolveDisplay(displayId);
+      if (!display || display.id !== displayId || !Number.isFinite(display.x) || !Number.isFinite(display.y) ||
+          !Number.isFinite(display.width) || display.width < 1 || !Number.isFinite(display.height) || display.height < 1) {
+        throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+      }
+      if (this.childReady) await this.childReady;
+      if (this.child && this.child.exitCode === null && this.child.signalCode === null && this.childStarted) {
+        this.displays.set(displayId, display);
+        this.activeDisplay = display;
+        if (lease) this.leaseDisplays.set(lease, displayId);
+        return;
+      }
+    }
     this.stop();
     const generation = this.generation;
     await this.stopping;
@@ -202,9 +220,13 @@ export class NativeInputBridge {
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
     this.activeDisplay = display;
+    this.displays.set(displayId, display);
+    if (lease) this.leaseDisplays.set(lease, displayId);
     const spawnArgs = this.resolveServeArgs ? this.resolveServeArgs(display) : this.serveArgs;
     if (!spawnArgs) {
       this.activeDisplay = null;
+      this.displays.delete(displayId);
+      if (lease) this.leaseDisplays.delete(lease);
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
     const checkClicks = !spawnArgs.length && this.editableClick.supports(bin);
@@ -215,6 +237,7 @@ export class NativeInputBridge {
       windowsHide: true,
     });
     this.child = child;
+    this.childStarted = false;
     let started = false;
     const fail = () => {
       if (this.generation !== generation || this.child !== child) return;
@@ -241,6 +264,7 @@ export class NativeInputBridge {
       settleStart = finish;
       this.cancelStart = finish;
     });
+    this.childReady = ready;
     const handleFailure = () => {
       if (settleStart) settleStart(new Error('DESKTOP_INPUT_UNAVAILABLE'));
       else fail();
@@ -300,9 +324,12 @@ export class NativeInputBridge {
       if (this.generation !== generation) throw new Error('DESKTOP_LEASE_EXPIRED');
       this.stop();
       throw error;
+    } finally {
+      if (this.childReady === ready) this.childReady = null;
     }
 
     started = true;
+    this.childStarted = true;
     this.failActive = fail;
     this.heartbeatTimer = setInterval(() => {
       if (this.generation !== generation || this.child !== child) return;
@@ -312,9 +339,9 @@ export class NativeInputBridge {
     this.heartbeatTimer.unref?.();
   }
 
-  inject(events: DesktopInput[]): Promise<boolean> {
+  inject(events: DesktopInput[], displayId?: string): Promise<boolean> {
     const child = this.child;
-    const display = this.activeDisplay;
+    const display = (displayId ? this.displays.get(displayId) : undefined) ?? this.activeDisplay;
     if (!child || child.stdin.destroyed || !display) return Promise.resolve(false);
 
     const spanX = display.width - 1;
@@ -416,10 +443,28 @@ export class NativeInputBridge {
     await this.stopping;
   }
 
-  stop(): void {
+  stop(lease?: string, displayId?: string): void {
+    if (lease && this.leaseDisplays.has(lease)) {
+      const releasedDisplay = this.leaseDisplays.get(lease);
+      this.leaseDisplays.delete(lease);
+      if (this.leaseDisplays.size > 0) {
+        const target = displayId ?? releasedDisplay;
+        if (target && ![...this.leaseDisplays.values()].includes(target)) {
+          this.displays.delete(target);
+        }
+        if (this.activeDisplay && !this.displays.has(this.activeDisplay.id)) {
+          this.activeDisplay = this.displays.values().next().value ?? null;
+        }
+        return;
+      }
+    }
     this.editableClick.reset();
     this.generation += 1;
     this.activeDisplay = null;
+    this.displays.clear();
+    this.leaseDisplays.clear();
+    this.childReady = null;
+    this.childStarted = false;
     this.queuedBytes = 0;
     this.writing = Promise.resolve();
     this.failActive = null;

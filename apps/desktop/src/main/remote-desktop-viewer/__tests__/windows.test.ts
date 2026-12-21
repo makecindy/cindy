@@ -928,3 +928,175 @@ it('routes an attached viewer through Host while Desktop Device Link is stopped'
   await expect(call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'capabilities' })).resolves.toMatchObject({ canControl: false });
   expect(relay).toHaveBeenCalledTimes(1);
 });
+
+it('opens sibling display windows, manages single audio owner, syncs preferences, and suppresses lockOnExit until the last window closes', async () => {
+  const sender: any = { id: 100 };
+  fixture.lockOnExit = true;
+  let leaseCount = 0;
+  vi.mocked(remoteInvoke).mockImplementation(async (device, _channel, [req]: any[]) => {
+    fixture.calls.push([device, _channel, [req]]);
+    if (req.op === 'capabilities') {
+      return {
+        ok: true,
+        result: {
+          version: 1,
+          enabled: true,
+          canControl: true,
+          platform: 'win32',
+          multiDisplay: true,
+          lockOnExit: true,
+          displays: [
+            { id: 'd1', name: 'Left', width: 1920, height: 1080 },
+            { id: 'd2', name: 'Right', width: 1920, height: 1080 },
+          ],
+        },
+      };
+    }
+    if (req.op === 'start') {
+      leaseCount += 1;
+      return {
+        ok: true,
+        result: {
+          lease: `lease-${leaseCount}`,
+          display: { id: req.displayId, name: req.displayId === 'd1' ? 'Left' : 'Right', width: 1920, height: 1080 },
+          controlling: true,
+        },
+      };
+    }
+    return { ok: true, result: { ok: true } };
+  });
+
+  manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+  manager.register();
+  manager.open(sender, { deviceId: 'host-1', name: 'XD-PC' });
+  const win1 = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win1);
+  call(REMOTE_VIEWER.PRESENTED, win1);
+  const state1 = call(REMOTE_VIEWER.STATE, win1);
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'start', displayId: 'd1', multiDisplay: true });
+
+  expect(() => call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'missing' })).toThrow(
+    'Invalid display target',
+  );
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
+  expect(fixture.windows).toHaveLength(2);
+  const win2 = fixture.windows[1];
+  call(REMOTE_VIEWER.READY, win2);
+  call(REMOTE_VIEWER.PRESENTED, win2);
+  const state2 = call(REMOTE_VIEWER.STATE, win2);
+  expect(state2.target).toEqual({ deviceId: 'host-1', name: 'XD-PC', displayId: 'd2' });
+  expect(state2.audioOwner).toBe(false);
+  expect(state2.siblingDisplays).toEqual(['d1']);
+
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
+
+  const state1Updated = call(REMOTE_VIEWER.STATE, win1);
+  expect(state1Updated.audioOwner).toBe(true);
+  expect(state1Updated.siblingDisplays).toEqual(['d2']);
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
+  expect(fixture.windows).toHaveLength(2);
+
+  await call(REMOTE_VIEWER.CLOSE, win1, state1.generation);
+  const stopAfterFirstClose = fixture.calls
+    .filter(([, , [req]]) => req.op === 'stop')
+    .map(([, , [req]]) => req);
+  expect(stopAfterFirstClose).toEqual([{ op: 'stop', lease: 'lease-1' }]);
+
+  const state2AfterFirstClose = call(REMOTE_VIEWER.STATE, win2);
+  expect(state2AfterFirstClose.siblingDisplays).toBeUndefined();
+  expect(state2AfterFirstClose.audioOwner).toBeUndefined();
+
+  await call(REMOTE_VIEWER.CLOSE, win2, state2.generation);
+  const stopAfterLastClose = fixture.calls
+    .filter(([, , [req]]) => req.op === 'stop')
+    .map(([, , [req]]) => req);
+  expect(stopAfterLastClose).toEqual([
+    { op: 'stop', lease: 'lease-1' },
+    { op: 'stop', lease: 'lease-2', lockScreen: true },
+  ]);
+});
+
+it('supports auxiliary split-pane leases and merging detached sibling windows without lockScreen', async () => {
+  const sender: any = { id: 101 };
+  fixture.lockOnExit = true;
+  let leaseCount = 0;
+  vi.mocked(remoteInvoke).mockImplementation(async (device, _channel, [req]: any[]) => {
+    fixture.calls.push([device, _channel, [req]]);
+    if (req.op === 'capabilities') {
+      return {
+        ok: true,
+        result: {
+          version: 1,
+          enabled: true,
+          canControl: true,
+          platform: 'win32',
+          multiDisplay: true,
+          lockOnExit: true,
+          displays: [
+            { id: 'd1', name: 'Left', width: 1920, height: 1080 },
+            { id: 'd2', name: 'Right', width: 1920, height: 1080 },
+          ],
+        },
+      };
+    }
+    if (req.op === 'start') {
+      leaseCount += 1;
+      return {
+        ok: true,
+        result: {
+          lease: `lease-${leaseCount}`,
+          display: { id: req.displayId, name: req.displayId === 'd1' ? 'Left' : 'Right', width: 1920, height: 1080 },
+          controlling: true,
+        },
+      };
+    }
+    if (req.op === 'offer') {
+      return { ok: true, result: { sdp: 'v=0-answer' } };
+    }
+    return { ok: true, result: { ok: true } };
+  });
+
+  manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+  manager.register();
+  manager.open(sender, { deviceId: 'host-1', name: 'XD-PC' });
+  const win1 = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win1);
+  call(REMOTE_VIEWER.PRESENTED, win1);
+  const state1 = call(REMOTE_VIEWER.STATE, win1);
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'start', displayId: 'd1', multiDisplay: true });
+
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
+  await call(REMOTE_VIEWER.ICE, win1, state1.generation, 'split-attempt-1', true);
+  await call(
+    REMOTE_VIEWER.REQUEST,
+    win1,
+    state1.generation,
+    { op: 'offer', lease: 'lease-2', sdp: 'v=0-offer' },
+    'split-attempt-1',
+  );
+  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'stop', lease: 'lease-2' });
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2', screenX: 400, screenY: 200 });
+  expect(fixture.windows).toHaveLength(2);
+  const win2 = fixture.windows[1];
+  call(REMOTE_VIEWER.READY, win2);
+  call(REMOTE_VIEWER.PRESENTED, win2);
+  const state2 = call(REMOTE_VIEWER.STATE, win2);
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, action: 'merge', displayId: 'd2' });
+  const stopsAfterMerge = fixture.calls
+    .filter(([, , [req]]) => req.op === 'stop')
+    .map(([, , [req]]) => req);
+  expect(stopsAfterMerge).toEqual([
+    { op: 'stop', lease: 'lease-2' },
+    { op: 'stop', lease: 'lease-3' },
+  ]);
+  expect(call(REMOTE_VIEWER.STATE, win1).siblingDisplays).toBeUndefined();
+});

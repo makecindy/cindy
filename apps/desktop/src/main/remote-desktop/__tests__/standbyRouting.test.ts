@@ -728,3 +728,26 @@ describe('protected standby startup', () => {
     expect(h.requestDesktop).toHaveBeenLastCalledWith('phone', { op: 'stop', lease: 'daemon-lease-1' });
   });
 });
+
+describe('multi-display standby routing', () => {
+  it('preserves coexisting same-peer daemon leases and stops every lease on takeover', async () => {
+    const h = createStandbyHarness({ platform: 'win32' });
+    const first = (await h.route('viewer-a', { op: 'start', displayId: '1', multiDisplay: true }, 'relay')) as { lease: string };
+    const second = (await h.route('viewer-a', { op: 'start', displayId: '2', multiDisplay: true }, 'relay')) as { lease: string };
+    expect(first.lease).not.toBe(second.lease);
+    h.setDaemonActive({ lease: first.lease, peer: 'viewer-a', leases: [first.lease, second.lease] } as never);
+
+    await h.route('viewer-a', { op: 'heartbeat', lease: first.lease }, 'relay');
+    await h.route('viewer-a', { op: 'heartbeat', lease: second.lease }, 'relay');
+
+    await h.route(
+      'viewer-b',
+      { op: 'start', displayId: 'live-screen', takeover: true, screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+    const stoppedLeases = h.requestDesktop.mock.calls
+      .filter(([, req]) => (req as { op?: string }).op === 'stop')
+      .map(([, req]) => (req as { lease: string }).lease);
+    expect(stoppedLeases).toEqual(expect.arrayContaining([first.lease, second.lease]));
+  });
+});

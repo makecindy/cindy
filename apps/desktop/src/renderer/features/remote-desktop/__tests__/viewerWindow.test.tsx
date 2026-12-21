@@ -22,6 +22,9 @@ const lifecycle = vi.hoisted(() => ({
   restoreDisplay: vi.fn(async () => {}),
   resolution: vi.fn(async () => {}),
   selectDisplay: vi.fn(),
+  openDisplay: vi.fn(async (_displayId: string, _pos?: { screenX: number; screenY: number }) => {}),
+  mergeDisplay: vi.fn(async (_displayId: string, _activate?: boolean) => {}),
+  mergeAllDisplays: vi.fn(async () => {}),
   settings: vi.fn(),
   connectionRoute: vi.fn(),
   preference: vi.fn(),
@@ -53,6 +56,10 @@ vi.mock('../viewerController', async (importOriginal) => ({
     restoreDisplay = lifecycle.restoreDisplay;
     resolution = lifecycle.resolution;
     selectDisplay = lifecycle.selectDisplay;
+    openDisplay = lifecycle.openDisplay;
+    mergeDisplay = lifecycle.mergeDisplay;
+    mergeAllDisplays = lifecycle.mergeAllDisplays;
+    generation = 1;
     settings = lifecycle.settings;
     connectionRoute = lifecycle.connectionRoute;
     preference = lifecycle.preference;
@@ -1284,29 +1291,25 @@ it('shows a quick display switcher in the toolbar for multi-display desktop sess
   };
   act(() => lifecycle.update?.(multi));
   const toolbar = document.querySelector('.remote-viewer-toolbar')!;
-  const group = within(toolbar as HTMLElement).getByRole('group', {
+  const tablist = within(toolbar as HTMLElement).getByRole('tablist', {
     name: i18n.t('remoteDesktop.display'),
   });
-  const trigger = within(group).getByRole('combobox', {
-    name: i18n.t('remoteDesktop.display'),
-  }) as HTMLButtonElement;
-  expect(trigger.textContent).toContain('Main 4K');
-  expect(trigger.disabled).toBe(false);
-  fireEvent.click(trigger);
-  expect(lifecycle.releaseInput).toHaveBeenCalled();
-  expect(toolbar.getAttribute('data-select-open')).toBe('true');
-  const second = await screen.findByRole('option', {
+  const firstTab = within(tablist).getByRole('tab', { name: 'Main 4K' }) as HTMLButtonElement;
+  const secondTab = within(tablist).getByRole('tab', {
     name: i18n.t('remoteDesktop.displayNumber', { number: 2 }),
-  });
-  expect(second.textContent).toBe('显示器 2');
-  fireEvent.click(second);
+  }) as HTMLButtonElement;
+  expect(firstTab.getAttribute('aria-selected')).toBe('true');
+  expect(secondTab.getAttribute('aria-selected')).toBe('false');
+  expect(secondTab.disabled).toBe(false);
+  expect(secondTab.textContent).toBe('显示器 2');
+  fireEvent.click(secondTab);
   expect(lifecycle.selectDisplay).toHaveBeenCalledExactlyOnceWith('d2');
 
   act(() => lifecycle.update?.({ ...multi, controlPending: true }));
   expect(
     (
-      within(group).getByRole('combobox', {
-        name: i18n.t('remoteDesktop.display'),
+      within(tablist).getByRole('tab', {
+        name: i18n.t('remoteDesktop.displayNumber', { number: 2 }),
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
@@ -1318,14 +1321,14 @@ it('shows a quick display switcher in the toolbar for multi-display desktop sess
     }),
   );
   expect(
-    within(toolbar as HTMLElement).queryByRole('group', {
+    within(toolbar as HTMLElement).queryByRole('tablist', {
       name: i18n.t('remoteDesktop.display'),
     }),
   ).toBeNull();
 
   act(() => lifecycle.update?.({ ...multi, status: 'stopped', ready: false }));
   expect(
-    within(toolbar as HTMLElement).queryByRole('group', {
+    within(toolbar as HTMLElement).queryByRole('tablist', {
       name: i18n.t('remoteDesktop.display'),
     }),
   ).toBeNull();
@@ -1337,7 +1340,7 @@ it('shows a quick display switcher in the toolbar for multi-display desktop sess
     }),
   );
   expect(
-    within(toolbar as HTMLElement).queryByRole('group', {
+    within(toolbar as HTMLElement).queryByRole('tablist', {
       name: i18n.t('remoteDesktop.display'),
     }),
   ).toBeNull();
@@ -1349,13 +1352,13 @@ it('shows a quick display switcher in the toolbar for multi-display desktop sess
     }),
   );
   expect(
-    within(toolbar as HTMLElement).queryByRole('group', {
+    within(toolbar as HTMLElement).queryByRole('tablist', {
       name: i18n.t('remoteDesktop.display'),
     }),
   ).toBeNull();
 });
 
-it('clears data-select-open when the quick display switcher unmounts while open without disturbing panel selects', async () => {
+it('keeps fullscreen toolbar select tracking intact when display tabs unmount without disturbing panel selects', async () => {
   fullscreen.value = true;
   await i18n.changeLanguage('zh-CN');
   const prevScrollIntoView = Element.prototype.scrollIntoView;
@@ -1428,29 +1431,11 @@ it('clears data-select-open when the quick display switcher unmounts while open 
   fireEvent.pointerMove(window, { clientY: 0 });
   expect(toolbar.getAttribute('data-revealed')).toBe('true');
 
-  const quickGroup = within(toolbar as HTMLElement).getByRole('group', {
-    name: i18n.t('remoteDesktop.display'),
-  });
-  fireEvent.click(
-    within(quickGroup).getByRole('combobox', {
-      name: i18n.t('remoteDesktop.display'),
-    }),
-  );
-  expect(toolbar.getAttribute('data-select-open')).toBe('true');
-  fireEvent.pointerMove(window, { clientY: 200 });
-  expect(toolbar.getAttribute('data-revealed')).toBeNull();
-
-  act(() => lifecycle.update?.(single));
   expect(
-    within(toolbar as HTMLElement).queryByRole('group', {
+    within(toolbar as HTMLElement).getByRole('tablist', {
       name: i18n.t('remoteDesktop.display'),
     }),
-  ).toBeNull();
-  expect(toolbar.getAttribute('data-select-open')).toBeNull();
-  expect(toolbar.contains(document.activeElement)).toBe(false);
-
-  act(() => lifecycle.update?.(multi));
-  expect(toolbar.getAttribute('data-select-open')).toBeNull();
+  ).toBeTruthy();
 
   fireEvent.click(
     within(toolbar as HTMLElement).getByRole('button', {
@@ -1466,7 +1451,7 @@ it('clears data-select-open when the quick display switcher unmounts while open 
 
   act(() => lifecycle.update?.(single));
   expect(
-    within(toolbar as HTMLElement).queryByRole('group', {
+    within(toolbar as HTMLElement).queryByRole('tablist', {
       name: i18n.t('remoteDesktop.display'),
     }),
   ).toBeNull();
@@ -1479,4 +1464,161 @@ it('clears data-select-open when the quick display switcher unmounts while open 
     }),
   );
   expect(toolbar.getAttribute('data-select-open')).toBeNull();
+});
+
+it('shows one-click multi-display window action only when host supports multiDisplay and reflects open sibling windows', async () => {
+  await i18n.changeLanguage('en');
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+        request: vi.fn(async (_gen: number, req: { op: string; displayId?: string }) => {
+          if (req.op === 'capabilities') {
+            return {
+              version: 1,
+              enabled: true,
+              canControl: true,
+              autoControl: true,
+              multiDisplay: true,
+              platform: 'win32',
+              displays: [
+                { id: 'd1', name: 'Display 1', width: 1920, height: 1080 },
+                { id: 'd2', name: 'Display 2', width: 1920, height: 1080 },
+              ],
+            };
+          }
+          if (req.op === 'start') {
+            return {
+              lease: 'split-lease-1',
+              display: { id: req.displayId ?? 'd2', name: 'Display 2', width: 1920, height: 1080 },
+              controlling: true,
+            };
+          }
+          return { ok: true };
+        }),
+        ice: vi.fn(async () => ({ kind: 'stun' as const })),
+        openDisplay: vi.fn(async () => {}),
+        mergeDisplay: vi.fn(async () => {}),
+        mergeAllDisplays: vi.fn(async () => {}),
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  await act(async () => {});
+
+  const baseSnapshot: ViewerSnapshot = {
+    target: { deviceId: 'host-1', name: 'XD-PC' },
+    ready: true,
+    controlling: true,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'd1',
+    siblingDisplays: [],
+    audioOwner: true,
+    transport: 'direct',
+    latency: 8,
+    settings: { fps: 30, quality: 'auto', audio: true },
+    caps: {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'win32',
+      systemAudio: true,
+      displays: [
+        { id: 'd1', name: 'Display 1', width: 1920, height: 1080 },
+        { id: 'd2', name: 'Display 2', width: 1920, height: 1080 },
+      ],
+    },
+    preferences: {
+      audio: true,
+      idleTimeoutMinutes: 5,
+      privacyScreen: false,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+  };
+
+  act(() => lifecycle.update?.(baseSnapshot));
+  const tablist = screen.getByRole('tablist', { name: i18n.t('remoteDesktop.display') });
+  expect(within(tablist).getByRole('tab', { name: 'Display 1' }).getAttribute('aria-selected')).toBe('true');
+  const tab2 = within(tablist).getByRole('tab', { name: 'Display 2' });
+  expect(tab2.getAttribute('aria-selected')).toBe('false');
+  fireEvent.click(tab2);
+  expect(lifecycle.selectDisplay).toHaveBeenCalledWith('d2');
+  expect(
+    screen.queryByRole('button', {
+      name: i18n.t('remoteDesktop.viewer.detachDisplayWindow', { display: 'Display 2' }),
+    }),
+  ).toBeNull();
+
+  act(() =>
+    lifecycle.update?.({
+      ...baseSnapshot,
+      caps: { ...baseSnapshot.caps!, multiDisplay: true },
+    }),
+  );
+  const detachBtn = screen.getByRole('button', {
+    name: i18n.t('remoteDesktop.viewer.detachDisplayWindow', { display: 'Display 2' }),
+  });
+  fireEvent.click(detachBtn);
+  expect(lifecycle.openDisplay).toHaveBeenCalledWith('d2', undefined);
+
+  const splitBtn = screen.getByRole('button', {
+    name: i18n.t('remoteDesktop.viewer.splitInWindow'),
+  });
+  expect(splitBtn.closest('.remote-viewer-split-group')).toBeTruthy();
+  expect(splitBtn.closest('.remote-viewer-tabs')).toBeNull();
+  const addWrap = document.querySelector('.remote-viewer-tab-add') as HTMLElement;
+  expect(addWrap).toBeTruthy();
+  expect(addWrap.closest('.remote-viewer-tabs')).toBeNull();
+  expect(within(addWrap).getAllByRole('button')).toHaveLength(1);
+  expect(splitBtn.getAttribute('aria-pressed')).toBe('false');
+  await act(async () => {
+    fireEvent.click(splitBtn);
+  });
+  expect(
+    screen.getByRole('separator', { name: i18n.t('remoteDesktop.viewer.resizeSplitView') }),
+  ).toBeTruthy();
+  expect(document.querySelector('.remote-viewer-tab-pill')).toBeNull();
+  expect(document.querySelector('.remote-viewer-tab-split-dot')).toBeTruthy();
+
+  act(() =>
+    lifecycle.update?.({
+      ...baseSnapshot,
+      caps: { ...baseSnapshot.caps!, multiDisplay: true },
+      siblingDisplays: ['d2'],
+      audioOwner: false,
+    }),
+  );
+  expect(
+    screen.queryByRole('separator', { name: i18n.t('remoteDesktop.viewer.resizeSplitView') }),
+  ).toBeNull();
+  const mergeBtn = screen.getByRole('button', {
+    name: i18n.t('remoteDesktop.viewer.mergeDisplayWindow', { display: 'Display 2' }),
+  });
+  fireEvent.click(mergeBtn);
+  expect(lifecycle.mergeDisplay).toHaveBeenCalledWith('d2', true);
+
+  fireEvent.click(
+    screen.getByRole('button', { name: i18n.t('remoteDesktop.viewer.displayPanel') }),
+  );
+  expect(await screen.findByText(i18n.t('remoteDesktop.viewer.audioInOtherWindow'))).toBeTruthy();
 });

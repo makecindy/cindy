@@ -483,3 +483,33 @@ it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking o
     ).device.remoteDesktopEnabled,
   ).toBe(true);
 });
+
+it("parses optional multiDisplay on start and rejects invalid or conflicting combinations", () => {
+  expect(
+    parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay: true }),
+  ).toEqual({ op: "start", displayId: "2", multiDisplay: true });
+  expect(
+    parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay: false }),
+  ).toEqual({ op: "start", displayId: "2" });
+  for (const multiDisplay of ["yes", 1, null, {}]) {
+    expect(() =>
+      parseRemoteDesktopRequest({ op: "start", displayId: "2", multiDisplay }),
+    ).toThrow("INVALID_REQUEST");
+  }
+  expect(() =>
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "1",
+      handoff: "req1",
+      multiDisplay: true,
+    }),
+  ).toThrow("INVALID_REQUEST");
+  expect(() =>
+    parseRemoteDesktopRequest({
+      op: "start",
+      displayId: "live-screen",
+      screen: { plugin: "sim", id: "1" },
+      multiDisplay: true,
+    }),
+  ).toThrow("INVALID_REQUEST");
+});

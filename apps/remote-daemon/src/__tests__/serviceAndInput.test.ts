@@ -466,4 +466,135 @@ rl.on('line', () => {
       await bridge.release();
     }
   });
+
+  it('serves concurrent multi-display leases with per-display input mapping and independent media teardown', async () => {
+    const helperBin = path.join(tmpRoot, 'mock-multi-input.fixture.cjs');
+    const logFile = path.join(tmpRoot, 'multi-input-log.txt');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+if (process.argv[2] === '--check') {
+  process.stdout.write('ready\\n');
+  process.exit(0);
+}
+process.stdout.write('ready\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  fs.appendFileSync(${JSON.stringify(logFile)}, line + '\\n');
+  process.stdout.write('ok\\n');
+});
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const displays = [
+      { id: '1', name: 'Left', x: 0, y: 0, width: 1920, height: 1080 },
+      { id: '2', name: 'Right', x: 1920, y: 0, width: 2560, height: 1440 },
+    ];
+    const bridge = new NativeInputBridge({
+      platform: 'darwin',
+      binaryPath: helperBin,
+      resolveDisplay: async (id) => displays.find((d) => d.id === id) ?? null,
+    });
+    const offerCalls: string[] = [];
+    const stopCalls: Array<string | undefined> = [];
+    const injectDone: Promise<boolean | void>[] = [];
+    const fakeMedia = {
+      offer: vi.fn(async (params: { lease: string }) => {
+        offerCalls.push(params.lease);
+        return `v=0\r\ns=${params.lease}\r\n`;
+      }),
+      ice: vi.fn(async (params: { attemptId?: string }) => ({
+        attemptId: params.attemptId ?? '',
+        complete: true,
+        next: 0,
+        candidates: [],
+      })),
+      stop: vi.fn(async (lease?: string) => {
+        stopCalls.push(lease);
+      }),
+      retire: vi.fn(async () => {}),
+      ping: vi.fn(async () => 'pong'),
+      dispose: vi.fn(),
+      setViewerHidden: vi.fn(async () => {}),
+      setBackgroundViewing: vi.fn(async () => {}),
+      sendChannelReply: vi.fn(),
+      ensureStarted: vi.fn(async () => ({ pid: 1, protocol: 1 })),
+      pushJpegFrame: vi.fn(() => true),
+      pushH264Frame: vi.fn(),
+      updateCursor: vi.fn(() => true),
+      canAcceptVideoUpdate: vi.fn(() => true),
+      onVideoDrain: vi.fn(() => () => {}),
+    };
+    const service = new RemoteDesktopService({
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => displays.map(({ id, name, width, height }) => ({ id, name, width, height })),
+        canControl: async () => true,
+        startInput: (displayId, onFailure, lease) => bridge.start(displayId, onFailure, lease),
+        injectInput: (events, displayId) => {
+          const result = bridge.inject(events, displayId);
+          injectDone.push(result);
+          return result;
+        },
+        stopInput: (lease, displayId) => bridge.stop(lease, displayId),
+        releaseInput: () => bridge.release(),
+      },
+      mediaClient: fakeMedia as never,
+      getSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+    });
+    try {
+      const caps = (await service.handleRequest('viewer', { op: 'capabilities' })) as { multiDisplay?: boolean };
+      expect(caps.multiDisplay).toBe(true);
+
+      const lease1 = (await service.handleRequest('viewer', {
+        op: 'start',
+        displayId: '1',
+        multiDisplay: true,
+        control: true,
+      })) as { lease: string };
+      const lease2 = (await service.handleRequest('viewer', {
+        op: 'start',
+        displayId: '2',
+        multiDisplay: true,
+        control: true,
+      })) as { lease: string };
+
+      expect(service.getActiveSummary()?.leases).toEqual([lease1.lease, lease2.lease]);
+
+      await service.handleRequest('viewer', { op: 'offer', lease: lease1.lease, sdp: 'v=0', attemptId: 'a1' });
+      await service.handleRequest('viewer', { op: 'offer', lease: lease2.lease, sdp: 'v=0', attemptId: 'a2' });
+      expect(offerCalls).toEqual([lease1.lease, lease2.lease]);
+      expect(stopCalls).toEqual([]);
+
+      service.controller.input(lease1.lease, 1, [{ kind: 'move', x: 0.5, y: 0.5 }]);
+      service.controller.input(lease2.lease, 1, [{ kind: 'move', x: 0.5, y: 0.5 }]);
+      await Promise.all(injectDone);
+      const logContent = await fs.readFile(logFile, 'utf8');
+      const parsedMoves = logContent
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .flatMap((line) => JSON.parse(line) as Array<{ kind: string; x?: number; y?: number }>)
+        .filter((e) => e.kind === 'move');
+      expect(parsedMoves).toContainEqual({ kind: 'move', x: Math.round(0.5 * 1919), y: Math.round(0.5 * 1079) });
+      expect(parsedMoves).toContainEqual({ kind: 'move', x: 1920 + Math.round(0.5 * 2559), y: Math.round(0.5 * 1439) });
+
+      await service.handleRequest('viewer', { op: 'stop', lease: lease2.lease });
+      expect(stopCalls).toEqual([lease2.lease]);
+      expect(service.controller.hasLease(lease1.lease)).toBe(true);
+      expect(service.getActiveSummary()?.leases).toBeUndefined();
+      expect(service.getActiveSummary()?.lease).toBe(lease1.lease);
+
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(true);
+    } finally {
+      service.dispose();
+      await bridge.release();
+    }
+  });
 });

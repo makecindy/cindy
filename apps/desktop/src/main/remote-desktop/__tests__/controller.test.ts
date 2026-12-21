@@ -3414,3 +3414,115 @@ describe('protected Windows desktop startup', () => {
     })).resolves.toMatchObject({ controlling: false });
   });
 });
+
+describe('multi-display concurrent leases', () => {
+  const twoDisplays = [
+    { id: '1', name: 'Main', width: 1920, height: 1080 },
+    { id: '2', name: 'Side', width: 2560, height: 1440 },
+  ];
+
+  function multiHarness(displays = twoDisplays) {
+    let now = 10_000;
+    const h = harness();
+    h.deps.multiDisplay = true;
+    h.deps.now = () => now;
+    h.deps.lockScreen = vi.fn(async () => {});
+    h.deps.capabilities = vi.fn(async () => ({
+      version: 1 as const,
+      enabled: true,
+      canControl: true,
+      platform: 'win32',
+      lockOnExit: true,
+      idleLock: true,
+      displays,
+    }));
+    return { ...h, advance: (ms: number) => { now += ms; } };
+  }
+
+  it('advertises multiDisplay only when enabled and more than one display exists', async () => {
+    const h = multiHarness();
+    const caps = (await h.controller.request('viewer', { op: 'capabilities' })) as { multiDisplay?: boolean };
+    expect(caps.multiDisplay).toBe(true);
+
+    const single = multiHarness([twoDisplays[0]]);
+    const singleCaps = (await single.controller.request('viewer', { op: 'capabilities' })) as { multiDisplay?: boolean };
+    expect(singleCaps.multiDisplay).toBeUndefined();
+  });
+
+  it('allows same-peer concurrent display leases, routes per-display input, and isolates single-lease teardown', async () => {
+    const h = multiHarness();
+    const [lease1, lease2] = (await Promise.all([
+      h.controller.request('viewer', { op: 'start', displayId: '1', multiDisplay: true, control: true }),
+      h.controller.request('viewer', { op: 'start', displayId: '2', multiDisplay: true, control: true }),
+    ])) as [RemoteDesktopLease, RemoteDesktopLease];
+
+    expect(lease1.display.id).toBe('1');
+    expect(lease2.display.id).toBe('2');
+    expect(lease1.controlling).toBe(true);
+    expect(lease2.controlling).toBe(true);
+    expect(h.controller.hasLease(lease1.lease)).toBe(true);
+    expect(h.controller.hasLease(lease2.lease)).toBe(true);
+    expect(h.controller.displayIds.sort()).toEqual(['1', '2']);
+
+    await expect(
+      h.controller.request('other-peer', { op: 'start', displayId: '2', multiDisplay: true }),
+    ).rejects.toThrow('DESKTOP_BUSY');
+
+    h.controller.input(lease1.lease, 1, [{ kind: 'move', x: 0.2, y: 0.3 }]);
+    h.controller.input(lease2.lease, 1, [{ kind: 'move', x: 0.8, y: 0.7 }]);
+    expect(h.deps.input).toHaveBeenCalledWith([{ kind: 'move', x: 0.2, y: 0.3 }], undefined, '1', lease1.lease);
+    expect(h.deps.input).toHaveBeenCalledWith([{ kind: 'move', x: 0.8, y: 0.7 }], undefined, '2', lease2.lease);
+
+    await h.controller.request('viewer', { op: 'stop', lease: lease2.lease, lockScreen: true });
+    expect(h.controller.hasLease(lease2.lease)).toBe(false);
+    expect(h.controller.hasLease(lease1.lease)).toBe(true);
+    expect(h.deps.stopVideo).toHaveBeenCalledWith(lease2.lease);
+    expect(h.deps.stopInput).toHaveBeenCalledWith(lease2.lease, '2');
+    expect(h.deps.lockScreen).not.toHaveBeenCalled();
+
+    await h.controller.request('viewer', { op: 'stop', lease: lease1.lease, lockScreen: true });
+    expect(h.controller.state).toBeNull();
+    expect(h.deps.lockScreen).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps sibling lease alive across single-lease heartbeat expiry and shares idle activity across displays', async () => {
+    const h = multiHarness();
+    const lease1 = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '1',
+      multiDisplay: true,
+      control: true,
+      idleTimeoutMinutes: 1,
+    })) as RemoteDesktopLease;
+    const lease2 = (await h.controller.request('viewer', {
+      op: 'start',
+      displayId: '2',
+      multiDisplay: true,
+      control: true,
+      idleTimeoutMinutes: 1,
+    })) as RemoteDesktopLease;
+
+    for (let step = 0; step < 7; step += 1) {
+      h.advance(10_000);
+      await h.controller.request('viewer', { op: 'heartbeat', lease: lease1.lease });
+      await h.controller.request('viewer', { op: 'heartbeat', lease: lease2.lease });
+      if (step === 3) {
+        h.controller.input(lease2.lease, 1, [{ kind: 'move', x: 0.5, y: 0.5 }]);
+      }
+    }
+    h.controller.tick();
+    expect(h.controller.hasLease(lease1.lease)).toBe(true);
+    expect(h.controller.hasLease(lease2.lease)).toBe(true);
+    expect(h.deps.lockScreen).not.toHaveBeenCalled();
+
+    h.advance(8_000);
+    await h.controller.request('viewer', { op: 'heartbeat', lease: lease1.lease });
+    h.controller.input(lease1.lease, 1, [{ kind: 'move', x: 0.4, y: 0.4 }]);
+
+    h.advance(6_000);
+    h.controller.tick();
+    expect(h.controller.hasLease(lease1.lease)).toBe(true);
+    expect(h.controller.hasLease(lease2.lease)).toBe(false);
+    expect(h.deps.lockScreen).not.toHaveBeenCalled();
+  });
+});

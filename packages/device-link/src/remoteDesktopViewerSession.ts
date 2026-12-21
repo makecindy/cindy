@@ -88,6 +88,8 @@ export type DesktopViewerRequest = <T>(
 
 interface ViewerConnectOptions {
   displayId?: string;
+  requireDisplay?: boolean;
+  multiDisplay?: boolean;
   resume?: boolean;
   takeover?: boolean;
   isCurrent: () => boolean;
@@ -197,8 +199,10 @@ export class RemoteDesktopViewerSession {
     }
     const display = options.screen
       ? { id: "live-screen" }
-      : (caps.displays.find((d) => d.id === options.displayId) ??
-        caps.displays[0]);
+      : options.requireDisplay && options.displayId !== undefined
+        ? caps.displays.find((d) => d.id === options.displayId)
+        : (caps.displays.find((d) => d.id === options.displayId) ??
+          caps.displays[0]);
     if (protectedStart && options.displayId !== undefined && display?.id !== options.displayId)
       throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
     if (!display) throw new Error("DESKTOP_DISPLAY_MISSING");
@@ -235,6 +239,9 @@ export class RemoteDesktopViewerSession {
             : options.resume
               ? { resume: true }
               : {}),
+          ...(options.multiDisplay && caps.multiDisplay === true && !options.handoff && !options.screen
+            ? { multiDisplay: true }
+            : {}),
           ...(options.control && caps.autoControl && caps.canControl
             ? { control: true }
             : {}),

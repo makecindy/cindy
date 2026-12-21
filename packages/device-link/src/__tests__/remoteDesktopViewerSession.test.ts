@@ -503,3 +503,60 @@ it("says a device screen is off instead of retrying until it times out", () => {
   expect(remoteDesktopFailureKey("DESKTOP_SCREEN_TIMEOUT")).toBeNull();
   expect(remoteDesktopFailureKey("DESKTOP_SCREEN_UNAVAILABLE")).toBeNull();
 });
+
+it("sends multiDisplay only when host advertises it and strictly enforces requireDisplay", async () => {
+  const multiCaps = {
+    ...caps,
+    multiDisplay: true as const,
+    displays: [
+      { id: "d1", name: "Main", width: 1920, height: 1080 },
+      { id: "d2", name: "Side", width: 1920, height: 1080 },
+    ],
+  };
+  const f = fixture();
+  f.request.mockResolvedValueOnce(multiCaps).mockResolvedValueOnce({
+    lease: "l2",
+    display: multiCaps.displays[1],
+    controlling: false,
+  });
+  await f.session.connect({
+    displayId: "d2",
+    requireDisplay: true,
+    multiDisplay: true,
+    isCurrent: () => true,
+  });
+  expect(f.request.mock.calls[1][0]).toEqual({
+    op: "start",
+    displayId: "d2",
+    multiDisplay: true,
+  });
+
+  const legacy = fixture();
+  legacy.request
+    .mockResolvedValueOnce({ ...multiCaps, multiDisplay: undefined })
+    .mockResolvedValueOnce({
+      lease: "l1",
+      display: multiCaps.displays[1],
+      controlling: false,
+    });
+  await legacy.session.connect({
+    displayId: "d2",
+    multiDisplay: true,
+    isCurrent: () => true,
+  });
+  expect(legacy.request.mock.calls[1][0]).toEqual({
+    op: "start",
+    displayId: "d2",
+  });
+
+  const missing = fixture();
+  missing.request.mockResolvedValueOnce(multiCaps);
+  await expect(
+    missing.session.connect({
+      displayId: "d3",
+      requireDisplay: true,
+      multiDisplay: true,
+      isCurrent: () => true,
+    }),
+  ).rejects.toThrow("DESKTOP_DISPLAY_MISSING");
+});

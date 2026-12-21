@@ -16,10 +16,10 @@ const ENDED_LEASE_ERRORS = new Set([
 
 export interface StandbyRemoteDesktopService {
   readonly isDesktopStandby: boolean;
-  readonly currentRemoteDesktop?: { lease: string; peer: string } | null;
+  readonly currentRemoteDesktop?: { lease: string; peer: string; leases?: string[] } | null;
   desktopPermissions(): Promise<{ capture: boolean; control: boolean }>;
   requestDesktop(peer: string, request: unknown): Promise<unknown>;
-  fetchStatus?(): Promise<{ activeRemoteDesktop?: { lease: string; peer: string } | null }>;
+  fetchStatus?(): Promise<{ activeRemoteDesktop?: { lease: string; peer: string; leases?: string[] } | null }>;
 }
 
 export interface StandbyRemoteDesktopRouterDeps {
@@ -117,19 +117,43 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     startedAt: number;
   } | null = null;
   let startInFlight = false;
+  let startInFlightPeer: string | null = null;
+  let startQueue: Promise<void> = Promise.resolve();
 
   function syncEmbeddedKind(): void {
     if (!deps.hasEmbeddedState()) embeddedSessionKind = null;
   }
 
-  async function withStartGuard<T>(task: () => Promise<T>): Promise<T> {
-    if (startInFlight) throw new Error('DESKTOP_BUSY');
-    startInFlight = true;
-    try {
-      return await task();
-    } finally {
-      startInFlight = false;
+  async function withStartGuard<T>(
+    peer: string,
+    allowQueue: boolean,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const run = async (): Promise<T> => {
+      if (startInFlight) throw new Error('DESKTOP_BUSY');
+      startInFlight = true;
+      startInFlightPeer = peer;
+      try {
+        return await task();
+      } finally {
+        startInFlight = false;
+        startInFlightPeer = null;
+      }
+    };
+    if (allowQueue && startInFlight && startInFlightPeer === peer) {
+      const queued = startQueue.then(run, run);
+      startQueue = queued.then(
+        () => {},
+        () => {},
+      );
+      return queued;
     }
+    const pending = run();
+    startQueue = pending.then(
+      () => {},
+      () => {},
+    );
+    return pending;
   }
 
   function assertStartCurrent(token: StartToken): void {
@@ -142,17 +166,25 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     if (lease) rememberBounded(inactiveDaemonLeases, lease);
   }
 
+  function activeLeasesOf(
+    summary: { lease: string; peer: string; leases?: string[] } | null | undefined,
+  ): { lease: string; peer: string; leases: string[] } | null {
+    if (!summary) return null;
+    const all = summary.leases?.length ? summary.leases : [summary.lease];
+    const remaining = all.filter((id) => !inactiveDaemonLeases.has(id));
+    if (remaining.length === 0) return null;
+    return { lease: remaining[0], peer: summary.peer, leases: remaining };
+  }
+
   function filteredBridgeSession(
     service: StandbyRemoteDesktopService,
-  ): { lease: string; peer: string } | null {
-    const current = service.currentRemoteDesktop ?? null;
-    if (!current || inactiveDaemonLeases.has(current.lease)) return null;
-    return current;
+  ): { lease: string; peer: string; leases: string[] } | null {
+    return activeLeasesOf(service.currentRemoteDesktop);
   }
 
   function activeDaemonSession(
     service: StandbyRemoteDesktopService | null,
-  ): { lease: string; peer: string } | null {
+  ): { lease: string; peer: string; leases?: string[] } | null {
     if (!service?.isDesktopStandby) {
       pendingDaemonSession = null;
       return null;
@@ -161,7 +193,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     if (pendingDaemonSession) {
       if (pendingDaemonSession.service !== service) {
         pendingDaemonSession = null;
-      } else if (current?.lease === pendingDaemonSession.lease) {
+      } else if (current?.leases.includes(pendingDaemonSession.lease)) {
         pendingDaemonSession = null;
         return current;
       } else if (!current) {
@@ -170,7 +202,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         }
         return null;
       } else {
-        return null;
+        return current;
       }
     }
     return current;
@@ -178,7 +210,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
 
   function fetchStatusBounded(
     service: StandbyRemoteDesktopService,
-  ): Promise<{ activeRemoteDesktop?: { lease: string; peer: string } | null } | null> {
+  ): Promise<{ activeRemoteDesktop?: { lease: string; peer: string; leases?: string[] } | null } | null> {
     if (typeof service.fetchStatus !== 'function') return Promise.resolve(null);
     return new Promise((resolve) => {
       const timer = setTimeout(() => resolve(null), STATUS_RECONCILE_TIMEOUT_MS);
@@ -199,7 +231,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
 
   async function resolveActiveDaemonSession(
     service: StandbyRemoteDesktopService | null,
-  ): Promise<{ lease: string; peer: string } | null> {
+  ): Promise<{ lease: string; peer: string; leases?: string[] } | null> {
     const immediate = activeDaemonSession(service);
     if (immediate) return immediate;
     if (!service?.isDesktopStandby || !pendingDaemonSession || pendingDaemonSession.service !== service) {
@@ -219,8 +251,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     if (!status) {
       return { lease: pending.lease, peer: pending.peer };
     }
-    const live = status.activeRemoteDesktop ?? null;
-    if (!live || inactiveDaemonLeases.has(live.lease)) {
+    const live = activeLeasesOf(status.activeRemoteDesktop);
+    if (!live) {
       if (pendingDaemonSession === pending) pendingDaemonSession = null;
       return null;
     }
@@ -232,7 +264,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         startedAt: now(),
       };
     }
-    return { lease: live.lease, peer: live.peer };
+    return live;
   }
 
   async function standbyPermissionsReady(service: StandbyRemoteDesktopService): Promise<boolean> {
@@ -243,24 +275,27 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
 
   async function stopDaemonForTakeover(
     service: StandbyRemoteDesktopService,
-    active: { lease: string; peer: string },
+    active: { lease: string; peer: string; leases?: string[] },
   ): Promise<void> {
+    const targets = active.leases?.length ? active.leases : [active.lease];
     let endedLeaseError = false;
-    try {
-      await service.requestDesktop(active.peer, { op: 'stop', lease: active.lease });
-    } catch (error) {
-      if (!isEndedLeaseError(error)) throw error;
-      endedLeaseError = true;
+    for (const leaseId of targets) {
+      try {
+        await service.requestDesktop(active.peer, { op: 'stop', lease: leaseId });
+      } catch (error) {
+        if (!isEndedLeaseError(error)) throw error;
+        endedLeaseError = true;
+      }
+      rememberBounded(displacedDaemonLeases, leaseId);
+      markDaemonLeaseInactive(leaseId);
+      if (pendingDaemonSession?.lease === leaseId) pendingDaemonSession = null;
     }
-    rememberBounded(displacedDaemonLeases, active.lease);
-    markDaemonLeaseInactive(active.lease);
     rememberBounded(displacedPeers, active.peer);
-    if (pendingDaemonSession?.lease === active.lease) pendingDaemonSession = null;
     if (endedLeaseError && typeof service.fetchStatus === 'function') {
       const status = await fetchStatusBounded(service);
       if (!status) throw new Error('DESKTOP_BUSY');
-      const live = status.activeRemoteDesktop ?? null;
-      if (live && !inactiveDaemonLeases.has(live.lease)) {
+      const live = activeLeasesOf(status.activeRemoteDesktop);
+      if (live) {
         pendingDaemonSession = { service, lease: live.lease, peer: live.peer, startedAt: now() };
         throw new Error('DESKTOP_BUSY');
       }
@@ -393,7 +428,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       return deps.requestEmbedded(peer, value, source);
     }
     if (parsed.op === 'start') {
-      return withStartGuard(async () => {
+      return withStartGuard(peer, parsed.multiDisplay === true, async () => {
         const token: StartToken = { peer, cancelled: false };
         activeStarts.add(token);
         try {
@@ -475,12 +510,25 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
                 assertStartCurrent(token);
                 checkProtectedDaemon(token, caps);
               }
+              const preserveSamePeer = parsed.multiDisplay === true;
+              const priorLeases: Array<string | null | undefined> = [];
+              if (activeBefore && (!preserveSamePeer || activeBefore.peer !== peer)) {
+                priorLeases.push(...(activeBefore.leases?.length ? activeBefore.leases : [activeBefore.lease]));
+              }
+              if (pendingDaemonSession && (!preserveSamePeer || pendingDaemonSession.peer !== peer)) {
+                priorLeases.push(pendingDaemonSession.lease);
+              }
+              if (service.currentRemoteDesktop && (!preserveSamePeer || service.currentRemoteDesktop.peer !== peer)) {
+                priorLeases.push(...(service.currentRemoteDesktop.leases?.length
+                  ? service.currentRemoteDesktop.leases
+                  : [service.currentRemoteDesktop.lease]));
+              }
               return await startOnDaemon(
                 token,
                 service,
                 peer,
                 value,
-                [activeBefore?.lease, pendingDaemonSession?.lease, service.currentRemoteDesktop?.lease],
+                priorLeases,
                 isResume,
               );
             }

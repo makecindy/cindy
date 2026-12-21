@@ -261,7 +261,7 @@ export function createDefaultPlatformAdapter(
     return [];
   };
 
-  const linuxCapture =
+  const linuxSnapshotCapture =
     platform === 'linux'
       ? new LinuxCaptureSession({
           env,
@@ -269,36 +269,41 @@ export function createDefaultPlatformAdapter(
           gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
         })
       : null;
-
-  const nativeInput = new NativeInputBridge({
-    platform,
-    env,
-    binaryPath: options.inputBinaryPath,
-    reportEditableFailure: platform === 'win32' && options.logsDir
-      ? createWindowsDiagnosticLog(options.logsDir, 'editableClick')
-      : undefined,
-    coordinateMode: platform === 'linux' ? 'normalized' : 'screen-points',
-    ...(platform === 'linux'
-      ? {
-          resolveCheckArgs: () => buildLinuxInputCheckArgs(detectLinuxSessionKind(env)),
-          resolveServeArgs: (display) => {
-            const linuxDisplay = display as LinuxNativeDisplay;
-            return linuxDisplay.sessionKind ? buildLinuxInputServeArgs(linuxDisplay) : null;
-          },
-          mapNormalizedPoint: (display, x, y) => {
-            const linuxDisplay = display as LinuxNativeDisplay;
-            if (linuxDisplay.sessionKind === 'hyprland') {
-              return computeHyprlandInputPoint(lastLinuxDisplays, display.id, x, y);
-            }
-            return { x, y };
-          },
-        }
-      : {}),
-    resolveDisplay: async (displayId) => {
-      const displays = await resolveDisplays();
-      return displays.find((display) => display.id === displayId) ?? null;
-    },
-  });
+  const linuxCapturePumps = new Map<string, LinuxCaptureSession>();
+  const linuxInputs = new Map<string, NativeInputBridge>();
+  const linuxLeaseDisplays = new Map<string, string>();
+  const createNativeInput = () =>
+    new NativeInputBridge({
+      platform,
+      env,
+      binaryPath: options.inputBinaryPath,
+      reportEditableFailure: platform === 'win32' && options.logsDir
+        ? createWindowsDiagnosticLog(options.logsDir, 'editableClick')
+        : undefined,
+      coordinateMode: platform === 'linux' ? 'normalized' : 'screen-points',
+      ...(platform === 'linux'
+        ? {
+            resolveCheckArgs: () => buildLinuxInputCheckArgs(detectLinuxSessionKind(env)),
+            resolveServeArgs: (display) => {
+              const linuxDisplay = display as LinuxNativeDisplay;
+              return linuxDisplay.sessionKind ? buildLinuxInputServeArgs(linuxDisplay) : null;
+            },
+            mapNormalizedPoint: (display, x, y) => {
+              const linuxDisplay = display as LinuxNativeDisplay;
+              if (linuxDisplay.sessionKind === 'hyprland') {
+                return computeHyprlandInputPoint(lastLinuxDisplays, display.id, x, y);
+              }
+              return { x, y };
+            },
+          }
+        : {}),
+      resolveDisplay: async (displayId) => {
+        const displays = await resolveDisplays();
+        return displays.find((display) => display.id === displayId) ?? null;
+      },
+    });
+  const nativeInput = createNativeInput();
+  let lastLinuxInputDisplayId: string | null = null;
 
   const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
   return {
@@ -331,7 +336,7 @@ export function createDefaultPlatformAdapter(
         if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
         return (await resolveDisplays()).length > 0;
       }
-      if (platform === 'linux' && linuxCapture) {
+      if (platform === 'linux' && linuxSnapshotCapture) {
         const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
         return displays.some((display) =>
           Boolean(
@@ -376,34 +381,89 @@ export function createDefaultPlatformAdapter(
         if (!display) return null;
         return readWindowsSnapshot(mediaBinaryPath, display, cursorOverlay);
       }
-      if (platform === 'linux' && linuxCapture) {
+      if (platform === 'linux' && linuxSnapshotCapture) {
         const displays =
           lastLinuxDisplays.length > 0
             ? lastLinuxDisplays
             : ((await resolveDisplays()) as LinuxNativeDisplay[]);
         const display = displays.find((d) => d.id === displayId);
         if (!display) return null;
-        return linuxCapture.readFrame(display, cursorOverlay);
+        return linuxSnapshotCapture.readFrame(display, cursorOverlay);
       }
       return null;
     },
-    async startInput(displayId, onFailure) {
-      if (!options.onInput) await nativeInput.start(displayId, onFailure);
+    async startInput(displayId, onFailure, lease) {
+      if (options.onInput) return;
+      if (platform === 'linux') {
+        let input = linuxInputs.get(displayId);
+        if (!input) {
+          input = createNativeInput();
+          linuxInputs.set(displayId, input);
+        }
+        if (lease) linuxLeaseDisplays.set(lease, displayId);
+        lastLinuxInputDisplayId = displayId;
+        try {
+          await input.start(displayId, onFailure, lease);
+        } catch (error) {
+          if (lease && linuxLeaseDisplays.get(lease) === displayId) linuxLeaseDisplays.delete(lease);
+          const stillUsed = Array.from(linuxLeaseDisplays.values()).includes(displayId);
+          if (!stillUsed && linuxInputs.get(displayId) === input) linuxInputs.delete(displayId);
+          throw error;
+        }
+        return;
+      }
+      await nativeInput.start(displayId, onFailure, lease);
     },
-    injectInput(events) {
+    injectInput(events, displayId) {
       if (options.onInput) {
         options.onInput(events);
         return;
       }
+      if (platform === 'linux') {
+        const key = displayId ?? lastLinuxInputDisplayId;
+        const input = (key ? linuxInputs.get(key) : undefined) ?? nativeInput;
+        if (input.getBinaryPath()) {
+          return input.inject(events, displayId);
+        }
+        return;
+      }
       if (nativeInput.getBinaryPath()) {
-        return nativeInput.inject(events);
+        return nativeInput.inject(events, displayId);
       }
       return;
     },
-    stopInput() {
-      nativeInput.stop();
+    stopInput(lease, displayId) {
+      if (platform === 'linux') {
+        if (lease !== undefined) {
+          const targetDisplay = displayId ?? linuxLeaseDisplays.get(lease);
+          linuxLeaseDisplays.delete(lease);
+          if (targetDisplay) {
+            const stillUsed = Array.from(linuxLeaseDisplays.values()).includes(targetDisplay);
+            if (!stillUsed) {
+              linuxInputs.get(targetDisplay)?.stop();
+              linuxInputs.delete(targetDisplay);
+            }
+          }
+          return;
+        }
+        linuxLeaseDisplays.clear();
+        lastLinuxInputDisplayId = null;
+        for (const input of linuxInputs.values()) input.stop();
+        linuxInputs.clear();
+        nativeInput.stop();
+        return;
+      }
+      nativeInput.stop(lease, displayId);
     },
     async releaseInput() {
+      if (platform === 'linux' && linuxInputs.size > 0) {
+        linuxLeaseDisplays.clear();
+        lastLinuxInputDisplayId = null;
+        const active = Array.from(linuxInputs.values());
+        linuxInputs.clear();
+        await Promise.all(active.map((input) => input.release()));
+        return;
+      }
       await nativeInput.release();
     },
     ...((platform === 'win32' || platform === 'darwin') && !options.onInput
@@ -443,7 +503,7 @@ export function createDefaultPlatformAdapter(
         return buildWindowsVideoSource(target, settings, context);
       }
 
-      if (platform === 'linux' && linuxCapture) {
+      if (platform === 'linux' && linuxSnapshotCapture) {
         const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
         const target = displays.find((d) => d.id === lease.display.id);
         if (!target) {
@@ -462,7 +522,7 @@ export function createDefaultPlatformAdapter(
 
       throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
     },
-    ...(platform === 'linux' && linuxCapture
+    ...(platform === 'linux' && linuxSnapshotCapture
       ? {
           startVideoPump(
             lease: RemoteDesktopLease,
@@ -474,19 +534,37 @@ export function createDefaultPlatformAdapter(
             if (!target) {
               throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
             }
-            linuxCapture.startPump(lease.lease, target, sink, settings, context);
+            let session = linuxCapturePumps.get(lease.lease);
+            if (!session) {
+              session = new LinuxCaptureSession({
+                env,
+                captureBinaryPath: options.linuxCaptureBinaryPath,
+                gnomeCaptureBinaryPath: options.linuxGnomeCaptureBinaryPath,
+              });
+              linuxCapturePumps.set(lease.lease, session);
+            }
+            session.startPump(lease.lease, target, sink, settings, context);
           },
           setVideoPumpHidden(lease: string, hidden: boolean) {
-            linuxCapture.setHidden(lease, hidden);
+            linuxCapturePumps.get(lease)?.setHidden(lease, hidden);
           },
           setVideoPumpBackground(lease: string, background: boolean) {
-            linuxCapture.setBackground(lease, background);
+            linuxCapturePumps.get(lease)?.setBackground(lease, background);
           },
           requestKeyframe(lease: string) {
-            linuxCapture.requestKeyframe(lease);
+            linuxCapturePumps.get(lease)?.requestKeyframe(lease);
           },
           stopVideoPump(lease?: string) {
-            linuxCapture.stop(lease);
+            if (lease !== undefined) {
+              const session = linuxCapturePumps.get(lease);
+              if (session) {
+                linuxCapturePumps.delete(lease);
+                session.stop(lease);
+              }
+              return;
+            }
+            for (const session of linuxCapturePumps.values()) session.stop();
+            linuxCapturePumps.clear();
           },
         }
       : {}),
