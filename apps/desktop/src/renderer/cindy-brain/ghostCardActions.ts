@@ -9,6 +9,7 @@ import {
   type PluginPagePoll,
 } from '@cindy/device-link';
 import { readGhostCardFormChange } from '@cindy/maker-shared/ghost-card-form';
+import type { GhostCardLocalClick } from '@cindy/maker-shared/ghost-card-action';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { openPluginPreviewInSidebar } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { i18n } from '@/i18n';
@@ -17,7 +18,7 @@ import { toast } from '@/lib/toast';
 import { classifyRemotePluginPreviewUrl } from '../../shared/remotePluginPreview';
 import type { GhostCardModelSelection } from '../../shared/ghost';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity';
-import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
+import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshGhostCardPending, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
 import {
   __resetRemoteCardIdentityForTest,
   readRemoteCardIdentity,
@@ -36,7 +37,8 @@ export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
   input: GhostCardActionInput = {},
-): Promise<{ ok: boolean }> {
+  click?: GhostCardLocalClick,
+): Promise<{ ok: boolean; hostFeedback?: true }> {
   const entry = getGhostCardEntry(callId);
   try {
     if (entry?.status === 'ready' && entry.remote) {
@@ -48,7 +50,11 @@ export async function dispatchGhostCardAction(
     if (!api?.dispatchCardAction) return { ok: false };
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
-    return await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
+    const owner = getDataOwnerGeneration();
+    const result = await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
+    if (result.ok === false && click && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending({ callId, click }))
+      return { ok: false, hostFeedback: true };
+    return result;
   } catch {
     return { ok: false };
   }

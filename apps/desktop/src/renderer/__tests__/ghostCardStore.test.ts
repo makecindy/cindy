@@ -10,6 +10,7 @@ import {
   getGhostCardPending,
   getGhostCardSnapshot,
   ingestCardPush,
+  refreshGhostCardPending,
   retainLocalCardSession,
   subscribeGhostCards,
 } from '@/cindy-brain/ghostCardStore';
@@ -51,6 +52,38 @@ const push = (callId: string, over: Partial<Parameters<typeof ingestCardPush>[0]
 });
 
 describe('ghostCardStore', () => {
+  it.each(['done', 'rejected', 'account-change'] as const)('does not restore a late lock after %s', async outcome => {
+    const read = Promise.withResolvers<Record<string, GhostCardPendingView>>();
+    const click = { actionId: 'save', startedAt: 0, revision: '' };
+    const view = { actionId: 'save', clickId: 'saveclick1', label: 'Saving', phase: 'slow' } as const;
+    let publish!: (payload: { callId: string; pending: GhostCardPendingView | null }) => void;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: (listener: typeof publish) => { publish = listener; },
+      getCardPendingSnapshot: vi.fn().mockResolvedValue({}).mockReturnValueOnce(Promise.resolve({})).mockReturnValueOnce(read.promise),
+    } };
+    subscribeGhostCards(vi.fn());
+    const refresh = refreshGhostCardPending({ callId: 'card', click });
+    const newer = outcome === 'rejected' ? { ...view, phase: 'rejected' as const, note: 'Declined' } : null;
+    if (outcome === 'account-change') setDataOwnerGeneration('next', 1);
+    else publish({ callId: 'card', pending: newer });
+    read.resolve({ card: view, unrelated: view });
+    expect(await refresh).toBe(outcome !== 'account-change');
+    expect(getGhostCardPending('card')).toEqual(newer);
+    expect(getGhostCardPending('unrelated')).toBeNull();
+  });
+
+  it('does not treat a legacy lock or a previous refusal as feedback for a failed retry', async () => {
+    const click = { actionId: 'save', startedAt: 0, revision: '', seenClickId: 'previous1' };
+    const view = { actionId: 'save', clickId: 'previous1', label: 'Saving', phase: 'rejected' } as const;
+    (window as unknown as { electronAPI: unknown }).electronAPI = { ghosts: {
+      onCardPending: vi.fn(),
+      getCardPendingSnapshot: async () => ({ card: view, legacy: { actionId: 'save', clickId: 'legacy123', phase: 'pending' } }),
+    } };
+    expect(await refreshGhostCardPending({ callId: 'card', click })).toBe(false);
+    expect(await refreshGhostCardPending({ callId: 'legacy', click })).toBe(false);
+    expect(getGhostCardPending('legacy')).toBeNull();
+  });
+
   it.each(['slow', null] as const)('merges unaffected snapshot cards after a %s push', async (phase) => {
     const snapshot = Promise.withResolvers<Record<string, GhostCardPendingView>>();
     const view = { actionId: 'pr:publish', clickId: 'initial', phase: 'pending' } as const;
