@@ -784,7 +784,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!teammateIds.size) return undefined;
     const members = roster.map(member => ({ botId: member.id, name: agentMemberName(member, roster),
       displayName: member.displayName ?? (isAssistant(member) ? undefined : member.name), nickname: member.nickname,
-      aliases: [publicMemberName(member, roster), chatGroupQualifiedMemberName(member, roster)] }));
+      aliases: [publicMemberName(member, roster), chatGroupQualifiedMemberName(member, roster),
+        ...(member.kind === 'human' ? [chatGroupHumanDisplayName(member)] : [])] }));
     return { members, teammateIds };
   }
 
