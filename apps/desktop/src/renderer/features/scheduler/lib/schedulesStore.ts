@@ -131,8 +131,15 @@ export function handleSchedulerEvent(raw: unknown): void {
   if (ev.type === 'fired' || ev.type === 'deferred') {
     const patch = readFireTiming(ev);
     if (!patch) return;
-    const pending = inflight?.state.fires.get(ev.scheduleId);
-    if (!pending || pending.firedAt <= patch.firedAt) inflight?.state.fires.set(ev.scheduleId, patch);
+    if (inflight) {
+      const { fires } = inflight.state;
+      const pending = fires.get(ev.scheduleId);
+      if (!pending || pending.firedAt <= patch.firedAt) {
+        fires.set(ev.scheduleId, patch);
+      } else if (ev.type === 'deferred' && pending.lastFiredAt === patch.firedAt) {
+        fires.set(ev.scheduleId, { firedAt: pending.firedAt, lastFiredAt: patch.lastFiredAt });
+      }
+    }
     const index = cache?.findIndex((item) => item.id === ev.scheduleId) ?? -1;
     if (cache && index >= 0) {
       const row = applyFireTiming(cache[index], patch);

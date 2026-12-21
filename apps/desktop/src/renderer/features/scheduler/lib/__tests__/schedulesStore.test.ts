@@ -402,6 +402,29 @@ describe('handleSchedulerEvent', () => {
     expect(listMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([10, 30])('keeps both rollbacks when a slow list returns %i and the queued refresh fails', async (captured) => {
+    const original = { ...schedule1, lastFiredAt: 10 };
+    const slow = Promise.withResolvers<Schedule[]>();
+    const retry = Promise.withResolvers<Schedule[]>();
+    listMock.mockResolvedValueOnce([original]).mockReturnValueOnce(slow.promise).mockReturnValueOnce(retry.promise);
+    await schedulesStore.ensure();
+    const refresh = schedulesStore.forceRefresh();
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'a', lastFiredAt: 20 });
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'b', lastFiredAt: 30 });
+    for (const [runId, firedAt, lastFiredAt] of [['b', 30, 20], ['a', 20, 10]] as const) {
+      handleSchedulerEvent({ type: 'deferred', scheduleId: 's1', runId, revertedFire: { firedAt, lastFiredAt } });
+      handleSchedulerEvent({ type: 'changed', scheduleId: 's1' });
+    }
+    expect(schedulesStore.getSnapshot()).toEqual([original]);
+    slow.resolve([{ ...original, lastFiredAt: captured }]);
+    expect(await refresh).toEqual([original]);
+    expect(listMock).toHaveBeenCalledTimes(3);
+    const failed = expect(schedulesStore.pendingRefresh()).rejects.toThrow('offline');
+    retry.reject(new Error('offline'));
+    await failed;
+    expect(schedulesStore.getSnapshot()).toEqual([original]);
+  });
+
   it('merges a start during initial load with skip timing and respects a newer list row', async () => {
     const slow = Promise.withResolvers<Schedule[]>();
     listMock.mockReturnValueOnce(slow.promise);
