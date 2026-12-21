@@ -29,17 +29,19 @@ describe('readTurnImageUrls', () => {
     const add = setup();
     add('user', 'user', JSON.stringify({ text: 'files' }), 100);
     const url = (key: string) => 'xdt-file://local/?path=%2Fwork%2F' + key + '.pdf';
-    for (const [index, key] of ['previous', 'plugin', 'private', 'sub', 'failed', 'orphan', 'ok', 'string'].entries()) {
+    for (const [index, key] of ['previous', 'plugin', 'private', 'sub', 'claude-sub-call', 'claude-sub-result', 'plain-parent', 'failed', 'orphan', 'ok', 'string'].entries()) {
       const at = 93 + index * 10;
       const name = key === 'plugin' ? 'mcp:other:deliver_files' : 'mcp:cindy:deliver_files';
-      const meta = key === 'private' ? { botPrivateReply: true } : key === 'sub' ? { parentToolUseId: 'x' } : null;
+      const meta = key === 'private' ? { botPrivateReply: true } : key === 'sub' ? { parentToolUseId: 'x' }
+        : key === 'claude-sub-call' ? { parentUuid: 'toolu_parent' } : key === 'plain-parent' ? { parentUuid: '8f2d6c1e-0000-4000-8000-000000000000' } : null;
       if (key !== 'orphan') add('use-' + key, 'tool_use', JSON.stringify({ toolName: name }), at, meta);
       const result = JSON.stringify({ ok: key !== 'failed', xdt_delivered_files: [{ url: url(key) }] });
-      add('result-' + key, 'tool_result', key === 'string' ? JSON.stringify(result) : result, at + 1);
+      add('result-' + key, 'tool_result', key === 'string' ? JSON.stringify(result) : result, at + 1,
+        key === 'claude-sub-result' ? { parentUuid: 'toolu_parent' } : null);
       raw!.prepare('UPDATE messages SET tool_use_id = ? WHERE id IN (?, ?)').run(key, 'use-' + key, 'result-' + key);
     }
-    const turn = await readTurnReplyArtifacts(orm, 's1', { id: 'final', createdAt: 180 });
-    expect(turn.files).toEqual([url('ok'), url('string')]);
+    const turn = await readTurnReplyArtifacts(orm, 's1', { id: 'final', createdAt: 260 });
+    expect(turn.files).toEqual([url('plain-parent'), url('ok'), url('string')]);
   });
 
   it('starts the turn at the previous row the room also gets, not at a progress note or sub-agent row', async () => {

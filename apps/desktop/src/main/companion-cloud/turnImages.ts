@@ -1,4 +1,5 @@
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { extractTurnFiles, isDeliveryTool } from '@cindy/maker-shared/payload-summary';
 import { and, asc, like, desc, eq, gt, inArray, isNull, lt, lte } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -38,7 +39,8 @@ export async function readTurnDeliveries(db: Db, sessionId: string, start: numbe
     const call = matches[0]!;
     if ([call, receipt].some(entry => {
       const meta = parse(entry.meta);
-      return meta?.parentToolUseId || meta?.parent_tool_use_id || meta?.failedSamplingAttempt || meta?.botPrivateReply;
+      return meta?.parentToolUseId || meta?.parent_tool_use_id || meta?.failedSamplingAttempt || meta?.botPrivateReply
+        || (typeof meta?.parentUuid === 'string' && isSubagentParentToolUseId(meta.parentUuid));
     })) continue;
     const tool = parseMessageToolUse({ role: 'tool_use', content: parse(call.content) });
     const name = tool.mcpToolName ?? tool.toolName;
