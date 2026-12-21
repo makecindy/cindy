@@ -3624,6 +3624,8 @@
         "cancelButton": "Cancel",
         "confirmCleanup": "Clean up {{size}}",
         "confirmCleanupNoSize": "Clean up",
+        "cleanupProtectionUnavailable": "Cleanup is unavailable because Cindy couldn’t check which files are still in use. Try again later.",
+        "cleanupInterrupted": "Cleanup stopped because Cindy couldn’t check which files are still in use. Freed {{size}}. Items skipped: {{skipped}}. Try again later.",
         "cleanupDoneToast": "Freed {{size}}",
         "cleanupFailed": "Cleanup failed",
         "cleanupResult": "Cleanup finished, freed {{size}}; {{skipped}} items were safely skipped because their state changed",

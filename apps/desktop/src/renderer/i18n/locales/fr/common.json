@@ -3672,6 +3672,8 @@
         "cancelButton": "Annuler",
         "confirmCleanup": "Nettoyer {{size}}",
         "confirmCleanupNoSize": "Nettoyer",
+        "cleanupProtectionUnavailable": "Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Relancez le nettoyage plus tard.",
+        "cleanupInterrupted": "Nettoyage interrompu. Cindy n’a pas pu vérifier quels fichiers sont encore utilisés. Espace libéré : {{size}}. Éléments ignorés : {{skipped}}. Réessayez plus tard.",
         "cleanupDoneToast": "{{size}} libérés",
         "cleanupFailed": "Échec du nettoyage",
         "cleanupResult": "Nettoyage terminé, {{size}} libérés ; {{skipped}} éléments ont été ignorés par sécurité car leur état a changé",
