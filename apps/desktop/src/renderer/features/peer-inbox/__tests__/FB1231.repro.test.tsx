@@ -367,6 +367,108 @@ it('refreshes once after same-thread changes arrive while the initial load is in
   expect(screen.getByText('peerInbox.detail.recalled')).toBeTruthy();
 });
 
+it('supplements an initial load when an unchanged list snapshot recalls an unlisted reply', async () => {
+  const resolvers: Array<(result: { ok: true; data: PeerInboxThread }) => void> = [];
+  const request = vi.fn(
+    () => new Promise<{ ok: true; data: PeerInboxThread }>((resolve) => { resolvers.push(resolve); }),
+  );
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: request });
+
+  const view = render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+  const oldReply = msg('old-reply', peer, '2', { text: 'old-reply-text' });
+  currentSnapshot = { ...currentSnapshot };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+
+  await act(async () => {
+    resolvers[0]({
+      ok: true,
+      data: { messages: [msg('m1', peer, '1'), oldReply], people: { [peer]: { id: peer, name: 'Thread Peer' } } },
+    });
+  });
+  await screen.findByText('old-reply-text');
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+  const recalled = { ...oldReply, recalled: true, text: null };
+  await act(async () => {
+    resolvers[1]({
+      ok: true,
+      data: { messages: [msg('m1', peer, '1'), recalled], people: { [peer]: { id: peer, name: 'Thread Peer' } } },
+    });
+  });
+  await waitFor(() => expect(screen.queryByText('old-reply-text')).toBeNull());
+  expect(screen.getByText('peerInbox.detail.recalled')).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('supplements an in-flight refresh when an unchanged list snapshot recalls an unlisted reply', async () => {
+  const resolvers: Array<(result: { ok: true; data: PeerInboxThread }) => void> = [];
+  const request = vi.fn(
+    () => new Promise<{ ok: true; data: PeerInboxThread }>((resolve) => { resolvers.push(resolve); }),
+  );
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: request });
+
+  const view = render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+  const oldReply = msg('old-reply', peer, '2', { text: 'old-reply-text' });
+  await act(async () => {
+    resolvers[0]({
+      ok: true,
+      data: { messages: [msg('m1', peer, '1'), oldReply], people: { [peer]: { id: peer, name: 'Thread Peer' } } },
+    });
+  });
+  await screen.findByText('old-reply-text');
+
+  currentSnapshot = { ...currentSnapshot };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+  currentSnapshot = { ...currentSnapshot };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  expect(request).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    resolvers[1]({
+      ok: true,
+      data: { messages: [msg('m1', peer, '1'), oldReply], people: { [peer]: { id: peer, name: 'Thread Peer' } } },
+    });
+  });
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+
+  const recalled = { ...oldReply, recalled: true, text: null };
+  await act(async () => {
+    resolvers[2]({
+      ok: true,
+      data: { messages: [msg('m1', peer, '1'), recalled], people: { [peer]: { id: peer, name: 'Thread Peer' } } },
+    });
+  });
+  await waitFor(() => expect(screen.queryByText('old-reply-text')).toBeNull());
+  expect(screen.getByText('peerInbox.detail.recalled')).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
 it('drops a late thread response after the data owner changes', async () => {
   let resolveThread!: (result: { ok: true; data: PeerInboxThread }) => void;
   const request = vi.fn(

@@ -277,6 +277,8 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
   const snapshotKey = peerInboxThreadSnapshotKey(snapshot, message.threadId);
   const latestSnapshotKey = useRef(snapshotKey);
   latestSnapshotKey.current = snapshotKey;
+  const latestSnapshot = useRef(snapshot);
+  latestSnapshot.current = snapshot;
   const mounted = useRef(true);
   const inFlightOwnerKey = useRef<string | null>(null);
   const failed = useRef(false);
@@ -294,6 +296,8 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
     failed.current = false;
     const requestOwner = getDataOwnerGeneration();
     const requestSnapshotKey = latestSnapshotKey.current;
+    const requestSnapshot = latestSnapshot.current;
+    let loadedThread: PeerInboxThread | null = null;
     void window.electronAPI.getPeerInboxThread(threadId)
       .then((result) => {
         if (!mounted.current || getDataOwnerGeneration() !== requestOwner) return;
@@ -302,6 +306,7 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
           return;
         }
         const data = result.data as PeerInboxThread;
+        loadedThread = data;
         if (data.messages.length > 0) {
           setThread({ messages: [...data.messages].sort(comparePeerInboxMessages), people: data.people ?? {} });
         }
@@ -311,10 +316,13 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
       })
       .finally(() => {
         if (inFlightOwnerKey.current === ownerKey) inFlightOwnerKey.current = null;
+        const hasUnlistedLoadedMessage = loadedThread?.messages.some(item => item.threadId === threadId
+          && !latestSnapshot.current.messages.some(snapshotItem => snapshotItem.id === item.id)) ?? false;
         if (
           mounted.current
           && getDataOwnerGeneration() === requestOwner
-          && latestSnapshotKey.current !== requestSnapshotKey
+          && latestSnapshot.current !== requestSnapshot
+          && (latestSnapshotKey.current !== requestSnapshotKey || hasUnlistedLoadedMessage)
         ) {
           setRefreshTick((value) => value + 1);
         }
