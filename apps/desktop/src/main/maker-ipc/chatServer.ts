@@ -885,7 +885,7 @@ function createChatServer(
   const summaries = new Map<string, { key: string; value: BotGroupDetail; at: number }>();
   const pendingReactorMembers = createSingleFlightMap<string, Member[]>();
   const pendingSummaries = createSingleFlightMap<string, BotGroupDetail>();
-  const pendingListGroups = createSingleFlightMap<boolean, Awaited<ReturnType<BotGroupChatService['listGroups']>>>();
+  const pendingListGroups = createSingleFlightMap<string, Awaited<ReturnType<BotGroupChatService['listGroups']>>>();
   let assistantOwnershipRevision = 0;
   const invalidate = (roomId: string) => {
     assistantOwnershipRevision++;
@@ -3822,7 +3822,7 @@ function createChatServer(
     chatServer,
     agentTools,
     refreshPendingInteraction: local.refreshPendingInteraction,
-    listGroups: () => pendingListGroups.run(canWriteRoom(), () => safe(async () => {
+    listGroups: () => pendingListGroups.run(`${canWriteRoom()}:${optimisticReads.getVersion()}`, () => safe(async () => {
       backgroundGate.check();
       if (!selfId) await register('foreground', backgroundApi);
       else await ensureRegistered();
