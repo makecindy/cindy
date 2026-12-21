@@ -2,7 +2,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 import { SourceRouteModelMark } from '../components/new-chat/ModelIconMark';
@@ -2551,6 +2551,23 @@ describe('saved user routes', () => {
     });
     expect(onSelectEffort).not.toHaveBeenCalled();
   });
+});
+
+describe('saved user routes across windows', () => {
+  type DraftWindow = typeof import('@/state/newMakerDraft');
+  let win1: DraftWindow;
+  let win2: DraftWindow;
+
+  beforeAll(async () => {
+    const loadDraftWindow = () => {
+      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
+      vi.resetModules();
+      return import('@/state/newMakerDraft');
+    };
+
+    win1 = await loadDraftWindow();
+    win2 = await loadDraftWindow();
+  });
 
   it('keeps another window’s pinned same-device ACP selection when a stale window adjusts effort from the merged ACP capsule shortcut', async () => {
     const ownerId = 'owner-dual-window-acp-capsule-pin';
@@ -2599,14 +2616,6 @@ describe('saved user routes', () => {
       }],
     };
 
-    const loadDraftWindow = async () => {
-      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
-      vi.resetModules();
-      return import('@/state/newMakerDraft');
-    };
-
-    const win1 = await loadDraftWindow();
-    const win2 = await loadDraftWindow();
     try {
       window.localStorage.clear();
       win1.__resetForTest();

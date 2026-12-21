@@ -75,6 +75,7 @@ import type { GitWorktreeLifecycleReads } from './git-worktree.js';
 export interface GitReviewReadDeps extends GitReadOwnerChecks {
   getWorktree(): Pick<GitWorktreeLifecycleReads, 'getForSession'>;
   getSshPool?(): GitReviewSshPool | null;
+  bindReviewRoot?(dir: string): void;
 }
 
 type Fields = Readonly<Record<string, 'optional' | 'required'>>;
@@ -269,6 +270,7 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
     }
     const managed = row ? await deps.getWorktree().getForSession(sessionId, admission.owner, admission.client) : null;
     admission.assertCurrent();
+    if (managed?.path) deps.bindReviewRoot?.(managed.path);
     const baseOwned = await readOwnerWorktreeScope(admission.client, ctx.signal);
     const selectedRoots = extraRoots?.filter(root => path.isAbsolute(root)).map(root => path.resolve(root)) ?? [];
     const owned = selectedRoots.length
@@ -288,12 +290,19 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
       git: runGit,
     }, supportedVcs);
     admission.assertCurrent();
-    const locate = async (dir: string) => (await runGit(GIT_LOCATION_ARGS, { cwd: dir })).stdout;
+    const locate = async (dir: string) => {
+      const { stdout } = await runGit(GIT_LOCATION_ARGS, { cwd: dir });
+      if (deps.bindReviewRoot) {
+        for (const gitDir of stdout.trimEnd().split(/\r?\n/)) deps.bindReviewRoot(gitDir);
+      }
+      return stdout;
+    };
     if (scope.disabledReason === 'non-git' && scope.vcs !== 'svn') {
       await assertNoForeignRepository(owned, [scope.workdir, scope.worktreePath, scope.workingDir],
         dir => locate(dir).catch(() => null));
     }
     if (scope.disabledReason || !scope.repoRoot) return scope;
+    deps.bindReviewRoot?.(scope.repoRoot);
     if (scope.vcs === 'svn') {
       if (!(await scopeAuthorizesDirectory(owned, scope.repoRoot))) {
         throwIpcError('PERMISSION_DENIED', 'Repository is outside this account projects');

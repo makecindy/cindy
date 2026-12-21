@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
-import { resolveSshSessionModelSelection } from '../sshSessionModelSelection';
+import {
+  resolveSshSessionModelSelection,
+  workdirBuiltinSshModelPreference,
+} from '../sshSessionModelSelection';
 import { sshModel, sshProvider, sshNativeCodexProvider } from './sshModelFixtures';
 
 function resolve(
@@ -18,6 +21,71 @@ function resolve(
 }
 
 describe('SSH creation model selection', () => {
+  it.each([
+    ['pi', 'pi'],
+    ['cc', 'claude-code'],
+  ] as const)('resolves the stored %s engine against its own providers without inheriting the other draft', (vendor, agentKind) => {
+    const other = agentKind === 'pi' ? 'claude-code' : 'pi';
+    const preference = workdirBuiltinSshModelPreference({
+      kind: 'builtin',
+      vendor,
+      model: 'stored',
+      providerId: 'ssh-source',
+    }, {
+      agentKind: other,
+      preferred: { model: 'other', providerId: 'other-source', fastMode: true },
+    });
+
+    expect(preference).toEqual({
+      agentKind,
+      preferred: { model: 'stored', providerId: 'ssh-source', fastMode: false },
+    });
+    expect(resolveSshSessionModelSelection({
+      ...preference,
+      providers: [
+        sshProvider('other-source', [sshModel('other')], other),
+        sshProvider('ssh-source', [sshModel('stored')], agentKind),
+      ],
+      loading: false,
+      loadFailed: false,
+    })).toMatchObject({ ok: true, model: 'stored', providerId: 'ssh-source', fastMode: false });
+  });
+
+  it('uses a selectable workdir builtin preference and keeps the draft fallback otherwise', () => {
+    const fallback = {
+      agentKind: 'pi' as const,
+      preferred: { model: 'draft-model', providerId: 'draft-source', effort: 'low' as const, fastMode: true },
+    };
+    expect(workdirBuiltinSshModelPreference({
+      kind: 'builtin',
+      vendor: 'cc',
+      model: 'workdir-model',
+      providerId: 'workdir-source',
+      effort: 'high',
+      fastMode: 'ultrafast',
+    }, fallback)).toEqual({
+      agentKind: 'claude-code',
+      preferred: {
+        model: 'workdir-model',
+        providerId: 'workdir-source',
+        effort: 'high',
+        fastMode: 'ultrafast',
+      },
+    });
+    expect(workdirBuiltinSshModelPreference(null, fallback)).toBe(fallback);
+    expect(workdirBuiltinSshModelPreference({
+      kind: 'plugin-model',
+      pluginModel: { pluginId: 'plugin', modelId: 'model' },
+    }, fallback)).toBe(fallback);
+    expect(workdirBuiltinSshModelPreference({
+      kind: 'builtin',
+      vendor: 'cc',
+      model: 'workdir-model',
+      providerId: 'workdir-source',
+      fastMode: false,
+    }, fallback, false)).toBe(fallback);
+  });
+
   it('replaces a removed model with an actual catalog route without naming another default', () => {
     expect(resolve([sshNativeCodexProvider()])).toEqual({
       ok: true,

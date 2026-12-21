@@ -444,7 +444,7 @@ export class GitSnapshotCoordinator {
       result = await operationWait(this.deps.createShadowSavepoint(repoRoot, {
         sessionId,
         captureBudget: AUTO_CAPTURE_BUDGET,
-        label: (diff) => deterministicLabel(diff.diffStat),
+        label: deterministicLabel,
         meta: {
           kind: 'after-edit',
           baselineCommit: baseline,

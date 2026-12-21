@@ -1,5 +1,7 @@
+import type { CatalogInvoke } from './providerShareCommandsCore.js';
 import {
   PROVIDER_METADATA_TRUST_MS,
+  PROVIDER_SHARE_NEUTRAL_DEVICE_NAME, PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_SHARE_AUTHORITY_GRACE_MS,
   isProviderAccessDeniedError,
   providerShareHostPeer,
@@ -31,6 +33,15 @@ const CONSENT_DIAGNOSTIC_INTERVAL_MS = 30_000;
 const MAX_CONSENT_DIAGNOSTICS = 128;
 const SHARE_DEVICE_PREFIX = 'share:';
 const SHARE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
+
+export function providerCatalogLinkOpen(appVersion: string) {
+  return {
+    controllerName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
+    protocolVersion: 1,
+    appVersion,
+    capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+  };
+}
 
 type Region = 'cn' | 'global';
 
@@ -72,6 +83,34 @@ export interface ProviderShareGuestCrossRegion {
     peerRestart(event: ProviderSharePeerRestartEvent): void;
   }, options: { userDataDir: string }): void;
   stop(): void;
+}
+
+export interface PeerCatalog {
+  readonly region: Region;
+  readonly ownerKey: string;
+  readonly ownerLifetime: number;
+  readonly shares: readonly ProviderShareReceived[];
+  readonly invoke: CatalogInvoke | null;
+  accessEpoch?(shareId: string): number;
+  assertCurrent(): void;
+}
+
+export function captureCrossRegionCatalog(view: Omit<PeerCatalog, 'accessEpoch' | 'assertCurrent'>,
+  available: () => boolean, epoch: (row: ProviderShareReceived) => number): PeerCatalog | null {
+  if (!available()) return null;
+  const members = new Map(view.shares.map(share => [share.shareId, share]));
+  function assertCurrent() {
+    if (!available()) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
+  }
+  return {
+    ...view, assertCurrent,
+    accessEpoch(id) {
+      assertCurrent();
+      const member = members.get(id);
+      if (!member) throwIpcError('PERMISSION_DENIED', 'Provider share changed');
+      return epoch(member);
+    },
+  };
 }
 
 export interface ProviderShareGuestPorts {

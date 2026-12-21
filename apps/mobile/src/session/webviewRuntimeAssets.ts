@@ -70,3 +70,7 @@ export function resetWebViewRuntimeCacheForTests(): void {
   cachedPdf = null;
   cachedModelViewer = null;
 }
+
+export async function loadRecapRuntime(): Promise<string> {
+  return readCompressedRuntimeSync('year-recap.cgz');
+}

@@ -17,6 +17,11 @@ import {
   createSendToSessionCreateDeduplicator,
   type SendToSessionCreateDeduplicator,
 } from "./sendToSessionCreateIdempotency.js";
+import {
+  createSendToSessionCreateBreaker,
+  type SendToSessionCreateBreaker,
+  type SendToSessionCreateBreakerRejection,
+} from "./sendToSessionCreateBreaker.js";
 
 export type { TaskMovedReceipt } from "./_taskMoved.js";
 
@@ -50,6 +55,7 @@ export type SendToSessionCallback = (params: {
   silent?: boolean;
   idempotencyKey?: string;
   signal?: AbortSignal;
+  onLocalSessionAllocationChanged?: (sessionId: string | null) => void;
 }) => Promise<
   ControlResult<
     {
@@ -103,7 +109,12 @@ export type SendToSessionCallback = (params: {
     | "TASK_MOVING"
     | "PERMISSION_DENIED"
     | "REQUEST_CANCELLED"
-  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
+    | "RATE_LIMITED"
+  > & {
+    recoverySessionId?: string;
+    movedTo?: TaskMovedReceipt;
+    breakerRejection?: SendToSessionCreateBreakerRejection;
+  } & ReplyAccessReceipt
 >;
 
 export type ReplyAccessBlock = 'remote-control' | 'controller-revoked';
@@ -168,6 +179,8 @@ export interface SendToSessionDeps {
   getSessionContext: () => LiziMcpSessionContext;
   sendToSession: SendToSessionCallback;
   createDeduplicator?: SendToSessionCreateDeduplicator;
+  createBreaker?: SendToSessionCreateBreaker;
+  isLocalDevice?: (device: string) => boolean;
   supportsFileHandoff?: boolean;
   sendToRemoteSession?: SendToRemoteSessionCallback;
   listSessionQueue?: SessionQueueDeps["listSessionQueue"];
@@ -256,6 +269,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "- REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE: 目标电脑离线、未开启远程控制或暂时连不上,消息没有发出。",
   "- REMOTE_UNSUPPORTED: 目标电脑的版本不支持接收其它电脑的任务消息，或不支持本次用到的创建参数(如 base_ref)；消息没有发出、任务没有创建，需要对方升级。",
   "- DELIVERY_UNKNOWN: 请求已发往目标电脑但没有收到可信回执(含对方 Agent 没能启动),可能已送达。重发前先用 get_chat_history(deviceId::sessionId) 确认,避免重复。",
+  "- RATE_LIMITED: 仅 create:触发了新建任务熔断保护（本机运行并发上限、短时/小时/单日新建频次上限或嵌套派单深度上限）。未创建新任务，不要循环重试；可继续给已有任务发消息（传 target_session_id 不受限）或向用户汇报。",
   "",
   "【重要】这不是 chat 对话工具,而是 session 间 handoff 的控制层入口。不要拿它替代普通的 user→agent 对话。",
 ].join("\n");
@@ -419,6 +433,7 @@ export function registerSendToSessionTool(
   deps: SendToSessionDeps,
 ): void {
   const createDeduplicator = deps.createDeduplicator ?? createSendToSessionCreateDeduplicator();
+  const createBreaker = deps.createBreaker ?? createSendToSessionCreateBreaker();
   registry.register({
     name: "send_to_session",
     category: "handoff",
@@ -689,7 +704,7 @@ export function registerSendToSessionTool(
           ...replyAccessFields(remote, true),
         });
       }
-      const executeSend = (effectiveSignal?: AbortSignal) => deps.sendToSession({
+      const executeSend = (effectiveSignal?: AbortSignal, onLocalSessionAllocationChanged?: (sessionId: string | null) => void) => deps.sendToSession({
         targetSessionId: localTargetId,
         ...(file_paths ? { filePaths: file_paths } : {}),
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
@@ -712,25 +727,48 @@ export function registerSendToSessionTool(
         ...(silent === true ? { silent: true } : {}),
         ...(localTargetId === undefined && idempotency_key !== undefined ? { idempotencyKey: idempotency_key } : {}),
         ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+        ...(onLocalSessionAllocationChanged ? { onLocalSessionAllocationChanged } : {}),
       });
       const callerKey = ctx.sessionId
         ? `session:${ctx.sessionId}`
         : ctx.hostCaller
           ? `plugin:${ctx.hostCaller.pluginId}`
           : "anonymous";
-      const result = localTargetId === undefined && idempotency_key !== undefined
-        ? await createDeduplicator.run({
-            callerKey,
-            device: device ?? LOCAL_AGENT_DEVICE,
-            idempotencyKey: idempotency_key,
-            signal,
-            execute: (effectiveSignal) => executeSend(effectiveSignal),
-            cancelledResult: () => ({
-              ok: false as const,
-              errorCode: "REQUEST_CANCELLED" as const,
-              message: "请求已取消，未创建任务或发送消息。",
-            }),
-          })
+      const cancelledCreateResult = () => ({
+        ok: false as const,
+        errorCode: "REQUEST_CANCELLED" as const,
+        message: "请求已取消，未创建任务或发送消息。",
+      });
+      const isLocalTarget =
+        device === undefined ||
+        device === LOCAL_AGENT_DEVICE ||
+        deps.isLocalDevice?.(device) === true;
+      const executeCreateWithBreaker = (effectiveSignal?: AbortSignal) =>
+        createBreaker.run({
+          callerKey,
+          callerSessionId: ctx.sessionId,
+          isLocalTarget,
+          signal: effectiveSignal,
+          execute: executeSend,
+          cancelledResult: cancelledCreateResult,
+          rejectedResult: (breakerRejection) => ({
+            ok: false as const,
+            errorCode: "RATE_LIMITED" as const,
+            message: breakerRejection.message,
+            breakerRejection,
+          }),
+        });
+      const result = localTargetId === undefined
+        ? idempotency_key !== undefined
+          ? await createDeduplicator.run({
+              callerKey,
+              device: device ?? LOCAL_AGENT_DEVICE,
+              idempotencyKey: idempotency_key,
+              signal,
+              execute: (effectiveSignal) => executeCreateWithBreaker(effectiveSignal),
+              cancelledResult: cancelledCreateResult,
+            })
+          : await executeCreateWithBreaker(signal)
         : await executeSend(signal);
 
       if (!result.ok) {
@@ -739,6 +777,15 @@ export function registerSendToSessionTool(
             "HOST_NOT_READY",
             `${BRAND_NAME} 主进程会话服务尚未就绪。请告知用户稍等几秒后重试。`,
           );
+        }
+        if (result.errorCode === "RATE_LIMITED" && result.breakerRejection) {
+          const { reason, current, limit, retryAfterSeconds } = result.breakerRejection;
+          return errorPayload("RATE_LIMITED", result.message, {
+            breaker_reason: reason,
+            current,
+            limit,
+            ...(retryAfterSeconds !== undefined ? { retry_after_seconds: retryAfterSeconds } : {}),
+          });
         }
         return errorPayload(result.errorCode, target_session_id && result.errorCode === "NOT_FOUND" && !result.movedTo && !result.recoverySessionId
           ? `${result.message}\nBare task IDs and local:: IDs are resolved by the Cindy host handling this call. The message was not sent.`

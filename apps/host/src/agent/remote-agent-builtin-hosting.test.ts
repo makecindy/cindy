@@ -196,6 +196,8 @@ test('marks a provider restricted when it has a model allow-list or budget rules
   assert.equal(restricted({ ...OPEN_RULE, providerModels: [] }), true);
   assert.equal(restricted({ ...OPEN_RULE, memberBudget: { enabled: true, rules: [{}] } }), true);
   assert.equal(restricted({ ...OPEN_RULE, memberBudget: { enabled: true, rules: [] } }), false);
+  assert.equal(restricted({ ...OPEN_RULE, memberTokenLimit: { enabled: true } }), true);
+  assert.equal(restricted({ ...OPEN_RULE, memberTokenLimit: { enabled: false } }), false);
 });
 
 test('purges hosted Claude transcripts, Claude artifacts and Pi subagent runs', async () => {

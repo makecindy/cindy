@@ -33,11 +33,11 @@ void mountPage({
         },
         previewAwayGuard: async () => ({ ok: false, reason: 'permission' }),
       },
-      remoteDesktop: {
-        openPermission: async (permission: string) => {
-          document.documentElement.dataset.openedPermission = permission;
-        },
+      openExternal: async (url: string) => {
+        if (url.endsWith('Privacy_Accessibility')) document.documentElement.dataset.openedPermission = 'accessibility';
+        return { success: true };
       },
+      showItemInFolder: async () => ({ success: true }),
     };
   },
   render: () => (

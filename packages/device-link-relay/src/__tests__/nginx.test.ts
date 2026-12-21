@@ -350,6 +350,35 @@ it('refuses to clear numbered captures used by a conditional redirect', () => {
 const tenantCapture = 'if ($host ~ ^([^.]+)) { set $saved $1; }';
 const tenantLocation = 'location /catalog { return 200 "tenant=$1"; }';
 const includedLocation = 'location /catalog { include snippets/catalog.conf; }';
+const skuLocation = 'location ~ ^/sku/([a-z]+)$ { return 200 "sku=$1"; }';
+const blogLocation = 'location ~ ^/blog/(.+)$ { return 200 "post=$1"; }';
+
+it.each([
+  ['HTTP before', '80', false, true, blogLocation],
+  ['HTTP after', '80', false, false, 'location ~* ^/sku/(.+)$ { return 200 "sku=$1"; }'],
+  ['existing TLS before', '443 ssl', true, true, blogLocation],
+  ['existing TLS after', '443 ssl', true, false, skuLocation],
+  ['cloned TLS before', '443 ssl', false, true, skuLocation],
+  ['cloned TLS after', '443 ssl', false, false, 'location ~*^/two/(.+)/(.+)$ { return 200 "$2-$1"; }'],
+] as const)('keeps captures returned by the matching regex location (%s)', (_, listen, existingCertificate, before, location) => {
+  const rules = before ? `${location} ${conditionalRedirect}` : `${conditionalRedirect} ${location}`;
+  const certificate = listen === '80' ? '' : 'ssl_certificate /site/cert.pem; ssl_certificate_key /site/key.pem;';
+  const source = `server { listen ${listen}; ${certificate} ${tenantCapture} ${rules} }`;
+  h.files.set(site, source);
+  expect(prepare(existingCertificate).existingCertificate).toBe(existingCertificate);
+  if (listen === '80') {
+    expect(h.files.get(site)).toContain(location);
+    expect(h.files.get(site)).toContain('if ($uri ~ "^/[.]well-known/acme-challenge/")');
+  }
+  if (!existingCertificate) material('key-one');
+  manageNginx('activate');
+  const tls = h.files.get(existingCertificate ? site : `${root}/http.conf`);
+  expect(tls).toContain(location);
+  expect(tls).toContain('if ($uri ~ "^/api/(?:device-link|agent-net)/")');
+  manageNginx('rollback');
+  expect(h.files.get(main)).toBe(originalMain);
+  expect(h.files.get(site)).toBe(source);
+});
 
 it.each([
   ['HTTP before', '80', `${tenantLocation} ${conditionalRedirect}`, false],
@@ -358,6 +387,11 @@ it.each([
   ['include after', '80', `${conditionalRedirect} ${includedLocation}`, false],
   ['include range', '80', `location /catalog { include snippets/tenant[0-9].conf; } ${conditionalRedirect}`, false],
   ['inherited root', '80', `root /var/www/$1; ${conditionalRedirect}`, false],
+  ['sibling', '80', `${skuLocation} ${tenantLocation} ${conditionalRedirect}`, false],
+  ['regex include', '80', `location ~ ^/sku/(.+)$ { include snippets/catalog.conf; } ${conditionalRedirect}`, false],
+  ['nested regex', '80', `location / { ${skuLocation} } ${conditionalRedirect}`, false],
+  ['indirect value', '80', `location ~ ^/sku/(.+)$ { return 200 "$host=$1"; } ${conditionalRedirect}`, false],
+  ['extra rewrite', '80', `location ~ ^/sku/(.+)$ { set $v $1; return 200 $v; } ${conditionalRedirect}`, false],
   ['existing TLS', '443 ssl', `${includedLocation} ${conditionalRedirect}`, true],
   ['cloned TLS', '443 ssl', `${includedLocation} ${conditionalRedirect}`, false],
 ] as const)('rejects a late numbered capture before applying a conditional redirect (%s)', (_, listen, rules, existingCertificate) => {

@@ -36,12 +36,16 @@ describe('remote desktop state polling', () => {
       const active = { peer: 'other-computer', controlling };
       for (const liveSession of [null, {}]) {
         const update = vi.fn();
+        const standbyPrivacyOwner = {};
+        const setLocalPrivacyScreenActive = vi.fn();
         compile(
           between(source, 'function syncControlledOverlay', 'let displayAwake') +
             'syncControlledOverlay();',
           {
             remoteDesktop: { state: active, displayId: '1' },
             getActiveRemoteDaemonBridge: () => null,
+            standbyPrivacyOwner,
+            setLocalPrivacyScreenActive,
             x11LocalCapture: false,
             supportsNativePrivacyScreen: () => true,
             liveSession,
@@ -50,6 +54,7 @@ describe('remote desktop state polling', () => {
             controlledOverlay: { update },
           },
         );
+        expect(setLocalPrivacyScreenActive).toHaveBeenCalledExactlyOnceWith(standbyPrivacyOwner, false);
         expect(update).toHaveBeenCalledWith(
           liveSession ? null : { displayId: '1', ...active, name: 'Mac' },
         );

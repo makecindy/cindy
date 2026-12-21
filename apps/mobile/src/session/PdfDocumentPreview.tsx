@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import { useWebViewLifetime } from "@/session/useWebViewLifetime";
 import { File } from "expo-file-system";
 import {
   ChevronLeft,
@@ -109,11 +110,21 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
       base64 && pdfRuntime ? buildPdfWebViewHtml(base64, colors, pdfRuntime) : null,
     [base64, pdfRuntime, colors.surface, colors.textPrimary],
   );
+  const renderer = useWebViewLifetime(html ? uri : null, retry);
+  const fail = () => {
+    if (!renderer.finish()) return;
+    setFailure(true);
+    setBase64(null);
+    setPasswordNeeded(false);
+    setPassword("");
+    setFind(false);
+  };
   const command = (value: Record<string, unknown>) =>
     web.current?.injectJavaScript(
       `window.__cindyPdfCommand?.(${JSON.stringify(value).replace(/</g, "\\u003c")});true;`,
     );
   const onMessage = (event: WebViewMessageEvent) => {
+    if (!renderer.isCurrent()) return;
     try {
       const data = JSON.parse(event.nativeEvent.data);
       if (
@@ -123,7 +134,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
         Number.isFinite(data.zoom)
       )
         setStatus({ page: data.page, pages: data.pages, zoom: data.zoom });
-      else if (data.type === "error") setFailure(true);
+      else if (data.type === "error") fail();
       else if (data.type === "password") setPasswordNeeded(true);
       else if (data.type === "search" && Number.isFinite(data.matches))
         setMatches(data.matches);
@@ -157,7 +168,8 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
             request.url === "about:blank"
           }
           onMessage={onMessage}
-          onError={() => setFailure(true)}
+          onError={fail}
+          onRenderProcessGone={fail}
           onContentProcessDidTerminate={() => setFailure(true)}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}

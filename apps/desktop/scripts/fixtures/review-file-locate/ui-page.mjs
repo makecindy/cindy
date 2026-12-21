@@ -80,6 +80,8 @@ export default {
   notCovered: 'Production IPC and OS file watcher; the fixture bridges renderer operations to a disposable real Git repository',
   cases: {
     default: { about: 'Locate same-named files from the turn review', data: { workdir: path.join(root, 'repo'), patch } },
+    'detached-edits': { about: 'Detached last turn with matching files', data: { workdir: path.join(root, 'detached-edits'), patch } },
+    'detached-empty': { about: 'Detached last turn with only older edits', data: { workdir: path.join(root, 'detached-empty'), patch } },
     worktree: { about: 'Locate and save files in an independent worktree', data: { workdir: path.join(root, 'worktree'), patch } },
     symlink: { about: 'Locate files when the session uses a symlink to the physical Git repository', data: { workdir: path.join(root, 'symlink'), patch } },
   },
@@ -89,6 +91,30 @@ export default {
     try {
       await bridge(page, workdir);
       const cardFile = page.getByRole('button', { name: new RegExp(files[0]) });
+      if (ui.case === 'detached-edits' || ui.case === 'detached-empty') {
+        await cardFile.click();
+        const rows = page.locator('[data-review-file-id]:visible');
+        await rows.first().waitFor();
+        await page.evaluate(() => {
+          const url = new URL(window.location.href);
+          url.searchParams.set('sidebarTabWindow', '1');
+          window.history.replaceState(null, '', url);
+        });
+        await page.getByRole('button', { name: await ui.t('rightSidebar.review.sourceDropdownAria') }).click();
+        await page.getByText(await ui.t('rightSidebar.review.source.lastTurn'), { exact: true }).click();
+        const empty = page.getByRole('button', { name: await ui.t('rightSidebar.review.lastTurnEmpty.action') });
+        if (ui.case === 'detached-empty' || ui.role === 'before') {
+          await empty.waitFor();
+          assert.equal(await rows.count(), 0);
+        } else {
+          await rows.filter({ hasText: files[0] }).getByText('return 10', { exact: false }).waitFor();
+          assert.equal(await rows.count(), 3);
+          assert.equal(await empty.count(), 0);
+        }
+        assert.equal(await page.getByText(await ui.t('rightSidebar.review.errorTitle'), { exact: true }).count(), 0);
+        await ui.capture('detached-last-turn');
+        return;
+      }
       const locate = await ui.t('chat.markdownRenderer.openInSidebarFileBrowser');
       await cardFile.click({ button: 'right' });
       await page.getByRole('menuitem', { name: locate }).waitFor();

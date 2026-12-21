@@ -13,6 +13,7 @@ import {
   type OverrideSettingsFile,
 } from '../maker-host/override-settings-file.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
+import { runDesktopProviderWork } from './writeBarrierCore.js';
 
 interface Policy {
   revision: number;
@@ -38,6 +39,11 @@ interface BindingShard {
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const empty = (): State => ({ sources: {}, bindings: {}, outgoing: {} });
+
+function barred<T>(file: OverrideSettingsFile<T>): OverrideSettingsFile<T> {
+  const { updateAtomic } = file;
+  return { ...file, updateAtomic: ((...args) => runDesktopProviderWork(() => updateAtomic(...args))) as typeof updateAtomic };
+}
 
 export function createGroupFastPolicyStore(options: {
   filePath(): string; scopeKey(): string;
@@ -83,7 +89,7 @@ export function createGroupFastPolicyStore(options: {
     let shard = shards.get(key);
     if (!shard) {
       const filePath = () => path.join(`${options.filePath()}.bindings`, `${key}.json`);
-      shard = createOverrideSettingsFile<BindingShard>({
+      shard = barred(createOverrideSettingsFile<BindingShard>({
         filePath,
         scopeKey: options.scopeKey,
         defaults: () => {
@@ -112,12 +118,12 @@ export function createGroupFastPolicyStore(options: {
         preserveUnreadableFile: true,
         logLoadedValue: false,
         logReadErrorDetails: false,
-      });
+      }));
       shards.set(key, shard);
     }
     return shard;
   };
-  const store = createOverrideSettingsFile<State>({
+  const store = barred(createOverrideSettingsFile<State>({
     ...options,
     defaults: () => {
       try {
@@ -169,7 +175,7 @@ export function createGroupFastPolicyStore(options: {
     preserveUnreadableFile: true,
     logLoadedValue: false,
     logReadErrorDetails: false,
-  });
+  }));
   const read = () => {
     store.invalidateIfChanged();
     return store.read();

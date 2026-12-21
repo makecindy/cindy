@@ -117,6 +117,22 @@ export function retryRemoteBotRoster(deviceId: string): void {
   retryRoster?.(deviceId);
 }
 
+export async function setRemoteBotPinned(deviceId: string, botId: string, pinned: boolean): Promise<void> {
+  const requestOwner = getDataOwnerGeneration();
+  const bot = snapshot.find(row => row.deviceId === deviceId && row.id === botId);
+  if (!owner || requestOwner.dataOwnerId !== owner || !bot?.online || typeof bot.pinned !== 'boolean' || revokedDevicesStore.has(deviceId)) {
+    throw new Error('Buddy unavailable');
+  }
+  await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
+    client: { protocolVersion: 1, primitives: [] },
+    collectionId: 'teammates',
+    actionId: 'pin',
+    resourceRef: { collectionId: 'teammates', kind: 'bot', id: botId },
+    input: { pinned },
+  }]);
+  if (isDataOwnerGenerationCurrent(requestOwner)) retryRemoteBotRoster(deviceId);
+}
+
 export function useRemoteBotSync(): void {
   const { dataOwnerId, isAuthenticated } = useAuth();
   const devices = useDeviceLinkDeviceList();
@@ -170,6 +186,8 @@ export function useRemoteBotSync(): void {
                 delegatedSessionIds: Array.isArray(bot.delegatedSessionIds) ? bot.delegatedSessionIds.filter((id: unknown) => typeof id === 'string') : undefined,
                 activityAt: bot.activityAt, sessionId: typeof bot.sessionId === 'string' ? bot.sessionId : null,
                 lastReplyAt: Number.isFinite(bot.lastReplyAt) ? bot.lastReplyAt : undefined,
+                pinned: typeof bot.pinned === 'boolean' ? bot.pinned : undefined,
+                pinnedAt: bot.pinned === true && Number.isFinite(bot.pinnedAt) && bot.pinnedAt > 0 ? bot.pinnedAt : undefined,
                 online: false, connectionKnown: false,
               }));
             }

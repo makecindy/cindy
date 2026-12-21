@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { checkRemoteCodexAuth } from '@cindy/maker-remote-ssh';
+import { checkRemoteCodexAuth, pushRemoteCodexAuth, type RemoteHost } from '@cindy/maker-remote-ssh';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -12,6 +12,7 @@ import { requireObject, requireString, throwIpcError } from '../../../../desktop
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
 import { captureSshActionTarget } from '../../ssh/explicit-action.js';
+import type { CodexDaemonRestart } from '../../ssh/owned-proxy.js';
 import type { createHostSshPool } from '../../ssh/pool.js';
 import type { SessionRequestPorts, SessionRequestScope } from './helpAskRuntime.js';
 
@@ -20,7 +21,10 @@ interface StatusPorts extends SessionRequestPorts {
   homeDir: string;
   accountInfo(): { homedir: string; cliAuthPath: string };
   pool(): ReturnType<typeof createHostSshPool> | null;
+  restart?(): ((host: RemoteHost) => Promise<CodexDaemonRestart>) | null;
 }
+
+export const SSH_CODEX_SYNC_CHANNEL = 'maker:remote-ssh:sync-codex-auth';
 
 function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'Original Codex status source unavailable');
@@ -30,7 +34,7 @@ function readOnly(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Codex status cannot update credentials');
 }
 
-function localStatus(managed: string, system: string) {
+function localStatus(managed: string, system: string, publish?: (host: Pick<RemoteHost, 'exec'>, content: string) => Promise<void>) {
   const checks: Array<() => void> = [];
   const current = () => {
     try { for (const check of checks) check(); }
@@ -45,11 +49,11 @@ function localStatus(managed: string, system: string) {
         checks.push(snapshot ? snapshot.check : () => { if (captureCodexAuthFile(file, system)) unavailable(); });
         if (snapshot?.size) { exists = true; break; }
       }
-      const selected = await selectDesktopCodexAuth(managed, system, admit, readOnly);
+      const selected = await selectDesktopCodexAuth(managed, system, admit, publish ?? readOnly);
       if (!!selected !== exists) unavailable();
       if (selected) checks.push(selected.current);
       current();
-      return selected ? { current, publish: readOnly } : null;
+      return selected ? { current, publish: publish ? selected.publish : readOnly } : null;
     } catch { unavailable(); }
   }
   return { current, select };
@@ -57,8 +61,10 @@ function localStatus(managed: string, system: string) {
 
 export function createSshCodexStatus(ports: StatusPorts) {
   return (operation: string, ctx: HostIpcHandlerContext, scope: SessionRequestScope) => {
-    if (operation === 'maker:remote-ssh:sync-codex-auth') readOnly();
-    if (operation !== 'maker:remote-ssh:check-codex-auth') return null;
+    const sync = operation === SSH_CODEX_SYNC_CHANNEL;
+    if (!sync && operation !== 'maker:remote-ssh:check-codex-auth') return null;
+    const restart = sync ? ports.restart?.() ?? null : null;
+    if (sync && !restart) readOnly();
     const registration = scope.registration;
     const { connection, document, owner } = registration;
     const signal = AbortSignal.any([getHostDocumentLifetime(ctx), ctx.signal, scope.signal, registration.signal]);
@@ -74,8 +80,12 @@ export function createSshCodexStatus(ports: StatusPorts) {
         !connection || !document || !registerReplyCheck || !assertCallerAuthorized ||
         !path.isAbsolute(home) || !path.isAbsolute(profile) || !path.isAbsolute(cliAuthPath) ||
         path.basename(cliAuthPath) !== 'auth.json' || realpathSync.native(profile) !== lease.profile) unavailable();
-    const local = localStatus(path.join(lease.profile, 'codex-home', 'auth.json'), cliAuthPath);
     let completed = false;
+    let publishing = false;
+    const local = localStatus(path.join(lease.profile, 'codex-home', 'auth.json'), cliAuthPath, sync ? async (host, content) => {
+      publishing = true;
+      try { await pushRemoteCodexAuth(host, content); } finally { publishing = false; }
+    } : undefined);
     const current = () => {
       signal.throwIfAborted();
       const now = getActiveDataOwnerPushStamp();
@@ -88,7 +98,7 @@ export function createSshCodexStatus(ports: StatusPorts) {
           ports.profileDir !== profile || realpathSync.native(profile) !== lease.profile ||
           realpathSync.native(getUserDataDir()) !== lease.profile ||
           ports.homeDir !== home || comparableSshPath(account.homedir) !== comparableSshPath(home) ||
-          account.cliAuthPath !== cliAuthPath) unavailable();
+          account.cliAuthPath !== cliAuthPath || (sync && ports.restart?.() !== restart)) unavailable();
       assertCallerAuthorized();
       scope.assertCurrent();
       pool.assertReplyIdentity();
@@ -112,14 +122,21 @@ export function createSshCodexStatus(ports: StatusPorts) {
         const target = await captureSshActionTarget(pool, host);
         return () => { key.assertCurrent(); target.assertTarget(); };
       }, async (host, check) => {
-        const status = await sshCodexAuthActions({
+        const actions = sshCodexAuthActions({
           id, async exec(command, options) {
-            const result = await host.exec(command, { ...options, signal, maxOutputBytes: 4096 });
+            const result = await host.exec(command, { ...options, signal, maxOutputBytes: 4096,
+              beforeDispatch() { options?.beforeDispatch?.(); if (publishing) completed = true; } });
             if (result.exitCode !== 0 || result.truncated || result.signal) throw new Error('Status failed');
-            completed = true;
+            if (!sync) completed = true;
             return result;
           },
-        }, check, { select: local.select, inspect: checkRemoteCodexAuth, restart: readOnly }).check();
+        }, check, { select: local.select, inspect: checkRemoteCodexAuth, restart: restart ? async (_connection, assertCurrent) => {
+          assertCurrent();
+          const outcome = await restart(host);
+          assertCurrent();
+          return outcome;
+        } : readOnly });
+        const status = sync ? await actions.sync() : await actions.check();
         check();
         registerReplyCheck(() => {
           try { check(); return true; } catch { return false; }
