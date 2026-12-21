@@ -1,5 +1,9 @@
 import { isTeammateOwnInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
+  foldPinnedOrderEntry,
+  pinnedEntryFromProjectKey,
+} from '@cindy/maker-shared/pinned-order-sync';
+import {
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
@@ -46,7 +50,7 @@ import {
 import type { RemoteSession } from './types';
 
 export type HomeTaskRow =
-  | { key: string; kind: 'project'; project: MobileHomeProjectGroup }
+  | { key: string; kind: 'project'; project: MobileHomeProjectGroup; pinned?: boolean }
   | { key: string; kind: 'dialogue'; project: MobileHomeProjectGroup }
   | { key: string; kind: 'cindy-make'; project: MobileHomeProjectGroup }
   | { key: string; kind: 'automation'; project: MobileHomeProjectGroup }
@@ -76,6 +80,9 @@ export interface HomeSectionOptions {
   groupDevice?: boolean;
   pinnedSort?: HomePinnedSort;
   pinnedOrder?: readonly string[];
+  pinnedProjectKeys?: ReadonlySet<string>;
+  pinnedProjects?: readonly MobileHomeProjectGroup[];
+  syncedPinnedOrder?: readonly string[];
   groupDialogue?: boolean;
   groupAutomation?: boolean;
   automationTitle?: string;
@@ -90,15 +97,104 @@ export interface HomeSectionOptions {
   sourceLabel?: string;
 }
 
+export type HomePinnedEntry =
+  | { kind: 'session'; id: string; item: RemoteSessionListItem }
+  | { kind: 'project'; id: string; project: MobileHomeProjectGroup };
+
+function pinnedProjectForSection(
+  project: MobileHomeProjectGroup,
+  options: HomeSectionOptions,
+): MobileHomeProjectGroup {
+  const unpinnedSessions = project.sessions.filter((item) => !item.session.pinnedAt);
+  const sorted = sortSessionItems(unpinnedSessions, options);
+  return {
+    ...project,
+    latestActivityAt: latestActivityAt(sorted) || project.latestActivityAt,
+    pendingInteractionCount: sorted.reduce((sum, item) => sum + item.pendingInteractionCount, 0),
+    sessionCount: sorted.reduce((sum, item) => sum + (item.automationGroup?.sessionCount ?? 1), 0),
+    sessions: sorted,
+  };
+}
+
+export function orderedPinnedEntries(
+  sessions: readonly RemoteSessionListItem[],
+  projects: readonly MobileHomeProjectGroup[],
+  sort: HomePinnedSort,
+  localKeys: readonly string[],
+  syncedOrder: readonly string[] = [],
+  options: HomeSectionOptions = {},
+): HomePinnedEntry[] {
+  const entries: HomePinnedEntry[] = [
+    ...sessions.map((item) => ({ kind: 'session' as const, id: item.session.id, item })),
+    ...projects.map((project) => ({
+      kind: 'project' as const,
+      id: pinnedEntryFromProjectKey(project.key),
+      project: pinnedProjectForSection(project, options),
+    })),
+  ];
+  const syncedRank = new Map<string, number>();
+  syncedOrder.forEach((entry, index) => {
+    const folded = foldPinnedOrderEntry(entry);
+    if (!syncedRank.has(folded)) syncedRank.set(folded, index);
+  });
+  const localRank = new Map<string, number>();
+  localKeys.forEach((key, index) => {
+    if (!localRank.has(key)) localRank.set(key, index);
+  });
+  const hasSyncedOrder = syncedRank.size > 0;
+  const rankOf = (entry: HomePinnedEntry): number => {
+    const folded = foldPinnedOrderEntry(entry.id);
+    const fromSynced = syncedRank.get(folded);
+    if (fromSynced !== undefined) return fromSynced;
+    if (entry.kind === 'session') {
+      const fromLocalFull = localRank.get(pinnedOrderKey(entry.item));
+      if (fromLocalFull !== undefined) return hasSyncedOrder ? syncedRank.size + fromLocalFull : fromLocalFull;
+      const fromLocalPlain = localRank.get(entry.id);
+      if (fromLocalPlain !== undefined) return hasSyncedOrder ? syncedRank.size + fromLocalPlain : fromLocalPlain;
+      return hasSyncedOrder ? Number.MAX_SAFE_INTEGER : -1;
+    }
+    const fromLocalProject = localRank.get(entry.id) ?? localRank.get(folded);
+    if (fromLocalProject !== undefined) return hasSyncedOrder ? syncedRank.size + fromLocalProject : fromLocalProject;
+    return hasSyncedOrder ? Number.MAX_SAFE_INTEGER : -1;
+  };
+  const activityMsOf = (entry: HomePinnedEntry): number =>
+    entry.kind === 'session'
+      ? activityMsFromIso(entry.item.lastActivityAt)
+      : activityMsFromIso(entry.project.latestActivityAt);
+  const pinnedMsOf = (entry: HomePinnedEntry): number =>
+    entry.kind === 'session'
+      ? activityMsFromIso(entry.item.session.pinnedAt ?? undefined)
+      : activityMsFromIso(entry.project.latestActivityAt);
+
+  return entries.sort((a, b) => {
+    const activity = sort === 'activity' ? activityMsOf(b) - activityMsOf(a) : 0;
+    return activity || rankOf(a) - rankOf(b) || pinnedMsOf(b) - pinnedMsOf(a) || compareSessionListStrings(a.id, b.id);
+  });
+}
+
 export function buildPinnedHomeSections(
   pinned: MobileHomePresentation['pinned'],
   pinnedCollapsed: boolean,
-  options: Pick<HomeSectionOptions, 'pinnedSort' | 'pinnedOrder'>,
+  options: Pick<HomeSectionOptions, 'pinnedSort' | 'pinnedOrder' | 'pinnedProjects' | 'syncedPinnedOrder' | 'sortBy' | 'priorityContext'>,
 ): HomeSection<HomeTaskRow>[] {
-  if (!pinned.length) return [];
+  const pinnedProjects = options.pinnedProjects ?? [];
+  if (!pinned.length && !pinnedProjects.length) return [];
+  const entries = pinnedCollapsed
+    ? []
+    : orderedPinnedEntries(
+        pinned,
+        pinnedProjects,
+        options.pinnedSort ?? 'manual',
+        options.pinnedOrder ?? [],
+        options.syncedPinnedOrder ?? [],
+        options,
+      ).map((entry): HomeTaskRow =>
+        entry.kind === 'session'
+          ? { item: entry.item, key: `pinned:${entry.item.session.id}`, kind: 'session', source: 'pinned' }
+          : { key: `pinned-project:${entry.project.key}`, kind: 'project', project: entry.project, pinned: true },
+      );
   return [{
-    data: pinnedCollapsed ? [] : orderedPinnedItems(pinned, options.pinnedSort ?? 'manual', options.pinnedOrder ?? [])
-      .map((item) => ({ item, key: `pinned:${item.session.id}`, kind: 'session', source: 'pinned' })),
+    data: entries,
     key: 'pinned',
     title: i18n.t('session.row.pinnedSection'),
   }];
@@ -110,7 +206,20 @@ export function buildHomeSections(
   pinnedCollapsed: boolean,
   options: HomeSectionOptions = {},
 ): HomeSection<HomeTaskRow>[] {
-  const sections = buildPinnedHomeSections(home.pinned, pinnedCollapsed, options);
+  const pinnedProjectKeys = options.pinnedProjectKeys;
+  const pinnedProjects = options.pinnedProjects ?? (
+    pinnedProjectKeys && pinnedProjectKeys.size > 0
+      ? home.projects.filter((project) => project.kind !== 'cindy-make' && pinnedProjectKeys.has(project.key))
+      : []
+  );
+  const unpinnedProjects = pinnedProjectKeys && pinnedProjectKeys.size > 0
+    ? home.projects.filter((project) => project.kind === 'cindy-make' || !pinnedProjectKeys.has(project.key))
+    : home.projects;
+  const regularHome = unpinnedProjects === home.projects ? home : { ...home, projects: unpinnedProjects };
+  const sections = buildPinnedHomeSections(home.pinned, pinnedCollapsed, {
+    ...options,
+    pinnedProjects,
+  });
   if (options.groupDevice) {
     const devices = new Map<string, { chats: RemoteSessionListItem[]; projects: MobileHomeProjectGroup[] }>();
     const bucket = (id: string) => {
@@ -121,12 +230,12 @@ export function buildHomeSections(
       }
       return value;
     };
-    for (const project of home.projects) bucket(project.deviceId ?? '').projects.push(project);
-    for (const chat of home.chats) bucket(homeRowDeviceKey(chat)).chats.push(chat);
-    const labels = new Map(home.deviceFilters.map(device => [device.deviceId, device.label]));
+    for (const project of regularHome.projects) bucket(project.deviceId ?? '').projects.push(project);
+    for (const chat of regularHome.chats) bucket(homeRowDeviceKey(chat)).chats.push(chat);
+    const labels = new Map(regularHome.deviceFilters.map(device => [device.deviceId, device.label]));
     const deviceIds = [...new Set([...labels.keys(), ...devices.keys()])]
       .filter((id): id is string => id !== null && devices.has(id));
-    const hideDeviceHeading = home.selectedDeviceId !== null || deviceIds.length === 1;
+    const hideDeviceHeading = regularHome.selectedDeviceId !== null || deviceIds.length === 1;
     for (const id of deviceIds) {
       const contents = devices.get(id);
       if (!contents) continue;
@@ -134,7 +243,7 @@ export function buildHomeSections(
       const title = hideDeviceHeading
         ? null
         : labels.get(id) ?? contents.projects[0]?.deviceName ?? i18n.t('devices.presentation.home.unknownComputer');
-      const rows = buildMainRows({ ...home, ...contents }, groupByProject, options).map(row => {
+      const rows = buildMainRows({ ...regularHome, ...contents }, groupByProject, options).map(row => {
         if (row.kind !== 'dialogue' && row.kind !== 'automation' && row.kind !== 'im') return row;
         const scopedKey = key + ':' + row.key;
         return { ...row, key: scopedKey, project: { ...row.project, key: scopedKey, deviceId: id || null } };
@@ -142,7 +251,7 @@ export function buildHomeSections(
       sections.push({ key, title, data: rows });
     }
   } else {
-    const rows = buildMainRows(home, groupByProject, options);
+    const rows = buildMainRows(regularHome, groupByProject, options);
     if (rows.length) sections.push({ key: HOME_MAIN_SECTION_KEY, title: null, data: rows });
   }
   return sections;
@@ -179,6 +288,46 @@ export function reorderPinnedItemByDropIndex(
   const source = current.get(id);
   if (!source) return null;
   return reorderVisibleProjectByDropIndex(retainActivePinnedOrder(order, current), [...current.values()], source, dropIndex);
+}
+
+function pinnedEntryLocalKey(entry: HomePinnedEntry): string {
+  return entry.kind === 'session' ? pinnedOrderKey(entry.item) : entry.id;
+}
+
+export function movePinnedEntry(
+  order: readonly string[],
+  visible: readonly HomePinnedEntry[],
+  id: string,
+  direction: -1 | 1,
+): { localOrder: string[]; entryIds: string[] } | null {
+  const current = new Map(visible.map((entry) => [entry.id, pinnedEntryLocalKey(entry)]));
+  const source = current.get(id);
+  if (!source) return null;
+  const visibleIds = visible.map((entry) => entry.id);
+  const nextEntryIds = moveVisibleProjectOrder(visibleIds, visibleIds, id, direction);
+  if (!nextEntryIds) return null;
+  const localOrder =
+    moveVisibleProjectOrder(retainActivePinnedOrder(order, current), [...current.values()], source, direction)
+    ?? nextEntryIds.map((entryId) => current.get(entryId) ?? entryId);
+  return { localOrder, entryIds: nextEntryIds };
+}
+
+export function reorderPinnedEntryByDropIndex(
+  order: readonly string[],
+  visible: readonly HomePinnedEntry[],
+  id: string,
+  dropIndex: number,
+): { localOrder: string[]; entryIds: string[] } | null {
+  const current = new Map(visible.map((entry) => [entry.id, pinnedEntryLocalKey(entry)]));
+  const source = current.get(id);
+  if (!source) return null;
+  const visibleIds = visible.map((entry) => entry.id);
+  const nextEntryIds = reorderVisibleProjectByDropIndex(visibleIds, visibleIds, id, dropIndex);
+  if (!nextEntryIds) return null;
+  const localOrder =
+    reorderVisibleProjectByDropIndex(retainActivePinnedOrder(order, current), [...current.values()], source, dropIndex)
+    ?? nextEntryIds.map((entryId) => current.get(entryId) ?? entryId);
+  return { localOrder, entryIds: nextEntryIds };
 }
 
 export function orderedPinnedItems(items: readonly RemoteSessionListItem[], sort: HomePinnedSort, keys: readonly string[]) {
@@ -421,6 +570,13 @@ export function homeFolderRowsShareRenderData(previous: HomeRow, next: HomeRow):
   if (Object.is(previous, next)) return true;
   if (!isFolderHomeRow(previous) || !isFolderHomeRow(next)) return false;
   if (previous.kind !== next.kind || previous.key !== next.key) return false;
+  if (
+    previous.kind === 'project' &&
+    next.kind === 'project' &&
+    Boolean(previous.pinned) !== Boolean(next.pinned)
+  ) {
+    return false;
+  }
   const a = previous.project;
   const b = next.project;
   return a.deviceId === b.deviceId

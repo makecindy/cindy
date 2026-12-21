@@ -57,6 +57,7 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:session-background-tasks:list',
   'maker:predict-prompt',
   'sidebar-settings:get-project-order',
+  'sidebar-settings:get-pinned-order',
   'sidebar-settings:get-project-auto-icon',
   'sidebar-settings:get-project-icon-image',
   'maker:session:prewarm',

@@ -292,6 +292,9 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:get-project-order')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:apply-project-order')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:set-project-order')).toBe(false);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:get-pinned-order')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:apply-pinned-order')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:save-pinned-order')).toBe(false);
   });
 
   it('exposes host project aliases as a read-only snapshot and forwards invalidations', () => {
@@ -496,6 +499,7 @@ describe('PUSH_FORWARD_ALLOWLIST', () => {
       'local-db:messages:deleted',
       'local-db:session:error-persisted',
       'sidebar-settings:project-order-changed',
+      'sidebar-settings:pinned-order-changed',
       'local-db:project-aliases:changed',
       SESSION_ACTIVITY_CHANNEL,
     ]) {

@@ -107,6 +107,7 @@
     "./project-alias-sync": "./src/projectAliasSync.ts",
     "./project-symbol-icons": "./src/projectSymbolIcons.ts",
     "./project-order-sync": "./src/projectOrderSync.ts",
+    "./pinned-order-sync": "./src/pinnedOrderSync.ts",
     "./path-text": "./src/pathText.ts",
     "./permission-mode": "./src/permissionMode.ts",
     "./presentation-localization": "./src/presentationLocalization.ts",

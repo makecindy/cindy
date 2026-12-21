@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "sidebar-settings:get-pinned-order",
+  "row": "| `sidebar-settings:get-pinned-order` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 两次快照都未注册（按需注册或未走到） | 0 | `sidebarSettingsStore.desktop.ts` |",
+  "retiredDebt": false
+}

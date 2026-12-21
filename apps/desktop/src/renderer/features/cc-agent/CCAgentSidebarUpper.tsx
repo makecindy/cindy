@@ -186,11 +186,21 @@ import {
 import { sortProjectsForSidebar, sortSessionsForSidebar } from './lib/sidebarProjectSorting';
 import { resolveDisplayedProjectOrder } from '@cindy/maker-shared/project-order-sync';
 import {
+  isHostPinnedOrderReachable,
+  mergeMultiHostPinnedOrders,
+  remapControllerPinnedEntryToHost,
+  remapControllerPinnedOrderToHost,
+} from '@cindy/maker-shared/pinned-order-sync';
+import {
   controllerManualOrderForDevice,
   projectOrderWriteScopeForSelection,
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
+import {
+  controllerPinnedOrderForDevice,
+  useRemoteHostPinnedOrders,
+} from './hooks/useRemoteHostPinnedOrders';
 import { isTaskListSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
@@ -1393,8 +1403,16 @@ function ExpandedView({
     custom: filter.projectOrder === 'custom',
     keys: filter.manualProjectOrder,
   });
-  const { orders: remoteHostProjectOrders } = useRemoteHostProjectOrders(selectedMachineId);
   const switcherDevices = useSwitcherDevices();
+  const switcherRemoteDeviceIds = useMemo(
+    () => switcherDevices.map((device) => device.deviceId),
+    [switcherDevices],
+  );
+  const { orders: remoteHostProjectOrders } = useRemoteHostProjectOrders(selectedMachineId);
+  const remoteHostPinnedOrders = useRemoteHostPinnedOrders(
+    selectedMachineId,
+    switcherRemoteDeviceIds,
+  );
   const remoteDeviceIndex = useMemo(
     () => buildSidebarDeviceIndex(switcherDevices),
     [switcherDevices],
@@ -1777,14 +1795,44 @@ function ExpandedView({
     [filter.vendor],
   );
 
+  const effectivePinnedOrder = useMemo(() => {
+    const selectedRemoteIds =
+      selectedMachineId === MACHINE_ALL
+        ? switcherRemoteDeviceIds
+        : selectedMachineId.filter((id) => id !== MACHINE_LOCAL);
+    const includeLocalEntries =
+      selectedMachineId === MACHINE_ALL || selectedMachineId.includes(MACHINE_LOCAL);
+    const remoteOrdersByDevice = new Map<string, readonly string[]>();
+    const reachableRemoteDeviceIds: string[] = [];
+    for (const deviceId of selectedRemoteIds) {
+      const snapshot = remoteHostPinnedOrders.orders.get(deviceId);
+      const remapped = controllerPinnedOrderForDevice(deviceId, snapshot);
+      if (remapped === null) continue;
+      reachableRemoteDeviceIds.push(deviceId);
+      remoteOrdersByDevice.set(deviceId, remapped);
+    }
+    if (reachableRemoteDeviceIds.length === 0) return filter.manualPinnedOrder;
+    return mergeMultiHostPinnedOrders({
+      localOrder: filter.manualPinnedOrder,
+      remoteOrdersByDevice,
+      reachableRemoteDeviceIds,
+      includeLocalEntries,
+    });
+  }, [
+    selectedMachineId,
+    switcherRemoteDeviceIds,
+    remoteHostPinnedOrders.orders,
+    filter.manualPinnedOrder,
+  ]);
+
   const pinnedProjectKeys = useMemo(() => {
     const keys = new Set<string>();
-    for (const entryId of filter.manualPinnedOrder) {
+    for (const entryId of effectivePinnedOrder) {
       const projectKey = projectKeyFromPinnedEntryId(entryId);
       if (projectKey) keys.add(projectKey);
     }
     return keys;
-  }, [filter.manualPinnedOrder]);
+  }, [effectivePinnedOrder]);
   const pinnedProjectComparisonKeys = useMemo(
     () => buildProjectKeyComparisonSet(pinnedProjectKeys, projectKeyScope),
     [pinnedProjectKeys, projectKeyScope],
@@ -1857,7 +1905,7 @@ function ExpandedView({
       })),
     ];
 
-    const order = filter.manualPinnedOrder;
+    const order = effectivePinnedOrder;
     if (order.length === 0) return entries;
     const rank = buildPinnedSidebarRank(order, projectKeyScope);
     return entries.sort((a, b) => {
@@ -1867,7 +1915,7 @@ function ExpandedView({
         rank.get(pinnedSidebarEntryComparisonKey(b.id, projectKeyScope)) ?? Number.MAX_SAFE_INTEGER;
       return ra - rb;
     });
-  }, [visiblePinnedSessions, visiblePinnedProjects, filter.manualPinnedOrder, projectKeyScope]);
+  }, [visiblePinnedSessions, visiblePinnedProjects, effectivePinnedOrder, projectKeyScope]);
 
   const pinnedFoldExemptIds = useMemo(() => {
     const next = new Set<string>();
@@ -2179,22 +2227,57 @@ function ExpandedView({
         ...remoteProjectSessions,
       ]);
       const fullActivePinnedIds = activePinnedSidebarEntryIds(
-        filter.manualPinnedOrder,
+        effectivePinnedOrder,
         pinnedSessionIds,
         projectKeyScope,
       );
       const comparisonKey = (entryId: string) =>
         pinnedSidebarEntryComparisonKey(entryId, projectKeyScope);
       const { baseOrder, order } = buildManualPinnedReorder(
-        filter.manualPinnedOrder,
+        effectivePinnedOrder,
         fullActivePinnedIds,
         visibleNewOrder,
         comparisonKey,
       );
-      void filter.setManualPinnedOrder(order, fullActivePinnedIds, baseOrder).catch((err) => {
+      const localBaseOrder = filter.manualPinnedOrder;
+      void filter.setManualPinnedOrder(order, fullActivePinnedIds, localBaseOrder).catch((err) => {
         log.warn('failed to persist pinned order', err);
         toast.error(t('ccAgent.sidebar.pinFailed'));
       });
+      const remoteSessionIdsByDevice = new Map<string, Set<string>>();
+      for (const session of remoteProjectSessions) {
+        if (!session.deviceLinkDeviceId) continue;
+        let set = remoteSessionIdsByDevice.get(session.deviceLinkDeviceId);
+        if (!set) {
+          set = new Set();
+          remoteSessionIdsByDevice.set(session.deviceLinkDeviceId, set);
+        }
+        set.add(session.id);
+      }
+      for (const [deviceId, snapshot] of remoteHostPinnedOrders.orders) {
+        if (!isHostPinnedOrderReachable(snapshot) || !snapshot.ownerStamp) continue;
+        const ownedSessionIds = remoteSessionIdsByDevice.get(deviceId) ?? new Set<string>();
+        const hostBase = remapControllerPinnedOrderToHost(deviceId, baseOrder, {
+          ownedSessionIds,
+          knownHostEntries: snapshot.pinnedOrder,
+        });
+        const hostNext = remapControllerPinnedOrderToHost(deviceId, order, {
+          ownedSessionIds,
+          knownHostEntries: snapshot.pinnedOrder,
+        });
+        if (
+          hostNext.length === 0 ||
+          (hostBase.length === hostNext.length &&
+            hostBase.every((entry, index) => entry === hostNext[index]))
+        ) {
+          continue;
+        }
+        void remoteHostPinnedOrders.apply(deviceId, {
+          kind: 'reorder',
+          baseOrder: hostBase,
+          order: hostNext,
+        });
+      }
     });
 
   const deviceGroupingAvailable = (remoteDeviceIndex?.size ?? 0) > 0;
@@ -2951,6 +3034,16 @@ function ExpandedView({
       }
       try {
         await sessionService.patchMeta(sessionId, { pinnedAt: newPinnedAt });
+        const remoteDeviceId = session?.deviceLinkDeviceId;
+        if (
+          remoteDeviceId &&
+          isHostPinnedOrderReachable(remoteHostPinnedOrders.orders.get(remoteDeviceId))
+        ) {
+          void remoteHostPinnedOrders.apply(remoteDeviceId, {
+            kind: currentlyPinned ? 'remove' : 'promote',
+            entryId: sessionId,
+          });
+        }
         return true;
       } catch (err) {
         log.error('[session pin]', err);
@@ -2969,6 +3062,33 @@ function ExpandedView({
   const handleToggleProjectPin = useStableCallback(
     async (project: ProjectNode, currentlyPinned: boolean) => {
       const entryId = pinnedProjectEntryId(project.projectKey);
+      const remoteDeviceId = project.deviceLinkDeviceId;
+      if (remoteDeviceId) {
+        const snapshot = remoteHostPinnedOrders.orders.get(remoteDeviceId);
+        if (isHostPinnedOrderReachable(snapshot) && snapshot?.ownerStamp) {
+          const hostEntryId = remapControllerPinnedEntryToHost(
+            remoteDeviceId,
+            entryId,
+            snapshot.pinnedOrder,
+          );
+          if (hostEntryId) {
+            const result = await remoteHostPinnedOrders.apply(remoteDeviceId, {
+              kind: currentlyPinned ? 'remove' : 'promote',
+              entryId: hostEntryId,
+            });
+            if (result.kind === 'ok') {
+              if (currentlyPinned) {
+                void filter.removePin(entryId).catch(() => undefined);
+              }
+              return;
+            }
+            if (result.kind === 'transient') {
+              toast.error(t('ccAgent.sidebar.pinFailed'));
+              return;
+            }
+          }
+        }
+      }
       try {
         if (currentlyPinned) {
           await filter.removePin(entryId);
