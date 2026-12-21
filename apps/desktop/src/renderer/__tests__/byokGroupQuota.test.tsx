@@ -127,6 +127,55 @@ describe('quota within the model row', () => {
     }
   });
 
+  it('identifies the organization model in quota details when a custom source uses the same model ID', () => {
+    const props = rowProps();
+    const model = { id: props.entry.modelId, name: 'Astra', contextWindow: 16_384, efforts: [], defaultEffort: null };
+    const providers: typeof props.providers = [
+      {
+        id: 'custom-acme', name: 'Private connection', source: 'user', agents: ['codex'],
+        auth: { method: 'none' }, connected: true, routing: {}, models: { codex: [model] },
+      },
+      {
+        id: props.entry.providerId, name: 'Organization connection', source: 'organization', agents: ['codex'],
+        auth: { method: 'managed' }, connected: true, routing: {}, models: { codex: [model] },
+      },
+    ];
+    const view = render(<UnifiedModelRow {...props} providers={providers} groupQuota={quota} />);
+    fireEvent.click(view.container.querySelector('[data-byok-group-quota]')!);
+    const details = screen.getByRole('dialog', { hidden: true });
+    expect(details.textContent).toContain('Organization connection · Astra');
+    expect(details.textContent).not.toContain('Private connection · Astra');
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it('uses the current row for a repeated organization ID and falls back for a casing mismatch', () => {
+    const props = rowProps();
+    const member = { id: props.entry.modelId, name: 'Astra', contextWindow: 16_384, efforts: [], defaultEffort: null };
+    const current: (typeof props.providers)[number] = {
+      id: props.entry.providerId, name: 'Current organization source', source: 'organization', agents: ['codex'],
+      auth: { method: 'managed' }, connected: true, routing: {}, models: { codex: [member] },
+    };
+    const providers = [
+      { ...current, id: 'other-org-source', name: 'Other organization source' },
+      {
+        ...current, id: 'case-variant', name: 'Case variant',
+        models: { codex: [{ ...member, id: 'byok-acme/NOVA', name: 'Different ID' }] },
+      },
+      current,
+    ];
+    const group = {
+      ...quota.group, modelIds: [...quota.group.modelIds, 'byok-acme/nova'],
+      models: [...quota.group.models, 'Nova Preview'],
+    };
+    const view = render(<UnifiedModelRow {...props} providers={providers} groupQuota={{ ...quota, group }} />);
+    fireEvent.click(view.container.querySelector('[data-byok-group-quota]')!);
+    const details = screen.getByRole('dialog', { hidden: true });
+    expect(details.textContent).toContain('Current organization source · Astra');
+    expect(details.textContent).not.toContain('Other organization source');
+    expect(details.textContent).toContain('Nova Preview');
+    expect(details.textContent).not.toContain('Different ID');
+  });
+
   it('opens usage for exhausted groups and leaves the model selectable', () => {
     const props = rowProps();
     const view = render(<UnifiedModelRow {...props} groupQuota={{ ...quota, group: { ...quota.group, spend: 101 } }} />);
