@@ -2074,6 +2074,18 @@ describe('[New-D] retryUnsubscribeAfterWindowGone — 窗口销毁后退订有�
     expect(unsub).toHaveBeenCalledTimes(2);
   });
 
+  it('旧退役批次在新窗口代际重新订阅后不发起迟到退订', async () => {
+    const registration = Symbol();
+    refcountTesting.reset();
+    const { recordSubscribe, recordWindowGone } = await import('../device-link/subscriptionRefcount');
+    recordSubscribe(1, 'dev-2', ['session:s1'], registration);
+    const [batch] = recordWindowGone(1);
+    recordSubscribe(1, 'dev-2', ['session:s1']);
+    const unsub = vi.fn().mockResolvedValue({ ok: true, result: null });
+    await retryUnsubscribeAfterWindowGone(unsub, 'dev-2', batch.topics, { batch, sleep: noSleep });
+    expect(unsub).not.toHaveBeenCalled();
+  });
+
   it('返回 !ok 也算失败继续重试', async () => {
     const unsub = vi
       .fn()

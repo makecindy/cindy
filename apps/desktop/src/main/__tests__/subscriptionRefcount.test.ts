@@ -58,6 +58,17 @@ describe('subscriptionRefcount', () => {
     expect(recordWindowGone(42)).toEqual([]);
   });
 
+  it('退役批次隔离新窗口代际，且活动引用阻止旧批次退订', () => {
+    const registration = Symbol();
+    recordSubscribe(1, 'devA', ['sessions'], registration);
+    const [batch] = recordWindowGone(1);
+    recordSubscribe(1, 'devA', ['sessions']);
+    expect(batch.generation).toBe(0);
+    expect(batch.token).toBeDefined();
+    expect(recordUnsubscribe(1, 'devA', ['sessions'], registration)).toEqual([]);
+    expect(__testing.refCount('devA', 'sessions')).toBe(1);
+  });
+
   it('snapshotSubscriptions 返回当前逻辑订阅,供重连后重放', () => {
     recordSubscribe(1, 'devA', ['sessions', 'session:s1']);
     recordSubscribe(2, 'devA', ['sessions']);
