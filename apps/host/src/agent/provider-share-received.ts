@@ -8,6 +8,7 @@ import {
   type ProviderShareRequestState,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
+import type { ProviderShareFavoriteRecovery } from '../../../desktop/src/shared/providerShare.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import {
   ProviderShareListUnavailableError,
@@ -175,8 +176,8 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     stop: guest.stopProviderShareGuest,
     refresh: guest.refreshReceivedShares,
     refreshAfterAccessFailure: guest.refreshAfterProviderShareAccessFailure,
-    snapshot() {
-      const snapshot = guest.getReceivedSharesSnapshot();
+    snapshot(recovery?: ProviderShareFavoriteRecovery) {
+      const snapshot = guest.getReceivedSharesSnapshot(recovery);
       if (!unconfirmedByPolicy()) return snapshot;
       const unavailable = new Set([...snapshot.unavailableShareIds ?? [], ...snapshot.received.map(share => share.shareId)]);
       return { ...snapshot, confirmedRegions: [], ...(unavailable.size ? { unavailableShareIds: [...unavailable] } : {}) };
@@ -191,6 +192,11 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
       refreshAfterCurrent: (reason: string) => guest.refreshReceivedSharesAfterCurrent(reason),
       find: (shareId: string) => unconfirmedByPolicy() ? null : guest.findReceivedShare(shareId),
       directoryRegion: (share: ProviderShareReceived) => guest.providerShareDirectoryRegion(share),
+    },
+    reads: {
+      changeSequence: () => guest.providerShareReceivedChangeSequence(),
+      resolveWhenReady: (agentDeviceId: string, options: { retryDirectory: true }) =>
+        guest.resolveRemoteAgentTargetWhenReady(agentDeviceId, options),
     },
     state(): HostReceivedShareState {
       if (unconfirmedByPolicy()) return 'unavailable';

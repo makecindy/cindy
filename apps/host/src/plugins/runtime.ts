@@ -57,7 +57,7 @@ import { GhostNotifySlot } from '../../../desktop/src/main/cindy-brain/notifySlo
 import { GhostBadgeSlot } from '../../../desktop/src/main/cindy-brain/badgeSlot.js';
 import { forgetGhostRecentUsage } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
 import { clearGhostUnread, loadGhostUnread, markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.js';
-import { forgetGhostRecommendations, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
+import { forgetGhostRecommendations, markGhostRecommendationInstalled, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
 import { revokeForgeInstallAutoConsentForUninstall } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
 import { setPluginRuntimeProbe } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
 import { createHostPluginRoutineEvents } from './pluginRoutineEventsCore.js';
@@ -100,6 +100,9 @@ import type {
 } from '@cindy/plugin-protocol';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
+import { createHostPluginDeviceSync } from './pluginDeviceSyncCore.js';
+import { attachHostPluginDeviceSync } from './pluginDeviceSyncAssembly.js';
+import { DEVICE_SYNC_KEY_FILE_NAME } from '../../../desktop/src/main/device-sync-keys/keyStoreCore.js';
 import { createHostPluginIdentity } from './identity.js';
 import { createHostPluginAuthorization, type PluginAccountPorts } from './authorization.js';
 import { handleGhostOauthRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostOauthEndpoint.js';
@@ -143,6 +146,8 @@ import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import type { HostPluginTaskControlPorts } from './pluginTaskControlsCore.js';
+import type { HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -160,7 +165,7 @@ interface PluginRuntimeOptions {
   profileDir: string;
   ownerId: string;
   manager: GhostManager;
-  credentials: Parameters<typeof createHostPluginSecrets>[2];
+  credentials: Parameters<typeof createHostPluginSecrets>[2] & { encrypt?(value: string): string; decrypt?(value: string): string };
   getLoginEmail(): string | null;
   getUser?(): User | null;
   account?: PluginAccountPorts;
@@ -178,7 +183,9 @@ interface PluginRuntimeOptions {
     readonly windowOpens?: HostPluginWindowOpens;
     readonly pickDialogs?: HostPluginPickDialogs;
     readonly workspaceRequests?: HostPluginWorkspaceRequests;
+    readonly taskFocus?: HostPluginTaskFocus;
   };
+  taskControls?: HostPluginTaskControlPorts;
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -811,6 +818,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     taskOrigins,
     canRecover: () => canWritePluginProjection() && isHostWritable() && !options.maintenance?.closed,
     execution: () => taskExecution,
+    taskControls: () => options.taskControls,
+    taskWindow: () => options.pluginWindowPrompts?.taskFocus,
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
     ownerRoot: () => root(),
@@ -855,6 +864,22 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     deliver: (id, message) => sandbox.acceptGatewayDelivery(id, message),
     startResident: ghost => startResident(ghost),
   });
+  const { encrypt, decrypt } = options.credentials;
+  const deviceSync = createHostPluginDeviceSync({
+    scope: activeOwnerScopeKey,
+    active: canWritePluginProjection,
+    keyFile: () => root(DEVICE_SYNC_KEY_FILE_NAME),
+    codec: encrypt && decrypt ? { encrypt: value => encrypt(value), decrypt: value => decrypt(value) } : null,
+    getGhost: id => (canWritePluginProjection() ? getGhost(id) : null),
+    listGhosts: () => (canWritePluginProjection()
+      ? options.manager.list().map(ghost => getGhost(installedGhostStoragePart(ghost)) ?? { ...ghost, enabled: false }) : []),
+    deliver: async (ghost, message, isCurrent) => {
+      if (!isCurrent() || !canWritePluginProjection() || !(await runtime.spawnForTool(ghost)).ok) return false;
+      return isCurrent() && canWritePluginProjection() && await sandbox.deliver(installedGhostStoragePart(ghost), message);
+    },
+    log,
+  });
+  const detachDeviceSync = attachHostPluginDeviceSync(deviceSync);
   const pluginPipe = createHostPluginPipeCore({
     ownerId: options.ownerId,
     signal: () => delivery.signal,
@@ -972,6 +997,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     cindyRequests,
     agentRequests,
     routineEvents,
+    deviceSync,
     focusedSessionOf: document => (current() ? documentFocus.get(document) ?? null : null),
     nativeUi,
     changeChecks,
@@ -1374,6 +1400,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     clearDeferredRestarts();
     changeChecks.dispose();
     pluginPipe.pause();
+    deviceSync.refresh();
     delivery.abort();
     options.pluginWindowPrompts?.invalidateAll();
     for (const id of ids) runtime.stop(id);
@@ -1433,6 +1460,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         restoring = null;
         taskOrigins.reset(true);
         options.cindyVideos?.settlement.start();
+        deviceSync.refresh();
         for (const push of recoveryCleanupPushes.splice(0)) {
           if (!isInstanceInstalled(push.id)) publish(push.channel, push.payload);
         }
@@ -1478,6 +1506,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   async function stopInstallation(key: string, reason?: 'plugin-update') {
     suspended.add(key);
+    deviceSync.invalidate(key);
     cardDelivery.retire(key);
     agentRequests.invalidatePlugin(key);
     await retirement.retire(key, reason);
@@ -1960,8 +1989,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         reviewed: forgeOptions.reviewed,
         forge: forgeOptions.forge,
       }),
-    onNewInstallCommitted: async ghost => {
+    onNewInstallCommitted: async (ghost, check) => {
       const part = installedGhostStoragePart(ghost);
+      try { markGhostRecommendationInstalled(part); refreshRoster(check); }
+      catch { log.warn('ghost recommendation install history unavailable'); }
       suspended.delete(part);
       runtime.resetFuse(part);
       await reconcile().catch(() => log.warn('plugin runtime reconciliation after forge install failed'));
@@ -1974,6 +2005,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     options.cindyVideos?.settlement.stop();
     taskOrigins.reset(false);
     changeChecks.dispose();
+    detachDeviceSync();
     pluginPipe.close();
     nativeUi.close();
     unbindWindowPrompts?.();

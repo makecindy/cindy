@@ -79,7 +79,7 @@ import { createSetupMigrationService } from '../../../desktop/src/main/setup-mig
 import { answerSetupWindow, dispatchSetupApply, installSetupHostApply, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 import { createSetupHostExecution, hostSetupExecutionSources } from './setup-host-execution.js';
-import type { SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
+import { createSetupMarketSkillInstall, type SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
 const guide = 'setup-migration:first-run-guide';
@@ -1872,7 +1872,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     beforeContinue: async () => {}, continued: 0, prepared: 0, fetched: [] as string[], downloads: 0,
     endSession: () => {}, beforeDownload: async () => {}, desktopInstalls: 0, desktopSettings: 0,
     sshKeys: 0, sshHosts: [] as string[],
-    staleView: undefined as (() => Record<string, unknown>) | undefined,
+    staleView: undefined as (() => Record<string, unknown>) | undefined, staleSkills: false,
     checklistDone: (_item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationChecklistItem): boolean | null => null };
   const listCustomizations = async () => {
     const names = await fs.readdir(skillsRoot).catch(() => [] as string[]);
@@ -2028,7 +2028,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       platform: 'darwin', now: Date.now, ownerKey: owner, hostClient: true,
       executionRoot: () => f.account, executionWriter: () => fence.assertWriter(),
       targetGhosts: () => [], catalog: async () => new Map(), marketNames: async () => new Set(),
-      localSkills: setupLocalSkillState(() => list()), providerIds: async () => new Set(), mcpIds: async () => new Set(),
+      localSkills: setupLocalSkillState(async () => effects.staleSkills ? [] : list()), providerIds: async () => new Set(), mcpIds: async () => new Set(),
       builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: async () => new Set(),
       access: () => ({ remoteControlEnabled: false, keepAwake: false }),
       looksNew: async () => true, legacyMigrated: () => false, checklistItemDone: item => effects.checklistDone(item),
@@ -2176,7 +2176,10 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     await fs.mkdir(path.join(skillsRoot, name), { recursive: true });
     await fs.writeFile(path.join(skillsRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Mine\n---\n${text}\n`);
   }
-  return { ...f, a, window, effects, installed, has, body, userSkill, desktop, skillsRoot, restart: start, next, pair, openSettings, retry,
+  const installElsewhere = createSetupMarketSkillInstall({
+    network, userDataDir: () => f.profile, identity, admission() {}, changed() {},
+  });
+  return { ...f, a, window, effects, installed, has, body, userSkill, installElsewhere, desktop, skillsRoot, restart: start, next, pair, openSettings, retry,
     async revoked() {
       for (let attempt = 0; attempt < 3000; attempt++) {
         try { admission!(); } catch { return; }
@@ -2657,6 +2660,62 @@ test('setup apply installs a market or team Skill on Host after shared Skill pre
 });
 
 const hostOrder = { providerOrder: ['synthetic-b', 'synthetic-a'] };
+
+test('setup apply skips a team Skill installed after preview and writes the selected setting once', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  f.session.value = snapshot({ skills: [{ ...marketNotes, catalogScope: 'team' }],
+    settings: [{ id: 'providerOrder', values: hostOrder }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual([...plan.skills, ...plan.settings].map(item => [item.key, item.state]),
+    [['skill:notes', 'ready'], ['settings:providerOrder', 'ready']]);
+  const request = { planId: plan.planId, keys: ['skill:notes', 'settings:providerOrder'], approvedPluginKeys: [] };
+  await f.installElsewhere('notes', 'team');
+  const answer = await f.a.apply(request);
+  assert.deepEqual(answer.results, [{ key: 'settings:providerOrder', outcome: 'done' }, { key: 'skill:notes', outcome: 'skipped' }]);
+  await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+  assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+  assert.deepEqual(f.effects.events.map(item => [item.key, item.phase]), [
+    ['settings:providerOrder', 'running'], ['settings:providerOrder', 'done'],
+  ]);
+  assert.deepEqual([f.effects.downloads, f.effects.host, f.effects.desktopInstalls, f.effects.desktopSettings], [1, 0, 0, 0]);
+  assert.equal(f.writer().writer, 'desktop');
+});
+
+test('setup apply declines a busy Skill then recovers with a fresh window preview still missing that Skill', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  f.session.value = snapshot({ skills: [marketNotes], settings: [{ id: 'providerOrder', values: hostOrder }], transfer: 2 });
+  const request = async () => ({ planId: (await f.a.plan()).planId, keys: ['skill:notes', 'settings:providerOrder'], approvedPluginKeys: [] });
+  const first = await request();
+  await f.installElsewhere('notes', 'market');
+  const release = tryAcquireSkillInstallLock('notes', 'market-install');
+  assert.ok(release);
+  try {
+    await assert.rejects(f.a.apply(first), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+    assert.deepEqual(providerOrderPortableSettings.readCustomized(), {});
+  } finally {
+    release();
+  }
+  f.effects.staleSkills = true;
+  const retry = await f.a.apply(await request());
+  assert.deepEqual(retry.results, [{ key: 'settings:providerOrder', outcome: 'done' }, { key: 'skill:notes', outcome: 'skipped' }]);
+  assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+  assert.deepEqual([f.effects.downloads, f.effects.host, f.effects.desktopInstalls], [1, 0, 0]);
+});
+
+test('setup apply refuses a same-name Skill from another catalog or version before applying settings', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  await f.installElsewhere('notes', 'market');
+  f.effects.staleSkills = true;
+  for (const skill of [{ ...marketNotes, catalogScope: 'team' as const }, { ...marketNotes, version: '2.0.0' }]) {
+    f.session.value = snapshot({ skills: [skill], settings: [{ id: 'providerOrder', values: hostOrder }], transfer: 2 });
+    const { planId } = await f.a.plan();
+    await assert.rejects(f.a.apply({ planId, keys: ['settings:providerOrder', 'skill:notes'], approvedPluginKeys: [] }),
+      (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+    assert.deepEqual(providerOrderPortableSettings.readCustomized(), {});
+    assert.equal(f.writer().writer, 'desktop');
+  }
+  assert.deepEqual([f.effects.downloads, f.effects.host, f.effects.events.length], [1, 0, 0]);
+});
 
 test('setup apply writes a Host-owned settings group on Host with a Skill and finishes window-owned settings on Desktop', async t => {
   const f = await hostExecution(t);
