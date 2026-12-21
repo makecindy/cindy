@@ -514,6 +514,21 @@ describe('pending worker model selection', () => {
     expect(await readWorkerRuntime(localTarget, localTeam, current)).toMatchObject({ pending: staged, intentKnown: false });
   });
 
+  it('keeps permission changes deferred while a failed engine switch is retained for retry', async () => {
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue({ ...choice, targetAgentKind: 'pi', preparation: 'failed' });
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.loaded).toBeDefined());
+    act(() => result.current.changePermission('auto'));
+    const sections = { runtime: false, permission: true };
+    await act(async () => {
+      expect(await result.current.validateSections(sections, () => true)).toBe('permission');
+      expect(await result.current.saveSections(sections)).toEqual({ runtime: 'skipped', permission: 'deferred-engine', ok: false });
+    });
+    expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+    expect(result.current.permissionDirty).toBe(true);
+    expect(result.current.permission).toBe('auto');
+  });
+
   it.each(['conflicting', 'failed', 'unreadable'] as const)('retains a draft when the staged profile matches but the switch is %s', async scenario => {
     const { result } = setupHook();
     await waitFor(() => expect(result.current.loaded).toBeDefined());

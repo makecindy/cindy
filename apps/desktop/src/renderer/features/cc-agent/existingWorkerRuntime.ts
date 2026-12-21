@@ -156,7 +156,7 @@ export async function readWorkerRuntime(target: WorkerRuntimeTarget, team: Worke
   const future = session.runtimePending?.profile;
   const switchIntent = intent.status === 'fulfilled' ? intent.value : null;
   const intentFailed = !!switchIntent && 'preparation' in switchIntent && switchIntent.preparation === 'failed';
-  const pending = switchIntent && !intentFailed ? {
+  const pending = switchIntent && (!future || !intentFailed) ? {
     ...effective, agentKind: switchIntent.targetAgentKind, model: switchIntent.model, providerId: switchIntent.providerId,
     agentDeviceId: 'agentDeviceId' in switchIntent ? (switchIntent.agentDeviceId as string | null) ?? null : effective.agentDeviceId,
     effort: switchIntent.effort ?? effective.effort, fastMode: switchIntent.fastMode ?? effective.fastMode,
