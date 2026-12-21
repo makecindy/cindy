@@ -290,7 +290,7 @@ import {
 import { SideChatsSheet } from '@/session/SideChatsSheet';
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
-import { buildMobileSessionRenderWindow, matchMobileTerminalError, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
+import { buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { useForkRecovery } from '@/session/useForkRecovery';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
@@ -745,7 +745,7 @@ import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { prCapsuleKind, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
 import { sessionWorktreeInfo } from '@/session/sessionWorktree';
-import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
+import { buildErrorDiagnosisPrompt, matchMobileTerminalError, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
 import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
 import { useSessionMessageHistoryRead } from '@/session/useSessionMessageHistoryRead';

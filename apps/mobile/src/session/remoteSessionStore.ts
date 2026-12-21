@@ -1,6 +1,6 @@
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
-import { readProviderErrorDetails } from './errorDiagnosisPrompt';
+import { readProviderErrorDetails, type MobileTerminalError } from './errorDiagnosisPrompt';
 import { isTeammateTask } from './teammateTaskSource';
 import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
 import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
@@ -165,7 +165,7 @@ export interface RemoteSessionRunStatus {
   isRunning: boolean;
   runtimeTurnRunning?: boolean;
   hasTerminalError?: boolean;
-  terminalError?: { clientId: string | null; message: string; errorInstanceId?: string; errorDetails?: string } | null;
+  terminalError?: MobileTerminalError | null;
   reconnectAttempt: RemoteSessionReconnectAttempt | null;
   sideTaskRunning: boolean;
   startedAt: number | null;

@@ -1,10 +1,31 @@
 import type { TFunction } from "i18next";
+import type { InputProjection } from "./types";
 import { redactSensitiveText } from "@cindy/maker-shared/error-redaction";
 
 export interface ErrorDiagnosisSource {
   message: string;
   details: string;
   reason?: string | null;
+}
+
+export interface MobileTerminalError {
+  clientId: string | null;
+  message: string;
+  errorInstanceId?: string;
+  errorDetails?: string;
+}
+
+export function matchMobileTerminalError(
+  projection: Pick<InputProjection, "error" | "errorInstanceId" | "errorPersistId">,
+  terminal: MobileTerminalError | null | undefined,
+) {
+  if (!terminal || terminal.message !== projection.error) return null;
+  if (projection.errorPersistId && terminal.clientId && projection.errorPersistId !== terminal.clientId) return null;
+  if (projection.errorInstanceId && terminal.errorInstanceId) {
+    return projection.errorInstanceId === terminal.errorInstanceId ? terminal : null;
+  }
+  if (projection.errorInstanceId && !projection.errorPersistId) return null;
+  return terminal.clientId ? terminal : null;
 }
 
 export function readProviderErrorDetails(sdkError: unknown): string | undefined {

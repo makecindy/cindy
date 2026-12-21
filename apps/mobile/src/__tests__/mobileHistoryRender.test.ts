@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, historyAfter, historyWorkSummaries, projectHistoryView, type HistoryWorkReference } from '@cindy/maker-shared/message-window';
-import { buildMobileHistoryRenderItems, buildMobileSessionRenderWindow, matchMobileTerminalError, mobileSessionHistoryBoundary } from '../session/mobileHistoryRender';
+import { buildMobileHistoryRenderItems, buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '../session/mobileHistoryRender';
+import { matchMobileTerminalError } from '../session/errorDiagnosisPrompt';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '../session/messageRenderModel';
 import type { RemoteMessage } from '../session/types';
 import { reconcileMobileMessageRenderItems } from '../session/messageRenderReconcile';

@@ -5288,6 +5288,67 @@ test('task list folds repeated automation runs before project collapse while inb
   assert.ok(inbox.every(section => section.rows.every(r => !r.automationGroup)));
 });
 
+test('Pi error cards retain only the matching redacted request across live and restored tasks', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pi-error-details');
+  const task = 'pi-task';
+  const message = '400: image rejected';
+  const sdkError = '400 ' + JSON.stringify({ error: { message, code: 'image_limit', param: 'images' }, request_id: 'req_current', token: 'test-value' });
+  const projection = { error: message, errorInstanceId: 'current', errorPersistId: 'row', errorRetryText: 'retry' };
+  const rows = taskPage([{ id: 'row-id', clientId: 'row', sessionId: task, role: 'error',
+    content: JSON.stringify({ message, sdkError }), createdAt: '2026-12-08T10:00:00.000Z' }], task);
+  assert.equal(rows[0].title, message);
+  assert.match(rows[0].rawError, /req_current/);
+  assert.match(rows[0].rawError, /image_limit/);
+  assert.match(rows[0].rawError, /images/);
+  assert.doesNotMatch(rows[0].rawError, /test-value/);
+  let view;
+  const ws = new Workspace(next => { view = next; });
+  ws.state.task = task;
+  ws.scheduleHistory = () => {};
+  const project = value => ws.push('maker:input:projection', value);
+  const fail = () => ws.push('maker:event', { sessionId: task, event: { type: 'error', data: { message, sdkError, errorInstanceId: 'current' } } });
+  project(projection);
+  assert.equal(view.taskError.rawError, message);
+  ws.show({ messages: rows });
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  project({ ...projection, errorPersistId: 'other' });
+  assert.equal(view.taskError.rawError, message);
+  project(projection);
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  ws.show({ messages: [] });
+  project({ error: null });
+  const live = { error: message, errorInstanceId: 'current' };
+  fail();
+  project(live);
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  project({ ...live, errorInstanceId: 'next' });
+  assert.equal(view.taskError.rawError, message);
+  project({ error: null });
+  assert.equal(view.taskError, undefined);
+  project(live);
+  assert.equal(view.taskError.rawError, message);
+  fail();
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  assert.equal(view.taskError.retryable, true);
+  ws.show({ linked: false });
+  assert.equal(view.taskError.rawError, message);
+  ws.show({ linked: true });
+  ws.push('maker:event', { sessionId: task, persistId: 'row', event: { type: 'error', data: { message, sdkError } } });
+  project({ error: message });
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  ws.show({ running: true });
+  assert.equal(view.taskError.rawError, message);
+  fail();
+  project(live);
+  assert.equal(view.taskError.rawError, rows[0].rawError);
+  ws.show({ task: 'new-task', messages: [] });
+  assert.equal(view.taskError, undefined);
+  project(live);
+  assert.equal(view.taskError.rawError, message);
+});
+
 test('task detail parses error rows, projects retryable errors, reads automation origin, collapses long prompts and defaults project badge', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

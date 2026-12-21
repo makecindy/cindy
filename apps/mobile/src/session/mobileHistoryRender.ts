@@ -1,8 +1,7 @@
 import { renderHistoryView, resolveHistoryReadingTail, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { insertMobileForkOriginItem, type MobileForkOrigin, type MobileMessageRenderItem, type MobileWorkChildItem } from './messageRenderModel';
-import type { InputProjection, RemoteMessage, RemoteSession } from './types';
-import type { RemoteSessionRunStatus } from './remoteSessionStore';
+import type { RemoteMessage, RemoteSession } from './types';
 import { buildMobileStreamingRenderWindow, committedMobileStreamingPrefixItemCount,
   type MobileStreamingRenderPrefixCache } from './messageRenderStreamingCache';
 import { reconcileMobileMessageRenderItems } from './messageRenderReconcile';
@@ -101,19 +100,6 @@ export function buildMobileHistoryRenderItems(options: {
       },
     },
   });
-}
-
-export function matchMobileTerminalError(
-  projection: Pick<InputProjection, 'error' | 'errorInstanceId' | 'errorPersistId'>,
-  terminal: RemoteSessionRunStatus['terminalError'],
-) {
-  if (!terminal || terminal.message !== projection.error) return null;
-  if (projection.errorPersistId && terminal.clientId && projection.errorPersistId !== terminal.clientId) return null;
-  if (projection.errorInstanceId && terminal.errorInstanceId) {
-    return projection.errorInstanceId === terminal.errorInstanceId ? terminal : null;
-  }
-  if (projection.errorInstanceId && !projection.errorPersistId) return null;
-  return terminal.clientId ? terminal : null;
 }
 
 export function buildMobileSessionRenderWindow({

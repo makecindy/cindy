@@ -10,7 +10,7 @@ import { isMobilePlatform, deviceDisplayName, compareDevicesByName, toDeviceList
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult, RICH_ANSWER_CALL_CHANNEL } from './protocol.generated';
 import { TaskAnswerCards } from './richCards';
-import { queueProjection } from './taskInputActions';
+import { queueProjection, resolveTaskErrorDetails, taskErrorEvent } from './taskInputActions';
 import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { pendingQuestionLinks, questionHistoryLinks, questionFollowUpInput } from './taskQuestions';
@@ -164,14 +164,23 @@ export class Workspace {
       this.timeline?.view.setNetworkAvailable(true);
     }
     const wasRunning = this.state.running;
-    if (patch.linked === false || ('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) {
+    const taskChanged = ('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device);
+    if (taskChanged && !('taskError' in patch)) patch.taskError = undefined;
+    if (patch.linked === false || taskChanged) {
       this.textStream = new TaskTextStream();
       this.planStream = new TaskPlanStream();
+      this.liveTaskError = undefined;
     }
     if (patch.messages) patch.messages = this.textStream.acceptHistory(patch.messages);
     if (patch.running === false) this.textStream.finish();
+    const newTurn = patch.running === true && !wasRunning;
+    if (newTurn || ('taskError' in patch && !patch.taskError)) this.liveTaskError = undefined;
+    if (patch.taskError || patch.messages || patch.terminalError || newTurn || patch.linked === false) {
+      const error = 'taskError' in patch ? patch.taskError : this.state.taskError;
+      patch.taskError = resolveTaskErrorDetails(error, this.liveTaskError, patch.messages ?? this.state.messages);
+    }
     patch.live = this.textStream.live;
-    if (('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) this.openWork.clear();
+    if (taskChanged) this.openWork.clear();
     Object.assign(this.state, patch);
     if ('devices' in patch || 'relay' in patch || 'account' in patch || 'networkUnavailable' in patch || 'connectionSignal' in patch) {
       const devices = this.directoryReady ? this.state.devices : [];
@@ -1118,6 +1127,7 @@ export class Workspace {
   muteCompanionCall() {return this.callController?.toggleMute();}
   resetTask() {
     this.endCompanionCall().catch(()=>{});
+    this.liveTaskError = undefined;
     this.queuedItems = []; this.queuePaused = false; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
     this.cardMemory = undefined;
     this.taskRow = undefined;
@@ -1639,6 +1649,7 @@ export class Workspace {
     } else if (['done','error'].includes(event.type) && !isTurnContinuationBoundaryEvent(event)) {
       this.runtimeTick++;
       const plan = this.planStream.finish(event, this.state.messages);
+      this.liveTaskError = event.type === 'error' ? taskErrorEvent(payload) : undefined;
       this.show({ running: false, ...(plan ? { messages: this.state.messages } : {}),
         terminalError: event.type === 'error', activity: '', error: event.type === 'error' ? (data.message || '执行失败') : '' });
       this.scheduleHistory();

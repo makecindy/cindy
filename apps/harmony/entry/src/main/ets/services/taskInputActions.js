@@ -1,7 +1,8 @@
 import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
   insertSlashCommand, insertAtResource, composerSlashInvocationName, filterMobileDesktopCommands, parseMobileDesktopCommand,
   buildLearnStartRequest, parseGoalCommand, prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer, composerDocumentFromSerializedMessage, composerDocumentProjectedText,
-  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange } from './protocol.generated';
+  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange,
+  matchMobileTerminalError, readProviderErrorDetails } from './protocol.generated';
 import { feedbackError } from './interfaceFeedback';
 
 const unavailable = () => feedbackError('action_unavailable');
@@ -16,7 +17,25 @@ export function buildTaskError(projection) {
   const reason = typeof projection.errorReason === 'string' && projection.errorReason.trim() ? projection.errorReason.trim() : undefined;
   const hasRetryText = typeof projection.errorRetryText === 'string' && projection.errorRetryText.trim().length > 0;
   const retryable = !requiresAgentErrorConfigurationChange(rawError);
-  return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText };
+  const { errorPersistId, errorInstanceId } = projection;
+  const binding = errorPersistId || errorInstanceId || rawError.startsWith('400: ')
+    ? { error: rawError, errorPersistId, errorInstanceId } : undefined;
+  return { rawError, ...(reason ? { reason } : {}), retryable, hasRetryText, ...(binding ? { binding } : {}) };
+}
+export function taskErrorEvent(payload) {
+  const data = payload.event.data;
+  const errorDetails = readProviderErrorDetails(data?.sdkError);
+  if (!errorDetails || typeof data.message !== 'string' || !(payload.persistId || data.errorInstanceId)) return undefined;
+  return { message: data.message.trim(), errorInstanceId: data.errorInstanceId, clientId: payload.persistId, errorDetails };
+}
+export function resolveTaskErrorDetails(taskError, terminal, messages) {
+  const binding = taskError?.binding;
+  if (!binding) return taskError;
+  const live = matchMobileTerminalError(binding, terminal);
+  const saved = !live && binding.errorPersistId
+    ? messages.find(row => row.role === 'error' && row.clientId === binding.errorPersistId) : undefined;
+  const rawError = live?.errorDetails ?? readProviderErrorDetails(saved?.rawError) ?? binding.error;
+  return rawError === taskError.rawError ? taskError : { ...taskError, rawError };
 }
 export function queueProjection(ws,projection) {
   if (!projection || typeof projection !== 'object') return;
