@@ -769,9 +769,12 @@ export const ImageLightbox = memo(function ImageLightbox({
 
   const outerNavigation = useContext(PreviewNavigationContext);
   const locked = zoomed || isAnnotating || annotationSubmitting || sharing;
+  const [nearPageKey, setNearPageKey] = useState(images[initialIndex]?.key);
   const select = (index: number) => {
-    if (locked || !images[index] || index === activeIndex) return;
+    if (locked || !images[index]) return;
     const image = images[index];
+    setNearPageKey(image.key);
+    if (index === activeIndex) return;
     if (index !== initialIndex) imageOpen?.record('left');
     setVideoChrome(true);
     setChromeToggledVisible(true);
@@ -818,6 +821,11 @@ export const ImageLightbox = memo(function ImageLightbox({
           keyExtractor={(image) => image.key}
           onContentSizeChange={pager.onContentSizeChange}
           onScrollBeginDrag={pager.beginPaging}
+          onScroll={(event) => {
+            if (!pager.accepts(event.nativeEvent)) return;
+            const key = images[lightboxPageIndex(event.nativeEvent.contentOffset.x, width, images.length)]?.key;
+            setNearPageKey((previous) => previous === key ? previous : key);
+          }}
           onMomentumScrollEnd={(event) => {
             if (!pager.accepts(event.nativeEvent)) return;
             const index = lightboxPageIndex(event.nativeEvent.contentOffset.x, width, images.length);
@@ -828,7 +836,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           renderItem={({ item, index }) =>
             !item.payload ? (
               <View style={{ width, height }} testID="preview.documentPage">
-                {index === activeIndex ? item.renderDocument() : null}
+                {index === activeIndex || item.key === nearPageKey ? item.renderDocument() : null}
               </View>
             ) : item.payload.media.kind === 'video' ? (
             <LightboxVideoPage
@@ -1647,23 +1655,6 @@ const LightboxPage = memo(function LightboxPage({
         dragY.value = 0;
         dismissY.value = 0;
         doubleTapBusy.value = 1;
-        const clearDoubleTapBusy = (finished?: boolean) => {
-          'worklet';
-          if (!finished || !doubleTapBusy.value) return;
-          doubleTapBusy.value = 0;
-          translateX.value = savedTranslateX.value;
-          translateY.value = savedTranslateY.value;
-          runOnJS(reportZoomed)(isLightboxZoomed(savedScale.value));
-        };
-        if (!isLightboxZoomed(next)) {
-          savedScale.value = 1;
-          savedTranslateX.value = 0;
-          savedTranslateY.value = 0;
-          scale.value = withTiming(1);
-          translateX.value = withTiming(0);
-          translateY.value = withTiming(0, undefined, clearDoubleTapBusy);
-          return;
-        }
         const tx = clampLightboxTranslation(
           lightboxDoubleTapTranslate(event.x, width, next),
           width,
@@ -1679,10 +1670,17 @@ const LightboxPage = memo(function LightboxPage({
         savedScale.value = next;
         savedTranslateX.value = tx;
         savedTranslateY.value = ty;
-        runOnJS(reportZoomed)(true);
-        scale.value = withTiming(next);
+        if (isLightboxZoomed(next)) runOnJS(reportZoomed)(true);
         translateX.value = withTiming(tx);
-        translateY.value = withTiming(ty, undefined, clearDoubleTapBusy);
+        translateY.value = withTiming(ty);
+        scale.value = withTiming(next, undefined, (finished) => {
+          'worklet';
+          if (!finished || !doubleTapBusy.value) return;
+          doubleTapBusy.value = 0;
+          if (savedTranslateX.value !== tx) translateX.value = savedTranslateX.value;
+          if (savedTranslateY.value !== ty) translateY.value = savedTranslateY.value;
+          runOnJS(reportZoomed)(isLightboxZoomed(next));
+        });
       });
 
     const singleTap = Gesture.Tap()

@@ -1,6 +1,5 @@
 import { SETUP_TRANSFER_CHANNEL } from '@cindy/device-link';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
-import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { builtInSkillDescriptors } from '../../../desktop/src/main/maker-host/built-in-skills.js';
 import { runWithManagedSkillsRequestScope } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
 import { importLocalSkill, inspectLocalSkill } from '../../../desktop/src/main/skillhub/importLocalSkill.js';
@@ -18,14 +17,12 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
 import { runSetupHostExecution } from '../agent/wave4/setupHostExecutionCore.js';
 import { createSetupMarketSkillInstall, type SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
-import { hostSetupSettingsGroups } from './setup-settings-groups.js';
+import { hostSetupProfileSettingsGroups, hostSetupSettingsGroups, type SetupOwnerExecution, type SetupProfileServices } from './setup-settings-groups.js';
 import { hostSetupSkillNetwork } from './setup-skill-network.js';
 import type { SetupHostExecutor, SetupLink } from '../agent/wave4/setupMigrationCore.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
-type HostSkillSources = Pick<SharedWiringServices, 'account' | 'accountUser' | 'eventHub' | 'skillhubMarketFetch'> & {
-  readonly taskWriteAdmission: { readOwnerStamp(): HostIpcOwnerStamp };
-};
+type HostSkillSources = Pick<SharedWiringServices, 'account' | 'accountUser' | 'skillhubMarketFetch'> & SetupProfileServices;
 
 export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   maker(): Parameters<typeof scanAllSkills>[1] | null | undefined;
@@ -35,7 +32,8 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   return {
     platform: process.platform,
     network,
-    settingsGroups: hostSetupSettingsGroups(),
+    settingsGroups: (ports, source, writer) => [...hostSetupSettingsGroups(s, ports, source, writer),
+      ...hostSetupProfileSettingsGroups(s.profileDir, s.hostLog)],
     userDataDir: getUserDataDir,
     setSkillEnabled: setCindySkillEnabled,
     async scanSkills() {
@@ -61,7 +59,8 @@ export interface SetupHostExecutionSources {
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
   network?: SetupSkillNetwork;
-  settingsGroups?: readonly SetupSettingsGroup[];
+  settingsGroups(ports: Parameters<SetupHostExecutor>[0], source: Parameters<SetupHostExecutor>[1], writer: () => void): readonly SetupSettingsGroup[];
+  ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];
   setSkillEnabled: typeof setCindySkillEnabled;
   identity(): { userId: string | null; dataOwnerId: string | null };
   changed(): void;
@@ -93,9 +92,10 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
     setEnabled: sources.setSkillEnabled,
     changed: sources.changed,
   });
-  return (ports, { link, peer, owner }) => runSetupHostExecution({
+  return (ports, source) => runSetupHostExecution({
     ...ports,
     service(writer) {
+      const { link, peer, owner } = source;
       const store = setupMigrationStateStore(ports.root);
       const ownerKey = () => {
         ports.admission();
@@ -107,7 +107,8 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
         marketNames: async () => new Set(), localSkills: setupLocalSkillState(() => list()),
         mcpIds: async () => new Set(), providerIds: async () => new Set(), builtinTools: async () => new Map(),
         access: () => ({ remoteControlEnabled: false, keepAwake: false }), builtinKeys: () => new Set(),
-        sshHostIds: async () => new Set(), settingsGroups: sources.settingsGroups ?? [],
+        sshHostIds: async () => new Set(), settingsGroups: [...sources.settingsGroups(ports, source, writer),
+          ...sources.ownerSettingsGroups?.({ root: ports.root, owner, admission: ports.admission, writer }) ?? []],
         readState: () => store.readStrict(), writeState: unsupported,
         updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value), {
           assertWritable: () => { ports.admission(); writer(); check(); }, preserveDefaults: true, publishLocked,

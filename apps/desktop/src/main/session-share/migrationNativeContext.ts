@@ -61,7 +61,7 @@ export function migrationNativeContext(migrationId: string, nativeIds: readonly 
       ids.has(row.payload.id)
     ) {
       return text.replace(
-        /("id"\s*:\s*)("(?:[^"\\]|\\.)*")/g,
+        /("(?:id|session_id)"\s*:\s*)("(?:[^"\\]|\\.)*")/g,
         (_match, prefix: string, value: string) =>
           `${prefix}${JSON.stringify(id(JSON.parse(value)))}`,
       );

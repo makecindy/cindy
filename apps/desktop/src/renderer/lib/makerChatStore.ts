@@ -753,7 +753,7 @@ function isPluginSetupInteractionPending(setup: PendingPluginSetup | null): bool
   return setup !== null && setup.terminal !== true;
 }
 
-function hasPendingPluginSetupInteraction(
+export function hasPendingPluginSetupInteraction(
   current: PendingPluginSetup | null,
   queue: readonly PendingPluginSetup[],
 ): boolean {
@@ -2470,6 +2470,7 @@ export type SessionChatLightState = Pick<
   | 'pendingAskUser'
   | 'pendingAskUserQueue'
   | 'pendingPluginSetup'
+  | 'pendingPluginSetupQueue'
   | 'pluginSetupViewerState'
   | 'pluginSetupCommandInFlight'
   | 'pluginSetupCommandError'
@@ -2892,6 +2893,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.protectedAskUser !== next.protectedAskUser ||
     prev.pendingAskUserQueue !== next.pendingAskUserQueue ||
     prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
     prev.pluginSetupViewerState !== next.pluginSetupViewerState ||
     prev.pluginSetupCommandInFlight !== next.pluginSetupCommandInFlight ||
     prev.pluginSetupCommandError !== next.pluginSetupCommandError ||
@@ -7210,6 +7212,7 @@ export function handleStreamEvent(
             content: '',
             isStreaming: false,
             systemCardType: 'compact',
+            isLocalSystemCard: true,
             systemCardData: data as unknown as Record<string, unknown>,
             createdAt: new Date().toISOString(),
           },
@@ -10330,6 +10333,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     pendingAskUser: visibleAskUser(state),
     pendingAskUserQueue: state.pendingAskUserQueue,
     pendingPluginSetup: state.pendingPluginSetup,
+    pendingPluginSetupQueue: state.pendingPluginSetupQueue,
     pluginSetupViewerState: state.pluginSetupViewerState,
     pluginSetupCommandInFlight: state.pluginSetupCommandInFlight,
     pluginSetupCommandError: state.pluginSetupCommandError,
@@ -10402,6 +10406,7 @@ function lightStateEqualsExceptAgentStatus(
     a.pendingAskUser === b.pendingAskUser &&
     a.pendingAskUserQueue === b.pendingAskUserQueue &&
     a.pendingPluginSetup === b.pendingPluginSetup &&
+    a.pendingPluginSetupQueue === b.pendingPluginSetupQueue &&
     a.pluginSetupViewerState === b.pluginSetupViewerState &&
     a.pluginSetupCommandInFlight === b.pluginSetupCommandInFlight &&
     a.pluginSetupCommandError === b.pluginSetupCommandError &&
@@ -16634,7 +16639,12 @@ function dismissErrorTailMessage(sessionId: string, clientId: string): Promise<b
   );
 }
 
-async function persistLocalHistoryClear(sessionId: string, clearedAt: string, clear: LocalHistoryClear, onConflict: (error: unknown) => boolean): Promise<void> {
+async function persistLocalHistoryClear(
+  sessionId: string,
+  clearedAt: string,
+  clear: LocalHistoryClear,
+  onWriteError: (error: unknown) => boolean,
+): Promise<void> {
   const write = sessionService.update(sessionId, { sdkSessionId: null, clearedAt });
   const notify = () => emitPatch(sessionId, { sdkSessionId: null, clearedAt, updatedAt: clearedAt });
   const result = await awaitClearOperation(write);
@@ -16645,14 +16655,14 @@ async function persistLocalHistoryClear(sessionId: string, clearedAt: string, cl
     localHistoryClears.delete(sessionId);
     notify();
   } else if (result.kind === 'error') {
-    if (onConflict(result.error)) return;
+    if (onWriteError(result.error)) return;
     log.error('clearSession failed:', result.error);
   } else {
     log.warn('local history clear write timed out');
     void write.then(() => {
       if (currentLocalHistoryClear(sessionId) === clear) notify();
     }, err => {
-      if (currentLocalHistoryClear(sessionId) === clear && onConflict(err)) return;
+      if (currentLocalHistoryClear(sessionId) === clear && onWriteError(err)) return;
       log.error('clearSession failed:', err);
     });
   }
@@ -16868,7 +16878,13 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     };
   });
 
-  if (localClear) void persistLocalHistoryClear(sessionId, clearedAt, localClear, onHomeConflict);
+  if (localClear) {
+    void persistLocalHistoryClear(sessionId, clearedAt, localClear, error => {
+      if (onHomeConflict(error)) return true;
+      if (guardResult.kind !== 'projection') toast.warning(i18n.t('ipcError.INTERNAL'));
+      return false;
+    });
+  }
   await closePromise;
 }
 

@@ -24,11 +24,13 @@ import type { HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmations
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import type { HostPluginPickCall, HostPluginPickDialogs } from '../agent/wave4/pluginPickDialogsCore.js';
 import type { HostPluginWorkspaceCall, HostPluginWorkspaceRequests } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
+import type { HostPluginAgentRequests } from './pluginAgentRequestCore.js';
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
 import type { HostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import type { HostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginPipeQueries } from './pluginPipeQueryCore.js';
+import type { HostPluginRoutineEvents } from './pluginRoutineEventsCore.js';
 
 export interface HostPluginPipeCardRecord {
   ghostId: string;
@@ -93,6 +95,8 @@ export interface HostPluginPipePorts {
     call: Omit<HostPluginWorkspaceCall, 'getGhost' | 'isLive' | 'signal'>;
   };
   cindyRequests?: HostPluginCindyRequests;
+  agentRequests?: Pick<HostPluginAgentRequests, 'handleAgentRequest' | 'handleErrandRequest'>;
+  routineEvents?: Pick<HostPluginRoutineEvents, 'handle'>;
   focusedSessionOf?(document: string): string | null;
   nativeUi?: Pick<HostPluginNativeUi, 'consumers' | 'publish'>;
   changeChecks?: Pick<HostPluginChangeChecks, 'request' | 'result'>;
@@ -402,6 +406,14 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         return await ports.workspaceRequests.requests.handleWorkspaceRequest(id, payload,
           { ...ports.workspaceRequests.call, getGhost: pluginId => ports.getGhost(pluginId), isLive: canWrite, signal });
       }
+      if (type === 'agent-request' && ports.agentRequests) {
+        if (!canWrite()) throw new Error(rejectionMessage());
+        return await ports.agentRequests.handleAgentRequest(id, payload, { signal, isLive, canWrite });
+      }
+      if (type === 'agent-errand-request' && ports.agentRequests) {
+        if (!(request?.kind === 'query' ? isLive() : canWrite())) throw new Error(rejectionMessage());
+        return await ports.agentRequests.handleErrandRequest(id, payload, { signal, isLive, canWrite });
+      }
       if (type === 'recommendations-update') {
         const liveGhost = ports.getGhost(id);
         if (!liveGhost || !liveGhost.enabled) return { ok: false, errorCode: 'GHOST_ASLEEP' };
@@ -411,6 +423,9 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
         const updated = ports.replaceRecommendations(id, request?.items);
         if (updated.ok) ports.publishRecommendationsChanged();
         return updated;
+      }
+      if (type === 'routine-request' && ports.routineEvents) {
+        return await ports.routineEvents.handle(ghost, payload, () => isLive() && isWritable());
       }
       if ((type === 'cindy-request' || type === 'model-request') && ports.cindyRequests?.handles(payload)) {
         if (!canWrite()) throw new Error(rejectionMessage());

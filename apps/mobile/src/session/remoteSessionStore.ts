@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { readProviderErrorDetails, type MobileTerminalError } from './errorDiagnosisPrompt';
@@ -237,6 +238,7 @@ const SESSION_LIST_MEMBERSHIP_PATCH_KEYS: ReadonlySet<string> = new Set([
   'snoozedAt',
   'source',
   'orcaRole',
+  'orcaRemoteLead',
   'sideChatPromoted',
   'tags',
   'workingDir',
@@ -316,6 +318,7 @@ const pendingInteractionReads = new Map<string, PendingInteractionReads>();
 const protectedQuestions = new Map<string, PendingInteraction[]>();
 const visibleInteractionCache = new Map<string, { raw: PendingInteraction[]; protected?: PendingInteraction[]; result: PendingInteraction[] }>();
 const pendingInteractionsAuthoritative = new Set<string>();
+const knownEmptyPendingInteractions = new Set<string>();
 const inFlightInteractionResolves = new Set<string>();
 const confirmedInteractionDismissals = new Set<string>();
 
@@ -1225,12 +1228,15 @@ function recordInteractionChange(sessionId: string, key: string): void {
 
 function setPendingInteractionState(sessionId: string, next: PendingInteraction[]): void {
   pendingInteractions.set(sessionId, next);
+  if (next.length === 0) knownEmptyPendingInteractions.add(sessionId);
+  else knownEmptyPendingInteractions.delete(sessionId);
   bumpHomeStatusVersion();
 }
 
 function deletePendingInteractionState(sessionId: string): boolean {
   pendingInteractionReads.delete(sessionId);
-  const changed = pendingInteractions.delete(sessionId);
+  const clearedKnownEmpty = knownEmptyPendingInteractions.delete(sessionId);
+  const changed = pendingInteractions.delete(sessionId) || clearedKnownEmpty;
   if (changed) bumpHomeStatusVersion();
   return changed;
 }
@@ -4897,6 +4903,9 @@ export const remoteSessionStore = {
         { ...shard.sessions[idx], ...patch } as RemoteSession,
         shard.sessions[idx],
       );
+      if (patched.orcaHasPendingQuestion === true && shard.sessions[idx].orcaHasPendingQuestion !== true
+        && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+        && knownEmptyPendingInteractions.delete(sessionId)) bumpHomeStatusVersion();
       if (remoteSessionEqual(shard.sessions[idx], patched)) return;
       const nextShard = shard.sessions.slice();
       nextShard[idx] = patched;
@@ -5597,7 +5606,10 @@ export const remoteSessionStore = {
     pendingInteractionsAuthoritative.add(sessionId);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     if (deepValueEqual(pendingInteractions.get(sessionId) ?? emptyPendingInteractions, next)) {
-      if (streamingChanged || authorityChanged || homeStatusNotifyPending) emit();
+      const learnedEmpty = next.length === 0 && !knownEmptyPendingInteractions.has(sessionId);
+      if (learnedEmpty) knownEmptyPendingInteractions.add(sessionId);
+      if (authorityChanged || learnedEmpty) bumpHomeStatusVersion();
+      if (streamingChanged || homeStatusNotifyPending) emit();
       return;
     }
     setPendingInteractionState(sessionId, next);
@@ -6316,7 +6328,13 @@ export const remoteSessionStore = {
     const compactDetail = typeof payload.compactDetail === 'string' ? payload.compactDetail : '';
     const rawCompletionToken = readString(payload, 'completionToken');
     const completionToken = rawCompletionToken && rawCompletionToken.length <= 128 ? rawCompletionToken : undefined;
-    let changed = false;
+    const interactionKind = readString(payload, 'interactionKind') ?? undefined;
+    const previous = sessionLiveActivity.get(sessionId);
+    let changed = (phase !== 'needs-interaction' || previous?.phase !== 'needs-interaction'
+      || previous.interactionKind !== interactionKind)
+      && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+      && knownEmptyPendingInteractions.delete(sessionId);
+    if (changed) bumpHomeStatusVersion();
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
       const next: RemoteSessionLiveActivity = {
@@ -6325,7 +6343,7 @@ export const remoteSessionStore = {
         phase,
         compactDetail,
         workingPhase: readString(payload, 'workingPhase') ?? undefined,
-        interactionKind: readString(payload, 'interactionKind') ?? undefined,
+        interactionKind,
         attention: payload.attention === true,
       };
       changed = writeSessionLiveActivity(sessionId, next) || changed;
@@ -6347,7 +6365,7 @@ export const remoteSessionStore = {
         sessionId,
         phase,
         compactDetail,
-        interactionKind: readString(payload, 'interactionKind') ?? undefined,
+        interactionKind,
         attention: payload.attention === true,
         turnInboxPolicy,
       };
@@ -6841,6 +6859,7 @@ export const remoteSessionStore = {
     }
     pendingInteractionReads.clear();
     pendingInteractionsAuthoritative.clear();
+    knownEmptyPendingInteractions.clear();
     inFlightInteractionResolves.clear();
     confirmedInteractionDismissals.clear();
     optimisticInteractionMessageRollbacks.clear();
@@ -6958,6 +6977,20 @@ export const remoteSessionStore = {
 
   getPluginSessionOnDevice(deviceId: string, sessionId: string): RemoteSession | undefined {
     return shards.get(deviceId)?.sessions.find(session => session.id === sessionId && session.source === 'plugin-page');
+  },
+
+  getDeviceSessions(deviceId: string): readonly RemoteSession[] {
+    const direct = shards.get(deviceId);
+    const { identity } = sessionDeviceIdentity();
+    if (!identity) return direct?.sessions ?? [];
+    const sessions = new Map((direct?.sessions ?? []).map(row => [row.id, row]));
+    for (const shard of shards.values()) {
+      if (shard === direct || resolveCanonicalDeviceId(shard.deviceId, shard.deviceName, identity) !== deviceId) continue;
+      for (const row of shard.sessions) {
+        if (!sessions.has(row.id)) sessions.set(row.id, row);
+      }
+    }
+    return [...sessions.values()];
   },
 
   getVisibleSessions(): RemoteSession[] {
@@ -7135,6 +7168,11 @@ export const remoteSessionStore = {
     clearAskUserDraft(requestId);
     this.dismissInteraction(sessionId, requestId);
     this.releaseProtectedQuestion(sessionId, requestId);
+  },
+
+  hasKnownPendingInteractions(sessionId: string, deviceId?: string): boolean {
+    return sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
+      && ((pendingInteractions.get(sessionId)?.length ?? 0) > 0 || knownEmptyPendingInteractions.has(sessionId));
   },
 
   getVisiblePendingInteractions(sessionId: string): PendingInteraction[] {
@@ -7856,6 +7894,7 @@ function workspaceSessionsEqual(a: readonly RemoteSession[], b: readonly RemoteS
       || left.status !== right.status
       || left.workspaceKind !== right.workspaceKind
       || left.orcaRole !== right.orcaRole
+      || left.orcaRemoteLead !== right.orcaRemoteLead
       || left.projectDir !== right.projectDir
       || left.workingDir !== right.workingDir
       || left.remoteHostId !== right.remoteHostId
@@ -7885,7 +7924,7 @@ export function useRemoteDeviceWorkspaceSessions(deviceId: string): readonly Rem
         && !session.cacheSeeded
         && session.status !== 'deleted'
         && session.workspaceKind === 'project'
-        && session.orcaRole !== 'worker'
+        && isTaskListSession(session)
       ) {
         filtered.push(session);
       }

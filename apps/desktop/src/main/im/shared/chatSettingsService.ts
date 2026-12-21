@@ -260,13 +260,14 @@ export async function saveImChatSettings(
     throw new ImChatSettingsError('not-configured');
   }
   if (companionUpdate.permissionMode !== undefined || companionUpdate.members !== undefined) {
-    writeImChatSettings(channel, companionBotId, chatId, companionUpdate, name);
+    writeImChatSettings(channel, companionBotId, chatId, companionUpdate, name, undefined, beforeWrite);
   }
-  if (platformMembers && !platformMembers.set(chatId, patch.members!, name)) {
-    throw new Error('IM_CHAT_MEMBERS_NOT_SAVED');
+  if (platformMembers) {
+    beforeWrite();
+    if (!platformMembers.set(chatId, patch.members!, name)) throw new Error('IM_CHAT_MEMBERS_NOT_SAVED');
   }
   const saved = Object.keys(update).length
-    ? writeImChatSettings(channel, botId, chatId, update, name)
+    ? writeImChatSettings(channel, botId, chatId, update, name, undefined, beforeWrite)
     : readImChatSettings(channel, botId, chatId);
   if (patch.members !== undefined) resetImChatMemberStreak(channel, memberBotId, chatId);
   const configs = await projectConfigs(projects, new Set(saved?.projectDir ? [saved.projectDir] : []));
@@ -286,7 +287,7 @@ export async function resumeImChatMembers(
   if (!botId) throw new ImChatSettingsError('not-configured');
   beforeWrite();
   const memberBotId = imChatMemberSettingsBotId(channel, botId);
-  const memberSettings = writeImChatSettings(channel, memberBotId, chatId, { membersPaused: false }, name);
+  const memberSettings = writeImChatSettings(channel, memberBotId, chatId, { membersPaused: false }, name, undefined, beforeWrite);
   const saved = memberBotId === botId ? memberSettings : readImChatSettings(channel, botId, chatId);
   resetImChatMemberStreak(channel, memberBotId, chatId);
   const projects = await projectOptions();

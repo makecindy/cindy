@@ -25,7 +25,7 @@ import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
 import { Companions, resolveCompanion } from './companions';
 import { HomeDevices } from './homeDevices';
-import { readHomeDisplay, homeTask, cachedHomeTitle } from './homeList';
+import { readHomeDisplay, homeTask, cachedHomeTitle, isHomeTaskListSession } from './homeList';
 import { modelBrand, providerBrand } from './modelBrand';
 import { mergeRetainedCatalog, missingPickerChannel, modelControls, modelParameters, needsRetainedModel, orderProviderCatalog, retainedRoute, selectedModel } from './modelPicker';
 import { buildFavoriteMutation, buildUnifiedPickerCatalog, computeModelWarning, formatContextWindow, MODEL_GROUPS_FILTER_ID, normalizeFavorites, normalizeModelGroups, normalizePluginEngines, providerDisplayTitle, providerSectionTitle, safeParseFavorites } from './unifiedModelPicker';
@@ -137,7 +137,7 @@ export class Workspace {
       if (this.state.manualUnsyncedHosts?.length) patch.manualUnsyncedHosts = this.state.manualUnsyncedHosts.filter(id => allowed.has(id));
       for (const host of devices) {
         if (!owner || this.home.peers.get(host.id)?.loaded) continue;
-        Promise.all([this.cache.read([owner, host.id, '', 'tasks']), this.cache.draftTasks?.(owner, host.id)])
+        Promise.all([this.cache.read([owner, host.id, '', 'tasks-v2']), this.cache.draftTasks?.(owner, host.id)])
           .then(([rows, drafts]) => {
             if (!rows || this.session?.id !== owner || this.state.devices !== devices) return;
             const peer = this.home.peers.get(host.id);
@@ -146,7 +146,7 @@ export class Workspace {
               if (!cached.some(row => !peer.fetched.has(row.status === 'archived' ? 'archived' : 'active') && !peer.rows.has(row.id))) return;
               const merged = this.home.mergeCached(peer, cached);
               this.putHomeRows(host.id, merged);
-              return this.cache.write([owner, host.id, '', 'tasks'], merged);
+              return this.cache.write([owner, host.id, '', 'tasks-v2'], merged);
             }
             this.putHomeRows(host.id, cached);
           }).catch(() => {});
@@ -398,9 +398,13 @@ export class Workspace {
     const homeIndex = [...(this.state.homeIndex || []).filter(row => row.host !== host), ...tasks.map(row => ({ ...row, host }))];
     this.show(host === this.state.device ? { tasks, homeIndex } : { homeIndex });
   }
+  historicalWorkerRows(status, query, scope) {
+    return this.home?.historicalWorkerRows(status, query, scope) ?? [];
+  }
   setHomeScope(id) {
     if (!this.home || this.home.scope === id) return;
     this.home.scope = id;
+    this.home.refreshRemoteWorkersForLeadDevice();
     this.show({});
     if (this.directoryReady) this.home.sync();
   }
@@ -664,6 +668,7 @@ export class Workspace {
     const homeDisplay = readHomeDisplay(serialized);
     this.homePreferences.putSync(owner + '/list-display', JSON.stringify(homeDisplay));
     this.show({ homeDisplay });
+    this.home?.refreshRemoteWorkersForLeadDevice();
     this.homePreferences.flush().catch(e => { if (this.session?.id === owner) this.report(e); });
   }
   setCompanionDisplay(key, value) {
@@ -842,8 +847,10 @@ export class Workspace {
       this.peerRecovery.cancel(id);
       if (this.home.peers.has(id) || id === this.state.device && this.state.linked) this.peerClosed(id, 'offline');
     }
-    if (Boolean(device.offline) !== offline) this.show({ devices: sortHomeDevices(this.state.devices.map(row => row.id === id ? { ...row, offline } : row)) });
-    else this.show({ connectionSignal: true });
+    if (Boolean(device.offline) !== offline) {
+      this.show({ devices: sortHomeDevices(this.state.devices.map(row => row.id === id ? { ...row, offline } : row)) });
+      if (!online) this.home.refreshRemoteWorkersForLeadDevice(id);
+    } else this.show({ connectionSignal: true });
     if (online && !this.home.peers.get(id)?.loaded) this.requestPeerRecovery(id);
   }
   cancelDiscovery() {
@@ -1059,10 +1066,10 @@ export class Workspace {
   }
   async listTasks(version, limit) {
     const rows = await this.invoke('local-db:sessions:list', [limit, 'all'], version);
-    const tasks = rows.filter(row => row?.id && row.status !== 'deleted' && !row.hiddenAt && row.orcaRole !== 'worker' && row.source !== 'side-chat' && !(row.source === 'bot' && !isTeammateTask(row)) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(row.source))).map(row => homeTask(row));
+    const tasks = rows.filter(row => row?.id && row.status !== 'deleted' && !row.hiddenAt && isHomeTaskListSession(row) && row.source !== 'side-chat' && !(row.source === 'bot' && !isTeammateTask(row)) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(row.source))).map(row => homeTask(row));
     this.limit = limit;
     this.show({ tasks, moreTasks: rows.length >= limit && limit < 1000 });
-    await this.cache.write(this.key('tasks', this.state.device, ''), tasks);
+    await this.cache.write(this.key('tasks-v2', this.state.device, ''), tasks);
   }
   async more() {
     if (!this.home && this.state.moreTasks && this.state.linked) await this.listTasks(this.version, Math.min(1000, this.limit + 40));
@@ -1077,7 +1084,7 @@ export class Workspace {
     this.guard(version);
     if (this.home && this.directoryReady) this.home.sync();
     if (this.available(id)) return this.connectDevice(id, version);
-    const [tasks, drafts] = await Promise.all([this.cache.read(this.key('tasks')), this.home && this.cache.draftTasks?.(this.session.id, id)]);
+    const [tasks, drafts] = await Promise.all([this.cache.read(this.key('tasks-v2')), this.home && this.cache.draftTasks?.(this.session.id, id)]);
     if (version === this.version) this.show({ tasks: (tasks || []).map(row => drafts ? { ...row, localDraft: drafts.has(row.id) } : row) });
   }
   async reconnect() {
@@ -1551,7 +1558,7 @@ export class Workspace {
         this.home?.metadata(this.state.device, id, { status: 'deleted' });
         const tasks = this.state.tasks.filter(r => r.id !== id);
         this.show({ ...taskView, tasks, error: '任务已不可访问' });
-        await Promise.all([...keys.map(key => this.cache.write(key, null)), this.cache.write(this.key('tasks'), tasks)]);
+        await Promise.all([...keys.map(key => this.cache.write(key, null)), this.cache.write(this.key('tasks-v2'), tasks)]);
       }
       throw error;
     }
@@ -1938,7 +1945,7 @@ export class Workspace {
     this.home?.metadata(this.state.device, task, { title: row.title });
     const tasks = this.state.tasks.map(item => item.id === task ? { ...item, title: row.title } : item);
     this.show({ tasks });
-    await this.cache.write(this.key('tasks', this.state.device, ''), tasks);
+    await this.cache.write(this.key('tasks-v2', this.state.device, ''), tasks);
   }
   async changeHomeTask(host, id, action, title, confirmArchive) {
     const onTask = this.state.task && this.state.task === id && this.state.device === host && this.state.taskTools;
@@ -1994,11 +2001,15 @@ export class Workspace {
     await this.applyHomeMetadata(host, { ...current, ...confirmed });
   }
   async applyHomeMetadata(host, row) {
-    if (row.status === 'deleted') {
+    const peer = this.home?.peers.get(host);
+    const hidden = row.status === 'deleted'
+      || (peer ? this.home.isHiddenRow(peer, { ...peer.rows.get(row.id), ...row }) : !isHomeTaskListSession(row));
+    if (hidden) {
       this.home?.metadata(host, row.id, row);
       const tasks = this.state.tasks.filter(item => item.id !== row.id);
+      const cached = peer ? this.home.cacheableRows(peer, tasks) : tasks;
       this.show({ tasks, homeIndex: (this.state.homeIndex || []).filter(item => !(item.host === host && item.id === row.id)) });
-      await this.cache.write(this.key('tasks', host, ''), tasks);
+      await this.cache.write(this.key('tasks-v2', host, ''), cached);
       return;
     }
     const mapped = homeTask(row);
@@ -2010,9 +2021,10 @@ export class Workspace {
     this.home?.metadata(host, row.id, row);
     const tasks = this.state.tasks.map(item => item.id === row.id ? { ...item, ...metadata } : item);
     if (!tasks.some(item => item.id === row.id)) tasks.push(mapped);
+    const cached = peer ? this.home.cacheableRows(peer, tasks) : tasks;
     this.show({ tasks, homeIndex: [...(this.state.homeIndex || []).filter(item => item.host !== host),
       ...tasks.map(item => ({ ...item, host }))] });
-    await this.cache.write(this.key('tasks', host, ''), tasks);
+    await this.cache.write(this.key('tasks-v2', host, ''), cached);
   }
   async engines() {
     const list = await this.invoke('maker:list-available-agents', [], this.version);
@@ -2990,7 +3002,7 @@ export class Workspace {
     this.home?.metadata(this.state.device, intent.id, createdRow);
     const tasks = [homeTask(createdRow), ...this.state.tasks.filter(t => t.id !== intent.id)];
     this.show({ tasks });
-    await this.cache.write(this.key('tasks'), tasks);
+    await this.cache.write(this.key('tasks-v2'), tasks);
     this.guard(version);
     await this.openTask(intent.id);
     const opened = this.version;
@@ -3318,7 +3330,7 @@ export class Workspace {
     if (this.state.task === row.id) { await this.history(before); return; }
     if (this.state.task) await this.back();
     this.home?.metadata(target.host, row.id, row);
-    if (!this.state.tasks.some(r => r.id === row.id)) this.show({ tasks: [homeTask(row), ...this.state.tasks] });
+    if (isHomeTaskListSession(row) && !this.state.tasks.some(r => r.id === row.id)) this.show({ tasks: [homeTask(row), ...this.state.tasks] });
     await this.openTask(row.id);
   }
   background() {

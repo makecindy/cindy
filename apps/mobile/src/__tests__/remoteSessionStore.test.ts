@@ -4919,6 +4919,7 @@ describe('remoteSessionStore', () => {
   });
 
   it('applies realtime message and interaction pushes', () => {
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'dev-1')).toBe(false);
     remoteSessionStore.applyRemotePush('dev-1', 'local-db:messages:created', {
       sessionId: 's1',
       message: message('m1', 's1'),
@@ -4937,6 +4938,8 @@ describe('remoteSessionStore', () => {
     });
 
     expect(remoteSessionStore.getPendingInteractions('s1')).toHaveLength(0);
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'dev-1')).toBe(true);
+    expect(remoteSessionStore.hasKnownPendingInteractions('s1', 'other-device')).toBe(false);
   });
 
   it('reconciles untouched requests while preserving a push and a dismissal not yet in the store', async () => {
@@ -8780,4 +8783,22 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       off();
     }
   });
+});
+
+it('keeps the raw remote Worker and invalidates list membership when the binding is cleared', () => {
+  remoteSessionStore.clear();
+  try {
+    const row = {
+      ...session('entity'), orcaRole: null,
+      orcaRemoteLead: { leadDeviceId: 'a', leadDeviceName: 'A', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    };
+    remoteSessionStore.setDeviceSessions('exec', 'Execution', [row]);
+    expect(remoteSessionStore.getDeviceSessions('exec')[0].orcaRemoteLead).toEqual(row.orcaRemoteLead);
+    const epoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch('exec');
+    remoteSessionStore.applySessionPatch('exec', row.id, { orcaRemoteLead: null });
+    expect(remoteSessionStore.captureDeviceSessionListMembershipEpoch('exec')).toBeGreaterThan(epoch);
+    expect(remoteSessionStore.getDeviceSessions('exec')[0].orcaRemoteLead).toBeNull();
+  } finally {
+    remoteSessionStore.clear();
+  }
 });

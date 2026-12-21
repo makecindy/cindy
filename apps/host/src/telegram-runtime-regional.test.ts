@@ -17,6 +17,8 @@ import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostTelegramRuntime, regionalInboundFiles } from './telegram-runtime.js';
 import { createHostDiscord } from './discord.js';
 import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
+import { imChatSource } from '../../desktop/src/main/im/shared/chatSources.js';
+import { registerHostImChatSource } from './agent/imChatSettingsCore.js';
 
 test('regional attachment revocation before creation or the first write leaves no data', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'regional-staging-'));
@@ -303,4 +305,64 @@ test('a regional check that retires during the Discord handshake refuses the res
   await closed();
   assert.equal(im().getStatus().kind, 'idle');
   assert.throws(() => personal.identity(), /retired/);
+});
+
+test('the personal runtime registers its chat sources while it holds the owner and withdraws them by reference', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'personal-chat-sources-'));
+  const ownerId = 'chat-source-fixture';
+  configureHostOwner({ userDataDir: profile, ownerId });
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  setCurrentDbClient(client, ownerId);
+  const owner = getCurrentDbClientSnapshot()!;
+  let current = true;
+  const runtime = await createHostTelegramRuntime({
+    profileDir: profile, ownerId, ownerRoot: ownerScopedPath(profile, ownerId), owner,
+    credentials: await createCredentialStore({ userDataDir: profile, codec: {
+      encrypt() { throw Error('unexpected credential write'); }, decrypt() { throw Error('unexpected credential read'); },
+    } }),
+    isCurrent: () => current && getCurrentDbClientSnapshot() === owner, assertWritable() {},
+    input: { canSettleTurnControls: () => true, profileHoldGeneration: () => 0 },
+    selection: { imSessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} } },
+    maker: {}, autoReview: { oneShot: {} }, listProviders: async () => [], readGatewayKey: () => 'test-key',
+    pendingHandoff: {}, interactions: {}, publish() {}, sessionCreated() {},
+  } as unknown as Parameters<typeof createHostTelegramRuntime>[0]);
+  t.after(async () => {
+    await runtime.close();
+    clearCurrentDbClient(client);
+    await client.dispose();
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const channels = ['telegram', 'feishu', 'discord'] as const;
+  for (const channel of channels) assert.equal(imChatSource(channel), null);
+  await runtime.start();
+  const first = channels.map(channel => imChatSource(channel)!);
+  for (const source of first) {
+    assert.ok(source);
+    assert.equal(source.botId(), null);
+    assert.equal(source.connected(), false);
+  }
+  assert.deepEqual(await first[0].known!('987654'), []);
+  assert.equal(first[0].members!.get('-100123'), false);
+  current = false;
+  for (const source of first) assert.throws(() => source.botId(), /Account changed/);
+  current = true;
+  await runtime.pause();
+  for (const channel of channels) assert.equal(imChatSource(channel), null);
+  for (const source of first) assert.throws(() => source.botId(), /retired/);
+  await runtime.start();
+  const second = channels.map(channel => imChatSource(channel)!);
+  for (const [index, source] of second.entries()) assert.ok(source && source !== first[index]);
+  const stale = registerHostImChatSource('telegram', { botId: () => 'stale', connected: () => false }, () => {});
+  const newer = { botId: () => 'newer', connected: () => false };
+  const releaseNewer = registerHostImChatSource('telegram', newer, () => {});
+  stale();
+  assert.equal(imChatSource('telegram'), newer);
+  releaseNewer();
+  assert.equal(imChatSource('telegram'), null);
+  assert.equal(imChatSource('feishu'), second[1]);
+  await runtime.close();
+  for (const channel of channels) assert.equal(imChatSource(channel), null);
 });
