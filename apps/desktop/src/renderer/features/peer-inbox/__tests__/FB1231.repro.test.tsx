@@ -276,6 +276,61 @@ it.each([false, true])('retries a failed thread load once on the next snapshot (
   expect(calls).toBe(afterRecovery);
 });
 
+it('refreshes once after same-thread changes arrive while the initial load is in flight', async () => {
+  const resolvers: Array<(result: { ok: true; data: PeerInboxThread }) => void> = [];
+  const request = vi.fn(
+    () => new Promise<{ ok: true; data: PeerInboxThread }>((resolve) => { resolvers.push(resolve); }),
+  );
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: request });
+
+  const view = render(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+  const reply = msg('m2', peer, '2', { text: 'pending-reply' });
+  currentSnapshot = { ...currentSnapshot, messages: [...currentSnapshot.messages, reply] };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+
+  const recalled = msg('m1', peer, '1', { recalled: true, text: null });
+  currentSnapshot = { ...currentSnapshot, messages: [recalled, reply] };
+  view.rerender(
+    <MemoryRouter initialEntries={['/messages']}>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+  expect(request).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    resolvers[0]({
+      ok: true,
+      data: {
+        messages: [msg('m1', peer, '1')],
+        people: { [peer]: { id: peer, name: 'Thread Peer' } },
+      },
+    });
+  });
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+  await act(async () => {
+    resolvers[1]({
+      ok: true,
+      data: {
+        messages: [recalled, reply],
+        people: { [peer]: { id: peer, name: 'Thread Peer' } },
+      },
+    });
+  });
+  await waitFor(() => expect(screen.getAllByText('pending-reply')).toHaveLength(2));
+  expect(screen.getByText('peerInbox.detail.recalled')).toBeTruthy();
+});
+
 it('drops a late thread response after the data owner changes', async () => {
   let resolveThread!: (result: { ok: true; data: PeerInboxThread }) => void;
   const request = vi.fn(

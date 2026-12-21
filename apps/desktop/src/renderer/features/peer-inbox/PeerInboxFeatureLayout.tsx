@@ -275,11 +275,14 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
   const currentMessage = useRef(message);
   currentMessage.current = message;
   const snapshotKey = peerInboxThreadSnapshotKey(snapshot, message.threadId);
+  const latestSnapshotKey = useRef(snapshotKey);
+  latestSnapshotKey.current = snapshotKey;
   const mounted = useRef(true);
   const inFlightOwnerKey = useRef<string | null>(null);
   const failed = useRef(false);
   const lastSnapshot = useRef(snapshot);
   const lastOwnerKey = useRef(ownerKey);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   const load = useCallback(() => {
     if (inFlightOwnerKey.current === ownerKey) return;
@@ -290,6 +293,7 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
     inFlightOwnerKey.current = ownerKey;
     failed.current = false;
     const requestOwner = getDataOwnerGeneration();
+    const requestSnapshotKey = latestSnapshotKey.current;
     void window.electronAPI.getPeerInboxThread(threadId)
       .then((result) => {
         if (!mounted.current || getDataOwnerGeneration() !== requestOwner) return;
@@ -307,6 +311,13 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
       })
       .finally(() => {
         if (inFlightOwnerKey.current === ownerKey) inFlightOwnerKey.current = null;
+        if (
+          mounted.current
+          && getDataOwnerGeneration() === requestOwner
+          && latestSnapshotKey.current !== requestSnapshotKey
+        ) {
+          setRefreshTick((value) => value + 1);
+        }
       });
   }, [ownerKey, threadId]);
 
@@ -316,9 +327,12 @@ function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): Peer
     const changed = lastSnapshot.current !== snapshot;
     lastSnapshot.current = snapshot;
     if (changed && failed.current) load();
-  }, [load, snapshot]);
+  }, [load, snapshot, refreshTick]);
 
   useEffect(() => { load(); }, [load, snapshotKey]);
+  useEffect(() => {
+    if (refreshTick > 0) load();
+  }, [load, refreshTick]);
 
   if (!thread.messages.some(item => item.id === message.id)) return { messages: [message], people: thread.people };
   const recalled = new Map(snapshot.messages.filter(item => item.threadId === message.threadId && item.recalled)
