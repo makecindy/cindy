@@ -696,14 +696,17 @@ export class PrivacyScreen {
     const url = pageUrl(html);
     const targets = this.windows.filter((window) => !window.isDestroyed());
     for (const window of targets) this.driftCssKeys.delete(window);
-    await Promise.all(targets.map((window) => window.loadURL(url)));
-    if (
-      generation === this.generation &&
-      driftGeneration === this.driftGeneration &&
-      this.shown &&
-      !this.disconnecting
-    ) {
-      this.scheduleDrift(generation);
+    try {
+      await Promise.all(targets.map((window) => window.loadURL(url)));
+    } finally {
+      if (
+        generation === this.generation &&
+        driftGeneration === this.driftGeneration &&
+        this.shown &&
+        !this.disconnecting
+      ) {
+        this.scheduleDrift(generation);
+      }
     }
   }
 

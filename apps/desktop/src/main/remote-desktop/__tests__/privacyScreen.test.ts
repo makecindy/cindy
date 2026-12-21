@@ -1483,3 +1483,28 @@ it('steps privacy mask drift from main process every interval, removes previous 
     vi.useRealTimers();
   }
 });
+
+it('resumes drift on all displays after one mask fails to reload on wake and recovers', async () => {
+  usePlatform('darwin');
+  vi.useFakeTimers();
+  const f = fixture();
+  try {
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 1280, height: 800 } });
+    await f.masks.set(true, () => true);
+    const [first, second] = state.windows;
+    const reload = vi.spyOn(second, 'loadURL').mockRejectedValueOnce(new Error('ERR_FAILED'));
+
+    f.masks.wake();
+    second.webContents.emit('render-process-gone');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(second.destroyed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(PRIVACY_SCREEN_DRIFT_INTERVAL_MS);
+    expect(first.webContents.insertCSS).toHaveBeenCalledExactlyOnceWith(privacyScreenDriftCss(1));
+    expect(second.webContents.insertCSS).toHaveBeenCalledExactlyOnceWith(privacyScreenDriftCss(1));
+  } finally {
+    f.masks.stop();
+    vi.useRealTimers();
+  }
+});
