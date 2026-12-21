@@ -11,6 +11,7 @@ import { MarkdownFileReader } from '@/session/MarkdownFileReader';
 const state = vi.hoisted(() => ({
   web: {} as Record<string, (event?: unknown) => void>,
   platform: { OS: 'ios' },
+  colors: { surface: '#fff', textPrimary: '#111' },
   html: '',
   size: 4,
   read: vi.fn(),
@@ -34,7 +35,7 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 vi.mock('@/theme', () => ({
-  useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}), textStyles: {}, lineHeight: {}, spacing: {}, typeScale: {},
+  useTheme: () => ({ colors: state.colors }), useThemedStyles: () => ({}), textStyles: {}, lineHeight: {}, spacing: {}, typeScale: {},
 }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>, TextInput: () => <input />,
@@ -64,6 +65,7 @@ beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); });
 afterEach(() => {
   cleanup();
   state.platform.OS = 'ios';
+  state.colors = { surface: '#fff', textPrimary: '#111' };
   state.size = 4;
   state.read.mockReset();
   state.inject.mockReset();
@@ -221,4 +223,32 @@ it.each(['pdf', 'glb'])('keeps the Android %s limit and discards a pending read 
   view.unmount();
   await act(async () => finish('AQIDBA=='));
   expect(state.inject).not.toHaveBeenCalled();
+});
+
+it.each(['pdf', 'model'])('isolates queued Android %s chunk requests across a theme change', async kind => {
+  state.platform.OS = 'android';
+  const uri = 'file:///cache/document';
+  const preview = () => kind === 'pdf'
+    ? <PdfDocumentPreview uri={uri} />
+    : <ModelDocumentPreview uri={uri} name="test.glb" />;
+  const view = render(preview());
+  await act(async () => {});
+  const oldView = view.getByTestId('web');
+  const oldMessage = state.web.onMessage;
+  const oldHtml = state.html;
+
+  state.colors = { surface: '#111', textPrimary: '#fff' };
+  view.rerender(preview());
+  expect(state.html).not.toBe(oldHtml);
+  expect(oldView.isConnected).toBe(false);
+
+  const request = { nativeEvent: { data: 'document-chunk:0' } };
+  await act(async () => oldMessage(request));
+  expect(state.read).not.toHaveBeenCalled();
+
+  state.read.mockResolvedValueOnce('AQIDBA==');
+  await act(async () => state.web.onMessage(request));
+  expect(state.read).toHaveBeenCalledExactlyOnceWith(uri, { encoding: 'base64', position: 0, length: 4 });
+  expect(state.inject).toHaveBeenCalledExactlyOnceWith('window.__cindyDocumentChunk?.(0,"AQIDBA==");true;');
+  expect(view.queryByText('files.preview.readFailed')).toBeNull();
 });

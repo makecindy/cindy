@@ -77,7 +77,10 @@ window.__cindyModelReset=()=>{model.cameraOrbit='0deg 75deg auto';model.cameraTa
 ${load}
 </script></body></html>`;
   }, [data, modelJs, name, colors.surface]);
-  const renderer = useDocumentPreviewTransfer(data, html, web, uri, retry);
+  const webViewKey = Platform.OS === "android"
+    ? JSON.stringify([uri, retry, name, colors.surface])
+    : `${uri}:${retry}`;
+  const renderer = useDocumentPreviewTransfer(data, html, web, webViewKey);
   const fail = () => {
     if (!renderer.finish()) return;
     setFailed(true);
@@ -87,7 +90,7 @@ ${load}
     <View style={{ flex: 1, backgroundColor: colors.surface }}>
       {html && !failed ? (
         <WebView
-          key={`${uri}:${retry}`}
+          key={webViewKey}
           ref={web}
           source={{ html }}
           originWhitelist={["about:*"]}

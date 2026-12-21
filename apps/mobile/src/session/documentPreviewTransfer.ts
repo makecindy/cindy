@@ -29,12 +29,11 @@ export function useDocumentPreviewTransfer(
   data: DocumentPreviewData | null,
   html: string | null,
   web: RefObject<WebView | null>,
-  uri: string,
-  retry: number,
+  webViewKey: string,
 ) {
   const transfer = useMemo(
     () => ({ pending: false, position: 0 }),
-    [uri, retry, data, html],
+    [webViewKey, data, html],
   );
   const renderer = useWebViewLifetime(transfer);
 

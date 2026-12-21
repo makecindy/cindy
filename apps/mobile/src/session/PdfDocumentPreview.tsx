@@ -108,7 +108,10 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
       previewData && pdfRuntime ? buildPdfWebViewHtml(previewData, colors, pdfRuntime) : null,
     [previewData, pdfRuntime, colors.surface, colors.textPrimary],
   );
-  const renderer = useDocumentPreviewTransfer(previewData, html, web, uri, retry);
+  const webViewKey = Platform.OS === "android"
+    ? JSON.stringify([uri, retry, colors.surface, colors.textPrimary])
+    : `${uri}:${retry}`;
+  const renderer = useDocumentPreviewTransfer(previewData, html, web, webViewKey);
   const fail = () => {
     if (!renderer.finish()) return;
     setFailure(true);
@@ -158,7 +161,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
         </View>
       ) : html ? (
         <WebView
-          key={`${uri}:${retry}`}
+          key={webViewKey}
           ref={web}
           source={{ html }}
           originWhitelist={["about:*"]}
