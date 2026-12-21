@@ -20938,10 +20938,10 @@
       "savedModel": {
         "loading": "方連所擇模型…",
         "checkFailed": "未能察所擇模型",
-        "engine": "所擇引擎不可用，請為此務另擇模型",
-        "source": "所擇來源不可用，請為此務另擇模型",
-        "model": "所擇模型不可用，請為此務另擇模型",
-        "thisTaskOnly": "所擇模型僅用於此務"
+        "engine": "所擇引擎不可用，請另擇模型",
+        "source": "所擇來源不可用，請另擇模型",
+        "model": "所擇模型不可用，請另擇模型",
+        "recentEffortOnly": "舊思考深度僅用於此務"
       },
       "deviceStillLoading": "遠端裝置猶方載，請稍候",
       "remoteDefaultsLoadFailed": "不能讀遠端裝置之配置。請察連線，Cindy 方再試。",
