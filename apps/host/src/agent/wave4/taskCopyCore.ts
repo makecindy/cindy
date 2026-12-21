@@ -17,7 +17,7 @@ import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
 import { assertUnbound, checkMoveSource, finishPeerMove, moveRevision, readMoveBindings } from './taskMoveCore.js';
-import { assertCopyableSource, assertTextOnly } from './taskSnapshotCore.js';
+import { assertCopyableSource, assertPortableMessages, checkSentImages } from './taskSnapshotCore.js';
 import { openTaskProject } from './taskWorkspaceCore.js';
 import { taskWaitInputs, taskWaitWitness, validTaskWait, type TaskTurns, type Turn } from './taskWaitingCore.js';
 
@@ -249,8 +249,8 @@ export function createTaskCopySource(input: {
           if (prior?.record.move && prior.record.stage === 'complete') throw new Error('MIGRATION_TASK_MOVED');
           if (!link()) throw new Error('MIGRATION_HOST_NOT_READY');
           checkMoveSource(members[0]);
-          openTaskProject(members[0].workingDir, source.profile, false, check);
-          await assertTextOnly(db.client, id, check);
+          openTaskProject(members[0].workingDir, source.profile, true, check);
+          await assertPortableMessages(db.client, id, check);
           if (bindings.length) throw new Error('MIGRATION_TASK_BOUND');
           if (running && !turn) throw new Error('MIGRATION_TASK_RUNNING');
         } catch (error) {
@@ -288,7 +288,9 @@ export function createTaskCopySource(input: {
         await source.drain();
         await settled();
         if (move) {
-          record.peerMove = await moveRevision(db.client, source.profile, member, exact, record.id);
+          record.peerMove = await moveRevision(db.client, source.profile, member, exact, record.id, {
+            capture(proof) { record.peerGit = proof; },
+          });
           await settled();
         }
         const publish = (next: OutgoingCopy) => {
@@ -370,8 +372,8 @@ export function createTaskCopySource(input: {
         if (!turn && source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
         assertCopyableSource(member, source.version);
         if (move) checkMoveSource(member);
-        openTaskProject(member.workingDir, source.profile, false, check);
-        await assertTextOnly(db.client, id, check);
+        openTaskProject(member.workingDir, source.profile, !!move, check);
+        await assertPortableMessages(db.client, id, check);
         if (move) await assertUnbound(db.client, id, check);
         const caps = await remoteCaps(target);
         check();
@@ -491,8 +493,8 @@ export function createTaskCopySource(input: {
             return snapshot(source.device, waiting);
           }
           assertCopyableSource(member, source.version);
-          openTaskProject(member.workingDir, source.profile, false, guard);
-          await assertTextOnly(db.client, id, guard);
+          openTaskProject(member.workingDir, source.profile, true, guard);
+          await assertPortableMessages(db.client, id, guard);
           return transfer({ ...withoutWait(waiting), stage: 'transferring' }, authority, prior.revision, waiting, member);
         });
         input.background.track(resumed);
@@ -554,15 +556,26 @@ export function createTaskCopySource(input: {
               owner, record: pending(), settlement: peer, cancel: action.action === 'cancel', retry: action.action === 'retry',
               signal: grant.signal,
               check: pending, publish, finishMove,
-              beforeResend: expected.move ? async () => {
+              beforeResend: async () => {
                 const member = members[0];
-                if (await moveRevision(db.client, source.profile, member, pending, expected.id) !== expected.peerMove) changed();
-                await recheck();
-                await assertUnbound(db.client, id, pending);
-                checkMoveSource(member);
-                if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
-                guard();
-              } : undefined,
+                const images = await checkSentImages(db.client, id, expected.peerImages, pending);
+                if (expected.move) {
+                  if (await moveRevision(db.client, source.profile, member, pending, expected.id,
+                    expected.peerGit && { sent: expected.peerGit }) !== expected.peerMove) changed();
+                  await recheck();
+                  await assertUnbound(db.client, id, pending);
+                }
+                const resending = () => {
+                  guard();
+                  if (expected.move) {
+                    checkMoveSource(member);
+                    if (source.busy(id)) throw new Error('MIGRATION_TASK_RUNNING');
+                  }
+                  images();
+                };
+                resending();
+                return resending;
+              },
             });
           } catch (error) {
             if (!peerGone(error)) throw error;

@@ -1670,6 +1670,32 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     Object.assign(h.session, { agentDeviceId: 'other-mac' });
     await queue2.accept();
     expect(String(await drifted)).toContain('Scheduled model route changed');
+
+    Object.assign(h.session, { agentDeviceId: 'studio' });
+    const queue3 = createQueueHarness({ busy: true });
+    const { runner: runner3 } = createRunnerHarness(h.session, queue3.deps, {
+      admitPluginEngine,
+      modelGroupStart: {
+        prepare: vi.fn(async () => null),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+        isBound: vi.fn(() => true),
+      },
+    });
+    const smartSwitched = runner3.fire(
+      heartbeatSchedule({ model: undefined, modelAgentKind: undefined, modelGroup: 'src:acp-route' }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue3.enqueueCalls).toHaveLength(1));
+    Object.assign(h.session, { agentDeviceId: 'other-mac' });
+    await queue3.accept();
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {} });
+    expect(await smartSwitched).toMatchObject({ sessionId: SESSION_ID });
+    expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({
+      providerId: 'acp-plugin:agy:agy',
+      agentDeviceId: 'other-mac',
+    }));
   });
 
   it('dispatches a bound switch onto a remote plugin engine with its agentDeviceId intact', async () => {

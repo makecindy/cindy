@@ -30,6 +30,7 @@ import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportT
 import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction } from '../worker/opHandlers/goalEditTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
+import { insertTaskImageRefs } from '../worker/opHandlers/taskImageRefsCore.js';
 import { recordMediaSpend } from '../worker/opHandlers/mediaSpendTx.js';
 import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow } from '../worker/opHandlers/videoSettlementTx.js';
 import { planGatewayVideoSettlementWrite } from '../../usage/gatewayVideoSettlementRecord.js';
@@ -140,6 +141,7 @@ const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runPruneCompanionHotWindow = ${runPruneCompanionHotWindow.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
 const runTaskTagsTransaction = ${runTaskTagsTransaction.toString()};
+const insertTaskImageRefs = ${insertTaskImageRefs.toString()};
 const recordMediaSpend = ${recordMediaSpend.toString()};
 const planGatewayVideoSettlementWrite = ${planGatewayVideoSettlementWrite.toString()};
 const videoSettlementFromRow = ${videoSettlementFromRow.toString()};
@@ -1727,6 +1729,7 @@ function sessionImportShare(readyDb, args) {
     }
     deleteDeletedSessionViewStates(readyDb, replaceSessions.map(session => session.id));
     let count = insertSessionWithMessages(session, messages);
+    if (payload.taskImages !== undefined) insertTaskImageRefs(readyDb, expectString(session.id, 'session.id'), payload.taskImages);
     if (orca) {
       const team = asRecord(orca.team, 'orca.team');
       readyDb.prepare(

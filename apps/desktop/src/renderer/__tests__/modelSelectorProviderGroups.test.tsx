@@ -1147,6 +1147,30 @@ describe('ModelSelector provider groups', () => {
     }
   });
 
+  it('selects the explicit custom source when an organization model has the same ID', async () => {
+    const modelId = 'byok-acme/astra';
+    const model = { id: modelId, name: 'Astra', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' };
+    const connection = { agents: ['claude-code'], routing: { 'claude-code': {} }, connected: true, models: { 'claude-code': [model] } };
+    providersRef.providers = [
+      { ...connection, id: 'custom-acme', name: 'Private connection', source: 'user', auth: { method: 'api-key' } },
+      { ...connection, id: 'byok-acme', name: 'Organization connection', source: 'organization', auth: { method: 'managed' } },
+    ];
+    const onUnifiedSelect = vi.fn();
+    renderSelector({ unifiedPanel: true, modelId, currentProviderId: 'byok-acme', onUnifiedSelect });
+    await openDropdown();
+
+    const popover = screen.getByTestId('model-options-popover');
+    const customSource = popover.querySelector('[data-rail-item="provider:custom-acme"]')!;
+    fireEvent.click(customSource);
+    const customModel = await within(popover).findByRole('option', { name: /Astra/ });
+    expect(customModel.querySelector('[data-byok-group-quota]')).toBeNull();
+    fireEvent.click(customModel);
+    expect(onUnifiedSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: 'custom-acme',
+      modelId,
+    }));
+  });
+
   it('does not render group headings in flat mode (no onProviderChange)', async () => {
     renderSelector({ currentProviderId: undefined, onProviderChange: undefined });
     await openDropdown();

@@ -11953,6 +11953,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       offer,
       t,
       (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+        requireKnownDeviceName: Platform.OS === 'android',
         remoteAgentCatalogs,
         extraCatalogs: switchOfferRemoteCatalogs,
         remotePluginEngines: remotePluginEngines.engines,
