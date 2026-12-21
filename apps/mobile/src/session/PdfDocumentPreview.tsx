@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
@@ -56,11 +56,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     setPreviewData(null);
     setFailure(false);
     setOversize(false);
-    setPassword("");
-    setPasswordNeeded(false);
-    setStatus({ page: 1, pages: 0, zoom: 1 });
-    setMatches(null);
-    setQuery("");
     const releaseRetained = () => {
       const fn = release;
       release = undefined;
@@ -111,6 +106,14 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   const webViewKey = Platform.OS === "android"
     ? JSON.stringify([uri, retry, colors.surface, colors.textPrimary])
     : `${uri}:${retry}`;
+  useLayoutEffect(() => {
+    setPassword("");
+    setPasswordNeeded(false);
+    setStatus({ page: 1, pages: 0, zoom: 1 });
+    setMatches(null);
+    setQuery("");
+    if (Platform.OS === "android") setFind(false);
+  }, [webViewKey]);
   const renderer = useDocumentPreviewTransfer(previewData, html, web, webViewKey);
   const fail = () => {
     if (!renderer.finish()) return;

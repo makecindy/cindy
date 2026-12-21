@@ -43,8 +43,10 @@ vi.mock('@/components/AppText', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('lucide-react-native', () => ({ ChevronLeft: null, ChevronRight: null, Search: null, RotateCcw: null }));
 vi.mock('@/session/PreviewChrome', () => ({
-  PreviewToolbar: () => <span>ready</span>, PreviewIconButton: () => null, PreviewToolLabel: () => null,
-  PreviewGlassGroup: () => <span>ready</span>,
+  PreviewToolbar: ({ children }: { children: ReactNode }) => <div><span>ready</span>{children}</div>,
+  PreviewIconButton: ({ label, onPress }: { label: string; onPress(): void }) => <button onClick={onPress}>{label}</button>,
+  PreviewToolLabel: ({ text }: { text: string }) => <span>{text}</span>,
+  PreviewGlassGroup: ({ children }: { children: ReactNode }) => <div><span>ready</span>{children}</div>,
 }));
 vi.mock('expo-file-system', () => ({ File: class {
   constructor(readonly uri: string) {}
@@ -223,6 +225,84 @@ it.each(['pdf', 'glb'])('keeps the Android %s limit and discards a pending read 
   view.unmount();
   await act(async () => finish('AQIDBA=='));
   expect(state.inject).not.toHaveBeenCalled();
+});
+
+it('clears Android PDF controls until the replacement WebView reports its own page', async () => {
+  state.platform.OS = 'android';
+  const preview = () => <PdfDocumentPreview uri="document" />;
+  const view = render(preview());
+  await act(async () => {});
+  const first = state.web;
+  const status = (page: number) => ({ nativeEvent: { data: JSON.stringify({ type: 'status', page, pages: 3, zoom: 1 }) } });
+  const matches = { nativeEvent: { data: '{"type":"search","matches":1}' } };
+  const find = 'message.attachmentPreview.find';
+  act(() => first.onMessage(status(2)));
+  fireEvent.click(view.getByText(find));
+  act(() => first.onMessage(matches));
+  view.rerender(preview());
+  expect(view.getByText('2 / 3')).toBeTruthy();
+  expect(view.getByText('message.attachmentPreview.matches')).toBeTruthy();
+
+  state.colors = { surface: '#111', textPrimary: '#fff' };
+  view.rerender(preview());
+  expect(view.queryByText('2 / 3')).toBeNull();
+  expect(view.queryByText('message.attachmentPreview.nextPage')).toBeNull();
+  expect(view.queryByText('message.attachmentPreview.matches')).toBeNull();
+  expect(view.queryByRole('textbox')).toBeNull();
+  expect(state.release).not.toHaveBeenCalled();
+  act(() => { first.onMessage(status(2)); first.onMessage(matches); first.onError(); });
+  expect(view.queryByText(find)).toBeNull();
+  act(() => state.web.onMessage(status(1)));
+  expect(view.getByText('1 / 3')).toBeTruthy();
+  fireEvent.click(view.getByText('message.attachmentPreview.nextPage'));
+  expect(state.inject).toHaveBeenCalledWith(expect.stringContaining('"type":"page","value":2'));
+  fireEvent.click(view.getByText(find));
+  expect(view.queryByText('message.attachmentPreview.matches')).toBeNull();
+  act(() => state.web.onMessage(matches));
+  expect(view.getByText('message.attachmentPreview.matches')).toBeTruthy();
+});
+
+it('shows Android model loading across theme changes until the current model is ready', async () => {
+  state.platform.OS = 'android';
+  const preview = () => <ModelDocumentPreview uri="model" name="test.glb" />;
+  const view = render(preview());
+  await act(async () => {});
+  const first = state.web;
+  const ready = { nativeEvent: { data: 'ready' } };
+  const reset = 'message.attachmentPreview.reset';
+  act(() => first.onMessage(ready));
+  view.rerender(preview());
+  expect(view.getByText(reset)).toBeTruthy();
+  const originalColors = state.colors;
+  state.colors = { surface: '#111', textPrimary: '#fff' };
+  view.rerender(preview());
+  expect(view.queryByText(reset)).toBeNull();
+  expect(view.getByTestId('loading')).toBeTruthy();
+  const second = state.web;
+  state.colors = originalColors;
+  view.rerender(preview());
+  act(() => { first.onMessage(ready); second.onMessage(ready); second.onRenderProcessGone(); });
+  expect(view.queryByText(reset)).toBeNull();
+  expect(view.getByTestId('loading')).toBeTruthy();
+  act(() => state.web.onMessage(ready));
+  expect(view.queryByTestId('loading')).toBeNull();
+  fireEvent.click(view.getByText(reset));
+  expect(state.inject).toHaveBeenCalledWith(expect.stringContaining('__cindyModelReset'));
+});
+
+it.each(['pdf', 'model'])('keeps the iOS %s controls when a theme change reuses the WebView', async kind => {
+  const preview = () => kind === 'pdf'
+    ? <PdfDocumentPreview uri="document" />
+    : <ModelDocumentPreview uri="model" name="test.glb" />;
+  const view = render(preview());
+  await act(async () => {});
+  const web = view.getByTestId('web');
+  const data = kind === 'pdf' ? '{"type":"status","page":2,"pages":3,"zoom":1}' : 'ready';
+  act(() => state.web.onMessage({ nativeEvent: { data } }));
+  state.colors = { surface: '#111', textPrimary: '#fff' };
+  view.rerender(preview());
+  expect(view.getByTestId('web')).toBe(web);
+  expect(view.getByText(kind === 'pdf' ? '2 / 3' : 'message.attachmentPreview.reset')).toBeTruthy();
 });
 
 it.each(['pdf', 'model'])('isolates queued Android %s chunk requests across a theme change', async kind => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { File } from "expo-file-system";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
@@ -39,7 +39,6 @@ export function ModelDocumentPreview({
     let canceled = false;
     setData(null);
     setFailed(false);
-    setReady(false);
     void Promise.all([
       Promise.resolve().then(() => {
         return readDocumentPreview(new File(uri), Platform.OS, 50 * 1024 * 1024);
@@ -80,6 +79,9 @@ ${load}
   const webViewKey = Platform.OS === "android"
     ? JSON.stringify([uri, retry, name, colors.surface])
     : `${uri}:${retry}`;
+  useLayoutEffect(() => {
+    setReady(false);
+  }, [webViewKey]);
   const renderer = useDocumentPreviewTransfer(data, html, web, webViewKey);
   const fail = () => {
     if (!renderer.finish()) return;
