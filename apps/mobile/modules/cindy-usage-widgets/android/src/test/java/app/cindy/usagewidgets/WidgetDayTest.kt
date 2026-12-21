@@ -123,6 +123,17 @@ class WidgetDayTest {
     val lone = moved.arranged(emptyList(), listOf(key("new-a", "codex", "alice")))!!.first.snapshotOrNull!!.sources.single()
     assertEquals("Pro", lone.detail?.plan)
 
+    val reused = state(listOf(source("openai", "bob", "codex"), source("g", "Grok", "grok")),
+      listOf(member("openai", "bob", "codex"), member("g", "Grok", "grok")))
+    assertEquals(listOf("m:openai", "m:g"), reused.shown(hidden = listOf(key("openai", "codex", "alice"))))
+    assertEquals(listOf("m:g", "m:openai"), reused.shown(pinned = listOf(key("g", "grok", "Grok"), key("openai", "codex", "alice"))))
+    assertEquals(listOf("m:g"), reused.shown(hidden = listOf(key("openai", "codex", "bob"))))
+    val renamedShare = state(listOf(source("share:one", "New note", "claude"), source("g", "Grok", "grok")),
+      listOf(member("share:one", "New note", "claude"), member("g", "Grok", "grok")))
+    assertEquals(listOf("m:g"), renamedShare.shown(hidden = listOf(key("share:one", "claude", "Old note"))))
+    val renamedRoute = state(flat, listOf(source("r:daily", "Renamed", "route", ""","children":[${member("a", "alice", "codex")}]"""), member("g", "Grok", "grok")))
+    assertEquals(listOf("m:g"), renamedRoute.shown(hidden = listOf(key("r:daily", "route", "Daily"))))
+
     val treeless = state(flat, listOf(source("p:codex", "ChatGPT", "codex", ""","accountCount":2"""), member("g", "Grok", "grok")))
     assertEquals(listOf("a", "b", "g"), treeless.snapshotOrNull!!.pickerSources().map { it.id })
     assertEquals(listOf("p:codex", "m:g"), treeless.shown())
