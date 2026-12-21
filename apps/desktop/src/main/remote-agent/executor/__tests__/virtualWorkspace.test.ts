@@ -1155,6 +1155,16 @@ describe('path projection cost with many aliases', () => {
     expect(many.elapsed).toBeLessThan(400);
   });
 
+  it('reuses prefix patterns across event-loop batches', async () => {
+    const { workspace } = manyAliasWorkspace(5);
+    await tick();
+    const first = measure(() => workspace.mapTextForAgent('line 1 of tool output'));
+    await tick();
+    const second = measure(() => workspace.mapTextForAgent('line 2 of tool output'));
+    expect(first.regexps).toBeGreaterThan(0);
+    expect(second.regexps).toBe(0);
+  });
+
   it('resolves canonical alias targets once per batch instead of once per string', async () => {
     const { workspace } = manyAliasWorkspace();
     const aliases = workspace.agentPathPrefixes().length;
@@ -1168,7 +1178,8 @@ describe('path projection cost with many aliases', () => {
     expect(many.value).toEqual(toolOutputs(500));
     expect(many.realpaths).toBe(few.realpaths);
     expect(many.realpaths).toBeLessThanOrEqual(aliases * 2);
-    expect(many.sorts).toBe(1);
+    expect(few.sorts).toBe(1);
+    expect(many.sorts).toBe(0);
   });
 
   it('projects streamed remote events without per-delta alias work', () => {

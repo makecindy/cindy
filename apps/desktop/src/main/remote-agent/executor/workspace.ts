@@ -152,6 +152,14 @@ interface AliasPrefixes<T extends ExecutorPathAlias> {
   prefixes: Array<{ alias: T; pattern: RegExp }>;
 }
 
+function samePathAliases(left: readonly ExecutorPathAlias[], right: readonly ExecutorPathAlias[]): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((alias, index) => {
+    const other = right[index];
+    return other?.from === alias.from && other.to === alias.to;
+  });
+}
+
 function aliasPrefixes<T extends ExecutorPathAlias>(
   aliases: readonly T[], { escapedSeparators = false }: { escapedSeparators?: boolean } = {},
 ): AliasPrefixes<T> {
@@ -645,6 +653,7 @@ export class ExecutorWorkspace {
     toLocal?: ExecutorPathAlias[];
     prefixes?: readonly string[];
     toAgent?: ExecutorPathAlias[];
+    stableToAgent?: ExecutorPathAlias[];
     preparedProjection?: { canonicalKey: string; projection: ExecutorAgentProjection };
     preparingProjection?: Promise<ExecutorAgentProjection>;
   };
@@ -856,7 +865,11 @@ export class ExecutorWorkspace {
     if (canonical || aliases !== this.aliases) return this.buildAgentAliases(aliases, canonical);
     const derived = this.derivedAliases();
     if (!derived.toAgent) {
-      derived.toAgent = this.buildAgentAliases(aliases, canonical);
+      const built = this.buildAgentAliases(aliases, canonical);
+      derived.stableToAgent = derived.stableToAgent && samePathAliases(derived.stableToAgent, built)
+        ? derived.stableToAgent
+        : built;
+      derived.toAgent = derived.stableToAgent;
       setImmediate(() => { derived.toAgent = undefined; });
     }
     return derived.toAgent;
