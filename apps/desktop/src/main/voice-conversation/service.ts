@@ -1614,7 +1614,7 @@ export class VoiceConversationService {
       ]).then(() => {
         if (!sleeping && isWakeAuthorized && !isWakeAuthorized())
           throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
-        return this.transitionCallSleeping(call);
+        return this.transitionCallSleeping(call, isWakeAuthorized);
       });
       call.sleepTransition = transition;
       const result = await transition;
@@ -1626,7 +1626,10 @@ export class VoiceConversationService {
     }
   }
 
-  private async transitionCallSleeping(call: Call): Promise<{ inputGeneration: number }> {
+  private async transitionCallSleeping(
+    call: Call,
+    isWakeAuthorized?: () => boolean,
+  ): Promise<{ inputGeneration: number }> {
     const sleeping = call.sleepRequested === true;
     if (Boolean(call.sleeping) === sleeping) {
       setVoiceConversationSleeping(call.id, sleeping);
@@ -1688,12 +1691,39 @@ export class VoiceConversationService {
       if (!call.suspendedForDictation) await this.ensureSpeechInput(call);
     }
     if (this.call !== call) throw new Error('call_ended');
+    if (!sleeping && isWakeAuthorized && !isWakeAuthorized()) {
+      await this.resumeSleepAfterRevokedWake(call);
+      throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+    }
     this.deps.log?.info('call resumed from sleep', {
       callId: call.id,
       mode: call.selection.mode ?? 'speech',
       muted: Boolean(call.selection.mode === 'realtime' ? call.realtimeMuted : call.speechMuted),
     });
     return { inputGeneration: call.inputGeneration };
+  }
+
+  private async resumeSleepAfterRevokedWake(call: Call): Promise<void> {
+    if (this.call !== call) return;
+    call.sleeping = true;
+    setVoiceConversationSleeping(call.id, true);
+    call.cancelRealtimeReconnect?.();
+    call.cancelRealtimeReconnect = undefined;
+    call.realtimeReconnecting = false;
+    call.reconnectAudio = undefined;
+    if (call.selection.mode === 'realtime') {
+      const session = call.realtime;
+      const pending = call.pendingRealtime;
+      call.realtime = undefined;
+      call.pendingRealtime = undefined;
+      pending?.stop();
+      session?.stop();
+      call.realtimeStandby = true;
+      await this.stopRealtimeSubtitleSidecar(call);
+    } else {
+      await this.stopInput(call);
+    }
+    ++call.inputGeneration;
   }
 
   canSuspendForDictation(): boolean {

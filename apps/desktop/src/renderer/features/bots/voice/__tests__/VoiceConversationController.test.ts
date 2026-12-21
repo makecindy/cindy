@@ -1596,6 +1596,20 @@ describe('continuous wake dialogue', () => {
     f.controller.end();
   });
 
+  it('closes the hosted call when an automatic start is revoked', async () => {
+    const f = fixture();
+    f.api.start.mockRejectedValueOnce(
+      Object.assign(new Error('[VOICE_WAKE_REVOKED] revoked'), { code: 'VOICE_WAKE_REVOKED' }),
+    );
+
+    await f.controller.start(selection, true, true, 9);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.api.start).toHaveBeenCalledWith(expect.objectContaining({ wakeEpoch: 9 }));
+    expect(f.controller.getSnapshot().phase).toBe('idle');
+    expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    expect(f.microphone.start).not.toHaveBeenCalled();
+  });
+
   it('keeps publishing the sleeping phase until Main confirms the hotword wake', async () => {
     const f = fixture(undefined, true);
     await f.controller.start(realtime);

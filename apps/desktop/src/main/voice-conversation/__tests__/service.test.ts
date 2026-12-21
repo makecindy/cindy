@@ -943,3 +943,27 @@ it('keeps the call asleep when the wake authorization is revoked during the slee
   expect(isVoiceConversationSleeping()).toBe(true);
   await service.end(1);
 });
+
+it('re-sleeps when the wake authorization is revoked while the replacement ASR provider resolves', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  await service.setCallSleeping(1, selection.callId, true);
+  const replacement = { ...provider, start: vi.fn(async () => {}), appendAudio: vi.fn() };
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(replacement);
+      }),
+  );
+  let authorized = true;
+  const waking = service.setCallSleeping(1, selection.callId, false, () => authorized);
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(2));
+  authorized = false;
+  releaseProvider();
+  await expect(waking).rejects.toThrow('VOICE_WAKE_REVOKED');
+
+  expect(isVoiceConversationSleeping()).toBe(true);
+  await vi.waitFor(() => expect(replacement.stop ?? provider.stop).toHaveBeenCalled());
+  await service.end(1);
+});

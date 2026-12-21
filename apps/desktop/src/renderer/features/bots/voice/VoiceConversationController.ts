@@ -934,6 +934,7 @@ export class VoiceConversationController {
         const code = extractIpcError(error)?.code;
         if (code === 'VOICE_WAKE_REVOKED') {
           this.end('user');
+          this.deps.onAutoEnd();
           return;
         }
         if (code === 'VOICE_MODEL_UNAVAILABLE' && localCompanionSpeech) {
