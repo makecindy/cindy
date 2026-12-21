@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { promises as fs, watch, type FSWatcher } from 'node:fs';
-import os from 'node:os';
+import { promises as fs, statSync, watch, type FSWatcher } from 'node:fs';
+import os, { platform } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cachedBotSkillRuntime, disposeBotSkillRuntimeCache, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
@@ -8,6 +8,10 @@ import { projectBotSkillMounts } from '../botSkillRuntimeProjection';
 
 const warn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
+vi.mock('node:os', async importOriginal => {
+  const os = await importOriginal<typeof import('node:os')>();
+  return { ...os, platform: vi.fn(os.platform) };
+});
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
   return { ...fs, watch: vi.fn(fs.watch) };
@@ -17,6 +21,8 @@ let root: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-cache-')); });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.mocked(platform).mockReset();
+  vi.mocked(watch).mockReset();
   await disposeBotSkillRuntimeCache();
   await fs.rm(root, { recursive: true, force: true });
 });
@@ -62,6 +68,73 @@ it('keeps query artifacts separate from runtime mounts and invalidates both on a
   await cachedBotSkillRuntime(root, runtime);
   await cachedBotSkillRuntime(root, query, 'query');
   expect(runtime).toHaveBeenCalledTimes(2); expect(query).toHaveBeenCalledTimes(2);
+});
+
+it.each(['runtime', 'query'] as const)('keeps observing in-place edits after a Skill file is atomically replaced (%s)', async kind => {
+  const shelf = path.join(root, 'skills');
+  const directory = path.join(shelf, 'report');
+  const skill = path.join(directory, 'SKILL.md');
+  const replacement = path.join(directory, '.editor-save');
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(skill, 'Original');
+  const shelfBefore = await fs.stat(shelf, { bigint: true });
+  const watchers = new Map<bigint, EventEmitter>();
+  const notify = (inode: bigint) => watchers.get(inode)?.emit('change', 'change', path.join('report', 'SKILL.md'));
+  const build = vi.fn(async () => projection(await fs.readFile(skill, 'utf8')));
+  const collect = () => cachedBotSkillRuntime(root, build, kind);
+
+  if (kind === 'query') await fs.mkdir(path.join(root, 'disabled-skills'));
+  vi.mocked(platform).mockReturnValue('linux');
+  vi.mocked(watch).mockImplementation((...args: unknown[]) => {
+    const [target, , listener] = args;
+    const watcher = new EventEmitter();
+    const inode = String(target) === shelf ? statSync(skill, { bigint: true }).ino : undefined;
+    if (inode !== undefined && typeof listener === 'function') {
+      watcher.on('change', (...event: unknown[]) => listener(...event));
+      watchers.set(inode, watcher);
+    }
+    return Object.assign(watcher, { close() {
+      if (inode !== undefined && watchers.get(inode) === watcher) watchers.delete(inode);
+      watcher.emit('close');
+    } }) as unknown as FSWatcher;
+  });
+  expect((await collect()).skills[0].description).toBe('Original');
+  const removedInode = (await fs.stat(skill, { bigint: true })).ino;
+  const retired = watchers.get(removedInode)!;
+  await fs.writeFile(replacement, 'Atomically saved');
+  const replacementInode = (await fs.stat(replacement, { bigint: true })).ino;
+  expect(replacementInode).not.toBe(removedInode);
+  await fs.rename(replacement, skill);
+  expect(notify(removedInode)).toBe(true);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  build.mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return projection(await fs.readFile(skill, 'utf8'));
+  });
+  const rebuilding = collect();
+  await started.promise;
+  const overlapping = collect();
+  try {
+    retired.emit('change', 'change', path.join('report', 'SKILL.md'));
+    retired.emit('error', new Error('late error from the replaced watcher'));
+  } finally {
+    release.resolve();
+  }
+  expect((await Promise.all([rebuilding, overlapping])).map(value => value.skills[0].description))
+    .toEqual(['Atomically saved', 'Atomically saved']);
+  expect((await collect()).skills[0].description).toBe('Atomically saved');
+  expect(build).toHaveBeenCalledTimes(2);
+
+  await fs.writeFile(skill, 'Hand edited');
+  notify(replacementInode);
+  const shelfAfter = await fs.stat(shelf, { bigint: true });
+  expect([shelfAfter.ino, shelfAfter.mtimeNs, shelfAfter.ctimeNs])
+    .toEqual([shelfBefore.ino, shelfBefore.mtimeNs, shelfBefore.ctimeNs]);
+  expect((await collect()).skills[0].description).toBe('Hand edited');
+  expect((await collect()).skills[0].description).toBe('Hand edited');
+  expect(build).toHaveBeenCalledTimes(3);
 });
 
 it('shares concurrent hydration work and reconciles mutations during the read', async () => {
@@ -198,4 +271,118 @@ it('rejoins the active entry when evicted during a cached artifact check', async
     release();
     await warm;
   }
+});
+
+it.each(['runtime', 'query'] as const)('retains the directory watches across repeated saves on a non-native shelf (%s)', async kind => {
+  const shelf = path.join(root, kind === 'runtime' ? 'skills' : 'disabled-skills');
+  const directory = path.join(shelf, 'report');
+  const file = path.join(directory, 'skill.md');
+  const editor = path.join(directory, 'editor.tmp');
+  await fs.mkdir(directory, { recursive: true });
+  if (kind === 'query') await fs.mkdir(path.join(root, 'skills'));
+  await fs.mkdir(path.join(shelf, '.draft'));
+  await fs.mkdir(path.join(shelf, 'empty'));
+  await fs.writeFile(file, 'First');
+  const live = new Map<string, EventEmitter>();
+  const build = vi.fn(async () => projection(await fs.readFile(file, 'utf8')));
+  const read = async () => (await cachedBotSkillRuntime(root, build, kind)).skills[0].description;
+  const fakeWatch = vi.mocked(watch);
+  vi.mocked(platform).mockReturnValue('linux');
+  fakeWatch.mockImplementation((...args: unknown[]) => {
+    const [target, , listener] = args;
+    const key = String(target);
+    const emitter = new EventEmitter();
+    if (typeof listener === 'function') emitter.on('change', (...event: unknown[]) => listener(...event));
+    live.set(key, emitter);
+    return Object.assign(emitter, { close() {
+      if (live.get(key) === emitter) live.delete(key);
+      emitter.emit('close');
+    } }) as unknown as FSWatcher;
+  });
+  try {
+    expect(await read()).toBe('First');
+    const initial = fakeWatch.mock.calls.length;
+    const notify = () => live.get(directory)?.emit('change', 'change', 'skill.md')
+      || live.get(shelf)?.emit('change', 'change', path.join('report', 'skill.md'));
+    await fs.writeFile(editor, 'Second');
+    await fs.rename(editor, file);
+    expect(notify()).toBe(true);
+    expect(await read()).toBe('Second');
+    await fs.writeFile(file, 'Third');
+    expect(notify()).toBe(true);
+    expect(await read()).toBe('Third');
+    expect(await read()).toBe('Third');
+    expect(build).toHaveBeenCalledTimes(3);
+    expect(fakeWatch.mock.calls.length).toBe(initial);
+    expect(live.has(path.join(shelf, 'empty'))).toBe(true);
+    expect(live.has(path.join(shelf, '.draft'))).toBe(false);
+    live.get(directory)!.emit('change', 'rename', 'notes.txt');
+    expect(await read()).toBe('Third');
+    expect(build).toHaveBeenCalledTimes(3);
+    const old = live.get(directory)!;
+    await fs.rename(directory, path.join(shelf, '.previous'));
+    await fs.mkdir(directory);
+    await fs.writeFile(file, 'New directory');
+    live.get(shelf)!.emit('change', 'rename', 'report');
+    expect(await read()).toBe('New directory');
+    expect(live.get(directory)).not.toBe(old);
+    old.emit('error', new Error('retired'));
+    await fs.writeFile(file, 'Fourth');
+    expect(live.get(directory)!.emit('change', 'change', 'skill.md')).toBe(true);
+    expect(await read()).toBe('Fourth');
+    expect(build).toHaveBeenCalledTimes(5);
+    const remaining = live.size;
+    expect(await disposeBotSkillRuntimeCache()).toBe(remaining);
+    expect(live.size).toBe(0);
+  } finally {
+    fakeWatch.mockReset();
+    vi.mocked(platform).mockReset();
+  }
+});
+
+it('does not reuse unobserved changes through a linked Skill file', async () => {
+  const directory = path.join(root, 'skills', 'linked');
+  const target = path.join(root, 'external');
+  const file = path.join(directory, 'SKILL.md');
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(target, 'Initial');
+  await fs.link(target, file);
+  const build = vi.fn(async () => projection(await fs.readFile(file, 'utf8')));
+  const read = async () => (await cachedBotSkillRuntime(root, build)).skills[0].description;
+  vi.mocked(platform).mockReturnValue('linux');
+  vi.mocked(watch).mockImplementation(() => {
+    const emitter = new EventEmitter();
+    return Object.assign(emitter, { close() { emitter.emit('close'); } }) as unknown as FSWatcher;
+  });
+  try {
+    expect(await read()).toBe('Initial');
+    await fs.writeFile(target, 'Changed through the other name');
+    expect(await read()).toBe('Changed through the other name');
+  } finally {
+    vi.mocked(watch).mockReset();
+    vi.mocked(platform).mockReset();
+  }
+});
+it('keeps reading the source when the first watched Skill disappears during shelf enumeration', async () => {
+  const shelf = path.join(root, 'skills');
+  await fs.mkdir(path.join(shelf, 'draft'), { recursive: true });
+  await fs.mkdir(path.join(shelf, 'active'));
+  const failed = vi.fn();
+  let name = 'Original';
+  const read = async () => (await cachedBotSkillRuntime(root, async () => projection(name))).skills[0].description;
+  vi.mocked(platform).mockReturnValue('linux');
+  vi.mocked(watch).mockImplementation((...args: unknown[]) => {
+    if (path.dirname(String(args[0])) === shelf) {
+      failed();
+      throw Object.assign(new Error('Skill renamed'), { code: 'ENOENT' });
+    }
+    const watcher = new EventEmitter();
+    return Object.assign(watcher, { close() { watcher.emit('close'); } }) as unknown as FSWatcher;
+  });
+  expect(await read()).toBe('Original');
+  expect(failed).toHaveBeenCalledOnce();
+  name = 'New content';
+  expect(await read()).toBe('New content');
+  expect(failed).toHaveBeenCalledTimes(2);
+  expect(await disposeBotSkillRuntimeCache()).toBe(0);
 });
