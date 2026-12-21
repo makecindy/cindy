@@ -141,7 +141,7 @@ export function createMobileHybridHoldToTalkDriver(
 
   return {
     limitSeconds: options.limitSeconds ?? 180,
-    start(overlay: HoldToTalkOverlaySink): Promise<HoldToTalkOutcome | null> {
+    start(overlay, readInteractionSound): Promise<HoldToTalkOutcome | null> {
       const seq = ++runSeq;
       permissionAbort?.abort();
       permissionAbort = new AbortController();
@@ -233,6 +233,14 @@ export function createMobileHybridHoldToTalkDriver(
         }, () => undefined);
 
         const credential = prewarmedVoice?.credential ?? createMobileCindyVoiceCredential(deviceId);
+        const defaultEndCue = credential.settings?.playInteractionSound === true;
+        let endCueEnabled = !readInteractionSound && defaultEndCue;
+        if (readInteractionSound) {
+          void readInteractionSound(deviceId).then(
+            (enabled) => { endCueEnabled = enabled ?? defaultEndCue; },
+            () => { endCueEnabled = defaultEndCue; },
+          );
+        }
         const voiceContext = prewarmedVoice
           ? prewarmedVoice.voiceContext
           : new MobileCindyVoiceRunContext(
@@ -309,9 +317,9 @@ export function createMobileHybridHoldToTalkDriver(
           onRetainedFailedAudio: (audio) => {
             if (runSeq === seq) options.onRetainedFailedAudio?.(audio);
           },
-          onReadyForEndCue: credential.settings?.playInteractionSound
-            ? playMobileVoiceInputEndCue
-            : undefined,
+          onReadyForEndCue: () => {
+            if (endCueEnabled) playMobileVoiceInputEndCue();
+          },
           recordHistory: (text) => recordMobileVoiceInputHistoryForHost(deviceId, text),
           updateHistoryEntry: (entryId, text) =>
             updateMobileVoiceInputHistoryEntryForHost(deviceId, entryId, text),
