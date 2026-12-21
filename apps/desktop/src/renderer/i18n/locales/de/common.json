@@ -23394,6 +23394,7 @@
       }
     },
     "deadline": {
+      "retention": "Diese Automatisierung und ihr Verlauf werden 7 Tage nach Ablauf gelöscht. Ungelesene Fehlermeldungen verzögern die Löschung. Verknüpfte Aufgaben bleiben erhalten.",
       "label": "Enddatum und Uhrzeit",
       "clear": "Leeren",
       "hint": "Für unbegrenzte Laufzeit leer lassen. Zeitzone: {{timezone}}. Danach starten keine automatischen Ausführungen mehr; bereits gestartete dürfen enden.",

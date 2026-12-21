@@ -23653,6 +23653,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automatização e o respetivo histórico são eliminados 7 dias após a expiração. As falhas por ler adiam a limpeza. As tarefas associadas são mantidas.",
       "label": "Data e hora de fim",
       "clear": "Limpar",
       "hint": "Deixe vazio para não limitar. Fuso horário: {{timezone}}. Após esta data e hora, não se iniciam novas execuções automáticas; as já iniciadas podem terminar.",

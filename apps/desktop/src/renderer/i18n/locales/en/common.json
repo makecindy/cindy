@@ -23392,6 +23392,7 @@
       }
     },
     "deadline": {
+      "retention": "Cindy removes this automation and its run history 7 days after it expires. Unread failures delay cleanup. Linked sessions are kept.",
       "label": "End date and time",
       "clear": "Clear",
       "hint": "Leave empty for no limit. Times use {{timezone}}. No new automatic runs start after this time; runs already started can finish.",

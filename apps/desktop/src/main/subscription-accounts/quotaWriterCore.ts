@@ -1,5 +1,7 @@
 import { assertDesktopProviderOpen, holdDesktopProviderWork, runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import { dirname } from 'node:path';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
@@ -16,9 +18,14 @@ type Writer = {
 };
 
 const writers = new Map<string, Writer>();
+const hostScope = new AsyncLocalStorage<() => void>();
+
+export function runInHostSubscriptionWriter<T>(assertCurrent: () => void, work: () => Promise<T>): Promise<T> {
+  return hostScope.run(assertCurrent, work);
+}
 
 function unavailable(): never {
-  throw new Error('[PRECONDITION_FAILED] Subscription writer unavailable');
+  throw createIpcError('PRECONDITION_FAILED', 'Subscription writer unavailable');
 }
 
 function pin(file: string, directory: boolean) {
@@ -109,6 +116,13 @@ export async function acquireSubscriptionWriter(side: Side, check: () => void) {
 }
 
 async function runDesktopMutation<T>(work: () => Promise<T>, verifyDelivery: boolean): Promise<T> {
+  const host = hostScope.getStore();
+  if (host) {
+    host();
+    const result = await work();
+    host();
+    return result;
+  }
   if (!getActiveAppSession().dataOwnerId) return work();
   const epoch = activeOwnerScopeKey();
   const writer = await acquireSubscriptionWriter('desktop', () => {

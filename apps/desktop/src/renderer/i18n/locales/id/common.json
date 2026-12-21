@@ -23357,6 +23357,7 @@
       }
     },
     "deadline": {
+      "retention": "Otomatisasi ini dan riwayatnya dihapus 7 hari setelah kedaluwarsa. Kegagalan yang belum dibaca menunda penghapusan. Tugas terkait tetap disimpan.",
       "label": "Batas waktu",
       "clear": "Hapus",
       "hint": "Kosongkan bila tanpa batas. Waktu ditampilkan menurut {{timezone}}; setelah lewat batas, tidak ada proses otomatis baru, dan proses yang sudah mulai akan berlanjut hingga selesai.",

@@ -23653,6 +23653,7 @@
       }
     },
     "deadline": {
+      "retention": "Cette automatisation et son historique sont supprimés 7 jours après expiration. Les échecs non lus retardent la suppression. Les tâches associées sont conservées.",
       "label": "Date et heure de fin",
       "clear": "Effacer",
       "hint": "Laissez vide pour ne pas limiter la durée. Fuseau : {{timezone}}. Aucune exécution automatique ne démarrera après cette date ; celles en cours pourront se terminer.",
