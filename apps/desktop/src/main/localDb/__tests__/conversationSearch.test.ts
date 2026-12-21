@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
 import * as schema from '../schema.js';
+import * as projection from '../conversationSearch.pure.js';
 
 const mocks = vi.hoisted(() => ({
   searchChatHistoryHybrid: vi.fn(),
@@ -290,6 +291,34 @@ it.each(['ordinary', 'specific'] as const)('applies the %s task source before ra
 });
 
 describe('explicit task search', () => {
+  it('stops projecting a saturated session but still finds other sessions on later pages', async () => {
+    const db = createSearchDb();
+    const visible = vi.spyOn(projection, 'visibleMessageTextForConversationSearch');
+    try {
+      setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+      insertSearchSession(db, 'busy', 100, null);
+      insertSearchSession(db, 'quiet', 99, null);
+      const insert = db.prepare(
+        "INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES(?,?,?,'user',?,?)",
+      );
+      insert.run('other', 'other', 'quiet', '🔥 second session', 0);
+      for (let i = 1; i <= 205; i++) {
+        insert.run(String(i), String(i), 'busy', i === 204 ? 'no match' : `🔥 ${i}`, i);
+      }
+
+      const page = await searchConversations({ query: '"🔥"' });
+
+      expect(page.results.map(item => item.contentHits.map(hit => hit.messageId))).toEqual([
+        ['205', '203', '202'], ['other'],
+      ]);
+      expect(page.poolCapped).toBe(false);
+      expect(visible).toHaveBeenCalledTimes(5);
+    } finally {
+      visible.mockRestore();
+      db.close();
+    }
+  });
+
   it('requires all keywords in one visible message and never combines title or other messages', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);

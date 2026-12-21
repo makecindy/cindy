@@ -244,10 +244,10 @@ export async function searchConversations(
             EXPLICIT_CONTENT_PAGE_LIMIT + 1, page * EXPLICIT_CONTENT_PAGE_LIMIT,
           ]);
       for (const row of rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT)) {
-        const visible = visibleMessageTextForConversationSearch(row.role, row.content, row.agentMeta);
-        if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
         const count = counts.get(row.sessionId) ?? 0;
         if (count >= 3) continue;
+        const visible = visibleMessageTextForConversationSearch(row.role, row.content, row.agentMeta);
+        if (!matchExplicitConversationSearchText(visible, parsedQuery)) continue;
         counts.set(row.sessionId, count + 1);
         const preview = normalizeConversationContentPreview(row.role, row.content, literalQuery, 180, row.agentMeta);
         hits.push({ session: sessionSummaries.get(row.sessionId)!, hit: {
