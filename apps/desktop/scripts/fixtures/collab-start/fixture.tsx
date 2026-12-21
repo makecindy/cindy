@@ -473,7 +473,7 @@ const capabilities = {
     ...model,
     displayName: model.name,
   })),
-  effortLevels: [],
+  effortLevels: [{ id: 'low', displayName: 'Low' }, { id: 'high', displayName: 'High' }],
   hasFastMode: false,
   supportsOrcaWorkerPermissionMode: true,
   permissionModes: [

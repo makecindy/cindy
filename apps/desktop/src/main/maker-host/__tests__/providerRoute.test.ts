@@ -195,6 +195,18 @@ describe('Codex local auth policy', () => {
 });
 
 describe('Codex per-model custom-tool capability', () => {
+  it('disables custom Responses tools for custom routes without a per-model override', () => {
+    const provider = buildUserProvider({ id: 'responses-default', name: 'Responses default', runtimes: { codex: {
+      baseUrl: 'https://provider.example/v1', wireProtocol: 'openai-responses', models: [
+        { id: 'responses-default-model', name: 'Responses default model' },
+      ],
+    } } });
+    delete provider.routing.codex!.supportsResponsesCustomTools;
+
+    expect(providerRoutingForModel(provider, 'codex', 'responses-default-model'))
+      .toMatchObject({ supportsResponsesCustomTools: false });
+  });
+
   it.each([
     { capability: undefined, authStrategy: 'oauth-token', source: 'user', expected: false },
     { capability: true, authStrategy: 'api-key-header', source: 'user', expected: true },

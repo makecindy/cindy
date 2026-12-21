@@ -418,12 +418,20 @@ test('ad-hoc case discovery keeps a later default paired with its rendered conte
   const definition = adhocPage(file);
   definition.check = async (page, ui) => {
     assert.equal(await page.locator('[data-case]').textContent(), ui.case);
+    assert.deepEqual(await page.evaluate(() => {
+      const prior = [localStorage.getItem('marker'), document.cookie, Boolean(window.pageLeak)];
+      localStorage.setItem('marker', 'set');
+      document.cookie = 'marker=set; SameSite=Strict';
+      return prior;
+    }), [null, '', false]);
+    await page.addInitScript(() => { window.pageLeak = true; });
   };
   const summary = await runPlan(
     { pages: [{ definition, variants: variantsFor(definition, options) }] },
     options,
   );
   assert.equal(summary.status, 'passed', JSON.stringify(summary.variants.map((v) => v.errors)));
+  assert.equal(summary.electronLaunches, 1, 'one Electron process for all four windows and overview');
   assert.deepEqual(
     summary.variants.map((v) => [v.case, v.theme]),
     [['default', 'light'], ['default', 'dark'], ['plain', 'light'], ['plain', 'dark']],
@@ -555,8 +563,9 @@ test('timeout and interrupt wait for an in-flight Electron relaunch', async (t) 
       clockActive = false;
     };
     let checks = 0;
-    definition.check = async () => {
+    definition.check = async (page) => {
       checks++;
+      await page.context().addInitScript(() => { window.relaunchLeak = true; });
       if (checks !== 1) return;
       const clearNative = globalThis.clearTimeout;
       t.mock.timers.enable({ apis: ['setTimeout'] });

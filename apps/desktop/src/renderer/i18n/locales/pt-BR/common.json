@@ -1641,6 +1641,8 @@
     "standbyControlPurpose": "Permita o uso remoto do teclado e do mouse em Acessibilidade.",
     "standbyFullControl": "É necessário controlar todo o Mac. Se você permitir apenas alguns apps, o macOS bloqueará a entrada remota.",
     "standbyDragHint": "Autorize {{app}} nos Ajustes do Sistema. Se o app não estiver na lista, arraste o app destacado da janela flutuante para a lista e autorize-o.",
+    "standbyPickerHint": "Autorize {{app}} nos Ajustes do Sistema. Se faltar em Gravação da Tela, clique em + abaixo da lista, arraste o app da janela flutuante para o seletor de arquivos e clique em Abrir.",
+    "standbyControlHint": "Clique em + e escolha {{app}}. Se já estiver na lista, clique em ⓘ ao lado do app para conferir as permissões.",
     "standbyAutoCheck": "A Cindy verifica as permissões automaticamente.",
     "standbySteps": "Ver instruções detalhadas",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
@@ -14240,6 +14242,7 @@
         "cancel": "Cancelar",
         "dismissFailed": "Fechar",
         "scheduledToast": "Movimentação agendada para o próximo reinício da Cindy",
+        "restartRefused": "O Cindy não conseguiu reiniciar desta vez. A mudança continua agendada. Tente reiniciar de novo mais tarde",
         "cancelledToast": "Movimentação cancelada",
         "previewTitle": "Pronto para mover o espaço de trabalho",
         "previewSummary": "Tamanho dos arquivos: {{size}}",
@@ -16379,6 +16382,7 @@
         "thinking": "Raciocinando…",
         "speaking": "Falando…",
         "paused": "Pausado · microfone desligado",
+        "notStarted": "Chamada não iniciada",
         "error": "Conexão de voz perdida · microfone desligado",
         "question": "Escolha uma opção · diga o número ou o nome",
         "confirmation": "Aguardando sua confirmação · microfone desligado",
@@ -16396,6 +16400,7 @@
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto permanece na conversa.",
         "guideOutdated": "As configurações de voz do modelo mudaram. Abra as configurações de voz e tente novamente.",
         "speechTimeout": "Tempo esgotado para a resposta de fala",
+        "companionSpeechUnsupported": "O mecanismo atual do seu amigo não aceita chamadas com síntese de voz. Selecione Áudio em tempo real nas configurações de voz ou mude o mecanismo e tente novamente.",
         "modelUnavailable": "Nenhum modelo de voz está configurado no computador remoto. Verifique Configurações → Voz nesse computador.",
         "unsupportedHost": "O computador remoto não oferece suporte a chamadas de voz remotas. Atualize o app nesse computador e tente novamente.",
         "hostOffline": "O computador remoto está offline ou desconectado. Reconecte e tente novamente."
@@ -18084,7 +18089,10 @@
         "customTitle": "Antes de usar este modelo",
         "customHint": "É necessário fazer uma solicitação antes do uso. Clique para ver os detalhes.",
         "provider": "Provedor: {{provider}}",
-        "destination": "Abre {{domain}}"
+        "destination": "Abre {{domain}}",
+        "pluginPreparation": "Assim que o acesso for confirmado, Cindy vai preparar o plugin necessário. No primeiro uso, talvez seja preciso baixar uma ferramenta e entrar na conta.",
+        "pluginPreparationMixed": "Assim que o acesso for confirmado, Cindy vai preparar o plugin necessário se você o usar. No primeiro uso, talvez seja preciso baixar uma ferramenta e entrar na conta.",
+        "pluginSettingsLocked": "Obtenha acesso antes de configurar o plugin necessário."
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",
@@ -23640,6 +23648,7 @@
       }
     },
     "deadline": {
+      "retention": "Esta automação e seu histórico são excluídos 7 dias após a expiração. Falhas não lidas adiam a limpeza. As tarefas vinculadas são mantidas.",
       "label": "Data e hora de término",
       "clear": "Limpar",
       "hint": "Deixe vazio para não limitar. Fuso horário: {{timezone}}. Após essa data e hora, novas execuções automáticas não serão iniciadas; as já iniciadas poderão terminar.",
@@ -25254,6 +25263,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Personalizado",
+        "roleName": "Nome da função personalizada",
+        "customRoleRequired": "Digite um nome de função personalizado",
+        "identityConflict": "Este campo foi alterado em outro lugar. Descarte sua edição para usar o valor mais recente.",
+        "saveChanges": "Salvar alterações",
+        "saving": "Salvando…",
+        "saved": "Salvo",
+        "saveAndContinue": "Salvar e continuar",
+        "editingMember": "Editando {{name}}",
+        "remainingChanges": "Algumas alterações foram salvas. Tente salvar as restantes novamente.",
+        "deferred-engine": "O mecanismo mudou. Confira o modo de permissão antes de salvar novamente.",
+        "clearPendingMembers": "Limpar membros a adicionar",
         "contextConfirmationRequired": "O novo modelo tem uma janela de contexto menor. Abra a tarefa deste membro para trocar de modelo. Suas alterações foram mantidas.",
         "runtime": "Configuração de execução",
         "saveRuntime": "Salvar configuração de execução",
@@ -28412,6 +28433,8 @@
     "pluginLoginBusy": "Já há um login em andamento. Aguarde a conclusão.",
     "pluginLoginUnsupported": "O plugin não oferece suporte a este método de login.",
     "pluginLoginInvalidSecret": "O plugin não consegue usar esta chave. Confira a chave e tente novamente.",
+    "pluginLoginFailed": "O plugin não conseguiu concluir o login. Tente novamente.",
+    "pluginLoginUnconfirmed": "O plugin informou que o login foi concluído, mas não foi possível confirmar o status da conta. Tente novamente.",
     "existing": {
       "menu": "Outras formas de adicionar contas",
       "connect": "Conectar um login existente…",

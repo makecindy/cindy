@@ -26,7 +26,8 @@ import {
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { useTheme } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
-import { aggregate, festiveYear } from './history';
+import { canInviteToRecap, recapSeason } from '@cindy/maker-shared/recap-invitation';
+import { aggregate } from './history';
 import { digest, refreshLibrary, type PhoneLibrary } from './library';
 
 const Studio = lazy(() => import('./Studio'));
@@ -64,7 +65,7 @@ function AccountTicket({
   const { invoke, readDeviceList } = useDeviceLinkActions();
   const availability = useDeviceLinkAvailabilityState();
   const [now, setNow] = useState(() => new Date());
-  const year = festiveYear(now);
+  const year = recapSeason(now);
   const invitation = gift && year ? 'recap.' + owner + '.' + year : null;
   const [show, setShow] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -186,7 +187,7 @@ function AccountTicket({
         <Studio {...open} close={() => setOpen(null)} />
       </Suspense>
     );
-  if (!visible || (gift && (target !== year || !days || busy))) return null;
+  if (!visible || (gift && (target !== year || busy || !canInviteToRecap(days)))) return null;
   const heading = days ? t(key + (gift ? 'invite' : 'watch'), { year: target }) : t(key + 'title');
   const caption = busy
     ? t('shared.syncing')

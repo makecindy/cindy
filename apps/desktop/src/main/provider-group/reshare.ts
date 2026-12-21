@@ -20,6 +20,7 @@ export const PROVIDER_GROUP_RESHARE_DEBOUNCE_MS = 1_000;
 export const PROVIDER_GROUP_RESHARE_VIEW_REFRESH_MS = 15_000;
 
 export interface ProviderGroupReshareDeps {
+  withWriter?(run: () => Promise<void>): Promise<void>;
   listGroups(): Record<string, ProviderGroupConfig>;
   ownedShares(): readonly ProviderShareOwned[] | null;
   pendingCleanups(): Readonly<Record<string, string>>;
@@ -340,7 +341,9 @@ export function createProviderGroupReshare(deps: ProviderGroupReshareDeps): Prov
           againForce = false;
           const forceDevices = new Set(forcedDevices);
           forcedDevices.clear();
-          await runOnce(force, forceDevices);
+          const execute = () => runOnce(force, forceDevices);
+          if (deps.withWriter) await deps.withWriter(execute);
+          else await execute();
           force = againForce;
         } while (again && !stopped);
       } catch (error) {

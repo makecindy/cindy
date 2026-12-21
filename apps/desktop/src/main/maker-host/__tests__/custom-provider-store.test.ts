@@ -16,14 +16,18 @@ import {
   deleteCustomProvider,
   getCustomProvider,
   listCustomProviders,
+  mergeDiscoveredModelsIntoConfig,
   revokeCodexAccountUltrafast,
   updateCustomProvider,
   updateCustomProviderIfUnchanged,
   validateCustomProviderConfig,
 } from '../custom-provider-store.js';
-import { buildUserProvider, mergeDiscoveredRuntimeModels, parseModelsListResponse,
+import { buildUserProvider, isAgentSelectableModel, mergeDiscoveredRuntimeModels, parseModelsListResponse,
   BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
 import { mapCodexAppServerModelsToCatalog } from '../codex-model-discovery.js';
+
+import { collectModelDiscoveryPagesWithStatus } from '../model-discovery-pages.js';
+import { appendDiscoveredCustomProviderModels } from '../../../renderer/lib/customProviders.js';
 
 const CREATE_SQL = `
   CREATE TABLE custom_providers (
@@ -80,6 +84,72 @@ afterEach(() => {
 });
 
 describe('custom provider updates through the runtime database proxy', () => {
+  it.each(['settings', 'login'] as const)('keeps confirmed image output across incomplete %s refreshes until the image catalog withdraws it', async (entry) => {
+    mountDb();
+    const base = 'https://openrouter.ai/api/v1';
+    const catalogUrl = base + '/models';
+    const ids = ['fixture/prism', 'fixture/paper', 'fixture/new', 'fixture/text'];
+    const providerId = 'fixture-router';
+    const row = (id: string, output: string[], price = 0) => ({
+      id,
+      architecture: { input_modalities: ['text'], output_modalities: output },
+      pricing: { prompt: String(price / 1_000_000) },
+    });
+    await createCustomProvider({
+      id: providerId,
+      name: 'Router',
+      ...(entry === 'login' && { auth: { method: 'oauth' as const, oauth: {
+        authorizeUrl: 'https://login.example/authorize', tokenUrl: 'https://login.example/token',
+        clientId: 'test', scopes: '',
+      } } }),
+      runtimes: { pi: {
+        baseUrl: base, wireProtocol: 'openai-chat',
+        models: [{ id: ids[1], name: 'Paper', defaultEnabled: false }],
+      } },
+    });
+
+    const refresh = async (phase: 'initial' | 'timeout' | 'partial' | 'empty', price: number) => {
+      const ordinary = { data: ids.map(id => row(id, ['text'], price)) };
+      const catalog = await collectModelDiscoveryPagesWithStatus(ordinary, catalogUrl, async url => {
+        if (url.endsWith('=speech')) {
+          if (phase === 'empty') throw new Error('speech timeout');
+          return { data: [] };
+        }
+        if (phase === 'timeout' || url.endsWith('cursor=next')) throw new Error('image timeout');
+        if (phase === 'partial') return { data: [row(ids[2], ['image'])], next_cursor: 'next' };
+        return { data: phase === 'initial' ? ids.slice(0, 2).map(id => row(id, ['image'])) : [] };
+      });
+      const current = (await getCustomProvider(providerId))!;
+      const runtime = current.runtimes.pi!;
+      const next = entry === 'login'
+        ? mergeDiscoveredModelsIntoConfig(current, 'pi', catalog.models!)!
+        : { ...current, runtimes: { pi: {
+          ...runtime, models: appendDiscoveredCustomProviderModels(runtime.models, catalog.models!, catalogUrl).models,
+        } } };
+      expect(await updateCustomProviderIfUnchanged(providerId, current, next)).toBe(true);
+      const reloaded = (await getCustomProvider(providerId))!;
+      const saved = reloaded.runtimes.pi!.models;
+      const provider = buildUserProvider(reloaded);
+      const chat = provider.models.pi!.filter(model => isAgentSelectableModel(model, { userProvider: true }));
+      expect(chat.map(model => model.id).sort()).toEqual([...ids].sort());
+      expect(saved.find(model => model.id === ids[1])?.defaultEnabled).toBe(false);
+      const imageIds = (provider.imageModels ?? []).map(model => model.id).sort();
+      for (const model of saved) {
+        const hasImage = imageIds.includes(model.id);
+        expect(model.discoveredCost?.input).toBe(price);
+        expect(model.discoveredMetadata?.mode).toBe(hasImage ? 'image_generation' : undefined);
+        expect(model.discoveredMetadata?.modalities?.output).toEqual(hasImage ? ['text', 'image'] : ['text']);
+      }
+      return { complete: catalog.complete, imageIds };
+    };
+
+    const firstImages = [...ids.slice(0, 2)].sort();
+    expect(await refresh('initial', 2)).toEqual({ complete: true, imageIds: firstImages });
+    expect(await refresh('timeout', 3)).toEqual({ complete: false, imageIds: firstImages });
+    expect(await refresh('partial', 4)).toEqual({ complete: false, imageIds: [...ids.slice(0, 3)].sort() });
+    expect(await refresh('empty', 5)).toEqual({ complete: false, imageIds: [] });
+  });
+
   it('restores Token Rhythm configuration and explicit model overrides after closing and reopening SQLite', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'cindy-tokenrhythm-'));
     const file = join(directory, 'fixture.db');

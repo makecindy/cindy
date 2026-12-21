@@ -10,6 +10,8 @@ vi.hoisted(() => {
   vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '26.0' });
 });
 
+vi.mock('../../app-icon.js', () => ({ restoreDockIconAfterShow: vi.fn() }));
+
 const h = vi.hoisted(() => ({
   wayland: false,
   hyprland: false,
@@ -712,11 +714,13 @@ it.each(['screenRecording', 'accessibility'])('opens system settings for missing
 });
 
 it('points to the stable macOS bundle and never requests main-app access for a granted service permission', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '27.3.1' });
   const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: false, macSupervisor: true });
   h.daemonBridge.mockReturnValue({ isDesktopStandby: true, desktopPermissions });
   const result = await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
   expect(result).toMatchObject({
     screenRecording: 'granted', accessibility: 'missing', permissionAppName: 'Cindy Remote Desktop',
+    macSystemVersion: '27.3.1',
     appBundlePath: expect.stringMatching(/state[\\/]CindyRemoteDaemon\.app$/),
   });
   await expect(h.permissionDeps.request('screenRecording', () => true, new AbortController().signal)).resolves.toBe(true);

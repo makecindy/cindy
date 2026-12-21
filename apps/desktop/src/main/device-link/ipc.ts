@@ -1,3 +1,5 @@
+import { REMOTE_DESKTOP_CHANNEL, parseRemoteDesktopRequest } from '@cindy/device-link';
+import type { ViewerRelay } from '../remote-desktop-viewer/hostRelayCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { cachedProjectAliases, type CachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
 import { promises as pluginFileFs } from 'node:fs';
@@ -2193,7 +2195,7 @@ export async function retryUnsubscribeAfterWindowGone(
   log.debug(`unsubscribe after window-gone gave up: ${deviceId} topics=${topics.join(',')}`);
 }
 
-export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
+export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), viewerRelay?: ViewerRelay): void {
   registerSshAccessIpc();
   registerRemoteControlConsentIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
@@ -2551,6 +2553,18 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
   ipcMain.handle(DEVICE_LINK_INVOKE.INVOKE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { deviceId?: unknown; channel?: unknown; args?: unknown; scheduling?: unknown };
+    if (viewerRelay && p.channel === REMOTE_DESKTOP_CHANNEL) {
+      assertTrustedAppRendererEvent(e);
+      if (!Array.isArray(p.args) || p.args.length !== 1) throwIpcError('INVALID_PARAMS', 'Invalid viewer probe');
+      const probe = parseRemoteDesktopRequest(p.args[0]);
+      if (probe.op !== 'capabilities' && probe.op !== 'screens') throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      const scoped = invokeDepsForWindow(e.sender);
+      return handleInvoke({ ...scoped, invoke: (peer, _channel, _args, options) =>
+        viewerRelay(e.sender, peer, probe, () => {
+          requireDeviceLinkCapability();
+          options?.preSend?.();
+        }) }, p.deviceId, p.channel, [probe], p.scheduling);
+    }
     if (isRemoteSkillApproval(p.channel, p.args)) throwIpcError('PERMISSION_DENIED', 'Skill approval requires the native confirmation');
     if (typeof p.deviceId === 'string' && parseProviderShareAgentDeviceId(p.deviceId)) {
       assertTrustedAppRendererEvent(e);

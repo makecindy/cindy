@@ -1622,6 +1622,8 @@
     "standbyControlPurpose": "Allow remote keyboard and mouse input in Accessibility.",
     "standbyFullControl": "Requires control of the entire Mac. Allowing only selected apps blocks remote input.",
     "standbyDragHint": "Allow {{app}} in System Settings. If it’s missing, drag the outlined app from the floating window into the list, then allow it.",
+    "standbyPickerHint": "Allow {{app}} in System Settings. If missing from Screen Recording, click + below the list, drag the app from the floating window into the file picker and click Open.",
+    "standbyControlHint": "Click + and choose {{app}}. If it’s already listed, click ⓘ next to it to review permissions.",
     "standbyAutoCheck": "Cindy checks for access automatically.",
     "standbySteps": "Show detailed steps",
     "revealCurrentApp": "Show {{app}} in Finder",
@@ -14120,6 +14122,7 @@
         "cancel": "Cancel",
         "dismissFailed": "Dismiss",
         "scheduledToast": "Workspace move scheduled for the next restart",
+        "restartRefused": "Cindy could not restart this time. The move is still scheduled. Try restarting again later",
         "cancelledToast": "Workspace move cancelled",
         "previewTitle": "Ready to move workspace",
         "previewSummary": "File size: {{size}}",
@@ -16238,6 +16241,7 @@
         "thinking": "Thinking…",
         "speaking": "Speaking…",
         "paused": "Paused · microphone off",
+        "notStarted": "Call didn’t start",
         "error": "Voice connection lost · microphone off",
         "question": "Choose an option · say its number or name",
         "confirmation": "Waiting for your confirmation · microphone off",
@@ -16255,6 +16259,7 @@
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
         "speechTimeout": "Speech response timed out",
+        "companionSpeechUnsupported": "Your buddy’s current engine doesn’t support text-to-speech calls. Choose Realtime Audio in voice settings or switch the buddy’s engine and retry.",
         "modelUnavailable": "No voice model is configured on the remote computer. Check Settings → Voice on that computer.",
         "unsupportedHost": "The remote computer does not support remote voice calls. Update it and try again.",
         "hostOffline": "The remote computer is offline or disconnected. Reconnect and try again."
@@ -17917,7 +17922,10 @@
         "customTitle": "Before using this model",
         "customHint": "Application required before use. Click for details.",
         "provider": "Provider: {{provider}}",
-        "destination": "Opens {{domain}}"
+        "destination": "Opens {{domain}}",
+        "pluginPreparation": "Once access is confirmed, Cindy will prepare the required plugin. On first use, you may need to download a tool and sign in.",
+        "pluginPreparationMixed": "Once access is confirmed, Cindy will prepare the required plugin if you use it. On first use, you may need to download a tool and sign in.",
+        "pluginSettingsLocked": "Get access before setting up the required plugin."
       },
       "hidden": "Hidden",
       "modelListAria": "Model list",
@@ -23379,6 +23387,7 @@
       }
     },
     "deadline": {
+      "retention": "Cindy removes this automation and its run history 7 days after it expires. Unread failures delay cleanup. Linked sessions are kept.",
       "label": "End date and time",
       "clear": "Clear",
       "hint": "Leave empty for no limit. Times use {{timezone}}. No new automatic runs start after this time; runs already started can finish.",
@@ -24974,6 +24983,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Custom",
+        "roleName": "Custom role name",
+        "customRoleRequired": "Enter a custom role name",
+        "identityConflict": "This field was changed elsewhere. Discard your edit to use the latest value.",
+        "saveChanges": "Save changes",
+        "saving": "Saving…",
+        "saved": "Saved",
+        "saveAndContinue": "Save and continue",
+        "editingMember": "Editing {{name}}",
+        "remainingChanges": "Some changes were saved. Retry the remaining changes.",
+        "deferred-engine": "The engine has changed. Review the permission mode before saving again.",
+        "clearPendingMembers": "Clear members to add",
         "contextConfirmationRequired": "The new model has a smaller context window. Open this member’s session to switch models. Your changes are still here.",
         "runtime": "Runtime configuration",
         "saveRuntime": "Save runtime configuration",
@@ -28083,6 +28104,8 @@
     "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
     "pluginLoginUnsupported": "The plugin does not support this sign-in method.",
     "pluginLoginInvalidSecret": "The plugin could not use this key. Check the key and try again.",
+    "pluginLoginFailed": "The plugin couldn’t complete sign-in. Try again.",
+    "pluginLoginUnconfirmed": "The plugin reported a successful sign-in, but the account status is still unconfirmed. Try again.",
     "existing": {
       "menu": "More ways to add an account",
       "connect": "Connect an existing login…",

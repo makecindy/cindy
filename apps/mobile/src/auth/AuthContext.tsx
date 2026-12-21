@@ -1527,13 +1527,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!isCurrent()) return null;
     deviceIdRef.current = did;
     setDeviceId(did);
+    const storedSessionPromise = readPersistedAuthSessionStrict();
+    void storedSessionPromise.catch(() => undefined);
     const persistedAccountVault = await refreshSavedAccountsSnapshot({ strict: true });
     if (!isCurrent()) return null;
     const signedOutTombstone =
       typeof persistedAccountVault?.signedOutAt === 'number';
     let storedSession = signedOutTombstone
       ? null
-      : await readPersistedAuthSessionStrict();
+      : await storedSessionPromise;
     if (!isCurrent()) return null;
     if (signedOutTombstone) {
       await serializeRefreshTokenMutation(async () => {
@@ -1639,9 +1641,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const run = async () => {
       setIsBusy(true);
       try {
-        await prepareBetaChannelForCurrentDevice();
-        if (!isCurrent()) return;
         await Promise.all([
+          prepareBetaChannelForCurrentDevice(),
           deleteSecureItem(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY).catch(
             () => undefined,
           ),
@@ -1650,6 +1651,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           deleteSecureItem(LEGACY_USER_PROFILE_KEY).catch(() => undefined),
           clearAllMobileVoiceCredentials().catch(() => undefined),
         ]);
+        if (!isCurrent()) return;
         const restored = await restoreLocalIdentity(isCurrent);
         if (!restored || !isCurrent() || !restored.hasSession) return;
         const { did } = restored;
