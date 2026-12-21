@@ -23,6 +23,29 @@ function bashCall(toolUseId: string, input: Record<string, unknown>, createdAt: 
 }
 
 describe('buildBackgroundCommandEntries', () => {
+  it('keeps the matching launch receipt when a running snapshot arrives after reopening', () => {
+    const started = '2026-12-07T02:01:20.000Z';
+    const call = bashCall('tu-1', { command: 'check', run_in_background: true }, '2026-12-07T02:00:00.000Z');
+    const receipt: ChatMessage = {
+      role: 'tool_result', clientId: 'r', toolUseId: 'tu-1',
+      content: 'Command running in background with ID: t1.', createdAt: started,
+    };
+    const restored = '2026-12-07T02:04:10.000Z';
+    const update: AgentTaskUpdate = {
+      provider: 'claude-code', taskId: 't1', parentToolUseId: 'tu-1',
+      status: 'running', taskType: 'local_bash', createdAt: restored,
+    };
+    const read = (remote: boolean, result: ChatMessage) => buildBackgroundCommandEntries({
+      tasks: [{ taskId: 't1' }],
+      taskUpdates: new Map([['t1', update]]),
+      messages: [call, result, { ...receipt, clientId: 'other', toolUseId: 'tu-2', createdAt: restored }],
+      remote,
+    })[0].startedAtMs;
+    expect(read(false, receipt)).toBe(Date.parse(started));
+    expect(read(true, receipt)).toBe(Date.parse(restored));
+    expect(read(false, { ...receipt, content: 'done' })).toBe(Date.parse(restored));
+  });
+
   it('excludes the approval wait from live and terminal background command durations', () => {
     const requested = '2026-12-07T02:00:00.000Z';
     const started = '2026-12-07T02:01:20.000Z';

@@ -496,6 +496,15 @@ describe('listSessionTasks 共用 subagent_runs 状态', () => {
 });
 
 describe('listSessionTasks 后台 Bash', () => {
+  it('does not list a rejected background launch as a completed command', () => {
+    const messages = [
+      toolUse('c1', 'toolu-1', 'Bash', { run_in_background: true, command: 'check' }),
+      toolResult('r1', 'toolu-1', '<tool_use_error>Permission denied</tool_use_error>'),
+    ];
+    expect(listSessionTasks({ messages, taskUpdates: undefined, isSessionStreaming: false }))
+      .toEqual({ running: [], completed: [] });
+  });
+
   it('启动回执在任务更新缺少 taskType 时仍保持运行中', () => {
     const update = makeUpdate({ taskId: 'job-1', parentToolUseId: 'toolu-bg' });
     const { running, completed } = listSessionTasks({
