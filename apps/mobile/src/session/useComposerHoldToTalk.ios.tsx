@@ -30,6 +30,7 @@ import {
   presentMobileVoiceOverlay,
   updateMobileVoiceOverlay,
 } from './mobileVoiceOverlayStore';
+import { diagnosticHoldId } from '@/debug/holdToTalkDiagnostics';
 import { logMobileVoice } from './mobileVoiceDiagnostics';
 import type {
   ComposerHoldToTalk,
@@ -194,6 +195,7 @@ export function useComposerHoldToTalk({
   const activeTapSubscriptionRef = useRef<EventSubscription | null>(null);
   const activeFallbackOverlayIdRef = useRef<string | null>(null);
   const runStartedAtRef = useRef(0);
+  const holdIdRef = useRef<string | undefined>(undefined);
   const runTargetDetachedRef = useRef(false);
 
   useEffect(() => {
@@ -270,6 +272,7 @@ export function useComposerHoldToTalk({
   const activeHold = useRef<ComposerHoldToTalkOptions['onHoldActiveChange']>(undefined);
   const endHold = useCallback(() => {
     clear();
+    holdIdRef.current = undefined;
     const notify = activeHold.current;
     activeHold.current = undefined;
     notify?.(false);
@@ -285,6 +288,7 @@ export function useComposerHoldToTalk({
       kind: outcome.kind,
       reason: outcome.kind === 'failed' ? outcome.reason : undefined,
       hasText: 'text' in outcome ? outcome.text.trim().length > 0 : undefined,
+      holdId: holdIdRef.current,
       elapsedMs: elapsedSince(runStartedAtRef.current),
     });
     try {
@@ -421,7 +425,13 @@ export function useComposerHoldToTalk({
     activeNativeSessionIdRef.current = sessionId;
     runStartedAtRef.current = Date.now();
     runTargetDetachedRef.current = false;
-    logMobileVoice('info', 'hold-to-talk started', { tapMode });
+    holdIdRef.current = diagnosticHoldId(sessionId);
+    const diagnosticsActive = event.nativeEvent?.interruptionDiagnosticsActive;
+    logMobileVoice('info', 'hold-to-talk started', {
+      tapMode,
+      holdId: holdIdRef.current,
+      nativeDiagnostics: typeof diagnosticsActive !== 'boolean' ? 'unsupported' : diagnosticsActive ? 'active' : 'inactive',
+    });
     const cleanupHold = () => cleanupNativeHold(seq);
     const overlaySink: HoldToTalkOverlaySink = {
       update: (input) => {
@@ -456,6 +466,7 @@ export function useComposerHoldToTalk({
     const kind = parseHoldToTalkExternalAction(event.nativeEvent);
     logMobileVoice(kind === 'interrupted' ? 'warn' : 'info', 'hold-to-talk overlay action', {
       kind: kind ?? 'unknown',
+      holdId: holdIdRef.current,
       elapsedMs: elapsedSince(runStartedAtRef.current),
       targetDetached: runTargetDetachedRef.current,
     });
@@ -649,6 +660,7 @@ export function useComposerHoldToTalk({
       logMobileVoice('warn', 'hold-to-talk run cancelled', {
         reason,
         runKind: activeRunKindRef.current,
+        holdId: holdIdRef.current,
         elapsedMs: elapsedSince(runStartedAtRef.current),
         targetDetached: runTargetDetachedRef.current,
       });
