@@ -15,6 +15,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support')
       && file !== path.join('ipc-bindings', 'provider-group.ts') && file !== path.join('agent', 'provider-group-runtime.ts')
       && file !== path.join('agent', 'provider-share-received.ts') && file !== path.join('assembly', 'provider-group-command.ts')
+      && file !== path.join('assembly', 'provider-group-wiring.ts') && file !== path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts')
       && file !== path.join('agent', 'provider-share-owned.ts') && file !== path.join('assembly', 'provider-share-snapshot.ts')
       && file !== path.join('assembly', 'provider-share-guest-local.ts') && file !== path.join('agent', 'wave4', 'providerShareAccessCore.ts'));
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
