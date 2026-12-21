@@ -154,7 +154,7 @@ describe('active-catalog discovered augment', () => {
             : model.id === highspeed ? { ...model, discoveredMetadata: { supportsImageInput: false } } : model,
         ) },
       } }]);
-      expect(planModel('claude-code')).toMatchObject({ contextWindow: 163_840, supportsImageInput: true });
+      expect(planModel('claude-code')).toMatchObject({ contextWindow: 163_840, supportsImageInput: false });
       expect(planModel('claude-code', highspeed)).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: false });
       expect(planModel('codex')?.userModelConfig).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
 
@@ -174,6 +174,16 @@ describe('active-catalog discovered augment', () => {
         },
       } }]);
       expect(planModel('claude-code')).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+
+      const handConfigured = { ...config, runtimes: { 'claude-code': {
+        ...runtime,
+        models: [{ id, name: id, contextWindow: 163_840, supportsImageInput: false }],
+      } } };
+      expect(applyCustomModelEdit(handConfigured, 'claude-code', id, {
+        kind: 'interface', api: 'auto', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([handConfigured]);
+      expect(planModel('claude-code')).toMatchObject({ contextWindow: 163_840, supportsImageInput: false });
     } finally {
       setCustomProviders([]);
       setActiveCatalog(BUNDLED_CATALOG);

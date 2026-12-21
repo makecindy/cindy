@@ -683,12 +683,11 @@ export function buildUserProvider(
       };
       const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
       const hasLegacyPlanSeed = planMetadata && rt.catalogPresetId === 'minimax-cn'
-        && (storedModel.api !== undefined || storedModel.interfaceId !== undefined);
-      const modelForProjection = hasLegacyPlanSeed ? {
-        ...m,
-        contextWindow: storedModel.contextWindow === 204_800 ? undefined : m.contextWindow,
-        supportsImageInput: storedModel.supportsImageInput === false ? undefined : m.supportsImageInput,
-      } : m;
+        && (storedModel.api !== undefined || storedModel.interfaceId !== undefined)
+        && storedModel.contextWindow === 204_800 && storedModel.supportsImageInput === false;
+      const modelForProjection = hasLegacyPlanSeed
+        ? { ...m, contextWindow: undefined, supportsImageInput: undefined }
+        : m;
       const projected = toCatalogModel(
         modelForProjection,
         m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
