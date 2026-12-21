@@ -258,6 +258,29 @@ it('bounds unanswered video heartbeats without replaying input or repeatedly res
   expect(current.requests.some((r) => r.op === 'start' && r.takeover)).toBe(false);
 });
 
+it.each([false, true])('does not rearm video recovery on a pre-frame heartbeat (late reply: %s)', async (late) => {
+  const reply = deferred();
+  let video = true;
+  const current = await fixture({ heartbeat: async () => {
+    if (video) throw new Error('INVOKE_TIMEOUT');
+    if (late) await reply.promise;
+    return { controlling: true };
+  } });
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(snapshot.status).toBe('reconnecting');
+  video = false;
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(current.requests.filter((r) => r.op === 'heartbeat')).toHaveLength(6);
+  expect(snapshot.controlling).toBe(false);
+  video = true;
+  runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
+  reply.resolve();
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(snapshot).toMatchObject({ status: 'stopped', error: 'connectionTimeout', controlling: false });
+  expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(2);
+});
+
 it('restarts the timeout window on each confirmed heartbeat even with a static picture', async () => {
   let calls = 0;
   const current = await fixture({ heartbeat: async () => {

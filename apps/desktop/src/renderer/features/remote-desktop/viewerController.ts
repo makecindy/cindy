@@ -1441,6 +1441,9 @@ export class DesktopViewerController {
       if (this.session.lease === lease) this.publish({ displayChangeFailed: true });
     }
   }
+  private get readyVideoStream(): number | null {
+    return this.streaming && this.state.ready ? this.videoStream : null;
+  }
   private async heartbeat(): Promise<void> {
     if (!this.scope.active || this.disposed || this.state.closing) return;
     if (!this.session.lease) {
@@ -1450,6 +1453,7 @@ export class DesktopViewerController {
     const lease = this.session.lease;
     if (this.heartbeatBusy === lease) return;
     this.heartbeatBusy = lease;
+    const stream = this.readyVideoStream;
     const sample = this.heartbeats.add({ requestedAt: Date.now() });
     const epoch = this.epoch;
     try {
@@ -1458,7 +1462,7 @@ export class DesktopViewerController {
       sample.result = result.controlling ? 'controlling' : 'view-only';
       if (epoch === this.epoch && this.session.lease === lease) {
         this.heartbeatTimeoutSince = null;
-        this.heartbeatRecoveryPending = false;
+        if (stream !== null && stream === this.readyVideoStream) this.heartbeatRecoveryPending = false;
         const shape = lease.screen ? liveScreenShape(result.shape) : null;
         if (shape) this.applyScreenShape(lease, shape);
         if (!result.controlling && !this.opening && !this.state.controlPending)
@@ -1474,7 +1478,7 @@ export class DesktopViewerController {
         this.fail(error, 'heartbeat');
         return;
       }
-      if (!this.streaming || !this.state.ready || lease.screen || this.scope.target?.handoff) {
+      if (stream === null || stream !== this.readyVideoStream || lease.screen || this.scope.target?.handoff) {
         this.heartbeatTimeoutSince = null;
         return;
       }
