@@ -826,22 +826,23 @@ export function RemoteDesktopViewerWindow() {
                       setTabContextMenu({ displayId: item.id, x: event.clientX, y: event.clientY });
                     }}
                   >
-                    <button
-                      type="button"
-                      role="tab"
-                      className="remote-viewer-tab-main"
-                      aria-selected={isPrimary}
-                      disabled={state?.controlPending}
-                      title={item.label}
-                      onClick={() => {
-                        if (suppressTabClickRef.current === item.id) return;
-                        if (isPrimary) return;
-                        selectDisplay(item.id);
-                      }}
-                    >
-                      <Monitor size={13} className="remote-viewer-tab-icon" aria-hidden="true" />
-                      <span className="remote-viewer-tab-label">{item.label}</span>
-                    </button>
+                    <Tip text={item.label} side="bottom">
+                      <button
+                        type="button"
+                        role="tab"
+                        className="remote-viewer-tab-main"
+                        aria-selected={isPrimary}
+                        disabled={state?.controlPending}
+                        onClick={() => {
+                          if (suppressTabClickRef.current === item.id) return;
+                          if (isPrimary) return;
+                          selectDisplay(item.id);
+                        }}
+                      >
+                        <Monitor size={13} className="remote-viewer-tab-icon" aria-hidden="true" />
+                        <span className="remote-viewer-tab-label">{item.label}</span>
+                      </button>
+                    </Tip>
                     {canDetachTab && (
                       <div className="remote-viewer-tab-actions">
                         <Tip

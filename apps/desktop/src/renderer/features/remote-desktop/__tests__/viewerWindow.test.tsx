@@ -1568,6 +1568,11 @@ it('shows one-click multi-display window action only when host supports multiDis
     }),
   );
   expect(within(tablist).getAllByRole('tab')).toHaveLength(2);
+  for (const tabButton of within(tablist).getAllByRole('tab')) {
+    expect(tabButton.getAttribute('title')).toBeNull();
+    expect(tabButton.getAttribute('data-state')).toBe('closed');
+  }
+  expect(document.querySelectorAll('[title]')).toHaveLength(0);
 
   const keyboardInput = document.getElementById('keyboard-input') as HTMLElement;
   keyboardInput.focus();
@@ -1646,9 +1651,12 @@ it('shows one-click multi-display window action only when host supports multiDis
   );
   const window1Tabs = within(tablist).getAllByRole('tab');
   expect(window1Tabs).toHaveLength(1);
-  expect(window1Tabs[0]!.getAttribute('title')).toBe(
+  expect(window1Tabs[0]!.textContent).toBe(
     i18n.t('remoteDesktop.displayNamed', { number: 1, name: 'DELL U2719D' }),
   );
+  expect(window1Tabs[0]!.getAttribute('title')).toBeNull();
+  expect(window1Tabs[0]!.getAttribute('data-state')).toBe('closed');
+  expect(document.querySelectorAll('[title]')).toHaveLength(0);
   expect(screen.getByText(i18n.t('remoteDesktop.viewer.dropToMergeSlot'))).toBeTruthy();
 
   act(() =>
@@ -1673,9 +1681,12 @@ it('shows one-click multi-display window action only when host supports multiDis
   );
   const window2Tabs = within(tablist).getAllByRole('tab');
   expect(window2Tabs).toHaveLength(1);
-  expect(window2Tabs[0]!.getAttribute('title')).toBe(
+  expect(window2Tabs[0]!.textContent).toBe(
     i18n.t('remoteDesktop.displayNamed', { number: 2, name: 'DELL U2719D' }),
   );
+  expect(window2Tabs[0]!.getAttribute('title')).toBeNull();
+  expect(window2Tabs[0]!.getAttribute('data-state')).toBe('closed');
+  expect(document.querySelectorAll('[title]')).toHaveLength(0);
   expect(window2Tabs[0]!.closest('.remote-viewer-tab')?.getAttribute('data-draggable')).toBe('true');
 
   fireEvent.pointerDown(window2Tabs[0]!, { button: 0, pointerId: 10, clientX: 200, clientY: 20 });
@@ -1706,6 +1717,7 @@ it('shows one-click multi-display window action only when host supports multiDis
   expect(
     screen.getByRole('button', { name: i18n.t('remoteDesktop.viewer.returnToMainWindow') }),
   ).toBeTruthy();
+  expect(document.querySelectorAll('[title]')).toHaveLength(0);
 });
 
 it('closes a Windows child display window directly back to main without disconnect dialog', async () => {
