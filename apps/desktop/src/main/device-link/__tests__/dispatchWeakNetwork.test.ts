@@ -3740,6 +3740,19 @@ it('negotiates installed enterprise plugin models only with a current same-accou
     await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
       ok: true, result: { providerId: routeProviderId, model: model.id, effort: 'high' },
     });
+    model.availability = 'requires_payment';
+    model.upstreamAccess = { state: 'requires_application', reason: 'revoked', applyUrl: 'https://apply.example.test/private' };
+    model.upstreamGuide = { description: 'Local application instructions' };
+    const lockedCatalog = await invoke('new-phone', 'maker:provider:list', { capabilities });
+    expect(lockedCatalog.result.providers[0].byokPluginModels).toEqual([]);
+    expect(lockedCatalog.result.mobileBoundByok.routes).toEqual([]);
+    expect(JSON.stringify(lockedCatalog)).not.toMatch(/applyUrl|upstreamGuide|Local application instructions/);
+    await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
+      ok: false, error: { message: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE') },
+    });
+    delete model.availability;
+    delete model.upstreamAccess;
+    delete model.upstreamGuide;
     bound = false;
     await expect(invoke('new-phone', createChannel, request)).resolves.toMatchObject({
       ok: false, error: { message: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE') },

@@ -263,6 +263,7 @@ import {
   normalizeRegionalMoney,
   type RegionalMoney,
 } from '../../shared/regionalMoney';
+import { isValidPluginPreviewSlot } from '../../shared/rightSidebarWindow';
 import type { PersistedSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata';
 import { isSessionUpgrading } from '@/state/ccMgrUpgradeStore';
 import { i18n } from '@/i18n';
@@ -751,7 +752,7 @@ function isPluginSetupInteractionPending(setup: PendingPluginSetup | null): bool
   return setup !== null && setup.terminal !== true;
 }
 
-function hasPendingPluginSetupInteraction(
+export function hasPendingPluginSetupInteraction(
   current: PendingPluginSetup | null,
   queue: readonly PendingPluginSetup[],
 ): boolean {
@@ -885,9 +886,10 @@ interface RemoteOptimisticSendRecord {
   absentFromHostQueue?: symbol;
   phase: 'preflight' | 'dispatching' | 'waiting-for-connection' | 'accepted';
   dispatching: boolean;
-  attempt: number;
+  nextRetryDelayMs?: number;
   localDelivery?: RemoteQueueDelivery;
   retrySafe?: boolean;
+  autoRecheckUntil?: number;
   needsDeliveryProof?: boolean;
   retryProofCurrent?: () => boolean;
   receiptEpoch?: number;
@@ -1005,9 +1007,12 @@ const remoteOptimisticSettlingTimers = new Map<
 const remoteOptimisticSettlingChecks = new Set<string>();
 const REMOTE_OPTIMISTIC_SETTLING_TIMEOUT_MS = 10_000;
 const REMOTE_OUTBOX_RETRY_DELAY_MS = 1_500;
+const REMOTE_OUTBOX_MAX_RETRY_DELAY_MS = 30_000;
+const REMOTE_OUTBOX_RECHECK_WINDOW_MS = 5 * 60_000;
 const remoteOptimisticPumps = new Map<string, Promise<void>>();
 const remoteOptimisticRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const remotePresenceOnlineByDevice = new Map<string, boolean>();
+let remoteOutboxRelayUnavailable = false;
 const remoteClearInFlight = new Set<string>();
 interface RemoteClearFence {
   sessionId: string;
@@ -1433,7 +1438,6 @@ function registerRemoteOptimisticSend(
     currentlyQueued: false,
     phase: 'preflight',
     dispatching: false,
-    attempt: 0,
     beforeEnqueue: opts?.beforeEnqueue,
     preflightCompleted: opts?.beforeEnqueue === undefined,
     materializationPending,
@@ -1655,7 +1659,7 @@ function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): v
   if (!record || record.accepted) return;
   record.phase = 'waiting-for-connection';
   record.dispatching = false;
-  scheduleRemoteOptimisticRetry(sessionId);
+  scheduleRemoteOptimisticRetry(sessionId, record);
 }
 
 function isDeferredRemoteSendError(error: unknown): boolean {
@@ -1711,12 +1715,14 @@ function clearRemoteOptimisticRetryTimer(sessionId: string): void {
   remoteOptimisticRetryTimers.delete(sessionId);
 }
 
-function scheduleRemoteOptimisticRetry(sessionId: string): void {
+function scheduleRemoteOptimisticRetry(sessionId: string, record?: RemoteOptimisticSendRecord): void {
   if (remoteOptimisticRetryTimers.has(sessionId)) return;
+  const delay = record?.nextRetryDelayMs ?? REMOTE_OUTBOX_RETRY_DELAY_MS;
+  if (record) record.nextRetryDelayMs = Math.min(delay * 2, REMOTE_OUTBOX_MAX_RETRY_DELAY_MS);
   const timer = setTimeout(() => {
     remoteOptimisticRetryTimers.delete(sessionId);
     void pumpRemoteOptimisticSends(sessionId);
-  }, REMOTE_OUTBOX_RETRY_DELAY_MS);
+  }, delay);
   remoteOptimisticRetryTimers.set(sessionId, timer);
 }
 
@@ -2066,6 +2072,7 @@ export function invalidateLiveIngressForDataOwnerBoundary(): void {
   pendingDeferredStateNotifications.clear();
   pendingDeferredLightSessions.clear();
   remotePresenceOnlineByDevice.clear();
+  remoteOutboxRelayUnavailable = false;
   resetRemoteDataOwnerPushFence();
 }
 
@@ -2425,6 +2432,7 @@ export interface SessionChatState {
   pendingTaskWakeGen: number;
   turnStoppedByUser: boolean;
   lastAgentMeta: import('@/lib/ccAgent.types').AgentMeta | null;
+  lastHostTurn?: CCAgentStreamEvent['hostTurn'];
 }
 
 export type SessionChatLightState = Pick<
@@ -2459,6 +2467,7 @@ export type SessionChatLightState = Pick<
   | 'pendingAskUser'
   | 'pendingAskUserQueue'
   | 'pendingPluginSetup'
+  | 'pendingPluginSetupQueue'
   | 'pluginSetupViewerState'
   | 'pluginSetupCommandInFlight'
   | 'pluginSetupCommandError'
@@ -2630,6 +2639,7 @@ function createInitialState(): SessionChatState {
     pendingTaskWakeGen: 0,
     turnStoppedByUser: false,
     lastAgentMeta: null,
+    lastHostTurn: undefined,
   };
 }
 
@@ -2719,6 +2729,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   pendingTaskWakeGen: 0,
   turnStoppedByUser: false,
   lastAgentMeta: null,
+  lastHostTurn: undefined,
 }) as SessionChatState;
 
 export type SessionLiveTelemetry = Pick<
@@ -2878,6 +2889,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.protectedAskUser !== next.protectedAskUser ||
     prev.pendingAskUserQueue !== next.pendingAskUserQueue ||
     prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
     prev.pluginSetupViewerState !== next.pluginSetupViewerState ||
     prev.pluginSetupCommandInFlight !== next.pluginSetupCommandInFlight ||
     prev.pluginSetupCommandError !== next.pluginSetupCommandError ||
@@ -5740,6 +5752,26 @@ function isTerminalErrorData(data: unknown): boolean {
   return true;
 }
 
+function isOlderHostTurn(
+  previous: CCAgentStreamEvent['hostTurn'],
+  current: CCAgentStreamEvent['hostTurn'],
+): boolean {
+  return Boolean(
+    previous && current && previous.runtime === current.runtime && current.seq < previous.seq,
+  );
+}
+
+function recordHostTurn(
+  state: SessionChatState,
+  hostTurn: CCAgentStreamEvent['hostTurn'],
+): SessionChatState {
+  if (!hostTurn || isOlderHostTurn(state.lastHostTurn, hostTurn)) return state;
+  if (state.lastHostTurn?.runtime === hostTurn.runtime && state.lastHostTurn.seq === hostTurn.seq) {
+    return state;
+  }
+  return { ...state, lastHostTurn: hostTurn };
+}
+
 function normalizeAgentTaskUpdate(
   data: unknown,
   source?: string,
@@ -5990,6 +6022,8 @@ export function handleStreamEvent(
   event: CCAgentStreamEvent,
 ): SessionChatState {
   if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return inputState;
+  if (isOlderHostTurn(inputState.lastHostTurn, event.hostTurn)) return inputState;
+  const stateAtIngress = recordHostTurn(inputState, event.hostTurn);
   const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
   let eventVersion: AgentInputProjection['hostProjectionVersion'] | undefined;
   const previousVersion = inputState.hostProjectionVersion;
@@ -6002,6 +6036,8 @@ export function handleStreamEvent(
   let counts: ReturnType<typeof modelRetryCounts> = null;
   let legacyRateLimit: ReturnType<typeof parseTerminalRateLimitRetryProgress> = null;
   let rateLimitRetry: unknown = false;
+  let usageLimitRetry = false;
+  let usageLimitRecovery: UsageLimitRecoveryHint | null = null;
   let overloadRetry: unknown = false;
   let nativeRetryCard:
     | ReturnType<typeof parseReconnectAttemptMessage>
@@ -6018,22 +6054,29 @@ export function handleStreamEvent(
       && !actionableReconnect ? legacyReconnect : null;
     const status = typeof errorData.errorStatus === 'number' ? errorData.errorStatus : undefined;
     counts = modelRetryCounts(nativeRetry?.attempt, nativeRetry?.maxAttempts);
+    usageLimitRecovery = extractUsageLimitRecoveryHint(errorData);
+    usageLimitRetry = Boolean(nativeRetry && usageLimitRecovery !== null);
     legacyRateLimit = parseTerminalRateLimitRetryProgress(retryMessage, retryReason);
-    rateLimitRetry = nativeRetry && (legacyRateLimit || (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts));
+    rateLimitRetry = nativeRetry && (
+      legacyRateLimit ||
+      (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts)
+    );
     overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
     const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
     nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
   }
+  const shouldSurfaceRateLimitRetry =
+    Boolean(event.hostTurn) && (Boolean(rateLimitRetry) || usageLimitRetry) && usageLimitRecovery !== null;
   const hasCodexReconnectRecoveryOutput = isCodexReconnectRecoveryOutput(event);
   const hasCodexReconnectVisibleProgress =
     hasCodexReconnectRecoveryOutput ||
-    isCodexReconnectVisibleThinkingProgress(inputState.messages, event);
+    isCodexReconnectVisibleThinkingProgress(stateAtIngress.messages, event);
   const shouldClearCodexReconnectPendingCard =
-    event.type === 'error' ? !nativeRetryCard : hasCodexReconnectVisibleProgress;
+    event.type === 'error' ? !nativeRetryCard || shouldSurfaceRateLimitRetry : hasCodexReconnectVisibleProgress;
   const stateBeforeReconnectCleanup =
-    !hasCodexReconnectRecoveryOutput || inputState.recoverableError == null
-      ? inputState
-      : { ...inputState, recoverableError: null };
+    !hasCodexReconnectRecoveryOutput || stateAtIngress.recoverableError == null
+      ? stateAtIngress
+      : { ...stateAtIngress, recoverableError: null };
   const messagesAfterReconnectCleanup = shouldClearCodexReconnectPendingCard
     ? removeCodexReconnectPendingCard(stateBeforeReconnectCleanup.messages)
     : stateBeforeReconnectCleanup.messages;
@@ -6664,8 +6707,12 @@ export function handleStreamEvent(
       if (!isTerminalError) {
         const hostRecovering = state.messages.some(item => item.clientId === AUTO_RESUME_PENDING_CLIENT_ID);
         const settled = state.turnStoppedByUser || state.error !== null || state.errorRetryText !== null;
-        if ((errorData?.willRetry === true || nativeRetryCard) && (hostRecovering || settled)) return state;
-        if (nativeRetryCard) {
+        if (
+          (errorData?.willRetry === true || nativeRetryCard) &&
+          (hostRecovering || settled) &&
+          !shouldSurfaceRateLimitRetry
+        ) return state;
+        if (nativeRetryCard && !shouldSurfaceRateLimitRetry) {
           return {
             ...state,
             messages: upsertCodexReconnectPendingCard(state.messages, { ...nativeRetryCard }),
@@ -6688,12 +6735,12 @@ export function handleStreamEvent(
         }
         const omission = event.source === 'claude-code' && errorData?.isTerminal === false
           ? omittedImageNotice(errMsg, state.messages) : null;
-        const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
+        const marker = (rateLimitRetry || usageLimitRetry) && !legacyRateLimit ? 'rate-limit-retry'
           : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
-          usageLimitRecovery: null,
+          usageLimitRecovery,
           errorReason: omission ? 'claude-image-omitted' : reason ?? null,
           reconnectHandoff: undefined,
           toolLoop: null,
@@ -7152,6 +7199,7 @@ export function handleStreamEvent(
             content: '',
             isStreaming: false,
             systemCardType: 'compact',
+            isLocalSystemCard: true,
             systemCardData: data as unknown as Record<string, unknown>,
             createdAt: new Date().toISOString(),
           },
@@ -7542,6 +7590,7 @@ type MakerEventPayload = {
     turnContinuationId?: number;
     turnScope?: 'turn' | 'background';
     turnOrigin?: CCAgentStreamEvent['turnOrigin'];
+    hostTurn?: CCAgentStreamEvent['hostTurn'];
   };
   persistId?: string;
   resolvedContent?: string;
@@ -7802,6 +7851,7 @@ function dispatchStreamEventPayload(
       : {}),
     ...(event.turnScope !== undefined ? { turnScope: event.turnScope } : {}),
     ...(event.turnOrigin !== undefined ? { turnOrigin: event.turnOrigin } : {}),
+    ...(event.hostTurn !== undefined ? { hostTurn: event.hostTurn } : {}),
     persistId,
     resolvedContent,
   } as CCAgentStreamEvent;
@@ -8382,6 +8432,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         setState(sessionId, (s) => applyBackgroundStatus(s, data));
         return;
       }
+      if (isOlderHostTurn(getOrCreateState(sessionId).lastHostTurn, event.hostTurn)) return;
       const update = {
         sessionId,
         ...data,
@@ -8395,7 +8446,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       setState(
         sessionId,
         (s) => {
-          const next = handleStatusUpdate(s, update);
+          if (isOlderHostTurn(s.lastHostTurn, event.hostTurn)) return s;
+          const next = recordHostTurn(handleStatusUpdate(s, update), event.hostTurn);
           if (isTurnContinuationBoundaryEvent(event) || update.skipTurnReset || update.isRunning) return next;
           return event.turnOrigin
             ? { ...next, lastStopWasIm: event.turnOrigin.surface === 'im' }
@@ -9679,7 +9731,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       for (const sessionId of remoteOutboxSessionIds) {
         clearRemoteInputProjectionProbeFailure(sessionId);
         void retryRemoteClearFence(sessionId);
-        void pumpRemoteOptimisticSends(sessionId);
+        if (!remoteOptimisticRetryTimers.has(sessionId)) void pumpRemoteOptimisticSends(sessionId);
       }
     });
     ipcUnsubscribers.push(typeof unsub === 'function' ? unsub : () => {});
@@ -9698,6 +9750,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         return;
       }
       const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
+      remoteOutboxRelayUnavailable = change?.status !== 'online';
       if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
         invalidateRemoteQueueConfirmations(change?.dataPathChangedDeviceId);
       }
@@ -9965,11 +10018,19 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         sessionId?: string;
         url?: string;
         reuseExisting?: true;
+        slot?: string;
+        reload?: true;
       } | null;
       if (!p || typeof p.name !== 'string') return;
       if (typeof p.sessionId !== 'string' || typeof p.url !== 'string') return;
       const pluginPreview = isPluginInstanceKey(p.ghostId) && isDataOwnerPushStampCurrent(ownerStamp)
-        ? { instanceId: p.ghostId, ownerStamp, ...(p.reuseExisting === true ? { reuseExisting: true as const } : {}) }
+        ? {
+            instanceId: p.ghostId,
+            ownerStamp,
+            ...(p.reuseExisting === true ? { reuseExisting: true as const } : {}),
+            ...(isValidPluginPreviewSlot(p.slot) ? { slot: p.slot } : {}),
+            ...(p.reload === true ? { reload: true as const } : {}),
+          }
         : undefined;
       void openUrlInSidebarBrowser(p.sessionId, p.url, { userInitiated: false, pluginPreview }).catch(() => {
       });
@@ -10050,6 +10111,7 @@ function __teardownGlobalListeners(): void {
   _staleDeferredErrorPersistIds.clear();
   _disposedLiveErrorIntents.clear();
   remotePresenceOnlineByDevice.clear();
+  remoteOutboxRelayUnavailable = false;
   resetRemoteDataOwnerPushFence();
   const remoteOptimisticSessionIds = new Set([
     ...remoteOptimisticSends.keys(),
@@ -10256,6 +10318,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     pendingAskUser: visibleAskUser(state),
     pendingAskUserQueue: state.pendingAskUserQueue,
     pendingPluginSetup: state.pendingPluginSetup,
+    pendingPluginSetupQueue: state.pendingPluginSetupQueue,
     pluginSetupViewerState: state.pluginSetupViewerState,
     pluginSetupCommandInFlight: state.pluginSetupCommandInFlight,
     pluginSetupCommandError: state.pluginSetupCommandError,
@@ -10327,6 +10390,7 @@ function lightStateEqualsExceptAgentStatus(
     a.pendingAskUser === b.pendingAskUser &&
     a.pendingAskUserQueue === b.pendingAskUserQueue &&
     a.pendingPluginSetup === b.pendingPluginSetup &&
+    a.pendingPluginSetupQueue === b.pendingPluginSetupQueue &&
     a.pluginSetupViewerState === b.pluginSetupViewerState &&
     a.pluginSetupCommandInFlight === b.pluginSetupCommandInFlight &&
     a.pluginSetupCommandError === b.pluginSetupCommandError &&
@@ -11656,13 +11720,13 @@ function invalidateRemoteQueueConfirmations(deviceId?: string): void {
 function beginRemoteQueueConfirmation(sessionId: string, record: RemoteOptimisticSendRecord) {
   const operation = beginInputProjectionOperation(sessionId, record.deviceId);
   const epoch = record.receiptEpoch;
-  const isCurrent = () => isRemoteOptimisticSendRegistered(sessionId, record)
+  const isCurrent = () => !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)
     && getStickySessionDeviceId(sessionId) === record.deviceId
     && (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) === operation.epoch
     && (rendererClearGenerationBySession.get(sessionId) ?? 0) === record.clearGeneration
     && record.receiptEpoch === epoch
     && !hasPendingRemoteClearFence(sessionId);
-  return { isCurrent };
+  return { isCurrent, operation };
 }
 
 async function confirmRemoteQueueDelivery(
@@ -11670,7 +11734,7 @@ async function confirmRemoteQueueDelivery(
   record: RemoteOptimisticSendRecord,
   confirmation: ReturnType<typeof beginRemoteQueueConfirmation>,
   allowDurableRetry = false,
-): Promise<'accepted' | 'missing' | 'retry-safe' | 'unknown'> {
+): Promise<'accepted' | 'missing' | 'retry-safe' | 'occupied' | 'unknown'> {
   const clientId = record.queued.clientId;
   const { isCurrent } = confirmation;
   if (!isCurrent()) return 'unknown';
@@ -11716,23 +11780,44 @@ async function confirmRemoteQueueDelivery(
     settleRemoteOptimisticHistory(sessionId, clientId, persisted);
     return 'accepted';
   }
-  if (allowDurableRetry && record.retrySafe && validProjection(projection) && projection.inputDeliveryVersion === 1) {
-    const receipt = projection.deliveryReceipts?.find((entry) => entry.clientId === clientId);
-    return receipt?.state === 'removed' || projection.withdrawnQueueClientIds?.includes(clientId)
-      ? 'unknown' : 'retry-safe';
-  }
-  if (!exactMiss) return 'unknown';
+  if (!projection && !exactMiss && !record.localDelivery?.checking) return 'unknown';
   projection ??= await readProjection();
-  if (!isCurrent() || !validProjection(projection) || projectionContainsInput(projection, clientId)) return 'unknown';
+  if (!isCurrent() || !validProjection(projection)) return 'unknown';
+  if (projectionContainsInput(projection, clientId)) {
+    const receipt = projection.deliveryReceipts?.find((entry) => entry.clientId === clientId);
+    if (projection.pendingQueue.some(item => item.clientId === clientId)
+        || projection.unsentInputs?.some(({ item }) => item.clientId === clientId)
+        || projection.withdrawnQueueClientIds?.includes(clientId)) {
+      applyInputProjectionOperationResponse(sessionId, confirmation.operation, projection);
+    } else if (projection.inputDeliveryVersion === 1 && (receipt?.state === 'pending' || receipt?.state === 'accepted')) {
+      markRemoteOptimisticSendAccepted(sessionId, clientId);
+      record.currentlyQueued = false;
+      setState(sessionId, state => ({
+        ...state,
+        pendingQueue: state.pendingQueue.filter(item => item.clientId !== clientId),
+        messages: state.messages.some(message => message.clientId === clientId) ? state.messages
+          : [...state.messages, reserveRemoteUser({ ...record.queued.chatMessage, isPendingPersist: true }, state.messages)],
+      }));
+      retainOrClearRemoteOptimisticSendAfterProjection(sessionId, clientId);
+      markSessionHasUserMessage(sessionId);
+      pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+      void reconcileRemoteMessages(sessionId);
+    }
+    return record.accepted ? 'accepted' : 'occupied';
+  }
+  if (allowDurableRetry && record.retrySafe && projection.inputDeliveryVersion === 1) return 'retry-safe';
+  if (!exactMiss) return 'unknown';
   record.retrySafe = projection.inputDeliveryVersion === 1;
   return 'missing';
 }
 
-async function retryRemotePendingMessage(sessionId: string, clientId: string): Promise<void> {
+async function retryRemotePendingMessage(sessionId: string, clientId: string, automatic = false): Promise<void> {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   const delivery = record?.localDelivery;
   if (!record || !delivery || delivery.checking || record.dispatching || record.accepted
       || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
+  const deadline = record.autoRecheckUntil;
+  record.autoRecheckUntil = undefined;
   if (delivery.state === 'failed' && !record.needsDeliveryProof) {
     showRemoteQueueDelivery(sessionId, record);
     await pumpRemoteOptimisticSends(sessionId);
@@ -11748,11 +11833,13 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string): P
     showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
     return;
   }
-  if (delivery.state === 'unconfirmed' && evidence === 'missing') {
+  if (automatic && (!record.retrySafe || !deadline || Date.now() > deadline)) {
     showRemoteQueueDelivery(sessionId, record, { state: 'failed' });
     return;
   }
-  record.retryProofCurrent = confirmation.isCurrent;
+  record.retryProofCurrent = automatic && deadline !== undefined
+    ? () => Date.now() <= deadline && confirmation.isCurrent()
+    : confirmation.isCurrent;
   showRemoteQueueDelivery(sessionId, record);
   await pumpRemoteOptimisticSends(sessionId);
 }
@@ -11781,7 +11868,6 @@ async function dispatchRemoteOptimisticSend(
   if (record.dispatching) return { kind: 'deferred' };
   record.dispatching = true;
   record.phase = 'dispatching';
-  record.attempt += 1;
   traceRemoteSendDispatching(record.queued.clientId);
   clearRemoteOptimisticRetryTimer(sessionId);
 
@@ -11886,18 +11972,25 @@ async function dispatchRemoteOptimisticSend(
         markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
         return { kind: 'deferred' };
       }
+      const canRecover = !record.needsDeliveryProof && isDeferredRemoteSendError(error);
+      const deadline = Date.now() + REMOTE_OUTBOX_RECHECK_WINDOW_MS;
       record.needsDeliveryProof = true;
       const confirmation = beginRemoteQueueConfirmation(sessionId, record);
       const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation,
-        record.retrySafe && record.attempt === 1).catch(() => 'unknown' as const);
+        canRecover && record.retrySafe).catch(() => 'unknown' as const);
       if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
       if (record.accepted) return { kind: 'accepted' };
-      if (evidence === 'retry-safe' && confirmation.isCurrent()) {
-        record.retryProofCurrent = confirmation.isCurrent;
+      if (canRecover && record.retrySafe && (evidence === 'retry-safe' || evidence === 'missing')
+          && confirmation.isCurrent() && Date.now() <= deadline) {
+        record.retryProofCurrent = () => Date.now() <= deadline && confirmation.isCurrent();
         showRemoteQueueDelivery(sessionId, record);
         return { kind: 'retry' };
       }
       const missing = evidence === 'missing' && confirmation.isCurrent();
+      if (canRecover && evidence === 'unknown') {
+        record.autoRecheckUntil = deadline;
+        scheduleRemoteOptimisticRetry(sessionId);
+      }
       showRemoteQueueDelivery(sessionId, record, { state: missing ? 'failed' : 'unconfirmed' });
       if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
       return { kind: 'deferred' };
@@ -12014,7 +12107,16 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   const existing = remoteOptimisticPumps.get(sessionId);
   if (existing) return existing;
   const initialRecord = firstUnacceptedRemoteOptimisticSend(sessionId);
-  if (!initialRecord || initialRecord.dispatching || initialRecord.localDelivery) return;
+  if (!initialRecord || initialRecord.dispatching) return;
+  if (initialRecord.localDelivery) {
+    if (initialRecord.autoRecheckUntil && Date.now() <= initialRecord.autoRecheckUntil
+        && !remoteOutboxRelayUnavailable && !remoteOptimisticRetryTimers.has(sessionId)
+        && remotePresenceOnlineByDevice.get(initialRecord.deviceId) !== false
+        && !isRemoteDeviceMarkedDisconnected(initialRecord.deviceId)) {
+      await retryRemotePendingMessage(sessionId, initialRecord.queued.clientId, true);
+    }
+    return;
+  }
   let run!: Promise<void>;
   // eslint-disable-next-line prefer-const
   run = (async () => {
@@ -16516,7 +16618,12 @@ function dismissErrorTailMessage(sessionId: string, clientId: string): Promise<b
   );
 }
 
-async function persistLocalHistoryClear(sessionId: string, clearedAt: string, clear: LocalHistoryClear, onConflict: (error: unknown) => boolean): Promise<void> {
+async function persistLocalHistoryClear(
+  sessionId: string,
+  clearedAt: string,
+  clear: LocalHistoryClear,
+  onWriteError: (error: unknown) => boolean,
+): Promise<void> {
   const write = sessionService.update(sessionId, { sdkSessionId: null, clearedAt });
   const notify = () => emitPatch(sessionId, { sdkSessionId: null, clearedAt, updatedAt: clearedAt });
   const result = await awaitClearOperation(write);
@@ -16527,14 +16634,14 @@ async function persistLocalHistoryClear(sessionId: string, clearedAt: string, cl
     localHistoryClears.delete(sessionId);
     notify();
   } else if (result.kind === 'error') {
-    if (onConflict(result.error)) return;
+    if (onWriteError(result.error)) return;
     log.error('clearSession failed:', result.error);
   } else {
     log.warn('local history clear write timed out');
     void write.then(() => {
       if (currentLocalHistoryClear(sessionId) === clear) notify();
     }, err => {
-      if (currentLocalHistoryClear(sessionId) === clear && onConflict(err)) return;
+      if (currentLocalHistoryClear(sessionId) === clear && onWriteError(err)) return;
       log.error('clearSession failed:', err);
     });
   }
@@ -16750,7 +16857,13 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     };
   });
 
-  if (localClear) void persistLocalHistoryClear(sessionId, clearedAt, localClear, onHomeConflict);
+  if (localClear) {
+    void persistLocalHistoryClear(sessionId, clearedAt, localClear, error => {
+      if (onHomeConflict(error)) return true;
+      if (guardResult.kind !== 'projection') toast.warning(i18n.t('ipcError.INTERNAL'));
+      return false;
+    });
+  }
   await closePromise;
 }
 

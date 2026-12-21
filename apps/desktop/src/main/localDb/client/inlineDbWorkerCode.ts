@@ -15,7 +15,7 @@ import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartRecei
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
 import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
-import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
+import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
@@ -95,6 +95,8 @@ const reviewSourceLeaseToken = ${reviewSourceLeaseToken.toString()};
 const readReviewRunOwner = ${readReviewRunOwner.toString()};
 const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
 const planMessageDelete = ${planMessageDelete.toString()};
+const isHostLeaseDatabaseName = ${isHostLeaseDatabaseName.toString()};
+const isVerifiedHostLeaseSchema = ${isVerifiedHostLeaseSchema.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const admitWorkerTransaction = ${admitWorkerTransaction.toString()};
 const memberFenceVersion = ${memberFenceVersion.toString()};
@@ -545,6 +547,7 @@ function readLocalWorktreeReferences() {
         readonly: true, fileMustExist: true,
         ...(workerData && workerData.nativeBinding ? { nativeBinding: workerData.nativeBinding } : {}),
       });
+      if (!isCurrent && isHostLeaseDatabaseName(path.basename(file)) && isVerifiedHostLeaseSchema(nextDb)) return;
       const references = nextDb.transaction(() => nextDb.prepare(worktreeReferenceQuery(nextDb)).all())();
       rows.push(...references.map((row) => ({ ...row, currentDatabase: isCurrent })));
     } catch (error) {
@@ -1014,12 +1017,17 @@ function messageInsert(readyDb, args) {
       ).run(id, clientId, sessionId, role, content, toolUseId, agentMeta, agentKind, createdAt).changes;
     }
     if (changes > 0 && (!payload.publication || payload.publication === 'publish' || payload.publication === 'rollback')) {
+      const rollback = payload.publication === 'rollback';
       if (role === 'user' || role === 'assistant') {
-        readyDb.prepare(
-          'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+        readyDb.prepare(rollback
+          ? 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = list_message_count + 1 WHERE id = ?',
         ).run(sessionId);
       } else {
-        readyDb.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+        readyDb.prepare(rollback
+          ? 'UPDATE sessions SET list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?',
+        ).run(sessionId);
       }
     }
     return { changes };
@@ -1081,7 +1089,13 @@ function messageLeaseMutate(readyDb, args) {
       throw Object.assign(new Error('unknown message.leaseMutate op: ' + op), { code: 'INVALID_ARGS' });
     }
     if (changes > 0) {
-      readyDb.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+      if (op === 'insert') {
+        readyDb.prepare('UPDATE sessions SET list_message_count = list_message_count + ? WHERE id = ?').run(changes, sessionId);
+      } else {
+        readyDb.prepare(
+          'UPDATE sessions SET list_message_count = CASE WHEN list_message_count >= ? THEN list_message_count - ? END WHERE id = ?',
+        ).run(changes, changes, sessionId);
+      }
     }
     return { changes };
   })();
@@ -1299,7 +1313,7 @@ function messageDelete(readyDb, args) {
       }
     }
     const sessionResult = readyDb.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+      "UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?",
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error('Session 不存在: ' + sessionId), { code: 'NOT_FOUND' });
@@ -1678,6 +1692,11 @@ function sessionImportShare(readyDb, args) {
       expectNumber(rawSession.createdAt, 'session.createdAt'),
       expectNumber(rawSession.updatedAt, 'session.updatedAt'),
     );
+    if (rawSession.shareOriginId != null) {
+      runSessionImportTransaction(readyDb, {
+        action: 'shareHandoff', sessionId, shareOriginId: rawSession.shareOriginId, now: rawSession.updatedAt,
+      });
+    }
     for (const rawMessage of rawMessages) {
       const m = asRecord(rawMessage, 'message');
       insertMessage.run(
@@ -2268,7 +2287,7 @@ function sessionTreeRehydrate(readyDb, args) {
       }
       upsert.run(row.id, row.clientId, sessionId, row.role, content, row.toolUseId, agentMeta, row.agentKind, row.createdAt);
     }
-    readyDb.prepare('UPDATE sessions SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?').run(contextTokens, contextWindow, now, sessionId);
+    readyDb.prepare("UPDATE sessions SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?").run(contextTokens, contextWindow, now, sessionId);
     return captured;
   })();
   return { messageCount: rows.length, hiddenClientIds };

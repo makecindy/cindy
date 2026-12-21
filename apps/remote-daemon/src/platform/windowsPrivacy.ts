@@ -8,6 +8,10 @@ const failure = () => new Error('DESKTOP_PRIVACY_UNAVAILABLE');
 const expired = () => new Error('DESKTOP_LEASE_EXPIRED');
 type Helper = ChildProcessByStdio<Writable, Readable, null>;
 
+export function windowsPrivacyStartEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CINDY_WINDOWS_PRIVACY_SCREEN === '1';
+}
+
 export interface SessionPrivacy {
   available(): Promise<boolean>;
   set(enabled: boolean, current: () => boolean, end: (local: boolean) => void): Promise<void>;
@@ -23,25 +27,32 @@ interface Running {
   close(): Promise<void>;
 }
 
-async function probeHelper(binary: string, signal: AbortSignal): Promise<string | null> {
+type BinaryResolver = () => string | null | Promise<string | null>;
+
+async function probeHelper(resolveBinary: BinaryResolver, signal: AbortSignal): Promise<string | null> {
   signal.throwIfAborted();
-  const probe = execute(binary, ['--privacy-screen-check'], {
-    windowsHide: true, maxBuffer: 256,
-  });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let kill: (() => void) | undefined;
   const limit = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(timeout()), deadlineMs);
+    signal.addEventListener('abort', () => reject(expired()), { once: true });
   });
   try {
+    const binary = await Promise.race([resolveBinary(), limit]);
+    if (!binary) return null;
+    signal.throwIfAborted();
+    const probe = execute(binary, ['--privacy-screen-check'], {
+      windowsHide: true, maxBuffer: 256,
+    });
+    kill = () => { probe.child?.kill(); };
     const pipe = new Promise<never>((_, reject) => {
-      signal.addEventListener('abort', () => reject(expired()), { once: true });
       probe.child?.stdin?.on('error', reject);
       probe.child?.stdin?.end();
     });
     const { stdout } = await Promise.race([probe, limit, pipe]);
-    return stdout === 'privacy-capable-v2\n' ? binary : null;
+    return stdout === 'privacy-capable-v3\n' ? binary : null;
   } catch (error) {
-    try { probe.child?.kill(); } catch {}
+    try { kill?.(); } catch {}
     throw error;
   } finally {
     clearTimeout(timer);
@@ -56,16 +67,14 @@ export class WindowsSessionPrivacy implements SessionPrivacy {
   private generation = 0;
   private retryAfter = 0;
 
-  constructor(private readonly binary: () => string | null) {}
+  constructor(private readonly binary: BinaryResolver) {}
 
   private async probe(): Promise<string | null> {
     if (Date.now() < this.retryAfter || !(Number(release().split('.')[2]) >= 19041)) return null;
     if (this.pending) return this.pending.result;
-    const bin = this.binary();
-    if (!bin) return null;
     const controller = new AbortController();
     const result = this.stopped.then(() =>
-      this.awaitingExit ? null : probeHelper(bin, controller.signal),
+      this.awaitingExit ? null : probeHelper(this.binary, controller.signal),
     ).finally(() => {
       if (this.pending?.controller === controller) this.pending = undefined;
     });
@@ -180,8 +189,11 @@ export class WindowsSessionPrivacy implements SessionPrivacy {
         this.retryAfter = Date.now() + 30_000;
         reject(reason === 'timeout' ? timeout() : failure());
         const stopSession = covered;
-        void this.stop();
-        if (stopSession) end(false);
+        try {
+          if (stopSession) end(false);
+        } finally {
+          if (this.running === active) void this.stop();
+        }
         try {
           console.warn('[cindy-remote-daemon] privacy screen unavailable', { reason, stopSession });
         } catch {}
@@ -233,8 +245,11 @@ export class WindowsSessionPrivacy implements SessionPrivacy {
           if (word === 'mask-lost') return lost('mask-lost');
           if (word === 'local-exit') {
             reject(failure());
-            void this.stop();
-            end(true);
+            try {
+              end(true);
+            } finally {
+              if (this.running === active) void this.stop();
+            }
             return;
           }
           const receipt = /^covered-v2 ([1-9]\d*) ([1-9]\d?)\/([1-9]\d?)$/.exec(word);

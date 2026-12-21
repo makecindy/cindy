@@ -1136,6 +1136,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,
     capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,
+    listBotCreationCapabilities: options.companion?.listCreationCapabilities,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
+    ensureSharedGlobalSkills: () => options.sharedGlobalSkills?.ensureSharedGlobalSkills() ?? Promise.resolve(),
     agents: Object.keys(agents) as AgentKind[] };
 }

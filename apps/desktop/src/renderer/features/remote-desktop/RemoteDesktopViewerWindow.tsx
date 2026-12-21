@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   REMOTE_DESKTOP_CONNECTION_ROUTES,
+  supportsRemoteDesktopPrivacyStart,
   REMOTE_DESKTOP_VIDEO_QUALITIES,
   REMOTE_DESKTOP_IDLE_MINUTES,
   REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
@@ -397,8 +398,10 @@ export function RemoteDesktopViewerWindow() {
   const exitHintKey = coversOnExit
     ? 'remoteDesktop.lockOnExitHintPrivacy'
     : 'remoteDesktop.lockOnExitHint';
-  const privacyStartUnavailable =
-    state?.caps?.platform === 'win32' && state.caps.privacyScreenOnStart !== true && !state.safety.privacyActive;
+  const windowsPrivacy = state?.caps?.platform === 'win32';
+  const privacyStartUnavailable = windowsPrivacy && !supportsRemoteDesktopPrivacyStart(state.caps);
+  const privacyActiveKey = windowsPrivacy ? 'remoteDesktop.windowsPrivacyActive' : 'remoteDesktop.privacyActive';
+  const privacyHintKey = windowsPrivacy ? 'remoteDesktop.windowsPrivacyScreenHint' : 'remoteDesktop.privacyScreenHint';
   const preference = (key: 'privacyScreen' | 'hostMute' | 'lockOnExit') =>
     state && (
       <div className="remote-viewer-preference" key={key}>
@@ -410,7 +413,8 @@ export function RemoteDesktopViewerWindow() {
             disabled={
               !state.ready ||
               state.closing ||
-              (!state.caps?.[key] && !state.preferences[key]) ||
+              ((!state.caps?.[key] || (key === 'privacyScreen' && privacyStartUnavailable)) &&
+                !state.preferences[key]) ||
               (key !== 'lockOnExit' && !state.controlling && !state.preferences[key])
             }
             onCheckedChange={(enabled) => void controller.current?.preference({ [key]: enabled })}
@@ -422,8 +426,8 @@ export function RemoteDesktopViewerWindow() {
               ? 'remoteDesktop.loadingSettings'
               : !state.caps?.[key] || (key === 'privacyScreen' && privacyStartUnavailable)
                 ? 'remoteDesktop.settingUnsupported'
-                : key === 'privacyScreen' && state.safety.privacyActive
-                  ? 'remoteDesktop.privacyActive'
+                : key === 'privacyScreen'
+                  ? state.safety.privacyActive ? privacyActiveKey : privacyHintKey
                   : key === 'lockOnExit'
                     ? exitHintKey
                     : `remoteDesktop.${key}Hint`,
@@ -1200,7 +1204,7 @@ export function RemoteDesktopViewerWindow() {
           <div className="remote-viewer-network-overlay">{network}</div>
         )}
         <span className="sr-only" role="status">
-          {state?.safety.privacyActive ? t('remoteDesktop.privacyActive') : ''}
+          {state?.safety.privacyActive ? t(privacyActiveKey) : ''}
         </span>
         {windowTarget && state?.controlling && !notice && !persistentSafetyNotice && (
           <div className="remote-viewer-feedback" role="status">

@@ -24,6 +24,10 @@ const state = vi.hoisted(() => ({
   rows: new Map<string, Map<string, Record<string, unknown>>>(),
   files: new Map<string, string>(),
   uploadDestinations: [] as Array<string | undefined>,
+  peerUploadAttempts: [] as Array<[unknown, unknown]>,
+  peerPartLimit: null as number | null,
+  uploadSizes: [] as number[],
+  uploadedBytes: new Map<string, Buffer>(),
   imports: vi.fn(),
   created: vi.fn(),
   snapshot: vi.fn(),
@@ -34,6 +38,7 @@ const state = vi.hoisted(() => ({
   exported: vi.fn(),
   uploadedProgress: vi.fn(),
   stallUpload: undefined as undefined | (() => void),
+  stallPartLimitProbe: undefined as undefined | (() => void),
   loseReply: '' as string,
   importsFail: false,
   afterImport: undefined as (() => void) | undefined,
@@ -191,7 +196,17 @@ vi.mock('../../device-link', () => ({
     return { ok: true, result };
   },
 }));
-vi.mock('../../device-link/filePeer', () => ({ tryUploadPeerAttachment: async () => null }));
+vi.mock('../../device-link/filePeer', () => ({ tryUploadPeerAttachment: async (...args: unknown[]) => {
+  state.peerUploadAttempts.push([args[0], args[6]]);
+  return null;
+}, taskCopyPeerPartLimit: async (_device: string, _invoke: unknown, signal?: AbortSignal) => {
+  if (state.stallPartLimitProbe) {
+    state.stallPartLimitProbe();
+    await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+    return null;
+  }
+  return state.peerPartLimit;
+} }));
 vi.mock('../../device-link/mediaTransfer.desktop', () => ({
   MAX_MEDIA_BYTES: 2 * 1024 ** 3,
   removeRemote: (key: string) => state.remove(key),
@@ -211,6 +226,8 @@ vi.mock('../../device-link/mediaTransfer.desktop', () => ({
     opts.onProgress?.(bytes.length);
     await state.uploadedProgress(bytes.length);
     state.files.set(key, file);
+    state.uploadedBytes.set(key, bytes);
+    state.uploadSizes.push(bytes.length);
     return { key, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
   },
 }));
@@ -222,7 +239,7 @@ vi.mock('../../device-link/remoteAttachment', () => ({
       state.archiveDownloadFails = false;
       throw new Error('download interrupted');
     }
-    await fs.copyFile(state.files.get(ref.ossKey)!, destination);
+    await fs.writeFile(destination, state.uploadedBytes.get(ref.ossKey)!);
   },
 }));
 vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent() {} }));
@@ -532,6 +549,7 @@ describe('resumable cross-computer copy', () => {
     state.exported.mockClear();
     state.uploadedProgress.mockReset();
     state.stallUpload = undefined;
+    state.stallPartLimitProbe = undefined;
     state.root = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-migration-service-')),
     );
@@ -540,6 +558,10 @@ describe('resumable cross-computer copy', () => {
     state.dbs.clear();
     state.files.clear();
     state.uploadDestinations = [];
+    state.peerUploadAttempts = [];
+    state.peerPartLimit = null;
+    state.uploadSizes = [];
+    state.uploadedBytes.clear();
     state.imports.mockClear();
     state.created.mockReset();
     state.snapshot.mockClear();
@@ -646,9 +668,19 @@ describe('resumable cross-computer copy', () => {
   it('binds every outbound fallback upload to the migration destination', async () => {
     await start();
     expect((await settled()).stage).toBe('complete');
+    expect(state.peerUploadAttempts.length).toBe(state.uploadDestinations.length);
+    expect(new Set(state.peerUploadAttempts.map(([device, purpose]) => `${device}:${purpose}`))).toEqual(new Set(['B:task-copy']));
     expect(state.uploadDestinations.length).toBeGreaterThan(0);
     expect(new Set(state.uploadDestinations)).toEqual(new Set(['B']));
     expect(agentNetMediaDestination()).toBeUndefined();
+  });
+
+  it('splits every file to the task attachment limit a Host target advertises and still completes', async () => {
+    state.peerPartLimit = 64;
+    await start();
+    expect((await settled()).stage).toBe('complete');
+    expect(Math.max(...state.uploadSizes)).toBeLessThanOrEqual(64);
+    expect(state.uploadSizes).toContain(64);
   });
 
   it('flushes journal files using writable handles without truncation', async () => {
@@ -1182,6 +1214,25 @@ describe('resumable cross-computer copy', () => {
       fs.stat(path.join(state.root, 'A', 'task-copies', 'outgoing', status.targetSessionId!)),
     ).rejects.toMatchObject({ code: 'ENOENT' });
     state.stallUpload = undefined;
+    await start();
+    expect((await settled()).stage).toBe('complete');
+  });
+  it('cancelling while the Host part-limit probe is stalled stops the copy without waiting for the probe', async () => {
+    let probing!: () => void;
+    const stalled = new Promise<void>((resolve) => (probing = resolve));
+    state.stallPartLimitProbe = () => probing();
+    expect((await start()).cancellable).toBe(true);
+    await stalled;
+    expect(await requestTaskMigration({ action: 'cancel', sessionId: 'fork' })).toMatchObject({
+      running: true,
+      cancelling: true,
+    });
+    const status = await settled();
+    expect(status.stage).toBe('cancelled');
+    expect(status.error).toBeUndefined();
+    expect(state.peerUploadAttempts).toEqual([]);
+    expect(state.files.size).toBe(0);
+    state.stallPartLimitProbe = undefined;
     await start();
     expect((await settled()).stage).toBe('complete');
   });
@@ -2597,10 +2648,66 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.settle).toHaveBeenCalledOnce();
     });
 
+    it('keeps cancellation busy only for the committing record until the source lock returns', async () => {
+      state.boundaryBusy = true;
+      const waiting = await startMove({ autoContinue: false });
+      const journal = migrationScope();
+      const file = path.join(journal.root, 'source-fork.lock');
+      const status = () => requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const rename = fs.rename;
+      const hold = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (from === file && String(to).startsWith(file + '.release-')) {
+          entered.resolve();
+          await finish.promise;
+        }
+        return rename(from, to);
+      });
+      try {
+        host.hasInputSince.mockResolvedValue(true);
+        state.boundaryBusy = false;
+        idle('fork');
+        await entered.promise;
+        expect(syncFs.existsSync(file)).toBe(true);
+        const old = journal.read('fork')!;
+        expect(old).toMatchObject({ stage: 'cancelled', id: waiting.targetSessionId });
+        const projected = await status();
+        await expect(requestTaskMigration({ action: 'retry', sessionId: 'fork' })).rejects.toThrow('MIGRATION_TASK_BUSY');
+        await expect(startMove({ autoContinue: false })).rejects.toThrow('MIGRATION_TASK_BUSY');
+        expect(journal.read('fork')).toEqual(old);
+        await state.context.run({ device: 'C' }, async () => {
+          migrationScope().save(old);
+          expect(await status()).toMatchObject({ stage: 'cancelled', running: false });
+        });
+        const original = state.dbs.get('A')!;
+        state.dbs.set('A', state.dbs.get('C')!);
+        try {
+          expect(await status()).toMatchObject({ stage: 'cancelled', running: false });
+        } finally { state.dbs.set('A', original); }
+        expect(projected).toMatchObject({ stage: 'cancelled', running: true });
+        expect(projected.cancellable).toBeUndefined();
+      } finally {
+        finish.resolve();
+        hold.mockRestore();
+        await vi.waitFor(() => expect(syncFs.existsSync(file)).toBe(false));
+      }
+      expect(await settled()).toMatchObject({ stage: 'cancelled', running: false });
+      host.hasInputSince.mockResolvedValue(false);
+      const next = await startMove({ autoContinue: false });
+      expect(next.targetSessionId).not.toBe(waiting.targetSessionId);
+      expect(await moved()).toMatchObject({ targetSessionId: next.targetSessionId });
+      expect(state.imports).toHaveBeenCalledOnce();
+    });
+
     it('keeps the task here when the user writes to it before the turn ends', async () => {
       state.boundaryBusy = true;
       await startMove({ autoContinue: true });
       host.hasInputSince.mockResolvedValue(true);
+      let duringCommit: ReturnType<typeof requestTaskMigration> | undefined;
+      host.patched.mockImplementationOnce(() => {
+        duringCommit = requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      });
       state.boundaryBusy = false;
       idle('fork');
       await vi.waitFor(async () =>
@@ -2608,6 +2715,8 @@ describe('resumable cross-computer copy', () => {
           { stage: 'cancelled', error: 'MIGRATION_KEPT_HERE' },
         ),
       );
+      expect(await duringCommit).toMatchObject({ stage: 'cancelled', running: true });
+      expect(await settled()).toMatchObject({ stage: 'cancelled', running: false });
       expect(host.hasInputSince).toHaveBeenCalledWith(['fork'], expect.any(Number));
       expect(state.snapshot).not.toHaveBeenCalled();
       expect(readTaskMoveState('fork')).toBeNull();

@@ -1,3 +1,4 @@
+import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { taskAccountRestore, type OnTaskAccountReplaced } from '../model-groups/taskAccountRestore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -134,6 +135,11 @@ const store = createOverrideSettingsFile<PoolFile>({
   preserveUnreadableFile: true,
   logLoadedValue: false,
 });
+
+function updateAtomically(...args: Parameters<typeof store.updateAtomic>) {
+  return runDesktopProviderWork(() => store.updateAtomic(...args));
+}
+
 export const accountOwnerPrefix = () => {
   const owner = getActiveAppSession().dataOwnerId;
   if (!owner) throw new Error('An active owner is required');
@@ -188,7 +194,7 @@ export async function migrateLegacyCodexAccounts(
   const owner = activeOwnerScopeKey();
   const prefix = accountOwnerPrefix();
   let changed = false;
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     if (owner !== activeOwnerScopeKey() || options.isCurrent?.() === false)
       throw new Error('Subscription account owner changed');
     const current = value.pools.openai ?? {
@@ -213,7 +219,7 @@ export async function updatePool(
   provider: SubscriptionProvider,
   edit: (value: SubscriptionPoolConfig) => SubscriptionPoolConfig,
 ): Promise<void> {
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     const previous = value.pools[provider] ?? defaultPool();
     const next = edit(previous);
     const retained = new Set(next.accounts.map(account => account.id));
@@ -295,7 +301,7 @@ export async function replaceTaskAccountBinding(
     throw new OverrideSettingsError('UNREADABLE');
   }
   const ticket = Symbol();
-  const published = await store.updateAtomic(({ value }) => {
+  const published = await updateAtomically(({ value }) => {
     check();
     if (!isDeepStrictEqual(select(value.bindings), previous)) throw new OverrideSettingsError('CONFLICT');
     invalidateRoutedChange(task);
@@ -310,7 +316,7 @@ export async function replaceTaskAccountBinding(
   let restored = !next && !Object.keys(previous).length;
   return async () => {
     if (restored) return;
-    await store.updateAtomic(({ value, isCustomized }) => {
+    await updateAtomically(({ value, isCustomized }) => {
       check();
       if (restored) return null;
       const replacedDeletion = !next && value.bindings !== published.bindings &&
@@ -335,7 +341,7 @@ export async function writeAccountBindings(
 ): Promise<void> {
   const through = via && via !== providerId ? { via } : {};
   let restore: (() => Promise<void>) | undefined;
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertCurrent?.();
     keys.forEach(invalidateRoutedChange);
     if (onReplaced && keys.length === 1) {
@@ -358,7 +364,7 @@ export async function deleteAccountBindings(
   providerId: SubscriptionProvider,
   assertCurrent?: () => void,
 ): Promise<void> {
-  await store.updateAtomic(({ value }) => {
+  await updateAtomically(({ value }) => {
     assertCurrent?.();
     const bindings = { ...value.bindings };
     let changed = false;

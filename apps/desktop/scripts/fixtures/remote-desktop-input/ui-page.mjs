@@ -5,6 +5,8 @@ export default {
   real: 'RemoteDesktopViewerWindow, DesktopViewerController, shared error classification and localized text',
   notCovered: 'Host API is a scenario fixture; actual XTest injection and Air-to-GX102 transport are not exercised',
   cases: {
+    'privacy-active': { about: 'Windows shows the physical double Esc gesture after coverage is confirmed' },
+    'privacy-unsupported': { about: 'An older Windows host keeps ordinary viewing and disables protected startup' },
     'file-progress': { about: 'A file transfer shows its progress and can be cancelled' },
     'file-paused': { about: 'An interrupted file drag offers resume and cancel' },
     'multi-display': { about: 'Mac remote control follows windows by default and allows explicit manual moves' },
@@ -13,6 +15,18 @@ export default {
     'saved-unlock': { about: 'The security panel shows the saved Keychain preference before the first frame' },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('privacy-')) {
+      const active = ui.case === 'privacy-active';
+      await page.getByRole('button', { name: await ui.t('remoteDesktop.viewer.securityPanel') }).click();
+      const panel = page.getByRole('dialog', { name: await ui.t('remoteDesktop.viewer.securityPanel') });
+      const toggle = panel.getByRole('switch', { name: await ui.t('remoteDesktop.privacyScreen'), exact: true });
+      await toggle.waitFor();
+      const hint = await ui.t(active ? 'remoteDesktop.windowsPrivacyActive' : 'remoteDesktop.settingUnsupported');
+      await toggle.locator('xpath=ancestor::div[contains(@class,"remote-viewer-preference")]').getByText(hint, { exact: true }).waitFor();
+      assert.equal(await toggle.isChecked(), active);
+      assert.equal(await toggle.isEnabled(), active);
+      return;
+    }
     if (ui.case.startsWith('file-')) {
       const status = page.locator('.remote-viewer-feedback[role="status"]').filter({ hasText: '45%' });
       await status.getByRole('button', { name: await ui.t('commonUi.confirmDialog.cancel') }).waitFor();

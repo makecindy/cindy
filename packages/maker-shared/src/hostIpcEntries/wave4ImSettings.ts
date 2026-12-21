@@ -32,7 +32,7 @@ const discordResult = object({
     object({ kind: choice('idle', 'connecting', 'connected', 'conflict', 'offline'), appId: optional(string) }),
     object({ ...discordError.properties, appId: optional(string) }),
   ] },
-  ownerUserId: nullable, lifecycleAnnouncement: { ...flag, literal: false }, saveErrorStatus: optional(discordError),
+  ownerUserId: nullable, lifecycleAnnouncement: flag, saveErrorStatus: optional(discordError),
 });
 const connection = choice('disabled', 'connecting', 'connected', 'standby', 'error');
 const bindingStates = ['none', 'pending', 'confirmed', 'denied', 'expired', 'failed', 'revoked'];
@@ -52,6 +52,10 @@ const lane = object({
   companionBotId: optional(nullable), enabled: flag, url: string, status: connection, lastError: nullable,
   available: flag, capabilityPending: flag, behaviorAvailable: optional(flag), binding: { ...binding, nullable: true },
   bindings: optional(list(binding)), multiBindAvailable: optional(flag), defaultWorkspace: nullable,
+  feishuGroupSettingsAvailable: optional(flag),
+  feishuGroupSettings: optional({ type: 'record', values: object({
+    requireMention: flag, alwaysUseThread: flag, overrides: { type: 'record', values: choice('origin', 'thread') },
+  }) }),
 });
 const slackUser = { slackUserName: nullable, teamName: nullable };
 const pending = { message: nullable, authorizeUrl: nullable, reason: nullable, installUrl: nullable };

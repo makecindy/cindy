@@ -256,7 +256,6 @@ export function SessionMenuSheet({
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
-  const [currentQuestionIds, setCurrentQuestionIds] = useState<{ all?: string; mine?: string }>({});
   const preferMine = useQuestionFilterPreference();
   const [view, setView] = useState<SessionMenuView>(initialView === 'info' ? 'info' : 'menu');
   const [opening, setOpening] = useState({ visible, initialView });
@@ -620,8 +619,10 @@ export function SessionMenuSheet({
   const visibleQuestions = filteredQuestions ? ownQuestions : myQuestions?.questions ?? [];
   const showingQuestions = view === 'questions' && !!myQuestions;
   const questionTitle = t('session.questions.title');
-  const questionHeader = showingQuestions ? <MyQuestionsCount count={visibleQuestions.length} mixed={mixedQuestions} filtered={filteredQuestions} onChange={setQuestionFilterPreference} /> : undefined;
-  const questionList = showingQuestions ? (scrollProps: Parameters<typeof MyQuestionsList>[0]['scrollProps']) => <MyQuestionsList key={filteredQuestions ? "mine" : "all"} model={{ ...myQuestions!, questions: visibleQuestions }} currentId={filteredQuestions ? currentQuestionIds.mine : currentQuestionIds.all} scrollProps={scrollProps} /> : undefined;
+  const questionCount = t(myQuestions?.hasMoreCount ? 'session.questions.countMore' : 'session.questions.count',
+    { count: myQuestions?.questions.length ?? 0 });
+  const questionHeader = showingQuestions ? <MyQuestionsCount count={visibleQuestions.length} hasMoreCount={myQuestions?.hasMoreCount} mixed={mixedQuestions} filtered={filteredQuestions} onChange={setQuestionFilterPreference} /> : undefined;
+  const questionList = showingQuestions ? (scrollProps: Parameters<typeof MyQuestionsList>[0]['scrollProps']) => <MyQuestionsList key={filteredQuestions ? "mine" : "all"} model={{ ...myQuestions!, questions: visibleQuestions }} currentId={myQuestions!.current(visibleQuestions)} scrollProps={scrollProps} /> : undefined;
   const menuContent = (
     <View style={styles.menuBody} testID="session.menuSheetBody">
       {renaming ? (
@@ -700,12 +701,12 @@ export function SessionMenuSheet({
             <View style={styles.topActions}>
               {questionsVisible ? (
                 <Pressable accessibilityRole="button"
-                  accessibilityLabel={questionTitle + ' · ' + t('session.questions.count', { count: myQuestions!.questions.length })}
-                  onPress={() => { setCurrentQuestionIds({ all: myQuestions!.current(myQuestions!.questions), mine: myQuestions!.current(ownQuestions) }); setView('questions'); }}
+                  accessibilityLabel={questionTitle + ' · ' + questionCount}
+                  onPress={() => setView('questions')}
                   testID="session.myQuestions.entry" style={({ pressed }) => [styles.topAction, pressed && styles.topActionPressed]}>
                   <List size={iconSize.xl} color={colors.textPrimary} />
                   <Text style={styles.topActionText}>{questionTitle}</Text>
-                  <Text style={styles.topActionCount}>{t('session.questions.count', { count: myQuestions!.questions.length })}</Text>
+                  <Text style={styles.topActionCount}>{questionCount}</Text>
                 </Pressable>
               ) : null}
               {onOpenSearch && !workerMode ? (

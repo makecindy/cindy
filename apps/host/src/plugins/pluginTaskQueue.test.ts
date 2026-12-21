@@ -1,3 +1,4 @@
+import { acquireHostAdmission } from '../../../../packages/maker-core/src/handover-gate.js';
 import { createHostAttachments } from '../attachments.js';
 import { hostBlobStore } from '../media-store.js';
 import { pluginMessageText } from '../../../desktop/src/shared/pluginMessage.js';
@@ -166,7 +167,12 @@ async function setup(t: TestContext) {
   const dispatch = createPluginTaskDispatch();
   let execution: HostPluginTaskExecutionPorts;
   let detach: (() => void) | undefined;
+  const occupancy = await acquireHostAdmission(profile, {
+    async verifyRetirement() {}, async fenceDatabases() {},
+  }, true);
+  cleanup.after(occupancy.release);
   const runtime = {
+    profileDir: profile,
     bindTaskExecutionPorts(ports: HostPluginTaskExecutionPorts) {
       detach?.();
       dispatch.reset();
@@ -177,6 +183,7 @@ async function setup(t: TestContext) {
   };
   let generation = 1;
   const bind = () => bindPluginTaskCreation({
+    profileDir: profile, admission: occupancy.admission,
     inputQueue: queue,
     taskWriteAdmission: {
       readOwnerStamp: () => ({ dataOwnerId: ownerId, ownerGeneration: generation }),

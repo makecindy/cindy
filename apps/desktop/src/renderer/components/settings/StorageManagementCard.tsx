@@ -15,7 +15,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { getAllDraftAttachmentUrls } from '@/lib/composerDraftStore';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
@@ -34,6 +34,7 @@ import { BuddyWorkspaceDirectorySection } from './BuddyWorkspaceDirectorySection
 import { ProjectsRootSection } from './ProjectsRootSection';
 import { TaskExportDirectorySection } from './TaskExportDirectorySection';
 import { TaskManagementSection } from './TaskManagementSection';
+import { cleanupStorageInBatches } from './storageCleanupBatches';
 import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
   DB_SLIMMING_DEFAULT_ARCHIVE_AGE,
@@ -458,6 +459,7 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
+      const owner = getDataOwnerGeneration();
       const api = window.electronAPI.cindyMediaStorage;
       const scan = await api.scan({ draftUrls: getAllDraftAttachmentUrls(), scope: 'remote-media' });
       if (!scan.success) throw new Error('scan failed');
@@ -468,8 +470,9 @@ export function StorageManagementCard() {
         confirmText: t('settings.about.storage.remoteMediaClearButton'),
         cancelText: t('settings.about.storage.cancelButton'),
       })) return;
-      const result = await api.cleanup({
-        scope: 'remote-media', draftUrls: getAllDraftAttachmentUrls(),
+      const result = await cleanupStorageInBatches((params) => api.cleanup(params), {
+        scope: 'remote-media', readDraftUrls: getAllDraftAttachmentUrls,
+        isCurrent: () => isDataOwnerGenerationCurrent(owner),
         evictCacheHashes: scan.cache.evictable.map((entry) => entry.hash),
         zeroRefHashes: [], deadDirNames: [], cleanTmpFiles: false,
       });
@@ -477,6 +480,7 @@ export function StorageManagementCard() {
       void refreshStats();
     } catch {
       toast.error(t('settings.about.storage.cleanupFailed'));
+      void refreshStats();
     } finally {
       cleanupBusyRef.current = false;
     }
@@ -505,8 +509,10 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
-      const result = await window.electronAPI.cindyMediaStorage.cleanup({
-        draftUrls: getAllDraftAttachmentUrls(),
+      const owner = getDataOwnerGeneration();
+      const result = await cleanupStorageInBatches((params) => window.electronAPI.cindyMediaStorage.cleanup(params), {
+        readDraftUrls: getAllDraftAttachmentUrls,
+        isCurrent: () => isDataOwnerGenerationCurrent(owner),
         zeroRefHashes: scan.zeroRef.hashes,
         evictCacheHashes: scan.cache.evictable.map((e) => e.hash),
         deadDirNames: scan.deadDirs.filter((d) => d.eligible).map((d) => d.name),
@@ -519,6 +525,7 @@ export function StorageManagementCard() {
       void refreshStats();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('settings.about.storage.cleanupFailed'));
+      void refreshStats();
     } finally {
       cleanupBusyRef.current = false;
     }
@@ -913,6 +920,13 @@ function DatabaseSlimmingSection({
   const [reportOpen, setReportOpen] = useState(false);
   const [executionLocked, setExecutionLocked] = useState(false);
   const busyRef = useRef(false);
+  const restartWaitAliveRef = useRef(true);
+  useEffect(() => {
+    restartWaitAliveRef.current = true;
+    return () => {
+      restartWaitAliveRef.current = false;
+    };
+  }, []);
   const activeTasksConfirmationPendingRef = useRef(false);
   const interactionLockReleaseRef = useRef<(() => void) | null>(null);
 
@@ -1111,6 +1125,19 @@ function DatabaseSlimmingSection({
     }
   };
 
+  const awaitRestartOutcome = async (attempt: string) => {
+    for (;;) {
+      if (!restartWaitAliveRef.current) return null;
+      try {
+        const reply = await window.electronAPI.localDb.maintenance.restartOutcome(attempt);
+        return reply.outcome;
+      } catch (error) {
+        const code = extractIpcError(error)?.code;
+        if (code !== 'RESULT_UNKNOWN' && code !== 'CONNECTION_TIMEOUT') return null;
+      }
+    }
+  };
+
   const handleSchedule = async () => {
     if (phase.kind !== 'scanned' || busyRef.current || executionLocked) return;
     busyRef.current = true;
@@ -1129,7 +1156,15 @@ function DatabaseSlimmingSection({
         busyRef.current = false;
         setExecutionLocked(false);
         setReportOpen(true);
+        return;
       }
+      if (!result.restartAttempt) return;
+      const outcome = await awaitRestartOutcome(result.restartAttempt);
+      if (outcome !== 'refused' || !restartWaitAliveRef.current) return;
+      busyRef.current = false;
+      setExecutionLocked(false);
+      setReportOpen(true);
+      toast.error(t('settings.about.storage.dbSlimmingRestartRefused'));
     } catch (error) {
       busyRef.current = false;
       setExecutionLocked(false);

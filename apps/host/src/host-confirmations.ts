@@ -1,4 +1,4 @@
-import type { HostWallpaperProgressFrame } from '@cindy/maker-shared/host-event-stream';
+import type { HostMarketInstallProgressFrame, HostWallpaperProgressFrame } from '@cindy/maker-shared/host-event-stream';
 import type {
   CaptureTrafficStreamSpec,
   CaptureTrafficWindowRole,
@@ -6,8 +6,9 @@ import type {
   HostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { createRequestDocumentRegistry, type DocumentRegistration, type RequestDocumentScope } from './assembly/request-document.js';
-import { WindowConfirmationBridge } from '../../desktop/src/main/windowConfirmationBridge.js';
+import { WindowConfirmationBridge, WindowDecisionBridge } from '../../desktop/src/main/windowConfirmationBridge.js';
 import type { GhostConfirmPush } from '../../desktop/src/main/cindy-brain/ghostConfirmDialogBridge.js';
+import type { GhostInstallConsentOutcome } from '../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import type { GhostInstallConsentRequest } from '../../desktop/src/shared/ghostInstallConsent.js';
 import type { RegionalPushFrame, SendToDocument } from './agent/wave4/imRegionalPush.js';
 import type { PluginUiStateChange } from '../../desktop/src/shared/pluginUi.js';
@@ -20,6 +21,7 @@ export interface HostWindowEndorsement {
   readonly windowRole: 'main' | 'secondary';
   readonly connectionGeneration: number;
   readonly sendWallpaperProgress?: (payload: Pick<HostWallpaperProgressFrame, 'downloadId' | 'progress'>) => boolean;
+  readonly sendMarketInstallProgress?: (payload: HostMarketInstallProgressFrame['progress']) => boolean;
 }
 
 export interface HostCaptureTrafficEndorsement {
@@ -52,11 +54,13 @@ export interface HostPromptDocumentTarget {
 
 export function createHostConfirmations(options: {
   current(): boolean;
+  canDeliverRegional?(channel: string): boolean;
   onRegistered?(registration: DocumentRegistration, endorsement: HostWindowEndorsement): void;
   onCaptureTrafficRegistered?(registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement): void;
 }) {
   const confirms = new WindowConfirmationBridge<Confirm>();
-  const installs = new WindowConfirmationBridge<Install>();
+  const installs = new WindowDecisionBridge<Install, GhostInstallConsentOutcome>(false);
+  const deferAllowed = new Set<string>();
   const connections = new Map<number, {
     caller: string;
     document?: DocumentRegistration;
@@ -65,16 +69,15 @@ export function createHostConfirmations(options: {
     send(event: Event): boolean;
   }>();
   const documents = createRequestDocumentRegistry();
-  const targets = new Map<DocumentRegistration, { id: number; cancel(): void }>();
+  const targets = new Map<DocumentRegistration, { id: number; parentId: number; bound(): boolean; cancel(): void }>();
   const requests = new Map<string, Set<AbortController>>();
   let sequence = 0;
   let closed = false;
   const current = () => !closed && options.current();
 
-  async function request(
+  async function requestConfirm(
     pluginId: string,
-    kind: 'confirm' | 'install',
-    payload: Confirm | Install,
+    payload: Confirm,
     scope?: RequestDocumentScope,
     onDecision?: (registration: DocumentRegistration, confirmed: boolean) => void,
   ): Promise<boolean> {
@@ -89,29 +92,78 @@ export function createHostConfirmations(options: {
     const abort = new AbortController();
     const pending = requests.get(pluginId) ?? new Set<AbortController>();
     requests.set(pluginId, pending); pending.add(abort);
-    const channel = kind === 'confirm' ? 'ghosts:confirm' : 'ghosts:install-consent';
     const window = {
       id,
-      send: (value: (Confirm | Install) & { requestId: string }) => current() && connections.get(id) === target
-        && target.send({ type: 'plugin_push', channel: `${channel}${kind === 'confirm' ? '-request' : ':request'}`, payload: value }),
-      dismiss: (requestId: string) => { if (!target.document?.signal.aborted) target.send({ type: 'plugin_push', channel: `${channel}${kind === 'confirm' ? '-dismissed' : ':dismissed'}`, payload: { requestId } }); },
+      send: (value: Confirm & { requestId: string }) => current() && connections.get(id) === target
+        && target.send({ type: 'plugin_push', channel: 'ghosts:confirm-request', payload: value }),
+      dismiss: (requestId: string) => { if (!target.document?.signal.aborted) target.send({ type: 'plugin_push', channel: 'ghosts:confirm-dismissed', payload: { requestId } }); },
     };
     try {
       scope?.assertCurrent();
       const signal = scope ? AbortSignal.any([scope.signal, abort.signal]) : abort.signal;
-      const installKey = kind === 'install'
-        ? `${(payload as Install).purpose ?? 'task-capability'}:${pluginId}`
-        : undefined;
       const decisionCallback = scope && onDecision
         ? (confirmed: boolean) => onDecision(scope.registration, confirmed)
         : undefined;
-      const answer = kind === 'confirm'
-        ? await confirms.request(window, payload as Confirm, { signal, ...(decisionCallback ? { onDecision: decisionCallback } : {}) })
-        : await installs.request(window, payload as Install, { signal, key: installKey, ...(decisionCallback ? { onDecision: decisionCallback } : {}) });
+      const answer = await confirms.request(window, payload, { signal, ...(decisionCallback ? { onDecision: decisionCallback } : {}) });
       scope?.assertCurrent();
       return answer && current();
     } catch { return false; }
     finally {
+      pending.delete(abort);
+      if (!pending.size && requests.get(pluginId) === pending) requests.delete(pluginId);
+    }
+  }
+
+  async function requestInstall(
+    pluginId: string,
+    payload: Install,
+    scope?: RequestDocumentScope,
+    requestOptions?: {
+      allowDefer?: boolean;
+      onDecision?: (registration: DocumentRegistration, outcome: GhostInstallConsentOutcome) => void;
+    },
+  ): Promise<GhostInstallConsentOutcome> {
+    if (!current() || payload.allowAlwaysForForge) return false;
+    const scoped = scope && targets.get(scope.registration);
+    if (scope && (!scoped || scope.signal.aborted)) return false;
+    const connection = scoped ? [scoped.id, connections.get(scoped.id)] as const
+      : [...connections].filter(([, c]) => !c.document).at(-1);
+    if (!connection) return false;
+    const [id, target] = connection;
+    if (!target) return false;
+    const abort = new AbortController();
+    const pending = requests.get(pluginId) ?? new Set<AbortController>();
+    requests.set(pluginId, pending); pending.add(abort);
+    let sentRequestId: string | undefined;
+    const allowDefer = Boolean(scope && requestOptions?.allowDefer);
+    const window = {
+      id,
+      send: (value: Install & { requestId: string }) => {
+        if (!current() || connections.get(id) !== target) return false;
+        sentRequestId = value.requestId;
+        if (allowDefer) deferAllowed.add(value.requestId);
+        const delivered = target.send({ type: 'plugin_push', channel: 'ghosts:install-consent:request', payload: value });
+        if (!delivered) deferAllowed.delete(value.requestId);
+        return delivered;
+      },
+      dismiss: (requestId: string) => {
+        deferAllowed.delete(requestId);
+        if (!target.document?.signal.aborted) target.send({ type: 'plugin_push', channel: 'ghosts:install-consent:dismissed', payload: { requestId } });
+      },
+    };
+    try {
+      scope?.assertCurrent();
+      const signal = scope ? AbortSignal.any([scope.signal, abort.signal]) : abort.signal;
+      const installKey = `${payload.purpose ?? 'task-capability'}:${pluginId}`;
+      const decisionCallback = scope && requestOptions?.onDecision
+        ? (outcome: GhostInstallConsentOutcome) => requestOptions.onDecision!(scope.registration, outcome)
+        : undefined;
+      const answer = await installs.request(window, payload, { signal, key: installKey, ...(decisionCallback ? { onDecision: decisionCallback } : {}) });
+      scope?.assertCurrent();
+      return current() ? answer : false;
+    } catch { return false; }
+    finally {
+      if (sentRequestId) deferAllowed.delete(sentRequestId);
       pending.delete(abort);
       if (!pending.size && requests.get(pluginId) === pending) requests.delete(pluginId);
     }
@@ -125,7 +177,7 @@ export function createHostConfirmations(options: {
     }
   }
 
-  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal) {
+  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal, parentId: number) {
     if (parent.aborted || !caller || !document || !owner.dataOwnerId || !current()) return null;
     if (send.bindWindow && send.bindCaptureTrafficWindow) return null;
     const isCaptureTraffic = Boolean(send.bindCaptureTrafficWindow);
@@ -144,7 +196,7 @@ export function createHostConfirmations(options: {
       installs.cancelRequester(id);
     };
     connections.set(id, { caller, document: registration, isCaptureTraffic, send });
-    targets.set(registration, { id, cancel });
+    targets.set(registration, { id, parentId, bound: () => Boolean(send.bindWindow) && state === 'bound', cancel });
     parent.addEventListener('abort', cancel, { once: true });
     return {
       bindAuthenticatedRequest(context: HostIpcHandlerContext) {
@@ -191,12 +243,23 @@ export function createHostConfirmations(options: {
         }
         return true;
       },
-      resolve(kind: 'confirm' | 'install', requestId: string, confirmed: unknown) {
+      resolve(kind: 'confirm' | 'install', requestId: string, confirmed: unknown, defer = false) {
         if (!current() || lifetime.signal.aborted) return false;
-        return (kind === 'confirm' ? confirms : installs).resolve(id, requestId, confirmed);
+        if (kind === 'confirm') return !defer && confirms.resolve(id, requestId, confirmed);
+        if (typeof confirmed !== 'boolean') return false;
+        if (defer) {
+          if (!confirmed || !deferAllowed.has(requestId)) return false;
+          const handled = installs.resolveDecision(id, requestId, 'defer', true);
+          if (handled) deferAllowed.delete(requestId);
+          return handled;
+        }
+        const handled = installs.resolveDecision(id, requestId, confirmed, true);
+        if (handled) deferAllowed.delete(requestId);
+        return handled;
       },
       cancel(kind: 'confirm' | 'install', requestId: string) {
         if (!current() || lifetime.signal.aborted) return false;
+        if (kind === 'install') deferAllowed.delete(requestId);
         return (kind === 'confirm' ? confirms : installs).cancelRequest(id, requestId);
       },
       retire: cancel,
@@ -213,6 +276,22 @@ export function createHostConfirmations(options: {
     const send = connection.send as { regional?(frame: RegionalPushFrame): boolean };
     return send.regional?.(frame) === true;
   };
+
+  function canSendToDocument(registration: DocumentRegistration, channel: string): boolean {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted) return false;
+    const connection = connections.get(target.id);
+    if (connection?.document !== registration) return false;
+    const send = connection.send as {
+      regional?(frame: RegionalPushFrame): boolean;
+      canDeliverRegional?(channel: string, document: string, ownerStamp: HostIpcOwnerStamp): boolean;
+    };
+    if (typeof send.canDeliverRegional === 'function') {
+      return send.canDeliverRegional(channel, registration.document, registration.owner) === true;
+    }
+    if (typeof send.regional !== 'function') return false;
+    return options.canDeliverRegional ? options.canDeliverRegional(channel) === true : true;
+  }
 
   function sendPromptToDocument(registration: DocumentRegistration, channel: string, payload: unknown): boolean {
     const target = targets.get(registration);
@@ -242,7 +321,18 @@ export function createHostConfirmations(options: {
     return connection?.document === registration && !connection.isCaptureTraffic ? target.id : null;
   }
 
-  function selectPromptDocument(): HostPromptDocumentTarget | null {
+  function documentWindowRole(document: string): HostWindowEndorsement['windowRole'] | undefined {
+    if (!current() || !document) return undefined;
+    for (const [id, connection] of connections) {
+      const registration = connection.document;
+      if (!registration || registration.signal.aborted || registration.document !== document) continue;
+      if (targets.get(registration)?.id !== id) continue;
+      return connection.windowRole;
+    }
+    return undefined;
+  }
+
+  function selectPromptDocument(mainOnly = false): HostPromptDocumentTarget | null {
     if (!current()) return null;
     let fallback: HostPromptDocumentTarget | null = null;
     let preferredMain: HostPromptDocumentTarget | null = null;
@@ -258,11 +348,12 @@ export function createHostConfirmations(options: {
       fallback = candidate;
       if (connection.windowRole === 'main') preferredMain = candidate;
     }
-    return preferredMain ?? fallback;
+    return mainOnly ? preferredMain : preferredMain ?? fallback;
   }
 
   return {
     sendToDocument,
+    canSendToDocument,
     sendPromptToDocument,
     sendPluginUiToDocument,
     acceptsPluginUi: (registration: DocumentRegistration) => pluginUiConnection(registration) !== null,
@@ -271,18 +362,31 @@ export function createHostConfirmations(options: {
       const id = documentConnectionId(registration);
       if (id === null || !connections.get(id)?.windowRole) throw new Error('PERMISSION_DENIED');
     },
-    selectPromptDocument,
+    documentWindowRole,
+    selectPromptDocument: () => selectPromptDocument(),
+    selectMainPromptDocument: () => selectPromptDocument(true),
     captureDocument: documents.capture,
     confirmDocument: (
       scope: RequestDocumentScope,
       payload: Confirm,
       onDecision?: (registration: DocumentRegistration, confirmed: boolean) => void,
-    ) => request(payload.ghostId, 'confirm', payload, scope, onDecision),
-    installDocument: (
+    ) => requestConfirm(payload.ghostId, payload, scope, onDecision),
+    installDocument: async (
       scope: RequestDocumentScope,
       payload: Install,
       onDecision?: (registration: DocumentRegistration, confirmed: boolean) => void,
-    ) => request(payload.facts.ghostId, 'install', payload, scope, onDecision),
+    ) => (await requestInstall(payload.facts.ghostId, payload, scope, {
+      allowDefer: false,
+      ...(onDecision ? { onDecision: (registration, outcome) => onDecision(registration, outcome === true) } : {}),
+    })) === true,
+    installDocumentOutcome: (
+      scope: RequestDocumentScope,
+      payload: Install,
+      requestOptions?: {
+        allowDefer?: boolean;
+        onDecision?: (registration: DocumentRegistration, outcome: GhostInstallConsentOutcome) => void;
+      },
+    ) => requestInstall(payload.facts.ghostId, payload, scope, requestOptions),
     connect(caller: string, send: (event: Event) => boolean) {
       const lifetime = new AbortController();
       const id = ++sequence;
@@ -296,22 +400,46 @@ export function createHostConfirmations(options: {
       return Object.assign(disconnect, {
         registerDocument(document: string, owner: HostIpcOwnerStamp, sendToDocument: (event: Event) => boolean) {
           if (!connections.has(id)) return null;
-          return connectDocument(caller, document, owner, sendToDocument, lifetime.signal);
+          return connectDocument(caller, document, owner, sendToDocument, lifetime.signal, id);
         },
       });
     },
+    captureDocuments() {
+      return { revision: sequence, complete: current(), documents: [...targets.keys()] };
+    },
+    captureWindowSet(expected: ReadonlySet<DocumentRegistration>) {
+      const generation = sequence;
+      const check = () => {
+        const streams = new Set<number>();
+        if (!current() || generation !== sequence || targets.size !== expected.size) throw Error('WINDOW_SET_CHANGED');
+        for (const registration of expected) {
+          const target = targets.get(registration);
+          if (!target?.bound() || registration.signal.aborted || !connections.has(target.parentId) ||
+              connections.get(target.id)?.document !== registration) throw Error('WINDOW_SET_CHANGED');
+          streams.add(target.parentId);
+        }
+        if (connections.size !== targets.size + streams.size) throw Error('WINDOW_SET_CHANGED');
+      };
+      check();
+      return check;
+    },
     retireDocuments() { for (const target of targets.values()) target.cancel(); },
-    confirm: (payload: Confirm) => request(payload.ghostId, 'confirm', payload),
-    install: (payload: Install) => request(payload.facts.ghostId, 'install', payload),
+    confirm: (payload: Confirm) => requestConfirm(payload.ghostId, payload),
+    install: async (payload: Install) => (await requestInstall(payload.facts.ghostId, payload)) === true,
     resolve(caller: string, kind: 'confirm' | 'install', id: string, confirmed: unknown): boolean {
       if (!current()) return false;
-      const bridge = kind === 'confirm' ? confirms : installs;
-      for (const [requester, connection] of connections)
-        if (!connection.document && connection.caller === caller && bridge.resolve(requester, id, confirmed)) return true;
+      for (const [requester, connection] of connections) {
+        if (connection.document || connection.caller !== caller) continue;
+        if (kind === 'confirm' && confirms.resolve(requester, id, confirmed)) return true;
+        if (kind === 'install' && typeof confirmed === 'boolean' && installs.resolveDecision(requester, id, confirmed, true)) {
+          deferAllowed.delete(id);
+          return true;
+        }
+      }
       return false;
     },
     cancelCaller,
     cancelPlugin(id: string): void { for (const abort of requests.get(id) ?? []) abort.abort(); },
-    close(): void { closed = true; for (const target of targets.values()) target.cancel(); confirms.cancelAll(); installs.cancelAll(); connections.clear(); },
+    close(): void { closed = true; deferAllowed.clear(); for (const target of targets.values()) target.cancel(); confirms.cancelAll(); installs.cancelAll(); connections.clear(); },
   };
 }

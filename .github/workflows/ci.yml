@@ -762,14 +762,14 @@ jobs:
   host-regressions:
     needs: changes
     if: needs.changes.outputs.host == 'true'
-    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/6)
+    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/8)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -847,7 +847,7 @@ jobs:
         if: runner.os != 'Windows'
         run: node apps/desktop/native/posix-scope-launcher/build.mjs
       - name: Run Host regressions
-        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/6
+        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/8
       # Split acceptance work between shards. Each step still runs once on every
       # OS for which it was enabled before sharding.
       - name: Run Host companion integration

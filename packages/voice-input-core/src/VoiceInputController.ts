@@ -18,6 +18,7 @@ import type { AudioGate } from './SpeakerGate';
 import { AdaptiveVoicedDetector } from './pcmActivity';
 import {
   DEFAULT_MAX_REFINE_CHUNK_CHARS,
+  endsWithSentenceBoundary,
   extractRecentRefinedContext,
   hasAdditionalSentence,
   joinRefinedSegments,
@@ -76,6 +77,7 @@ type VoiceInputControllerOptions = {
   callbacks: VoiceInputCallbacks;
   stableWaitMs?: number;
   pauseRefinementEnabled?: boolean;
+  prefetchShortSentence?: boolean;
   refineRequestBudget?: () => RefineRequestBudget | undefined;
   maxRefineChunkChars?: number;
   sessionRotation?: SessionRotationOptions;
@@ -106,6 +108,7 @@ export class VoiceInputController {
   private readonly callbacks: VoiceInputCallbacks;
   private readonly stableWaitMs: number;
   private readonly pauseRefinementEnabled: boolean;
+  private readonly prefetchShortSentence: boolean;
   private readonly refineRequestBudget?: () => RefineRequestBudget | undefined;
   private readonly maxRefineChunkChars: number;
   private readonly sessionRotation?: SessionRotationOptions;
@@ -161,6 +164,7 @@ export class VoiceInputController {
     this.callbacks = options.callbacks;
     this.stableWaitMs = options.stableWaitMs ?? 500;
     this.pauseRefinementEnabled = options.pauseRefinementEnabled ?? false;
+    this.prefetchShortSentence = options.prefetchShortSentence ?? false;
     this.refineRequestBudget = options.refineRequestBudget;
     this.maxRefineChunkChars = options.maxRefineChunkChars ?? DEFAULT_MAX_REFINE_CHUNK_CHARS;
     this.sessionRotation = options.sessionRotation;
@@ -294,7 +298,7 @@ export class VoiceInputController {
     this.logger.record({ type: 'stop_clicked', runId, at: Date.now() });
     if (this.audioGate) await this.audioGate.finish().catch(() => undefined);
     if (runId !== this.runId || this.leftSubmittingState()) return;
-    const optimisticRefinement = skipRefinement ? undefined
+    let optimisticRefinement = skipRefinement ? undefined
       : this.preparedStopRefinement ?? this.startOptimisticRefinement(runId);
     this.preparedStopRefinement = undefined;
     const interrupted = (): boolean => {
@@ -325,6 +329,9 @@ export class VoiceInputController {
     if (interrupted()) return;
     const text = normalizeSubmittedText(stable || this.latestTranscript);
     const source = stable ? 'stable' : this.latestTranscriptSource;
+    if (!skipRefinement && text && optimisticRefinement?.text !== text && this.pauseRefinement?.text === text) {
+      optimisticRefinement = this.pauseRefinement;
+    }
 
     await this.asr.stop();
 
@@ -683,7 +690,11 @@ export class VoiceInputController {
     if (!this.pauseRefinementEnabled || !this.refiner || this.state !== 'listening') return;
     const now = performance.now();
     if (this.preparedStopRefinement || !this.latestTranscript) return;
-    const remaining = Math.max(this.lastSoundAt, this.lastTranscriptChangeAt) + 2_000 - now;
+    const quietMs = now - Math.max(this.lastSoundAt, this.lastTranscriptChangeAt);
+    const prefetch = this.prefetchShortSentence && !this.lastPauseAttemptRaw && !this.pauseRefinement
+      && this.latestTranscriptSource === 'stable' && this.latestTranscript.length < 40
+      && endsWithSentenceBoundary(this.latestTranscript) && quietMs < 2_000;
+    const remaining = (prefetch ? 1_000 : 2_000) - quietMs;
     if (remaining > 0) {
       if (this.pauseTimer === undefined && remaining <= ASR_STALL_CHECK_INTERVAL_MS) {
         this.pauseTimer = setTimeout(() => {
@@ -739,6 +750,12 @@ export class VoiceInputController {
       segmentIds: [createVoiceInputId()],
     });
     this.pauseRefinement = request;
+    if (prefetch) {
+      void request.promise.then(({ error }) => {
+        if (error && this.pauseRefinement === request) this.pauseRefinement = undefined;
+      });
+      return;
+    }
     void request.promise.then(({ result }) => {
       if (runId !== this.runId || this.currentRunCancelled) return;
       if (this.pauseRefinement !== request) return;
@@ -988,7 +1005,7 @@ export class VoiceInputController {
     deadlineMs?: number,
   ): Promise<void> {
     const pending = request.settled ? request.promise : this.waitForRefinement(request, deadlineMs);
-    if (!request.settled) this.attachRefinementPreview(runId, segment, range, request);
+    if (!request.settled && this.callbacks.onRefinementPreview) this.attachRefinementPreview(runId, segment, range, request);
     const { result, error } = await pending;
     if (runId !== this.runId) {
       this.discardRefinement(runId, request, 'stale_run');

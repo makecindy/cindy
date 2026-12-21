@@ -1,3 +1,4 @@
+import { createPluginScreenRelay } from '../pluginHostRelayCore.js';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -343,5 +344,34 @@ it.each([null, 'acme', 'local'])(
     } finally {
       views.endAll();
     }
+  },
+);
+
+it.each(['document', 'stream', 'retire', 'refusal'] as const)(
+  'attached plugin viewer closes its relay on %s without a second Desktop connection', async boundary => {
+    const { views, relay, invoke } = setup([]);
+    current = views;
+    const page = new AbortController();
+    const stream = new AbortController();
+    const origin = { id: 'original', signal: page.signal };
+    const answer = vi.fn(async (_entry: unknown, _args: readonly unknown[], _doc: unknown) => boundary !== 'refusal');
+    const proxy = { invoke: answer };
+    const receive = createPluginScreenRelay(views, () => origin, () => proxy);
+    const identity = pluginStoragePart(parsePluginStoragePart('sim')!);
+    const open = { key: 'test', identity, requestId: 'r', request: { op: 'open', deviceId: 'remote', id: 'a' } };
+    await receive(relay.host, open, stream.signal);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ channel: 'ghosts:live-screen-view:resolve' }),
+      [expect.objectContaining({ key: 'test', requestId: 'r', result: expect.objectContaining({ ok: true }) })], origin);
+    expect(relay.sent.filter(item => item.channel === LIVE_SCREEN_RELAY.START)).toHaveLength(1);
+    if (boundary === 'document') page.abort();
+    if (boundary === 'stream') stream.abort();
+    if (boundary === 'retire') {
+      await receive(fakeHost().host, { key: 'test', retire: true }, stream.signal);
+      expect(views.hasActiveViewsFor('host-view:test')).toBe(true);
+      await receive(relay.host, { key: 'test', retire: true }, stream.signal);
+    }
+    expect(views.hasActiveViewsFor('host-view:test')).toBe(false);
+    expect(relay.sent.filter(item => item.channel === LIVE_SCREEN_RELAY.STOP)).toHaveLength(1);
   },
 );

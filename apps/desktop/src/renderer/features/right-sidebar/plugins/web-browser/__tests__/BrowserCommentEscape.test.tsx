@@ -283,6 +283,7 @@ describe('BrowserTabBody host Escape handling for page comments', () => {
       dismissResourceAlert: vi.fn(),
       navigate: vi.fn(),
       reload: vi.fn(),
+      reuseNavigation: () => false,
       stop: vi.fn(),
       goBack: vi.fn(),
       goForward: vi.fn(),

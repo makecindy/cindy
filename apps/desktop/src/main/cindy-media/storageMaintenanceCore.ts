@@ -109,8 +109,8 @@ export function createStorageMaintenance(ports: {
   legacyDeadDirs: Pick<typeof import('./legacyDeadDirs.js'), 'cleanDeadDirs' | 'scanDeadDirs'>;
   log: Pick<Console, 'warn' | 'info' | 'error'>;
   captureRemoteMediaOwner(): () => void;
-  beginRemoteMediaCacheCleanup(): () => void;
-  clearRemoteMediaMemory?: () => void;
+  beginRemoteMediaCacheCleanup(): (() => void) & { drain?(): Promise<void>; assertDrained?(): void };
+  clearRemoteMediaMemory?: () => void | (() => void);
 }) {
   const { database, protection, legacyRoot, recycler, blobStore, legacyDeadDirs, log,
     captureRemoteMediaOwner, beginRemoteMediaCacheCleanup, clearRemoteMediaMemory } = ports;
@@ -171,10 +171,22 @@ export function createStorageMaintenance(ports: {
           const db = database(true);
           const finishCleanup = beginRemoteMediaCacheCleanup();
           try {
-            clearRemoteMediaMemory?.();
+            if (finishCleanup.drain) {
+              if (!finishCleanup.assertDrained) throw Error('Missing media drain check');
+              await finishCleanup.drain();
+              finishCleanup.assertDrained();
+              assertCurrent();
+            }
+            const verifyMemory = clearRemoteMediaMemory?.();
+            verifyMemory?.();
             const protectedLive = await protection(params.draftUrls ?? []);
             const { live, complete } = protectedLive;
-            const assertStillValid = () => { assertCurrent(); protectedLive.assertCurrent?.(); };
+            const assertStillValid = () => {
+              finishCleanup.assertDrained?.();
+              verifyMemory?.();
+              assertCurrent();
+              protectedLive.assertCurrent?.();
+            };
             assertStillValid();
             const cacheEvicted = complete ? await recycler.evictCacheBlobs({
               hashes: params.evictCacheHashes ?? [], live,
@@ -185,9 +197,10 @@ export function createStorageMaintenance(ports: {
               deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0, tmpFilesSkipped: 0,
               freedBytes: cacheEvicted.freedBytes };
           } finally {
-            finishCleanup();
-            assertCurrent();
-            clearRemoteMediaMemory?.();
+            try {
+              assertCurrent();
+              clearRemoteMediaMemory?.()?.();
+            } finally { finishCleanup(); }
           }
         }
         const db = database();

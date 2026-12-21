@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { modelOperation } from './ipc/modelProgressCore.ts';
 import { createHostDocumentRegistry, getHostDocumentLifetime } from './ipc/document-lifetime.ts';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
@@ -24,6 +26,29 @@ import {
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { readGhostDisplayLocale, usesHostUiLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
 import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
+
+function matchesPickedProjectPath(channel, args, pickedPath) {
+  if (typeof pickedPath !== 'string' || !pickedPath) return false;
+  if (channel === 'maker:worker:project-context') return pickedPath === args[1];
+  if (channel === 'maker:worker:create') {
+    const opts = args[0] && typeof args[0] === 'object' ? args[0] : null;
+    const requested = opts?.workingDir ?? opts?.projectPath;
+    return typeof requested === 'string' && pickedPath === requested;
+  }
+  if (channel === 'maker:session:enable-orca') {
+    const opts = args[1] && typeof args[1] === 'object' ? args[1] : null;
+    const requested = opts?.workingDir ?? opts?.projectPath;
+    return typeof requested === 'string' && pickedPath === requested;
+  }
+  if (channel === 'create-project-from-task:create') {
+    const parentDir = args[0] && typeof args[0] === 'object' ? args[0].parentDir : undefined;
+    if (typeof parentDir !== 'string' || !parentDir) return false;
+    const a = path.normalize(pickedPath);
+    const b = path.normalize(parentDir);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  }
+  return false;
+}
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
 
@@ -171,16 +196,14 @@ export function createHostIpcRoute(deps) {
       ...(trustedNativeClient === true && stream && validDocument && scope !== null
         ? { nativeHostInstance: deps.instanceId } : {}),
       ...(callerDocument !== undefined ? { callerDocument } : {}),
-      ...(trustedNativeClient && callerDocument
-        && ((channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1])
-          || (channel === 'maker:worker:create' && body.args[0] && typeof body.args[0] === 'object'
-            && body.pickedProject?.path === (body.args[0].workingDir ?? body.args[0].projectPath)))
+      ...(trustedNativeClient && callerDocument && matchesPickedProjectPath(channel, body.args, body.pickedProject?.path)
         && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
         ? { pickedProject: body.pickedProject } : {}),
       ...(trustedNativeClient === true && stream && validDocument &&
         (channel === 'appearance-settings:ensure-wallpaper-image' || channel === 'appearance-settings:ensure-wallpaper-video') &&
         typeof body.downloadId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.downloadId)
         ? { wallpaperDownloadId: body.downloadId } : {}),
+      ...(trustedNativeClient && stream && validDocument && modelOperation(channel, body.downloadId)),
       ...(focus ? { focus } : {}),
       ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),

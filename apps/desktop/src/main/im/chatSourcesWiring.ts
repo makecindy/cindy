@@ -4,12 +4,8 @@ import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { cachedFeishuGroupAvatar, feishuBotGroups } from './feishu/groupList';
 import { discordIm, dingtalkIm, feishuIm, telegramIm, wecomIm } from './host';
 import { DINGTALK_PERSONAL_GROUP_WINDOW, WECOM_PERSONAL_GROUP_WINDOW } from './shared/channelGroupWindow';
-import { registerImChatSource, type ImChatEntry } from './shared/chatSources';
+import { imChatEntriesOfWindow as windowEntries, registerImChatSource, type ImChatEntry } from './shared/chatSources';
 import { listTelegramKnownGroups } from './telegram/groupWindow';
-
-function windowEntries(rows: Array<{ chatId: string; chatName: string | null }>): ImChatEntry[] {
-  return rows.map((row) => ({ chatId: row.chatId, name: row.chatName?.trim() || null, avatarUrl: null, kind: 'group' }));
-}
 
 export function registerPersonalImChatSources(): void {
   registerImChatSource('feishu', {

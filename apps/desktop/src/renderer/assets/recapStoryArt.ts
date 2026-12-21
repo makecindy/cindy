@@ -46,21 +46,21 @@ const ease = (x: number) => 1 - (1 - Math.max(0, Math.min(1, x))) ** 3;
 const day = (s: string) => s.slice(5).replace('-', '.');
 const tau = 2 * Math.PI;
 
-export function buildStoryChart(periods: Story['timeline'], w: number) {
+export function buildStoryChart({ timeline: periods, timelineMax }: Story, w: number) {
   const margin = w > 400 ? 44 : 22;
   const left = margin + 34;
   const span = w - margin * 2 - 39;
   const x = (i: number) => left + (span * i) / Math.max(1, periods.length - 1);
-  const y = (n: number) => 334 - 78 * n;
+  const y = (tokens: number) => 334 - (78 * tokens) / timelineMax;
   const series = [...new Set(periods.flatMap((period) => period.top.map((v) => v.model)))].map((id) => {
     const path = new Path2D();
     periods.forEach((period, i) => {
       if (!period.tokens) return;
-      const height = y(period.shares[id]),
+      const height = y(period.modelTokens[id]),
         prev = periods[i - 1];
-      if (!prev?.tokens || (!prev.shares[id] && !period.shares[id])) {
+      if (!prev?.tokens || (!prev.modelTokens[id] && !period.modelTokens[id])) {
         path.moveTo(x(i), height);
-        if (period.shares[id]) path.lineTo(x(i) + 0.01, height);
+        if (period.modelTokens[id]) path.lineTo(x(i) + 0.01, height);
       } else path.lineTo(x(i), height);
     });
     return { id, path };
@@ -94,7 +94,7 @@ export function drawStory(
   const width = w - 2 * margin;
   const right = w - margin;
   const money = (v: number) => formatRecapTokens(v, lang);
-  const ratio = recapNumbers(lang).percent;
+  const { percent: ratio, compact } = recapNumbers(lang);
   const pct = (n: number) => (n > 0 && n < 0.0005 ? '<' + ratio.format(0.001) : ratio.format(n));
   const type = (
     s: string,
@@ -279,14 +279,16 @@ export function drawStory(
       c.restore();
     }
   } else if (kind === 'timeline' && story && chart) {
-    const { models } = story;
+    const { models, timelineMax } = story;
     const { left, span, x, y, series } = chart;
     const start = Math.floor(position);
     const a = timeline[start],
       b = timeline[Math.ceil(position)];
     const mix = position - start;
-    const shareAt = (id: number) =>
-      a.tokens && b.tokens ? a.shares[id] + (b.shares[id] - a.shares[id]) * mix : selected.shares[id];
+    const tokensAt = (id: number) =>
+      a.tokens && b.tokens
+        ? a.modelTokens[id] + (b.modelTokens[id] - a.modelTokens[id]) * mix
+        : selected.modelTokens[id];
     const highlight = (id: number) =>
       (a.top.some((v) => v.model === id) ? 1 - mix : 0) + (b.top.some((v) => v.model === id) ? mix : 0);
     const date = day(selected.from) + (selected.from === selected.to ? '' : ' — ' + day(selected.to));
@@ -294,12 +296,12 @@ export function drawStory(
     type(date, right, 84, 18, 680, accent, width * 0.47, 'right');
 
     if (theme !== 'story') {
-      drawCompetition(brush, story, position, shareAt, words.changes, words.share);
+      drawCompetition(brush, story, position, tokensAt, words.changes, words.share);
     } else {
       selected.top.forEach(({ model, rank, tokens, tied }, j) => {
         const color = trackColor(model);
         const y = 120 + j * 39;
-        const share = selected.shares[model];
+        const share = tokens / selected.tokens;
         const prev = timeline[station - 1];
         const old = prev?.top.find((v) => v.model === model);
         const delta = old ? old.rank - rank : prev?.tokens ? 1 : 0;
@@ -323,18 +325,18 @@ export function drawStory(
           c.fill();
           c.restore();
         }
-        type(models[model].name, margin + 44, y, wide ? 22 : 18, 735, paper, width * 0.425);
-        type(money(tokens), right - width * 0.208, y, 13, 560, muted, width * 0.22, 'right');
-        type(pct(share), right, y, 19, 790, color, width * 0.193, 'right');
+        type(models[model].name, margin + 44, y, wide ? 22 : 18, 735, paper, width * 0.4);
+        type(pct(share), right - width * 0.31, y, 13, 560, muted, width * 0.135, 'right');
+        type(money(tokens), right, y, 17, 790, color, width * 0.275, 'right');
         c.restore();
         rect(margin + 35, y + 8, width - 35, 3, line, 2);
-        rect(margin + 35, y + 8, Math.max(1, (width - 35) * shareAt(model)), 3, color, 2);
+        rect(margin + 35, y + 8, Math.max(1, ((width - 35) * tokensAt(model)) / timelineMax), 3, color, 2);
       });
-      type(words.share, margin, 239, 13, 600, muted, width * 0.46);
+      type(words.tokenUsage, margin, 239, 13, 600, muted, width * 0.46);
       type(words.changes + '   ' + selected.changes, right, 239, 13, 600, muted, width * 0.52, 'right');
-      for (const share of [0, 0.5, 1]) {
-        rect(left, y(share), span, 1, line);
-        type(100 * share + '%', left - 7, y(share) + 4, 11, 560, muted, 31, 'right');
+      for (const tokens of [0, timelineMax / 2, timelineMax]) {
+        rect(left, y(tokens), span, 1, line);
+        type(compact.format(tokens), left - 7, y(tokens) + 4, 11, 560, muted, 38, 'right');
       }
       const cursor = x(position);
       rect(cursor - 0.5, 251, 1, 89, paper);
@@ -361,8 +363,8 @@ export function drawStory(
         if (!weight || !selected.tokens) continue;
         c.save();
         c.globalAlpha = weight;
-        dot(cursor, y(shareAt(id)), 4.6, ink);
-        dot(cursor, y(shareAt(id)), 3.4, trackColor(id));
+        dot(cursor, y(tokensAt(id)), 4.6, ink);
+        dot(cursor, y(tokensAt(id)), 3.4, trackColor(id));
         c.restore();
       }
       for (const i of [0, timeline.length - 1]) {
@@ -390,13 +392,13 @@ export function drawStory(
     if (theme !== 'story')
       drawRun(
         brush,
-        chain.map((p) => p.shares[model]),
+        chain.map((p) => p.modelTokens[model] / p.tokens),
         tint,
         ms,
       );
     else
       chain.forEach((period, i) => {
-        const v = period.shares[model];
+        const v = period.modelTokens[model] / period.tokens;
         const height = 129 * v * ease((ms - (1350 * i) / length) / 720);
         const x = margin + dx * i;
         rect(x, 311 - height, dx * 0.83, height, tint, Math.min(5, dx * 0.12));
@@ -410,8 +412,8 @@ export function drawStory(
   } else if (kind === 'pair' && story) {
     const { combo } = story;
     drawDuet(brush, scene.title, words.share, combo, data.total, ms);
-  } else if (kind === 'setup' && story) {
-    drawDesk(brush, scene.title, words, story, ms);
+  } else if (kind === 'setup' && data.desk) {
+    drawDesk(brush, scene.title, words, data.desk, ms);
   } else {
     const combo = story?.combo;
     drawPoster(brush, scene, combo ? combo.model + '  ×  ' + combo.engine : '', ms);
