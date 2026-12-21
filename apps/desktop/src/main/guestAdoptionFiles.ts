@@ -66,6 +66,16 @@ interface CopyJournalEntry {
   stage: string;
 }
 
+async function sealUnfinishedRecord(handle: fs.promises.FileHandle): Promise<void> {
+  const { size } = await handle.stat({ bigint: true });
+  if (size === 0n) return;
+  const last = Buffer.alloc(1);
+  await handle.read(last, 0, 1, size - 1n);
+  if (last[0] === 0x0a) return;
+  await handle.appendFile('\n');
+  await handle.datasync();
+}
+
 class CopyJournal {
   private constructor(
     private readonly handle: fs.promises.FileHandle,
@@ -75,7 +85,14 @@ class CopyJournal {
   static async open(userDataDir: string, ownerId: string): Promise<CopyJournal> {
     const stagingDir = copyStagingDir(userDataDir, ownerId);
     await fs.promises.mkdir(stagingDir, { recursive: true });
-    return new CopyJournal(await fs.promises.open(copyJournalPath(userDataDir, ownerId), 'a'), stagingDir);
+    const handle = await fs.promises.open(copyJournalPath(userDataDir, ownerId), 'a+');
+    try {
+      await sealUnfinishedRecord(handle);
+    } catch (error) {
+      await handle.close();
+      throw error;
+    }
+    return new CopyJournal(handle, stagingDir);
   }
 
   nextStage(): string {

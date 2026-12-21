@@ -140,6 +140,20 @@ describe('guest adoption files', () => {
     expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
   });
 
+  it('keeps a retry undoable after power loss cut the last copy record short', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    write(guest('user-memory', 'user_role.md'), 'guest-memory');
+    write(owner('guest-adoption-copied-files.jsonl'), '{"copy":"');
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: true });
+    expect(fs.readFileSync(owner('user-memory', 'user_role.md'), 'utf8')).toBe('guest-memory');
+
+    await discardGuestOwnerFileCopies(userData, 'owner-a');
+    expect(fs.existsSync(owner('user-memory', 'user_role.md'))).toBe(false);
+  });
+
   it('never undoes a file the account wrote itself while the copy was in flight', async () => {
     const userData = root();
     const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
