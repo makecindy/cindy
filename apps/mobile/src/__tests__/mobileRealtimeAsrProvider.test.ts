@@ -3,7 +3,7 @@ import { DEFAULT_MOBILE_VOICE_LITELLM_BASE_URL } from '@/config/env';
 import { i18n } from '@/i18n';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
-import { VoiceInputController, VoiceTimelineLogger } from '@cindy/voice-input-core';
+import { SpeakerGate, VoiceInputController, VoiceTimelineLogger } from '@cindy/voice-input-core';
 
 const GW_PROXY = `${DEFAULT_MOBILE_VOICE_LITELLM_BASE_URL}/proxy`;
 const GW_PROXY_WSS = GW_PROXY.replace(/^https/, 'wss');
@@ -481,6 +481,125 @@ describe('mobileRealtimeAsrProvider', () => {
       'partial:hello',
       'stable:hello world',
     ]);
+  });
+
+  it('sends the trace base64 pcm16 verbatim without re-encoding the chunk bytes', async () => {
+    FakeSocket.instances = [];
+    const provider = realtimeProvider({
+      credential: credential(),
+      websocketFactory: FakeSocket,
+      flushTimeoutMs: 10,
+    });
+    provider.onEvent(() => {});
+
+    const started = provider.start();
+    await waitForFakeSocketCount(1);
+    const socket = FakeSocket.instances[0];
+    socket.open();
+    socket.message({ type: 'session.updated' });
+    await started;
+
+    const chunk = new Uint8Array([1, 2, 3, 4]).buffer;
+    provider.appendAudio(chunk, { ...trace(1), base64Pcm16: 'BQYFBg==' });
+    expect(socket.sent[1]).toEqual({
+      type: 'input_audio_buffer.append',
+      audio: 'BQYFBg==',
+    });
+  });
+
+  it('keeps the append payload byte-identical with and without a trace base64', async () => {
+    FakeSocket.instances = [];
+    const provider = realtimeProvider({
+      credential: credential(),
+      websocketFactory: FakeSocket,
+      flushTimeoutMs: 10,
+    });
+    provider.onEvent(() => {});
+
+    const started = provider.start();
+    await waitForFakeSocketCount(1);
+    const socket = FakeSocket.instances[0];
+    socket.open();
+    socket.message({ type: 'session.updated' });
+    await started;
+
+    const chunk = new Uint8Array([1, 2, 3, 4]).buffer;
+    provider.appendAudio(chunk, { ...trace(1), base64Pcm16: 'AQIDBA==' });
+    provider.appendAudio(chunk);
+    expect(socket.sent[1]).toEqual({
+      type: 'input_audio_buffer.append',
+      audio: 'AQIDBA==',
+    });
+    expect(socket.sent[2]).toEqual({
+      type: 'input_audio_buffer.append',
+      audio: 'AQIDBA==',
+    });
+  });
+
+  it('uploads muted audio rather than the capture-time base64 once the speaker gate rejects a chunk', async () => {
+    FakeSocket.instances = [];
+    const provider = realtimeProvider({
+      credential: credential(),
+      websocketFactory: FakeSocket,
+      flushTimeoutMs: 10,
+    });
+    provider.onEvent(() => {});
+
+    const started = provider.start();
+    await waitForFakeSocketCount(1);
+    const socket = FakeSocket.instances[0];
+    socket.open();
+    socket.message({ type: 'session.updated' });
+    await started;
+
+    const gate = new SpeakerGate({
+      engine: {
+        resetVad: async () => {},
+        detectSpeech: async (samples: Float32Array) => {
+          const flags: boolean[] = [];
+          for (let i = 0; i + 512 <= samples.length; i += 512) {
+            let energy = 0;
+            for (let j = i; j < i + 512; j += 1) energy += Math.abs(samples[j]);
+            flags.push(energy / 512 > 0.05);
+          }
+          return flags;
+        },
+        embed: async (samples: Float32Array) => {
+          let sum = 0;
+          for (const sample of samples) sum += sample;
+          return sum >= 0 ? new Float32Array([1, 0]) : new Float32Array([0, 1]);
+        },
+      },
+      enrolledEmbedding: new Float32Array([1, 0]),
+    });
+    gate.begin((chunk, gateTrace) => provider.appendAudio(chunk, gateTrace));
+
+    const rate = 16_000;
+    const pcm = new Int16Array(Math.round(6.2 * rate));
+    pcm.fill(8_000, Math.round(0.6 * rate), Math.round(2.6 * rate));
+    pcm.fill(-8_000, Math.round(3.6 * rate), Math.round(5.6 * rate));
+    for (let offset = 0, index = 0; offset < pcm.length; offset += 640, index += 1) {
+      const slice = pcm.slice(offset, offset + 640);
+      gate.push(slice.buffer, { ...trace(index, 40), base64Pcm16: Buffer.from(slice.buffer).toString('base64') });
+    }
+    await gate.finish();
+
+    const appends = socket.sent.filter(
+      (item): item is { type: string; audio: string } =>
+        (item as { type?: string } | null)?.type === 'input_audio_buffer.append',
+    );
+    const uploaded = Buffer.concat(appends.map((item) => Buffer.from(item.audio, 'base64')));
+    const samples = new Int16Array(uploaded.buffer, uploaded.byteOffset, uploaded.byteLength / 2);
+    const countLevel = (from: number, to: number, level: number) => {
+      let count = 0;
+      for (let i = Math.round(from * rate); i < Math.round(to * rate); i += 1) {
+        if (samples[i] === level) count += 1;
+      }
+      return count;
+    };
+    expect(appends.length).toBe(pcm.length / 640);
+    expect(countLevel(0.6, 2.6, 8_000)).toBe(Math.round(2 * rate));
+    expect(countLevel(3.6, 5.6, -8_000)).toBe(0);
   });
 
   it('queues OpenAI-compatible PCM chunks until the realtime session is ready', async () => {

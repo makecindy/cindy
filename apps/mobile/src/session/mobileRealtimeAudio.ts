@@ -314,6 +314,7 @@ async function startCustomNativeRealtimeAudio(
         chunkIndex: event.chunkIndex,
         sampleRate: event.sampleRate,
         durationMs: event.durationMs,
+        base64Pcm16: event.base64Pcm16,
       },
       timestampSource: binding.module.stopAndDrain ? 'hardware' : 'delivery',
       ...(drained ? { drained: true } : {}),

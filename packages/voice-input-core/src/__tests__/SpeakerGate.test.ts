@@ -224,6 +224,40 @@ describe('SpeakerGate', () => {
     expect(decisions.some((decision) => !decision.accepted)).toBe(true);
   });
 
+  it('drops the capture-time base64 from the trace of every chunk a rejected window covers', async () => {
+    const engine = new FakeEngine();
+    const { gate, emitted, decisions } = startGate(engine);
+    const audio = makeAudio([[0, 0.6], [OWNER, 2], [0, 1], [BYSTANDER, 2], [0, 0.6]]);
+
+    for (let offset = 0, index = 0; offset < audio.length; offset += 640, index += 1) {
+      gate.push(audio.slice(offset, offset + 640).buffer, {
+        capturedAt: index,
+        convertedAt: index,
+        chunkIndex: index,
+        sampleRate: SPEAKER_GATE_SAMPLE_RATE,
+        durationMs: 40,
+        base64Pcm16: `captured-${index}`,
+      });
+    }
+    await gate.finish();
+
+    const rejected = decisions.filter((decision) => !decision.accepted);
+    expect(rejected.length).toBeGreaterThan(0);
+    let touched = 0;
+    let untouched = 0;
+    let start = 0;
+    for (const item of emitted) {
+      const end = start + item.samples.length;
+      const muted = rejected.some((decision) => decision.startSample < end && start < decision.endSample);
+      if (muted) touched += 1;
+      else untouched += 1;
+      expect(item.trace?.base64Pcm16).toBe(muted ? undefined : `captured-${item.trace?.chunkIndex}`);
+      start = end;
+    }
+    expect(touched).toBeGreaterThan(0);
+    expect(untouched).toBeGreaterThan(0);
+  });
+
   it('holds speech until a decision instead of leaking it early', async () => {
     const engine = new FakeEngine();
     const { gate, emitted } = startGate(engine);
