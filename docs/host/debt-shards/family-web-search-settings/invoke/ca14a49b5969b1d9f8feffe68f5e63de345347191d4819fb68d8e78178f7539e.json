@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "web-search-settings:set",
+  "row": "| `web-search-settings:set` | invoke | W（窗口本地设置：窗口直接读写同一份 profile 文件，不经 Host） | 两次快照都未注册（按需注册或未走到） | 0 | `web-search-settings-ipc.ts` |",
+  "retiredDebt": false
+}
