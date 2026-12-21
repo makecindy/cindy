@@ -5,6 +5,7 @@ import { mapCodexModelsToCatalog } from '../codexModelMapping.js';
 import {
   BUNDLED_CATALOG,
   buildUserProvider,
+  loadCatalogWithSource,
   mergeWithBundled,
   parseCatalog,
   providerPresetOAuth,
@@ -84,7 +85,7 @@ function legacyCatalog(): Catalog {
 }
 
 describe('active-catalog discovered augment', () => {
-  it('uses MiniMax plan specs offline and honors only declarations from the published preset', () => {
+  it('uses MiniMax plan specs offline and honors only declarations from the published preset', async () => {
     const id = 'MiniMax-M2.7';
     const highspeed = 'MiniMax-M2.7-highspeed';
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
@@ -123,6 +124,27 @@ describe('active-catalog discovered augment', () => {
         contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
       });
       expect(planModel('pi')).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: true });
+      expect(planModel('claude-code')).toMatchObject({ maxOutput: 524_288, supportsImageInput: true });
+      const fallback = { ...published, presets: [{ ...preset, runtimes: { 'claude-code': {
+        ...runtimes['claude-code']!,
+        models: [{ id, name: id, maxOutputTokens: 131_072, supportsImageInput: false }],
+      } } }] };
+      for (const cache of [false, true]) {
+        const result = await loadCatalogWithSource({
+          baseUrl: 'https://primary.example.com', fallbackBaseUrl: 'https://cdn.example.com',
+        }, {
+          fetchText: async url => {
+            if (cache || !url.startsWith('https://cdn.example.com/')) throw new Error('offline');
+            return JSON.stringify(fallback);
+          },
+          readCache: async url => cache && url.startsWith('https://cdn.example.com/')
+            ? JSON.stringify(fallback) : null,
+        });
+        expect(result.source).toBe(cache ? 'cache' : 'remote');
+        expect(result.authorityCatalog).toBeNull();
+        setActiveCatalog(result.catalog, result);
+        expect(planModel('claude-code')).toMatchObject({ maxOutput: 131_072, supportsImageInput: false });
+      }
       for (const agent of ['codex', 'pi'] as const) {
         const messagesOnly = { ...published, presets: [{ ...preset, runtimes: { [agent]: {
           ...runtimes[agent]!,

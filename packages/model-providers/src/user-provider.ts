@@ -1,7 +1,6 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
 import { miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
-import { withClaudeProviderRuntime } from './piProviderPresets.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -418,9 +417,8 @@ export function buildUserProvider(
     const publishedPlanPreset = rt.catalogPresetId === 'minimax-cn'
       ? options.publishedPresets?.find(item => item.id === rt.catalogPresetId)
       : undefined;
-    const publishedPlanRuntime = publishedPlanPreset && agent === 'claude-code'
-      ? withClaudeProviderRuntime(publishedPlanPreset).runtimes[agent]
-      : publishedPlanPreset?.runtimes[agent];
+    const publishedPlanAgents: AgentKind[] =
+      agent === 'claude-code' && !publishedPlanPreset?.runtimes[agent] ? ['codex', 'pi'] : [agent];
     const presetBindings = presetRuntimeSource
       ? providerEndpointBindings(presetRuntimeSource.baseUrl, rt.baseUrl) : null;
     const presetRuntime = presetRuntimeSource && presetBindings
@@ -637,25 +635,29 @@ export function buildUserProvider(
         requestPath: m.route ? m.route.requestPath : rt.requestPath,
       };
       const planMetadata = miniMaxPlanModelMetadata(m.id, oauth, planRoute);
-      const publishedPlanModel = planMetadata && publishedPlanRuntime?.models.find(model => model.id === m.id);
-      const publishedPlanRoute = publishedPlanModel && publishedPlanRuntime
-        ? publishedPlanModel.route ?? {
-            baseUrl: publishedPlanRuntime.baseUrl,
-            wireProtocol: providerWireProtocolForApi(publishedPlanModel.api ?? publishedPlanModel.piApi)
-              ?? publishedPlanRuntime.wireProtocol ?? defaultWireProtocol(agent),
-            requestPath: publishedPlanRuntime.requestPath,
-          }
-        : undefined;
-      const publishedPlanDefaults = publishedPlanModel && publishedPlanRoute &&
-        withoutTrailingSlashes(publishedPlanRoute.baseUrl) === withoutTrailingSlashes(planRoute.baseUrl) &&
-        publishedPlanRoute.wireProtocol === planRoute.wireProtocol &&
-        (publishedPlanRoute.requestPath ?? '') === (planRoute.requestPath ?? '')
-        ? mergeModelMetadata(publishedPlanModel.discoveredMetadata, pickModelMetadata({
-            ...publishedPlanModel,
-            efforts: publishedPlanModel.reasoning === false ? [] : publishedPlanModel.reasoningEfforts,
-            defaultEffort: publishedPlanModel.reasoningDefaultEffort,
-          }))
-        : undefined;
+      let publishedPlanDefaults: ModelMetadata | undefined;
+      if (planMetadata && publishedPlanPreset) {
+        for (const sourceAgent of publishedPlanAgents) {
+          const runtime = publishedPlanPreset.runtimes[sourceAgent];
+          const model = runtime?.models.find(candidate => candidate.id === m.id);
+          if (!runtime || !model) continue;
+          const route = model.route ?? {
+            baseUrl: runtime.baseUrl,
+            wireProtocol: providerWireProtocolForApi(model.api ?? model.piApi)
+              ?? runtime.wireProtocol ?? defaultWireProtocol(sourceAgent),
+            requestPath: runtime.requestPath,
+          };
+          if (withoutTrailingSlashes(route.baseUrl) !== withoutTrailingSlashes(planRoute.baseUrl) ||
+              route.wireProtocol !== planRoute.wireProtocol ||
+              (route.requestPath ?? '') !== (planRoute.requestPath ?? '')) continue;
+          publishedPlanDefaults = mergeModelMetadata(model.discoveredMetadata, pickModelMetadata({
+            ...model,
+            efforts: model.reasoning === false ? [] : model.reasoningEfforts,
+            defaultEffort: model.reasoningDefaultEffort,
+          }));
+          break;
+        }
+      }
       const interfaceDefaults = m.selectedInterface?.defaults;
       const publishedContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax;
       const planFallback = planMetadata?.contextWindow !== undefined &&

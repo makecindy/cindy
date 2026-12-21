@@ -92,6 +92,7 @@ import {
 
 let base: Catalog | null = null;
 let piGatewayAuthorityCatalog: Catalog | null = null;
+let publishedProviderPresets: Catalog['presets'];
 let baseCapabilityEvidence: CatalogCapabilityEvidence = 'fallback';
 let baseUnverifiedXdMediaKinds: ReadonlySet<CatalogXdMediaKind> = new Set([
   'image',
@@ -1776,7 +1777,7 @@ export function getBaseOfficialCatalog(): Catalog {
 }
 
 export function getPublishedProviderPresets(): Catalog['presets'] {
-  return piGatewayAuthorityCatalog?.presets;
+  return publishedProviderPresets;
 }
 
 export function getMagpieDiscoveredProviderIds(
@@ -1850,6 +1851,7 @@ export function getCatalogModelContextWindow(
 function installActiveCatalog(
   catalog: Catalog,
   authorityCatalog: Catalog | null,
+  publishedPresets: Catalog['presets'],
   capabilityEvidence: CatalogCapabilityEvidence,
   unverifiedXdMediaKinds: readonly CatalogXdMediaKind[],
   force: boolean,
@@ -1862,6 +1864,7 @@ function installActiveCatalog(
     baseCapabilityEvidence === capabilityEvidence &&
     isDeepStrictEqual(baseUnverifiedXdMediaKinds, nextUnverifiedXdMediaKinds) &&
     isDeepStrictEqual(piGatewayAuthorityCatalog, authorityCatalog) &&
+    isDeepStrictEqual(publishedProviderPresets, publishedPresets) &&
     isDeepStrictEqual(base, catalog)
   ) {
     return false;
@@ -1871,6 +1874,7 @@ function installActiveCatalog(
   trustedCustomProviderRegistry = projectionRegistry;
   base = catalog;
   piGatewayAuthorityCatalog = authorityCatalog;
+  publishedProviderPresets = publishedPresets;
   baseCapabilityEvidence = capabilityEvidence;
   baseUnverifiedXdMediaKinds = nextUnverifiedXdMediaKinds;
   if (customConfigs) {
@@ -1878,7 +1882,7 @@ function installActiveCatalog(
       buildUserProvider(config, {
         modelRegistry: projectionRegistry,
         presets: catalog.presets,
-        publishedPresets: authorityCatalog?.presets,
+        publishedPresets,
         getDiscoveredModelMetadata,
       }),
     );
@@ -1891,6 +1895,7 @@ export function setActiveCatalog(
   catalog: Catalog,
   options: {
     authorityCatalog?: Catalog | null;
+    publishedPresets?: Catalog['presets'];
     capabilityEvidence?: CatalogCapabilityEvidence;
     unverifiedXdMediaKinds?: readonly CatalogXdMediaKind[];
   } = {},
@@ -1899,6 +1904,7 @@ export function setActiveCatalog(
   installActiveCatalog(
     catalog,
     options.authorityCatalog ?? null,
+    options.publishedPresets ?? options.authorityCatalog?.presets,
     capabilityEvidence,
     options.unverifiedXdMediaKinds ??
       (capabilityEvidence === 'fallback' ? ['image', 'video', 'embedding'] : []),
@@ -1910,6 +1916,7 @@ export function commitActiveCatalogSnapshot(
   catalog: Catalog,
   options: {
     authorityCatalog?: Catalog | null;
+    publishedPresets?: Catalog['presets'];
     capabilityEvidence?: CatalogCapabilityEvidence;
     unverifiedXdMediaKinds?: readonly CatalogXdMediaKind[];
   } = {},
@@ -1918,6 +1925,7 @@ export function commitActiveCatalogSnapshot(
   return installActiveCatalog(
     catalog,
     options.authorityCatalog ?? null,
+    options.publishedPresets ?? options.authorityCatalog?.presets,
     capabilityEvidence,
     options.unverifiedXdMediaKinds ??
       (capabilityEvidence === 'fallback' ? ['image', 'video', 'embedding'] : []),
@@ -1955,7 +1963,7 @@ export function commitModelPlaneFromCatalog(
       buildUserProvider(config, {
         modelRegistry: trustedCustomProviderRegistry,
         presets: (base ?? BUNDLED_CATALOG).presets,
-        publishedPresets: piGatewayAuthorityCatalog?.presets,
+        publishedPresets: publishedProviderPresets,
         getDiscoveredModelMetadata,
       }),
     );
@@ -2001,7 +2009,7 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
     buildUserProvider(config, {
       modelRegistry: trustedCustomProviderRegistry,
       presets: (base ?? BUNDLED_CATALOG).presets,
-      publishedPresets: piGatewayAuthorityCatalog?.presets,
+      publishedPresets: publishedProviderPresets,
       getDiscoveredModelMetadata,
     }),
   );
