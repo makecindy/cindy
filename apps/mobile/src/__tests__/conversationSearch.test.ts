@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   cachedHomeSearchOrigins,
+  homeSearchDeviceIdentity,
   cachedSessionForSearchResult,
   conversationSearchActiveFilterCount,
   conversationSearchAllowsLocalWrites,
@@ -193,6 +194,59 @@ describe('cached Home filters after a device ID change', () => {
     id: 'cached', title: 'Cached', agentKind: 'codex', deviceLinkDeviceId: 'legacy', canonicalDeviceId: 'dev-a',
   })];
   const options = { rosterState: 'partial' as const, budgetExpired: false, revokedDeviceIds: new Set<string>() };
+
+  const current = { deviceId: 'current', name: 'Studio', canOpen: true, state: 'ready' as const };
+  function projectRows(rows: RemoteSession[], selectedDeviceId: string | null, revoked: string[] = [], roster = [current]) {
+    const deviceScope = {
+      selectedDeviceId, revokedDeviceIds: new Set(revoked),
+      identity: homeSearchDeviceIdentity(roster, rows),
+    };
+    const origins = conversationSearchOriginsFromDeviceModels(roster, { selectedDeviceId });
+    const cachedOrigins = cachedHomeSearchOrigins(rows, roster, { ...options, ...deviceScope });
+    const ids = new Set([...origins, ...cachedOrigins].map(o => o.deviceId));
+    const projects = listConversationSearchProjects(rows, ids, undefined, deviceScope);
+    const sessionFilter = createHomeSearchSessionFilter(origins, { agentKind: 'codex' }, Date.now(), {
+      projects: 'all', cachedOrigins, deviceScope,
+    });
+    const home = buildMobileHomePresentation({ sessions: rows, devices: roster, selectedDeviceId, searchQuery: '', sessionFilter });
+    return {
+      matches: home.projects.flatMap(group => group.sessions.map(item => item.session.id)),
+      projects: projects.map(p => p.key), cached: cachedOrigins.map(o => o.deviceId),
+    };
+  }
+
+  it.each([null, 'current'])('uses the unique displayed device for cached filters and projects (%s)', selected => {
+    const rows = [{ ...sessions[0]!, canonicalDeviceId: 'legacy' }];
+    expect(projectRows(rows, selected)).toEqual({ matches: ['cached'], projects: ['current:/repo'], cached: [] });
+    expect(rows[0].deviceLinkDeviceId).toBe('legacy');
+  });
+
+  it.each(['legacy', 'old-canonical', 'current'])('checks %s revocation before sharing a display key', revoked => {
+    const rows = [
+      { ...sessions[0]!, canonicalDeviceId: 'old-canonical' },
+      session({ id: 'live', title: 'Live', agentKind: 'codex', deviceLinkDeviceId: 'current',
+        canonicalDeviceId: 'current', workingDir: '/other' }),
+    ];
+    const visible = revoked !== 'current';
+    expect(projectRows(rows, null, [revoked])).toEqual({
+      matches: visible ? ['live'] : [], projects: visible ? ['current:/other'] : [], cached: [],
+    });
+  });
+
+  it('does not borrow a current identity from ambiguous names or unrelated devices', () => {
+    const row = { ...sessions[0]!, canonicalDeviceId: 'legacy' };
+    const empty = { matches: [], projects: [], cached: [] };
+    expect(projectRows([row], 'current', [], [current, { ...current, deviceId: 'second' }])).toEqual(empty);
+    expect(projectRows([row, { ...row, id: 'two', deviceLinkDeviceId: 'second' }], 'current')).toEqual(empty);
+    expect(projectRows([row], 'current', [], [{ ...current, name: 'Other' }])).toEqual(empty);
+  });
+
+  it('retains original canonical keys without a directory alias and accepts an already updated identity', () => {
+    expect(projectRows(sessions, 'legacy', [], [{ ...current, deviceId: 'other', name: 'Other' }]))
+      .toEqual({ matches: ['cached'], projects: ['dev-a:/repo'], cached: ['dev-a'] });
+    expect(projectRows([{ ...sessions[0]!, canonicalDeviceId: 'current' }], 'current'))
+      .toEqual({ matches: ['cached'], projects: ['current:/repo'], cached: [] });
+  });
 
   it.each(['unfiltered', 'engine', 'project'])('keeps the relinked task for %s selection', selection => {
     const cached = cachedHomeSearchOrigins(sessions, [], options);

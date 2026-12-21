@@ -38,7 +38,7 @@ import { parsePluginSessionSource, type PluginSessionSource } from '@cindy/maker
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { deviceMirrorCleanupDisposition } from '@/device-link/presenceDevices';
-import type { MobileHomeSessionLike } from '@cindy/maker-shared/mobile-home';
+import { buildDeviceIdentity, resolveCanonicalDeviceId, type DeviceIdentityIndex, type MobileHomeDeviceLike, type MobileHomeSessionLike } from '@cindy/maker-shared/mobile-home';
 import type { RemoteSession } from '@/session/types';
 
 export const CONVERSATION_SEARCH_LIMIT = 24;
@@ -86,16 +86,32 @@ export function conversationSearchOriginsFromDeviceModels(
 interface HomeSearchDeviceScope {
   selectedDeviceId?: string | null;
   revokedDeviceIds: ReadonlySet<string>;
+  identity?: DeviceIdentityIndex;
 }
 
-function matchesHomeSearchDevice(
-  session: Pick<MobileHomeSessionLike, 'canonicalDeviceId' | 'deviceLinkDeviceId'>,
-  { selectedDeviceId, revokedDeviceIds }: HomeSearchDeviceScope,
-): boolean {
-  const { canonicalDeviceId, deviceLinkDeviceId } = session;
-  if ((deviceLinkDeviceId && revokedDeviceIds.has(deviceLinkDeviceId))
-    || (canonicalDeviceId && revokedDeviceIds.has(canonicalDeviceId))) return false;
-  return !selectedDeviceId || selectedDeviceId === canonicalDeviceId || selectedDeviceId === deviceLinkDeviceId;
+export function homeSearchDeviceIdentity(devices: readonly MobileHomeDeviceLike[], sessions: readonly MobileHomeSessionLike[]) {
+  return buildDeviceIdentity(devices, sessions.flatMap(session =>
+    !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source) ? [] :
+      [{ deviceId: session.deviceLinkDeviceId, name: session.deviceLinkDeviceName }]));
+}
+
+function homeSearchDeviceKey(
+  session: Pick<MobileHomeSessionLike, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName'>,
+  scope?: HomeSearchDeviceScope,
+): string | undefined {
+  const { canonicalDeviceId, deviceLinkDeviceId: physicalId, deviceLinkDeviceName } = session;
+  const original = canonicalDeviceId ?? physicalId;
+  if (!scope) return original ?? undefined;
+  const { identity, revokedDeviceIds, selectedDeviceId } = scope;
+  if ((physicalId && revokedDeviceIds.has(physicalId)) || (canonicalDeviceId && revokedDeviceIds.has(canonicalDeviceId))) {
+    return undefined;
+  }
+  const displayed = identity && !isSharedTaskPeer(physicalId)
+    ? resolveCanonicalDeviceId(physicalId, deviceLinkDeviceName, identity) : physicalId;
+  if (displayed && revokedDeviceIds.has(displayed)) return undefined;
+  if (selectedDeviceId && selectedDeviceId !== physicalId && selectedDeviceId !== canonicalDeviceId
+    && selectedDeviceId !== displayed) return undefined;
+  return displayed && displayed !== physicalId ? displayed : original ?? undefined;
 }
 
 export function cachedHomeSearchOrigins(
@@ -111,9 +127,8 @@ export function cachedHomeSearchOrigins(
   const origins = new Map<string, ConversationSearchDeviceOrigin>();
   for (const session of sessions) {
     const physicalId = session.deviceLinkDeviceId;
-    const deviceId = session.canonicalDeviceId ?? physicalId;
+    const deviceId = homeSearchDeviceKey(session, options);
     if (!deviceId || isSharedTaskPeer(physicalId)) continue;
-    if (!matchesHomeSearchDevice(session, options)) continue;
     if (knownDevices.has(deviceId) || (physicalId && knownDevices.has(physicalId))) continue;
     if (!origins.has(deviceId)) origins.set(deviceId, {
       deviceId, deviceName: session.deviceLinkDeviceName ?? null, reachable: false,
@@ -576,9 +591,9 @@ export function createHomeSearchSessionFilter(
     ? createConversationSearchSessionFilter(filters, now)
     : null;
   return (session) => {
-    if (sharing.deviceScope && !matchesHomeSearchDevice(session, sharing.deviceScope)) return false;
-    const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
-    const deviceFilter = deviceId == null ? undefined : filtersByDevice.get(deviceId);
+    const deviceId = homeSearchDeviceKey(session, sharing.deviceScope);
+    if (!deviceId) return false;
+    const deviceFilter = filtersByDevice.get(deviceId);
     if (deviceFilter) return deviceFilter(session);
     if (sharedFilter && isSharedHomeSession(session, ownedKeys)) return sharedFilter(session);
     return false;
@@ -595,11 +610,9 @@ export function listConversationSearchProjects(
   const groupedSessions = new Map<string, typeof sessions[number][]>();
   for (const session of sessions) {
     if (session.orcaRole === 'worker') continue;
-    if (deviceScope && !matchesHomeSearchDevice(session, deviceScope)) continue;
-    if (deviceIds && !sessionBelongsToSelectedDevice(session, deviceIds)) continue;
+    const deviceId = homeSearchDeviceKey(session, deviceScope);
+    if (!deviceId || (deviceIds && !deviceIds.has(deviceId))) continue;
     if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) continue;
-    const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
-    if (!deviceId) continue;
     const workingDir = stripTrailingPathSeparators(sessionTaskProjectDirectory(session)?.trim() ?? '');
     if (!workingDir || (isTeammateProjectPath(workingDir) && !session.companion?.taskProjectDir)) continue;
     const dirKey = collapseWorktreeDirForGrouping(workingDir) ?? workingDir;
@@ -629,14 +642,6 @@ export function listConversationSearchProjects(
   return [...byKey.values()].sort((a, b) => (
     a.title.localeCompare(b.title) || a.deviceId.localeCompare(b.deviceId) || a.key.localeCompare(b.key)
   ));
-}
-
-function sessionBelongsToSelectedDevice(
-  session: Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId'>,
-  deviceIds: ReadonlySet<string>,
-): boolean {
-  const id = session.canonicalDeviceId ?? session.deviceLinkDeviceId;
-  return !!id && deviceIds.has(id);
 }
 
 function conversationSearchProjectTitle(workingDir: string): string {
