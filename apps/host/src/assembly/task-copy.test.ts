@@ -616,3 +616,50 @@ test('Host checks bindings after the last scan before its first receive, so a bi
   assert.equal(f.remote.received, undefined);
   assert.equal(f.record()?.finalized, undefined);
 });
+
+for (const mutation of [
+  { label: 'title', sql: "UPDATE sessions SET title = 'Renamed during outage' WHERE id = 'task'" },
+  { label: 'model', sql: "UPDATE sessions SET model = 'claude-opus-4-6' WHERE id = 'task'" },
+  { label: 'effort', sql: "UPDATE sessions SET effort = 'high' WHERE id = 'task'" },
+  { label: 'permission_mode', sql: "UPDATE sessions SET permission_mode = 'acceptEdits' WHERE id = 'task'" },
+  { label: 'partial cleared_at', sql: "UPDATE sessions SET cleared_at = 0 WHERE id = 'task'" },
+  { label: 'full cleared_at', sql: "UPDATE sessions SET cleared_at = 9999999999999 WHERE id = 'task'" },
+] as const) {
+  test('Host refuses to resend an interrupted move when exported session metadata changes (' + mutation.label + ')', async t => {
+    const f = await interruptedMove(t);
+    f.raw.prepare(mutation.sql).run();
+    await assert.rejects(f.retry(), /MIGRATION_WORKSPACE_CHANGED/);
+    assert.equal(f.remote.received, undefined);
+    const call = f.open();
+    await call(null, { action: 'status', sessionId: 'task' });
+    assert.equal((await call(null, { action: 'cancel', sessionId: 'task' })).stage, 'cancelled');
+    assert.equal(f.remote.received, undefined);
+    assert.equal(f.record()!.finalized, undefined);
+  });
+}
+
+test('Host still resends an interrupted move when only non-exported session bookkeeping columns change', async t => {
+  const f = await interruptedMove(t);
+  f.raw.prepare(
+    "UPDATE sessions SET updated_at = 999999, pinned_at = 123456, inbox_handled_at = 123456, list_preview = 'cached', notifications_muted = 1 WHERE id = 'task'",
+  ).run();
+  assert.equal((await f.retry()).stage, 'complete');
+  assert.equal(f.remote.calls.filter(call => call === 'receive').length, 2);
+  assert.equal(f.record()!.finalized, true);
+});
+
+test('Host refuses an interrupted move cleanly if the session row disappears during revision scan', async t => {
+  const f = await interruptedMove(t);
+  const original = f.client.queryOne.bind(f.client) as (sql: string, params?: unknown[]) => Promise<unknown>;
+  let deleted = false;
+  t.mock.method(f.client, 'queryOne', async (sql: string, params?: unknown[]) => {
+    if (!deleted && sql.includes('cleared_at AS clearedAt')) {
+      deleted = true;
+      f.raw.prepare("DELETE FROM sessions WHERE id = 'task'").run();
+    }
+    return original(sql, params);
+  });
+  await assert.rejects(f.retry(), /MIGRATION_WORKSPACE_CHANGED/);
+  assert.equal(deleted, true);
+  assert.equal(f.remote.received, undefined);
+});
