@@ -1,4 +1,8 @@
 import { Lexer } from 'marked';
+import type { Nodes } from 'mdast';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import type { ChatMessage, SessionChatState } from '@/lib/makerChatStore';
 import { completeSpeechPrefix, streamingSpeechText } from '@/../shared/speechTextBuffer';
 
@@ -113,12 +117,45 @@ function stripInlineHtml(text: string): string {
   return result + text.slice(start);
 }
 
+const speechParser = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).freeze();
+
+function stripSpeechMarkup(text: string): string {
+  if (!text.includes('<')) return text;
+  if (!text.includes('`') && !text.includes('~~~') && !text.includes('[')) return stripInlineHtml(text);
+  let result = '';
+  let start = 0;
+  function omit(from: number, to: number) {
+    result += stripInlineHtml(text.slice(start, from));
+    start = to;
+  }
+  function read(node: Nodes) {
+    const from = node.position?.start.offset;
+    const to = node.position?.end.offset;
+    if (from === undefined || to === undefined) return;
+    if (node.type === 'inlineCode') {
+      omit(from, to);
+      result += text.slice(from, to);
+    } else if (node.type === 'image' || node.type === 'imageReference' || node.type === 'definition') {
+      omit(from, to);
+    } else if (node.type === 'code' && (text.startsWith('```', from) || text.startsWith('~~~', from))) {
+      omit(from, to);
+    } else if ((node.type === 'link' || node.type === 'linkReference') && text[from] === '[') {
+      omit(from, from + 1);
+      node.children.forEach(read);
+      omit(node.children.at(-1)?.position?.end.offset ?? from + 1, to);
+    } else if ('children' in node) {
+      node.children.forEach(read);
+    }
+  }
+  read(speechParser.parse(text));
+  return result + stripInlineHtml(text.slice(start));
+}
+
 export function speechText(markdown: string): string {
-  const prose = markdown
+  return stripSpeechMarkup(markdown)
     .replace(/```[^]*?```|~~~[^]*?~~~/g, '')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-  return stripInlineHtml(prose)
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
     .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/https?:\/\/\S+/g, '')

@@ -37,8 +37,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const navigation = useContext(PreviewNavigationContext);
-  const web = useRef<WebView>(null);
   const [previewData, setPreviewData] = useState<DocumentPreviewData | null>(null);
   const [pdfRuntime, setPdfRuntime] = useState<MobilePdfRuntime | null>(() =>
     getCachedPdfRuntime(),
@@ -46,12 +44,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   const [failure, setFailure] = useState(false);
   const [oversize, setOversize] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [status, setStatus] = useState({ page: 1, pages: 0, zoom: 1 });
-  const [passwordNeeded, setPasswordNeeded] = useState(false);
-  const [password, setPassword] = useState("");
-  const [query, setQuery] = useState("");
-  const [find, setFind] = useState(false);
-  const [matches, setMatches] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
     const abort = new AbortController();
@@ -59,11 +51,6 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     setPreviewData(null);
     setFailure(false);
     setOversize(false);
-    setPassword("");
-    setPasswordNeeded(false);
-    setStatus({ page: 1, pages: 0, zoom: 1 });
-    setMatches(null);
-    setQuery("");
     const releaseRetained = () => {
       const fn = release;
       release = undefined;
@@ -106,22 +93,69 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
       releaseRetained();
     };
   }, [uri, retry]);
-  const html = useMemo(
-    () =>
-      previewData && pdfRuntime ? buildPdfWebViewHtml(previewData, colors, pdfRuntime) : null,
-    [previewData, pdfRuntime, colors.surface, colors.textPrimary],
-  );
   const webViewKey = Platform.OS === "android"
     ? JSON.stringify([uri, retry, colors.surface, colors.textPrimary])
     : `${uri}:${retry}`;
-  const renderer = useDocumentPreviewTransfer(previewData, html, web, webViewKey);
+  return (
+    <View style={styles.root} testID="preview.pdf">
+      {failure || oversize ? (
+        <View style={styles.center}>
+          <Text style={styles.text}>
+            {oversize
+              ? t("files.preview.oversize", { size: "30 MB" })
+              : t("files.preview.readFailed")}
+          </Text>
+          {!oversize ? (
+            <Pressable onPress={() => setRetry((value) => value + 1)}>
+              <Text style={styles.text}>
+                {t("message.attachmentPreview.retry")}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : previewData && pdfRuntime ? (
+        <PdfRenderer
+          key={webViewKey}
+          previewData={previewData}
+          pdfRuntime={pdfRuntime}
+          onFailure={() => {
+            setFailure(true);
+            setPreviewData(null);
+          }}
+        />
+      ) : (
+        <View style={styles.center}>
+          <ActivityIndicator color={colors.textSecondary} />
+          <Text style={styles.text}>{t("files.preview.fetchingPdf")}</Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
+  previewData: DocumentPreviewData;
+  pdfRuntime: MobilePdfRuntime;
+  onFailure(): void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const navigation = useContext(PreviewNavigationContext);
+  const web = useRef<WebView>(null);
+  const [status, setStatus] = useState({ page: 1, pages: 0, zoom: 1 });
+  const [passwordNeeded, setPasswordNeeded] = useState(false);
+  const [password, setPassword] = useState("");
+  const [query, setQuery] = useState("");
+  const [find, setFind] = useState(false);
+  const [matches, setMatches] = useState<number | null>(null);
+  const html = useMemo(
+    () => buildPdfWebViewHtml(previewData, colors, pdfRuntime),
+    [previewData, pdfRuntime, colors.surface, colors.textPrimary],
+  );
+  const renderer = useDocumentPreviewTransfer(previewData, html, web);
   const fail = () => {
-    if (!renderer.finish()) return;
-    setFailure(true);
-    setPreviewData(null);
-    setPasswordNeeded(false);
-    setPassword("");
-    setFind(false);
+    if (renderer.finish()) onFailure();
   };
   const command = (value: Record<string, unknown>) =>
     web.current?.injectJavaScript(
@@ -154,48 +188,25 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
     }
   };
   return (
-    <View style={styles.root} testID="preview.pdf">
-      {failure || oversize ? (
-        <View style={styles.center}>
-          <Text style={styles.text}>
-            {oversize
-              ? t("files.preview.oversize", { size: "30 MB" })
-              : t("files.preview.readFailed")}
-          </Text>
-          {!oversize ? (
-            <Pressable onPress={() => setRetry((value) => value + 1)}>
-              <Text style={styles.text}>
-                {t("message.attachmentPreview.retry")}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : html ? (
-        <WebView
-          key={webViewKey}
-          injectedJavaScript={navigation && navigation.count > 1 ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
-          ref={web}
-          source={{ html }}
-          originWhitelist={["about:*"]}
-          onShouldStartLoadWithRequest={(request) =>
-            request.url === "about:blank"
-          }
-          onMessage={onMessage}
-          onError={fail}
-          onRenderProcessGone={fail}
-          onContentProcessDidTerminate={() => setFailure(true)}
-          allowFileAccess={false}
-          allowUniversalAccessFromFileURLs={false}
-          javaScriptCanOpenWindowsAutomatically={false}
-          setSupportMultipleWindows={false}
-          style={styles.root}
-        />
-      ) : (
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.textSecondary} />
-          <Text style={styles.text}>{t("files.preview.fetchingPdf")}</Text>
-        </View>
-      )}
+    <>
+      <WebView
+        injectedJavaScript={navigation && navigation.count > 1 ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
+        ref={web}
+        source={{ html }}
+        originWhitelist={["about:*"]}
+        onShouldStartLoadWithRequest={(request) =>
+          request.url === "about:blank"
+        }
+        onMessage={onMessage}
+        onError={fail}
+        onRenderProcessGone={fail}
+        onContentProcessDidTerminate={fail}
+        allowFileAccess={false}
+        allowUniversalAccessFromFileURLs={false}
+        javaScriptCanOpenWindowsAutomatically={false}
+        setSupportMultipleWindows={false}
+        style={styles.root}
+      />
       {passwordNeeded ? (
         <View style={styles.prompt}>
           <Text style={styles.text}>
@@ -250,7 +261,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           ) : null}
         </View>
       ) : null}
-      {status.pages > 0 && !failure ? (
+      {status.pages > 0 ? (
         <View style={styles.toolRow}>
           {status.pages > 1 ? (
           <PreviewGlassGroup>
@@ -281,7 +292,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           </PreviewGlassGroup>
         </View>
       ) : null}
-    </View>
+    </>
   );
 }
 
