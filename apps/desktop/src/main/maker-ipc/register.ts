@@ -9767,6 +9767,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     listProviders: (opts) => getDesktopProviderService().listProviders(opts),
     getScopeKey: () => getActiveAppSession().generation,
     refreshCatalog: () => refreshActiveCatalogFromSourceWithChange(),
+    refreshStandaloneCodex: async (providerId, assertCurrent) => {
+      if (!codexAccountState(providerId).authenticated) return false;
+      return maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId, assertCurrent });
+    },
     refreshProvider: (providerId) =>
       refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,
@@ -18068,7 +18072,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onPeerInboxChanged: () => peerInboxHolder.noteChanged(),
     onAccountChangesResumed: (missed) => {
       desktopProviderUseResumed(missed);
-      if (missed) peerInboxHolder.noteChanged();
+      peerInboxHolder.noteChanged();
     },
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
