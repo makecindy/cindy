@@ -3993,8 +3993,16 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
 });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const modelServices = createModelServices({ maintenance: wiredMaintenance, operation: modelOperation, modelAccess: () => modelAccess, pricing: usagePricing });
+const hostMemorySettings = assembleMakerMemorySettings({
+  taskWriteAdmission,
+  profileDir,
+  onChanged: publishMemorySettingsChanged,
+  getGraph: () => agentGraph,
+  getManager: () => makerMemory,
+});
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  hostMemorySettings: hostMemorySettings.memorySettings,
   llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
   registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
@@ -4093,13 +4101,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       getManager: () => makerMemory,
       profileHold: () => inputQueue.profileHoldReason(),
     },
-    ...assembleMakerMemorySettings({
-      taskWriteAdmission,
-      profileDir,
-      onChanged: publishMemorySettingsChanged,
-      getGraph: () => agentGraph,
-      getManager: () => makerMemory,
-    }),
+    ...hostMemorySettings,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
