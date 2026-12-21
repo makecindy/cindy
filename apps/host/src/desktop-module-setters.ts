@@ -99,6 +99,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/localDb/sessionRouteLock.ts#setSessionRouteLockImplementation': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/localDb/sessionRuntimeCleanup.ts#setSessionRuntimeCleanup': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
   'apps/desktop/src/main/localDb/sqliteVecLoader.ts#configureSqliteVecExtPath': { status: 'internal', reason: 'Called by localDb/startupCore.ts when the owner database opens' },
+  'apps/desktop/src/main/log-upload/diagnosticSink.ts#setStructuredDiagnosticRecorder': { status: 'not-applicable', reason: 'The Host loads diagnosticSink only for the isDeviceLinkDiagnosticCode check in the plugin task model route (maker-ipc/pluginTaskModelRoute.ts). Structured diagnostic upload is the desktop log-upload service (structuredDiagnosticsRuntime.ts); the Host installs no recorder, so record calls stay no-ops.' },
   'apps/desktop/src/main/logger.ts#initLogger': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/logger.ts#setLogLevel': { status: 'not-applicable', reason: 'Only the desktop debug network switch changes it at run time (bootstrap-electron.ts, the cc:set-debug-net window channel); the Host takes its level once from the log configuration when initLogger runs (logger.ts readLevelFromConfigFile)' },
   'apps/desktop/src/main/maker-host/active-catalog.ts#setActiveCatalog': { status: 'bound', where: 'apps/host/src/agent/provider-config.ts' },

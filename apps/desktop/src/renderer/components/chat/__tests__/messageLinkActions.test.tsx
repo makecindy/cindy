@@ -3,6 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  listFileOpeners: vi.fn(async () => []),
+  translate: (key: string, opts?: { count?: number; role?: string }) =>
+    opts?.count !== undefined ? `${key}:${opts.count}` : opts?.role ? `${key}:${opts.role}` : key,
   openExternal: vi.fn(async () => ({ success: true })),
   openPath: vi.fn(async () => ({ success: true })),
   writeText: vi.fn(async () => undefined),
@@ -10,8 +13,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
-  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, opts?: { count?: number; role?: string }) =>
-    opts?.count !== undefined ? `${key}:${opts.count}` : opts?.role ? `${key}:${opts.role}` : key }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: mocks.translate }),
 }));
 vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({
   openUrlInSidebarBrowser: mocks.sidebar,
@@ -39,7 +41,11 @@ beforeEach(() => {
   _resetLinkOpenPreferenceForTests();
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
-    value: { openExternal: mocks.openExternal, openPath: mocks.openPath },
+    value: {
+      openExternal: mocks.openExternal,
+      openPath: mocks.openPath,
+      listFileOpeners: mocks.listFileOpeners,
+    },
   });
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
@@ -140,10 +146,12 @@ describe('message link entry points', () => {
     expect(preview).toHaveBeenCalledOnce();
     fireEvent.click(link, { shiftKey: true });
     await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/images/example.png'));
+    expect(mocks.listFileOpeners).not.toHaveBeenCalled();
     fireEvent.keyDown(link, { key: 'ContextMenu' });
-    fireEvent.click(
-      await screen.findByRole('menuitem', { name: 'chat.markdownRenderer.copyFilePath' }),
-    );
+    const copyPath = await screen.findByRole('menuitem', { name: 'chat.markdownRenderer.copyFilePath' });
+    expect(mocks.listFileOpeners).toHaveBeenCalledExactlyOnceWith('/images/example.png');
+    expect(screen.queryByRole('menuitem', { name: 'chat.media.openWithPlugin' })).toBeNull();
+    fireEvent.click(copyPath);
     await waitFor(() => expect(mocks.writeText).toHaveBeenCalledWith('/images/example.png'));
   });
 });

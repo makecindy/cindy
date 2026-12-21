@@ -7,7 +7,7 @@ import {
   DL_REMOTE_TERMINAL_CHANNEL,
   type RemoteTerminalPushPayload,
 } from '@cindy/device-link';
-import { darkColors, fontWeight, lightColors } from '@/theme/tokens';
+import { darkColors, fontWeight, lightColors, radius, spacing } from '@/theme/tokens';
 import {
   AnsiTerminalBuffer,
   TERMINAL_SHORTCUT_SEQUENCES,
@@ -28,6 +28,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-native', async () => {
   const React = await import('react');
+  const flattenStyle = (style: unknown): Record<string, unknown> => {
+    const resolved = typeof style === 'function' ? style({ pressed: false }) : style;
+    const flat: Record<string, unknown> = {};
+    for (const part of Array.isArray(resolved) ? resolved : [resolved]) {
+      if (part && typeof part === 'object') Object.assign(flat, part);
+    }
+    return flat;
+  };
+  const serializedStyle = (style: unknown) =>
+    style === undefined ? undefined : JSON.stringify(flattenStyle(style));
   const make = (tag: string) =>
     React.forwardRef((props: Record<string, unknown>, ref) => {
       const {
@@ -41,6 +51,8 @@ vi.mock('react-native', async () => {
         editable,
         value,
         placeholder,
+        style,
+        contentContainerStyle,
       } = props;
       if (tag === 'input') {
         return React.createElement('input', {
@@ -64,6 +76,7 @@ vi.mock('react-native', async () => {
             ref,
             'data-testid': testID,
             'data-hitslop': props.hitSlop !== undefined ? JSON.stringify(props.hitSlop) : undefined,
+            'data-style': serializedStyle(style),
             'aria-label': accessibilityLabel,
             disabled: Boolean(disabled),
             onClick: () => {
@@ -75,7 +88,13 @@ vi.mock('react-native', async () => {
       }
       return React.createElement(
         tag,
-        { ref, 'data-testid': testID, 'aria-label': accessibilityLabel },
+        {
+          ref,
+          'data-testid': testID,
+          'aria-label': accessibilityLabel,
+          'data-style': serializedStyle(style),
+          'data-content-style': serializedStyle(contentContainerStyle),
+        },
         children as React.ReactNode,
       );
     });
@@ -1403,6 +1422,101 @@ describe('RemoteTerminalScreen', () => {
       { sessionId: undefined, cwd: '/workspace/task-a' },
       { sessionId: 'term_keep_cwd', cwd: '/workspace/task-a' },
     ]);
+  });
+
+  it('gives all twelve shortcut keys a 44pt hit frame while the chip look and the bar layout height stay unchanged', async () => {
+    mocks.invoke.mockImplementation(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { op: string };
+      if (req.op === 'status') return { version: 1, enabled: true, defaultCwd: '/work/app' };
+      if (req.op === 'open') {
+        return {
+          version: 1,
+          sessionId: 'term_shortcut_keys',
+          generation: 'gen-keys-1',
+          shellId: 'zsh',
+          shellDisplayName: 'zsh',
+          pid: 1010,
+          cwd: '/work/app',
+          cols: 80,
+          rows: 24,
+          cursor: 0,
+          status: 'running',
+          exit: null,
+          reattached: false,
+        };
+      }
+      return { ok: true };
+    });
+
+    await act(async () => {
+      root.render(createElement(RemoteTerminalScreen));
+    });
+    await act(async () => {});
+
+    const readStyle = (el: Element | null, attr = 'data-style') =>
+      JSON.parse(el?.getAttribute(attr) ?? 'null') as Record<string, unknown> | null;
+    const barScroll = container.querySelector('[data-testid="remoteTerminal.shortcutBar"] > div');
+    expect(barScroll).not.toBeNull();
+    const barStyle = readStyle(barScroll, 'data-content-style');
+    expect(barStyle?.flexDirection).toBe('row');
+    expect(barStyle?.paddingVertical).toBe(spacing.xs);
+    expect(barStyle?.gap).toBe(spacing.xs);
+
+    const labelKeys = ['ctrl', 'secret', 'ctrlC', 'tab', 'esc', 'paste', 'clear'];
+    const iconKeys = ['backspace', 'up', 'down', 'left', 'right'];
+    expect(container.querySelectorAll('[data-testid^="remoteTerminal.key."]')).toHaveLength(
+      labelKeys.length + iconKeys.length,
+    );
+
+    for (const id of [...labelKeys, ...iconKeys]) {
+      const key = container.querySelector(`[data-testid="remoteTerminal.key.${id}"]`);
+      expect(key).not.toBeNull();
+      const frame = readStyle(key);
+      const chip = readStyle(key!.firstElementChild);
+
+      expect(frame?.minHeight).toBe(44);
+      expect(frame?.flexDirection).toBe('column');
+      expect(frame?.alignItems).toBe('center');
+      expect(frame?.justifyContent).toBe('center');
+      expect(key!.getAttribute('data-hitslop')).toBeNull();
+      expect(frame).not.toHaveProperty('backgroundColor');
+      expect(frame).not.toHaveProperty('borderWidth');
+      expect(frame).not.toHaveProperty('paddingHorizontal');
+      expect(frame).not.toHaveProperty('marginHorizontal');
+      expect(frame).not.toHaveProperty('marginLeft');
+      expect(frame).not.toHaveProperty('marginRight');
+
+      expect(chip?.minHeight).toBe(36);
+      expect(chip?.alignItems).toBe('center');
+      expect(chip?.justifyContent).toBe('center');
+      expect(chip?.backgroundColor).toBe(lightColors.surfaceChip);
+      expect(chip?.borderColor).toBe(lightColors.border);
+      expect(chip?.borderWidth).toBe(1);
+      expect(chip?.borderRadius).toBe(radius.control);
+      if (iconKeys.includes(id)) {
+        expect(chip?.minWidth).toBe(40);
+      } else {
+        expect(chip?.flexDirection).toBe('row');
+        expect(chip?.minWidth).toBe(44);
+        expect(chip?.paddingHorizontal).toBe(spacing.sm);
+      }
+
+      expect(frame?.marginVertical).toBe(-spacing.xs);
+      expect(frame?.marginVertical).toBe(-(barStyle?.paddingVertical as number));
+      expect((frame?.minHeight as number) + (frame?.marginVertical as number) * 2).toBe(chip?.minHeight);
+    }
+
+    const ctrlKey = container.querySelector('[data-testid="remoteTerminal.key.ctrl"]') as HTMLButtonElement;
+    await act(async () => {
+      ctrlKey.click();
+    });
+
+    const armedFrame = readStyle(ctrlKey);
+    const armedChip = readStyle(ctrlKey.firstElementChild);
+    expect(armedFrame?.minHeight).toBe(44);
+    expect(armedFrame).not.toHaveProperty('backgroundColor');
+    expect(armedChip?.backgroundColor).toBe(lightColors.cta);
+    expect(armedChip?.borderColor).toBe(lightColors.cta);
   });
 
   it('preserves cursorCol on CSI 2K and handles narrow-PTY wrapping with vertical CSI A/0J redraw', () => {

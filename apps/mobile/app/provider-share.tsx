@@ -64,11 +64,11 @@ export default function ProviderShareLinkScreen() {
         <View style={styles.icon}>
           <Laptop size={iconSize.xl} color={colors.textSecondary} />
         </View>
-        {current && focused ? <Invitation key={sequence} {...intent} /> : (
+        {current ? <Invitation key={`${intent.sequence}:${intent.generation}:${intent.relay}`} {...intent} focused={focused} /> : (
           <>
             <Text style={styles.body}>{t(!owner.accountKey ? 'providerShare.link.login'
               : pending ? 'shared.syncing' : 'providerShare.link.invalid')}</Text>
-            {!owner.accountKey && pending && focused && <CopyLink key={sequence} link={pending} />}
+            {!owner.accountKey && pending && <CopyLink key={sequence} link={pending} />}
           </>
         )}
       </ScrollView>
@@ -76,11 +76,11 @@ export default function ProviderShareLinkScreen() {
   );
 }
 
-function Invitation({ link, sequence, relay }: { link: string; sequence: number; relay: number }) {
+function Invitation({ link, sequence, relay, focused }: { link: string; sequence: number; relay: number; focused: boolean }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
-  const { view, select, accept, retry } = useProviderShareInvitation(link, sequence, relay);
+  const { view, select, accept, retry } = useProviderShareInvitation(link, sequence, relay, focused);
   if (view.kind === 'preview' || view.kind === 'accepting') {
     return <>
       <Text accessibilityRole="header" style={styles.heading}>
