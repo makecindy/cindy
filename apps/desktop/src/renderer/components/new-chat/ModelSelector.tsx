@@ -160,6 +160,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { retryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
+import { clearRoutedCatalogNegativeCache } from '@/lib/routedCatalogAvailability';
 import { useModelAccessStatus } from '@/hooks/useModelAccessStatus';
 import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
@@ -1360,6 +1361,7 @@ function ModelSelectorContentView({
       void retryProviderShareCatalog(catalogDeviceId).catch(() => undefined);
       return;
     }
+    clearRoutedCatalogNegativeCache(catalogDeviceId);
     evictDeviceCapabilities(catalogDeviceId);
     evictDeviceProviders(catalogDeviceId);
     void Promise.allSettled([

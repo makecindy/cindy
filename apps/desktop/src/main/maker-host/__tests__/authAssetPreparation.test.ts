@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreparationCache } from '../preparation-cache.js';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, promises as fs, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -38,12 +38,13 @@ vi.mock('../shared-global-skills.js', async (original) => ({
   ...await original<typeof import('../shared-global-skills.js')>(),
   prepareSharedGlobalSkillLinks: state.links,
   sharedGlobalSkillLinksFingerprint: async () => {
-    state.readFingerprint();
+    const snapshot = state.fingerprint;
+    await state.readFingerprint();
     return state.projectionHome
       ? (await original<typeof import('../shared-global-skills.js')>()).sharedGlobalSkillLinksFingerprint({
           homeDir: state.projectionHome, isCrossAgentSyncEnabled: () => true,
         })
-      : state.fingerprint;
+      : snapshot;
   },
 }));
 vi.mock('../built-in-skills.js', async (original) => ({
@@ -79,7 +80,7 @@ beforeEach(() => {
   state.codexLinks.mockReset().mockResolvedValue({ changed: false, sources: [], warnings: [] });
   state.managedSkills = [];
   state.fingerprint = 'fp-1';
-  state.readFingerprint.mockClear();
+  state.readFingerprint.mockReset();
   state.logs = [];
 });
 
@@ -151,6 +152,104 @@ describe('asset preparation boundaries', () => {
       state.projectionHome = '';
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  it('shares staggered requests through the first fingerprint but checks again after preparation', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-overlap-'));
+    const root = path.join(home, '.agents', 'skills');
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const readdir = fs.readdir;
+    const reader = vi.spyOn(fs, 'readdir').mockImplementation(async (...args: Parameters<typeof readdir>) => {
+      if (args[0] === root) {
+        started.resolve();
+        await gate.promise;
+      }
+      return readdir(...args);
+    });
+    try {
+      state.projectionHome = home;
+      mkdirSync(root, { recursive: true });
+      state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+      const adapter = new DesktopClaudeAuthAdapter();
+      const first = adapter.ensureSharedGlobalSkills();
+      await started.promise;
+      const second = adapter.ensureSharedGlobalSkills();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const readsBeforeRelease = state.readFingerprint.mock.calls.length;
+      gate.resolve();
+      await Promise.all([first, second]);
+      expect(readsBeforeRelease).toBe(1);
+      expect(state.readFingerprint).toHaveBeenCalledTimes(2);
+      expect(state.links).toHaveBeenCalledOnce();
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.readFingerprint).toHaveBeenCalledTimes(3);
+    } finally {
+      gate.resolve();
+      reader.mockRestore();
+      state.projectionHome = '';
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('rechecks a warm snapshot once for all requests arriving after a change during the read', async () => {
+    state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+    const adapter = new DesktopClaudeAuthAdapter();
+    await adapter.ensureSharedGlobalSkills();
+    const gate = Promise.withResolvers<void>();
+    state.readFingerprint.mockClear().mockReturnValueOnce(gate.promise);
+    const first = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    state.fingerprint = 'fp-2';
+    const second = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const third = adapter.ensureSharedGlobalSkills();
+    gate.resolve();
+    await Promise.all([first, second, third]);
+    expect(state.readFingerprint).toHaveBeenCalledTimes(3);
+    expect(state.links).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not count a verification already in progress as a check for a later change', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    state.readFingerprint.mockReturnValueOnce(undefined).mockImplementationOnce(() => {
+      started.resolve();
+      return gate.promise;
+    });
+    state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+    const adapter = new DesktopClaudeAuthAdapter();
+    const first = adapter.ensureSharedGlobalSkills();
+    await started.promise;
+    state.fingerprint = 'fp-2';
+    const second = adapter.ensureSharedGlobalSkills();
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(state.links).toHaveBeenCalledTimes(2);
+    expect(state.readFingerprint).toHaveBeenCalledTimes(4);
+  });
+
+  it('releases a failed fingerprint for retry without clearing another generation in flight', async () => {
+    const oldRead = Promise.withResolvers<void>();
+    const newRead = Promise.withResolvers<void>();
+    state.readFingerprint.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
+    state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+    const adapter = new DesktopClaudeAuthAdapter();
+    const first = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    state.owner.generation++;
+    const next = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(state.readFingerprint).toHaveBeenCalledTimes(2);
+    oldRead.reject(new Error('read failed'));
+    await expect(first).rejects.toThrow('read failed');
+    const joined = adapter.ensureSharedGlobalSkills();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(state.readFingerprint).toHaveBeenCalledTimes(2);
+    newRead.reject(new Error('retry'));
+    await expect(Promise.all([next, joined])).rejects.toThrow('retry');
+    await adapter.ensureSharedGlobalSkills();
+    expect(state.links).toHaveBeenCalledOnce();
   });
 
   it('prepares oversized trees once per request without caching an unverifiable result', async () => {

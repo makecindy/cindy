@@ -1330,6 +1330,31 @@ it('companion permission shows the whole input when no single field leads, never
   expect(host.textContent).toContain(tail);
 });
 
+it.each([false, true])('serializes the permission input once per request while the card re-renders (companion: %s)', async (companion) => {
+  const input = { file_path: 'a.ts', content: 'x'.repeat(200_000) + 'first-tail' };
+  const replaced = { file_path: 'a.ts', content: 'y'.repeat(200_000) + 'second-tail' };
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'perm-evidence-once', toolName: 'Write', input,
+  } }]);
+  const stringify = vi.spyOn(JSON, 'stringify');
+  const serializations = (value: unknown) => stringify.mock.calls.filter(([argument]) => argument === value).length;
+  try {
+    await act(async () => root.render(<Harness companion={companion} />));
+    for (let render = 0; render < 3; render += 1) await act(async () => root.render(<Harness companion={companion} />));
+    expect(serializations(input), 'JSON.stringify calls on the permission input').toBe(1);
+    await act(async () => remoteSessionStore.setPendingInteractions('s1', [{ request: {
+      kind: 'permission', requestId: 'perm-evidence-once', toolName: 'Write', input: replaced,
+    } }]));
+    expect(serializations(replaced), 'JSON.stringify calls on the replaced input').toBe(1);
+    if (companion) {
+      await click('interaction.permission.detailsButton');
+      expect(host.textContent?.includes('second-tail'), 'details show the replaced input').toBe(true);
+    }
+  } finally {
+    stringify.mockRestore();
+  }
+});
+
 it('stacks teammate card buttons one per row once any label would wrap at equal width', async () => {
   textLayouts.clear();
   remoteSessionStore.setPendingInteractions('s1', [{ request: {

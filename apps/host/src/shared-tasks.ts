@@ -163,7 +163,7 @@ export function createHostSharedTaskApi(profile: string, owner: string, device: 
       }
       const { invitation, ...receipt } = encrypted.receipt;
       const r: AgentNetSharingRoute = { ...receipt, server: encrypted.server, guest: true };
-      if (r.v === 3 && pinnedMember(r)) throw new Error('SHARED_TASK_SELF_JOIN');
+      if (vault.ownsRoute(r)) throw new Error('SHARED_TASK_SELF_JOIN');
       const previous = routeFor(r.resourceId);
       if (previous && !sameOrigin(previous, r)) throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
       const result = await apiFor(r).join(invitation, displayName);

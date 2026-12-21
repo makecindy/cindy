@@ -97,7 +97,7 @@ describe('orcaSessionIdentity', () => {
     expect(rows.filter(isTaskListSession).map(row => row.id)).toEqual([
       'ordinary', 'lead',
     ]);
-    expect(rows.filter(isSearchableSession).map(row => row.id)).toEqual([
+    expect(rows.filter(row => isSearchableSession(row)).map(row => row.id)).toEqual([
       'ordinary', 'lead', 'archived-root', 'archived-child',
     ]);
     expect(rows.filter(isArchivedOrcaWorkerSession).map(row => row.id)).toEqual(['archived-root', 'archived-child']);
