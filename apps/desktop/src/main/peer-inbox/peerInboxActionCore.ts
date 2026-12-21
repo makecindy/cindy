@@ -7,6 +7,7 @@ import {
   PEER_INBOX_RECEIVE_MODES,
   PEER_INBOX_SCHEDULE_MINUTES,
   normalizePeerInboxPreferences,
+  PEER_INBOX_SEARCH_MAX,
   PEER_INBOX_TEXT_MAX,
   type PeerInboxActionResult,
   type PeerInboxPreferencePatch,
@@ -91,7 +92,8 @@ export function parsePeerInboxAction(value: unknown): PeerInboxAction | null {
     case 'removeContact':
       return isPeerInboxActorId(raw.actorId) ? { kind: 'removeContact', actorId: raw.actorId } : null;
     case 'searchColleagues':
-      return typeof raw.query === 'string' && raw.query.length <= 64 ? { kind: 'searchColleagues', query: raw.query } : null;
+      return typeof raw.query === 'string' && raw.query.length <= PEER_INBOX_SEARCH_MAX
+        ? { kind: 'searchColleagues', query: raw.query } : null;
     default:
       return null;
   }

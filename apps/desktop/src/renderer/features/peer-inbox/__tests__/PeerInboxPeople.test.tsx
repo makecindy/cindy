@@ -124,3 +124,54 @@ it('ignores a late card response after the owner view is remounted', async () =>
   expect(await screen.findByText('TOKEN-B')).toBeTruthy();
   expect(screen.queryByText('TOKEN-A')).toBeNull();
 });
+
+it.each([
+  ['ASCII', 'a'.repeat(65), 'a'.repeat(64)],
+  ['emoji', '🙂'.repeat(33), '🙂'.repeat(32)],
+])('keeps %s searches within the 64 UTF-16 unit boundary', async (_label, input, expected) => {
+  render(<MemoryRouter><PeerInboxPeople snapshot={snapshot} onBack={() => undefined} /></MemoryRouter>);
+  const search = screen.getByRole('textbox', { name: 'peerInbox.people.search' }) as HTMLInputElement;
+
+  fireEvent.change(search, { target: { value: input } });
+
+  expect(search.value).toBe(expected);
+  await waitFor(() => expect(h.action.mock.calls.some(([action]) => (
+    action.kind === 'searchColleagues' && action.query === expected
+  ))).toBe(true));
+});
+
+it('shows a search failure instead of reporting an empty people list and recovers', async () => {
+  h.action.mockImplementation(async (action: { kind: string }) => {
+    if (action.kind === 'searchColleagues') return { ok: false, code: 'OFFLINE' };
+    return { ok: true, data: [] };
+  });
+  render(<MemoryRouter><PeerInboxPeople snapshot={snapshot} onBack={() => undefined} /></MemoryRouter>);
+
+  expect(await screen.findByText('peerInbox.error.OFFLINE')).toBeTruthy();
+  expect(screen.queryByText('peerInbox.people.emptyTitle')).toBeNull();
+
+  h.action.mockImplementation(async (action: { kind: string }) => {
+    if (action.kind === 'searchColleagues') return { ok: true, data: [{ id: 'colleague', name: 'Colleague', receiving: true }] };
+    return { ok: true, data: [] };
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'peerInbox.people.search' }), { target: { value: 'colleague' } });
+  expect((await screen.findAllByText('Colleague')).length).toBeGreaterThan(0);
+});
+
+it('does not render an outgoing contact again in colleagues', async () => {
+  const outgoingSnapshot: PeerInboxSnapshot = {
+    ...snapshot,
+    contacts: [{
+      id: 'outgoing', name: 'Alex', receiving: false, relation: 'outgoing', createdAt: '2026-12-22T00:00:00.000Z',
+    }],
+  };
+  h.action.mockImplementation(async (action: { kind: string }) => {
+    if (action.kind === 'searchColleagues') return { ok: true, data: [{ id: 'outgoing', name: 'Alex', receiving: true }] };
+    return { ok: true, data: [] };
+  });
+  render(<MemoryRouter><PeerInboxPeople snapshot={outgoingSnapshot} onBack={() => undefined} /></MemoryRouter>);
+
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Alex' })).toHaveLength(1));
+  expect(screen.getAllByText('peerInbox.people.pending').length).toBeGreaterThan(0);
+  expect(screen.queryByText('peerInbox.people.colleagues')).toBeNull();
+});

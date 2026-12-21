@@ -9,6 +9,7 @@ import {
   PEER_INBOX_PREFERENCE_KEY,
   recentAutoRuns,
   PEER_INBOX_TEXT_MAX,
+  truncatePeerInboxSearchQuery,
   type PeerInboxAction,
   type PeerInboxContact,
   type PeerInboxMessage,
@@ -598,7 +599,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         await post(`/inbox/contacts/${action.actorId}/remove`);
         break;
       case 'searchColleagues':
-        return ports.request(`/inbox/colleagues?query=${encodeURIComponent(action.query.slice(0, 64))}`, { method: 'GET' });
+        return ports.request(`/inbox/colleagues?query=${encodeURIComponent(truncatePeerInboxSearchQuery(action.query))}`, { method: 'GET' });
     }
     await sync();
     return null;
@@ -609,7 +610,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     await sync();
     const accepted = contacts.filter(contact => contact.relation === 'accepted')
       .filter(contact => !needle || [contact.name, contact.enterpriseName, contact.department].some(value => value?.toLowerCase().includes(needle)));
-    const colleagues = await (ports.request(`/inbox/colleagues?query=${encodeURIComponent(needle.slice(0, 64))}`, { method: 'GET' }) as Promise<Array<PeerInboxPerson & { receiving: boolean }>>)
+    const colleagues = await (ports.request(`/inbox/colleagues?query=${encodeURIComponent(truncatePeerInboxSearchQuery(needle))}`, { method: 'GET' }) as Promise<Array<PeerInboxPerson & { receiving: boolean }>>)
       .catch((error): Array<PeerInboxPerson & { receiving: boolean }> => {
         if (!(error instanceof PeerInboxError) || error.code !== 'ORGANIZATION_REQUIRED') ports.warn('colleagues', error);
         return [];

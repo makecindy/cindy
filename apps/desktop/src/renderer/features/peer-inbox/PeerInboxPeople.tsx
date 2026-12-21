@@ -3,7 +3,13 @@ import { ArrowLeft, UserPlus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import type { PeerInboxArrival, PeerInboxPerson, PeerInboxSnapshot } from '@/../shared/peerInbox';
+import {
+  truncatePeerInboxSearchQuery,
+  type PeerInboxArrival,
+  type PeerInboxPerson,
+  type PeerInboxResultCode,
+  type PeerInboxSnapshot,
+} from '@/../shared/peerInbox';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
@@ -30,13 +36,16 @@ type CardRelation = 'self' | 'colleague' | 'accepted' | 'outgoing' | 'incoming' 
 
 const SEARCH_DELAY_MS = 250;
 
-function useColleagues(query: string): Listed[] {
-  const [colleagues, setColleagues] = useState<Listed[]>([]);
+function useColleagues(query: string): { people: Listed[]; error: PeerInboxResultCode | null } {
+  const [state, setState] = useState<{ people: Listed[]; error: PeerInboxResultCode | null }>({ people: [], error: null });
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
       void runPeerInboxAction<Listed[]>({ kind: 'searchColleagues', query }).then((result) => {
-        if (active) setColleagues(result.ok && Array.isArray(result.data) ? result.data : []);
+        if (!active) return;
+        setState(result.ok && Array.isArray(result.data)
+          ? { people: result.data, error: null }
+          : { people: [], error: result.ok ? 'FAILED' : result.code });
       });
     }, SEARCH_DELAY_MS);
     return () => {
@@ -44,14 +53,14 @@ function useColleagues(query: string): Listed[] {
       window.clearTimeout(timer);
     };
   }, [query]);
-  return colleagues;
+  return state;
 }
 
 export function PeerInboxPeople({ snapshot, onBack }: { snapshot: PeerInboxSnapshot; onBack(): void }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const colleagues = useColleagues(query.trim());
+  const { people: colleagues, error: colleaguesError } = useColleagues(query.trim());
   useEffect(() => { void runPeerInboxAction({ kind: 'refresh' }); }, []);
   const groups = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -59,7 +68,7 @@ export function PeerInboxPeople({ snapshot, onBack }: { snapshot: PeerInboxSnaps
       || [person.name, person.enterpriseName, person.department].some(value => value?.toLowerCase().includes(needle));
     const friends = snapshot.contacts.filter(contact => contact.relation === 'accepted' && match(contact));
     const pending = snapshot.contacts.filter(contact => contact.relation === 'outgoing' && match(contact));
-    const known = new Set(friends.map(person => person.id));
+    const known = new Set([...friends, ...pending].map(person => person.id));
     return [
       { key: 'friends', people: friends as Listed[] },
       { key: 'pending', people: pending as Listed[] },
@@ -90,15 +99,21 @@ export function PeerInboxPeople({ snapshot, onBack }: { snapshot: PeerInboxSnaps
             value={query}
             placeholder={t('peerInbox.people.search')}
             ariaLabel={t('peerInbox.people.search')}
-            onChange={setQuery}
+            onChange={value => setQuery(truncatePeerInboxSearchQuery(value))}
             onClear={() => setQuery('')}
           />
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
           {groups.length === 0 ? (
             <div className="flex flex-col gap-1 px-2 pt-10 text-center">
-              <p className="text-13 font-medium text-[var(--text-primary)]">{t('peerInbox.people.emptyTitle')}</p>
-              <p className="text-12 leading-[1.5] text-[var(--text-secondary)] [text-wrap:pretty]">{t('peerInbox.people.emptyHint')}</p>
+              {colleaguesError ? (
+                <p className="text-13 font-medium text-[var(--text-primary)]">{t(`peerInbox.error.${colleaguesError}`)}</p>
+              ) : (
+                <>
+                  <p className="text-13 font-medium text-[var(--text-primary)]">{t('peerInbox.people.emptyTitle')}</p>
+                  <p className="text-12 leading-[1.5] text-[var(--text-secondary)] [text-wrap:pretty]">{t('peerInbox.people.emptyHint')}</p>
+                </>
+              )}
             </div>
           ) : groups.map(group => (
             <div key={group.key} className="flex flex-col">
