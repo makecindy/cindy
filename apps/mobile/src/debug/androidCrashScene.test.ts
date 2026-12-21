@@ -89,3 +89,28 @@ it('restarts background duration even when both transitions fit inside a samplin
   expect(write).toHaveBeenLastCalledWith('background>active>background', 'home', 500);
   sampler.reset();
 });
+
+it('requires a matching signal and validated relative frames without accepting paths or raw dumps', () => {
+  const header = 'native-fault: tid=71 signal=11 code=-6';
+  const valid = '#0 pc 100 libhermes.so (BuildId: aabbccdd)';
+  const raw = [
+    header, valid, '#1 pc 101 /private/libc.so (BuildId: aabbccdd)',
+    '#2 pc 102 libreact_ghp_private.so (BuildId: aabbccdd)',
+    '#3 pc 103 unknown (BuildId: -)', '#4 pc 104 libc.so (BuildId: nothex)',
+    '#5 pc 105 private.so (BuildId: aabbccdd)', 'native-tombstone-libs: libart.so',
+    'private', 'at app.cindy.Main.read(SourceFile:1)',
+  ].join('\n');
+  const expected = { kind: 'native_frames', stack: [header, valid].join('\n') };
+  expect(crashEvidence('native_crash', raw)).toEqual(expected);
+  expect(crashEvidence('signaled', raw, undefined, 11)).toEqual(expected);
+  expect(crashEvidence('signaled', raw, undefined, 9).stack).toBeUndefined();
+  expect(crashEvidence('signaled', raw.replace('signal=11', 'signal=6'), undefined, 11).stack).toBeUndefined();
+  expect(crashEvidence('native_crash', header).stack).toBeUndefined();
+  expect(crashEvidence('native_crash', valid).stack).toBeUndefined();
+  const long = [header, ...Array.from({ length: 24 }, (_, i) =>
+    '#' + i + ' pc 10 unknown (BuildId: ' + 'aa'.repeat(64) + ')')].join('\n');
+  const result = crashEvidence('native_crash', long);
+  expect(result.kind).toBe('native_frames_truncated');
+  expect(result.stack!.length).toBeLessThanOrEqual(1200);
+  expect(result.stack!.endsWith(')')).toBe(true);
+});

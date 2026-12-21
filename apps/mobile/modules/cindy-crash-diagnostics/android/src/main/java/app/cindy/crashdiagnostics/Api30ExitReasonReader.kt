@@ -43,7 +43,7 @@ internal object Api30ExitReasonReader {
         it.source == "exit_info" && it.timestampMs == info.timestamp && it.pid == info.pid
       }
       if (cached != null) continue
-      val trace = if (info.reason == ApplicationExitInfo.REASON_ANR || info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+      val trace = if (info.reason == ApplicationExitInfo.REASON_ANR || NativeTombstone.shouldRead(info.reason, info.status)) {
         AnrReader.read(MAX_RAW_TRACE_BYTES) { info.traceInputStream }
       } else TraceRead(null, "missing")
       val description = try { info.description } catch (_: RuntimeException) { null }
@@ -63,7 +63,7 @@ internal object Api30ExitReasonReader {
           pssKb = info.pss,
           rssKb = info.rss,
           traceSummary = anr?.trace ?: if (anr != null) null else CrashDiagnosticsLogic.extractExitTraceSummary(
-            trace.bytes, description, info.reason,
+            trace.bytes, description, info.reason, pid = info.pid, status = info.status,
           ),
           scene = scene?.scene,
           origin = scene?.origin,

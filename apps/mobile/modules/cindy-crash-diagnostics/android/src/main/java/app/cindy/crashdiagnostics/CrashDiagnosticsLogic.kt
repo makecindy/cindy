@@ -190,11 +190,18 @@ object CrashDiagnosticsLogic {
     description: String?,
     reasonCode: Int,
     maxBytes: Int = MAX_TRACE_BYTES,
+    pid: Int = 0,
+    status: Int = 0,
   ): String? {
     val parts = ArrayList<String>()
     val cleanDescription = sanitizeExitDescription(description, reasonCode)
     if (cleanDescription != null) parts.add("description: $cleanDescription")
     if (rawBytes != null && rawBytes.isNotEmpty()) {
+      if (NativeTombstone.shouldRead(reasonCode, status)) {
+        val expected = status.takeIf { reasonCode == EXIT_REASON_SIGNALED }
+        val frames = NativeTombstone.parse(rawBytes, pid, expected)
+        if (frames != null) return sanitizeTraceSummary(frames, maxBytes)
+      }
       val extracted = if (reasonCode == EXIT_REASON_CRASH_NATIVE) {
         extractNativeBinaryTokens(rawBytes)
       } else if (reasonCode == EXIT_REASON_ANR && isMostlyPrintableText(rawBytes)) {

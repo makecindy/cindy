@@ -169,7 +169,7 @@ export function projectDiagnostic(
       if (exitId) fields.exitId = exitId;
       const scene = safeCrashScene(record.scene);
       if (scene) fields.scene = scene;
-      const trace = crashEvidence(fields.reason, record.trace, process.anr).stack;
+      const trace = crashEvidence(fields.reason, record.trace, process.anr, fields.status).stack;
       if (trace) {
         const header = typeof record.trace === "string" && /^(?:Authorization:|\[redacted credential header\])/i.test(record.trace);
         fields.trace = header ? "[redacted credential header]\n" + trace : trace;
