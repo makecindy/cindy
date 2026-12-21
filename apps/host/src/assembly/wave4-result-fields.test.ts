@@ -82,8 +82,15 @@ test('provider probes keep cancellation, partial listings, protocol attempts and
   contract('maker:provider:test-connection', cancelled, { ok: false });
   contract('maker:provider:test-connection', { ...cancelled, attempts: [attempt] }, { ...cancelled, selected: attempt });
   const admissionRejected = { ok: false, code: 'PROVIDER_CLIENT_ADMISSION_REJECTED', latencyMs: 12 };
-  contract('maker:provider:test-connection', admissionRejected,
+  contract('maker:provider:test-connection:v2', admissionRejected,
     { ...admissionRejected, code: 'PROVIDER_CLIENT_ADMISSION_REJECTED_OTHER' });
+  contract('maker:provider:test-connection', { ...admissionRejected, code: 'AUTH_FORBIDDEN' }, admissionRejected);
+  const rejectedCatalog = { ok: false, code: admissionRejected.code };
+  contract('maker:provider:detect:v3', { ...detection, catalog: rejectedCatalog },
+    { ...detection, catalog: { ...rejectedCatalog, code: 'PROVIDER_CLIENT_ADMISSION_REJECTED_OTHER' } });
+  contract('maker:provider:models-fetch:v3', rejectedCatalog, { ...rejectedCatalog, code: 'UNKNOWN_CODE' });
+  contract('maker:provider:detect:v2', { ...detection, catalog: { ok: false, code: 'TIMEOUT' } }, { ...detection, catalog: rejectedCatalog });
+  contract('maker:provider:models-fetch:v2', { ok: false, code: 'TIMEOUT' }, rejectedCatalog);
   contract('maker:provider:models-auto-refresh', { ok: true }, { ok: false });
   contract('maker:provider:models-refresh', { ok: true, providerId: 'xd' }, { ok: true });
   const failure = { kind: 'network', at: 'time' };

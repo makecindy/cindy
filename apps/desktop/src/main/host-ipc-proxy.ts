@@ -794,6 +794,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
+      const latest = findHostIpcEntry(`${entry.channel}:v3`)!;
+      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
+      if (offered.has(latest.channel)) entry = latest;
+      else if (offered.has(extended.channel)) entry = extended;
+    }
+    if (entry.channel === 'maker:provider:test-connection') {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
       if (offered.has(extended.channel)) entry = extended;
     }

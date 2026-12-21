@@ -316,7 +316,7 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
         const result = extended
           ? await client.invoke(entries.find(entry => entry.channel === channel), args, { id: 'current-catalog', signal: document.signal })
           : await legacyWindow.run(channel, args);
-        if (extended) assert.ok(paths.includes('/api/ipc/' + channel + ':v2'), paths.join(', '));
+        if (extended) assert.ok(paths.includes('/api/ipc/' + channel + ':v3'), paths.join(', '));
         const catalog = channel === detect ? result.catalog : result;
         assert.equal(catalog.ok, true);
         const expectedComplete = extended ? true : channel === list ? !official : undefined;
@@ -329,6 +329,29 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
       }
     }
   }
+});
+
+test('legacy provider channels keep the original failure code while negotiated contracts report the admission rejection', { timeout: 60000 }, async t => {
+  const f = await fixture(t);
+  const legacyWindow = await f.open('legacy-admission');
+  const document = new AbortController();
+  t.after(() => document.abort());
+  const client = createHostIpcProxy({ ...f.proxyOptions, fetch: (url, init) => fetch(url, init) });
+  const baseUrl = await listen(f.t, createServer((req, res) => {
+    res.writeHead(422, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'This account only allows Codex official clients' } }));
+  }));
+  const probeInput = { kind: 'adhoc', requestId: 'probe', spec: { baseUrl, agent: 'pi', authMethod: 'apiKey',
+    apiKey: 'synthetic', modelId: 'model', wireProtocol: 'openai-chat' } };
+  const legacyResult = await legacyWindow.run(probe, [probeInput]);
+  assert.equal(legacyResult.ok, false);
+  assert.equal(legacyResult.code, 'UNKNOWN');
+  assert.ok(!JSON.stringify(legacyResult).includes('PROVIDER_CLIENT_ADMISSION_REJECTED'));
+  const negotiated = await client.invoke(entries.find(entry => entry.channel === probe), [probeInput], { id: 'current-admission', signal: document.signal });
+  assert.equal(negotiated.ok, false);
+  assert.equal(negotiated.code, 'PROVIDER_CLIENT_ADMISSION_REJECTED');
+  assert.equal(negotiated.decision, 'blocked');
+  for (const attempt of negotiated.attempts) assert.equal(attempt.code, 'PROVIDER_CLIENT_ADMISSION_REJECTED');
 });
 
 test('native provider documents isolate draft tickets, outbound probes and committed note delivery', { timeout: 60000 }, async context => {
@@ -379,7 +402,8 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.equal(f.pushes.length, 1);
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
-    [list, [spec]], [list + ':v2', [spec]], [detect, [detection]], [detect + ':v2', [detection]],
+    [probe + ':v2', [connection]], [list, [spec]], [list + ':v2', [spec]], [list + ':v3', [spec]],
+    [detect, [detection]], [detect + ':v2', [detection]], [detect + ':v3', [detection]],
     [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
