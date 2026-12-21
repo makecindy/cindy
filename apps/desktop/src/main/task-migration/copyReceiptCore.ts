@@ -26,6 +26,13 @@ export function copyDirectory(directory: string) {
   return [stat.dev, stat.ino, stat.birthtimeNs, realpathSync.native(directory)].join(':');
 }
 
+export function ownedCopyDirectory(record: IncomingMigration, root: string) {
+  const selected = record.selectedProject;
+  if (!selected) return path.dirname(record.workingDir) === root && path.basename(record.workingDir).startsWith('project-');
+  return path.dirname(record.workingDir) === path.resolve(selected.project) && path.basename(record.workingDir).startsWith('cindy-') &&
+    selected.children.length === 1 && selected.children[0][0] === record.workingDir && !selected.worktree;
+}
+
 export function verifyCommittedCopyProject(record: IncomingMigration) {
   if (!record.copyProof || copyDirectory(record.workingDir) !== record.copyProof.directory) conflict();
 }
@@ -71,7 +78,7 @@ export async function reconcilePeerCopy(
       !db || db.client !== scope.db || !/^[0-9a-f]{64}$/.test(proof.digest) ||
       !/^[0-9a-f-]{36}$/.test(proof.messageId) || typeof proof.provider !== 'string' || !proof.provider ||
       (request.action === 'receive' && copyDigest(request) !== proof.digest) ||
-      path.dirname(record.workingDir) !== scope.root || !path.basename(record.workingDir).startsWith('project-')) conflict();
+      !ownedCopyDirectory(record, scope.root)) conflict();
 
   const journal = migrationScope({ repair: false });
   if (journal.root !== scope.root) conflict();
