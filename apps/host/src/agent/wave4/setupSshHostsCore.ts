@@ -1,5 +1,7 @@
 import { hostKeyId, type HostConfig } from '@cindy/maker-remote-ssh';
 import type { SetupSnapshotSshHost } from '@cindy/device-link';
+import { normalizeAddInput } from '../../../../desktop/src/main/remote-ssh/sshDirectoryActionsCore.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 
 export interface SetupSshHostPorts {
   hydrate(): Promise<void>;
@@ -11,7 +13,7 @@ export interface SetupSshHostPorts {
   mutate(change: 'add' | 'remove', raw: Record<string, unknown>, check: () => void): Promise<unknown>;
   connect(id: string): Promise<unknown>;
   disconnect(id: string): Promise<void>;
-  generateKey(): Promise<{ privateKeyPath: string; publicKey: string }>;
+  generateKey(check: () => void): Promise<{ privateKeyPath: string; publicKey: string }>;
 }
 
 export type SetupSshAddOutcome =
@@ -35,29 +37,43 @@ export function createSetupSshHostWriter(ports: SetupSshHostPorts, check: () => 
     },
     async generateSshKey() {
       check();
-      const key = await ports.generateKey();
+      const key = await ports.generateKey(check);
       check();
       return { privateKeyPath: key.privateKeyPath, publicKey: key.publicKey };
     },
     async addSshHost(host: SetupSnapshotSshHost, identityFile: string): Promise<SetupSshAddOutcome> {
-      const present = async () => {
+      let expected: ReturnType<typeof normalizeAddInput>;
+      try {
+        check();
+        expected = normalizeAddInput({ id: host.id, hostname: host.hostname, port: host.port, user: host.user,
+          authMethod: 'key', identityFile });
+      } catch (error) {
+        return { outcome: 'failed', code: failureCode(error) };
+      }
+      const current = () => ports.hosts().find(item => item.config.id === host.id)?.config;
+      const matches = (config: ReturnType<typeof current>) => Boolean(config?.managedByCindy &&
+        config.hostname === expected.hostname && config.port === (expected.port ?? 22) && config.user === expected.user &&
+        config.identityFile === expected.identityFile);
+      const standing = async () => {
         await ports.hydrate();
-        return ports.hosts().some(item => item.config.id === host.id);
+        const config = current();
+        return !config ? 'absent' : matches(config) ? 'ours' : 'other';
       };
-      const ours = async () => {
-        await ports.hydrate();
-        const config = ports.hosts().find(item => item.config.id === host.id)?.config;
-        return Boolean(config?.managedByCindy && config.hostname === host.hostname && config.port === host.port &&
-          config.user === host.user && config.identityFile === identityFile);
+      const owned = () => {
+        check();
+        const config = current();
+        if (config && !matches(config)) throwIpcError('PRECONDITION_FAILED', 'The SSH host changed before it could be removed');
       };
       const rollback = async (code: string): Promise<SetupSshAddOutcome> => {
         try {
           check();
           await ports.disconnect(host.id).catch(() => {});
           check();
-          if (!await ours()) return { outcome: 'failed', code };
-          check();
-          await ports.mutate('remove', { id: host.id }, check);
+          const found = await standing();
+          if (found === 'absent') return { outcome: 'failed', code };
+          if (found === 'other') return { outcome: 'failed', code, addedUnverified: true };
+          owned();
+          await ports.mutate('remove', { id: host.id }, owned);
           return { outcome: 'failed', code };
         } catch {
           return { outcome: 'failed', code, addedUnverified: true };
@@ -66,7 +82,8 @@ export function createSetupSshHostWriter(ports: SetupSshHostPorts, check: () => 
       let existed = true;
       try {
         check();
-        existed = await present();
+        await ports.hydrate();
+        existed = Boolean(current());
         check();
         const trustId = hostKeyId(host.hostname, host.port);
         if (host.hostKey && await ports.trust.get(trustId) === null) {
@@ -84,13 +101,14 @@ export function createSetupSshHostWriter(ports: SetupSshHostPorts, check: () => 
       } catch (error) {
         const code = failureCode(error);
         if (existed || code === 'ALREADY_EXISTS') return { outcome: 'failed', code };
-        let added: boolean;
+        let found: Awaited<ReturnType<typeof standing>>;
         try {
-          added = await ours();
+          found = await standing();
         } catch {
           return { outcome: 'failed', code, addedUnverified: true };
         }
-        return added ? rollback(code) : { outcome: 'failed', code };
+        if (found === 'ours') return rollback(code);
+        return found === 'other' ? { outcome: 'failed', code, addedUnverified: true } : { outcome: 'failed', code };
       }
       if (!host.hostKey) return { outcome: 'failed', code: 'SSH_HOST_KEY_UNVERIFIED', addedUnverified: true };
       try {

@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { MANAGED_CONFIG_MARKER, hostKeyId, readSshConfigDetailed, type HostConfig } from '@cindy/maker-remote-ssh';
 import type { SetupSnapshotSshHost } from '@cindy/device-link';
 import { createProfileHostKeyStore } from '../../../../desktop/src/main/remote-ssh/profileHostKeyStore.js';
+import { createSshKeyOperations } from '../../../../desktop/src/main/remote-ssh/sshKeyOperationsCore.js';
 import { assembleSshDirectoryOperations } from '../../assembly/ssh-directory-operations-stage5.js';
 import { createSetupSshHostWriter } from './setupSshHostsCore.js';
 
@@ -26,7 +27,7 @@ async function fixture(t: TestContext) {
   const state = { current: true, connects: [] as string[], disconnects: [] as string[], connectError: null as Error | null,
     removeError: null as Error | null, refreshError: false, retireOnConnect: false, lease: true, keys: 0,
     checks: [] as { published: boolean; mutating: boolean }[], retireAt: 0, mutating: false,
-    beforeMutate: null as null | ((change: string) => Promise<void>), onConnect: null as null | (() => Promise<void>) };
+    beforeMutate: null as null | ((change: string) => Promise<void>), onConnect: null as null | (() => Promise<void>), retireInGenerate: false, loads: 0 };
   const check = () => {
     state.checks.push({ published: /^Host box$/m.test(readFileSync(managed, 'utf8')), mutating: state.mutating });
     if (state.checks.length === state.retireAt) state.current = false;
@@ -53,6 +54,23 @@ async function fixture(t: TestContext) {
     authorizedDirectory: () => false, selectedRoot: () => null,
     git: { findProjects: async () => [], isCurrentOwner: () => true },
     accessController: () => null, accessTarget: () => null, loadModel: async () => async () => ({ ok: true, text: '' }),
+    localKeys: createSshKeyOperations({
+      directory: ssh, captureAgent: () => () => {}, list: async () => [],
+      async generate(_input, admit) {
+        if (state.retireInGenerate) state.current = false;
+        admit?.();
+        state.keys++;
+        const privateKeyPath = path.join(ssh, 'cindy');
+        await fs.writeFile(privateKeyPath, 'inert fixture', { mode: 0o600 });
+        await fs.writeFile(privateKeyPath + '.pub', 'ssh-ed25519 AAAA setup');
+        return { privateKeyPath, pubkeyPath: privateKeyPath + '.pub', pubkeyContent: 'ssh-ed25519 AAAA setup', fingerprintSha256: null };
+      },
+      async load(_input, admit) {
+        admit?.();
+        state.loads++;
+        return { success: true, failureReason: null, errorHint: null, stderr: '' };
+      },
+    }),
   };
   const capture = assembleSshDirectoryOperations(ports as never, { profile: profileDir, assertCurrent: lease });
   const operations = (peer?: () => void) =>
@@ -84,9 +102,9 @@ async function fixture(t: TestContext) {
     async disconnect(id) {
       state.disconnects.push(id);
     },
-    async generateKey() {
-      state.keys++;
-      return { privateKeyPath: path.join(ssh, 'cindy'), publicKey: 'ssh-ed25519 AAAA setup' };
+    async generateKey(guard) {
+      const { result } = await operations(guard).generateKey({ name: 'cindy' });
+      return { privateKeyPath: result.privateKeyPath, publicKey: result.pubkeyContent };
     },
   }, check);
   const managedHosts = async () => (await readSshConfigDetailed(path.join(ssh, 'config'), { managedConfigPath: managed }))
@@ -212,7 +230,8 @@ test('setup SSH on Host leaves a same-named host it did not write when another r
         if (failure === 'other error') throw Object.assign(new Error('busy'), { code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
       };
       assert.deepEqual(await f.writer.addSshHost(box, path.join(f.ssh, 'cindy')),
-        { outcome: 'failed', code: failure === 'already exists' ? 'ALREADY_EXISTS' : 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+        failure === 'already exists' ? { outcome: 'failed', code: 'ALREADY_EXISTS' }
+          : { outcome: 'failed', code: 'SSH_CONFIG_CONCURRENT_MODIFICATION', addedUnverified: true });
       assert.deepEqual(mutations, ['add']);
       assert.deepEqual((await f.managedHosts()).map(host => host.slice(0, 2)), [['kept', 'kept.invalid'], ['box', 'other.invalid']]);
       assert.deepEqual(f.state.connects, []);
@@ -241,7 +260,37 @@ test('setup SSH on Host does not remove a host another request changed before th
   f.state.onConnect = async () => {
     await f.operations().update({ id: 'box', hostname: 'other.invalid', port: 22, user: 'them', authMethod: 'agent' });
   };
-  assert.deepEqual(await f.writer.addSshHost(box, path.join(f.ssh, 'cindy')), { outcome: 'failed', code: 'SSH_AUTH_FAILED' });
+  assert.deepEqual(await f.writer.addSshHost(box, path.join(f.ssh, 'cindy')),
+    { outcome: 'failed', code: 'SSH_AUTH_FAILED', addedUnverified: true });
   assert.deepEqual(mutations, ['add']);
   assert.deepEqual((await f.managedHosts()).map(host => host.slice(0, 2)), [['kept', 'kept.invalid'], ['box', 'other.invalid']]);
+});
+
+test('setup SSH on Host removes its own host when the identity path was written in normalized form', async t => {
+  const f = await fixture(t);
+  f.state.connectError = Object.assign(new Error('auth'), { code: 'SSH_AUTH_FAILED' });
+  assert.deepEqual(await f.writer.addSshHost(box, '~/.ssh/cindy-migration'), { outcome: 'failed', code: 'SSH_AUTH_FAILED' });
+  assert.deepEqual((await f.managedHosts()).map(host => host[0]), ['kept']);
+});
+
+test('setup SSH on Host does not remove a host another request edits while the removal waits', async t => {
+  const f = await fixture(t);
+  f.state.connectError = Object.assign(new Error('auth'), { code: 'SSH_AUTH_FAILED' });
+  f.state.beforeMutate = async change => {
+    if (change === 'remove') await f.operations().update({ id: 'box', hostname: 'other.invalid', port: 22, user: 'them', authMethod: 'agent' });
+  };
+  assert.deepEqual(await f.writer.addSshHost(box, path.join(f.ssh, 'cindy')),
+    { outcome: 'failed', code: 'SSH_AUTH_FAILED', addedUnverified: true });
+  assert.deepEqual((await f.managedHosts()).map(host => host.slice(0, 2)), [['kept', 'kept.invalid'], ['box', 'other.invalid']]);
+});
+
+test('setup SSH on Host generates the key through the Host key boundary and writes none once the execution retires', async t => {
+  const f = await fixture(t);
+  const key = await f.writer.generateSshKey();
+  assert.deepEqual([key.publicKey, f.state.keys, f.state.loads], ['ssh-ed25519 AAAA setup', 1, 1]);
+  const retired = await fixture(t);
+  retired.state.retireInGenerate = true;
+  await assert.rejects(retired.writer.generateSshKey(), /retired/);
+  assert.deepEqual([retired.state.keys, retired.state.loads], [0, 0]);
+  await assert.rejects(fs.access(path.join(retired.ssh, 'cindy')));
 });
