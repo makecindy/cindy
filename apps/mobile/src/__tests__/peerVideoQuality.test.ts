@@ -29,3 +29,31 @@ it('ignores application pauses instead of treating them as a bandwidth collapse'
   for (let i = 0; i < 8; i++) sample(262144, i * 5000, 500 + i * 5000);
   expect(videoPreviewForRoute('mac', 'relay', 100)).toBeUndefined();
 });
+
+it('requires sustained slow direct reads, isolates relay samples and recovers after a fast window', () => {
+  const sample = playbackRateSampler('mac', 'direct');
+  const batch = (start: number, ms: number) => {
+    for (let i = 0; i < 4; i++) sample(262144, start, start + ms);
+  };
+  batch(0, 3200);
+  expect(videoPreviewForRoute('mac', 'direct', 800)).toBeUndefined();
+  batch(3200, 3500);
+  expect(videoPreviewForRoute('mac', 'direct', 200)).toBe('mobile');
+  expect(videoPreviewForRoute('mac', 'relay', 20)).toBeUndefined();
+  expect(videoPreviewForRoute('other', 'direct', 800)).toBeUndefined();
+  batch(6700, 500);
+  expect(videoPreviewForRoute('mac', 'direct', 800)).toBeUndefined();
+  batch(7200, 9000);
+  batch(16200, 9500);
+  expect(videoPreviewForRoute('mac', 'direct', 20)).toBe('compact');
+  resetPlaybackRates();
+  expect(videoPreviewForRoute('mac', 'direct', 900)).toBeUndefined();
+});
+
+it('does not join partial samples across a network reset', () => {
+  const sample = playbackRateSampler('mac', 'direct');
+  for (let i = 0; i < 7; i++) sample(262144, 0, 2500);
+  resetPlaybackRates();
+  sample(262144, 0, 2500);
+  expect(videoPreviewForRoute('mac', 'direct', 999)).toBeUndefined();
+});

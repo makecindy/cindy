@@ -19,8 +19,20 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { throwHostPluginInstallError } from './remote-mutation-errors.js';
 import type { createHostPluginRuntime } from './runtime.js';
+import type { ContributionDevicePublication } from '../agent/wave4/plugin43/contributionExecutionCore.js';
 
 type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
+
+function hostPublication(current: () => ContributionDevicePublication | null): ContributionDevicePublication {
+  const executor = () => current() ?? throwIpcError('PRECONDITION_FAILED', 'Original contribution executor unavailable');
+  return {
+    offered: () => current()?.offered() === true,
+    prepare: async (...args) => executor().prepare(...args),
+    submit: async (...args) => executor().submit(...args),
+    status: async (...args) => executor().status(...args),
+    discard: async (...args) => executor().discard(...args),
+  };
+}
 
 export function createHostRemotePluginManagement(options: {
   runtime: Runtime;
@@ -28,6 +40,7 @@ export function createHostRemotePluginManagement(options: {
   captureLink(peer: string): () => boolean;
   captureReceipt(peer: string): () => boolean;
   takePackage?: (peer: string, ref: PeerAttachment, destination: string, assertCurrent: () => void) => Promise<void>;
+  publication?: () => ContributionDevicePublication | null;
 }) {
   const { runtime, takePackage } = options;
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
@@ -104,6 +117,7 @@ export function createHostRemotePluginManagement(options: {
             try {
               if (prior) recordGhostUpdated(instanceKey);
               else recordGhostAdded(instanceKey);
+              runtime.refreshRoster(check);
             } catch {
             }
           },
@@ -123,6 +137,10 @@ export function createHostRemotePluginManagement(options: {
     uninstall: (id, approval, check, fingerprint) => runtime.uninstall(id, approval, check, fingerprint),
     prepareAgentPluginUninstall: (...args) => runtime.prepareAgentPluginUninstall(...args),
     ...(takePackage ? { installFile } : {}),
+    ...(options.publication ? {
+      publication: hostPublication(options.publication),
+      publicationOffered: () => options.publication?.()?.offered() === true,
+    } : {}),
   });
   async function onLink<T>(peer: string, run: () => Promise<T>): Promise<T> {
     const current = options.captureLink(peer);

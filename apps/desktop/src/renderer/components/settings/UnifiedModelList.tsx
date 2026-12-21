@@ -1,4 +1,4 @@
-import { getGroupedUpstreamAccess, UpstreamApplicationGuide, useUpstreamApplicationDialog } from '@/components/new-chat/UpstreamApplicationGuide';
+import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, upstreamPluginPreparation, useUpstreamApplicationDialog } from '@/components/new-chat/UpstreamApplicationGuide';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -334,9 +334,10 @@ export function isRowPaymentRequired(row: UnionModelRow): boolean {
   return row.byokOnlyModel?.availability === 'requires_payment' || row.avail.some((agent) => row.byAgent[agent]?.availability === 'requires_payment');
 }
 
-function rowUpstreamAccess(row: UnionModelRow) {
+function rowUpstreamAccess(provider: ProviderView, row: UnionModelRow) {
   const models = row.byokOnlyModel ? [row.byokOnlyModel] : row.avail.map(agent => row.byAgent[agent]);
-  return getGroupedUpstreamAccess(models, model => model?.availability === 'requires_payment' ? model.upstreamAccess : undefined);
+  const preparation = upstreamPluginPreparation(provider, models.flatMap(model => model ? [model.id] : []));
+  return getGroupedUpstreamAccess(models, model => upstreamApplicationForModel(provider.id, model, preparation));
 }
 
 export function hasPaymentRequiredDisabledRow(
@@ -438,6 +439,7 @@ export function managementKindsOfRow(row: UnionModelRow, userProvider: boolean):
     const model = row.byAgent[agent];
     if (!model) continue;
     const category = classifyModel(model);
+    if (model.mode === 'image_generation' && model.supportsChatOutput) kinds.add('image');
     kinds.add(
       isAgentSelectableModel(model, { userProvider })
         ? 'chat'
@@ -833,7 +835,7 @@ export function UnifiedModelList({
   const showGroupHeaders = groups.length > 1;
   const visibleRows = groups.flatMap(group => showGroupHeaders && !query.trim() && isCollapsed(group.key) ? [] : group.rows)
     .concat(hiddenRows, !query.trim() && isCollapsed(DISABLED_GROUP_KEY) ? [] : disabledRows);
-  const groupedUpstreamAccess = getGroupedUpstreamAccess(visibleRows, rowUpstreamAccess);
+  const groupedUpstreamAccess = getGroupedUpstreamAccess(visibleRows, row => rowUpstreamAccess(provider, row));
   const showSearch = unionRows.length > 8;
   const disabledGroupOverrideCount = useMemo(() => {
     const capabilityIds = new Set<string>();
@@ -1027,9 +1029,9 @@ export function UnifiedModelList({
             ? 'cindy'
             : brand?.logoKind;
     const paymentRequired = isRowPaymentRequired(row);
-    const upstreamAccess = rowUpstreamAccess(row);
+    const upstreamAccess = rowUpstreamAccess(provider, row);
     const openUpstreamApplication = () => {
-      if (upstreamAccess) showUpstreamApplication(localizedModelName(rep.name, t), upstreamAccess);
+      if (upstreamAccess) showUpstreamApplication(localizedModelName(rep.name, t), providerDisplayName(provider, t), upstreamAccess);
     };
     const pluginModelDisabled = row.byokOnlyModel ? rowDisabledEffective(row) : false;
     const capabilityOn = capability && capabilityRowOn(row);
@@ -1516,7 +1518,7 @@ export function UnifiedModelList({
                   </div>
                   {!collapsed &&
                     disabledRows.map((row) => {
-                      if (row.byokOnlyModel || rowUpstreamAccess(row)) return renderModelRow(row);
+                      if (row.byokOnlyModel || rowUpstreamAccess(provider, row)) return renderModelRow(row);
                       const rep = row.byAgent[row.avail[0]]!;
                       const paymentRequired = isRowPaymentRequired(row);
                       return (

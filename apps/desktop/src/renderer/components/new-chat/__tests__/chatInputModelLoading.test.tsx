@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useState, type ComponentProps, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import { type InstalledGhost } from '../../../../shared/ghost';
 import { __resetGhostRecentUsageStoreForTest } from '@/cindy-brain/useGhostRecentUsage';
@@ -24,6 +24,7 @@ import {
   appendBrowserCommentToDraft, clearDraft, clearDraftAndNotify, flushComposerDraftPersistence, getDraft as getComposerDraft,
   plainTextToTiptapDoc, resetComposerDraftSyncForTest, saveDraft as saveComposerDraft, setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
+import { captureNewTaskDraftSubmission } from '@/features/cc-agent/newTaskDraftSubmission';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
@@ -63,6 +64,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   renderRealGoalDialog: false,
   desktopCommands: new Set<DesktopCommandListener>(),
   setGoal: vi.fn(),
+  setPlanMode: vi.fn<(sessionId: string, enabled: boolean) => Promise<void>>(),
   remoteStatus: 'ready' as 'ready' | 'loading' | 'error',
   sshCatalogHosts: [] as (string | null)[],
   sshCodex: undefined as undefined | { status: string; refresh: () => void },
@@ -213,6 +215,7 @@ const noOp = () => {};
 const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI, { get: (_obj, key) => {
   if (key === 'setModel') return h.setModel;
   if (key === 'setGoal') return h.setGoal;
+  if (key === 'setPlanMode') return h.setPlanMode;
   if (key === 'onDesktopCommandTriggered') return (listener: DesktopCommandListener) => {
     h.desktopCommands.add(listener);
     return () => { h.desktopCommands.delete(listener); };
@@ -356,6 +359,22 @@ it('opens the IM takeover recovery picker without exposing a composer or sending
   }
 });
 
+it('notifies recovery after a model-only picker applies a replacement model', async () => {
+  const onModelPickerSelectionApplied = vi.fn();
+  const sessionId = 'takeover-model-recovery-selection';
+  h.localProviders = [sshNativeCodexProvider([sshModel('old-model'), sshModel('safe-model')])];
+  h.setModel.mockResolvedValue({ deferred: false, superseded: false });
+  render(<ChatInput {...props} sessionId={sessionId} initialModel="old-model"
+    initialProviderId="openai" deviceLinkDeviceId={null} hideRuntimeControls={false}
+    modelPickerOnly modelPickerRequest={1} onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+    onSend={vi.fn()} />);
+  await waitFor(() => expect(h.selectModel).toBeTypeOf('function'));
+  await act(async () => {
+    expect(await h.selectModel!('safe-model')).not.toBe(false);
+  });
+  expect(onModelPickerSelectionApplied).toHaveBeenCalledOnce();
+});
+
 it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote push'] as const)(
   'keeps the staged copy out of the mounted editor and ordinary saves: %s', async action => {
     const key = 'staging-only-' + action.replaceAll(' ', '-');
@@ -493,6 +512,27 @@ function trackStagingWrites(storageKey: string, writes: string[]) {
     return setItem.call(this, name, value);
   });
 }
+
+it('opens an empty new task when its editor unmounted before the first send was handed off', () => {
+  const key = remoteNewMakerDraftKey('draft-handoff');
+  const input = <ChatInput {...props} sessionId={undefined} draftKey={key} deviceLinkDeviceId="draft-handoff" onSend={vi.fn()} />;
+  const view = render(input);
+  act(() => { h.editor!.commands.setContent('First message'); });
+  const submission = captureNewTaskDraftSubmission(key, () => true, () => clearDraftAndNotify(key, { reason: 'sent' }));
+  try {
+    expect(submission.draft?.text).toEqual(h.editor!.getJSON());
+    view.unmount();
+    expect(getComposerDraft(key)).not.toBe(submission.draft);
+    expect(getComposerDraft(key)?.text).toEqual(submission.draft?.text);
+    submission.clearIfUnchanged();
+    render(input);
+    expect(h.editor!.isEmpty).toBe(true);
+  } finally {
+    submission.dispose();
+    cleanup();
+    clearDraft(key);
+  }
+});
 
 it('keeps the unconfirmed staging of the composing draft when its own input unmounts', async () => {
   const key = 'staging-ime-unmount-self';
@@ -3220,6 +3260,13 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   expect(modeOf(onSendEmpty)).toBe('queue');
 });
 
+function flushAllToasts() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  toast.dismissAll();
+  vi.advanceTimersByTime(400);
+  vi.useRealTimers();
+}
+
 describe('permission mode shortcut feedback', () => {
   const permissionCaps: AgentCapabilities = {
     availableModels: [],
@@ -3231,13 +3278,6 @@ describe('permission mode shortcut feedback', () => {
       { id: 'bypassPermissions', displayName: 'Full access' },
     ],
   };
-
-  function flushAllToasts() {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    toast.dismissAll();
-    vi.advanceTimersByTime(400);
-    vi.useRealTimers();
-  }
 
   function setupPermissionFeedbackHarness() {
     flushAllToasts();
@@ -3631,4 +3671,113 @@ it('filters unusable plugins from composer list and sorts by last used then late
     recentListener?.({ ids: ['alpha', 'gamma'] });
   });
   expect(pluginIds()).toEqual(['alpha', 'gamma', 'delta', 'beta']);
+});
+
+describe('plan mode composer entries', () => {
+  const offline = () => new Error("Error invoking remote method 'maker:set-plan-mode': Error: [REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE]");
+  const unhandled: unknown[] = [];
+  const recordUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  const settleRejections = () => act(() => new Promise<void>(resolve => { setImmediate(resolve); }));
+  const errorToasts = () => getToastSnapshot().filter(item => item.variant === 'error' && !item.exiting).map(item => item.message);
+
+  function StoreBackedComposer({ sessionId }: { sessionId: string }) {
+    const planModeEnabled = useSyncExternalStore(
+      listener => makerChatStore.subscribeLight(sessionId, listener),
+      () => makerChatStore.getLightSnapshot(sessionId).planModeEnabled,
+    );
+    return (
+      <ChatInput {...props} sessionId={sessionId} deviceLinkDeviceId={null} onSend={vi.fn()}
+        planModeEnabled={planModeEnabled}
+        onPlanModeChange={async (enabled) => { await makerChatStore.setPlanMode(sessionId, enabled); }} />
+    );
+  }
+
+  async function togglePlanFromSuggestions() {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>@</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    const plan = await waitFor(() => {
+      const entry = h.atEntries.find(item => item.kind === 'action' && item.action.id === 'plan-mode');
+      expect(entry).toBeDefined();
+      return entry as Extract<ComposerSuggestionEntry, { kind: 'action' }>;
+    });
+    act(() => { plan.action.run(); });
+  }
+
+  beforeEach(() => {
+    flushAllToasts();
+    unhandled.length = 0;
+    process.on('unhandledRejection', recordUnhandled);
+    h.deviceCapabilities = { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], planMode: { supported: true } };
+  });
+  afterEach(() => {
+    process.off('unhandledRejection', recordUnhandled);
+    h.deviceCapabilities = null;
+    h.setPlanMode.mockReset();
+    flushAllToasts();
+  });
+
+  it('rolls the toggle back without an unhandled rejection when the agent device is offline', async () => {
+    h.setPlanMode.mockRejectedValueOnce(offline());
+    render(<StoreBackedComposer sessionId="plan-toggle-offline" />);
+    await togglePlanFromSuggestions();
+    await settleRejections();
+    expect(h.setPlanMode).toHaveBeenCalledExactlyOnceWith('plan-toggle-offline', true);
+    expect(makerChatStore.getLightSnapshot('plan-toggle-offline').planModeEnabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'planMode.exit' })).toBeNull();
+    expect(errorToasts()).toEqual(['chat.remoteError.REMOTE_AGENT_OFFLINE']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('keeps plan mode on without an unhandled rejection when exiting from the indicator fails offline', async () => {
+    h.setPlanMode.mockResolvedValueOnce(undefined).mockRejectedValueOnce(offline());
+    render(<StoreBackedComposer sessionId="plan-exit-offline" />);
+    await togglePlanFromSuggestions();
+    fireEvent.click(await screen.findByRole('button', { name: 'planMode.exit' }));
+    await settleRejections();
+    expect(h.setPlanMode.mock.calls).toEqual([['plan-exit-offline', true], ['plan-exit-offline', false]]);
+    expect(makerChatStore.getLightSnapshot('plan-exit-offline').planModeEnabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'planMode.exit' })).toBeTruthy();
+    expect(errorToasts()).toEqual(['chat.remoteError.REMOTE_AGENT_OFFLINE']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('shows the neutral failure message when a local plan mode change fails', async () => {
+    h.setPlanMode.mockRejectedValueOnce(new Error("Error invoking remote method 'maker:set-plan-mode': Error: pi setPlanMode(/plan) rejected: busy"));
+    render(<StoreBackedComposer sessionId="plan-toggle-local" />);
+    await togglePlanFromSuggestions();
+    await settleRejections();
+    expect(h.setPlanMode).toHaveBeenCalledExactlyOnceWith('plan-toggle-local', true);
+    expect(makerChatStore.getLightSnapshot('plan-toggle-local').planModeEnabled).toBe(false);
+    expect(errorToasts()).toEqual(['ipcError.INTERNAL']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('commits opening and exiting once each when the agent accepts', async () => {
+    h.setPlanMode.mockResolvedValue(undefined);
+    render(<StoreBackedComposer sessionId="plan-online" />);
+    await togglePlanFromSuggestions();
+    fireEvent.click(await screen.findByRole('button', { name: 'planMode.exit' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'planMode.exit' })).toBeNull());
+    expect(h.setPlanMode.mock.calls).toEqual([['plan-online', true], ['plan-online', false]]);
+    expect(makerChatStore.getLightSnapshot('plan-online').planModeEnabled).toBe(false);
+    expect(errorToasts()).toEqual([]);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('passes synchronous draft toggles straight through', async () => {
+    function DraftComposer() {
+      const [enabled, setEnabled] = useState(false);
+      return <ChatInput {...props} sessionId="plan-draft" deviceLinkDeviceId={null} onSend={vi.fn()}
+        planModeEnabled={enabled} onPlanModeChange={setEnabled} />;
+    }
+    render(<DraftComposer />);
+    await togglePlanFromSuggestions();
+    fireEvent.click(await screen.findByRole('button', { name: 'planMode.exit' }));
+    expect(screen.queryByRole('button', { name: 'planMode.exit' })).toBeNull();
+    expect(h.setPlanMode).not.toHaveBeenCalled();
+    expect(errorToasts()).toEqual([]);
+    expect(unhandled).toEqual([]);
+  });
 });

@@ -10,6 +10,11 @@ const chat = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
     listeners,
+    ensureInitialMessages: vi.fn(),
+    enterView: vi.fn(),
+    mirrorPaused: false,
+    historyLoaded: false,
+    fetching: false,
     retryList: vi.fn(),
     status: 'ready',
     getTurnChangeSets: vi.fn(),
@@ -26,7 +31,10 @@ vi.mock('@/lib/gitReviewTransport', () => ({
 
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
-    getSnapshot: () => chat.snapshot,
+    getSnapshot: () => ({ ...chat.snapshot, historyLoaded: chat.historyLoaded }),
+    ensureInitialMessages: chat.ensureInitialMessages,
+    enterView: chat.enterView,
+    isInitialHistoryLoading: () => chat.fetching,
     subscribe: (_sessionId: string, listener: () => void) => {
       chat.listeners.add(listener);
       return () => chat.listeners.delete(listener);
@@ -101,6 +109,19 @@ function publish(messages: ChatMessage[]): void {
 
 beforeEach(() => {
   chat.listeners.clear();
+  chat.historyLoaded = false;
+  chat.fetching = false;
+  chat.ensureInitialMessages.mockReset().mockImplementation(() => {
+    chat.fetching = true;
+    for (const listener of chat.listeners) listener();
+  });
+  chat.enterView.mockReset().mockImplementation(() => {
+    chat.mirrorPaused = false;
+    return vi.fn(() => {
+      chat.mirrorPaused = true;
+    });
+  });
+  chat.mirrorPaused = false;
   chat.retryList.mockReset();
   chat.status = 'ready';
   chat.getTurnChangeSets.mockReset();
@@ -200,6 +221,235 @@ describe('useLastTurnFilter path collection', () => {
     );
 
     expect([...paths]).toEqual(['new.ts']);
+  });
+});
+
+describe('detached last-turn history', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it.each(['sidebarWindow', 'sidebarTabWindow'])('loads the latest anchor for %s', (mode) => {
+    window.history.replaceState(null, '', '/?' + mode + '=1');
+    const file = { id: '1', path: 'current.ts', oldPath: null, status: 'modified' as const, additions: 1, deletions: 0 };
+    chat.changeSets = [
+      mkChangeSet('old', 'old-user', '/repo', [{ ...file, path: 'old.ts' }]),
+      mkChangeSet('current', 'user', '/repo', [file]),
+    ];
+    const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect(chat.ensureInitialMessages).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([msg({ role: 'user', clientId: 'old-user' }), msg({ role: 'user', clientId: 'user' })]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect([...result.current.paths]).toEqual(['current.ts']);
+    publish([msg({ role: 'user', clientId: 'no-edits' })]);
+    expect(result.current.paths.size).toBe(0);
+    expect(result.current.partial).toBe(false);
+  });
+
+  it('distinguishes a failed history read from an empty turn and retries on refresh', () => {
+    window.history.replaceState(null, '', '/?sidebarTabWindow=1');
+    const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    chat.fetching = false;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: true });
+    act(() => result.current.refresh());
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect(result.current.paths.size).toBe(0);
+  });
+
+  it('re-reads history invalidated after a successful load without reporting a failed read', () => {
+    window.history.replaceState(null, '', '/?sidebarTabWindow=1');
+    const file = { id: '1', path: 'current.ts', oldPath: null, status: 'modified' as const, additions: 1, deletions: 0 };
+    chat.changeSets = [
+      mkChangeSet('old', 'old-user', '/repo', [{ ...file, path: 'old.ts' }]),
+      mkChangeSet('current', 'user', '/repo', [file]),
+    ];
+    const firstTurn = [msg({ role: 'user', clientId: 'old-user' }), msg({ role: 'user', clientId: 'user' })];
+    const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish(firstTurn);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect([...result.current.paths]).toEqual(['current.ts']);
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(1);
+
+    chat.historyLoaded = false;
+    publish([...firstTurn, msg({ role: 'error', content: 'rate limited' })]);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(2);
+
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([
+      ...firstTurn,
+      msg({ role: 'user', clientId: 'next-user' }),
+      msg({ role: 'error', content: 'rate limited' }),
+    ]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect(result.current.paths.size).toBe(0);
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(2);
+
+    chat.historyLoaded = false;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(3);
+  });
+
+  it('allows retry when a shared history read fails after review becomes visible again', () => {
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    chat.historyLoaded = true;
+    const { result, rerender } = renderHook(
+      (enabled) => useLastTurnFilter('session-1', '/repo', null, enabled),
+      { initialProps: true },
+    );
+    rerender(false);
+    chat.historyLoaded = false;
+    chat.fetching = true;
+    rerender(true);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+
+    chat.fetching = false;
+    publish(chat.snapshot.messages);
+    expect(result.current).toMatchObject({ loading: false, partial: true });
+    publish(chat.snapshot.messages);
+    expect(chat.ensureInitialMessages).not.toHaveBeenCalled();
+
+    act(() => result.current.refresh());
+    expect(chat.ensureInitialMessages).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish(chat.snapshot.messages);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+  });
+
+  it('refills history after leaving a shared view paused mirroring and invalidated history', async () => {
+    window.history.replaceState(null, '', '/?sidebarTabWindow=1');
+    chat.historyLoaded = true;
+    const { result, rerender } = renderHook(
+      (enabled) => useLastTurnFilter('session-1', '/repo', null, enabled),
+      { initialProps: true },
+    );
+    rerender(false);
+    chat.historyLoaded = false;
+    chat.mirrorPaused = true;
+    chat.ensureInitialMessages.mockImplementation(() => {
+      chat.fetching = true;
+      for (const listener of chat.listeners) listener();
+      queueMicrotask(() => {
+        chat.fetching = false;
+        if (!chat.mirrorPaused) chat.historyLoaded = true;
+        for (const listener of chat.listeners) listener();
+      });
+    });
+
+    rerender(true);
+    expect(chat.mirrorPaused).toBe(false);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+  });
+
+  it('enters the session view while visible and leaves it when hidden or unmounted', () => {
+    window.history.replaceState(null, '', '/?sidebarTabWindow=1');
+    chat.historyLoaded = true;
+    const { rerender, unmount } = renderHook(
+      (enabled) => useLastTurnFilter('session-1', '/repo', null, enabled),
+      { initialProps: true },
+    );
+    expect(chat.enterView).toHaveBeenCalledExactlyOnceWith('session-1');
+    const leave = chat.enterView.mock.results[0]!.value as ReturnType<typeof vi.fn>;
+    rerender(false);
+    expect(leave).toHaveBeenCalledTimes(1);
+    rerender(true);
+    expect(chat.enterView).toHaveBeenCalledTimes(2);
+    const leaveAgain = chat.enterView.mock.results[1]!.value as ReturnType<typeof vi.fn>;
+    unmount();
+    expect(leaveAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not enter a view outside detached local sessions', () => {
+    renderHook(() => useLastTurnFilter('main', '/repo'));
+    window.history.replaceState(null, '', '/?sidebarTabWindow=1');
+    renderHook(() => useLastTurnFilter('inactive', '/repo', null, false));
+    renderHook(() => useLastTurnFilter('ssh', '/repo', 'host'));
+    renderHook(() => useLastTurnFilter('remote', '/repo', null, true, 'device'));
+    expect(chat.enterView).not.toHaveBeenCalled();
+  });
+
+  it('starts a separate read after switching away from a shared read', () => {
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    chat.historyLoaded = true;
+    const { result, rerender } = renderHook(
+      (sessionId) => useLastTurnFilter(sessionId, '/repo'),
+      { initialProps: 'session-1' },
+    );
+    chat.historyLoaded = false;
+    chat.fetching = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    expect(chat.ensureInitialMessages).not.toHaveBeenCalled();
+
+    chat.fetching = false;
+    rerender('session-2');
+    expect(chat.ensureInitialMessages).toHaveBeenCalledExactlyOnceWith('session-2');
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+  });
+
+  it('keeps a failed automatic re-read retryable on refresh without looping', () => {
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(1);
+
+    chat.historyLoaded = false;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(2);
+
+    chat.fetching = false;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: true });
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(2);
+
+    publish([]);
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(2);
+
+    act(() => result.current.refresh());
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(3);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+  });
+
+  it('leaves main, inactive, remote and already loaded sessions alone', () => {
+    renderHook(() => useLastTurnFilter('main', '/repo'));
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    renderHook(() => useLastTurnFilter('inactive', '/repo', null, false));
+    renderHook(() => useLastTurnFilter('ssh', '/repo', 'host'));
+    renderHook(() => useLastTurnFilter('remote', '/repo', null, true, 'device'));
+    chat.historyLoaded = true;
+    renderHook(() => useLastTurnFilter('loaded', '/repo'));
+    expect(chat.ensureInitialMessages).not.toHaveBeenCalled();
   });
 });
 

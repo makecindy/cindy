@@ -8,7 +8,7 @@ import { getCurrentDbClientSnapshot, getDbClient } from '../client/current';
 import { sessions } from '../schema';
 import { noteSessionHidden } from '../sessionFlagRegistry.js';
 import { projectForNewTask } from '../../mcp-integrations/projectManagementCore.js';
-import { touchRecentWorkdir } from './recentWorkdirs';
+import { touchRecentWorkdir } from './recentWorkdirsCore.js';
 import { createLogger } from '../../logger';
 import { pickSessionForWorkdir } from '../pluginWorkspaceDedupe';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';

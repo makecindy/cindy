@@ -36,6 +36,7 @@ import { BotGroupChatView } from '../BotGroupChatView';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
+import { GroupMaskProvider, resetDesktopMentionReadStoreForTests } from '../GroupMaskProvider';
 import { _resetComposerSendShortcutPreferenceForTests, COMPOSER_SEND_SHORTCUT_STORAGE_KEY, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { BotGroupProcess } from '../BotGroupProcess';
 import type {
@@ -715,6 +716,40 @@ describe('BotGroupChatView', () => {
     expect(textbox.value).toBe('等待期间写的新内容');
     expect(getBotGroupOutbox('g1')[0]).toMatchObject({ draft: '等待恢复的原文', editHold: { revision: 2 } });
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+  });
+
+  it('marks only the current group mentions as read and keeps a new mention unread', async () => {
+    const unread = [
+      { messageId: 'main', sequence: '1', authorName: 'Nana', text: 'Main mention' },
+      { messageId: 'reply', sequence: '2', threadRootId: 'root', authorName: 'Peer', text: 'Topic mention' },
+    ];
+    const next = { messageId: 'next', sequence: '3', authorName: 'Nana', text: 'New mention' };
+    const mentions = vi.fn(async ({ readIds }: { readIds?: string[] }) => {
+      if (!readIds) return { ok: true, mentions: unread, hasMore: false };
+      return { ok: true, mentions: readIds.includes(next.messageId) ? [] : [next], hasMore: false };
+    });
+    Object.assign(window.electronAPI.maker.chatServer, { mentions, mask: vi.fn() });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, supportsPersonalMentionHistory: true }) });
+    onTestFinished(resetDesktopMentionReadStoreForTests);
+    render(<GroupMaskProvider groupId="g1">{groupView()}</GroupMaskProvider>);
+    await screen.findByTestId('bot-group-mentions-unread-dot');
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+    const list = within(screen.getByTestId('group-mention-list'));
+    expect(list.getByText('Main mention')).toBeTruthy();
+    expect(list.getByText('Topic mention')).toBeTruthy();
+    const writes = () => mentions.mock.calls.filter(([input]) => input.readIds);
+    expect(writes()).toHaveLength(0);
+    const markAll = { name: 'bots.groupChat.mask.catchup.markAll' };
+    fireEvent.click(list.getByRole('button', markAll));
+    await list.findByText('New mention');
+    expect(writes()).toEqual([[expect.objectContaining({ groupId: 'g1', readIds: ['main', 'reply'] })]]);
+    expect(list.queryByText('Main mention')).toBeNull();
+    expect(list.queryByText('Topic mention')).toBeNull();
+    expect(screen.getByTestId('bot-group-mentions-unread-dot')).toBeTruthy();
+    fireEvent.click(list.getByRole('button', markAll));
+    await list.findByText('bots.groupChat.mask.catchup.empty');
+    expect(list.queryByRole('button', markAll)).toBeNull();
+    expect(screen.queryByTestId('bot-group-mentions-unread-dot')).toBeNull();
   });
 
   it.each([false, true])('locates a selected personal mention beyond the ordinary quote page limit (deleted=%s)', async deleted => {

@@ -550,7 +550,7 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
       canConfigureSessionModel: false, readSessionRowNow: () => currentSession, commandNeedsRemoteSession: () => false,
       outboxDispatchBlockedNow: () => false, runtimeOptions: { planModeSupported: true }, outboxRef: { current: [] },
       setComposerVoiceHoldArmed: vi.fn(), Keyboard: { dismiss: vi.fn() }, dismissPromptRecommendation: vi.fn(),
-      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: vi.fn(),
+      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: vi.fn(), exitQuestionReading: vi.fn(),
       waitForPendingUploads: async () => ({ failedCount: 0 }), prepareMobileQueuedSessionReferences: async (value: unknown) => value,
       invoke: vi.fn(), rememberSentAttachmentPreviews: vi.fn(), attachmentPreviews: {}, applyProjectionIfCurrent: vi.fn(),
       setMediaAssetAttachments: vi.fn(), setAttachmentPreviews: vi.fn(),
@@ -757,6 +757,18 @@ it('preserves edits made while a released voice message is finishing on both scr
   create(action);
   expect(patchDraft).toHaveBeenCalledWith({ firstMessage: '新输入\n语音' });
   expect(holdToTalkCreatePendingRef.current).toBeNull();
+});
+
+it('sends an unchanged original draft when a minimized recording heard no speech', () => {
+  const composer = mountVoiceOverlayEdit('ios');
+  composer.handle({ type: 'send', text: '' });
+  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({ documentOverride: textComposerDocument('ab') });
+
+  composer.sendLatest.mockClear();
+  composer.applyTypedComposerChange(textComposerDocument('new draft'));
+  composer.handle({ type: 'send', text: '' });
+  expect(composer.sendLatest).not.toHaveBeenCalled();
+  expect(composerDocumentProjectedText(composer.composerDocumentRef.current)).toBe('new draft');
 });
 
 it('keeps a new attachment out of the automatic voice submission', () => {
@@ -1347,6 +1359,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     composerDocumentsEqual,
     hydrateComposerMessageReferenceBodies: async (value: ComposerDocument) => value,
     resolvePastedSessionLinkLabel: vi.fn(),
+    exitQuestionReading: vi.fn(),
     requestMessageListFollowLatest: vi.fn(),
     beginOutboxAttachmentHandoff: () => handoffPromise,
     formatRemoteError: (err: unknown) => String(err),

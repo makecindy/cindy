@@ -81,6 +81,9 @@ export interface ThemeColors {
   taskDone: string;
   toolError: string;
   statusRecording: string;
+  voiceOverlayShadow: string;
+  voiceRecordingChip: string;
+  voiceRecordingChipBorder: string;
   statusAccent: string;
   warningFg: string;
   quotaBarWarn: string;
@@ -334,6 +337,9 @@ export const lightColors: ThemeColors = {
   taskDone: '#0F0F0F',
   toolError: '#0F0F0F',
   statusRecording: '#D91F37',
+  voiceOverlayShadow: 'rgba(0, 0, 0, 0.08)',
+  voiceRecordingChip: 'rgba(217, 31, 55, 0.09)',
+  voiceRecordingChipBorder: 'rgba(217, 31, 55, 0.30)',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
@@ -447,6 +453,9 @@ export const darkColors: ThemeColors = {
   taskDone: '#EDEDED',
   toolError: '#EDEDED',
   statusRecording: '#D91F37',
+  voiceOverlayShadow: 'rgba(0, 0, 0, 0.35)',
+  voiceRecordingChip: 'rgba(217, 31, 55, 0.16)',
+  voiceRecordingChipBorder: 'rgba(217, 31, 55, 0.42)',
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',

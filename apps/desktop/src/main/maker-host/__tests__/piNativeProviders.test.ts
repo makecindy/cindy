@@ -883,6 +883,79 @@ describe('resolvePiCindyGatewayModelApi', () => {
 });
 
 describe('buildPiNativeProvidersFromConfigs', () => {
+  it('adds session affinity compat only for confirmed Magpie Chat and Messages routes', () => {
+    const magpieSource = { kind: 'magpie' as const, providerId: 'magpie-fixture', label: 'Magpie' };
+    const configs: Cfg[] = [
+      {
+        id: 'magpie-chat', name: 'Magpie Chat', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+          models: [{ id: 'magpie-chat-model', name: 'Magpie Chat Model' }],
+        }) },
+      },
+      {
+        id: 'magpie-messages', name: 'Magpie Messages', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'anthropic-messages',
+          models: [{ id: 'magpie-messages-model', name: 'Magpie Messages Model' }],
+        }) },
+      },
+      {
+        id: 'magpie-responses', name: 'Magpie Responses', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-responses',
+          models: [{ id: 'magpie-responses-model', name: 'Magpie Responses Model' }],
+        }) },
+      },
+      {
+        id: 'plain-relay', name: 'Plain Relay', auth: { method: 'apiKey' as const },
+        runtimes: { pi: piRuntime({
+          baseUrl: 'http://127.0.0.1:3425/v1', wireProtocol: 'openai-chat',
+          models: [{ id: 'plain-relay-model', name: 'Plain Relay Model' }],
+        }) },
+      },
+    ];
+    const buildCatalogProvider = (config: Cfg) => buildUserProvider({
+      id: config.id,
+      name: config.name,
+      auth: { method: 'apiKey' },
+      runtimes: { pi: {
+        baseUrl: config.runtimes.pi!.baseUrl,
+        wireProtocol: config.runtimes.pi!.wireProtocol,
+        models: config.runtimes.pi!.models.map(model => ({
+          id: model.id,
+          name: model.name ?? model.id,
+          ...(config.id.startsWith('magpie-') ? { discoveredSource: magpieSource } : {}),
+        })),
+      } },
+    });
+    const catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [...BUNDLED_CATALOG.providers, ...configs.map(buildCatalogProvider)],
+    };
+    const { providers } = buildPiNativeProvidersFromConfigs(
+      configs,
+      () => 'fixture-key',
+      undefined,
+      new Map([['fixture', new Map([
+        ['magpie-chat-model', piBundledModel('magpie-chat-model', 'openai-completions', {
+          baseUrl: 'http://127.0.0.1:3425/v1',
+          compat: { supportsDeveloperRole: false, thinkingFormat: 'openai' },
+        })],
+      ])]]),
+      catalog,
+    );
+
+    expect(providers[0].models[0].compat).toEqual({
+      supportsDeveloperRole: false,
+      thinkingFormat: 'openai',
+      sendSessionAffinityHeaders: true,
+    });
+    expect(providers[1].models[0].compat).toEqual({ sendSessionAffinityHeaders: true });
+    expect(providers[2].models[0].compat).toBeUndefined();
+    expect(providers[3].models[0].compat).toEqual({ supportsDeveloperRole: false });
+  });
+
   it('gives a Messages model its own root when an OpenAI /v1 provider also serves Chat models', () => {
     const { providers } = buildPiNativeProvidersFromConfigs([{
       id: 'mixed-gateway', name: 'Mixed Gateway', auth: { method: 'none' },

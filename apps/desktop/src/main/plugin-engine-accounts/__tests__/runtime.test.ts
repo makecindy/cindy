@@ -1284,6 +1284,19 @@ describe('plugin engine account pool', () => {
     expect(after.accounts).toHaveLength(3);
   });
 
+  it.each(['login', 'confirmation'] as const)('identifies the failed browser sign-in stage without adding an account: %s', async stage => {
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }];
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      if (stage === 'login') return { ok: false, error: 'failed', message: 'private fixture detail' };
+      h.status.set(path.basename(dir), { state: 'signed-out' });
+      return { ok: true };
+    });
+    const before = readPluginEnginePool(ENGINE)?.accounts;
+    await expect(runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'web', methodId: 'web' }))
+      .rejects.toMatchObject({ message: 'login_failed', stage });
+    expect(readPluginEnginePool(ENGINE)?.accounts).toEqual(before);
+  });
+
   it('hides the unused signed-out default placeholder when adding the first account, while showing real or uncertain defaults', async () => {
     h.files.clear();
     h.status.clear();

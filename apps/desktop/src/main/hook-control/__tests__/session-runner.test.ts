@@ -1890,6 +1890,35 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     }
   });
 
+  it('passes a Telegram download to the session as a file under the host attachment root', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-download-'));
+    try {
+      const runner = createSessionRunner({ log, attachmentRoot: () => root });
+      const ref = { size: 2_000_000_000, id: 'example' };
+      const read = vi.fn(async (requestId: string, item: typeof ref, target: string) => {
+        expect(requestId).toBe('dispatch');
+        expect(item).toEqual(ref);
+        await fs.writeFile(target, 'sample');
+      });
+      const outcome = await runner.run(baseReq({
+        source: { im: 'telegram', userText: 'review' },
+        telegramDownload: { requestId: 'dispatch', read },
+        attachments: [{ name: '../../clip.mp4', mimeType: 'video/mp4', dataBase64: '', telegramDownload: ref }],
+      }));
+      expect(outcome.status).toBe('ok');
+      expect(read).toHaveBeenCalledOnce();
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      const { content } = session.send.mock.calls[0][0] as { content: Array<{ type: string; path?: string }> };
+      const target = content.find(block => block.type === 'file')?.path;
+      expect(path.dirname(target!)).toBe(path.join(root, 'sess-new'));
+      expect(path.basename(target!)).toMatch(/-clip\.mp4$/);
+      expect(await fs.readFile(target!, 'utf8')).toBe('sample');
+      expect(cindyMock.ingestMedia).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('stages a plain file under the injected host attachment root', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-attachment-'));
     try {

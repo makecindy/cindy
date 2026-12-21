@@ -45,6 +45,8 @@ function getDeviceLink(): DeviceLinkShape | null {
 }
 
 export interface DeviceProvidersPayload {
+  deferredProviderIds?: string[];
+  byokReadUnavailable?: boolean;
   providers: ProviderView[];
   providerContinuity?: ProviderMetadataContinuity;
   modelVisibilityOverrides?: Record<string, boolean>;
@@ -181,6 +183,8 @@ export function parseDeviceProvidersPayload(value: unknown): DeviceProvidersPayl
   });
   return {
     providers,
+    ...(Array.isArray(value.deferredProviderIds) ? { deferredProviderIds: value.deferredProviderIds.filter((id): id is string => typeof id === 'string') } : {}),
+    ...(value.byokReadUnavailable === true ? { byokReadUnavailable: true } : {}),
     ...(readProviderMetadataContinuity(value) ? { providerContinuity: readProviderMetadataContinuity(value) } : {}),
     ...(overrides !== undefined
       ? { modelVisibilityOverrides: overrides as Record<string, boolean> }

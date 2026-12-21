@@ -1,3 +1,4 @@
+import { groupAttachmentLinks, retainGroupPublication } from './botGroupAttachmentUseCore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
@@ -114,6 +115,31 @@ interface Account {
   inFlight: Map<string, number>; settlements: Map<string, Settlement>;
   journalReceipts: Map<string, string>;
 }
+const liveAccounts = new Set<WeakRef<Account>>();
+
+function attachmentLists(row: BotGroupOutboxStoredEntry) {
+  return [row.files, row.prepared, row.attachments, row.input.attachments];
+}
+
+export function* activeGroupOutboxLinks(root: string) {
+  for (const ref of liveAccounts) {
+    const account = ref.deref();
+    if (!account) liveAccounts.delete(ref);
+    else if (account.root === root) {
+      for (const row of account.rows.values()) yield* groupAttachmentLinks(...attachmentLists(row));
+    }
+  }
+}
+
+export function* storedGroupOutboxLinks(filename: string, value: unknown) {
+  if (value === null) return;
+  const parsed = entrySchema.safeParse(value);
+  if (!parsed.success || filename !== hash(keyOf(parsed.data.input.groupId, parsed.data.input.clientId)) + '.json') {
+    throw new Error('Invalid group outbox record');
+  }
+  yield* groupAttachmentLinks(...attachmentLists(parsed.data));
+}
+
 export interface StorageDependencies {
   currentOwner: () => BotGroupOutboxOwner;
   boundaryPending: () => boolean;
@@ -295,6 +321,8 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         rows: new Map(), claims: new Map(), high: new Map(), blocked: new Set(), migrationFailed: new Set(), protected: new Set(),
         operations: new Map(), intents: new Map(), tombstones: new Map(), inFlight: new Map(), settlements: new Map(), journalReceipts: new Map() };
       accounts.set(owner.dataOwnerId!, state);
+      for (const ref of liveAccounts) if (!ref.deref()) liveAccounts.delete(ref);
+      liveAccounts.add(new WeakRef(state));
     }
     const holdChanged = state.holdGeneration !== holdGeneration;
     if (holdChanged) {
@@ -555,6 +583,10 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
       else assertWrite();
       if (sender.isDestroyed()) fail('WINDOW_GONE');
     };
+    const release = request.action === 'enqueue' || request.action === 'prepared'
+      ? retainGroupPublication(owner.dataOwnerId!, request.action === 'enqueue'
+        ? attachmentLists(request.entry) : [request.prepared, request.attachments])
+      : undefined;
     return serial<BotGroupOutboxCommandResult>(async () => {
       assertCurrent();
       if (!readOnly) { enabled.add(sender); watch(sender); }
@@ -691,7 +723,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         throw error;
       }
       return result(state, owner, state.rows.get(key));
-    }).catch(storageFailure);
+    }).finally(release).catch(storageFailure);
   }
   async function send(sender: Sender, input: unknown, executionInput: unknown,
     service: ((input: BotGroupSendInput) => Promise<BotGroupSendResult>)
@@ -790,6 +822,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
     const assertCurrent = preserveLegacy && request.action === 'list'
       ? () => { check(request.owner); signal?.throwIfAborted(); }
       : captureWrite(request.owner, signal);
+    const release = request.action === 'put' ? retainGroupPublication(request.owner.dataOwnerId!, attachmentLists(request.entry)) : undefined;
     return serial(async () => {
       const state = await account(request.owner, assertCurrent);
       assertCurrent();
@@ -803,7 +836,7 @@ export function createBotGroupOutboxStorage(deps: StorageDependencies) {
         await save(state, row, assertCurrent);
       } else await erase(state, key, assertCurrent);
       return [];
-    }).catch(storageFailure);
+    }).finally(release).catch(storageFailure);
   }
   return { command, send, access, recoverReceipts, releaseSender, observeOwner, instanceId };
 }

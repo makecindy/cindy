@@ -126,6 +126,7 @@ export function isZhipuCodingPlanProvider(provider: Provider | undefined | null)
 }
 
 export interface ProviderAccountUsageResolution {
+  outbound?: typeof fetch;
   integrationId: ProviderAccountUsageIntegrationId;
   endpoint: string;
   agent: AgentKind;
@@ -373,7 +374,7 @@ export function setAccountUsageNow(now: () => number): void {
 
 interface CacheRecord {
   snapshot?: ProviderAccountUsageSnapshot;
-  checkedAfterGoLimit?: boolean;
+  checkedAfterLimit?: boolean;
   deepSeekOrder?: number;
   fetchedAt: number;
   resetsAtMs: number[];
@@ -520,7 +521,7 @@ export function invalidateKimiAccountUsage(): void {
 enum QuotaReadFreshness {
   Cached,
   Manual,
-  AfterGoLimit,
+  AfterLimit,
 }
 type AccountQuotaCaller = { current: () => boolean; activity: () => number };
 
@@ -581,11 +582,13 @@ export function parseDeepSeekAccountUsage(
 export function resolveProviderAccountUsage(
   providerId: string,
   agent?: AgentKind,
+  readers = { providerReader, copilotCredentialReader, keyReader, oauthReader },
 ): ProviderAccountUsageResolution | null {
-  const provider = providerReader(providerId);
+  const { providerReader: providerFor, copilotCredentialReader: copilot, keyReader: api, oauthReader: oauth } = readers;
+  const provider = providerFor(providerId);
   if (provider && isCopilotUsageProvider(provider, agent)) {
     const runtime = agent ?? PROVIDER_ACCOUNT_USAGE_AGENTS.find(value => isCopilotUsageProvider(provider, value));
-    const credential = copilotCredentialReader(provider);
+    const credential = copilot(provider);
     return runtime && credential
       ? { integrationId: 'copilot-quota-v1', endpoint: provider.auth.oauth ? copilotUsageEndpoint(provider.auth.oauth) : COPILOT_USAGE_ENDPOINT, agent: runtime, ...credential }
       : null;
@@ -626,7 +629,7 @@ export function resolveProviderAccountUsage(
       ) {
         continue;
       }
-      const key = (provider.auth.method === 'oauth' ? oauthReader : keyReader)(providerId, agent)?.trim();
+      const key = (provider.auth.method === 'oauth' ? oauth : api)(providerId, agent)?.trim();
       if (!key || (minimaxEndpoint && key.startsWith('sk-api-'))) continue;
       const endpoint = minimaxEndpoint ?? (integration.endpointFor
         ? integration.endpointFor(origin)
@@ -822,7 +825,7 @@ async function fetchAccountJson<T>(
       headers['Content-Type'] = 'application/json';
       headers['Accept-Language'] = 'en-US,en';
     }
-    const response = await fetchImpl(resolution.endpoint, { headers, signal: controller.signal, redirect: 'error' });
+    const response = await (resolution.outbound ?? fetchImpl)(resolution.endpoint, { headers, signal: controller.signal, redirect: 'error' });
     const now = accountUsageNow();
     const retryAfter = response.headers.get('retry-after');
     let retryAt = parseRetryAfterMs(retryAfter, now);
@@ -930,7 +933,9 @@ export async function readProviderAccountUsage(
   const { integrationId, endpoint, key } = resolution;
   if (integrationId === 'minimax-plan-quota-v1' && (!allowLocalOnly || reason === 'after-limit')) return { status: 'unsupported' };
   const kimi = integrationId === 'kimi-coding-quota-v1';
-  const afterGoLimit = integrationId === 'opencode-go-quota-v1' && reason === 'after-limit';
+  const afterLimit =
+    (integrationId === 'opencode-go-quota-v1' || integrationId === 'zhipu-coding-plan-quota-v1')
+    && reason === 'after-limit';
   const shareRead = integrationId !== 'deepseek-balance-v1';
   const credential = `credential:${key}`;
   const credentialId = internUsageIdentity(usageIdentities, credential);
@@ -950,7 +955,7 @@ export async function readProviderAccountUsage(
   const previous = accountQuotaKey ? quotaInFlight.get(accountQuotaKey) : undefined;
   const activityKey = activityScopeKey(ownerStamp, request.providerId);
   const caller = { current, activity: () => providerActivitySeq.get(activityKey) ?? 0 };
-  const freshness = afterGoLimit ? QuotaReadFreshness.AfterGoLimit
+  const freshness = afterLimit ? QuotaReadFreshness.AfterLimit
     : request.forceRefresh ? QuotaReadFreshness.Manual : QuotaReadFreshness.Cached;
   let pending: Promise<ProviderAccountUsageResult>;
   if (previous && previous.freshness >= freshness) {
@@ -970,7 +975,7 @@ export async function readProviderAccountUsage(
     const run = async (): Promise<ProviderAccountUsageResult> => {
       if (previous) await previous.result.catch(() => undefined);
       if (!readCurrent()) return { status: 'unavailable', error: 'updating' };
-      return readResolvedAccountUsage(request, resolution, cacheKey, readCurrent, readActivity, afterGoLimit, shareRead);
+      return readResolvedAccountUsage(request, resolution, cacheKey, readCurrent, readActivity, afterLimit, shareRead);
     };
     pending = accountQuotaKey ? Promise.resolve().then(run) : run();
     if (accountQuotaKey) {
@@ -1007,18 +1012,46 @@ export function peekMeteredProviderAccountUsage(request: ProviderAccountUsageReq
   return snapshot?.kind === 'deepseek-balance' ? snapshot : null;
 }
 
+export async function readScopedProviderUsage(
+  request: ProviderAccountUsageRequest,
+  readers: NonNullable<Parameters<typeof resolveProviderAccountUsage>[2]>,
+  scope: { current(): void; outbound: typeof fetch; identity: string },
+): Promise<ProviderAccountUsageResult> {
+  scope.current();
+  const resolve = () => resolveProviderAccountUsage(request.providerId, request.agent, readers);
+  const resolution = resolve();
+  if (!resolution) return { status: 'unsupported' };
+  const digest = createHmac('sha256', quotaRefSecret).update(JSON.stringify([scope.identity, resolution])).digest('hex');
+  const current = () => {
+    try {
+      scope.current();
+      return JSON.stringify(resolve()) === JSON.stringify(resolution);
+    } catch { return false; }
+  };
+  const result = await readResolvedAccountUsage(request, { ...resolution, outbound: scope.outbound }, digest,
+    current, () => 0, false, false);
+  scope.current();
+  if (!current()) throw new Error('Provider usage changed');
+  const dashboardUrl = getProviderAccountUsageDashboardUrl(resolution.endpoint);
+  return {
+    ...result,
+    ...(dashboardUrl ? { dashboardUrl } : {}),
+    ...(result.status === 'unavailable' ? { usageKind: INTEGRATIONS[resolution.integrationId].kind } : {}),
+  };
+}
+
 async function readResolvedAccountUsage(
   request: ProviderAccountUsageRequest,
   resolution: ProviderAccountUsageResolution,
   cacheKey: string,
   current: () => boolean,
   currentActivitySeq: () => number,
-  afterGoLimit: boolean,
+  afterLimit: boolean,
   shareRead: boolean,
 ): Promise<ProviderAccountUsageResult> {
   const now = accountUsageNow();
   let record = cache.get(cacheKey);
-  if (!record && canReadPersistedUsageSnapshots()) {
+  if (!record && !resolution.outbound && canReadPersistedUsageSnapshots()) {
     const expectedKind = INTEGRATIONS[resolution.integrationId].kind;
     const persisted = await readPersistedUsageSnapshot<ProviderAccountUsageSnapshot>(persistedProviderUsageKey(resolution), {
       now: accountUsageNow,
@@ -1048,15 +1081,15 @@ async function readResolvedAccountUsage(
     || resolution.integrationId === 'copilot-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   const deepSeek = resolution.integrationId === 'deepseek-balance-v1';
-  if (record?.lastError && !(resolution.integrationId === 'copilot-quota-v1' && record.retryAt > now) && (structuredQuota || ((zhipu || deepSeek) && record.retryAt <= now))
+  if (record?.lastError && (!afterLimit || record.checkedAfterLimit === true) && !(resolution.integrationId === 'copilot-quota-v1' && record.retryAt > now) && (structuredQuota || ((zhipu || deepSeek) && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
     return record.snapshot ? { status: 'ready', snapshot: record.snapshot, stale: true, error: record.lastError, agent: resolution.agent } : { status: 'unavailable', error: record.lastError };
   }
-  const refresh = request.forceRefresh === true || afterGoLimit;
+  const refresh = request.forceRefresh === true || afterLimit;
   const refreshBlocked =
     refresh
     && record !== undefined
-    && (!afterGoLimit || record.checkedAfterGoLimit === true)
+    && (!afterLimit || record.checkedAfterLimit === true)
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS;
   if (record?.retryAt && now < record.retryAt) {
     if (record.snapshot) {
@@ -1114,7 +1147,7 @@ async function readResolvedAccountUsage(
     const resetTimes = extractSnapshotResetTimes(snapshot, fetchedAt);
     setCacheRecord(cacheKey, {
       snapshot,
-      checkedAfterGoLimit: afterGoLimit,
+      checkedAfterLimit: afterLimit,
       ...(deepSeekOrder !== undefined ? { deepSeekOrder } : {}),
       fetchedAt,
       resetsAtMs: resetTimes,
@@ -1122,7 +1155,7 @@ async function readResolvedAccountUsage(
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
-    void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), snapshot, { isCurrent: current, now: accountUsageNow });
+    if (!resolution.outbound) void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), snapshot, { isCurrent: current, now: accountUsageNow });
     return { status: 'ready', snapshot, stale: false, agent: resolution.agent };
   } catch (err) {
     if (!current()) return { status: 'unavailable', error: 'updating' };
@@ -1131,6 +1164,7 @@ async function readResolvedAccountUsage(
     const newestDeepSeekOutcome = deepSeekOrder !== undefined && (latest?.deepSeekOrder ?? 0) <= deepSeekOrder;
     if ((structuredQuota || newestDeepSeekOutcome) && code === 'auth') {
       setCacheRecord(cacheKey, {
+        checkedAfterLimit: afterLimit,
         fetchedAt: 0,
         resetsAtMs: [],
         refreshedActivitySeq: 0,
@@ -1139,7 +1173,7 @@ async function readResolvedAccountUsage(
         retryAt: newestDeepSeekOutcome ? latest?.retryAt ?? 0 : 0,
         ...(newestDeepSeekOutcome ? { deepSeekOrder } : {}),
       });
-      void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), null, { isCurrent: current, now: accountUsageNow });
+      if (!resolution.outbound) void writePersistedUsageSnapshot(persistedProviderUsageKey(resolution), null, { isCurrent: current, now: accountUsageNow });
       return { status: 'unavailable', error: code };
     }
     log.warn(
@@ -1159,6 +1193,7 @@ async function readResolvedAccountUsage(
     }
     setCacheRecord(cacheKey, {
       snapshot: record?.snapshot,
+      checkedAfterLimit: afterLimit,
       ...(record?.deepSeekOrder !== undefined ? { deepSeekOrder: record.deepSeekOrder } : {}),
       fetchedAt: record?.fetchedAt ?? 0,
       resetsAtMs: record?.resetsAtMs ?? [],
@@ -1227,7 +1262,10 @@ export async function readOpenCodeGoAccountUsage(
   return readProviderAccountUsage({ ...request, agent }, reason);
 }
 
-export async function readZhipuCodingPlanAccountUsage(request: ProviderAccountUsageRequest): Promise<ProviderAccountUsageResult> {
+export async function readZhipuCodingPlanAccountUsage(
+  request: ProviderAccountUsageRequest,
+  reason?: 'after-limit',
+): Promise<ProviderAccountUsageResult> {
   const provider = providerReader(request.providerId);
   if (provider?.auth.method !== 'apiKey') return { status: 'unsupported' };
   const agents = request.agent ? [request.agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
@@ -1236,7 +1274,7 @@ export async function readZhipuCodingPlanAccountUsage(request: ProviderAccountUs
     if (!isZhipuCodingPlanRoute(provider.routing[agent])) continue;
     matchingRoute = true;
     if (resolveProviderAccountUsage(request.providerId, agent)?.integrationId === 'zhipu-coding-plan-quota-v1') {
-      return readProviderAccountUsage({ ...request, agent });
+      return readProviderAccountUsage({ ...request, agent }, reason);
     }
   }
   return matchingRoute ? { status: 'unavailable', error: 'no-credentials' } : { status: 'unsupported' };
