@@ -174,6 +174,12 @@ struct WidgetSnapshot: Decodable {
     return opaque ? nil : overview
   }
 
+  func detailed(_ row: WidgetSource) -> WidgetSource {
+    guard row.detail == nil, (row.children ?? []).isEmpty, let id = row.sourceId,
+          let account = sources.first(where: { $0.id == id }), account.detail != nil else { return row }
+    return account
+  }
+
   func key(for row: WidgetSource) -> AccountKey {
     guard (row.children ?? []).isEmpty, let id = row.sourceId,
           let account = sources.first(where: { $0.id == id }) else { return AccountKey(source: row) }
@@ -238,7 +244,8 @@ enum WidgetState: Decodable {
       snapshot.sources = overview
       return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), 0)
     }
-    snapshot.sources = first + shown.filter { !pinnedIDs.contains($0.id) }
+    let rows = first + shown.filter { !pinnedIDs.contains($0.id) }
+    snapshot.sources = rows.count == 1 ? rows.map { snapshot.detailed($0) } : rows
     return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), first.count)
   }
 
@@ -284,14 +291,17 @@ struct AccountKey {
   }
 
   func matches(in sources: [WidgetSource], accounts: [WidgetSource]) -> [(top: WidgetSource, node: WidgetSource)] {
-    let knownAccount = accounts.contains(where: identifies)
-    let passes: [(WidgetSource) -> Bool] = [
-      { identifies($0) || (knownAccount && $0.sourceId == id) },
-      { ($0.children ?? []).isEmpty && resembles($0) },
-      resembles,
-    ]
-    for pass in passes {
-      let found = sources.flatMap { top in top.nodes(where: pass).map { (top: top, node: $0) } }
+    func occurrences(_ matches: (WidgetSource) -> Bool) -> [(top: WidgetSource, node: WidgetSource)] {
+      sources.flatMap { top in top.nodes(where: matches).map { (top: top, node: $0) } }
+    }
+    let direct = occurrences(identifies)
+    if !direct.isEmpty { return direct }
+    if let account = accounts.first(where: identifies) ?? accounts.first(where: resembles) {
+      let routed = occurrences { ($0.sourceId ?? $0.id) == account.id }
+      if !routed.isEmpty { return routed }
+    }
+    for pass in [{ ($0.children ?? []).isEmpty && resembles($0) }, resembles] as [(WidgetSource) -> Bool] {
+      let found = occurrences(pass)
       if !found.isEmpty { return found }
     }
     return []

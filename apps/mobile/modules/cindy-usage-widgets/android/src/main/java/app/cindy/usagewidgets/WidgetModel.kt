@@ -137,6 +137,11 @@ class WidgetSnapshot(private val json: JSONObject, sources: List<WidgetSource>? 
 
   fun pickerSources(): List<WidgetSource> = groupedSources() ?: sources
 
+  fun detailed(row: WidgetSource): WidgetSource {
+    if (row.detail != null || row.children.isNotEmpty()) return row
+    return sources.firstOrNull { it.id == row.sourceId && it.detail != null } ?: row
+  }
+
   fun withSources(sources: List<WidgetSource>) = WidgetSnapshot(json, sources)
 }
 
@@ -154,15 +159,13 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
     }
 
     private fun matches(key: AccountKey, sources: List<WidgetSource>, accounts: List<WidgetSource>): List<Pair<WidgetSource, WidgetSource>> {
-      val knownAccount = accounts.any { it.id == key.id }
-      val passes = listOf<(WidgetSource) -> Boolean>(
-        { it.id == key.id || (knownAccount && it.sourceId == key.id) },
-        { it.children.isEmpty() && it.logo == key.logo && it.name == key.name },
-        { it.logo == key.logo && it.name == key.name },
-      )
-      for (pass in passes) {
-        val found = sources.flatMap { top -> top.nodes(pass).map { top to it } }
-        if (found.isNotEmpty()) return found
+      fun occurrences(matches: (WidgetSource) -> Boolean) = sources.flatMap { top -> top.nodes(matches).map { top to it } }
+      val resembles = { source: WidgetSource -> source.logo == key.logo && source.name == key.name }
+      occurrences { it.id == key.id }.takeIf { it.isNotEmpty() }?.let { return it }
+      val account = accounts.firstOrNull { it.id == key.id } ?: accounts.firstOrNull(resembles)
+      if (account != null) occurrences { (it.sourceId ?: it.id) == account.id }.takeIf { it.isNotEmpty() }?.let { return it }
+      for (pass in listOf<(WidgetSource) -> Boolean>({ it.children.isEmpty() && resembles(it) }, resembles)) {
+        occurrences(pass).takeIf { it.isNotEmpty() }?.let { return it }
       }
       return emptyList()
     }
@@ -211,7 +214,7 @@ sealed class WidgetState {
     val firstIds = first.map { it.id }.toSet()
     val shown = first + sources.filter { it.id !in hiddenIds && it.id !in firstIds }
     if ((first.isEmpty() && hiddenIds.isEmpty()) || shown.isEmpty()) return overviewState
-    return Snapshot(receivedAtMs, deviceName, snapshot.withSources(shown)) to first.size
+    return Snapshot(receivedAtMs, deviceName, snapshot.withSources(if (shown.size == 1) shown.map(snapshot::detailed) else shown)) to first.size
   }
 
   companion object {
