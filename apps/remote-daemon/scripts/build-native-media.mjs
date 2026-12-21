@@ -64,6 +64,24 @@ export function macH264CaptureClangArgs(arch, macSrc, macDest, env = process.env
   ];
 }
 
+export function macViewerDisplayClangArgs(arch, src, dest, env = process.env) {
+  const { clangTarget } = macNativeMediaTargets(arch, env);
+  return [
+    'clang',
+    ...clangTarget,
+    src,
+    '-fobjc-arc',
+    '-fblocks',
+    '-O2',
+    '-framework',
+    'Foundation',
+    '-framework',
+    'CoreGraphics',
+    '-o',
+    dest,
+  ];
+}
+
 export function resolveCargoExecutable(
   platform = process.platform,
   homeDir = os.homedir(),
@@ -218,6 +236,15 @@ function main() {
       { stdio: 'inherit' },
     );
     fs.chmodSync(macDest, 0o755);
+
+    const viewerDisplaySrc = path.join(desktopNativeDir, 'macos-viewer-display.m');
+    const viewerDisplayDest = path.join(outNativeDir, 'cindy-viewer-display');
+    execFileSync(
+      'xcrun',
+      macViewerDisplayClangArgs(arch, viewerDisplaySrc, viewerDisplayDest),
+      { stdio: 'inherit' },
+    );
+    fs.chmodSync(viewerDisplayDest, 0o755);
 
     execFileSync('xcrun', ['swiftc', ...swiftTarget, path.join(root, 'native-macos/RemoteDesktopMenu.swift'),
       '-o', path.join(outNativeDir, 'cindy-remote-desktop-menu')], { stdio: 'inherit' });

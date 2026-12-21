@@ -1719,11 +1719,12 @@ export class RemoteDesktopController {
           if (
             request.op === 'restoreViewerDisplay' &&
             !(await this.deps.capabilities()).displays.some(
-              (item) => item.id === active.sourceDisplayId,
+              (item) => item.id === display.id,
             )
           )
             throw new Error('DESKTOP_DISPLAY_MISSING');
           if (request.op === 'restoreViewerDisplay') {
+            active.sourceDisplayId = display.id;
             this.viewerDisplay = null;
             const original = this.originalResolution;
             if (original) {

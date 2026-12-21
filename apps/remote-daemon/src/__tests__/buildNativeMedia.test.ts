@@ -5,6 +5,7 @@ import {
   buildNativeMediaCargoPlan,
   macH264CaptureClangArgs,
   macNativeMediaTargets,
+  macViewerDisplayClangArgs,
   resolveCargoExecutable,
   resolveNativeMediaCargoTarget,
 } from '../../scripts/build-native-media.mjs';
@@ -36,6 +37,13 @@ describe('build-native-media cargo targeting', () => {
     expect(overrideArgs.slice(0, 5)).toEqual([
       'clang', '-arch', 'x86_64', '-mmacosx-version-min=13.3', '/src/capture.m',
     ]);
+
+    const viewerArgs = macViewerDisplayClangArgs('arm64', '/src/viewer.m', '/out/viewer', {});
+    expect(viewerArgs.slice(0, 5)).toEqual([
+      'clang', '-arch', 'arm64', '-mmacosx-version-min=12.0', '/src/viewer.m',
+    ]);
+    expect(viewerArgs).toContain('CoreGraphics');
+    expect(viewerArgs.slice(-2)).toEqual(['-o', '/out/viewer']);
   });
 
   it('isolates Darwin releases by target and bundle while sharing the desktop version', () => {

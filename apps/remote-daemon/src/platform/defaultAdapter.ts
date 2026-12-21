@@ -1,4 +1,12 @@
 import { dropCoordinates, resolveDropFolder } from '../../../desktop/src/main/remote-desktop/desktopDropTargetCore.js';
+import {
+  MacDisplayModesManager,
+  waitForMacDisplaySize,
+} from '../../../desktop/src/main/remote-desktop/macDisplayModesCore.js';
+import {
+  createMacViewerDisplayCore,
+  probeMacViewerDisplayBinary,
+} from '../../../desktop/src/main/remote-desktop/macViewerDisplayCore.js';
 import { resolveExplorerView } from '../../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
 import {
   WindowsDisplayModesManager,
@@ -71,6 +79,52 @@ export function resolveMacOsH264CaptureBinary(): string | null {
     if (fs.existsSync(candidate)) return candidate;
   }
   return null;
+}
+
+export function resolveMacViewerDisplayBinary(): string | null {
+  if (process.platform !== 'darwin') return null;
+  const envPath = process.env.CINDY_MACOS_VIEWER_DISPLAY_BIN?.trim();
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  const bundledPath = resolveBundledNativePath('cindy-viewer-display');
+  if (bundledPath) return fs.existsSync(bundledPath) ? bundledPath : null;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, '../../dist/native/cindy-viewer-display'),
+    path.resolve(here, '../native/cindy-viewer-display'),
+    path.resolve(here, '../tools/remote-desktop/cindy-viewer-display'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function probeNativeMediaSystemAudio(mediaBinaryPath: string | null): Promise<boolean> {
+  if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
+  try {
+    const { stdout } = await execFileAsync(mediaBinaryPath, ['--version'], {
+      timeout: 3000,
+      maxBuffer: 16 * 1024,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(stdout) as { features?: unknown };
+    return Array.isArray(parsed?.features) && parsed.features.includes('systemAudio');
+  } catch {
+    return false;
+  }
+}
+
+async function probeMacCaptureSystemAudio(captureBinaryPath: string | null): Promise<boolean> {
+  if (!captureBinaryPath || !fs.existsSync(captureBinaryPath)) return false;
+  try {
+    await execFileAsync(captureBinaryPath, ['--supports-audio'], {
+      timeout: 3000,
+      maxBuffer: 1024,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function resolveNativePlatformCaptureBinary(
@@ -185,6 +239,9 @@ export function buildMacOsH264CaptureArgs(
   if (context?.cursorOverlay) {
     args.push('--cursor-overlay');
   }
+  if (settings?.audio === true && context?.systemAudio === true) {
+    args.push('--audio');
+  }
   if (typeof context?.postUnlockDelayMs === 'number' && context.postUnlockDelayMs > 0) {
     args.push('--post-unlock-delay-ms', String(Math.round(context.postUnlockDelayMs)));
   }
@@ -201,6 +258,7 @@ export interface DefaultPlatformAdapterOptions {
   logsDir?: string;
   mediaBinaryPath?: string;
   macCaptureBinaryPath?: string;
+  macViewerDisplayBinaryPath?: string;
   linuxCaptureBinaryPath?: string;
   linuxGnomeCaptureBinaryPath?: string;
   probeDisplaysOverride?: () => Promise<
@@ -305,6 +363,49 @@ export function createDefaultPlatformAdapter(
   });
 
   const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
+  const listPublicDisplays = async () =>
+    (await resolveDisplays()).map(({ id, name, width, height }) => ({
+      id,
+      name,
+      width,
+      height,
+    }));
+  const macModes =
+    platform === 'darwin' && !options.onInput
+      ? new MacDisplayModesManager(() => nativeInput.getBinaryPath())
+      : null;
+  const resolveMacViewerDisplay = () =>
+    options.macViewerDisplayBinaryPath ?? resolveMacViewerDisplayBinary();
+  let verifiedMacViewerDisplay: Promise<string | null> | undefined;
+  const resolveVerifiedMacViewerDisplay = (): Promise<string | null> => {
+    if (verifiedMacViewerDisplay) return verifiedMacViewerDisplay;
+    verifiedMacViewerDisplay = (async () => {
+      const binary = resolveMacViewerDisplay();
+      if (!binary || !fs.existsSync(binary)) return null;
+      return (await probeMacViewerDisplayBinary(binary)) ? binary : null;
+    })().then((result) => {
+      if (!result) verifiedMacViewerDisplay = undefined;
+      return result;
+    });
+    return verifiedMacViewerDisplay;
+  };
+  let verifiedSystemAudio: Promise<boolean> | undefined;
+  const resolveSystemAudioAvailable = (): Promise<boolean> => {
+    if (verifiedSystemAudio) return verifiedSystemAudio;
+    verifiedSystemAudio = (async () => {
+      if (platform !== 'darwin' && platform !== 'win32') return false;
+      const mediaReady = await probeNativeMediaSystemAudio(mediaBinaryPath);
+      if (!mediaReady) return false;
+      if (platform === 'darwin') {
+        return probeMacCaptureSystemAudio(resolveMacCapture());
+      }
+      return true;
+    })().then((available) => {
+      if (!available) verifiedSystemAudio = undefined;
+      return available;
+    });
+    return verifiedSystemAudio;
+  };
   const windowsModes =
     platform === 'win32' && !options.onInput
       ? new WindowsDisplayModesManager(() => nativeInput.getBinaryPath())
@@ -315,6 +416,43 @@ export function createDefaultPlatformAdapter(
   };
   return {
     platform,
+    ...(platform === 'darwin' || platform === 'win32'
+      ? {
+          systemAudioAvailable: () => resolveSystemAudioAvailable(),
+        }
+      : {}),
+    ...(macModes
+      ? {
+          displayModesAvailable: () => macModes.available(),
+          displayModes: (displayId: string) => macModes.read(displayId),
+          displayPresent: async (displayId: string) =>
+            (await resolveDisplays()).some((item) => item.id === displayId),
+          setDisplayMode: async (displayId, modeId, beforeChange, expected) => {
+            await macModes.set(displayId, modeId, beforeChange);
+            if (expected) {
+              await waitForMacDisplaySize(listPublicDisplays, displayId, expected, beforeChange, {
+                requirePresent: true,
+              });
+            }
+          },
+          restoreDisplayMode: async (displayId, modeId, beforeChange, expected) => {
+            await macModes.set(displayId, modeId, beforeChange, { restoringOriginal: true });
+            await waitForMacDisplaySize(listPublicDisplays, displayId, expected, beforeChange);
+          },
+          viewerDisplayAvailable: async () => Boolean(await resolveVerifiedMacViewerDisplay()),
+          createViewerDisplay: async (sourceDisplayId, isCurrent, onFailure) => {
+            const executable = await resolveVerifiedMacViewerDisplay();
+            if (!executable) throw new Error('DESKTOP_VIEWER_DISPLAY_UNAVAILABLE');
+            return createMacViewerDisplayCore({
+              executable,
+              sourceDisplayId,
+              listDisplays: listPublicDisplays,
+              isCurrent,
+              onFailure,
+            });
+          },
+        }
+      : {}),
     ...(windowsModes
       ? {
           displayModesAvailable: () => windowsModes.available(),
