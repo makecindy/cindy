@@ -78,7 +78,10 @@ import { createCollaborationPortableSettings } from '../../../desktop/src/main/m
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import { answerSetupWindow, dispatchSetupApply, installSetupHostApply, installSetupWindow, invokeSetupWindow } from '../../../desktop/src/main/setup-migration/setupWindowCore.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
-import { createSetupHostExecution, hostSetupExecutionSources } from './setup-host-execution.js';
+import { createSetupHostExecution, hostSetupExecutionSources, type SetupHostTransferPorts } from './setup-host-execution.js';
+import { evaluateGhostInstallConsent } from '../../../desktop/src/shared/ghostInstallConsent.js';
+import { setupGhostFacts } from '../agent/wave4/setupPluginsCore.js';
+import type { GhostManifest, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { SetupSkillNetwork } from '../agent/wave4/setupSkillInstallCore.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
@@ -1855,8 +1858,106 @@ test('setup a refusal while fetching an allowed Skill does not reuse the old app
 });
 
 
+const SYNTHETIC_MANIFEST = { schemaVersion: 3, minCindyVersion: '0.1.61', id: 'synthetic-tool', name: 'Synthetic tool',
+  kind: 'chip', version: '1.0.0', entry: 'main.js',
+  tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }] } as unknown as GhostManifest;
+const SYNTHETIC_PLUGIN = { ghostId: 'synthetic-tool', pluginId: 'plg_synthetic', releaseId: 'rel_synthetic', key: 'plugin:_root:synthetic-tool' };
+const SYNTHETIC_HOST = { id: 'box', displayName: 'Box', hostname: 'box.example.invalid', port: 22, user: 'dev', hostKey: 'SHA256:' + 'A'.repeat(43) };
+const TRANSFER_KEYS = ['skill:notes', SYNTHETIC_PLUGIN.key, 'secrets', 'ssh:box'];
+const syntheticCatalog = () => ({ pluginId: SYNTHETIC_PLUGIN.pluginId, releaseId: SYNTHETIC_PLUGIN.releaseId, version: '1.0.0',
+  consent: evaluateGhostInstallConsent(null, SYNTHETIC_MANIFEST) });
+
+function transferSnapshot(settings: { id: string; values: Record<string, unknown> }[] = []) {
+  return snapshot({
+    skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
+    plugins: [{ name: 'Synthetic tool', ghostId: SYNTHETIC_PLUGIN.ghostId, version: '1.0.0', namespace: null,
+      pluginId: SYNTHETIC_PLUGIN.pluginId, source: 'market', marketName: null, enabled: true, setupReady: null }],
+    hints: { builtinKeys: ['brave'], imChannels: [], sshHostCount: 1 }, sshHosts: [SYNTHETIC_HOST], settings, transfer: 2,
+  });
+}
+
+function hostTransfer(keyFile: string) {
+  type Config = { id: string; hostname: string; port: number; user: string; identityFile: string; managedByCindy: boolean };
+  const state = {
+    manifest: SYNTHETIC_MANIFEST, ghosts: [] as InstalledGhost[], installs: 0, builtin: new Map<string, string>(), hosts: [] as { config: Config }[],
+    trust: new Map<string, string>(), keys: 0, connects: 0, writes: [] as string[],
+    beforeWrite: async (_step: string) => {},
+  };
+  const write = async (step: string, check: () => void) => {
+    check();
+    await state.beforeWrite(step);
+    check();
+    state.writes.push(step);
+  };
+  const ports: SetupHostTransferPorts = {
+    plugins: {
+      sourceNames: async () => [],
+      addSource: async () => assert.fail('No market source is needed'),
+      detail: async () => ({ releaseId: SYNTHETIC_PLUGIN.releaseId, manifest: state.manifest }),
+      release: async () => ({ releaseId: SYNTHETIC_PLUGIN.releaseId, version: '1.0.0', manifest: state.manifest }),
+      visible: async ids => ids.filter(id => id === SYNTHETIC_PLUGIN.pluginId),
+      async install(id, selection, prompt, check) {
+        assert.deepEqual([id, selection.expectedReleaseId], [SYNTHETIC_PLUGIN.pluginId, SYNTHETIC_PLUGIN.releaseId]);
+        const allowed = await prompt({ initiator: 'user', origin: 'market', facts: evaluateGhostInstallConsent(null, state.manifest)! });
+        if (!allowed) throw Object.assign(new Error('Install declined'), { code: 'CONSENT_DECLINED' });
+        await write('plugin', check);
+        state.installs++;
+        const ghost = { manifest: state.manifest, namespace: null, enabled: true, builtin: false, instanceKey: SYNTHETIC_MANIFEST.id,
+          approval: { state: 'approved', revision: 1 }, publishingSource: { kind: 'public-market', pluginId: SYNTHETIC_PLUGIN.pluginId } } as unknown as InstalledGhost;
+        state.ghosts.push(ghost);
+        return { ghost };
+      },
+      roster: () => state.ghosts,
+      setEnabled: async () => assert.fail('The plugin keeps its source state'),
+      setupMissing: () => null,
+    },
+    secrets: {
+      provider: { create: async () => assert.fail('No provider is selected') },
+      mcp: { create: async () => assert.fail('No MCP server is selected'), storeToken: () => assert.fail(), refresh: async () => {} },
+      builtin: {
+        has: id => state.builtin.has(id),
+        store(id, value, admit) {
+          admit();
+          state.writes.push('builtin');
+          state.builtin.set(id, value);
+        },
+      },
+      plugins: { roster: () => state.ghosts, saved: () => false, store: () => assert.fail(), changed() {} },
+      providerIds: async () => [], mcpIds: async () => [],
+    },
+    ssh: {
+      hydrate: async () => {},
+      hosts: () => state.hosts,
+      trust: {
+        get: async key => state.trust.get(key) ?? null,
+        async pin(key, fingerprint, expected) {
+          if ((state.trust.get(key) ?? null) !== expected) return false;
+          state.trust.set(key, fingerprint);
+          return true;
+        },
+      },
+      async mutate(change, raw, check) {
+        await write('ssh-' + change, check);
+        if (change === 'remove') state.hosts = state.hosts.filter(item => item.config.id !== raw.id);
+        else state.hosts.push({ config: { id: String(raw.id), hostname: String(raw.hostname), port: Number(raw.port), user: String(raw.user),
+          identityFile: String(raw.identityFile), managedByCindy: true } });
+      },
+      async connect() {
+        state.connects++;
+      },
+      async disconnect() {},
+      async generateKey(check) {
+        await write('ssh-key', check);
+        state.keys++;
+        return { privateKeyPath: keyFile, publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7 host@test' };
+      },
+    },
+  };
+  return { state, ports };
+}
+
 async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-window' | 'v4-window' | 'v4-host' | 'v5-host' | 'wrong-root' | 'one-key' = 'host',
-  options: { liveOwner?: boolean; market?: true } = {}) {
+  options: { liveOwner?: boolean; market?: true; transfer?: true } = {}) {
   const skillsRoot = path.join(os.homedir(), '.agents', 'skills');
   await fs.rm(path.join(skillsRoot, 'notes'), { recursive: true, force: true });
   t.after(() => fs.rm(path.join(skillsRoot, 'notes'), { recursive: true, force: true }));
@@ -1871,7 +1972,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     onPack: async (_name: string) => {}, onInstalled: (_count: number) => {}, onDesktop: (_count: number) => {},
     beforeContinue: async () => {}, continued: 0, prepared: 0, fetched: [] as string[], downloads: 0,
     endSession: () => {}, beforeDownload: async () => {}, desktopInstalls: 0, desktopSettings: 0,
-    sshKeys: 0, sshHosts: [] as string[],
+    sshKeys: 0, sshHosts: [] as string[], consents: 0, consentAnswer: true, desktopPlugins: 0, desktopKeys: [] as string[],
     staleView: undefined as (() => Record<string, unknown>) | undefined,
     checklistDone: (_item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationChecklistItem): boolean | null => null };
   const listCustomizations = async () => {
@@ -1900,6 +2001,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       return { path: options.targetPath, size: archive.size, sha256: archive.sha256, fromCache: false, durationMs: 0, resumedFromBytes: 0 };
     },
   };
+  const remote = hostTransfer(path.join(os.tmpdir(), 'setup-host-key-' + randomUUID()));
   const f = await fixture(t, {
     hostExecution: true,
     services(services) {
@@ -1916,10 +2018,10 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       wiring = services as unknown as SharedWiringServices;
     },
     second(second) {
-      const production = options.market ? createSetupHostExecution(hostSetupExecutionSources(wiring, {
+      const production = options.market || options.transfer ? createSetupHostExecution({ ...hostSetupExecutionSources(wiring, {
         maker: () => wiring.agentGraph?.maker as never, managedRoots: () => [],
         prepare: () => wiring.agentGraph?.ensureSharedGlobalSkills(),
-      }, network)) : second.setupExecution!;
+      }, network), ...(options.transfer ? { transfer: () => remote.ports } : {}) }) : second.setupExecution!;
       if (mode === 'host') second.setupExecution = async (ports, source) => {
         admission = ports.admission;
         try { return await production(ports, source); } finally { stopped.resolve(); }
@@ -1960,7 +2062,8 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       await effects.onConfirm();
       return effects.confirmAnswer;
     },
-    collectSecrets: unused,
+    collectSecrets: async request => ({ providers: [], mcpServers: [], plugins: [],
+      builtinKeys: request.builtinKeys.map(id => ({ id, value: 'synthetic-' + id })) }),
     authorizeSsh: async request => request.hosts.map(host => ({ host, outcome: 'added' as const })),
   });
   f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }], transfer: 2 });
@@ -2027,7 +2130,8 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     const service = desktop.service = createSetupMigrationService({
       platform: 'darwin', now: Date.now, ownerKey: owner, hostClient: true,
       executionRoot: () => f.account, executionWriter: () => fence.assertWriter(),
-      targetGhosts: () => [], catalog: async () => new Map(), marketNames: async () => new Set(),
+      targetGhosts: () => options.transfer ? setupGhostFacts(remote.state.ghosts) : [], marketNames: async () => new Set(),
+      catalog: async () => new Map([[SYNTHETIC_PLUGIN.pluginId, syntheticCatalog()]]),
       localSkills: setupLocalSkillState(() => list()), providerIds: async () => new Set(), mcpIds: async () => new Set(),
       builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: async () => new Set(),
       access: () => ({ remoteControlEnabled: false, keepAwake: false }),
@@ -2055,7 +2159,8 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
         importLocalSkill: setupLocalSkillImporter({ identity, inspect: inspectLocalSkill, changed: () => { effects.onDesktop(++effects.desktop); },
           install: params => importLocalSkill({ userDataDir: () => f.profile,
             getCurrentDataOwnerId: () => identity().dataOwnerId, getCurrentUserId: () => identity().userId }, params) }),
-        createProvider: unused, createMcpServer: unused, hasBuiltinKey: unused, storeBuiltinKey: unused,
+        createProvider: unused, createMcpServer: unused, hasBuiltinKey: () => false,
+        storeBuiltinKey(id) { effects.desktopKeys.push(id); return true; },
         pluginInstanceKey: unused, storePluginSecrets: unused,
         async generateSshKey() {
           effects.sshKeys++;
@@ -2067,8 +2172,13 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
         },
       }),
       apply: {
-        marketNames: unused, addMarketSource: unused, pluginDetail: unused, installPlugin: unused,
-        findGhost: () => null, setPluginEnabled: unused, pluginSetupMissing: unused,
+        marketNames: unused, addMarketSource: unused, pluginSetupMissing: () => null,
+        pluginDetail: async () => ({ releaseId: SYNTHETIC_PLUGIN.releaseId, manifest: SYNTHETIC_MANIFEST }),
+        async installPlugin() {
+          effects.desktopPlugins++;
+          return { instanceKey: SYNTHETIC_MANIFEST.id, enabled: true, version: '1.0.0', pluginId: SYNTHETIC_PLUGIN.pluginId, approval: 'approved:1' };
+        },
+        findGhost: () => null, setPluginEnabled: unused,
         setSkillEnabled: setupSkillEnabledSetter({ acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
           setEnabled: setCindySkillEnabled, changed: () => { effects.onDesktop(++effects.desktop); } }),
         async installSkill(name) {
@@ -2146,14 +2256,18 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
           effects.progress.push(item.phase);
           effects.events.push(item);
         };
+        const consent = async () => {
+          effects.consents++;
+          return effects.consentAnswer;
+        };
         return dispatchSetupApply(event, raw, emit, async continuation => {
           if (continuation) {
             effects.continued++;
             await effects.beforeContinue();
           }
           return await desktop.fence.admit(() =>
-            desktop.service.applyWindowRequest(continuation?.request ?? raw, id, unused, emit, continuation?.token));
-        });
+            desktop.service.applyWindowRequest(continuation?.request ?? raw, id, consent, emit, continuation?.token));
+        }, consent);
       },
     };
   }
@@ -2176,7 +2290,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     await fs.mkdir(path.join(skillsRoot, name), { recursive: true });
     await fs.writeFile(path.join(skillsRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Mine\n---\n${text}\n`);
   }
-  return { ...f, a, window, effects, installed, has, body, userSkill, desktop, skillsRoot, restart: start, next, pair, openSettings, retry,
+  return { ...f, a, window, effects, installed, has, body, userSkill, desktop, skillsRoot, restart: start, next, pair, openSettings, retry, remote,
     async revoked() {
       for (let attempt = 0; attempt < 3000; attempt++) {
         try { admission!(); } catch { return; }
@@ -2674,6 +2788,133 @@ test('setup apply writes a Host-owned settings group on Host with a Skill and fi
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
   const again = await f.a.plan();
   assert.deepEqual([...again.skills, ...again.settings].map(item => item.state), ['present', 'present', 'present']);
+});
+
+test('setup apply runs a mixed plugin, secret, SSH and Skill selection on Host under one source confirmation', async t => {
+  const f = await hostExecution(t, 'host', { transfer: true });
+  f.session.value = transferSnapshot([{ id: 'windowBehavior', values: { limit: 3 } }]);
+  const plan = await f.a.plan();
+  assert.equal(plan.secrets?.state, 'ready');
+  const keys = [...TRANSFER_KEYS, 'settings:windowBehavior'];
+  const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [SYNTHETIC_PLUGIN.key] });
+  assert.deepEqual(answer.results, keys.map(key => ({ key, outcome: 'done' })));
+  const remote = f.remote.state;
+  assert.deepEqual([f.effects.confirms, f.effects.host, f.effects.desktop, f.effects.continued, f.effects.consents], [1, 1, 0, 1, 0]);
+  assert.deepEqual([remote.installs, remote.keys, remote.connects, [...remote.builtin.keys()], remote.hosts.map(item => item.config.id)],
+    [1, 1, 1, ['brave'], ['box']]);
+  assert.deepEqual([f.effects.desktopPlugins, f.effects.sshKeys, f.effects.sshHosts, f.effects.desktopKeys], [0, 0, [], []]);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+test('setup apply keeps transfer items together on Desktop when the Host cannot write them', async t => {
+  const f = await hostExecution(t);
+  f.session.value = transferSnapshot([{ id: 'providerOrder', values: hostOrder }]);
+  const plan = await f.a.plan();
+  const keys = [...TRANSFER_KEYS, 'settings:providerOrder'];
+  const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [SYNTHETIC_PLUGIN.key] });
+  assert.deepEqual(answer.results.map(item => [item.key, item.outcome]).sort(), keys.map(key => [key, 'done']).sort());
+  assert.deepEqual([f.effects.confirms, f.effects.host, f.effects.desktop, f.effects.continued], [1, 0, 1, 1]);
+  assert.deepEqual([f.effects.desktopPlugins, f.effects.sshKeys, f.effects.sshHosts, f.effects.desktopKeys], [1, 1, ['box'], ['brave']]);
+  assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+test('setup apply on Host asks the original window before installing a plugin that was not approved', async t => {
+  for (const allowed of [true, false]) {
+    await t.test(allowed ? 'allowed' : 'declined', async t => {
+      const f = await hostExecution(t, 'host', { transfer: true });
+      f.effects.consentAnswer = allowed;
+      f.session.value = transferSnapshot();
+      const plan = await f.a.plan();
+      const answer = await f.a.apply({ planId: plan.planId, keys: [SYNTHETIC_PLUGIN.key], approvedPluginKeys: [] });
+      assert.equal(answer.results[0]?.key, SYNTHETIC_PLUGIN.key);
+      assert.equal(answer.results[0]?.outcome, allowed ? 'done' : 'failed');
+      assert.deepEqual([f.effects.consents, f.remote.state.installs, f.effects.desktopPlugins], [1, allowed ? 1 : 0, 0]);
+      assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+    });
+  }
+});
+
+test('setup apply on Host asks the original window again when the plugin release needs more than the approved preview', async t => {
+  for (const allowed of [true, false]) {
+    await t.test(allowed ? 'allowed' : 'declined', async t => {
+      const f = await hostExecution(t, 'host', { transfer: true });
+      f.effects.consentAnswer = allowed;
+      f.session.value = transferSnapshot();
+      const plan = await f.a.plan();
+      assert.ok(plan.plugins[0]?.consent);
+      f.remote.state.manifest = { ...SYNTHETIC_MANIFEST, network: { hosts: ['api.example.com'] } } as GhostManifest;
+      const answer = await f.a.apply({ planId: plan.planId, keys: [SYNTHETIC_PLUGIN.key], approvedPluginKeys: [SYNTHETIC_PLUGIN.key] });
+      assert.equal(answer.results[0]?.outcome, allowed ? 'done' : 'failed');
+      assert.deepEqual([f.effects.consents, f.remote.state.installs, f.effects.desktopPlugins], [1, allowed ? 1 : 0, 0]);
+    });
+  }
+});
+
+test('setup apply interrupted on Host inside the SSH key effect writes nothing else, never replays and keeps the role', async t => {
+  for (const stop of ['close', 'hold'] as const) {
+    await t.test(stop, async t => {
+      const f = await hostExecution(t, 'host', { transfer: true });
+      f.session.value = transferSnapshot();
+      const remote = f.remote.state;
+      remote.beforeWrite = async step => {
+        if (step !== 'ssh-key') return;
+        remote.beforeWrite = async () => {};
+        if (stop === 'close') {
+          f.a.close();
+          await f.revoked();
+        } else f.hold();
+      };
+      const plan = await f.a.plan();
+      await assert.rejects(f.a.apply({ planId: plan.planId, keys: TRANSFER_KEYS, approvedPluginKeys: [SYNTHETIC_PLUGIN.key] }));
+      await f.stopped();
+      const claimed = f.writer();
+      assert.equal((claimed as { claimed?: boolean }).claimed, true);
+      const ledger = await read(path.join(f.account, 'setup-migration-apply.json'));
+      assert.ok(ledger.current.effects.some((entry: { result: string }) => entry.result === 'pending'));
+      const settled = () => [remote.installs, remote.keys, remote.connects, [...remote.builtin.keys()], remote.hosts.length,
+        f.effects.desktopPlugins, f.effects.sshKeys, f.effects.desktopKeys.length];
+      const before = settled();
+      assert.deepEqual(before, [0, 0, 0, [], 0, 0, 0, 0]);
+      if (stop === 'hold') f.state.held = false;
+      f.restart();
+      for (const id of [2, 3]) await assert.rejects((await f.window(id)).plan());
+      assert.deepEqual(f.writer(), claimed);
+      assert.deepEqual(settled(), before);
+    });
+  }
+});
+
+test('setup apply held on Host after the plugin result returns the role and never repeats the started transfers', async t => {
+  const f = await hostExecution(t, 'host', { transfer: true });
+  f.session.value = transferSnapshot();
+  const remote = f.remote.state;
+  f.effects.onAnswer = async action => {
+    if (action !== 'progress' || remote.installs !== 1) return;
+    f.effects.onAnswer = async () => {};
+    f.hold();
+  };
+  const plan = await f.a.plan();
+  await assert.rejects(f.a.apply({ planId: plan.planId, keys: TRANSFER_KEYS, approvedPluginKeys: [SYNTHETIC_PLUGIN.key] }));
+  await f.stopped();
+  assert.deepEqual([remote.installs, remote.keys, [...remote.builtin.keys()], remote.hosts.length], [1, 1, [], 0]);
+  assert.equal((f.writer() as { claimed?: boolean }).claimed, true);
+  f.state.held = false;
+  f.restart();
+  const fresh = await f.window(2);
+  const again = await fresh.plan();
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  assert.deepEqual([...again.plugins, ...again.sshHosts].map(item => [item.key, item.state]),
+    [[SYNTHETIC_PLUGIN.key, 'present'], ['ssh:box', 'ready']]);
+  assert.equal(again.secrets?.state, 'ready');
+  const rest = ['secrets', 'ssh:box'];
+  const answer = await fresh.apply({ planId: again.planId, keys: rest, approvedPluginKeys: [] });
+  assert.deepEqual(answer.results, rest.map(key => ({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' })));
+  assert.deepEqual([remote.installs, remote.keys, [...remote.builtin.keys()], remote.hosts.length, f.effects.confirms],
+    [1, 1, [], 0, 1]);
+  assert.deepEqual([f.effects.desktopPlugins, f.effects.sshKeys, f.effects.desktopKeys], [0, 0, []]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 4 });
 });
 
 test('setup apply still hands v4 settings and a Skill to a Host that only speaks v4', async t => {

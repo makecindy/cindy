@@ -916,14 +916,15 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     const progress = (item: SetupMigrationProgress) => {
       if (!sender.isDestroyed()) sender.send(SETUP_MIGRATION_IPC.PROGRESS, item);
     };
+    const consent = createWindowGhostInstallConsentPrompt(sender);
     const local = (continuation?: SetupApplyContinuation) => applyFence.admit(() => service.applyWindowRequest(
       continuation?.request ?? raw,
       sender.id,
-      createWindowGhostInstallConsentPrompt(sender),
+      consent,
       progress,
       continuation?.token,
     ));
-    return dispatchSetupApply(event, raw, progress, local);
+    return dispatchSetupApply(event, raw, progress, local, consent);
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.STATE, (event) => {
     assertTrustedAppRendererEvent(event);
