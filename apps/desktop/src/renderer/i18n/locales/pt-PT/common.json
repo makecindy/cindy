@@ -14242,6 +14242,7 @@
         "cancel": "Cancelar",
         "dismissFailed": "Fechar",
         "scheduledToast": "Movimentação agendada para o próximo reinício da Cindy",
+        "restartRefused": "O Cindy não conseguiu reiniciar desta vez. A mudança continua agendada. Tente reiniciar novamente mais tarde",
         "cancelledToast": "Movimentação cancelada",
         "previewTitle": "Pronto para mover o espaço de trabalho",
         "previewSummary": "Tamanho dos ficheiros: {{size}}",
@@ -18088,7 +18089,10 @@
         "customTitle": "Antes de utilizar este modelo",
         "customHint": "É necessário fazer um pedido antes de utilizar. Clique para ver os detalhes.",
         "provider": "Fornecedor: {{provider}}",
-        "destination": "Abre {{domain}}"
+        "destination": "Abre {{domain}}",
+        "pluginPreparation": "Assim que o acesso for confirmado, a Cindy prepara o plugin necessário. Na primeira utilização, poderá ser preciso descarregar uma ferramenta e iniciar sessão.",
+        "pluginPreparationMixed": "Assim que o acesso for confirmado, a Cindy prepara o plugin necessário se o utilizares. Na primeira utilização, poderá ser preciso descarregar uma ferramenta e iniciar sessão.",
+        "pluginSettingsLocked": "Obtém acesso antes de configurares o plugin necessário."
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",

@@ -593,7 +593,7 @@ import { createFeishuRegistrationPushDelivery, isDocumentScopedImPushChannel } f
 import { createHostWechatAuthorizationDelivery } from './im/hostWechatAuthorization.js';
 import { assertTrustedOfficialActionSender, openHostOfficialProviderAction } from './im/hostOfficialActionOpen.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
-import { createDesktopRegionalClientCoordinator, isRegionalClientChannel } from './im/regionalClientProduction.js';
+import { createDesktopRegionalClientCoordinator, isRegionalClientCall } from './im/regionalClientProduction.js';
 import { createRegionalClientKeeper } from './im/regionalClientKeeperCore.js';
 import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
 import { isConsentChannel } from './privacyConsentCore.js';
@@ -668,6 +668,10 @@ import {
 } from './host-window-adapters/cloudLoginWindow.desktop.js';
 import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
+import {
+  registerAttachedMaintenancePickerGuard,
+  registerAttachedMaintenanceWriteGuard,
+} from './localDb/maintenanceAttachedGuard.js';
 import {
   createDialogueWorkspaceHandlers,
   checkDialogueDirectoryWritable,
@@ -2403,7 +2407,7 @@ function installHostClientMode(): boolean {
         return invokeHostCloudLoginWindow(event, entry.channel, args, document, (key, body, caller) =>
           ipcProxy.invoke(findHostIpcEntry(key)!, [body], caller));
       }
-      if (isRegionalClientChannel(entry.channel)) {
+      if (isRegionalClientCall(entry.channel, args)) {
         return regionalClient.invokeWindowCall(event, entry.channel, args, document);
       }
       if (isCloudDirectoryRead(entry.channel)) {
@@ -11073,28 +11077,34 @@ const registerIpcHandlers = () => {
         workspaceMigrationHandlers.getStatus(botId),
       );
     });
-    ipcMain.handle('local-db:bots:workspace-migration:choose-target', (event, botId, useDefault) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('choose-target', () =>
-        workspaceMigrationHandlers.chooseTarget(botId, useDefault),
-      );
+    registerAttachedMaintenancePickerGuard(ipcMain, {
+      hostAttached: hostClientMode,
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      handlers: {
+        chooseWorkspaceMigrationTarget: (botId, useDefault) =>
+          invokeWorkspaceMigrationIpc('choose-target', () =>
+            workspaceMigrationHandlers.chooseTarget(botId as string, useDefault as boolean | undefined),
+          ),
+      },
     });
-    ipcMain.handle('local-db:bots:workspace-migration:schedule', (event, input) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('schedule', () =>
-        workspaceMigrationHandlers.schedule(input),
-      );
+    registerAttachedMaintenanceWriteGuard(ipcMain, {
+      hostAttached: hostClientMode,
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      handlers: {
+        scheduleWorkspaceMigration: (input) =>
+          invokeWorkspaceMigrationIpc('schedule', () =>
+            workspaceMigrationHandlers.schedule(input as Parameters<typeof workspaceMigrationHandlers.schedule>[0]),
+          ),
+        restartWorkspaceMigration: (botId) =>
+          invokeWorkspaceMigrationIpc('restart', () =>
+            workspaceMigrationHandlers.restartForPending(botId as string),
+          ),
+      },
     });
     ipcMain.handle('local-db:bots:workspace-migration:cancel', (event, botId) => {
       assertTrustedAppRendererEvent(event);
       return invokeWorkspaceMigrationIpc('cancel', () =>
         workspaceMigrationHandlers.cancel(botId),
-      );
-    });
-    ipcMain.handle('local-db:bots:workspace-migration:restart', (event, botId) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('restart', () =>
-        workspaceMigrationHandlers.restartForPending(botId),
       );
     });
     if (migrationDelegation) registerWorkspaceMigrationWindow(ipcMain,

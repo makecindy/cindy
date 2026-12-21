@@ -67,6 +67,15 @@ describe('orcaSessionIdentity', () => {
     expect(isOrcaWorkerSession({ orcaRole: 'worker' })).toBe(true);
     expect(isOrcaWorkerSession({ orcaRole: 'lead' })).toBe(false);
     expect(isOrcaWorkerSession({})).toBe(false);
+    expect(isTaskListSession({
+      orcaRemoteLead: {
+        leadDeviceId: 'm1',
+        leadDeviceName: 'M1',
+        leadSessionId: 'lead-1',
+        leadTitle: 'Lead',
+        workerLabel: 'developer',
+      },
+    })).toBe(false);
   });
 
   it('keeps Orca display titles cosmetic only', () => {

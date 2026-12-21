@@ -310,7 +310,7 @@ function marketInstallProgressWriter(response, stream, owner) {
 export function createHostServer(input) {
   const deps = { ...input, webAuth: input.webAuth ?? createWebAuth() };
   const readNativeWindowKey = () => (typeof deps.nativeWindowPublicKey === 'function'
-    ? deps.nativeWindowPublicKey() : deps.nativeWindowPublicKey);
+    ? deps.nativeWindowPublicKey() : deps.nativeWindowPublicKey) ?? deps.resolveNativeWindowPublicKey?.();
   const service = input.service ?? createHostService(deps);
   let shimBuild;
   let stopping = false;
@@ -328,6 +328,9 @@ export function createHostServer(input) {
   const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
   const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => deps.releaseAuthCaller?.(caller));
+  const unsubscribeWindowKey = deps.onNativeWindowKeyChange?.(() => {
+    for (const stream of documentStreams.values()) stream.checkWindowKey?.();
+  });
   const log = deps.serverLog ?? createLogger('host-server');
   const signOutStep = (step, run) => {
     const warn = (error) => {
@@ -784,11 +787,12 @@ export function createHostServer(input) {
           response.once('close', onClose);
           if (request.aborted || response.destroyed || response.closed) controller.abort();
           const replyCleanup = [];
+          const replyOutcome = { delivered: false };
           const confirming = deps.ipcRoute.deletionReplies && nativeDocument() && documentStream &&
             channel === 'auth:account-deletion:confirm';
           const excludeSelf = () => { finishOwnerRequest?.(); finishOwnerRequest = undefined; };
           const cleanup = () => {
-            for (const release of replyCleanup.splice(0)) release();
+            for (const release of replyCleanup.splice(0)) release(replyOutcome);
           };
           const timeout = confirming && setTimeout(() => { controller.abort(); response.destroy(); }, 120_000);
           if (confirming) {
@@ -843,8 +847,12 @@ export function createHostServer(input) {
                 else {
                   response.writeHead(result.status, JSON_HEADERS);
                   response.end(bytes);
+                  replyOutcome.delivered = true;
                 }
-              } else send(response, result.status, result.body);
+              } else {
+                send(response, result.status, result.body);
+                replyOutcome.delivered = result.status >= 200 && result.status < 300 && result.body?.ok === true;
+              }
             }
           } finally {
             if (confirming) {
@@ -1064,12 +1072,16 @@ export function createHostServer(input) {
               registeredDocuments.clear();
               controller.abort();
             },
+            checkWindowKey() {
+              if (key && key !== readNativeWindowKey()) windows.abort();
+            },
             connected() {
               return !controller.signal.aborted && documentStreams.get(streamId) === stream && nativeDocument()
                 && !response.destroyed && !response.writableEnded && !stopping && !ownerPaused && !logoutFlight
                 && ingressOwnerDrain === ownerDrainGeneration;
             },
             current(stamp) {
+              stream.checkWindowKey();
               const active = deps.readSessionOwnerStamp?.();
               if (active?.dataOwnerId !== requestedOwner || active.ownerGeneration !== requestedGeneration) {
                 windows.abort();
@@ -1349,7 +1361,10 @@ export function createHostServer(input) {
     ownerPaused = false;
     authDrain = undefined;
   };
-  server.once('close', () => unsubscribeSessions?.());
+  server.once('close', () => {
+    unsubscribeSessions?.();
+    unsubscribeWindowKey?.();
+  });
   return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
 }
 

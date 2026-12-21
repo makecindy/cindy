@@ -6,6 +6,11 @@ import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
 import type { MediaRefCompensationScope } from '../../../desktop/src/main/cindy-media/refCompensationJournal.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import {
+  createHostPluginCindyImages,
+  HOST_CINDY_IMAGE_KINDS,
+  type HostPluginCindyImagePorts,
+} from './pluginCindyImageCore.js';
+import {
   createHostPluginOneshotText,
   type HostPluginOneshotGuard,
   type HostPluginOneshotRequestScope,
@@ -30,6 +35,7 @@ export interface HostPluginCindyRequestPorts {
   compensationScope(ownerKey: string): MediaRefCompensationScope;
   sniff(buffer: Uint8Array): string | null;
   oneshot?: HostPluginOneshotTextPorts;
+  images?: HostPluginCindyImagePorts & { sessionIdFor(ghostId: string, callId: string): string | undefined };
   search?: HostPluginCindySearchPorts & { pendingCallSignal(ghostId: string, callId: string): AbortSignal | null };
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -68,6 +74,9 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
     };
     return { refused, ...(call?.signal ? { signal: call.signal } : {}) };
   };
+  const images = ports.images
+    ? createHostPluginCindyImages(ports.images, { owner: () => ports.owner(), call: () => calls.getStore() })
+    : null;
   const search = ports.search
     ? createHostPluginCindySearch(ports.search, {
       owner: () => ports.owner()?.key ?? null,
@@ -81,6 +90,7 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
   const kinds = new Set([
     ...HOST_CINDY_REQUEST_KINDS,
     ...(ports.oneshot ? ['oneshot_text'] : []),
+    ...(images ? HOST_CINDY_IMAGE_KINDS : []),
     ...(search ? HOST_CINDY_SEARCH_KINDS : []),
   ]);
   const slot = new GhostCindySlot({
@@ -123,6 +133,7 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
       return ledger.removeGhostDepositRef({ hash, ghostId }, owner.db);
     },
     ...(ports.oneshot ? createHostPluginOneshotText(ports.oneshot, id => ports.getGhost(id), captureOneshotGuard) : {}),
+    ...(images ? images.deps : {}),
     ...(search ? search.deps : {}),
     ...(ports.log ? { log: ports.log } : {}),
   });
@@ -130,9 +141,17 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
   return {
     handles: payload => kinds.has(String((payload as { kind?: unknown } | null)?.kind)),
     handle: (id, payload, isLive, signal) => {
-      const callId = (payload as { callId?: unknown } | null)?.callId;
-      return calls.run({ isLive, ...(signal ? { signal } : {}), ghostId: id, ...(typeof callId === 'string' ? { callId } : {}) },
-        () => slot.handleModelRequest(id, payload));
+      const request = payload as { kind?: unknown; callId?: unknown } | null;
+      const callId = typeof request?.callId === 'string' ? request.callId : undefined;
+      return calls.run({ isLive, ...(signal ? { signal } : {}), ghostId: id, ...(callId !== undefined ? { callId } : {}) }, async () => {
+        if (!images || !ports.images || typeof request?.kind !== 'string' || !HOST_CINDY_IMAGE_KINDS.has(request.kind)) {
+          return slot.handleModelRequest(id, payload);
+        }
+        const refused = await images.gate(ports.getGhost(id), payload);
+        if (refused) return refused;
+        const sessionId = callId !== undefined ? ports.images.sessionIdFor(id, callId) : undefined;
+        return slot.handleModelRequest(id, payload, sessionId);
+      });
     },
   };
 }

@@ -2947,6 +2947,35 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(sends(client)).toHaveLength(0);
   });
 
+  it.each([false, true])('rechecks user close before a directory change releases a shared handshake (close=%s)', async close => {
+    const client = transport.clients[0];
+    const legacy = new transport.Client();
+    legacy.status = 'connecting';
+    legacy.waitUntilOnline.mockImplementation(() => new Promise<never>(() => {}));
+    client.separate = legacy;
+    client.scopedPeers.add('host');
+    client.openLink.mockResolvedValue(accepted());
+    let requests!: Promise<unknown>[];
+    await act(async () => {
+      requests = [context.openLink('host'), context.openLink('host')].map(request => request.catch(error => error));
+    });
+    expect(legacy.waitUntilOnline).toHaveBeenCalledOnce();
+    expect(client.openLink).not.toHaveBeenCalled();
+    await act(async () => {
+      client.scopedPeers.delete('host');
+      for (const listener of agentNetDirectoryListeners) listener();
+      if (close) context.closeLink('host');
+    });
+    const results = await Promise.all(requests);
+    if (close) {
+      expect(results).toMatchObject([{ code: 'LINK_NOT_OPEN' }, { code: 'LINK_NOT_OPEN' }]);
+      expect(client.openLink).not.toHaveBeenCalled();
+    } else {
+      expect(results).toEqual([accepted(), accepted()]);
+      expect(client.openLink).toHaveBeenCalledOnce();
+    }
+  });
+
   it('does not send a link-open if the user closes during connection readiness after redial', async () => {
     const { client, result } = await startDropped(() => context.openLink('host'));
     client.openLink.mockClear();

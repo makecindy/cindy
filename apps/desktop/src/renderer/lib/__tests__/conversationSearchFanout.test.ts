@@ -132,6 +132,26 @@ it.each(['indexed', 'offline', 'legacy'] as const)('finds archived Worker histor
   if (mode === 'legacy') expect(invokeRemote).toHaveBeenCalledWith('dev-a', 'local-db:sessions:list', expect.any(Array));
 });
 
+it.each(['offline', 'legacy'] as const)('preserves original title offsets in %s search', async mode => {
+  const sessions = [
+    session({ id: 'release', title: '📌 发布 🚀' }),
+    session({ id: 'unrelated', title: '🙂 周报 🪀' }),
+    session({ id: 'city', title: 'İstanbul' }),
+  ];
+  const invokeRemote = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'local-db:conversations:search') throw new Error('CHANNEL_NOT_ALLOWED');
+    return sessions;
+  });
+  for (const [query, id, indices] of [['🚀', 'release', [6, 7]], ['bul', 'city', [5, 6, 7]]] as const) {
+    const page = await searchConversationsAcrossOrigins({ query }, {
+      origins: [{ kind: 'remote', deviceId: 'dev-a', deviceName: 'Studio', connected: mode === 'legacy', sessionIds: null }],
+      searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => mode === 'offline' ? sessions : [],
+    });
+    expect(page.results.map(item => [item.session.id, item.titleMatchIndices])).toEqual([[id, indices]]);
+  }
+  expect(invokeRemote).toHaveBeenCalledTimes(mode === 'offline' ? 0 : 4);
+});
+
 it('applies pinned project membership before limiting offline mirror results', async () => {
   const cached = [
     session({ id: 'dialogue', title: 'needle', workspaceKind: 'dialogue' }),
