@@ -385,7 +385,10 @@ describe('HybridAsrProvider', () => {
     await hybrid.stop();
   });
 
-  it('does not let an unfinished local prefix erase confirmed cloud text after disconnect', async () => {
+  it.each([
+    { text: '明天' },
+    { text: '明天上午开会', submissionText: '明天' },
+  ])('does not let an unfinished local prefix erase confirmed cloud text after disconnect ($text)', async (partial) => {
     const cloud = new FakeAsrProvider();
     const local = new FakeAsrProvider();
     const hybrid = new HybridAsrProvider({ cloud, local });
@@ -393,7 +396,7 @@ describe('HybridAsrProvider', () => {
     hybrid.onEvent(event => events.push(event));
     await hybrid.start();
     cloud.emit({ type: 'stable', text: '明天八点出发', at: 10 });
-    local.emit({ type: 'partial', text: '明天', at: 20 });
+    local.emit({ type: 'partial', ...partial, at: 20 });
     cloud.emit({ type: 'disconnected', at: 25 });
     await hybrid.flushAudio();
     expect(events.at(-1)).toMatchObject({ type: 'stable', text: '明天八点出发' });

@@ -24,6 +24,19 @@ struct TranscriptSnapshot: Equatable, Sendable {
   var previewTail = ""
   var submission: String { settled + pending }
   var text: String { submission + previewTail }
+
+  func transcriptEvent(sessionId: String) -> [String: Any] {
+    var event: [String: Any] = [
+      "type": "transcript",
+      "sessionId": sessionId,
+      "settled": settled,
+      "pending": pending + previewTail,
+      "text": text,
+      "isFinal": false,
+    ]
+    if !previewTail.isEmpty { event["submissionText"] = submission }
+    return event
+  }
 }
 
 private final class OneShotBuffer: @unchecked Sendable {
@@ -352,14 +365,7 @@ private final class ModernActiveSession: ActiveSpeechSession, @unchecked Sendabl
             return !self.stopped
           }
           if active {
-            emitJSON([
-              "type": "transcript",
-              "sessionId": self.sessionId,
-              "settled": next.settled,
-              "pending": next.pending + next.previewTail,
-              "text": next.text,
-              "isFinal": false,
-            ])
+            emitJSON(next.transcriptEvent(sessionId: self.sessionId))
           }
         }
       }

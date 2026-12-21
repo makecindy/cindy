@@ -309,6 +309,80 @@ describe('desktop hybrid voice input', () => {
   });
 
   describe('HybridAsrProvider desktop integration', () => {
+    it.each(['final', 'empty', 'timeout', 'interrupted', 'confirmed', 'corrected'] as const)(
+      'keeps a split macOS preview visible but only submits the current speech snapshot (%s)',
+      async (mode) => {
+        vi.useFakeTimers();
+        const transport = createFakeTransport();
+        __macOnDeviceAsrTesting.reset(transport);
+        const local = createDesktopHybridLocalAsrProvider({
+          platform: 'darwin', offlineMode: 'off', appLanguage: 'zh-CN', sourceLanguage: 'zh-CN',
+        })!;
+        const cloud = createManualAsrProvider();
+        const hybrid = new HybridAsrProvider({ cloud, local: local.provider, preferLocalFinalOnSlowStart: true });
+        const drafts: string[] = [];
+        const submitted: string[] = [];
+        const controller = new VoiceInputController({
+          asr: hybrid,
+          logger: new VoiceTimelineLogger(),
+          callbacks: {
+            onDraftChanged: text => drafts.push(text),
+            onSubmitted: (text, segment) => {
+              submitted.push(text);
+              return { id: 'range', segmentIds: [segment.id], startOffset: 0, endOffset: text.length, userTouched: false };
+            },
+          },
+        });
+        try {
+          await controller.start();
+          controller.appendAudio(new Int16Array(320).buffer);
+          const sessionId = transport.appended[0]!.sessionId;
+          const callbacks = transport.callbacksBySession.get(sessionId)!;
+          callbacks.onTranscript({ sessionId, text: '明天上午', settled: '', pending: '明天上午', isFinal: false });
+          callbacks.onTranscript({
+            sessionId, text: '明天上午', settled: '明天', pending: '上午', submissionText: '明天', isFinal: false,
+          });
+          expect(drafts.at(-1)).toBe('明天上午');
+          cloud.emit({ type: 'error', message: 'offline', at: Date.now() });
+          expect(drafts.every(text => text === '明天上午')).toBe(true);
+          expect(submitted).toEqual([]);
+
+          let finishLate!: (text: string) => void;
+          if (mode === 'final') transport.setFinishText('明天');
+          if (mode === 'corrected') transport.setFinishText('明天下午');
+          if (mode === 'confirmed') {
+            callbacks.onTranscript({ sessionId, text: '明天上午', settled: '明天上午', pending: '', isFinal: false });
+          }
+          if (mode === 'interrupted') callbacks.onError({ sessionId, reason: 'recognition' });
+          if (mode === 'timeout') {
+            vi.mocked(transport.finishSession).mockReturnValueOnce(new Promise(resolve => { finishLate = resolve; }));
+          }
+          const stopping = controller.stop();
+          if (mode === 'timeout') {
+            await vi.advanceTimersByTimeAsync(1199);
+            expect(submitted).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+          }
+          await stopping;
+          expect(submitted).toEqual([mode === 'confirmed' ? '明天上午' : mode === 'corrected' ? '明天下午' : '明天']);
+
+          if (mode === 'timeout') {
+            await controller.start();
+            const [nextId, next] = [...transport.callbacksBySession.entries()][0]!;
+            next.onTranscript({ sessionId: nextId, text: '第二轮', settled: '', pending: '第二轮', isFinal: false });
+            finishLate('迟到的定稿');
+            await vi.advanceTimersByTimeAsync(0);
+            expect(drafts.at(-1)).toBe('第二轮');
+            await controller.stop();
+            expect(submitted).toEqual(['明天', '第二轮']);
+          }
+        } finally {
+          await hybrid.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it('shows instant local preview, upgrades to cloud transcript, and teaches spoken locale', async () => {
       let releaseCloud!: () => void;
       const cloudGate = new Promise<void>((resolve) => { releaseCloud = resolve; });
