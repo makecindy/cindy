@@ -18,10 +18,10 @@ import { findModelGroupRoute, modelGroupRouteEffort } from '../../../shared/mode
 import { isPluginEngineSelectable } from '../../../shared/pluginEngines';
 import { orcaTeamEngineName } from './OrcaTeamEngineMark';
 import {
-  changeWorkerRouteTaskEffort, pickWorkerMergedRoute, selectWorkerModelGroup,
+  changeWorkerRouteTaskEffort, pickWorkerMergedRoute, sameWorkerModelLocation, selectWorkerModelGroup,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures,
 } from './existingWorkerRuntime';
-import { workerEngineChanged, type ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
+import type { ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
 import type { WorkerTeamExistingMember } from './workerTeamDraft';
 import { useWorkerModelName } from './workerModelName';
 
@@ -229,9 +229,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
               readCatalogue: pluginPicker.readCatalogue,
             } : undefined}
           />
-          {features.engine && runtimeBaseline && workerEngineChanged(runtimeBaseline, {
-            ...draft, providerId: draft.agentKind === 'acp' ? draft.providerId : runtimeBaseline.providerId,
-          })
+          {features.engine && runtimeBaseline && !sameWorkerModelLocation(runtimeBaseline, draft)
             && <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.engineHint`)}</p>}
         </> : <>
           <RuntimeValues member={member} editor={editor} leadDeviceId={leadDeviceId} />
