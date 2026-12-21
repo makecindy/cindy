@@ -268,7 +268,7 @@ it.each(['archived', 'active'] as const)('locks execution-device Worker history 
   await user.click(send);
   expect(enqueue).not.toHaveBeenCalled();
   expect(editor.textContent).toBe(draft);
-  patch({ orcaRemoteLead: null });
+  patch({ status: 'archived', orcaRemoteLead: null });
   await waitFor(() => expect(editor.getAttribute('contenteditable')).toBe('true'));
   expect(editor.textContent).toBe(draft);
 });
