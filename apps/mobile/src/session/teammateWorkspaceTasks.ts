@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { BOT_GROUP_ASSISTANT_SESSION_LINK_REL, BOT_GROUP_REMOTE_RESOURCE_KIND } from '@cindy/maker-shared/botGroupChat';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { isSessionProjectNotificationsMuted, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
@@ -210,7 +211,7 @@ export function createMobileTeammateKeyResolver(input: {
 
   const isExplicitPartnerSession = (session: RemoteSession): boolean => {
     if (isTeammateTask(session)) return true;
-    if (session.companion?.role === 'collab' && session.orcaRole !== 'worker') return true;
+    if (session.companion?.role === 'collab' && isTaskListSession(session)) return true;
     if (session.createdBySession?.botId) return true;
     const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
     if (folder !== null && folder !== 'cindy-default') return true;
@@ -313,7 +314,7 @@ export function groupHomeTeammateTasks(input: {
   });
 
   const eligibleSessions = sessions.filter(session =>
-    session.status !== 'deleted' && session.orcaRole !== 'worker' &&
+    session.status !== 'deleted' && isTaskListSession(session) &&
     !mainSessionKeys.has(mobileSessionIdentityKey(session)),
   );
   const { sessionsByGroupId, claimedByGroup } = collectMobileGroupAssistantSessions(

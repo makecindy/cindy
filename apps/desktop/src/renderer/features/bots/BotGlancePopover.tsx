@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Check, ChevronDown, LayoutGrid, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -410,7 +411,7 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
     }
   }, [hostsKey]);
   const tasks = useMemo(() => [...local, ...remote]
-    .filter(task => task.id !== bot.sessionId && task.orcaRole !== 'worker'
+    .filter(task => task.id !== bot.sessionId && isTaskListSession(task)
       && (task.status === 'active' || task.status === 'archived')
       && matchesTaskCreators(task, [key], creators))
     .sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a)), [local, remote, creators, key, bot.sessionId]);
