@@ -22,6 +22,7 @@ import {
   type HostPluginOneshotRequestScope,
   type HostPluginOneshotTextPorts,
 } from './pluginOneshotTextCore.js';
+import { createHostPluginCindySearch, HOST_CINDY_SEARCH_KINDS, type HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 
 export const HOST_CINDY_REQUEST_KINDS: ReadonlySet<string> = new Set(['deposit_media', 'release_media']);
 
@@ -47,6 +48,7 @@ export interface HostPluginCindyRequestPorts {
     inflightLimit(ghostId: string): number | null;
     sessionIdFor(ghostId: string, callId: string): string | undefined;
   };
+  search?: HostPluginCindySearchPorts & { pendingCallSignal(ghostId: string, callId: string): AbortSignal | null };
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
@@ -59,7 +61,7 @@ export interface HostPluginCindyRequests {
 }
 
 export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts): HostPluginCindyRequests {
-  const calls = new AsyncLocalStorage<{ isLive(): boolean; signal?: AbortSignal }>();
+  const calls = new AsyncLocalStorage<{ isLive(): boolean; signal?: AbortSignal; ghostId: string; callId?: string }>();
   const notConnected = () => { throw new Error('UNSUPPORTED_CAPABILITY: this Host service is not connected'); };
   const requireOwner = () => {
     const owner = ports.owner();
@@ -87,14 +89,26 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
   const images = ports.images
     ? createHostPluginCindyImages(ports.images, { owner: () => ports.owner(), call: () => calls.getStore() })
     : null;
+  const search = ports.search
+    ? createHostPluginCindySearch(ports.search, {
+      owner: () => ports.owner()?.key ?? null,
+      capture: () => {
+        const call = calls.getStore();
+        const signal = call?.callId ? ports.search?.pendingCallSignal(call.ghostId, call.callId) ?? null : null;
+        return { ...captureOneshotGuard(), call: signal };
+      },
+    })
+    : null;
   const kinds = new Set([
     ...HOST_CINDY_REQUEST_KINDS,
     ...(ports.oneshot ? ['oneshot_text'] : []),
     ...(images ? HOST_CINDY_IMAGE_KINDS : []),
     ...(ports.embed ? HOST_CINDY_EMBED_KINDS : []),
     ...(ports.evaluation ? HOST_CINDY_EVALUATE_KINDS : []),
+    ...(search ? HOST_CINDY_SEARCH_KINDS : []),
   ]);
   const slot = new GhostCindySlot({
+    ...(search ? search.shared : {}),
     getGhost: id => ports.getGhost(id),
     getOwnerScopeKey: () => ports.owner()?.key ?? '',
     isOwnerBoundaryPending: () => ports.owner() === null,
@@ -136,24 +150,28 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
     ...(images ? images.deps : {}),
     ...(ports.embed ? createHostPluginCindyEmbed(ports.embed) : {}),
     ...(ports.evaluation ? hostPluginEvaluationDeps(ports.evaluation.service, ports.evaluation.inflightLimit, () => calls.getStore()) : {}),
+    ...(search ? search.deps : {}),
     ...(ports.log ? { log: ports.log } : {}),
   });
 
   return {
     handles: payload => kinds.has(String((payload as { kind?: unknown } | null)?.kind)),
-    handle: (id, payload, isLive, signal) => calls.run({ isLive, ...(signal ? { signal } : {}) }, async () => {
+    handle: (id, payload, isLive, signal) => {
       const request = payload as { kind?: unknown; callId?: unknown } | null;
-      if (ports.evaluation && typeof request?.kind === 'string' && HOST_CINDY_EVALUATE_KINDS.has(request.kind)) {
-        const sessionId = typeof request.callId === 'string' ? ports.evaluation.sessionIdFor(id, request.callId) : undefined;
+      const callId = typeof request?.callId === 'string' ? request.callId : undefined;
+      return calls.run({ isLive, ...(signal ? { signal } : {}), ghostId: id, ...(callId !== undefined ? { callId } : {}) }, async () => {
+        if (ports.evaluation && typeof request?.kind === 'string' && HOST_CINDY_EVALUATE_KINDS.has(request.kind)) {
+          const sessionId = callId !== undefined ? ports.evaluation.sessionIdFor(id, callId) : undefined;
+          return slot.handleModelRequest(id, payload, sessionId);
+        }
+        if (!images || !ports.images || typeof request?.kind !== 'string' || !HOST_CINDY_IMAGE_KINDS.has(request.kind)) {
+          return slot.handleModelRequest(id, payload);
+        }
+        const refused = await images.gate(ports.getGhost(id), payload);
+        if (refused) return refused;
+        const sessionId = callId !== undefined ? ports.images.sessionIdFor(id, callId) : undefined;
         return slot.handleModelRequest(id, payload, sessionId);
-      }
-      if (!images || !ports.images || typeof request?.kind !== 'string' || !HOST_CINDY_IMAGE_KINDS.has(request.kind)) {
-        return slot.handleModelRequest(id, payload);
-      }
-      const refused = await images.gate(ports.getGhost(id), payload);
-      if (refused) return refused;
-      const sessionId = typeof request.callId === 'string' ? ports.images.sessionIdFor(id, request.callId) : undefined;
-      return slot.handleModelRequest(id, payload, sessionId);
-    }),
+      });
+    },
   };
 }

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../../desktop/src/main/provider-group/bindings.js';
-import { acquireSubscriptionWriter } from '../../../desktop/src/main/subscription-accounts/quotaWriterCore.js';
+import { acquireSubscriptionWriter, runInHostSubscriptionWriter } from '../../../desktop/src/main/subscription-accounts/quotaWriterCore.js';
 
 type Mutation = Parameters<typeof createProviderGroupStore>[0]['withAvailabilityPolicyMutation'];
 
@@ -28,7 +28,8 @@ export function createHostGroupStorage(policy: () => HostGroupWriterPolicy | nul
     const writer = await acquireSubscriptionWriter('host', current);
     try {
       writer.assertCurrent();
-      const result = await inside.run({ active, assertCurrent: writer.assertCurrent }, () => task(writer.assertCurrent));
+      const result = await inside.run({ active, assertCurrent: writer.assertCurrent },
+        () => runInHostSubscriptionWriter(writer.assertCurrent, () => task(writer.assertCurrent)));
       writer.assertCurrent();
       return result;
     } finally {
@@ -69,6 +70,28 @@ export function createHostGroupStorage(policy: () => HostGroupWriterPolicy | nul
       return result;
     }));
   };
+  const handles = new WeakMap<HostGroupWriterPolicy, { assertCurrent(): void; assertDeliveryCurrent(): void }>();
+  function writer() {
+    const active = policy();
+    if (!active) return null;
+    let handle = handles.get(active);
+    if (!handle) {
+      const assertCurrent = () => {
+        if (policy() !== active) refused();
+        active.check();
+      };
+      handle = { assertCurrent, assertDeliveryCurrent: assertCurrent };
+      handles.set(active, handle);
+    }
+    return handle;
+  }
+  async function withWriter<T>(task: () => Promise<T>): Promise<T> {
+    return exclusive(policy() ?? refused(), async assertCurrent => {
+      const result = await task();
+      assertCurrent();
+      return result;
+    });
+  }
   const store = createProviderGroupStore({ withAvailabilityPolicyMutation });
   const groups = {
     ...store,
@@ -82,5 +105,5 @@ export function createHostGroupStorage(policy: () => HostGroupWriterPolicy | nul
     markProviderGroupReleased: guarded(raw.markProviderGroupReleased),
     pruneProviderGroupBindings: guarded(raw.pruneProviderGroupBindings),
   };
-  return { groups, bindings };
+  return { groups, bindings, writer, withWriter, withAvailabilityPolicyMutation };
 }
