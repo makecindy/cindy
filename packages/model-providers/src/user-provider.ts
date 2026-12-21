@@ -1,5 +1,6 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
+import { miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -243,6 +244,7 @@ function toCatalogModel(
   metadataProviderId = providerId,
   generationDefaults?: ModelMetadata,
   liveMetadata?: ModelMetadata,
+  planMetadata?: ModelMetadata,
 ): CatalogModel {
   const discoveredMetadata = liveMetadata
     ? mergeModelMetadata(m.discoveredMetadata, liveMetadata) : m.discoveredMetadata;
@@ -291,13 +293,13 @@ function toCatalogModel(
   const user = runtimeUserModelMetadata(m);
   const resolved =
     (modelRegistry?.schemaVersion ?? 0) >= 4 ||
-    m.discoveredMetadata || liveMetadata || m.selectedInterface ||
+    m.discoveredMetadata || liveMetadata || planMetadata || m.selectedInterface ||
     providerDefaults || (generationDefaults && Object.keys(generationDefaults).length > 0)
       ? resolveModelMetadata(
           modelRegistry ?? undefined,
           metadataProviderId,
           m.id,
-          discoveredMetadata,
+          planMetadata ? mergeModelMetadata(planMetadata, discoveredMetadata) : discoveredMetadata,
           pickModelMetadata(user),
           agent,
           providerDefaults,
@@ -639,6 +641,11 @@ export function buildUserProvider(
           : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id, projected.mode);
       };
       const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
+      const planMetadata = miniMaxPlanModelMetadata(m.id, oauth, {
+        baseUrl: m.route?.baseUrl ?? resolvedBaseUrl,
+        wireProtocol: protocol,
+        requestPath: m.route ? m.route.requestPath : rt.requestPath,
+      });
       const projected = toCatalogModel(
         m,
         m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
@@ -648,6 +655,7 @@ export function buildUserProvider(
         nativeCodex ? 'openai' : undefined,
         generationDefaults,
         liveMetadata,
+        planMetadata,
       );
       const currentDeclaration = resolveDeclaration(registry);
       const declaration = currentDeclaration !== undefined ? currentDeclaration

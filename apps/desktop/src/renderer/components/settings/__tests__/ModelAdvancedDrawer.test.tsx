@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, resolveModelMetadata } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, parseModelsListResponse, providerPresetOAuth, providerPresetOAuthRuntimes, resolveModelMetadata } from '@cindy/model-providers';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const mocks = vi.hoisted(() => ({
@@ -633,6 +633,49 @@ describe('model advanced editor', () => {
     expect(within(context).getByText('1,000,000')).toBeTruthy();
     expect(screen.getByText('384,000')).toBeTruthy();
     result.unmount();
+  });
+
+  it.each([
+    ['minimax-cn', 'MiniMax-M2.7', true, undefined, undefined, true],
+    ['minimax-cn', 'MiniMax-M2.7-highspeed', true, 'anthropic-messages', undefined, true],
+    ['minimax-global', 'MiniMax-M2.7', true, undefined, undefined, false],
+    ['minimax-cn', 'MiniMax-M2.7', false, undefined, undefined, false],
+    ['minimax-cn', 'MiniMax-M2.7', true, undefined, '/custom', false],
+  ] as const)('shows M3.1 Flash specs only on the China subscription alias (%s, %s, OAuth: %s, API: %s, path: %s)', (id, modelId, oauth, api, requestPath, expected) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+    const runtime = providerPresetOAuthRuntimes(preset).codex!;
+    const providerWithMetadata = (discoveredMetadata?: { maxOutputTokens: number; supportsToolCalls: boolean }) => ({
+      ...buildUserProvider({
+        id: 'minimax', name: 'MiniMax',
+        auth: oauth ? { method: 'oauth', oauth: providerPresetOAuth(id)! } : { method: 'apiKey' },
+        runtimes: { codex: { ...runtime, requestPath, models: [{ id: modelId, name: modelId, api, discoveredMetadata }] } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }),
+      connected: true,
+    });
+    const source = providerWithMetadata();
+    const model = source.models.codex![0];
+    if (expected) {
+      expect(model).toMatchObject({
+        contextWindow: 1_000_000, contextWindowMax: 1_000_000, maxOutput: 524_288,
+        supportsImageInput: true, supportsToolCalls: true, supportsFastMode: false,
+      });
+    } else {
+      expect(model.contextWindow).not.toBe(1_000_000);
+    }
+    const view = render(drawer(model, model.defaultEffort, model.efforts, source));
+    expect(Boolean(screen.queryByText('1,000,000', { exact: true }))).toBe(expected);
+    expect(Boolean(screen.queryByText('524,288', { exact: true }))).toBe(expected);
+    expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(expected);
+    if (expected) {
+      const fast = screen.getByText('Fast', { exact: true }).parentElement!;
+      expect(within(fast).getByText('settings.providers.models.advanced.unsupported')).toBeTruthy();
+      const updated = providerWithMetadata({ maxOutputTokens: 16_384, supportsToolCalls: false });
+      const configured = updated.models.codex![0];
+      expect(configured).toMatchObject({ maxOutput: 16_384, supportsToolCalls: false });
+      view.rerender(drawer(configured, configured.defaultEffort, configured.efforts, updated));
+      expect(screen.queryByText('524,288', { exact: true })).toBeNull();
+      expect(screen.getByText('16,384', { exact: true })).toBeTruthy();
+    }
   });
 
   it('does not display metered model specs or prices for a Kimi Code connection', () => {

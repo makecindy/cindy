@@ -1,4 +1,4 @@
-import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
+import { miniMaxPlanModelMetadata, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { resolveSubscriptionPlanPreset } from '../../../shared/subscriptionPlanRoute';
 
@@ -10,9 +10,13 @@ const kimiCodeMaxContext = new Map([
 export function subscriptionPlanModelDetails(provider: ProviderView, agent: AgentKind, model: CatalogModel) {
   const candidate = resolveSubscriptionPlanPreset(provider, agent, model);
   if (candidate === undefined) return undefined;
-  const declared = candidate && !candidate.miniMax
-    ? candidate.runtime.models.find(item => item.id === model.id)
-    : undefined;
+  const routing = provider.routing[agent];
+  const route = model.userModelConfig?.route ?? model.route;
+  const declared = candidate?.miniMax
+    ? routing && miniMaxPlanModelMetadata(model.id, provider.auth.oauth, route ?? {
+      baseUrl: routing.upstream, wireProtocol: routing.wireProtocol, requestPath: routing.requestPath,
+    })
+    : candidate?.runtime.models.find(item => item.id === model.id);
   const reported = model.userModelConfig?.discoveredMetadata;
   const isKimiCode = candidate?.preset.id === 'moonshot-kimi-code';
   const kimiProductMax = isKimiCode ? kimiCodeMaxContext.get(model.id) : undefined;
