@@ -202,6 +202,7 @@ async function handle(command: Command): Promise<unknown> {
         fence, binding: command.binding,
         request: { planId: command.planId, deviceId: 'peer', name: 'Other', keys: [command.key], continues: false,
           snapshot: snapshot({ skills: localSkills, transfer: 2 }) },
+        deferToDesktop: () => assert.fail('A local Skill is never deferred'),
         current: () => { if (!windowOpen) throw Object.assign(new Error('Window closed'), { code: 'SETUP_PLAN_EXPIRED' }); },
         sameRoot(root, profile) {
           if (root !== account || profile !== captureProfileDirectory(account).identity) {

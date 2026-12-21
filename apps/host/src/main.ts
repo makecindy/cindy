@@ -386,6 +386,7 @@ import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
+import { createHostPluginCindySearchPorts } from './assembly/plugin-cindy-search.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
@@ -1971,6 +1972,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,
       modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
     cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess, holdGeneration: () => inputQueue.profileHoldGeneration() }),
+    cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
+      holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
@@ -3991,8 +3994,16 @@ const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
 });
 const releaseMaintenanceHold = profileHolds.subscribe(retireMaintenance);
 const modelServices = createModelServices({ maintenance: wiredMaintenance, operation: modelOperation, modelAccess: () => modelAccess, pricing: usagePricing });
+const hostMemorySettings = assembleMakerMemorySettings({
+  taskWriteAdmission,
+  profileDir,
+  onChanged: publishMemorySettingsChanged,
+  getGraph: () => agentGraph,
+  getManager: () => makerMemory,
+});
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
+  hostMemorySettings: hostMemorySettings.memorySettings,
   llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
   registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
@@ -4091,13 +4102,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       getManager: () => makerMemory,
       profileHold: () => inputQueue.profileHoldReason(),
     },
-    ...assembleMakerMemorySettings({
-      taskWriteAdmission,
-      profileDir,
-      onChanged: publishMemorySettingsChanged,
-      getGraph: () => agentGraph,
-      getManager: () => makerMemory,
-    }),
+    ...hostMemorySettings,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
