@@ -895,11 +895,18 @@ export function resolveHostModelGroupLocationName(
   sources: HostModelGroupLocationSources,
   t: TFunction,
 ): string {
-  const fromCatalog = sources.remoteAgentCatalogs?.find((catalog) => catalog.deviceId === agentDeviceId)?.name?.trim()
-    || sources.extraCatalogs?.find((catalog) => catalog.deviceId === agentDeviceId)?.name?.trim();
-  if (fromCatalog && fromCatalog !== agentDeviceId) return fromCatalog;
-  const fromPlugin = sources.remotePluginEngines?.find((engine) => engine.deviceId === agentDeviceId)?.deviceName?.trim();
-  if (fromPlugin && fromPlugin !== agentDeviceId) return fromPlugin;
+  for (const catalogs of [sources.remoteAgentCatalogs, sources.extraCatalogs]) {
+    for (const catalog of catalogs ?? []) {
+      if (catalog.deviceId !== agentDeviceId) continue;
+      const name = knownMobileDeviceName(agentDeviceId, catalog.name);
+      if (name) return name;
+    }
+  }
+  for (const engine of sources.remotePluginEngines ?? []) {
+    if (engine.deviceId !== agentDeviceId) continue;
+    const name = knownMobileDeviceName(agentDeviceId, engine.deviceName);
+    if (name) return name;
+  }
   const share = sources.cachedShares?.find((entry) => entry.agentDeviceId === agentDeviceId);
   const ownerName = share?.ownerName?.trim();
   if (ownerName) return t('providerShare.picker.shareName', { owner: ownerName });
