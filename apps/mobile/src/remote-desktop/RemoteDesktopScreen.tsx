@@ -5310,6 +5310,7 @@ export function RemoteDesktopSession({
             right: insets.right,
           }}
           hidden={operations}
+          focused={focused}
           labels={{
             menu: t("remoteDesktop.deviceMenu"),
             orientation: t("remoteDesktop.orientation"),
