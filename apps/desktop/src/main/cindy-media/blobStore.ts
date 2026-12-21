@@ -730,8 +730,9 @@ export function createBlobStore(ports: BlobStorePaths) {
     return stale;
   }
 
-  async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs', assertStillValid?: () => void): Promise<number> {
+  async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs', assertStillValid?: () => void) {
     let removed = 0;
+    let skipped = 0;
     for (const abs of await listStaleTmpFiles(maxAgeMs, scope)) {
       try {
         const verifiedPath = scope !== 'blobs' ? await assertBlobPathContained(abs, scope) : abs;
@@ -742,9 +743,10 @@ export function createBlobStore(ports: BlobStorePaths) {
         }
         removed++;
       } catch {
+        skipped++;
       }
     }
-    return removed;
+    return { removed, skipped };
   }
   return { getBlobsRoot, blobUrl, extForMime, supportedMime, mimeForExt, writeBlob, resolveSafe, resolveHashRef, parseBlobUrl, readFile, parseClientWallpaperUrl, readClientWallpaperFile, openClientWallpaperVideo, parseOrgSplashUrl, readOrgSplashFile, hasContainedBlobSync, openBlobFile, listBlobFiles, deleteBlobFile, listStaleTmpFiles, cleanupTmpFiles };
 }
