@@ -18,9 +18,11 @@ private const val FOREGROUND_THROTTLE_MS = 30_000L
 internal class HistoryTrimObserver(
   private val background: () -> Boolean,
   private val now: () -> Long,
-  private val emit: (Int) -> Unit,
+  private val emit: (Int) -> Boolean,
   private val foreground: () -> Boolean = { !background() },
-  private val emitForeground: (Int) -> Unit = {},
+  private val emitForeground: (Int) -> Boolean = { true },
+  private val canEmitBackground: () -> Boolean = { true },
+  private val canEmitForeground: () -> Boolean = { true },
 ) : ComponentCallbacks2 {
   private companion object {
     val sequence = AtomicInteger()
@@ -50,27 +52,57 @@ internal class HistoryTrimObserver(
   }
 
   private fun emitBackground() {
+    val previousSentAt: Long
     val id = synchronized(this) {
-      if (closed || !background()) return
+      if (closed || !canEmitBackground() || !background()) return
       val at = now()
       if (pending != null && at - sentAt < MAX_SIGNAL_AGE_MS) return
+      previousSentAt = sentAt
       sentAt = at
       sequence.incrementAndGet().also { pending = it }
     }
-    emit(id)
+    val delivered = try {
+      emit(id)
+    } catch (_: Throwable) {
+      false
+    }
+    if (!delivered) {
+      synchronized(this) {
+        if (pending == id) {
+          pending = null
+          sentAt = previousSentAt
+        }
+      }
+    }
   }
 
   private fun emitForegroundCritical() {
+    val previousHasSent: Boolean
+    val previousSentAt: Long
     val id = synchronized(this) {
-      if (closed || !foreground()) return
+      if (closed || !canEmitForeground() || !foreground()) return
       val at = now()
       if (hasForegroundSent && at - foregroundSentAt < FOREGROUND_THROTTLE_MS) return
-      if (pendingForeground != null && at - foregroundSentAt < MAX_SIGNAL_AGE_MS) return
+      previousHasSent = hasForegroundSent
+      previousSentAt = foregroundSentAt
       hasForegroundSent = true
       foregroundSentAt = at
       sequence.incrementAndGet().also { pendingForeground = it }
     }
-    emitForeground(id)
+    val delivered = try {
+      emitForeground(id)
+    } catch (_: Throwable) {
+      false
+    }
+    if (!delivered) {
+      synchronized(this) {
+        if (pendingForeground == id) {
+          pendingForeground = null
+          hasForegroundSent = previousHasSent
+          foregroundSentAt = previousSentAt
+        }
+      }
+    }
   }
 
   @Synchronized
@@ -101,6 +133,13 @@ internal class HistoryTrimObserver(
   @Synchronized
   fun invalidateForeground() {
     pendingForeground = null
+  }
+
+  @Synchronized
+  fun resetForeground() {
+    pendingForeground = null
+    hasForegroundSent = false
+    foregroundSentAt = 0L
   }
 
   @Synchronized
@@ -146,6 +185,8 @@ class CindyHistoryPressureModule : Module() {
   private fun stopObserving(eventName: String) {
     observedEvents.remove(eventName)
     syncObservedFlags()
+    if (eventName == EVENT) observer?.invalidateBackground()
+    if (eventName == FOREGROUND_EVENT) observer?.resetForeground()
     if (observedEvents.isEmpty()) stop()
   }
 
@@ -170,12 +211,14 @@ class CindyHistoryPressureModule : Module() {
       background = { react.lifecycleState == LifecycleState.BEFORE_RESUME },
       now = SystemClock::elapsedRealtime,
       emit = { id ->
-        if (observingBackground) runCatching { sendEvent(EVENT, mapOf("id" to id)) }
+        if (!observingBackground) false else runCatching { sendEvent(EVENT, mapOf("id" to id)) }.isSuccess
       },
       foreground = { react.lifecycleState == LifecycleState.RESUMED },
       emitForeground = { id ->
-        if (observingForeground) runCatching { sendEvent(FOREGROUND_EVENT, mapOf("id" to id)) }
+        if (!observingForeground) false else runCatching { sendEvent(FOREGROUND_EVENT, mapOf("id" to id)) }.isSuccess
       },
+      canEmitBackground = { observingBackground },
+      canEmitForeground = { observingForeground },
     )
     application = context
     observer = next

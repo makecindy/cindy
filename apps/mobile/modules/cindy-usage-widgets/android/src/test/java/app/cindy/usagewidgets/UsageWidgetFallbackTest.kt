@@ -55,6 +55,49 @@ class UsageWidgetFallbackTest {
   }
 
   @Test
+  fun sanitizesInvalidBundleDimensionsAndAvoidsNaNInRenderGeometry() {
+    assertEquals(160f, sanitizeWidgetDimensionDp(0f), 0.001f)
+    assertEquals(160f, sanitizeWidgetDimensionDp(-24f), 0.001f)
+    assertEquals(160f, sanitizeWidgetDimensionDp(Float.NaN), 0.001f)
+    assertEquals(160f, sanitizeWidgetDimensionDp(Float.POSITIVE_INFINITY), 0.001f)
+    assertEquals(160f, sanitizeWidgetDimensionDp(Float.NEGATIVE_INFINITY), 0.001f)
+    assertEquals(220f, sanitizeWidgetDimensionDp(0f, fallback = 220f), 0.001f)
+    assertEquals(160f, sanitizeWidgetDimensionDp(Float.NaN, fallback = Float.POSITIVE_INFINITY), 0.001f)
+    assertEquals(338f to 158f, sanitizeWidgetDimensionsDp(338f, 158f))
+
+    val fallbackMaxDensity = minOf(3f * WIDGET_FALLBACK_DENSITY_SCALE, WIDGET_FALLBACK_MAX_DENSITY)
+    for ((rawWidth, rawHeight, rawDensity) in listOf(
+      Triple(0f, 0f, 3f),
+      Triple(-10f, 160f, 3f),
+      Triple(Float.NaN, Float.POSITIVE_INFINITY, Float.NaN),
+      Triple(Float.MIN_VALUE, Float.MIN_VALUE, 0f),
+      Triple(1000f, 800f, 3f),
+    )) {
+      val drawDensity = computeWidgetDrawDensity(
+        rawWidth,
+        rawHeight,
+        rawDensity,
+        WIDGET_FALLBACK_BITMAP_BUDGET_BYTES,
+        maxDensity = fallbackMaxDensity,
+      )
+      val geometry = computeWidgetRenderGeometry(rawWidth, rawHeight, drawDensity)
+      assertTrue(geometry.widthDp.isFinite() && geometry.widthDp > 0f)
+      assertTrue(geometry.heightDp.isFinite() && geometry.heightDp > 0f)
+      assertTrue(geometry.density.isFinite() && geometry.density > 0f)
+      assertTrue(geometry.scale.isFinite() && geometry.scale > 0f)
+      assertTrue(geometry.layoutWidth.isFinite() && geometry.layoutWidth > 0f)
+      assertTrue(geometry.layoutHeight.isFinite() && geometry.layoutHeight > 0f)
+      assertTrue((geometry.density * geometry.scale).isFinite() && geometry.density * geometry.scale > 0f)
+      assertTrue((22f / geometry.scale).isFinite())
+      val roundedBytes = geometry.pxWidth.toLong() * geometry.pxHeight.toLong() * 4L
+      assertTrue(
+        "expected rounded geometry bytes ($roundedBytes) <= ${WIDGET_FALLBACK_BITMAP_BUDGET_BYTES}",
+        roundedBytes <= WIDGET_FALLBACK_BITMAP_BUDGET_BYTES,
+      )
+    }
+  }
+
+  @Test
   fun recyclesPrimaryBitmapsAndSkipsFallbackOnSuccess() {
     val allocated = mutableListOf<FakeBitmap>()
     var fallbackCalled = false

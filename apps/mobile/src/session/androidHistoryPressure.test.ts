@@ -108,6 +108,8 @@ describe('observeAndroidHistoryPressure', () => {
 
     env.appState = 'inactive';
     listeners.get('onForegroundMemoryCritical')?.({ id: 4 });
+    handle.sync('inactive');
+    expect(trimForeground).toHaveBeenCalledTimes(1);
     env.appState = 'active';
     handle.sync('active');
     expect(consumeForegroundTrim).toHaveBeenLastCalledWith(4);

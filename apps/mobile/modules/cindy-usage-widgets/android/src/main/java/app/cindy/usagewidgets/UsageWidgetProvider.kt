@@ -16,13 +16,29 @@ import android.widget.RemoteViews
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+internal const val WIDGET_DEFAULT_DIMENSION_DP = 160f
 internal const val WIDGET_FALLBACK_DENSITY_SCALE = 0.5f
 internal const val WIDGET_FALLBACK_MAX_DENSITY = 1.5f
 internal const val WIDGET_FALLBACK_BITMAP_BUDGET_BYTES = 256L * 1024L
 
+internal fun sanitizeWidgetDimensionDp(
+  value: Float?,
+  fallback: Float = WIDGET_DEFAULT_DIMENSION_DP,
+): Float {
+  if (value != null && value.isFinite() && value > 0f) return value
+  return if (fallback.isFinite() && fallback > 0f) fallback else WIDGET_DEFAULT_DIMENSION_DP
+}
+
+internal fun sanitizeWidgetDimensionsDp(
+  widthDp: Float?,
+  heightDp: Float?,
+  fallbackWidth: Float = WIDGET_DEFAULT_DIMENSION_DP,
+  fallbackHeight: Float = WIDGET_DEFAULT_DIMENSION_DP,
+): Pair<Float, Float> =
+  sanitizeWidgetDimensionDp(widthDp, fallbackWidth) to sanitizeWidgetDimensionDp(heightDp, fallbackHeight)
+
 internal fun widgetBitmapPixelSize(widthDp: Float, heightDp: Float, density: Float): Pair<Int, Int> {
-  val safeWidth = if (widthDp.isFinite() && widthDp > 0f) widthDp else 1f
-  val safeHeight = if (heightDp.isFinite() && heightDp > 0f) heightDp else 1f
+  val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(widthDp, heightDp)
   val safeDensity = if (density.isFinite() && density > 0f) density else Float.MIN_VALUE
   val pxWidth = maxOf(1, (safeWidth * safeDensity).roundToInt())
   val pxHeight = maxOf(1, (safeHeight * safeDensity).roundToInt())
@@ -41,8 +57,7 @@ internal fun computeWidgetDrawDensity(
   budgetBytes: Long,
   maxDensity: Float = displayDensity,
 ): Float {
-  val safeWidth = if (widthDp.isFinite() && widthDp > 0f) widthDp else 1f
-  val safeHeight = if (heightDp.isFinite() && heightDp > 0f) heightDp else 1f
+  val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(widthDp, heightDp)
   val safeDisplay = if (displayDensity.isFinite() && displayDensity > 0f) displayDensity else 1f
   val safeMax = if (maxDensity.isFinite() && maxDensity > 0f) maxDensity else safeDisplay
   val safeBudget = budgetBytes.coerceAtLeast(4L)
@@ -202,17 +217,26 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       val pinnedCount = arranged?.second ?: 0
       val now = System.currentTimeMillis()
       val sizes = if (Build.VERSION.SDK_INT >= 31) {
-        options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)?.filter { it.width > 0 && it.height > 0 }
+        options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)?.filter {
+          it.width.isFinite() && it.width > 0f && it.height.isFinite() && it.height > 0f
+        }
       } else {
         null
       }
       val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-      val resolvedWidth = (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH))
-        .takeIf { it > 0 }?.toFloat() ?: 160f
-      val resolvedHeight = (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT))
-        .takeIf { it > 0 }?.toFloat() ?: 160f
-      val fallbackWidth = sizes?.firstOrNull()?.width ?: resolvedWidth
-      val fallbackHeight = sizes?.firstOrNull()?.height ?: resolvedHeight
+      val resolvedWidth = sanitizeWidgetDimensionDp(
+        (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)).toFloat(),
+      )
+      val resolvedHeight = sanitizeWidgetDimensionDp(
+        (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)).toFloat(),
+      )
+      val firstSize = sizes?.firstOrNull()
+      val (fallbackWidth, fallbackHeight) = sanitizeWidgetDimensionsDp(
+        firstSize?.width,
+        firstSize?.height,
+        resolvedWidth,
+        resolvedHeight,
+      )
       val fallbackMaxDensity = minOf(context.resources.displayMetrics.density * WIDGET_FALLBACK_DENSITY_SCALE, WIDGET_FALLBACK_MAX_DENSITY)
       runWidgetUpdateWithFallback(
         renderPrimary = { track ->
@@ -259,14 +283,15 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       maxDensity: Float = context.resources.displayMetrics.density,
       maxBudgetBytes: Long = Long.MAX_VALUE,
     ): RemoteViews {
+      val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(width, height)
       val metrics = context.resources.displayMetrics
       val normalBudget = maxOf(1L, metrics.widthPixels.toLong() * metrics.heightPixels * 4 * 3 / 2 / (2 * sharedBy))
       val budget = minOf(normalBudget, maxBudgetBytes)
-      val density = computeWidgetDrawDensity(width, height, metrics.density, budget, maxDensity)
+      val density = computeWidgetDrawDensity(safeWidth, safeHeight, metrics.density, budget, maxDensity)
       val views = RemoteViews(context.packageName, R.layout.cindy_usage_widget)
       val description = describe(context, kind, state)
       for ((dark, id) in listOf(false to R.id.cindy_usage_widget_image, true to R.id.cindy_usage_widget_image_dark)) {
-        val bitmap = WidgetRenderer.render(context, kind, state, width, height, density, dark, now, pinnedCount = pinnedCount)
+        val bitmap = WidgetRenderer.render(context, kind, state, safeWidth, safeHeight, density, dark, now, pinnedCount = pinnedCount)
         trackBitmap(bitmap)
         views.setImageViewBitmap(id, bitmap)
         views.setContentDescription(id, description)

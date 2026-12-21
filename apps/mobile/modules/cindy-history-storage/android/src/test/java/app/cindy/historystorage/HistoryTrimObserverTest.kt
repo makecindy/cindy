@@ -9,15 +9,24 @@ import org.junit.Test
 class HistoryTrimObserverTest {
   private var background = false
   private var foreground = true
+  private var observingBackground = true
+  private var observingForeground = true
+  private var deliverForeground = true
   private var now = 0L
   private val events = mutableListOf<Int>()
   private val foregroundEvents = mutableListOf<Int>()
   private fun observe() = HistoryTrimObserver(
     background = { background },
     now = { now },
-    emit = { events.add(it) },
+    emit = { events.add(it); true },
     foreground = { foreground },
-    emitForeground = { foregroundEvents.add(it) },
+    emitForeground = {
+      if (!deliverForeground) return@HistoryTrimObserver false
+      foregroundEvents.add(it)
+      true
+    },
+    canEmitBackground = { observingBackground },
+    canEmitForeground = { observingForeground },
   )
 
   @Test
@@ -149,5 +158,56 @@ class HistoryTrimObserverTest {
     observer.onLowMemory()
     assertEquals(4, foregroundEvents.size)
     assertFalse(observer.consumeForeground(previous))
+  }
+
+  @Test
+  fun unobservedAndReboundForegroundListenersDoNotSwallowFirstSignal() {
+    background = false
+    foreground = true
+    observingForeground = false
+    val observer = observe()
+
+    observer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    observer.onLowMemory()
+    assertTrue(foregroundEvents.isEmpty())
+
+    now += 5_000
+    observingForeground = true
+    observer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    assertEquals(1, foregroundEvents.size)
+    val firstId = foregroundEvents.single()
+    assertFalse(observer.consumeForeground(firstId + 999))
+    assertTrue(observer.consumeForeground(firstId))
+    assertFalse(observer.consumeForeground(firstId))
+
+    now += 2_000
+    observingForeground = false
+    observer.resetForeground()
+    observer.onLowMemory()
+    assertEquals(1, foregroundEvents.size)
+
+    now += 2_000
+    observingForeground = true
+    observer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    assertEquals(2, foregroundEvents.size)
+    assertTrue(observer.consumeForeground(foregroundEvents.last()))
+  }
+
+  @Test
+  fun undeliveredForegroundEmissionRollsBackThrottleWindow() {
+    background = false
+    foreground = true
+    observingForeground = true
+    deliverForeground = false
+    val observer = observe()
+
+    observer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    assertTrue(foregroundEvents.isEmpty())
+
+    now += 1_000
+    deliverForeground = true
+    observer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    assertEquals(1, foregroundEvents.size)
+    assertTrue(observer.consumeForeground(foregroundEvents.single()))
   }
 }

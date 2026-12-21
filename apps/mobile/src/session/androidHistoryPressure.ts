@@ -57,7 +57,6 @@ export function observeAndroidHistoryPressure(
         consumeForeground();
       } else {
         pendingBackground = undefined;
-        pendingForeground = undefined;
       }
     },
     remove() {
