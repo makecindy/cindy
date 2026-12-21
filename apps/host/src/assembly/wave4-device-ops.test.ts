@@ -1829,7 +1829,7 @@ test('setup a refusal while fetching an allowed Skill does not reuse the old app
 });
 
 
-async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-window' | 'v4-window' | 'wrong-root' | 'one-key' = 'host',
+async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-window' | 'v4-window' | 'v4-host' | 'wrong-root' | 'one-key' = 'host',
   options: { liveOwner?: boolean; market?: true } = {}) {
   const skillsRoot = path.join(os.homedir(), '.agents', 'skills');
   await fs.rm(path.join(skillsRoot, 'notes'), { recursive: true, force: true });
@@ -1897,6 +1897,13 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       if (mode === 'absent') second.setupExecution = undefined;
       if (mode === 'old-window' || mode === 'v4-window') second.setupExecution = (ports, source) =>
         production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, version: mode === 'v4-window' ? 4 : 1 } : op) }, source);
+      if (mode === 'v4-host') second.setupExecution = (ports, source) =>
+        production({ ...ports, async window(op) {
+          if (op.action !== 'capabilities') return ports.window(op);
+          const reply = await ports.window({ action: 'capabilities' });
+          if (reply?.setupHostExecution !== 4) throw Object.assign(new Error('Unsupported handoff'), { code: 'PRECONDITION_FAILED' });
+          return reply;
+        } }, source);
       if (mode === 'one-key') second.setupExecution = (ports, source) =>
         production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, selection: undefined } : op) }, source);
     },
@@ -3231,5 +3238,67 @@ test('setup profile writers hand back to Desktop only for shortcuts after Host m
   assert.deepEqual(await read(path.join(f.profile, APP_SHORTCUTS_FILE_NAME)), { version: 1, overrides: { 'toggle-sidebar': null } });
   assert.deepEqual(readProfileSettings({ dataDir: f.profile, ownerId: f.owner.dataOwnerId }).appShortcuts.overrides, { 'toggle-sidebar': null });
   assert.deepEqual([f.effects.desktopSettings, f.effects.continued], [1, 1]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+async function mixedProfilePlan(f: Awaited<ReturnType<typeof hostExecution>>) {
+  const settings = [{ id: 'providerOrder', values: hostOrder }, ...profileGroups, ...browserGroup,
+    { id: 'collaboration', values: { limit: 3 } }];
+  f.session.value = snapshot({ skills: [marketNotes], settings, transfer: 2 });
+  const plan = await f.a.plan();
+  const keys = ['skill:notes', ...settings.map(item => 'settings:' + item.id)];
+  assert.deepEqual([...plan.skills, ...plan.settings].map(item => [item.key, item.state]), keys.map(key => [key, 'ready']));
+  return { planId: plan.planId, keys, approvedPluginKeys: [] };
+}
+
+test('setup profile writers skip unsupported settings without an offer from a v4 Host', async t => {
+  const f = await hostExecution(t, 'v4-host');
+  const groups = [...profileGroups, ...browserGroup];
+  const answer = await applyProfileGroups(f, groups);
+  assert.deepEqual(answer.results, groups.map(group => ({ key: 'settings:' + group.id, outcome: 'skipped' })));
+  assert.deepEqual([f.effects.desktopSettings, f.effects.continued], [0, 0]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
+});
+
+test('setup profile writers keep mixed settings and a Skill on a v4 Host', async t => {
+  const f = await hostExecution(t, 'v4-host', { market: true });
+  const request = await mixedProfilePlan(f);
+  const answer = await f.a.apply(request);
+  assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls, f.effects.desktopSettings, f.effects.continued], [1, 0, 0, 1]);
+  assert.deepEqual(answer.results, request.keys.map(key => ({ key, outcome:
+    ['settings:appearance', 'settings:lspMode', 'settings:browserBackend'].includes(key) ? 'skipped' : 'done' })));
+  assert.deepEqual(await read(path.join(f.account, 'provider-order-prefs.json')), hostOrder);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  assert.equal(f.installed(), true);
+  for (const name of ['appearance', 'lsp-mode', 'browser-backend']) {
+    assert.equal(sync.existsSync(path.join(f.profile, name + '-settings.json')), false);
+  }
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+test('setup profile writers leave a mixed v4 settings-only request on Host without a Desktop continuation', async t => {
+  const f = await hostExecution(t, 'v4-host');
+  const answer = await applyProfileGroups(f, [...browserGroup, { id: 'silentEncryptedRetry', values: { enabled: false } }]);
+  assert.deepEqual(answer.results, [
+    { key: 'settings:silentEncryptedRetry', outcome: 'done' },
+    { key: 'settings:browserBackend', outcome: 'skipped' },
+  ]);
+  assert.deepEqual([f.effects.desktopSettings, f.effects.continued], [0, 0]);
+  assert.equal(f.retry.readSilentEncryptedRetrySettings().enabled, false);
+  assert.equal(sync.existsSync(path.join(f.profile, 'browser-backend-settings.json')), false);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+test('setup profile writers never replay a mixed v4 Host offer after losing the receipt', async t => {
+  const f = await hostExecution(t, 'v4-host', { market: true });
+  const request = await mixedProfilePlan(f);
+  f.effects.dropReply = true;
+  await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'RESULT_UNKNOWN');
+  f.effects.dropReply = false;
+  await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+  assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls, f.effects.desktopSettings, f.effects.continued], [1, 0, 0, 0]);
+  assert.deepEqual(await read(path.join(f.account, 'provider-order-prefs.json')), hostOrder);
+  assert.equal(f.installed(), true);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 1 });
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
 });
