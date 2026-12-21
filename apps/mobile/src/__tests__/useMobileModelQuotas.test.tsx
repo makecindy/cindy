@@ -117,6 +117,87 @@ it("keeps the same rendered snapshot while a days-long countdown is unchanged", 
   expect(h.invoke).toHaveBeenCalledTimes(1);
 });
 
+it("does not republish quotas or the clock when a poll returns a byte-identical answer", async () => {
+  const reply = (usedPercent: number, resetsAt = 4 * 86400) => ({
+    providerId: "openai",
+    configured: true,
+    accounts: [{
+      identity: "b@example.test",
+      status: "ready",
+      paused: false,
+      running: 0,
+      limit: 4,
+      usage: { codex: { buckets: { codex: { secondary: { ...window(resetsAt), usedPercent } } } } },
+    }],
+  });
+  const fresh = (value: unknown) => JSON.parse(JSON.stringify(value));
+  h.invoke.mockImplementation(async () => fresh(reply(20)));
+  await mount();
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  const first = view;
+  const count = renders;
+  expect(first.quotas.openai.remaining).toBe(80);
+  await advance(30000);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(renders).toBe(count);
+  expect(view).toBe(first);
+  expect(view.now).toBe(first.now);
+  await advance(90000);
+  expect(h.invoke).toHaveBeenCalledTimes(5);
+  expect(renders).toBe(count);
+  expect(view).toBe(first);
+  h.invoke.mockImplementation(async () => fresh(reply(45, 180)));
+  await advance(30000);
+  expect(h.invoke).toHaveBeenCalledTimes(6);
+  expect(view).not.toBe(first);
+  expect(view.quotas.openai.remaining).toBe(55);
+  expect(view.now).toBe(150000);
+  expect(quotaCountdown(view.quotas.openai.resetsAt!, view.now)).toBe("30s");
+});
+
+it("republishes a byte-identical answer that arrives after an account-change invalidation", async () => {
+  const reply = () => ({
+    providerId: "openai",
+    configured: true,
+    accounts: [{
+      identity: "b@example.test",
+      status: "ready",
+      paused: false,
+      running: 0,
+      limit: 4,
+      usage: { codex: { buckets: { codex: { secondary: window(4 * 86400) } } } },
+    }],
+  });
+  let calls = 0;
+  let resolveSecond: (value: unknown) => void = () => {};
+  h.invoke.mockImplementation(() => {
+    calls += 1;
+    const value = JSON.parse(JSON.stringify(reply()));
+    return calls === 1 ? Promise.resolve(value) : new Promise((resolve) => { resolveSecond = resolve; });
+  });
+  await mount();
+  expect(view.quotas.openai.remaining).toBe(80);
+  await act(async () => { for (const listener of h.changed) listener("host"); });
+  expect(calls).toBe(2);
+  expect(view.quotas.openai.remaining).toBeUndefined();
+  await act(async () => {
+    resolveSecond(JSON.parse(JSON.stringify(reply())));
+    await Promise.resolve();
+  });
+  expect(view.quotas.openai.remaining).toBe(80);
+  expect(view.quotas.openai.accountIdentity).toBe("b@example.test");
+});
+
+it("still advances the clock through a poll when a byte-identical answer crosses a staleness boundary", async () => {
+  h.invoke.mockImplementation(async () => ({ updatedAt: 1, creditUsagePercent: 30 }));
+  await mount([{ id: "xai", connected: true, auth: { method: "oauth", native: "xai" } } as ProviderView]);
+  expect(view.quotas.xai.remaining).toBe(70);
+  expect(vi.getTimerCount()).toBe(1);
+  await advance(31 * 60_000);
+  expect(h.invoke).toHaveBeenCalledTimes(63);
+  expect(view.quotas.xai.remaining).toBeUndefined();
+});
+
 it("does not start quota work when no provider has a subscription", async () => {
   await mount([]);
   const count = renders;
