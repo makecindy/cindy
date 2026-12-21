@@ -2526,6 +2526,9 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
       insertMessage.run('m-takeover-1', 'desktop-takeover', 'user', '"start on desktop"', null, 10);
       insertMessage.run('m-takeover-2', 'desktop-takeover', 'user', '"reply from slack"', JSON.stringify({ hookSource: { im: 'slack' } }), 20);
 
+      insertSession.run('desktop-verified', 'Verified Desktop', 'desktop', '', 'archived', 100);
+      insertMessage.run('m-verified-1', 'desktop-verified', 'user', '"plain desktop task"', null, 10);
+
       const queryChannels = (conn: ReturnType<typeof createBetterSqliteDatabase>) => {
         const rows = drizzle(conn)
           .select({ id: sessions.id, imChannel: IM_SESSION_CHANNEL_SQL })
@@ -2540,14 +2543,15 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
         'plugin-wechat': 'wechat',
         'plugin-improject': 'im',
         'desktop-takeover': null,
+        'desktop-verified': null,
       });
     } finally {
       db.close();
     }
 
     const req = request({
-      archivedTaskCount: 5,
-      messageCount: 6,
+      archivedTaskCount: 6,
+      messageCount: 7,
       archivedBeforeMs: 1_000,
       beforeBytes: estimateDbFilesBytes(dbFilePath),
     });
@@ -2568,6 +2572,7 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
         .all() as Array<{ id: string; im_channel: string | null }>;
       expect(Object.fromEntries(storedRows.map((r) => [r.id, r.im_channel]))).toEqual({
         'desktop-takeover': null,
+        'desktop-verified': '',
         'plugin-improject': 'im',
         'plugin-wechat': 'wechat',
         'slack-persisted': 'slack',
@@ -2579,6 +2584,7 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
         .all();
       expect(Object.fromEntries(projectedRows.map((r) => [r.id, r.imChannel]))).toEqual({
         'desktop-takeover': null,
+        'desktop-verified': null,
         'plugin-improject': 'im',
         'plugin-wechat': 'wechat',
         'slack-persisted': 'slack',

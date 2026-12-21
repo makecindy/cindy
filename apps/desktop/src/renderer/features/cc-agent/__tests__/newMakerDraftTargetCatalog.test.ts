@@ -260,7 +260,7 @@ describe('remote project draft catalog ownership', () => {
     expect(setPendingWorkdirModelRestore).toHaveBeenLastCalledWith(true);
     bindings.workdirModelSelectabilityContext.availableAgentsLoaded = true;
     effect('const pending = pendingWorkdirRestoreRef.current', {
-      ...bindings, effectiveWorkingDir: target.workingDir, effectiveRemoteHostId: target.remoteHostId,
+      ...bindings, currentWorkdirKey: workdirMemory.normalizeWorkdirMemoryKey(target.workingDir), effectiveRemoteHostId: target.remoteHostId,
       buildRestoredWorkdirChoicePlan: (_key: string, host: string, builtin: object) => ({ host, builtin }),
     })();
     expect(setRestoredWorkdirModel).toHaveBeenCalledWith({ host: target.remoteHostId, builtin: choice });
