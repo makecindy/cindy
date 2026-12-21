@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import { createProviderShareAliasApi, type ProviderShareAliasPorts } from '../../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
 import { agentNetShareOriginKey } from './agentNetShareRoutesCore.js';
@@ -35,6 +36,7 @@ export const PROVIDER_SHARE_OWNER_WRITE_HOST_NOTES = {
   linkRouteStable: '路由按完整来源比对（版本、区域、服务器、网络、根公钥、宿主设备、类型和资源），同版本换中继也算变化；取身份卡期间已选路由或 Agent-Net 状态变化时，别名 API 的 scope 核对会以 ProviderShareScopeChangedError 拒绝，与桌面 scope 里 agentNetSelectionKey 变化时一致，不签出与当前路由不符的链接；发请求那一刻的核对也包含这一项。',
   aliasedWrites: 'revoke-link、approve、reject 的对象有 Agent-Net 别名时（O3）改走 createProviderShareAliasApi 的 scoped 路由，加密专用时也允许；approve 由别名 API 登记 members 别名并核对 shareId。没有别名时仍走服务器旧路由，加密专用时拒绝。Agent-Net 成员的 set-member 需要按路由分开的列表权威（captureMemberCommit(memberId, route)）出 authorityCommit，这要等 O1 把 Agent-Net 属主列表接进 Host 列表权威，在那之前显式返回 UNSUPPORTED，不发请求。路由在端口调用时（准入刷新之后）选定，发请求前再比对；别名 API 自己再查一次别名时，查不到或查到别的路由都拒绝，旧路由一律不可用，不依赖装配让两处别名视图一致。approve 在服务器批准后才登记 members 别名，这时发起方或租约失效会让登记失败（与 aliasAfterServer 相同），之后对该成员的 set-member 会被当成无别名走旧路由，留作已知后续。',
   linkDispatchCheck: 'create-link 和按别名分流的写操作都把发起方、写入租约、属主运行时和路由稳定的核对合成一个检查，既交给别名 API 在取身份卡之后核对，也交给 ownerLinks.aliasPorts(check)。装配时这个 check 要传给 createHostAgentNetShareRoutes 的 check（Agent-Net 请求在 fetch 发出前核对、读写保险库前核对），并绑定到旧路由 legacy.createLink 调用 Host 写 API createLink(input, check)，在服务器客户端真正发出前再核对一次。aliasPorts 每次调用都要用这次的 check 新建别名库实例，不能复用构造时固定了 check 的实例；agentNet.selectedRoute 和 aliasPorts 的 selectedRoute 要接同一个来源。',
+  dispatchErrorCode: 'Agent-Net 别名库把 check 折进 captureScope().isCurrent()，共享 API 在 check 失败时只会报 ProviderShareScopeChangedError。走别名的写（create-link 与 revoke-link、approve、reject）收到这个错误时重跑发起方、写入租约和属主运行时的核对，失败就抛回那次核对自己的错误，与旧路由 dispatchCheck 一致；这些都还在时保留 ProviderShareScopeChangedError（真实的账号、区域或 Agent-Net 选择变化，含 linkRouteStable 里的路由变化）。',
 } as const;
 
 export interface ProviderShareOwnerWriteRuntime {
@@ -165,13 +167,24 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
   ): ProviderShareOwnerWritePorts {
     const guarded = (extra?: () => void) => {
       const target = route(), chosen = routeKey(target);
-      const beforeDispatch = () => {
+      const caller = () => {
         extra?.();
         current();
+      };
+      const beforeDispatch = () => {
+        caller();
         if (routeKey(route()) !== chosen) unsupported();
       };
       beforeDispatch();
-      return { target, beforeDispatch };
+      const precise = async <T>(run: () => Promise<T>): Promise<T> => {
+        try {
+          return await run();
+        } catch (error) {
+          if (error instanceof ProviderShareScopeChangedError) caller();
+          throw error;
+        }
+      };
+      return { target, beforeDispatch, precise };
     };
     const aliasApi = (beforeDispatch: () => void) => createProviderShareAliasApi(requireOwnerLinks().aliasPorts(beforeDispatch));
     const aliasedApi = (beforeDispatch: () => void, target: AgentNetSharingRoute) => {
@@ -202,8 +215,8 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
         deviceId: () => link.deviceId(),
         createLink: (input, check) => {
           requireOwnerLinks();
-          const { beforeDispatch } = guarded(check);
-          return aliasApi(beforeDispatch).createLink(input, beforeDispatch);
+          const { beforeDispatch, precise } = guarded(check);
+          return precise(() => aliasApi(beforeDispatch).createLink(input, beforeDispatch));
         },
         markActive: () => owner.markActive(),
         refresh,
@@ -219,16 +232,16 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
       clearRequestQuiet: providerId => requireWindows().clearRequestQuiet(providerId),
       issued: () => undefined,
       revokeLink: linkId => {
-        const { target, beforeDispatch } = guarded();
-        return target ? aliasedApi(beforeDispatch, target).revokeLink(linkId) : requireApi().revokeLink(linkId, beforeDispatch);
+        const { target, beforeDispatch, precise } = guarded();
+        return target ? precise(() => aliasedApi(beforeDispatch, target).revokeLink(linkId)) : requireApi().revokeLink(linkId, beforeDispatch);
       },
       approve: requestId => {
-        const { target, beforeDispatch } = guarded();
-        return target ? aliasedApi(beforeDispatch, target).approve(requestId) : requireApi().approve(requestId, beforeDispatch);
+        const { target, beforeDispatch, precise } = guarded();
+        return target ? precise(() => aliasedApi(beforeDispatch, target).approve(requestId)) : requireApi().approve(requestId, beforeDispatch);
       },
       reject: requestId => {
-        const { target, beforeDispatch } = guarded();
-        return target ? aliasedApi(beforeDispatch, target).reject(requestId) : requireApi().reject(requestId, beforeDispatch);
+        const { target, beforeDispatch, precise } = guarded();
+        return target ? precise(() => aliasedApi(beforeDispatch, target).reject(requestId)) : requireApi().reject(requestId, beforeDispatch);
       },
       setMember: (memberId, status) => requireApi().setMember(memberId, status, guarded().beforeDispatch),
       applyLinkRevocation: linkId => { assertCurrent(); owner.applyLinkRevocation(linkId); },

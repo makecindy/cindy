@@ -441,6 +441,57 @@ test('an aliased write hands the caller, lease and route check to the Agent-Net 
   }
 });
 
+test('a write through the Agent-Net alias store reports the caller, lease or owner failure itself, not a scope change', async () => {
+  const route = { v: 2, kind: 'provider-share', resourceId: 'share-1', server: 'https://relay.example', networkId: 'n', rootPublicKey: 'k', aliases: { requests: ['r1'], invitations: [linkId] } } as AgentNetSharingRoute;
+  const encrypted = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' } as AgentNetSharingRoute;
+  const cases: Array<[string, Record<string, unknown>, AgentNetSharingRoute | null]> = [
+    ['aliased revoke-link', { action: 'revoke-link', linkId }, null],
+    ['aliased approve', { action: 'approve', requestId: 'r1' }, null],
+    ['aliased reject', { action: 'reject', requestId: 'r1' }, null],
+    ['encrypted create-link', { action: 'create-link', providerId: 'openai' }, encrypted],
+    ['legacy create-link card', { action: 'create-link', providerId: 'openai' }, null],
+  ];
+  for (const [label, raw, selected] of cases) {
+    for (const lost of ['lease', 'owner'] as const) {
+      let gone = false;
+      const base = harness();
+      const sent: string[] = [];
+      let f: ReturnType<typeof harness> | undefined;
+      const lose = () => {
+        if (lost === 'lease') gone = true;
+        else f!.state.owner = { ...f!.owner };
+      };
+      f = harness({ ownerLinks: { ...base.sources.ownerLinks!, aliasPorts: check => {
+        const ports = base.sources.ownerLinks!.aliasPorts(check);
+        const dispatch = (name: string) => async () => {
+          lose();
+          if (!ports.captureScope().isCurrent()) throw new ProviderShareScopeChangedError();
+          sent.push(name);
+          return {};
+        };
+        return {
+          ...ports,
+          alias: () => route,
+          identityCard: async () => {
+            if (label === 'legacy create-link card') lose();
+            return 'card-legacy';
+          },
+          scoped: () => ({ createLink: dispatch('create'), revokeLink: dispatch('revoke'), approve: dispatch('approve'), reject: dispatch('reject') }) as unknown as ProviderShareApi,
+          rememberService: () => undefined,
+        };
+      } } });
+      if (raw.action !== 'create-link') f.state.stored.set('share-1', route);
+      f.state.selected = base.state.selected = selected;
+      const failure = lost === 'lease'
+        ? code('WRITE_LEASE_LOST')
+        : (error: { code?: string; message?: string }) => error.code === 'PRECONDITION_FAILED' && /Provider share scope changed/.test(error.message ?? '');
+      await assert.rejects(commit(f.local, raw, () => { if (gone) throwIpcErrorForTest('WRITE_LEASE_LOST'); }), failure, `${label} ${lost}`);
+      assert.deepEqual(sent, [], `${label} ${lost}`);
+      assert.ok(!base.calls.some(call => call.startsWith('api:create')), `${label} ${lost}`);
+    }
+  }
+});
+
 test('create-link refuses rather than guessing when Agent-Net is not ready or link routes are missing', async () => {
   const notReady = harness();
   notReady.state.active = true;
