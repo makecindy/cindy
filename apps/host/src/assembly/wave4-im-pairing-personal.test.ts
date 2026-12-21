@@ -10,10 +10,11 @@ import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint 
 import {
   dataOwnerStorageKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import type { BotImTransportInstance } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
-import { secretKeyPrefixFor } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { claimIMessageGroup, readBotImConnection, secretKeyPrefixFor } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { cancelFeishuConnectionRegistration } from '../../../desktop/src/main/im/shared/botImFeishuRegistration.js';
 import { setTelegramGroupActivation } from '../../../desktop/src/main/im/telegram/behaviorStore.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -91,6 +92,7 @@ interface TransportDriver {
   onSetConfig?: () => Promise<void> | void;
   onPostForm?: (url: string, form: URLSearchParams) => Promise<{ status: number; body: unknown }>;
   onTransportCreated?: (handle: SimulatedTransportHandle) => void;
+  onGroupAuthorization?: (chatId: string) => string | null;
 }
 
 function makeSimulatedTransport(
@@ -170,7 +172,7 @@ function makeSimulatedTransport(
     health: () => ({ lastCatchUpAt: 100, lastWebhookAt: 200, uncertainInputs: 0, uncertainSends: 0 }),
     listChats: () => [{ guid: 'iMessage;+;chat-group-1', displayName: 'Team iMessage' }],
     isGroup: (guid: string) => guid.includes(';+;'),
-    groupAuthorization: () => null,
+    groupAuthorization: (chatId: string) => driver.onGroupAuthorization?.(chatId) ?? null,
     get connectedOrigin() { return iMessageOrigin; },
     setConfig: async (input: { token?: string; ownerUserId?: string }) => {
       check();
@@ -737,6 +739,70 @@ test('iMessage config updates held listeners, rolls back failed updates, and rej
   }])).data.error.code, 'UNSUPPORTED_CAPABILITY');
 });
 
+test('group activation commits only through the live session, reads back the stored mode and refuses a writer lost before commit', async t => {
+  const driver: TransportDriver = {};
+  const f = await createFixture(t, { driver });
+  const win = await f.openWindow();
+  const ledgerFile = path.join(f.ownerRoot, 'bot-im-connections.json');
+  type Groups = { connectionId: string; groups: Array<{ chatId: string; chatName: string | null; activation: string }> };
+  const set = 'botImConnection:set-group-activation';
+
+  const tg = (await win.ok<{ connection: { id: string } }>('botImConnection:add', [{ botId: BOT_ID, channel: 'telegram', token: TELEGRAM_TOKEN, ownerUserId: '42' }])).connection.id;
+  const pushes = () => f.publishedEvents.filter(event => event.type === 'plugin_push' && event.channel === 'botImConnection:changed').length;
+  const pushed = pushes();
+  assert.deepEqual(await win.ok<Groups>(set, [{ id: tg, chatId: '-1001', mode: 'always' }]),
+    { connectionId: tg, groups: [{ chatId: '-1001', chatName: 'Alpha Group', activation: 'always' }] });
+  assert.deepEqual(readBotImConnection(tg)?.groupActivation, { '-1001': 'always' });
+  assert.equal(JSON.parse(fs.readFileSync(ledgerFile, 'utf8')).connections[tg].groupActivation['-1001'], 'always');
+  assert.ok(pushes() > pushed);
+  assert.equal((await win.ok<Groups>('botImConnection:list-groups', [{ id: tg }])).groups[0]?.activation, 'always');
+  assert.equal((await win.ok<Groups>(set, [{ id: tg, chatId: '-1001', mode: 'mention' }])).groups[0]?.activation, 'mention');
+  assert.equal(readBotImConnection(tg)?.groupActivation?.['-1001'], undefined);
+
+  assert.equal((await win.fail(set, [{ id: '000000000001', chatId: '-1001', mode: 'always' }])).data.error.code, 'NOT_FOUND');
+  assert.equal((await win.fail(set, [{ id: tg, chatId: 'general', mode: 'always' }])).data.error.code, 'INVALID_PARAMS');
+  assert.equal((await win.fail(set, [{ id: 'bad', chatId: '-1001', mode: 'always' }])).data.error.code, 'INVALID_PARAMS');
+
+  const im = (await win.ok<{ connection: { id: string } }>('botImConnection:add', [{
+    botId: BOT_ID, channel: 'imessage', serverUrl: 'http://192.168.1.2:1234', password: 'secret-password',
+    ownerAddress: 'owner@example.com', chatGuids: ['iMessage;-;+15550100'], listenHost: '127.0.0.1', listenPort: 4321,
+  }])).connection.id;
+  const chat = 'iMessage;+;chat-group-1', grant = 'a'.repeat(64);
+  await claimIMessageGroup(im, chat, BOT_ID, `${grant}.${im}.mention`, 'always', grant, () => undefined, () => undefined);
+  const claimed = readBotImConnection(im)!.iMessageGroupRoutes![chat]!;
+  driver.onGroupAuthorization = chatId => (chatId === chat ? grant : null);
+  assert.deepEqual(await win.ok<Groups>(set, [{ id: im, chatId: chat, mode: 'mention' }]),
+    { connectionId: im, groups: [{ chatId: chat, chatName: 'Team iMessage', activation: 'mention' }] });
+  const routed = readBotImConnection(im)!;
+  assert.equal(routed.iMessageGroupRoutes![chat]!.replyMode, 'mention');
+  assert.notEqual(routed.iMessageGroupRoutes![chat]!.revision, claimed.revision);
+  assert.equal(routed.groupActivation?.[chat], undefined);
+
+  const before = fs.readFileSync(ledgerFile);
+  const locked = Promise.withResolvers<void>(), unlock = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  const holder = withCrossProcessLock(`${ledgerFile}.lock`, { label: 'fixture-holder', waitMs: 5_000 }, async () => {
+    locked.resolve();
+    await unlock.promise;
+  });
+  await locked.promise;
+  driver.onGroupAuthorization = () => { reached.resolve(); return grant; };
+  const pending = win.fail(set, [{ id: im, chatId: chat, mode: 'always' }]);
+  await reached.promise;
+  f.hold(true);
+  unlock.resolve();
+  await holder;
+  assert.equal((await pending).data.error.code, 'PRECONDITION_FAILED');
+  assert.deepEqual(fs.readFileSync(ledgerFile), before);
+  assert.equal(readBotImConnection(im)!.iMessageGroupRoutes![chat]!.replyMode, 'mention');
+
+  f.state.held = false;
+  f.state.generation += 1;
+  const notLive = await win.fail(set, [{ id: im, chatId: chat, mode: 'always' }]);
+  assert.equal(notLive.data.error.code, 'PRECONDITION_FAILED');
+  assert.match(notLive.data.error.message, /IM_CONNECTION_NOT_LIVE/);
+  assert.deepEqual(fs.readFileSync(ledgerFile), before);
+});
+
 test('personal bot adoption carries activation, rolls back on failure, and separates post-commit delivery from writes', async t => {
   const driver: TransportDriver = {};
   const f = await createFixture(t, { driver });
@@ -886,7 +952,7 @@ test('Feishu registration separates post-commit delivery from long-lived callbac
   assert.equal(f.transports.at(-1)!.disposed, 1);
 });
 
-test('all 15 D8 channels enforce native document lifetime, Device Link denial, and held-profile write refusal', async t => {
+test('all 16 D8 channels enforce native document lifetime, Device Link denial, and held-profile write refusal', async t => {
   const f = await createFixture(t);
   const first = await f.openWindow(), second = await f.openWindow();
   const validArgs: Record<(typeof PERSONAL_IM_CONNECTION_CHANNELS)[number], unknown[]> = {
@@ -899,6 +965,7 @@ test('all 15 D8 channels enforce native document lifetime, Device Link denial, a
     'botImConnection:list-groups': [{ id: '000000000001' }],
     'botImConnection:remove': [{ id: '000000000001' }],
     'botImConnection:set-discord-channel-access': [{ id: '000000000001', access: { channels: [] } }],
+    'botImConnection:set-group-activation': [{ id: '000000000001', chatId: '-1001', mode: 'always' }],
     'botImConnection:update-imessage-config': [{
       id: '000000000001',
       config: { serverUrl: 'http://192.168.1.2:1234', ownerAddress: 'a@example.com', chatGuids: ['iMessage;-;+15550100'], listenHost: '127.0.0.1', listenPort: 4321 },

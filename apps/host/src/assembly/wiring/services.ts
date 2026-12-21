@@ -110,13 +110,15 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument' | 'sendToDocument'
+    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'canSendToDocument' | 'captureDocuments' | 'captureWindowSet'>> | null;
+  readonly maintenanceBridge?: import('../../agent/wave4/hostMaintenanceBootstrapCore.js').HostMaintenanceBridge;
   readonly ownerConfirmations?: Pick<
     ReturnType<typeof createHostConfirmations>,
     'captureDocument' | 'sendToDocument'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'canSendToDocument'>> | null;
+  readonly requireRegionalHandover?: () => boolean;
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
@@ -819,7 +821,8 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       },
       prepare: () => { check(); return graph?.ensureSharedGlobalSkills(); },
     })),
-    taskLink: source.taskLink,
+    taskLink: source.taskLink, taskVersion: () => s.layout.version,
+    drainTaskHistories() { check(); return queue.drainHistories(); },
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },

@@ -354,6 +354,7 @@ src/assembly/hook-official-telegram-sync.test.ts	39192
 src/assembly/hook-shared-prefs-storage.test.ts	11701
 src/assembly/im-domain.test.ts	1711
 src/assembly/im-domestic-stage5.test.ts	1177
+src/assembly/im-hook-reads.test.ts	31000
 src/assembly/im-mount.test.ts	22923
 src/assembly/im-regional-close.test.ts	26407
 src/assembly/im-regional.test.ts	26440
@@ -483,6 +484,13 @@ src/assembly/wave4-worktree-recycle-branch-pref.test.ts	38831
 src/assembly/windows-llama-recovery.test.ts	5586
 src/assembly/wiring-services.test.ts	18640
 src/assembly/worker-roles-stage5.test.ts	1119
+src/assembly/workspace-maintenance-prod-wiring.test.ts	58076
+src/assembly/workspace-maintenance-real-host-cold-start-hold.test.ts	105339
+src/assembly/workspace-maintenance-real-host-cold-start-recovery.test.ts	151215
+src/assembly/workspace-maintenance-real-host-handover-recovery.test.ts	158713
+src/assembly/workspace-maintenance-real-host-restart.test.ts	174786
+src/assembly/workspace-maintenance-real-host-unsupervised.test.ts	154044
+src/assembly/workspace-maintenance-writes.test.ts	14916
 src/assembly/workspace-startup-progress.test.ts	8055
 src/assembly/worktree-automation-mount.test.ts	32388
 src/auth-fetch.test.mjs	1481
@@ -707,6 +715,7 @@ src/telegram-runtime-regional.test.ts	21480
 src/telegram-runtime-wave4-ports.test.ts	17802
 src/telegram.test.mjs	35769
 src/test-support/cleanup.test.mjs	405
+src/test-support/esm-import-specifier.test.ts	276
 src/test-support/hook-plugin-fixture.test.mjs	2986
 src/typed-error.test.mjs	3482
 src/ui-text.test.mjs	992
