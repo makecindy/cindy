@@ -5486,7 +5486,7 @@ function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapsh
     try {
       const [title, preview] = await Promise.all([
         titleRead,
-        readSessionNotificationPreview(sessionId, false).catch(() => undefined),
+        readSessionNotificationPreview(sessionId, false, true).catch(() => undefined),
       ]);
       if (isSessionNotificationsMutedSync(sessionId)) return;
       sendMobileSessionNotify({

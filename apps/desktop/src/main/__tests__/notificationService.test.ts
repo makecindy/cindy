@@ -817,8 +817,9 @@ describe('notificationService — channels 分发', () => {
     vi.useFakeTimers();
     let release!: () => void;
     drainPersistQueue.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
-    readSessionNotificationPreview.mockImplementation(async (_id, includeReply = true) => ({
-      teammateName: 'Cindy', eventId: 'turn:100:200',
+    readSessionNotificationPreview.mockImplementation(async (_id, includeReply = true, includeAvatar = includeReply) => ({
+      teammateName: 'Cindy', teammateBotId: 'bot-1', eventId: 'turn:100:200',
+      ...(includeAvatar ? { teammateAvatar: { kind: 'preset' as const, value: 'cindy' } } : {}),
       ...(includeReply ? { reply: { clientId: 'final-2', text: '**Finished**' } } : {}),
     }));
     const payload = { sessionId: 's1', title: 'Cindy', kind: 'done', channels: { desktop: true, feishu: true, mobile: true } };
@@ -826,7 +827,11 @@ describe('notificationService — channels 分发', () => {
     expect(feishuIm.sendText).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(notificationCtor).toHaveBeenCalledWith(expect.objectContaining({ title: 'Cindy', body: '有新回复' }));
-    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ fallbackBody: '有新回复' }));
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+      fallbackBody: '有新回复',
+      teammateBotId: 'bot-1',
+      teammateAvatar: { kind: 'preset', value: 'cindy' },
+    }));
     expect(feishuIm.sendText).toHaveBeenCalledWith('ou_owner', 'Cindy\n有新回复');
     expect((sendMobileSessionNotify.mock.calls[0] as unknown as [Record<string, unknown>])[0]).not.toHaveProperty('eventId');
     release();

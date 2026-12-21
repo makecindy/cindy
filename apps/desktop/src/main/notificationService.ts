@@ -526,9 +526,13 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
               Promise.all([(async () => {
                 if (kind !== 'done') return;
                 if (kind === 'done') {
-                  const identity = await readSessionNotificationPreview(sessionId, false);
-                  preview = { teammateName: identity.teammateName };
+                  const identity = await readSessionNotificationPreview(sessionId, false, true);
+                  preview = {
+                    teammateName: identity.teammateName,
+                    ...(identity.teammateAvatar ? { teammateAvatar: identity.teammateAvatar } : {}),
+                  };
                   teammateBotId = identity.teammateBotId;
+                  if (identity.teammateAvatar) await readAvatar(identity);
                 }
                 if (finished || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
                 await drainPersistQueue();
