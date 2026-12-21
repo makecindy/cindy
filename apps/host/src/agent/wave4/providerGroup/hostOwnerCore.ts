@@ -27,12 +27,12 @@ export function createProviderGroupHostOwner<Owner extends { close(): Promise<vo
     const previous = live;
     if (!previous) return;
     live = null;
-    previous.lifetime.abort();
     const closing: Promise<void> = Promise.resolve()
       .then(() => previous.owner.close())
       .catch(error => { sources.onCloseFailed?.(error); })
       .finally(() => { retiring.delete(closing); });
     retiring.add(closing);
+    previous.lifetime.abort();
   }
 
   function sync() {

@@ -337,7 +337,7 @@ test('the provider group command assembly stays dormant until the cutover packag
   const hostSrc = path.join(import.meta.dirname, '..');
   const dormant = [
     path.join('assembly', 'provider-group-command.ts'),
-    path.join('assembly', 'wiring', 'provider-group.ts'),
+    path.join('assembly', 'provider-group-wiring.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts'),
   ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
@@ -345,9 +345,7 @@ test('the provider group command assembly stays dormant until the cutover packag
     .filter(file => !dormant.includes(file))
     .filter(file => {
       const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
-      const wiringDir = path.dirname(file) === path.join('assembly', 'wiring');
-      return /provider-group-command(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|hostRuntimeCore(\.[jt]s)?['"]/.test(text)
-        || /wiring\/provider-group(\.[jt]s)?['"]/.test(text) || (wiringDir && /['"]\.\/provider-group(\.[jt]s)?['"]/.test(text));
+      return /(provider-group-command|provider-group-wiring|hostRuntimeCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b/.test(text);
     });
   assert.deepEqual(users, []);
 });

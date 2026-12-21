@@ -80,6 +80,22 @@ test('while the retired owner is still closing no second owner opens, so only on
   assert.equal(state.opened.length, 2);
 });
 
+test('code reacting to the old owner being aborted cannot open a second owner before the old one has closed', async () => {
+  const { state, owner } = harness();
+  state.holdClose = true;
+  owner.current();
+  const reentered: unknown[] = [];
+  state.opened[0]!.lifetime.addEventListener('abort', () => { reentered.push(owner.current()); });
+  state.identity = ['owner-b', 1];
+  assert.equal(owner.current(), null);
+  assert.deepEqual(reentered, [null]);
+  assert.equal(state.opened.length, 1);
+  state.opened[0]!.release();
+  await owner.drained();
+  assert.ok(owner.current());
+  assert.equal(state.opened.length, 2);
+});
+
 test('an invalidation event retires the owner at once, and a lost identity keeps it closed until it returns', async () => {
   const { state, owner, invalidate } = harness();
   owner.current();

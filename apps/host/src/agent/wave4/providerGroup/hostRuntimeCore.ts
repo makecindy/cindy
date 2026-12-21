@@ -82,37 +82,37 @@ export function createProviderGroupWriterSlot(): ProviderGroupWriterSlot {
   };
 }
 
-function pinScheduling(scheduling: HostGroupScheduling | undefined, lifetime: AbortSignal): HostGroupScheduling | undefined {
+function pinScheduling(scheduling: HostGroupScheduling | undefined, lifetime: AbortSignal, live: () => boolean): HostGroupScheduling | undefined {
   if (!scheduling) return undefined;
   return {
     ...scheduling,
     onSubscriptionAccountsChanged(listener) {
-      if (lifetime.aborted) return () => {};
-      const off = scheduling.onSubscriptionAccountsChanged((...event) => { if (!lifetime.aborted) listener(...event); });
+      if (!live()) return () => {};
+      const off = scheduling.onSubscriptionAccountsChanged((...event) => { if (live()) listener(...event); });
       lifetime.addEventListener('abort', off, { once: true });
       return () => { lifetime.removeEventListener('abort', off); off(); };
     },
   };
 }
 
-function pinReceivedShares(shares: ReceivedShares | undefined, lifetime: AbortSignal): ReceivedShares | undefined {
+function pinReceivedShares(shares: ReceivedShares | undefined, live: () => boolean): ReceivedShares | undefined {
   if (!shares) return undefined;
   return {
     list(options) {
-      if (lifetime.aborted) retired();
+      if (!live()) retired();
       return shares.list(options);
     },
     accessEpoch(shareId) {
-      if (lifetime.aborted) retired();
+      if (!live()) retired();
       return shares.accessEpoch(shareId);
     },
-    state: () => (lifetime.aborted ? 'unavailable' : shares.state()),
+    state: () => (live() ? shares.state() : 'unavailable'),
   };
 }
 
-function pinShareDirectory<D extends ShareDirectory | null | undefined>(directory: D, lifetime: AbortSignal): D {
+function pinShareDirectory<D extends ShareDirectory | null | undefined>(directory: D, live: () => boolean): D {
   if (!directory) return directory;
-  const check = () => { if (lifetime.aborted) retired(); };
+  const check = () => { if (!live()) retired(); };
   const pinned: ShareDirectory = {
     captureShareGuestAccess(shareId) {
       check();
@@ -142,13 +142,16 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
   function open(lifetime: AbortSignal, key: readonly unknown[]): ProviderGroupHostBundle {
     const lease = scope.admission() ?? retired();
     const link = scope.deviceLink();
-    const current = () => {
+    const live = () => {
+      if (lifetime.aborted) return false;
       const now = identity();
-      return !lifetime.aborted && !!now && now.length === key.length && now.every((part, index) => Object.is(part, key[index]));
+      if (now && now.length === key.length && now.every((part, index) => Object.is(part, key[index]))) return true;
+      owner.sync();
+      return false;
     };
     const policy: HostGroupWriterPolicy = {
       check() {
-        if (!current()) retired();
+        if (!live()) retired();
         lease.assertCurrent();
         scope.assertWritable();
       },
@@ -167,28 +170,28 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
     cleanups.push(() => sources.writer.release(policy));
     try {
       const share = sources.share(lifetime);
-      const scheduling = pinScheduling(sources.runtime.scheduling, lifetime);
+      const scheduling = pinScheduling(sources.runtime.scheduling, lifetime, live);
       const runtime = sources.createRuntime({
         ...sources.runtime,
         scheduling,
         ownerKey: () => scope.ownerKey(),
-        isBoundaryPending: () => lifetime.aborted || scope.isBoundaryPending(),
-        deviceLink: () => (!lifetime.aborted && link && scope.deviceLink() === link ? link : null),
+        isBoundaryPending: () => !live(),
+        deviceLink: () => (live() ? link : null),
         groups: storage.groups,
         listBindings: storage.bindings.listProviderGroupBindings,
-        receivedShares: pinReceivedShares(share.receivedShares, lifetime),
-        shareDirectory: pinShareDirectory(share.shareDirectory, lifetime),
+        receivedShares: pinReceivedShares(share.receivedShares, live),
+        shareDirectory: pinShareDirectory(share.shareDirectory, live),
       });
       if (link) cleanups.push(runtime.attachDeviceLink(link));
       const captureRemoteAccess = (deviceId: string) => {
         const access = runtime.captureRemoteAccess(deviceId);
-        return () => !lifetime.aborted && access();
+        return () => live() && access();
       };
       const reads = {
         get router() { return runtime.router; },
         get directory() { return runtime.directory; },
         remoteClient: () => runtime.remoteClient(),
-        receivedShareState: () => (lifetime.aborted ? 'unavailable' as const : runtime.receivedShareState()),
+        receivedShareState: () => (live() ? runtime.receivedShareState() : 'unavailable' as const),
         readsSharedComputers: runtime.readsSharedComputers,
         captureRemoteAccess,
       };
@@ -199,9 +202,9 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         storage,
         runtime: reads,
         accounts: sources.accounts(),
-        admission: () => (lifetime.aborted ? null : scope.admission()),
+        admission: () => (live() ? scope.admission() : null),
         assertWritable: () => policy.check(),
-        isHeldForDesktop: () => lifetime.aborted || scope.isHeldForDesktop(),
+        isHeldForDesktop: () => !live(),
         profileHoldGeneration: () => scope.profileHoldGeneration(),
         cutover: {
           ...share.cutover,
@@ -211,7 +214,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             localDeviceId: () => sources.command.reads.localDeviceId(),
             captureRemoteAccess,
             invalidateCatalog: deviceId => runtime.directory.invalidate(deviceId),
-            shareDirectory: pinShareDirectory(remote.shareDirectory, lifetime),
+            shareDirectory: pinShareDirectory(remote.shareDirectory, live),
           },
         },
       });

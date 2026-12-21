@@ -12,7 +12,7 @@ function harness(t: TestContext) {
   const client = {} as Parameters<typeof setCurrentDbClient>[0];
   setCurrentDbClient(client, 'owner-a');
   t.after(() => clearCurrentDbClient(client));
-  let holdGeneration = 0;
+  let holdGeneration = 0, link: unknown = null;
   const listeners = new Set<() => void>();
   const captured = { runtime: [] as HostProviderGroupRuntimeDeps[], command: [] as HostProviderGroupCommandSources[], warnings: [] as string[] };
   const invalidated: string[] = [];
@@ -38,7 +38,7 @@ function harness(t: TestContext) {
       isHeldForDesktop: () => false,
       profileHoldGeneration: () => holdGeneration,
       assertWritable() {},
-      deviceLink: () => null,
+      deviceLink: () => link as never,
       onInvalidated(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     },
     storage: createHostGroupStorage(writer.policy),
@@ -71,7 +71,7 @@ function harness(t: TestContext) {
   };
   const lease = { profile: '/profile', assertCurrent() {} };
   const retire = () => { holdGeneration++; for (const listener of listeners) listener(); };
-  return { sources, captured, invalidated, guestAccess, writer, retire };
+  return { sources, captured, invalidated, guestAccess, writer, retire, setLink: (next: unknown) => { link = next; } };
 }
 
 test('share members, catalog reads and remote members handed to an owner are refused once it retires', async t => {
@@ -129,4 +129,27 @@ test('the Host group writer binds to one owner at a time, and an owner that find
   assert.equal(h.writer.policy(), bound);
   await runtime.dispose();
   assert.equal(h.writer.policy(), null);
+});
+
+test('an entry handed to the owner that finds the identity moved without any event refuses and retires the owner on that first use', async t => {
+  const h = harness(t);
+  const first = { name: 'first link' }, second = { name: 'second link' };
+  h.setLink(first);
+  const runtime = createProviderGroupHostRuntime(h.sources);
+  assert.ok(runtime.providerGroupCommand());
+  const deps = h.captured.runtime[0]!, command = h.captured.command[0]!;
+  assert.equal(deps.deviceLink(), first);
+  assert.equal(deps.isBoundaryPending(), false);
+
+  h.setLink(second);
+  assert.equal(runtime.live(), true);
+  assert.equal(deps.deviceLink(), null);
+  assert.equal(runtime.live(), false);
+  assert.equal(command.cutover.remote.lifetime.aborted, true);
+  assert.equal(deps.isBoundaryPending(), true);
+  assert.equal(command.admission(), null);
+  await runtime.drained();
+  assert.equal(h.writer.policy(), null);
+  assert.ok(runtime.providerGroupCommand());
+  assert.equal(h.captured.runtime[1]!.deviceLink(), second);
 });

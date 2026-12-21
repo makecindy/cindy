@@ -1,4 +1,4 @@
-import '../../boot-settings.ts';
+import '../boot-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -10,28 +10,28 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { hostIpcFingerprint, type HostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { ProviderView } from '@cindy/model-providers';
-import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
-import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
-import * as schema from '../../../../desktop/src/main/localDb/schema.js';
-import { DOCUMENT_LIFETIME_CONTROL } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
-import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
-import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { ProviderGroupView } from '../../../../desktop/src/shared/providerGroup.js';
-import { configureHostOwner } from '../../agent/claude-auth.mjs';
-import { admitHostProfile } from '../../agent/handover-admission.js';
-import { createProfileHoldNotifier } from '../../agent/profile-hold.js';
-import type { HostGroupScheduling } from '../../agent/provider-group-runtime.js';
-import { createProviderGroupWriterSlot } from '../../agent/wave4/providerGroup/hostRuntimeCore.js';
-import { createEventHub } from '../../events.mjs';
-import { createHostConfirmations } from '../../host-confirmations.js';
-import { PROVIDER_GROUP_COMMAND_IPC } from '../../ipc-bindings/provider-group.js';
-import { createHostIpcRoute } from '../../ipc-route.mjs';
-import { resolveHostRegion } from '../../profile-path.mjs';
-import { createHostServer } from '../../server.mjs';
-import { lifoCleanup } from '../../test-support/cleanup.mjs';
-import { createHostGroupStorage } from '../provider-group-storage.js';
-import { wireProviderGroup, type ProviderGroupWiringServices } from './provider-group.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { ProviderGroupView } from '../../../desktop/src/shared/providerGroup.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { admitHostProfile } from '../agent/handover-admission.js';
+import { createProfileHoldNotifier } from '../agent/profile-hold.js';
+import type { HostGroupScheduling } from '../agent/provider-group-runtime.js';
+import { createProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
+import { createEventHub } from '../events.mjs';
+import { createHostConfirmations } from '../host-confirmations.js';
+import { PROVIDER_GROUP_COMMAND_IPC } from '../ipc-bindings/provider-group.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { createHostServer } from '../server.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostGroupStorage } from './provider-group-storage.js';
+import { wireProviderGroup, type ProviderGroupWiringServices } from './provider-group-wiring.js';
 
 const entry: HostIpcEntry = { ...PROVIDER_GROUP_COMMAND_IPC, nativeOnly: true, documentScope: 'connection' };
 const claude = (): ProviderView => ({
@@ -243,6 +243,7 @@ async function fixture(t: TestContext) {
   const files = [groupsFile(), ownerScopedUserDataPath('provider-group-fast-policy.json'), ownerScopedUserDataPath('provider-group-bindings.json')];
   return {
     open, state, link, writer, storage, wired, holds, useDb,
+    clearDb: () => clearCurrentDbClient(),
     snapshot: () => files.map(file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)),
     drained: async () => assert.equal(await holds.mayRelease(), true),
     renewAdmission: () => { admissionGeneration++; issued = null; },
@@ -277,13 +278,12 @@ test('a new DB client or admission generation retires the owner, releasing its w
   const listeners = f.state.accountListeners.size;
 
   f.useDb('owner-a');
-  assert.equal(firstRuntime.receivedShareState(), 'unavailable');
-  assert.throws(() => firstPolicy.check(), /PRECONDITION_FAILED/);
-  assert.equal(f.wired.providerGroupCommand(), null);
   await f.drained();
   assert.equal(f.writer.policy(), null);
   assert.equal(f.link.pushes.size + f.link.closed.size, 0);
   assert.equal(f.state.accountListeners.size, 0);
+  assert.equal(firstRuntime.receivedShareState(), 'unavailable');
+  assert.throws(() => firstPolicy.check(), /PRECONDITION_FAILED/);
 
   await w.invoke(saveOff);
   const second = f.wired.providerGroupCommand();
@@ -306,6 +306,34 @@ test('a new DB client or admission generation retires the owner, releasing its w
   await f.drained();
   await w.invoke(save);
   assert.equal(f.storage.groups.readProviderGroup('anthropic')?.autoSwitch, true);
+});
+
+test('clearing the DB sends no event, so the owner retires the first time anything captured under it is touched', async t => {
+  const f = await fixture(t), w = await f.open();
+  await w.invoke(save);
+  const access = f.wired.providerGroup()!.captureRemoteAccess('peer-device');
+  const policy = f.writer.policy()!;
+  const listeners = f.state.accountListeners.size;
+  assert.equal(access(), true);
+  assert.ok(listeners > 0);
+
+  f.clearDb();
+  assert.equal(access(), false);
+  await f.drained();
+  assert.equal(f.writer.policy(), null);
+  assert.equal(f.link.pushes.size + f.link.closed.size, 0);
+  assert.equal(f.state.accountListeners.size, 0);
+  assert.throws(() => policy.check(), /PRECONDITION_FAILED/);
+
+  f.useDb('owner-a');
+  await w.invoke(save);
+  assert.equal(f.state.accountListeners.size, listeners);
+  f.clearDb();
+  for (const listener of [...f.state.accountListeners]) (listener as (...event: unknown[]) => void)();
+  await f.drained();
+  assert.equal(f.writer.policy(), null);
+  assert.equal(f.link.pushes.size + f.link.closed.size, 0);
+  assert.equal(f.state.accountListeners.size, 0);
 });
 
 test('an account switch in the middle of a write refuses it in the original window, and the next account gets its own owner and file', async t => {
@@ -383,6 +411,32 @@ test('a write still running when its owner retires keeps the writer until it is 
   await w.invoke(save);
   assert.notEqual(f.writer.policy(), firstPolicy);
   assert.ok(f.storage.groups.readProviderGroup('anthropic'));
+});
+
+test('closing the wiring keeps a profile hold release waiting until a write still running under the old owner is refused', async t => {
+  const f = await fixture(t), w = await f.open();
+  await w.invoke({ action: 'list' });
+  const gate = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+  f.state.beforeMutation = async () => { reached.resolve(); await gate.promise; };
+  const before = f.snapshot();
+  const writing = w.invoke(save);
+  writing.catch(() => {});
+  await reached.promise;
+
+  const closing = f.wired.close();
+  let released: boolean | undefined;
+  const releasing = f.holds.mayRelease().then(value => { released = value; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(released, undefined);
+  assert.ok(f.writer.policy());
+  gate.resolve();
+  await assert.rejects(writing, /PRECONDITION_FAILED|owner_scope_changed/);
+  await closing;
+  await releasing;
+  assert.equal(released, true);
+  assert.equal(f.writer.policy(), null);
+  assert.deepEqual(f.snapshot(), before);
+  assert.equal(f.wired.providerGroupCommand(), null);
 });
 
 test('an owner that cannot open leaves the writer free, reports it, and the next command opens normally', async t => {

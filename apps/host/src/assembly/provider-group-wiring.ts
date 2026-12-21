@@ -1,13 +1,13 @@
-import { activeOwnerScopeKey, onAppSessionCommitted, onAppSessionInvalidated, onAppSessionStable } from '../../../../desktop/src/main/appSessionState.js';
-import { onCurrentDbClientInstalled } from '../../../../desktop/src/main/localDb/client/current.js';
-import { createHostProviderGroupRuntime } from '../../agent/provider-group-runtime.js';
+import { activeOwnerScopeKey, onAppSessionCommitted, onAppSessionInvalidated, onAppSessionStable } from '../../../desktop/src/main/appSessionState.js';
+import { onCurrentDbClientInstalled } from '../../../desktop/src/main/localDb/client/current.js';
+import { createHostProviderGroupRuntime } from '../agent/provider-group-runtime.js';
 import {
   createProviderGroupHostRuntime, type ProviderGroupHostRuntimeSources, type ProviderGroupHostScope, type ProviderGroupShareSources,
   type ProviderGroupWriterSlot,
-} from '../../agent/wave4/providerGroup/hostRuntimeCore.js';
-import { createHostOpenAiAccountSources, type HostOpenAiAccountSourcesOptions } from '../../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
-import { createHostProviderGroupCommand } from '../provider-group-command.js';
-import type { SharedWiringServices } from './services.js';
+} from '../agent/wave4/providerGroup/hostRuntimeCore.js';
+import { createHostOpenAiAccountSources, type HostOpenAiAccountSourcesOptions } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
+import { createHostProviderGroupCommand } from './provider-group-command.js';
+import type { SharedWiringServices } from './wiring/services.js';
 
 export interface ProviderGroupWiringSources {
   readonly storage: ProviderGroupHostRuntimeSources['storage'];
@@ -68,8 +68,11 @@ export function wireProviderGroup(services: ProviderGroupWiringServices) {
     writerPolicy: () => group.writer.policy(),
     sync: runtime.sync,
     async close() {
-      releaseGate();
-      await runtime.dispose();
+      try {
+        await runtime.dispose();
+      } finally {
+        releaseGate();
+      }
     },
   };
 }
