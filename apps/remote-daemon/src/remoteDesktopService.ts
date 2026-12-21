@@ -1,7 +1,7 @@
 import { DesktopFileHost } from '../../desktop/src/main/remote-desktop/desktopFilesTransportCore.js';
 import type { ExplorerFiles } from '../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
 import { desktopFileClipboard, fileClipboard, fileClipboardSupported } from '../../desktop/src/main/remote-desktop/fileClipboardCore.js';
-import type { StandbyClipboard } from './platform/windowsClipboard.js';
+import type { StandbyClipboard } from './platform/standbyClipboard.js';
 import {
   desktopStunServers,
   selectDesktopAnswerIce,
