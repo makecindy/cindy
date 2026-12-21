@@ -862,6 +862,7 @@ describe('WakeWordRuntime', () => {
     expect(sendVoiceCallCommand).toHaveBeenCalledExactlyOnceWith({
       type: 'end',
       sessionId: 'session-2',
+      wakeEpoch: 1,
     });
 
     vi.mocked(useVoiceCallSlot).mockReturnValue(readySlot());

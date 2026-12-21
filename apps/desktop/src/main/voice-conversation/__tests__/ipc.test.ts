@@ -1193,4 +1193,14 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
   voiceCallCoordinator.publish(99, { status: null });
   expect(await call('call-command', { ...hotwordStart, wakeEpoch: 7 })).toEqual({ ok: true });
   expect(receivedCommands.at(-1)).toEqual({ ...hotwordStart, wakeEpoch: 7 });
+
+  const callsBeforeEnd = receivedCommands.length;
+  expect(await call('call-command', { type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 6 })).toEqual({
+    ok: false,
+  });
+  expect(receivedCommands).toHaveLength(callsBeforeEnd);
+  expect(await call('call-command', { type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 7 })).toEqual({
+    ok: true,
+  });
+  expect(receivedCommands.at(-1)).toEqual({ type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 7 });
 });

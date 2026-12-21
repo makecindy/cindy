@@ -230,7 +230,11 @@ export function WakeWordRuntime() {
           return;
         }
         awaitingCloseRef.current = true;
-        void sendVoiceCallCommand({ type: 'end', sessionId: status.sessionId }).catch(() => false);
+        void sendVoiceCallCommand({
+          type: 'end',
+          sessionId: status.sessionId,
+          wakeEpoch: detection.epoch,
+        }).catch(() => false);
         setPending(detection);
         return;
       }

@@ -203,7 +203,8 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
   )
     throwIpcError('INVALID_PARAMS', 'Invalid call command');
   const wakeEpoch =
-    value.type === 'resume' && typeof value.wakeEpoch === 'number' && Number.isSafeInteger(value.wakeEpoch)
+      (value.type === 'resume' || value.type === 'end') &&
+      typeof value.wakeEpoch === 'number' && Number.isSafeInteger(value.wakeEpoch)
       ? value.wakeEpoch
       : undefined;
   return { type: value.type, sessionId, ...(wakeEpoch !== undefined ? { wakeEpoch } : {}) } as VoiceCallCommand;
@@ -886,7 +887,7 @@ export function registerVoiceConversationIpc(deps: {
     observe(event);
     const command = readVoiceCallCommand(raw);
     if (
-      (command.type === 'resume' || command.type === 'start') &&
+      (command.type === 'resume' || command.type === 'start' || command.type === 'end') &&
       command.wakeEpoch !== undefined &&
       !getWakeWordService().isWakeResumeAuthorized(command.wakeEpoch)
     )
