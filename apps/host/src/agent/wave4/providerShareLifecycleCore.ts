@@ -3,6 +3,7 @@ import { createLogger } from '../../../../desktop/src/main/logger.js';
 import type {
   OwnedShareGuestAccessCheck, OwnedShareMemberRef,
 } from '../../../../desktop/src/main/device-link/providerShareOwnedSnapshotCore.js';
+import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
 import type { ProviderShareMemberCommit } from '../../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import type { ProviderShareUsageStore } from '../../../../desktop/src/main/device-link/providerShareUsageStore.js';
 import { createShareMembership, matchesShareMember, type ShareMemberEffects, type ScopedShareSnapshotEvents } from './providerShareMembershipCore.js';
@@ -40,7 +41,7 @@ interface Snapshot {
   applyLinkRevocation(linkId: string): void;
   applyRequestDecision(requestId: string): void;
   applyMemberChange(memberId: string, status: MemberStatus, proof?: ProviderShareMemberCommit): void;
-  captureMemberCommit?(memberId: string): (status: MemberStatus) => ProviderShareMemberCommit;
+  captureMemberCommit?(memberId: string, route: AgentNetSharingRoute | null): (status: MemberStatus) => ProviderShareMemberCommit;
   stop(): void;
 }
 
@@ -49,7 +50,7 @@ export interface ShareOwnerHandle {
   refresh(reason: string): Promise<void>;
   complete(): readonly ProviderShareOwned[] | null;
   captureMemberWrite(memberId: string, providerId: string): () => void;
-  captureMemberCommit(memberId: string): (status: MemberStatus) => ProviderShareMemberCommit;
+  captureMemberCommit(memberId: string, route?: AgentNetSharingRoute | null): (status: MemberStatus) => ProviderShareMemberCommit;
   markActive(): void;
   applyLinkRevocation(linkId: string): void;
   applyRequestDecision(requestId: string): void;
@@ -324,7 +325,7 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
         if (live !== rt) throw new Error('Share member unavailable');
         return captureMemberWrite(memberId, providerId);
       },
-      captureMemberCommit: memberId => bound()?.captureMemberCommit?.(memberId) ?? unbound(),
+      captureMemberCommit: (memberId, route) => bound()?.captureMemberCommit?.(memberId, route ?? null) ?? unbound(),
       markActive: () => bound()?.markActive(),
       applyLinkRevocation: linkId => bound()?.applyLinkRevocation(linkId),
       applyRequestDecision: requestId => bound()?.applyRequestDecision(requestId),
