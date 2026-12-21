@@ -1,3 +1,4 @@
+import { sshDeviceHostsEntry } from './sshDeviceHosts.js';
 import { localSshAccessEntry } from './sshAccess.js';
 import { SSH_PROJECT_DIRECTORY_IPC } from './sshProjectDirectory.js';
 import { SSH_HOST_SNAPSHOT_SCHEMA } from './closedRemoteSshManagement.js';
@@ -82,9 +83,18 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
     result: { type: 'object', properties: { content: text } } },
   { ...write, channel: 'maker:remote-ssh:remove', params: [{ type: 'object', properties: { id } }], result: okResult },
   statPath,
+  { ...write, channel: 'maker:remote-ssh:sync-codex-auth', timeoutMs: 45_000,
+    params: [{ type: 'object', properties: { id } }],
+    result: { type: 'object', properties: {
+      ok: { ...bool, literal: true },
+      daemonRestart: { type: 'oneOf', variants: [
+        { type: 'object', properties: { ok: { ...bool, literal: true }, deferred: { ...bool, literal: true, optional: true } } },
+        { type: 'object', properties: { ok: { ...bool, literal: false }, reason: phase('pkill_failed') } },
+      ] },
+    } } },
   { ...write, channel: 'maker:remote-ssh:update',
     params: hostInput({ identityFileUnchanged: { ...bool, optional: true } }), result: savedHost },
-  localSshAccessEntry,
+  localSshAccessEntry, sshDeviceHostsEntry,
   { ...write, channel: 'worktree:generate-name',
     params: [{ type: 'object', properties: { taskText: text } }],
     result: { type: 'object', properties: { name: { ...text, nullable: true } } } },

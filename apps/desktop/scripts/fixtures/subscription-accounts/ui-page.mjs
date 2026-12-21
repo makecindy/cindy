@@ -47,6 +47,8 @@ export default {
     'plugin-engine-verification': { about: 'An added plugin engine account the provider wants verified in a browser: the step and its button' },
     'plugin-engine-verification-narrow': { about: 'The verification step at 320-pixel content width', viewport: { width: 320, height: 850 } },
     'plugin-engine-sign-in': { about: 'Adding a plugin engine account: choose the sign-in method and type the key in Cindy' },
+    'plugin-engine-login-failed': { about: 'The plugin could not complete browser sign-in' },
+    'plugin-engine-login-unconfirmed': { about: 'The plugin reported success but the account is still signed out' },
     'plugin-engine-invalid-key': { about: 'Adding a plugin account with a rejected test key' },
   },
   async check(page, ui) {
@@ -151,10 +153,19 @@ export default {
       await rows.nth(1).getByText('BigModel API Key ····a1b2', { exact: true }).waitFor();
       await rows.nth(0).getByText('GLM Coding Plan Pro', { exact: true }).waitFor();
       assert.equal(await page.getByRole('switch').count(), 2);
-      if (ui.case === 'plugin-engine-sign-in' || ui.case === 'plugin-engine-invalid-key') {
+      const browserError = ui.case === 'plugin-engine-login-failed' ? 'subscriptionAccounts.pluginLoginFailed'
+        : ui.case === 'plugin-engine-login-unconfirmed' ? 'subscriptionAccounts.pluginLoginUnconfirmed' : null;
+      if (browserError || ui.case === 'plugin-engine-sign-in' || ui.case === 'plugin-engine-invalid-key') {
         await page.getByRole('button', { name: await ui.t('subscriptionAccounts.add'), exact: true }).click();
         await page.getByTestId('plugin-engine-sign-in').waitFor();
         await page.getByRole('textbox', { name: 'Z.ai Coding Plan API Key' }).waitFor();
+        if (browserError) {
+          await page.getByTestId('plugin-engine-sign-in').getByText('Z.ai', { exact: true }).click();
+          await page.getByRole('button', { name: await ui.t('subscriptionAccounts.login'), exact: true }).click();
+          await page.getByText(await ui.t(browserError), { exact: true }).waitFor();
+          await ui.capture('browser-sign-in-error');
+          return;
+        }
         if (ui.case === 'plugin-engine-invalid-key') {
           await page.getByRole('textbox', { name: 'Z.ai Coding Plan API Key' }).fill('fixture-key');
           await page.getByRole('button', { name: await ui.t('subscriptionAccounts.login'), exact: true }).click();

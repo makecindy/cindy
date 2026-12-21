@@ -1,6 +1,7 @@
 import '../boot-settings.ts';
 import { createQuotaProxy } from '../../../desktop/src/main/host-window-adapters/providerQuotaProxyCore.ts';
 import assert from 'node:assert/strict';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { generateKeyPairSync, sign, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -233,7 +234,7 @@ async function fixture(context) {
   const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': randomUUID(),
     'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
   const ready = Promise.withResolvers();
-  const connection = { id: headers['x-cindy-model-connection'], owner, signal: new AbortController().signal };
+  const connection = { id: headers['x-cindy-model-connection'], instance: instanceId, owner, signal: new AbortController().signal };
   let challenge;
   const stream = startHostEventStream({ confirmations: true, wallpaperProgress: {
     owner: getActiveDataOwnerPushStamp, connection: () => connection,
@@ -272,11 +273,63 @@ async function fixture(context) {
       return reply.result;
     }, retire: () => post(document, DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket: response.result }) };
   }
-  return { t, owner, control, providerConfig, release: gate.release, owners, key: () => providerConfig.builtinStore.get('xd'),
+  const proxyOptions = { baseUrl: base, token, instanceId, readOwner: () => ({ ...owner, canEnterApp: true }),
+    applyAuthState() {}, modelConnection: () => connection };
+  return { t, proxyOptions, owner, control, providerConfig, release: gate.release, owners, key: () => providerConfig.builtinStore.get('xd'),
     model: () => opened.db.prepare('SELECT model FROM sessions WHERE id=?').pluck().get(sessionId),
     source, login, open, pushes, bindings, hold(value) { held = value; generation++; },
     observe(fn) { onPush = fn; } };
 }
+
+test('provider catalog contracts preserve legacy results and negotiate image discovery across a connected Host document', async t => {
+  const f = await fixture(t);
+  const legacyWindow = await f.open('legacy-catalog');
+  const document = new AbortController();
+  t.after(() => document.abort());
+  const paths = [];
+  const client = createHostIpcProxy({ ...f.proxyOptions, fetch: async (url, init) => {
+    paths.push(decodeURIComponent(new URL(url).pathname));
+    return fetch(url, init);
+  } });
+  const requests = [];
+  t.mock.method(hostOutbound, 'outboundFetch', async (address, options, check) => {
+    check();
+    const url = new URL(address);
+    assert.ok(['ordinary.test', 'openrouter.ai'].includes(url.hostname));
+    assert.equal(options.method ?? 'GET', 'GET');
+    requests.push(url.href);
+    if (url.pathname !== (url.hostname === 'ordinary.test' ? '/v1/models' : '/api/v1/models'))
+      return Response.json({}, { status: 404 });
+    const modality = url.searchParams.get('output_modalities');
+    const row = (id, output) => ({ id, architecture: { input_modalities: ['text'], output_modalities: output } });
+    if (modality === 'image') return Response.json({ data: [row('mixed', ['text', 'image']), row('art', ['image'])] });
+    if (modality === 'speech') return Response.json({ data: [row('voice', ['speech'])] });
+    return Response.json({ data: [row('chat', ['text']), row('mixed', ['text'])] });
+  });
+  for (const extended of [false, true]) {
+    for (const baseUrl of ['https://ordinary.test/v1', 'https://openrouter.ai/api/v1']) {
+      const official = new URL(baseUrl).hostname === 'openrouter.ai';
+      for (const channel of [detect, list]) {
+        requests.length = paths.length = 0;
+        const spec = { baseUrl, agent: 'pi', authMethod: 'apiKey', ...(channel === detect && { requestId: 'probe' }) };
+        const args = [spec];
+        const result = extended
+          ? await client.invoke(entries.find(entry => entry.channel === channel), args, { id: 'current-catalog', signal: document.signal })
+          : await legacyWindow.run(channel, args);
+        if (extended) assert.ok(paths.includes('/api/ipc/' + channel + ':v2'), paths.join(', '));
+        const catalog = channel === detect ? result.catalog : result;
+        assert.equal(catalog.ok, true);
+        const expectedComplete = extended ? true : channel === list ? !official : undefined;
+        assert.equal(catalog.complete, expectedComplete);
+        assert.deepEqual(catalog.models.map(model => model.id), official
+          ? extended ? ['chat', 'mixed', 'voice', 'art'] : ['chat', 'mixed', 'voice'] : ['chat', 'mixed']);
+        assert.equal(catalog.models[0].openRouterTextOnly, official && extended ? true : undefined);
+        assert.equal(catalog.models[1].discoveredMetadata?.mode, official && extended ? 'image_generation' : undefined);
+        assert.equal(requests.filter(url => url.endsWith('output_modalities=image')).length, official && extended ? 1 : 0);
+      }
+    }
+  }
+});
 
 test('native provider documents isolate draft tickets, outbound probes and committed note delivery', { timeout: 60000 }, async context => {
   const f = await fixture(context);
@@ -326,7 +379,8 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.equal(f.pushes.length, 1);
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
-    [list, [spec]], [detect, [detection]], [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
+    [list, [spec]], [list + ':v2', [spec]], [detect, [detection]], [detect + ':v2', [detection]],
+    [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');

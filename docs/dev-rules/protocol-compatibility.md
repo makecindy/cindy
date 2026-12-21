@@ -276,6 +276,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 `maker:remote-ssh:add`、`maker:remote-ssh:update` 与 `maker:remote-ssh:remove` 在客户端模式下由 Host 写入 `~/.ssh/config`、Cindy 受管配置和主机偏好，入参与返回沿用 Desktop 原通道。Desktop 与 Host 写 `~/.ssh` 时都持有同一把 `~/.cindy/.locks/ssh-directory-writer.lock`：Desktop 增删改主机、钉选和改名设备主机都在锁内完成；Host 拿不到锁时返回 `SSH_CONFIG_CONCURRENT_MODIFICATION`，不做部分写入，同一 profile 上有存活的独立 Desktop 时拒绝写入。只有带发布版本和提交的打包版 Host 开放这三条通道：打包版 Host 只接受同一发布的 Desktop 附着，附着的 Desktop 一定按这把锁写入，并登记在 `host-client-singleton` 下。开发版或未打包的 Host 返回 `UNSUPPORTED_CAPABILITY`，与此前客户端模式下的不可用一致。未附着的旧 Desktop 或使用其他 profile 根的 Desktop 不持这把锁，仍可能与 Host 并发写 `~/.ssh`。
 
+### 设备主机读取与 Codex 登录同步
+
+`ssh-device-hosts:request` 仍由 Desktop 的设备钉选控制器处理，入参与返回不变。`read` 与 `restore` 在 `~/.cindy/.locks/ssh-directory-writer.lock` 内执行，与 Host 写 `~/.ssh` 互斥：锁被占用超过 12 秒时返回 `SSH_CONFIG_CONCURRENT_MODIFICATION`，无法创建锁时返回 `SSH_CONFIG_IO_FAILED`，两种情况都不读写设备记录。
+
+`maker:remote-ssh:sync-codex-auth` 在客户端模式下由 Host 执行：读取本机 Codex 登录，经原 SSH 连接写入远端。推送前复核 hold、owner 和原窗口；推送发出后的回包按已提交写入交付。远程主机上有进行中的轮次时，Host 不中断它，返回 `daemonRestart: { ok: true, deferred: true }`，轮次结束后再重启远端 Codex 服务；没有轮次时立即重启。尚未开始的重复重启合并为一次。`deferred` 是新增的可选字段，界面据此提示「将在当前任务结束后生效」，不认识它的旧界面按「已同步」提示。Desktop 本地通道仍立即重启，不返回该字段。Host 尚未接管 SSH 运行时时返回 `UNSUPPORTED_CAPABILITY`。
+
 ## 远程插件预览的同源跳转
 
 `preview:fetch` 可在跟随同源跳转后附带 `redirectedUrl`。桌面控制端再次校验来源，并把跳转映射到本机预览地址，使页面和样式的相对路径按最终地址解析。旧控制端忽略该字段，旧被控端省略字段时维持原资源响应。请求权限、跳转上限和跨源限制沿用现有规则。

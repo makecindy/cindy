@@ -316,7 +316,7 @@ void mountPage({
       getDevices: async () => [],
       listDevices: async () => [],
     },
-    ghosts: { listSync: () => ({ ghosts: [] }) },
+    ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghostsChanged') },
   },
   render: (ctx) => <Fixture kind={ctx.case} />,
 });

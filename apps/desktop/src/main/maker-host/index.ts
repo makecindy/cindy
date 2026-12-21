@@ -31,6 +31,7 @@ import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
 import { isManagedCloudInstance } from '../host-settings/personalization.js';
 import { clearCodexAccountUsageSnapshot, peekClaudeSubscriptionUsageSnapshot } from '../usageBroadcaster.js';
+import { reconcileAsyncQuestionNotPending } from '../messagePersistBroadcaster.desktop.js';
 
 import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval.js';
 import { setPluginModelPickerAgentProvider, setPluginRouteAgentStatusProvider } from '../cindy-brain/ghostModelPicker.js';
@@ -166,6 +167,7 @@ import {
   recordRemoteReadInterrupted,
   recordRemoteRunEnded,
   clearRemoteReadInterruption,
+  reconcilePendingAsyncQuestionNotPending,
 } from '../maker-ipc/register.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
@@ -1077,7 +1079,16 @@ export function getMaker(): Maker {
         if (!session || session.instanceId !== context.sessionInstanceId || isAppSessionBoundaryPending()) {
           throw new Error('Question caller is no longer active');
         }
-        return session.manageAsyncUserQuestions(input);
+        const result = session.manageAsyncUserQuestions(input);
+        if (input.action === 'withdraw' && result.results) {
+          for (const item of result.results) {
+            if (item.status === 'not_pending') {
+              reconcilePendingAsyncQuestionNotPending(session.id, item.request_id);
+              reconcileAsyncQuestionNotPending(session.id, item.request_id);
+            }
+          }
+        }
+        return result;
       },
       askUserQuestionAsync: (
         context: import('@cindy/mcps').LiziMcpSessionContext,

@@ -17,7 +17,7 @@ import {
 } from '@/session/inFlightUploadAdoption';
 import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
-import type { DurableUpload } from '@/session/durableOutbox';
+import type { DurableOutboxRecord, DurableUpload } from '@/session/durableOutbox';
 import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
@@ -115,7 +115,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
     const url = await endpoint(); check();
     try {
       const result = await session.auth.apiFetch<T>(`/v1${path}`, { baseUrl: url, method, cache: 'no-store', ...(body !== undefined ? { body } : {}),
-        ...(actorId ? { headers: { 'X-Chat-Actor': actorId } } : {}), ...(signal ? { signal } : {}), assertCurrent: check });
+        headers: { 'X-Chat-Join-Control': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) }, ...(signal ? { signal } : {}), assertCurrent: check });
       check();
       return result;
     } catch (error) {
@@ -636,6 +636,26 @@ function changeAffectsThreadAggregate(change: { type: string; data: unknown }, t
   return Array.isArray(message.content) && message.content.some(block => block?.type === 'card' && block.namespace === 'cindy.thread-share');
 }
 
+const EMPTY_ROOM_OUTBOX: readonly DurableOutboxRecord[] = [];
+
+function useRoomOutboxRows(accountId: string | null, groupId: string, threadRootId?: string): readonly DurableOutboxRecord[] {
+  const getSnapshot = useMemo(() => {
+    let source: readonly DurableOutboxRecord[] | null = null;
+    let rows: readonly DurableOutboxRecord[] = EMPTY_ROOM_OUTBOX;
+    return () => {
+      const records = mobileDurableOutbox.getSnapshot();
+      if (records === source) return rows;
+      const next = records.filter(row => accountId !== null && row.accountId === accountId
+        && row.chat?.roomId === groupId && row.chat.input.threadRootId === threadRootId);
+      source = records;
+      if (next.length === rows.length && next.every((row, index) => row === rows[index])) return rows;
+      rows = next;
+      return next;
+    };
+  }, [accountId, groupId, threadRootId]);
+  return useSyncExternalStore(mobileDurableOutbox.subscribe, getSnapshot);
+}
+
 export function useChatServerGroup(groupId: string, enabled: boolean, threadRootId?: string, notificationResponse?: string) {
   const api = useChatClient();
   const focused = useIsFocused();
@@ -651,10 +671,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }
   const stopOwner = useMemo(() => ({}), [identity, enabled, focused]);
   const stopOwnerRef = useRef(stopOwner); stopOwnerRef.current = stopOwner;
-  const ledger = useSyncExternalStore(mobileDurableOutbox.subscribe, mobileDurableOutbox.getSnapshot);
   const pendingAccount = enabled && api.current() ? getMobileAuthOwner().accountKey : null;
-  const pending = useMemo(() => ledger.filter(row => pendingAccount !== null && row.accountId === pendingAccount
-    && row.chat?.roomId === groupId && row.chat.input.threadRootId === threadRootId), [ledger, pendingAccount, groupId, threadRootId]);
+  const pending = useRoomOutboxRows(pendingAccount, groupId, threadRootId);
   const cached = (() => {
     if (!enabled || !api.enabled || !groupId || api.client.personalList.hidden(groupId)) return null;
     const saved = peekChatMessages(groupId, threadRootId);

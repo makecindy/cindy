@@ -121,9 +121,11 @@ import {
   Ellipsis,
   ExternalLink,
   Ghost,
+  Info,
   ListTodo,
   MessageSquare,
   Monitor,
+  Plug,
   RefreshCw,
   Pencil,
   PencilLine,
@@ -301,6 +303,7 @@ import {
   groupMobileMarkdownSelectableBlocks,
   safeUtf16SliceEnd,
   mobileMarkdownListMarkerText,
+  mobileMarkdownTextRunMarker,
   mobileMarkdownTableToTsv,
   mobileMarkdownManagedImagePreviewUrl,
   isMobileMarkdownImageDirectUrl,
@@ -338,6 +341,7 @@ import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActi
 import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
 import { AgentMessageView } from '@/session/AgentMessageView';
 import { MailLinkSpan } from '@/session/MailLinkSpan';
+import { GroupExternalLinkSpan } from '@/session/GroupExternalLinkSpan';
 import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
 import { useMarkdownSessionLink } from '@/session/useMarkdownSessionLink';
 import { TableMessageDocument, TableDocumentListContext, TableDocumentRow, useTableDocumentList } from '@/session/TableMessageDocument';
@@ -436,7 +440,7 @@ import type {
   MobileMediaPlayerKind,
   MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
-import { formatAgentSwitchLocationLabel, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
+import { formatAgentSwitchLocationLabel, formatMobilePluginModelRouteCard, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
 import { MobileBoundaryNotice } from '@/session/MobileBoundaryNotice';
 import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import {
@@ -460,6 +464,7 @@ import { logUnhandledRenderItem } from '@/session/assertNever';
 import type { OrcaCollabCard as OrcaCollabCardModel } from '@/session/orcaCollab';
 import {
   buildMessageLoadEarlierAction,
+  computeMobileFocusViewportOffset,
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
   DEFAULT_TURN_TOP_PADDING_PX,
   doesMobileReplyOverflowViewport,
@@ -484,6 +489,7 @@ import {
   mobileMessageListEffectiveContentHeight,
   parseMobileFollowLatestRequest,
   resolveMobileNearBottomOnScroll,
+  shouldAnimateMobileFocusScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
   shouldPreserveMobileHistoryBrowseIntent,
@@ -779,6 +785,9 @@ export function MessageRenderer({
   topOverlayHeight,
   focusedItemKey,
   followLatestRequestKey,
+  detachedReading = false,
+  detachedReadingPosition,
+  onExitDetachedReading,
   items,
   itemsStructureKey,
   readingTail,
@@ -872,6 +881,13 @@ export function MessageRenderer({
   focusedItemKey?: string | null;
   focusedRequestKey?: number | string | null;
   followLatestRequestKey?: number | string | null;
+  detachedReading?: boolean;
+  detachedReadingPosition?: {
+    read(): MessageReadingPosition | undefined;
+    write(position: MessageReadingPosition): void;
+    isHydrating(): boolean;
+  };
+  onExitDetachedReading?: () => void;
   items: readonly MobileMessageRenderItem[];
   pendingSendGroupKeys?: ReadonlySet<string>;
   itemsStructureKey?: unknown;
@@ -938,12 +954,21 @@ export function MessageRenderer({
   historyPositioningRef.current = historyPositioning;
   const historyActiveRef = useRef(historyActive);
   historyActiveRef.current = historyActive;
-  const readingPositionStore = useMemo(() => scrollResetKey && bookmarkDeviceId
-    ? observeMessageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration]);
-  const readingPosition = useSyncExternalStore(
+  const detachedReadingRef = useRef(detachedReading);
+  detachedReadingRef.current = detachedReading;
+  const readingPositionStore = useMemo(() => !detachedReading && scrollResetKey && bookmarkDeviceId
+    ? observeMessageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration, detachedReading]);
+  const liveReadingPosition = useSyncExternalStore(
     readingPositionStore?.subscribe ?? noReadingPositionSubscription,
     readingPositionStore?.getSnapshot ?? noReadingPosition, noReadingPosition,
   );
+  const guardedLiveReadingPosition = useMemo(() => liveReadingPosition && {
+    ...liveReadingPosition,
+    write: (position: MessageReadingPosition) => {
+      if (!detachedReadingRef.current) liveReadingPosition.write(position);
+    },
+  }, [liveReadingPosition]);
+  const readingPosition = detachedReading ? detachedReadingPosition : guardedLiveReadingPosition;
   const bookmarkHydrating = useSyncExternalStore(
     subscribeMessageReadingPositionHydration, readingPosition?.isHydrating ?? noReadingPositionHydration,
     noReadingPositionHydration,
@@ -1020,7 +1045,10 @@ export function MessageRenderer({
     if (typeof anchoredTurnTopTargetIndexRef !== 'undefined') {
       anchoredTurnTopTargetIndexRef.current = null;
     }
-    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'turn-top') {
+    if (
+      typeof reopeningAnchorRef !== 'undefined'
+      && (reopeningAnchorRef.current?.source === 'turn-top' || reopeningAnchorRef.current?.source === 'focus')
+    ) {
       reopeningAnchorRef.current = null;
     }
   }, []);
@@ -1085,7 +1113,7 @@ export function MessageRenderer({
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
-    if (reopeningAnchorRef.current?.source === 'turn-top') {
+    if (reopeningAnchorRef.current?.source === 'turn-top' || reopeningAnchorRef.current?.source === 'focus') {
       reopeningAnchorRef.current = null;
     }
     setIsAwayFromBottom(true);
@@ -1106,7 +1134,7 @@ export function MessageRenderer({
     processViewport.inspect(shrinkingBy);
   }, [conversationHeader, processViewport.inspect, processViewport.inspecting]);
   const initialAnchorDoneRef = useRef(false);
-  const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top';
+  const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1489,10 +1517,15 @@ export function MessageRenderer({
         ? (mobileMessageHistoryRowKeyByIdentity(state.data, pending.anchor.identityKey) ?? pending.anchor.key)
         : pending.anchor.key;
       const index = state.data.findIndex((item) => item.key === key);
-      if (index < 0 || !Number.isFinite(state.sizeAtIndex(index))) return;
-      const target = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
+      if (index < 0) return;
+      if (pending.source !== 'focus' && !Number.isFinite(state.sizeAtIndex(index))) return;
+      const resolvedTarget = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
         getCurrentHistoryTopOffsetAdjustment());
-      if (target === null || Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+      if (resolvedTarget === null) return;
+      const target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
+        ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
+        : resolvedTarget;
+      if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
       pending.corrections++;
       markProgrammaticScroll(false);
       listRef.current?.scrollToOffset({ offset: target, animated: false });
@@ -2226,6 +2259,9 @@ export function MessageRenderer({
   const scrollToBottom = useCallback((animated = true) => {
     entryBookmarkRef.current = null;
     focusedItemKeyRef.current = null;
+    if (typeof reopeningAnchorRef !== 'undefined') {
+      reopeningAnchorRef.current = null;
+    }
     nearBottomRef.current = true;
     cancelHistoryPrependTransaction();
     userScrollForOlderRef.current = false;
@@ -2673,11 +2709,29 @@ export function MessageRenderer({
     flushQueuedLoadEarlier();
   }, [flushQueuedLoadEarlier, historyPrependNativeMvcpDisabled]);
 
+  const detachedViewport = detachedReading ? detachedReadingPosition ?? true : null;
+  const previousDetachedViewportRef = useRef(detachedViewport);
+  useLayoutEffect(() => {
+    if (previousDetachedViewportRef.current === detachedViewport) return;
+    previousDetachedViewportRef.current = detachedViewport;
+    userScrollForOlderRef.current = false;
+    lastAutoLoadEarlierKeyRef.current = null;
+    cancelHistoryPrependTransaction();
+  }, [cancelHistoryPrependTransaction, detachedViewport]);
+
   const attemptAutoLoadEarlier = useCallback((nativeMetrics?: MessageScrollMetrics) => {
     if (!historyActiveRef.current || !onLoadEarlier) return;
     if (readingOlderRef.current || queuedLoadEarlierRef.current) return;
+    if (typeof reopeningAnchorRef !== 'undefined' && reopeningAnchorRef.current?.source === 'focus') return;
+    if (
+      typeof programmaticScrollInFlightRef !== 'undefined'
+      && programmaticScrollInFlightRef.current
+      && typeof focusedItemKeyRef !== 'undefined'
+      && focusedItemKeyRef.current
+    ) return;
     const userScrolledForOlder = userScrollForOlderRef.current;
     const initialAutoFillAllowed = listRevealed
+      && !detachedReading
       && !userScrolledForOlder
       && initialHistoryAutofillRemainingRef.current > 0;
     const continueAfterRegroup = userScrolledForOlder
@@ -2756,6 +2810,7 @@ export function MessageRenderer({
     if (initialAutoFillAllowed) initialHistoryAutofillRemainingRef.current -= 1;
     requestLoadEarlier();
   }, [
+    detachedReading,
     historyProgressKey,
     loadEarlierAction.disabled,
     loadEarlierAction.visible,
@@ -2881,11 +2936,26 @@ export function MessageRenderer({
     const reopening = reopeningAnchorRef.current;
     if (reopening) {
       const state = listRef.current?.getState();
-      const target = state ? resolveMobileMessageHistoryAnchorOffset(reopening.anchor,
+      const resolvedTarget = state ? resolveMobileMessageHistoryAnchorOffset(reopening.anchor,
         state, getCurrentHistoryTopOffsetAdjustment()) : null;
+      const target = resolvedTarget !== null && state
+        && typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
+        ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
+        : resolvedTarget;
       if (target !== null && Math.abs(metrics.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-        reopeningAnchorRef.current = null;
+        if (reopening.source !== 'focus') {
+          reopeningAnchorRef.current = null;
+        }
         revealPositionedHistory();
+      } else if (
+        reopening.source === 'focus'
+        && target !== null
+        && !isDragSample
+        && !isMomentumScrollingRef.current
+        && historyTouchStartYRef.current === null
+        && !programmaticAnimatedScrollInFlightRef.current
+      ) {
+        reconcileReopeningAnchor();
       }
     }
     if (!historyActiveRef.current) return;
@@ -3024,6 +3094,7 @@ export function MessageRenderer({
     captureCurrentHistoryAnchor,
     saveCurrentReadingPosition,
     getCurrentHistoryTopOffsetAdjustment,
+    reconcileReopeningAnchor,
     revealPositionedHistory,
     readingPosition,
     takeOverEntryPosition,
@@ -3694,6 +3765,7 @@ export function MessageRenderer({
     if (lastAppliedFocusKeyRef.current === focusRunKey) return;
     const index = listData.findIndex((item) => item.key === focusedItemKey);
     if (index < 0) return;
+    const targetItem = listData[index];
     lastAppliedFocusKeyRef.current = focusRunKey;
     reopeningAnchorRef.current = null;
     userScrollForOlderRef.current = true;
@@ -3703,9 +3775,61 @@ export function MessageRenderer({
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
+    const listState = listRef.current?.getState();
+    const viewportHeight = scrollMetricsRef.current.viewportHeight || listState?.scrollLength || 0;
+    const desiredViewportOffset = computeMobileFocusViewportOffset({
+      topOverlayHeight: topOverlayHeightRef.current ?? 0,
+      bottomOverlayHeight: bottomOverlayHeightRef.current ?? 0,
+      viewportHeight,
+    });
+    const identityKey = typeof mobileMessageHistoryAnchorIdentity === 'function'
+      ? mobileMessageHistoryAnchorIdentity(targetItem)
+      : undefined;
+    const focusAnchor: MobileHistoryAnchor = {
+      key: targetItem.key,
+      ...(identityKey && identityKey !== targetItem.key ? { identityKey } : {}),
+      viewportOffset: desiredViewportOffset,
+    };
+    const estimatedTargetOffset = listState
+      ? resolveMobileMessageHistoryAnchorOffset(focusAnchor, listState, getCurrentHistoryTopOffsetAdjustment())
+      : null;
+    const targetMeasured = Boolean(listState && Number.isFinite(listState.sizeAtIndex(index)));
+    const animated = shouldAnimateMobileFocusScroll({
+      listRevealed,
+      initialRevealAnimating: Boolean(initialRevealAnimationRef.current),
+      targetMeasured,
+      currentOffset: listState?.scroll ?? scrollMetricsRef.current.offsetY,
+      estimatedTargetOffset,
+      viewportHeight,
+    });
+    const armFocusAnchor = () => {
+      reopeningAnchorRef.current = {
+        anchor: focusAnchor,
+        expires: Date.now() + 1800,
+        corrections: 0,
+        source: 'focus',
+      };
+      reconcileReopeningAnchor();
+    };
     const generation = initialRevealGenerationRef.current;
-    void Promise.resolve(scrollToIndexProgrammatically(index, 0.45, listRevealed && !initialRevealAnimationRef.current)).then(() => {
+    const scrollPromise = scrollToIndexProgrammatically(index, 0, animated, desiredViewportOffset);
+    const scrollGeneration = programmaticScrollGenerationRef.current;
+    if (!animated) {
+      armFocusAnchor();
+    }
+    void Promise.resolve(scrollPromise).then(() => {
       if (initialRevealGenerationRef.current === generation && lastAppliedFocusKeyRef.current === focusRunKey) {
+        if (
+          animated
+          && programmaticScrollGenerationRef.current === scrollGeneration
+          && !isDraggingRef.current
+          && !isMomentumScrollingRef.current
+          && historyTouchStartYRef.current === null
+        ) {
+          armFocusAnchor();
+        } else if (!animated && reopeningAnchorRef.current?.source === 'focus') {
+          reconcileReopeningAnchor();
+        }
         revealPositionedHistory();
       }
     }, () => { });
@@ -3713,8 +3837,10 @@ export function MessageRenderer({
     historyPositioning,
     focusRunKey,
     focusedItemKey,
+    getCurrentHistoryTopOffsetAdjustment,
     listData,
     listRevealed,
+    reconcileReopeningAnchor,
     revealPositionedHistory,
     scrollToIndexProgrammatically,
   ]);
@@ -3932,10 +4058,11 @@ export function MessageRenderer({
           </View>
         </View>
       ) : null}
-      {inlineEditorCount === 0 && (hasNewMessages || showJumpToLatest) ? (
-        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={handleJumpToBottom}
+      {inlineEditorCount === 0 && (detachedReading || hasNewMessages || showJumpToLatest) ? (
+        <MessageScrollToBottomButton hasNewMessages={!detachedReading && hasNewMessages}
+          onPress={detachedReading ? onExitDetachedReading ?? handleJumpToBottom : handleJumpToBottom}
           style={{ position: 'absolute', bottom: floatingBottomOffset, right: scrollToBottomFabRight }}
-          testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
+          testID={!detachedReading && hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
       ) : null}
       {subagentDetailTarget ? <Suspense fallback={null}><PiSubagentControlSheet
@@ -7030,6 +7157,7 @@ function MobileSystemCard({
   }
   if (type === 'agent-switch') return <MobileAgentSwitchCard data={data} />;
   if (type === 'input-handoff') return <InputHandoffRecordRow data={data} />;
+  if (type === 'plugin-model-route') return <MobilePluginModelRouteRow data={data} />;
   if (type === 'auto-resume') {
     return (
       <MobileAutoResumeActionRow data={data} inFlight={autoResumeInFlight === true} />
@@ -7053,6 +7181,58 @@ function MobileSystemCard({
               <Text style={styles.systemCardValue}>{row.value}</Text>
             </View>
           ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function MobilePluginModelRouteRow({
+  data,
+}: {
+  data?: Record<string, unknown>;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
+  const [expanded, setExpanded] = useRecyclingState(false);
+  const view = formatMobilePluginModelRouteCard(data);
+  if (!view) return null;
+  const Icon = view.kind === 'kept' ? Info : view.kind === 'model-group' ? Sparkles : Plug;
+  const accessibilityLabel = view.reason ? `${view.fullTitle} · ${view.reason}` : view.fullTitle;
+  return (
+    <View style={styles.pluginModelRouteRow} testID="message.systemCard.plugin-model-route">
+      <Pressable
+        accessibilityLabel={accessibilityLabel}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
+        onPress={() => setExpanded((value) => !value)}
+        style={({ pressed }) => [styles.pluginModelRouteHeader, pressed && styles.pressed]}
+      >
+        <View
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={styles.pluginModelRouteIconSlot}
+        >
+          <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        </View>
+        <Text style={styles.pluginModelRouteSummary} numberOfLines={1} ellipsizeMode="tail">
+          {view.summaryPrefix}
+          <Text style={styles.pluginModelRouteHighlight}>{view.summaryHighlight}</Text>
+        </Text>
+        {expanded ? (
+          <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        ) : (
+          <ChevronRight color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        )}
+      </Pressable>
+      {expanded ? (
+        <View style={styles.pluginModelRouteDetail}>
+          <Text selectable style={styles.pluginModelRouteDetailTitle}>{view.fullTitle}</Text>
+          {view.reason ? (
+            <Text selectable style={styles.pluginModelRouteDetailBody}>{view.reason}</Text>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -7571,8 +7751,9 @@ function MarkdownBodyBase({
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
     ...(boundTextRuns || hasNestedLists && !allowIosUITextView ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
+    includeBlockquotes: Platform.OS === 'android' && selectable === true && blocks.length > 1,
     imageRendersPreview,
-  }), [allowIosUITextView, boundTextRuns, hasNestedLists, imageRendersPreview]);
+  }), [allowIosUITextView, blocks.length, boundTextRuns, hasNestedLists, imageRendersPreview, selectable]);
   const groups = useMemo(
     () => groupMobileMarkdownSelectableBlocks(blocks, textRunGroupingOptions),
     [blocks, textRunGroupingOptions],
@@ -7582,7 +7763,7 @@ function MarkdownBodyBase({
       ? MarkdownSelectableSpan
       : undefined, [allowIosUITextView]);
   const renderTextRunBlock = useCallback((block: MobileMarkdownBlock, leadingGap: boolean): ReactNode => {
-    if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item') return null;
+    if (block.type !== 'paragraph' && block.type !== 'heading' && block.type !== 'list_item' && block.type !== 'blockquote') return null;
     const runSelectable = selectable === true;
     const RunSpan = spanFor(runSelectable, hasNestedLists) ?? Text;
     const spans: ReactNode[] = [];
@@ -7597,10 +7778,11 @@ function MarkdownBodyBase({
       ? [styles.markdownHeading, headingSizeStyle(styles, block.level)]
       : styles.messageText;
     const content: ReactNode[] = [];
-    if (block.type === 'list_item' && !('textRunContinuation' in block && block.textRunContinuation)) {
+    const marker = mobileMarkdownTextRunMarker(block);
+    if (marker) {
       content.push(
         <RunSpan key={`${block.key}:marker`} style={[styles.messageText, styles.markdownListMarkerInline]}>
-          {mobileMarkdownListMarkerText(block)}
+          {marker}
         </RunSpan>,
       );
     }
@@ -8141,9 +8323,13 @@ function renderInline(
       if (ctx.groupExternalLinks && /^https?:\/\//i.test(inline.url)) {
         const display = groupExternalLinkDisplay(inline);
         const onPress = ctx.groupExternalLinks === 'interactive' ? openExternalUrl : undefined;
-        return (
-          <SpanText key={spanKey(`link:${index}:${inline.url}`)} onPress={onPress}
-            style={clickableInlineStyle(styles, onPress, ctx.baseStyle, display.github ? styles.sessionLinkChipText : undefined)}>
+        const style = clickableInlineStyle(styles, onPress, ctx.baseStyle, display.github ? styles.sessionLinkChipText : undefined);
+        return onPress ? (
+          <GroupExternalLinkSpan key={spanKey(`link:${index}:${inline.url}`)} url={inline.url} SpanText={SpanText} style={style}>
+            {display.text}
+          </GroupExternalLinkSpan>
+        ) : (
+          <SpanText key={spanKey(`link:${index}:${inline.url}`)} onPress={onPress} style={style}>
             {display.text}
           </SpanText>
         );
@@ -10737,6 +10923,55 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     paddingVertical: spacing.xs,
+  },
+  pluginModelRouteRow: {
+    alignSelf: 'stretch',
+  },
+  pluginModelRouteHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.xs,
+    minHeight: 44,
+    paddingHorizontal: spacing.xs,
+  },
+  pluginModelRouteIconSlot: {
+    alignItems: 'center',
+    height: lineHeight.caption,
+    justifyContent: 'center',
+    width: iconSize.sm,
+  },
+  pluginModelRouteSummary: {
+    color: colors.textTertiary,
+    flex: 1,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    minWidth: 0,
+  },
+  pluginModelRouteHighlight: {
+    color: colors.textSecondary,
+    fontWeight: fontWeight.medium,
+  },
+  pluginModelRouteDetail: {
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.border,
+    borderRadius: radius.control,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: spacing.xs,
+    marginBottom: spacing.xs,
+    marginHorizontal: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  pluginModelRouteDetailTitle: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+  },
+  pluginModelRouteDetailBody: {
+    color: colors.textPrimary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
   },
   systemCard: {
     backgroundColor: colors.surface,

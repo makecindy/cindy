@@ -28,6 +28,7 @@ vi.mock('original-fs', async () => {
 });
 
 import { AcceptedCallbackDispatchCancelled } from '../../maker-ipc/acceptedCallbackRunner.js';
+import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../maker-ipc/sessionRuntimeControl.js';
 import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../maker-ipc/interruptedTurnAutoResume.js';
 
 import { Session as RealSession } from '@cindy/maker-core';
@@ -46,7 +47,6 @@ import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
-
 const mocks = vi.hoisted(() => ({
   createMessage: vi.fn(),
   getSessionRowSnapshot: vi.fn(),
@@ -537,6 +537,7 @@ function latestNotifiedRun(notifier: Notifier & { notify: ReturnType<typeof vi.f
 }
 
 beforeEach(() => {
+  clearSessionRuntimeControlState(SESSION_ID);
   setCodexAppliedCustomProviderRoutes([]);
   vi.clearAllMocks();
   mocks.isSessionInTurn.mockReturnValue(false);
@@ -1732,6 +1733,56 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(await fire).toMatchObject({ sessionId: SESSION_ID });
     expect(admitPluginEngine).toHaveBeenNthCalledWith(1, expect.objectContaining({ agentDeviceId: 'studio' }));
     expect(admitPluginEngine).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentDeviceId: 'studio' }));
+  });
+
+  it('uses the active fallback route for an inherited heartbeat after automatic model fallback', async () => {
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      providerId: 'xd',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const requiresModelSwitchRebuild = vi.fn(async (model: string) => model === 'auto');
+    Object.assign(harness.session as unknown as Record<string, unknown>, {
+      agentKind: 'codex',
+      model: 'deepseek/deepseek-v4-pro',
+      requiresModelSwitchRebuild,
+    });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID,
+      source: 'fallback',
+      deferred: false,
+      profile: {
+        agentKind: 'codex',
+        model: 'deepseek/deepseek-v4-pro',
+        providerId: 'xd',
+        agentDeviceId: null,
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    const queue = createQueueHarness({ busy: true });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'auto',
+      metaEffort: 'max',
+      prepareModelPreferences: vi.fn(async () => undefined),
+    });
+    const fire = runner.fire(
+      heartbeatSchedule({ agentKind: 'codex', model: undefined, modelAgentKind: undefined, providerId: undefined }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
+    harness.emit({ type: 'done', data: {} });
+
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('deepseek/deepseek-v4-pro', { providerId: 'xd' });
   });
 
   it('runs a bound follow-up on a scheduler-created plugin-engine task and refuses persistentSession', async () => {
@@ -3789,6 +3840,110 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.setModel).not.toHaveBeenCalled();
     expect(harness.setEffort).not.toHaveBeenCalled();
     expect(mocks.setSessionProvider).not.toHaveBeenCalled();
+  });
+
+  it.each(['low', null] as const)('keeps the preferred settings intact when resuming a cold Codex fallback with effort %s', async effort => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    Object.assign(h.session, { agentKind: 'codex', model: 'runtime-model' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'codex', providerId: 'xd' });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const { runner, maker } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'saved-model', metaEffort: 'xhigh', metaFastMode: true,
+      availableModels: [{ id: 'runtime-model', efforts: ['low', 'medium'] }],
+    });
+    vi.mocked(maker.isSessionAlive).mockReturnValue(false);
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID, source: 'fallback', deferred: false,
+      profile: { agentKind: 'codex', providerId: 'xd', model: 'runtime-model', effort, fastMode: false },
+    });
+    try {
+      const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+      h.emit({ type: 'done', data: {}, source: 'codex', turnOrigin: enqueueLast(queue).origin });
+      await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'runtime-model', providerId: 'xd', effort: effort ?? undefined, fastMode: false,
+      }));
+      expect(h.setEffort).not.toHaveBeenCalled();
+      expect(mocks.backfillSessionMeta).toHaveBeenCalled();
+      for (const [, , patch] of mocks.backfillSessionMeta.mock.calls) {
+        expect(patch.model).toBeUndefined();
+        expect(patch.effort).toBeUndefined();
+        expect(patch.fastMode).toBeUndefined();
+      }
+    } finally {
+      clearSessionRuntimeControlState(SESSION_ID);
+    }
+  });
+
+  it.each([true, false])('follows the active Codex fallback across heartbeats without restoring the saved model (busy=%s)', async busy => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy });
+    const requiresModelSwitchRebuild = vi.fn(async (model: string) => model !== 'runtime-model');
+    Object.assign(h.session, { agentKind: 'codex', model: 'runtime-model', requiresModelSwitchRebuild });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'codex', providerId: 'xd' });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const checkModelRoute = vi.fn<NonNullable<MakerScheduleRunnerDeps['checkModelRoute']>>(async () => ({ kind: 'pass' }));
+    const { runner, maker } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'saved-model', checkModelRoute, prepareModelPreferences: vi.fn(async () => undefined),
+    });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID, source: 'fallback', deferred: false,
+      profile: { agentKind: 'codex', providerId: 'xd', model: 'runtime-model', effort: null, fastMode: false },
+    });
+    try {
+      for (const [index, runId] of ['first', 'second'].entries()) {
+        const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), { ...createFireContext(), runId });
+        const outcome = fire.catch((error: unknown) => error);
+        await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(index + 1));
+        await queue.accept();
+        await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+        h.emit({ type: 'done', data: {}, source: 'codex', turnOrigin: enqueueLast(queue).origin });
+        await expect(outcome).resolves.toMatchObject({ sessionId: SESSION_ID });
+      }
+      expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('runtime-model', { providerId: 'xd' });
+      expect(checkModelRoute).not.toHaveBeenCalledWith('codex', 'saved-model', 'xd');
+      expect(h.setModel).not.toHaveBeenCalled();
+      expect(maker.closeSession).not.toHaveBeenCalled();
+      expect(await maker.getSessionMeta(SESSION_ID)).toMatchObject({ model: 'saved-model' });
+    } finally {
+      clearSessionRuntimeControlState(SESSION_ID);
+    }
+  });
+
+  it.each([
+    { model: 'scheduled-model', providerId: 'xd', agentDeviceId: null, expected: 'scheduled-model' },
+    { model: undefined, providerId: 'other', agentDeviceId: null, expected: 'saved-model' },
+    { model: undefined, providerId: 'xd', agentDeviceId: 'other-device', expected: 'saved-model' },
+  ])('keeps the queued route fence for a nonmatching fallback or explicit model %o', async scenario => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const requiresModelSwitchRebuild = vi.fn(async () => true);
+    Object.assign(h.session, { agentKind: 'codex', model: 'runtime-model', requiresModelSwitchRebuild });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'codex', providerId: 'xd' });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const { runner } = createRunnerHarness(h.session, queue.deps, { metaModel: 'saved-model' });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID, source: 'fallback', deferred: false,
+      profile: {
+        agentKind: 'codex', providerId: scenario.providerId, agentDeviceId: scenario.agentDeviceId,
+        model: 'runtime-model', effort: null, fastMode: false,
+      },
+    });
+    try {
+      const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex', model: scenario.model }), createFireContext());
+      const rejected = expect(fire).rejects.toThrow('queued heartbeat model switch requires rebuilding');
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      await rejected;
+      expect(requiresModelSwitchRebuild).toHaveBeenCalledWith(scenario.expected, { providerId: 'xd' });
+      expect(h.setModel).not.toHaveBeenCalled();
+    } finally {
+      clearSessionRuntimeControlState(SESSION_ID);
+    }
   });
 
   it('排队 Codex 需要重建 context Host 时在 vendor dispatch 前 fail-closed', async () => {

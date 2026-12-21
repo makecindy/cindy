@@ -1,10 +1,15 @@
+import { registerTerminalStream } from './ipc/deviceTerminalStreamCore.ts';
 import { registerModelProgress } from './ipc/modelProgressCore.ts';
 import { randomBytes, verify, createPublicKey } from 'node:crypto';
 import { createHostMarketInstallProgressFrame, createHostWallpaperProgressFrame, hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
 import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { runRegionalControl, runSignedRegionalControl } from './ipc/document-lifetime.ts';
-import { DOCUMENT_SCOPED_IM_PUSH_CHANNELS, REGIONAL_PUSH_CHANNELS } from '../../desktop/src/main/im/regionalPushDelivery.ts';
+import {
+  DOCUMENT_SCOPED_IM_PUSH_CHANNELS,
+  REGIONAL_PUSH_CHANNELS,
+  WECHAT_AUTHORIZATION_PUSH_CHANNEL,
+} from '../../desktop/src/main/im/regionalPushDelivery.ts';
 import { createHostService } from './service.mjs';
 import { isOwnerScopedHostEvent } from './events.mjs';
 
@@ -26,6 +31,7 @@ import { bindConsentTransport, isConsentPath } from './agent/wave4/privacyConsen
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import {
+  HOST_DB_SLIMMING_STARTUP_PROGRESS as dbSlimmingStartup,
   HOST_MIGRATION_PROGRESS as migration,
   HOST_WORKSPACE_MIGRATION_PROGRESS as workspaceMigration,
   SKILLHUB_LOCAL_STATE_CHANGED,
@@ -305,7 +311,7 @@ function marketInstallProgressWriter(response, stream, owner) {
 export function createHostServer(input) {
   const deps = { ...input, webAuth: input.webAuth ?? createWebAuth() };
   const readNativeWindowKey = () => (typeof deps.nativeWindowPublicKey === 'function'
-    ? deps.nativeWindowPublicKey() : deps.nativeWindowPublicKey);
+    ? deps.nativeWindowPublicKey() : deps.nativeWindowPublicKey) ?? deps.resolveNativeWindowPublicKey?.();
   const service = input.service ?? createHostService(deps);
   let shimBuild;
   let stopping = false;
@@ -323,6 +329,9 @@ export function createHostServer(input) {
   const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
   const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => deps.releaseAuthCaller?.(caller));
+  const unsubscribeWindowKey = deps.onNativeWindowKeyChange?.(() => {
+    for (const stream of documentStreams.values()) stream.checkWindowKey?.();
+  });
   const log = deps.serverLog ?? createLogger('host-server');
   const signOutStep = (step, run) => {
     const warn = (error) => {
@@ -369,9 +378,12 @@ export function createHostServer(input) {
         }
       }
       const migrationPath = url.pathname === migration.path || url.pathname === migration.bind
-        || url.pathname === workspaceMigration.path || url.pathname === workspaceMigration.bind;
+        || url.pathname === workspaceMigration.path || url.pathname === workspaceMigration.bind
+        || url.pathname === dbSlimmingStartup.path || url.pathname === dbSlimmingStartup.bind
+        || url.pathname === dbSlimmingStartup.cancel;
       const migrationHeader = request.headers[migration.header] !== undefined
-        || request.headers[workspaceMigration.header] !== undefined;
+        || request.headers[workspaceMigration.header] !== undefined
+        || request.headers[dbSlimmingStartup.header] !== undefined;
       if (migrationPath || migrationHeader) {
         if (!migrationPath || !isTrustedNativeClient() || stopping || ownerPaused || logoutFlight) {
           send(response, 403, { error: 'PERMISSION_DENIED' }); return;
@@ -779,11 +791,12 @@ export function createHostServer(input) {
           response.once('close', onClose);
           if (request.aborted || response.destroyed || response.closed) controller.abort();
           const replyCleanup = [];
+          const replyOutcome = { delivered: false };
           const confirming = deps.ipcRoute.deletionReplies && nativeDocument() && documentStream &&
             channel === 'auth:account-deletion:confirm';
           const excludeSelf = () => { finishOwnerRequest?.(); finishOwnerRequest = undefined; };
           const cleanup = () => {
-            for (const release of replyCleanup.splice(0)) release();
+            for (const release of replyCleanup.splice(0)) release(replyOutcome);
           };
           const timeout = confirming && setTimeout(() => { controller.abort(); response.destroy(); }, 120_000);
           if (confirming) {
@@ -838,8 +851,12 @@ export function createHostServer(input) {
                 else {
                   response.writeHead(result.status, JSON_HEADERS);
                   response.end(bytes);
+                  replyOutcome.delivered = true;
                 }
-              } else send(response, result.status, result.body);
+              } else {
+                send(response, result.status, result.body);
+                replyOutcome.delivered = result.status >= 200 && result.status < 300 && result.body?.ok === true;
+              }
             }
           } finally {
             if (confirming) {
@@ -964,6 +981,7 @@ export function createHostServer(input) {
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
           const visible = event.type === 'host_model_progress' || event.type === 'host_wallpaper_progress' || event.type === 'host_market_install_progress'
             || (event.type === 'plugin_push' && DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(event.channel))
+            || (event.type === 'plugin_push' && event.channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL)
             || (deps.regionalHandover && event.type === 'plugin_push' && REGIONAL_PUSH_CHANNELS.has(event.channel))
             || (preference && !nativeDocument()) || (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
@@ -1025,7 +1043,8 @@ export function createHostServer(input) {
           if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES || !isWebAuthorized(request, deps)) return false;
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
           response.flush?.();
-          return written || response.writableLength === 0;
+          return written || response.writableLength === 0 ||
+            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true);
         };
         const pluginUiFrames = versioned && url.searchParams.get('pluginUi') === '1' && isTrustedNativeClient();
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'
@@ -1057,12 +1076,16 @@ export function createHostServer(input) {
               registeredDocuments.clear();
               controller.abort();
             },
+            checkWindowKey() {
+              if (key && key !== readNativeWindowKey()) windows.abort();
+            },
             connected() {
               return !controller.signal.aborted && documentStreams.get(streamId) === stream && nativeDocument()
                 && !response.destroyed && !response.writableEnded && !stopping && !ownerPaused && !logoutFlight
                 && ingressOwnerDrain === ownerDrainGeneration;
             },
             current(stamp) {
+              stream.checkWindowKey();
               const active = deps.readSessionOwnerStamp?.();
               if (active?.dataOwnerId !== requestedOwner || active.ownerGeneration !== requestedGeneration) {
                 windows.abort();
@@ -1086,8 +1109,12 @@ export function createHostServer(input) {
               const isCaptureTraffic = life?.windowBinding?.kind === 'capture-traffic';
               const deliver = isCaptureTraffic
                 ? () => false
-                : event => stream.current(owner) &&
-                    sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
+                : event => {
+                    if (!stream.current(owner)) return false;
+                    const sent = sendPrompt({ ...event, payload: { ...event.payload, document, ownerStamp: owner, streamId } });
+                    if (!sent && event.channel === 'ghosts:live-screen-view' && event.payload?.retire) response.destroy();
+                    return sent;
+                  };
               if (life?.windowBinding) {
                 deliver.retireWindow = life.retire;
                 if (isCaptureTraffic) {
@@ -1119,6 +1146,7 @@ export function createHostServer(input) {
                   };
                 }
               }
+              if (life && !isCaptureTraffic) registerTerminalStream(response, stream, life, owner, () => isWebAuthorized(request, deps));
               if (pluginUiFrames && !isCaptureTraffic) {
                 deliver.pluginUi = frame => {
                   if (!stream.current(owner) || !isWebAuthorized(request, deps) || response.writableEnded || response.destroyed
@@ -1131,15 +1159,19 @@ export function createHostServer(input) {
                 };
               }
               if ((deps.regionalHandover || life) && !isCaptureTraffic) {
+                const canDeliverRegional = (channel, targetDoc, targetStamp) => {
+                  try { life.assertCurrent(); } catch { return false; }
+                  const allowedChannel = (!!deps.regionalHandover?.()
+                    && (REGIONAL_PUSH_CHANNELS.has(channel) || channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL))
+                    || DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(channel);
+                  return allowedChannel
+                    && targetDoc === document && stream.current(targetStamp) && isWebAuthorized(request, deps)
+                    && response.writableLength <= HOST_PROMPT_BUFFER_BYTES;
+                };
+                deliver.canDeliverRegional = canDeliverRegional;
                 deliver.regional = frame => {
-                  const current = () => {
-                    try { life.assertCurrent(); } catch { return false; }
-                    const allowedChannel = (!!deps.regionalHandover?.() && REGIONAL_PUSH_CHANNELS.has(frame.channel))
-                      || DOCUMENT_SCOPED_IM_PUSH_CHANNELS.has(frame.channel);
-                    return allowedChannel && frame.type === 'plugin_push'
-                      && document === frame.document && stream.current(frame.ownerStamp) && isWebAuthorized(request, deps)
-                      && response.writableLength <= HOST_PROMPT_BUFFER_BYTES;
-                  };
+                  const current = () => frame.type === 'plugin_push'
+                    && canDeliverRegional(frame.channel, frame.document, frame.ownerStamp);
                   if (!current()) return false;
                   const key = Symbol();
                   const pending = { current, sent: false, frame: { type: frame.type, channel: frame.channel, ownerStamp: owner,
@@ -1333,7 +1365,10 @@ export function createHostServer(input) {
     ownerPaused = false;
     authDrain = undefined;
   };
-  server.once('close', () => unsubscribeSessions?.());
+  server.once('close', () => {
+    unsubscribeSessions?.();
+    unsubscribeWindowKey?.();
+  });
   return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
 }
 

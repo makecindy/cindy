@@ -57,6 +57,7 @@ import {
 import { serializeNewSessionDeviceOptions } from '@/session/newSession';
 import { ConversationSearchFilterSheet } from '@/session/ConversationSearchFilterSheet';
 import { useConversationSearchFilterMenu } from '@/session/useConversationSearchFilterMenu';
+import { HomePullRefreshControl } from '@/session/HomePullRefreshControl';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
 import {
   listConversationSearchProjects,
@@ -498,8 +499,12 @@ function DeviceDetailScreenContent() {
     failed: !!effectiveError,
   });
 
-  const openSession = useCallback((targetSessionId: string, focusClientId?: string) => {
+  const { canOpenSession } = indexedSearch;
+  const openSession = useCallback((item: RemoteSessionListItem) => {
+    if (!canOpenSession(item)) return;
     if (swipeRegistry.closeOpenRow()) return;
+    const targetSessionId = item.session.id;
+    const focusClientId = 'searchFocusClientId' in item ? (item as { searchFocusClientId?: string }).searchFocusClientId : undefined;
     const worker = !focusClientId ? workerTargets.current.get(targetSessionId) : undefined;
     guardedPush({
       pathname: '/sessions/[sessionId]',
@@ -510,7 +515,7 @@ function DeviceDetailScreenContent() {
         ...(focusClientId ? { focusClientId } : {}),
       },
     });
-  }, [deviceId, deviceName, guardedPush, swipeRegistry, workerTargets]);
+  }, [canOpenSession, deviceId, deviceName, guardedPush, swipeRegistry, workerTargets]);
 
   const toggleAutomationGroup = useCallback((key: string) => {
     runDisclosure(() => setExpandedAutomationGroups((prev) =>
@@ -622,10 +627,7 @@ function DeviceDetailScreenContent() {
           renderItem={({ item }) => (
             <DeviceDetailSessionRow
               item={item}
-              onOpenSession={(it) => openSession(
-                it.session.id,
-                'searchFocusClientId' in it ? (it as { searchFocusClientId?: string }).searchFocusClientId : undefined,
-              )}
+              onOpenSession={openSession}
               swipe={sessionSwipeControls}
               testID={`deviceDetail.automationRunRow.${item.session.id}`}
             />
@@ -652,6 +654,7 @@ function DeviceDetailScreenContent() {
   }
 
   if (projectWorkingDir) {
+    const searchVisible = searchOpen || !!searchQuery.trim();
     const projectItems = sections.flatMap((section) => section.data);
     const connectionBanner = showConnectionBanner || showCachedHistoryNotice ? (
       <ConnectionBanner
@@ -703,15 +706,22 @@ function DeviceDetailScreenContent() {
             sections={displaySections}
             keyExtractor={(item) => item.automationGroup?.key ?? item.session.id}
             removeClippedSubviews={false}
-            refreshControl={<RefreshControl refreshing={loading} onRefresh={loadSessions} tintColor={colors.textSecondary} />}
+            refreshControl={
+              <HomePullRefreshControl
+                refreshing={loading}
+                onOpenSearch={searchVisible || (effectiveError && !projectItems.length) ? undefined : () => setSearchOpen(true)}
+                onRefresh={loadSessions}
+                tintColor={colors.textSecondary}
+              />
+            }
             stickySectionHeadersEnabled={false}
             renderSectionHeader={() => null}
             contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}
             testID="deviceDetail.projectSessionList"
             ListHeaderComponent={<View style={styles.projectSearchChrome}>
-              {searchOpen || !!searchQuery.trim() ? (
+              {searchVisible ? (
                 <HomeSearchBar
-                  autoFocus={searchOpen && !searchQuery}
+                  autoFocus={searchOpen && !searchQuery.trim()}
                   filterA11y={searchFilterA11y}
                   filterActions={searchFilterMenu.filterActions}
                   filterActive={indexedSearch.activeFilterCount > 0}
@@ -753,10 +763,7 @@ function DeviceDetailScreenContent() {
                 hideDivider={!!section.data[index + 1]?.automationGroup}
                 item={item}
                 onOpenAutomationGroup={openAutomationGroup}
-                onOpenSession={(it) => openSession(
-                  it.session.id,
-                  'searchFocusClientId' in it ? (it as { searchFocusClientId?: string }).searchFocusClientId : undefined,
-                )}
+                onOpenSession={openSession}
                 onToggleAutomationGroup={toggleAutomationGroup}
                 suppressBlockTopBorder={!!section.data[index - 1]?.automationGroup}
                 swipe={sessionSwipeControls}
