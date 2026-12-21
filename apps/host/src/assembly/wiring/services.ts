@@ -51,6 +51,7 @@ import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSet
 import { getHostThemeWallpaperUrls, setHostThemeAppearanceProjection } from '../../../../desktop/src/main/attachedAppearanceCore.js';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
+import { canScheduleWorkspaceMaintenance } from './workspace-maintenance.js';
 import { MAKER_PUSH } from '../../../../desktop/src/main/maker-ipc/channels.js';
 import type { BotReadStateChanged } from '../../../../desktop/src/shared/botReadStateStorage.js';
 import { MakerMemoryManager, type McpProvider } from '@cindy/maker-core';
@@ -1054,6 +1055,7 @@ export function batchThreeSources(s: BatchSource, source: {
     inputQueue: () => s.inputQueue,
     background: source.background,
     companionAssembly: () => s.companionAssembly,
+    canScheduleWorkspaceMaintenance: () => canScheduleWorkspaceMaintenance(s),
     credentials: source.credentials,
     recycleMaintenance: source.recycleMaintenance,
     publishWorktreeChanged: () => {

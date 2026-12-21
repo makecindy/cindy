@@ -719,7 +719,27 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
   }
 
   function openDatabasePorts(ownerId: string): Pick<OpenOwnerDatabaseOptions, 'checkMaintenance'> {
-    const checkMaintenance: WorkspaceMaintenanceStartupCheck = async (receipt) => {
+    const checkMaintenance: WorkspaceMaintenanceStartupCheck = async (receipt, checkOptions) => {
+      if (checkOptions?.priorHold) {
+        if (!supervised || !receipt.processIdentity) return 'hold';
+        const liveProfileIdentity = readMaintenanceProfileIdentity(options.profileDir);
+        if (!liveProfileIdentity) return 'hold';
+        const proven = await supervised.store.hasProvenReceiptExit(
+          {
+            profileIdentity: liveProfileIdentity,
+            ownerId,
+            botId: receipt.botId,
+            receiptId: receipt.id,
+            registrar: {
+              pid: receipt.pid,
+              startedAtMs: receipt.processIdentity.startedAtMs,
+              executablePath: receipt.processIdentity.executablePath,
+            },
+          },
+          receipt.processToken,
+        );
+        return proven ? undefined : 'hold';
+      }
       if (!supervised?.boundReceipts.some((item) => item.target.receipt.receiptId === receipt.id)) return 'hold';
       const verified = await resolveVerifiedBoundReceipt(ownerId, receipt.id);
       if (!verified) throw new Error('Wrong writer handover');
@@ -728,7 +748,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
         supervised.machine,
         (id) => (verified.target.receipt.receiptId === id ? verified : undefined),
       );
-      await checker(receipt);
+      return checker(receipt);
     };
 
     return { checkMaintenance };
@@ -852,7 +872,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
   }
 
   return {
-    isSupervised: () => supervised !== null,
+    isSupervised: () => supervised !== null && !disposed,
     maintenanceControl: supervised ? maintenanceControl : undefined,
     openDatabasePorts,
     registerWorkspaceReceipt,

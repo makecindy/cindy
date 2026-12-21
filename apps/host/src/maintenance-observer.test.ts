@@ -8,7 +8,11 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { syncPublishedMaintenanceLedger } from './maintenanceLedgerSyncCore.js';
-import { createMaintenanceEvidenceStore } from './maintenance-exit-proof.ts';
+import {
+  createMaintenanceEvidenceStore,
+  type MaintenanceGeneration,
+  type MaintenanceMachine,
+} from './maintenance-exit-proof.ts';
 import { createFixedMaintenanceControl } from './maintenance-control.ts';
 import { createMaintenanceSpawn, createMaintenanceWriterCheck, type BoundReceipt } from './maintenance-launch.ts';
 import { createObservedRegistration, prepareTreeObservation, proveColdStartExit, publishObservedExit, reconcileMaintenanceExit, registerObservedReceipt } from './maintenance-observer.ts';
@@ -640,4 +644,118 @@ test('the ledger sync follows the published file and rejects a same-size replace
   assert.equal(await fs.readFile(published, 'utf8'), 'two');
   await fs.unlink(published);
   await assert.rejects(syncPublishedMaintenanceLedger(published, expected), { code: 'ENOENT' });
+});
+
+test('verifyWriter holds a replacement receipt while an earlier observer still has a pending exit for the same bot, and launchInitial clears it once retired', async t => {
+  const dir = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'maintenance-hold-chain-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = createMaintenanceEvidenceStore(dir, async () => {});
+  const machine1: MaintenanceMachine = { machineId: 'm1', bootId: 'boot-1' };
+  const makeTarget = (receiptId: string, botId: string, pid: number, startedAtMs: number): MaintenanceTarget => ({
+    host: { pid, startedAtMs, executablePath: process.execPath, instanceId: `host-${pid}` },
+    receipt: {
+      receiptId,
+      botId,
+      ownerId: 'owner-1',
+      profileIdentity: 'prof-1',
+      registrar: { pid, startedAtMs, executablePath: process.execPath },
+    },
+    ownerGeneration: 1,
+  });
+
+  const obs1 = randomUUID();
+  const obs2 = randomUUID();
+  const obs3 = randomUUID();
+  const obs4 = randomUUID();
+  const t1 = makeTarget('11111111-1111-4111-8111-111111111111', 'bot-a', 101, 2000);
+  const stamp1 = await store.register(t1, machine1, obs1, 'maintenance-v1:tok-1');
+  const t2 = makeTarget('22222222-2222-4222-8222-222222222222', 'bot-a', 202, 3000);
+  const stamp2 = await store.register(t2, machine1, obs2, 'maintenance-v1:tok-2');
+  const tOther = makeTarget('33333333-3333-4333-8333-333333333333', 'bot-b', 202, 3000);
+  const stampOther = await store.register(tOther, machine1, obs2, 'maintenance-v1:tok-3');
+  const tOtherOwner: MaintenanceTarget = {
+    ...makeTarget('55555555-5555-4555-8555-555555555555', 'bot-a', 202, 3000),
+    receipt: {
+      ...makeTarget('55555555-5555-4555-8555-555555555555', 'bot-a', 202, 3000).receipt,
+      ownerId: 'owner-2',
+    },
+  };
+  const stampOtherOwner = await store.register(tOtherOwner, machine1, obs2, 'maintenance-v1:tok-other-owner');
+
+  await store.seal(stamp2, 'observed');
+  await store.seal(stampOther, 'observed');
+  await store.seal(stampOtherOwner, 'observed');
+  const bound = await store.launchSuccessors(
+    [
+      { stamp: stamp2, target: t2 },
+      { stamp: stampOther, target: tOther },
+      { stamp: stampOtherOwner, target: tOtherOwner },
+    ],
+    machine1,
+    async (bind) => {
+      const host = { pid: 303, startedAtMs: 4000, executablePath: process.execPath, instanceId: 'host-303' };
+      const stamps = await bind(host, 1, obs3);
+      return [
+        { stamp: stamps[0]!, target: { ...t2, host } },
+        { stamp: stamps[1]!, target: { ...tOther, host } },
+        { stamp: stamps[2]!, target: { ...tOtherOwner, host } },
+      ];
+    },
+  );
+
+  assert.equal(await store.verifyWriter(bound[0]!.stamp, bound[0]!.target, machine1, 'maintenance-v1:tok-2'), 'hold');
+  assert.equal(await store.hasProvenReceiptExit(t1.receipt, 'maintenance-v1:tok-1'), false);
+  assert.equal(await store.hasProvenReceiptExit(t1.receipt, 'maintenance-v1:wrong-token'), false);
+  assert.equal(
+    await store.hasProvenReceiptExit(
+      { ...t1.receipt, receiptId: '99999999-9999-4999-8999-999999999999' },
+      'maintenance-v1:tok-1',
+    ),
+    false,
+  );
+  assert.equal(await store.verifyWriter(bound[1]!.stamp, bound[1]!.target, machine1, 'maintenance-v1:tok-3'), 'ok');
+  assert.equal(await store.verifyWriter(bound[2]!.stamp, bound[2]!.target, machine1, 'maintenance-v1:tok-other-owner'), 'ok');
+
+  const tUnpublished = makeTarget('44444444-4444-4444-8444-444444444444', 'bot-a', 101, 2000);
+  const stampUnpublished = await store.register(tUnpublished, machine1, obs1, 'maintenance-v1:tok-u');
+
+  const machine2: MaintenanceMachine = { machineId: 'm1', bootId: 'boot-2' };
+  const retired: Array<{ receipt: string; exit: string }> = [];
+  const recovered: Array<{ receipt: string; exit: string }> = [];
+  const heldEvents: Array<{ receipt: string; exit: string }> = [];
+  let host4Bound: { stamp: MaintenanceGeneration; target: MaintenanceTarget } | undefined;
+  await store.launchInitial(
+    async (bind) => {
+      const host = { pid: 404, startedAtMs: 10000, executablePath: process.execPath, instanceId: 'host-404' };
+      const next = await bind(host, 1, obs4);
+      host4Bound = next.find((item) => item.target.receipt.receiptId === t2.receipt.receiptId);
+      assert.ok(host4Bound);
+      const midLedger = JSON.parse(await fs.readFile(join(dir, 'maintenance-generations.json'), 'utf8')) as Record<string, { exit: string }>;
+      assert.equal(midLedger[stamp1.receipt]?.exit, 'full-boot');
+      assert.equal(midLedger[stampUnpublished.receipt]?.exit, 'full-boot');
+      return next;
+    },
+    {
+      machine: machine2,
+      prove: async () => 'full-boot',
+      classify: (leftover) =>
+        leftover.receiptId === t1.receipt.receiptId
+          ? { state: 'unknown' }
+          : leftover.receiptId === tUnpublished.receipt.receiptId
+            ? { state: 'unknown' }
+            : leftover.receiptId === t2.receipt.receiptId
+              ? { state: 'live', targets: [bound[0]!.target] }
+              : { state: 'absent' },
+      retired: (items) => retired.push(...items),
+      recovered: (items) => recovered.push(...items),
+      held: (items) => heldEvents.push(...items),
+    },
+  );
+  assert.ok(host4Bound);
+  assert.equal(await store.hasProvenReceiptExit(t1.receipt, 'maintenance-v1:tok-1'), true);
+  assert.equal(await store.hasProvenReceiptExit(t1.receipt, 'maintenance-v1:wrong-token'), false);
+  assert.equal(await store.verifyWriter(host4Bound.stamp, host4Bound.target, machine2, 'maintenance-v1:tok-2'), 'ok');
+  assert.equal(heldEvents.some((item) => item.receipt === stamp1.receipt && item.exit === 'full-boot'), true);
+  assert.equal(heldEvents.some((item) => item.receipt === stampUnpublished.receipt && item.exit === 'full-boot'), true);
+  assert.equal(recovered.some((item) => item.receipt === bound[0]!.stamp.receipt && item.exit === 'full-boot'), true);
 });

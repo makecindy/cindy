@@ -65,6 +65,21 @@ interface OwnerWorkspaceSlot {
   retired: boolean;
 }
 
+export function canScheduleWorkspaceMaintenance(
+  ports: Pick<
+    WorkspaceMaintenanceServices,
+    'hostWriteRefusal' | 'taskWriteAdmission' | 'maintenanceBridge' | 'canSchedule'
+  >,
+): boolean {
+  if (ports.canSchedule) return ports.canSchedule();
+  return (
+    ports.maintenanceBridge?.isSupervised() === true &&
+    !ports.hostWriteRefusal() &&
+    !ports.taskWriteAdmission.isOwnerBoundaryPending() &&
+    process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1'
+  );
+}
+
 export function wireWorkspaceMaintenance(ports: WorkspaceMaintenanceServices) {
   let ownerSlot: OwnerWorkspaceSlot | null = null;
   let listenersBound = false;
@@ -72,12 +87,7 @@ export function wireWorkspaceMaintenance(ports: WorkspaceMaintenanceServices) {
   const resolveDocumentRole = (document: string) =>
     ports.documentRole?.(document) ?? ports.targetedConfirmations?.documentWindowRole?.(document);
 
-  const canSchedule = () =>
-    ports.canSchedule
-      ? ports.canSchedule()
-      : !ports.hostWriteRefusal() &&
-        !ports.taskWriteAdmission.isOwnerBoundaryPending() &&
-        process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1';
+  const canSchedule = () => canScheduleWorkspaceMaintenance(ports);
 
   const resolveHomes = (): CompanionHomeRegistry | null => {
     if (ports.homes) return ports.homes();

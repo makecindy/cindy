@@ -150,10 +150,11 @@ test('supervised real apps/host/src/main.ts migrates workspace across real succe
     pickDialog: async () => ({ canceled: true, filePaths: [] }),
   });
   t.diagnostic(`successor window challenge after ${client2.challengeAttempts} connection attempt(s)`);
-  const wsStatus = await client2.invoke<{ phase: string; currentTarget?: string }>(CH_WS_STATUS, [botId]);
+  const wsStatus = await client2.invoke<{ phase: string; currentTarget?: string; canSchedule: boolean }>(CH_WS_STATUS, [botId]);
   assert.equal(wsStatus.status, 200);
   assert.equal(wsStatus.body.result?.phase, 'completed');
   assert.equal(wsStatus.body.result?.currentTarget, expectedTarget);
+  assert.equal(wsStatus.body.result?.canSchedule, true);
   await client2.close();
   assertSlowFsPositiveDelay(t, 'supervised-real-host-workspace');
 });
@@ -203,9 +204,13 @@ test('supervised real apps/host/src/main.ts restarts a same-buddy cancel-then-re
     return picked.body.result!.preview!.target;
   };
 
+  const initialStatus = await client1.invoke<{ phase: string; canSchedule: boolean }>(CH_WS_STATUS, [botId]);
+  assert.equal(initialStatus.status, 200, JSON.stringify(initialStatus.body));
+  assert.equal(initialStatus.body.result?.canSchedule, true);
   const replacedTarget = await scheduleTo();
-  const cancelled = await client1.invoke<{ phase: string }>(CH_WS_CANCEL, [botId]);
+  const cancelled = await client1.invoke<{ phase: string; canSchedule: boolean }>(CH_WS_CANCEL, [botId]);
   assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+  assert.equal(cancelled.body.result?.canSchedule, true);
   pickedParent = secondParent;
   const currentTarget = await scheduleTo();
   assert.notEqual(currentTarget, replacedTarget);

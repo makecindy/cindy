@@ -366,7 +366,10 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 type StartupProgress = NonNullable<ReturnType<typeof getWorkspaceMigrationStartupProgress>>;
 const BOT = 'bot-local';
 
-function dbMaintenance(f: Fixture, ports: { queueBusy?(id: string): boolean; documentRole?(id: string): string | null } = {}) {
+function dbMaintenance(
+  f: Fixture,
+  ports: { queueBusy?(id: string): boolean; documentRole?(id: string): string | null; canSchedule?(): boolean } = {},
+) {
   const homes = createCompanionHomeRegistry();
   const maker = { listActiveSessions: () => [] };
   const replies: Array<() => boolean> = [];
@@ -381,6 +384,7 @@ function dbMaintenance(f: Fixture, ports: { queueBusy?(id: string): boolean; doc
     queueBusy: id => ports.queueBusy?.(id) ?? false,
     homes: () => homes,
     documentRole: id => ports.documentRole ? ports.documentRole(id) : id === 'main-doc' ? 'main' : null,
+    canSchedule: ports.canSchedule,
   });
   const call = (document?: string) => ({ ...f.call(document), registerReplyCheck: (check: () => boolean) => { replies.push(check); } }) as never;
   return { maintenance, homes, replies, call, ownerRoot: ownerScopedPath(f.profile, OWNER) };
@@ -466,6 +470,20 @@ test('cancel marks the move cancelled through the local buddy check and keeps th
   assert.equal(fs.lstatSync(move.source).isSymbolicLink(), false);
   assert.equal(fs.existsSync(move.target), false);
   assert.deepEqual(Object.keys(maintenance).sort(), ['cancel', 'cleanupIdle', 'lastResult', 'recycleControl', 'recycleList', 'status']);
+});
+
+test('status and cancel expose the injected canSchedule capability dynamically', async t => {
+  const f = await fixture(t);
+  let allowed = true;
+  const { maintenance, call, ownerRoot } = dbMaintenance(f, { canSchedule: () => allowed });
+  await pendingMove(f, ownerRoot);
+  assert.equal((await maintenance.status(call(), BOT)).canSchedule, true);
+  allowed = false;
+  assert.equal((await maintenance.status(call(), BOT)).canSchedule, false);
+  allowed = true;
+  const cancelled = await maintenance.cancel(call(), BOT);
+  assert.equal(cancelled.phase, 'cancelled');
+  assert.equal(cancelled.canSchedule, true);
 });
 
 test('after the cancel commits a same-account hold still delivers while account or writer loss refuses', async t => {
