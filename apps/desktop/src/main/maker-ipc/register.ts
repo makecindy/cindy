@@ -5488,7 +5488,7 @@ function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapsh
     try {
       const [title, preview] = await Promise.all([
         titleRead,
-        readSessionNotificationPreview(sessionId, false).catch(() => undefined),
+        readSessionNotificationPreview(sessionId, false, true).catch(() => undefined),
       ]);
       if (isSessionNotificationsMutedSync(sessionId)) return;
       sendMobileSessionNotify({
@@ -5500,6 +5500,7 @@ function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapsh
         generation,
         ...(preview?.teammateBotId ? { teammateBotId: preview.teammateBotId } : {}),
         ...(preview?.teammateAvatar ? { teammateAvatar: preview.teammateAvatar } : {}),
+        ...(preview?.linkToTeammate === false ? { linkToTeammate: false } : {}),
       });
     } catch (err) {
       log.warn('[input-handoff] owner push failed (non-fatal)', err);
@@ -18049,6 +18050,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return ensured.missingModel ? { sessionId: ensured.sessionId, missingModel: true } : ensured.sessionId;
       },
       observeClearBoundary: (sessionId, clearedAtMs) => {
+        agentHandoffPending.sealClearBoundary(sessionId);
         inputCoordinator.observeClearBoundary(sessionId, clearedAtMs);
       },
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,

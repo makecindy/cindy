@@ -15536,6 +15536,7 @@
       "generate": "造同伴",
       "modelRequired": "请于上方择可用模型，乃续。",
       "remoteDefaultModelRequired": "请于「{{device}}」先择同伴可用之预设模型，再试。",
+      "remoteModelSyncRequired": "「{{device}}」之模型设置尚未同步。请接通桌面端，待同步后再试。",
       "remoteCreateUnconfirmed": "「{{device}}」建伴与否未明。可重试，以启原同伴。",
       "modelFollowsDefault": "从同伴预设模型。",
       "modelForThisBot": "此择仅用于此同伴。",
@@ -29087,7 +29088,8 @@
       "markDone": "标为已理",
       "markOpen": "标为未理",
       "openTask": "启差事",
-      "recalled": "此书已为彼撤回。"
+      "recalled": "此书已为彼撤回。",
+      "handleHere": "于此机处置"
     },
     "note": {
       "person": "付与 Cindy 后，入 {{name}} 之差事而理。",
@@ -29112,7 +29114,7 @@
       "minutes": "{{n}} 分",
       "cap": "每人自理之限",
       "capValue": "每时辰 {{n}} 次",
-      "hint": "唯此机理书，欲易之须君亲为。每人可另设书至后如何。"
+      "hint": "所发之讯得复，自动归原机原差事。"
     },
     "mode": {
       "person": "一人一差事",
@@ -29158,6 +29160,7 @@
       "request": "请为友",
       "requested": "已请，候彼允之",
       "already": "君与彼已可互致讯",
+      "incoming": "彼已发来申请，请于消息中同意",
       "self": "此乃君之名帖码",
       "notFound": "未见此名帖码",
       "hint": "以名帖码付之，彼请后君于讯中允之。"

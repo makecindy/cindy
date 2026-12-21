@@ -505,6 +505,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'maker.lspModeGet': () => ({ enabled: false }),
     'rsbBrowserBridge.snapshot': () => ({ tabs: [], activeTabId: null }),
     'localDb.maintenance.getStartupProgress': () => null,
+    'localDb.migration.getStartupProgress': () => null,
     'legacyMigration.getState': () => ({ status: 'none' }),
     'getUpdateStatus': () => ({ status: 'idle' }),
     'checkAppUpdate': () => ({ hasUpdate: false }),
@@ -1067,6 +1068,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 
   const VALUE_CHANNELS = Object.freeze({
     'hostConnection.client': 'browser',
+    'localDb.migration.observeHost': undefined,
     'osRelease': window.__cindyBoot?.osRelease ?? '',
     'clientEndpoints.websiteUrl': 'https://cindy.app',
     'appDisplayVersion': appVersion,

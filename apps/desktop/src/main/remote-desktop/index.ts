@@ -170,16 +170,21 @@ import {
 import { WindowsGpuCapture, gpuCaptureEnabled } from './gpuCapture';
 import {
   DesktopInputHost,
+  clearSavedWindowsDisplayMode,
   clearSavedX11DisplayMode,
   readDesktopDisplayModes,
   isEditableDesktopPoint,
   setDesktopDisplayMode,
+  waitForWindowsDisplay,
+  windowsDisplayModesAvailable,
+  windowsPhysicalRectForDisplay,
   readDesktopInputAccess,
   resolveDesktopInputBinary,
   readDesktopLockState,
   lockDesktopScreen,
   requestDesktopInputPermission,
 } from './inputHost';
+import { WINDOWS_DISPLAY_RECT_TOLERANCE } from './windowsDisplayModesCore';
 import { getDeepLinkMainWindow } from '../deepLink';
 import { getActiveRemoteDaemonBridge } from '../remote-daemon-bridge/index.desktop.js';
 import { RemoteDesktopPermissionsService } from './permissions';
@@ -1776,6 +1781,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           }),
         );
       })().catch(() => false));
+    const windowsModes =
+      enabled &&
+      process.platform === 'win32' &&
+      (await windowsDisplayModesAvailable().catch(() => false));
     return {
       version: 1,
       windowActions: Boolean(linuxDisplays),
@@ -1822,6 +1831,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         Boolean(enabled && (nativeWayland() || gnomeWayland() || x11Cursor)),
       displayModes:
         process.platform === 'darwin' ||
+        windowsModes ||
         Boolean(linuxDisplays?.length) ||
         x11Modes ||
         Boolean(gnomeDisplays?.length),
@@ -2071,7 +2081,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         : monitors.some((m) => linuxDisplay(m).id === displayId);
     }
     const present = screen.getAllDisplays().some((display) => String(display.id) === displayId);
-    if (!present) clearSavedX11DisplayMode(displayId);
+    if (!present) {
+      clearSavedX11DisplayMode(displayId);
+      clearSavedWindowsDisplayMode(displayId);
+    }
     return present;
   },
   resolution: async (displayId, modeId, beforeChange, expected) => {
@@ -2079,6 +2092,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     if (nativeWayland()) await waitForLinuxDisplay(displayId, expected, beforeChange);
     else if (gnomeWayland()) {
       if (expected) await waitForGnomeDisplay(displayId, expected, beforeChange);
+    } else if (process.platform === 'win32') {
+      if (expected) {
+        await waitForWindowsDisplay(displayId, expected, beforeChange, { requirePresent: true });
+      }
     } else if (expected)
       await waitForDisplayRestore(displayId, expected, beforeChange, (displays) =>
         displays.some((display) => String(display.id) === displayId),
@@ -2088,6 +2105,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     await setDesktopDisplayMode(displayId, modeId, beforeChange, true);
     if (nativeWayland()) await waitForLinuxDisplay(displayId, expected, beforeChange);
     else if (gnomeWayland()) await waitForGnomeDisplay(displayId, expected, beforeChange);
+    else if (process.platform === 'win32')
+      await waitForWindowsDisplay(displayId, expected, beforeChange);
     else await waitForDisplayRestore(displayId, expected, beforeChange);
   },
   ...viewerDisplayDeps,
@@ -2303,11 +2322,21 @@ export function registerRemoteDesktopIpc(
         metrics.every(
           (metric) => metric === 'bounds' || metric === 'workArea' || metric === 'scaleFactor',
         ) &&
-        remoteDesktop.displayGeometryMatches(
-          String(display.id),
-          display.size.width,
-          display.size.height,
-        )
+        (process.platform === 'win32'
+          ? (() => {
+              const rect = display.bounds ? windowsPhysicalRectForDisplay(display) : null;
+              return remoteDesktop.displayGeometryMatches(
+                String(display.id),
+                rect?.width ?? display.size.width,
+                rect?.height ?? display.size.height,
+                WINDOWS_DISPLAY_RECT_TOLERANCE,
+              );
+            })()
+          : remoteDesktop.displayGeometryMatches(
+              String(display.id),
+              display.size.width,
+              display.size.height,
+            ))
       ) &&
       metrics.some(
         (metric) => metric === 'bounds' || metric === 'scaleFactor' || metric === 'rotation',

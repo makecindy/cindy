@@ -145,14 +145,14 @@ async function mountHook(options: Partial<ComposerHoldToTalkOptions> = {}) {
   const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk.ios');
   const onAction = vi.fn();
   const state: { current: ComposerHoldToTalk | null } = { current: null };
-  function Probe() {
+  function Probe({ attached = true }: { attached?: boolean }) {
     state.current = useComposerHoldToTalk({ enabled: true, onAction, ...options });
-    return state.current.element as never;
+    return attached ? state.current.element as never : null;
   }
   const root = createRoot(document.createElement('div'));
   await act(async () => { root.render(createElement(Probe)); });
   cleanups.push(() => act(() => root.unmount()));
-  return { state, onAction };
+  return { state, onAction, detach: () => root.render(createElement(Probe, { attached: false })) };
 }
 
 function emitOutcome(payload: unknown) {
@@ -349,6 +349,40 @@ it.each([undefined, 'hold-1'])('drives one recording per native hold with unavai
   expect(dismissExternalOverlay).toHaveBeenCalledTimes(1);
   expect(onAction).toHaveBeenCalledTimes(1);
   expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '云端润色后的最终消息' });
+});
+
+it('finishes a detached native hold by session even when the view callback is lost', async () => {
+  bridge.module = {
+    supported: false,
+    externalOverlaySupported: true,
+    availability: vi.fn(async () => 'unsupported'),
+    updateExternalOverlay: vi.fn(),
+    dismissExternalOverlay: vi.fn(),
+    addListener: (_name, listener) => {
+      bridge.overlayActionListeners.add(listener);
+      return { remove: () => bridge.overlayActionListeners.delete(listener) };
+    },
+  };
+  // reset-modules: native capability flags are read once at module load
+  vi.resetModules();
+  const finish = vi.fn(async () => ({ kind: 'interrupted' as const, text: '草稿' }));
+  const { detach, onAction } = await mountHook({
+    hybridDriver: { start: async () => null, finish, cancel: vi.fn() },
+  });
+  const sessionId = 'same-prefix-current';
+  const interrupt = (id: string) => bridge.overlayActionListeners.forEach(listener => {
+    listener({ sessionId: id, kind: 'interrupted' });
+  });
+  await act(async () => bridge.props!.onHoldStart({ nativeEvent: { sessionId } }));
+  act(detach);
+  act(() => interrupt('same-prefix-previous'));
+  expect(finish).not.toHaveBeenCalled();
+  await act(async () => {
+    interrupt(sessionId);
+    interrupt(sessionId);
+  });
+  expect(finish).toHaveBeenCalledExactlyOnceWith('interrupted');
+  expect(onAction).toHaveBeenCalledExactlyOnceWith({ type: 'restore', text: '草稿' });
 });
 
 it('opens the native iOS tap overlay from the mic button and handles limitReached plus send', async () => {
