@@ -244,7 +244,6 @@ function toCatalogModel(
   metadataProviderId = providerId,
   generationDefaults?: ModelMetadata,
   liveMetadata?: ModelMetadata,
-  planMetadata?: ModelMetadata,
 ): CatalogModel {
   const discoveredMetadata = liveMetadata
     ? mergeModelMetadata(m.discoveredMetadata, liveMetadata) : m.discoveredMetadata;
@@ -293,7 +292,7 @@ function toCatalogModel(
   const user = runtimeUserModelMetadata(m);
   const resolved =
     (modelRegistry?.schemaVersion ?? 0) >= 4 ||
-    m.discoveredMetadata || liveMetadata || planMetadata || m.selectedInterface ||
+    m.discoveredMetadata || liveMetadata || m.selectedInterface ||
     providerDefaults || (generationDefaults && Object.keys(generationDefaults).length > 0)
       ? resolveModelMetadata(
           modelRegistry ?? undefined,
@@ -302,7 +301,7 @@ function toCatalogModel(
           discoveredMetadata,
           pickModelMetadata(user),
           agent,
-          planMetadata ? mergeModelMetadata(providerDefaults, planMetadata) : providerDefaults,
+          providerDefaults,
           undefined,
           generationDefaults,
           m.selectedInterface?.defaults,
@@ -536,15 +535,33 @@ export function buildUserProvider(
         m.route?.baseUrl === presetModel?.route?.baseUrl &&
         m.route?.wireProtocol === presetModel?.route?.wireProtocol &&
         m.route?.requestPath === presetModel?.route?.requestPath;
+      const planPresetModel = preset?.id === 'minimax-cn' && m.route &&
+        miniMaxPlanModelMetadata(m.id, oauth, m.route) !== undefined
+        ? presetRuntime?.models.find(model => model.id === m.id)
+        : undefined;
+      const planPresetRoute = planPresetModel && presetRuntime
+        ? planPresetModel.route ?? {
+            baseUrl: presetRuntime.baseUrl,
+            wireProtocol: providerWireProtocolForApi(planPresetModel.api ?? planPresetModel.piApi)
+              ?? presetRuntime.wireProtocol ?? defaultWireProtocol(agent),
+            requestPath: presetRuntime.requestPath,
+          }
+        : undefined;
+      const matchingPresetModel = planPresetRoute && m.route &&
+        withoutTrailingSlashes(planPresetRoute.baseUrl) === withoutTrailingSlashes(m.route.baseUrl) &&
+        planPresetRoute.wireProtocol === m.route.wireProtocol &&
+        (planPresetRoute.requestPath ?? '') === (m.route.requestPath ?? '')
+        ? planPresetModel
+        : presetModel && sameRoute ? presetModel : undefined;
       const presetDefaults =
-        presetModel && sameRoute
-          ? mergeModelMetadata(presetModel.discoveredMetadata, pickModelMetadata({
-              ...presetModel,
+        matchingPresetModel
+          ? mergeModelMetadata(matchingPresetModel.discoveredMetadata, pickModelMetadata({
+              ...matchingPresetModel,
               efforts:
-                presetModel.reasoning === false
+                matchingPresetModel.reasoning === false
                   ? []
-                  : presetModel.reasoningEfforts,
-              defaultEffort: presetModel.reasoningDefaultEffort,
+                  : matchingPresetModel.reasoningEfforts,
+              defaultEffort: matchingPresetModel.reasoningDefaultEffort,
             }))
           : undefined;
       const catalogDefaults =
@@ -624,12 +641,18 @@ export function buildUserProvider(
         ? findBaseModel(options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry, m.id)?.defaults
         : undefined;
       const openAiSpecialized = openAiSpecializedModelDefaults(m.id, m.route?.baseUrl ?? resolvedBaseUrl);
-      const defaults = imported || catalogDefaults || presetDefaults || openAiSpecialized
+      const planMetadata = miniMaxPlanModelMetadata(m.id, oauth, {
+        baseUrl: m.route?.baseUrl ?? resolvedBaseUrl,
+        wireProtocol: protocol,
+        requestPath: m.route ? m.route.requestPath : rt.requestPath,
+      });
+      const defaults = imported || catalogDefaults || presetDefaults || openAiSpecialized || planMetadata
         ? mergeModelMetadata(
             openAiSpecialized,
             imported && !imported.inheritedFrom ? providerModelMetadata(imported) : exactRelayDefaults,
             catalogDefaults,
             baseDefaults?.mode === 'realtime' ? { modalities: baseDefaults.modalities } : undefined,
+            planMetadata,
             presetDefaults,
           )
         : undefined;
@@ -641,11 +664,6 @@ export function buildUserProvider(
           : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id, projected.mode);
       };
       const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
-      const planMetadata = miniMaxPlanModelMetadata(m.id, oauth, {
-        baseUrl: m.route?.baseUrl ?? resolvedBaseUrl,
-        wireProtocol: protocol,
-        requestPath: m.route ? m.route.requestPath : rt.requestPath,
-      });
       const projected = toCatalogModel(
         m,
         m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
@@ -655,7 +673,6 @@ export function buildUserProvider(
         nativeCodex ? 'openai' : undefined,
         generationDefaults,
         liveMetadata,
-        planMetadata,
       );
       const currentDeclaration = resolveDeclaration(registry);
       const declaration = currentDeclaration !== undefined ? currentDeclaration

@@ -700,6 +700,36 @@ describe('model advanced editor', () => {
     expect(screen.queryByText(/modalities\.image/)).toBeNull();
   });
 
+  it.each([
+    ['claude-code', undefined, 131_072, false],
+    ['codex', undefined, 131_072, false],
+    ['codex', 'minimax-cn-anthropic-messages', 524_288, true],
+  ] as const)('applies MiniMax server preset specs only on the matching %s route (%s)', (agent, interfaceId, maxOutput, imageInput) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtime = providerPresetOAuthRuntimes(preset)[agent]!;
+    const id = 'MiniMax-M2.7';
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: { ...runtime, models: [{ id, name: id, interfaceId }] } },
+    }, {
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+      presets: [{ ...preset, runtimes: { ...preset.runtimes, [agent]: {
+        ...preset.runtimes[agent]!,
+        models: [{ id, name: id, discoveredMetadata: { maxOutputTokens: 131_072, supportsImageInput: false } }],
+      } } }],
+    }), connected: true };
+    const model = source.models[agent]![0];
+    expect(model).toMatchObject({ contextWindow: 1_000_000, maxOutput, supportsImageInput: imageInput });
+    render(<ModelAdvancedDrawer
+      provider={source} row={{ id, name: model.name, avail: [agent], byAgent: { [agent]: model } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()}
+      disabled={false} paymentRequired={false}
+    />);
+    expect(screen.getByText(maxOutput.toLocaleString('en-US'), { exact: true })).toBeTruthy();
+    expect(Boolean(screen.queryByText(/modalities\.image/))).toBe(imageInput);
+  });
+
   it('shows subscription specs for Claude Code with an explicit Messages path', () => {
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
     const agent = 'claude-code';
