@@ -4835,14 +4835,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     targetAvailableForDispatch,
     isDeviceUnresponsive,
   ]);
-  const coordinateSync = useRemoteSyncCoordinator(
-    (run) => syncSession(run),
+  const requestSync = useRemoteSyncCoordinator(
+    (run) => {
+      if (run.replaceMessages) exitQuestionReading();
+      return syncSession(run);
+    },
     remoteSyncContextKey,
   );
-  const requestSync = useCallback((options: Parameters<typeof coordinateSync>[0]) => {
-    if (options.replaceMessages) exitQuestionReading();
-    return coordinateSync(options);
-  }, [coordinateSync, exitQuestionReading]);
   useEffect(() => {
     if (!historyView.view.isActive() || !/UNSUPPORTED_CAPABILITY/.test(String(historyView.snapshot.error))) return;
     void requestSync({ reason: 'manual', replaceMessages: true });
