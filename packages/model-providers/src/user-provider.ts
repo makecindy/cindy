@@ -682,8 +682,15 @@ export function buildUserProvider(
           : resolveCatalogModelNativeApi(source, baseModel?.id ?? m.id, projected.mode);
       };
       const liveMetadata = options.getDiscoveredModelMetadata?.(agent, m, routing[agent]!);
+      const hasLegacyPlanSeed = planMetadata && rt.catalogPresetId === 'minimax-cn'
+        && (storedModel.api !== undefined || storedModel.interfaceId !== undefined);
+      const modelForProjection = hasLegacyPlanSeed ? {
+        ...m,
+        contextWindow: storedModel.contextWindow === 204_800 ? undefined : m.contextWindow,
+        supportsImageInput: storedModel.supportsImageInput === false ? undefined : m.supportsImageInput,
+      } : m;
       const projected = toCatalogModel(
-        m,
+        modelForProjection,
         m.selectedInterface?.providerId ?? (followsPreset && sameRoute ? preset!.id : config.id),
         agent,
         options.modelRegistry ?? (m.selectedInterface ? BUNDLED_CATALOG.modelRegistry : undefined),

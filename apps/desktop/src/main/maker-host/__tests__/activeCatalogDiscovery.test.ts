@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { applyCustomModelEdit } from '../../../shared/customModelEdit.js';
 import { mapCodexModelsToCatalog } from '../codexModelMapping.js';
 
 import {
@@ -92,16 +93,15 @@ describe('active-catalog discovered augment', () => {
     const config = {
       id: 'minimax-plan-specs', name: 'MiniMax',
       auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
-      runtimes: Object.fromEntries(agents.map(agent => [agent, {
-        ...runtimes[agent]!, models: [id, highspeed].map(modelId => ({ id: modelId, name: modelId })),
-      }])),
+      runtimes,
     };
     const projected = () => getActiveCatalog().providers
       .find(provider => provider.id === config.id)!.models;
+    const planModel = (agent: AgentKind, modelId = id) => projected()[agent]!.find(model => model.id === modelId);
     const assertOffline = () => {
       for (const agent of agents) {
         for (const modelId of [id, highspeed]) {
-          expect(projected()[agent]!.find(model => model.id === modelId)).toMatchObject({
+          expect(planModel(agent, modelId)).toMatchObject({
             contextWindow: 1_000_000, maxOutput: 524_288, supportsImageInput: true,
           });
         }
@@ -119,17 +119,17 @@ describe('active-catalog discovered augment', () => {
       setCustomProviderConfigs([config]);
       assertOffline();
       setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
-      expect(projected().codex![0]).toMatchObject({
+      expect(planModel('codex')).toMatchObject({
         contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
       });
-      expect(projected().pi![0]).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: true });
+      expect(planModel('pi')).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: true });
       for (const agent of ['codex', 'pi'] as const) {
         const messagesOnly = { ...published, presets: [{ ...preset, runtimes: { [agent]: {
           ...runtimes[agent]!,
           models: [{ id, name: id, maxOutputTokens: 131_072, supportsImageInput: false }],
         } } }] };
         setActiveCatalog(mergeWithBundled(messagesOnly), { authorityCatalog: messagesOnly });
-        expect(projected()['claude-code']![0]).toMatchObject({
+        expect(planModel('claude-code')).toMatchObject({
           contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
         });
       }
@@ -141,11 +141,39 @@ describe('active-catalog discovered augment', () => {
         } } }],
       });
       setActiveCatalog(mergeWithBundled(ceilingOnly), { authorityCatalog: ceilingOnly });
-      expect(projected()['claude-code']![0]).toMatchObject({
+      expect(planModel('claude-code')).toMatchObject({
         contextWindow: 262_144, contextWindowMax: 262_144,
       });
       setActiveCatalog(BUNDLED_CATALOG);
       assertOffline();
+      const runtime = runtimes['claude-code']!;
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, models: runtime.models.map(model =>
+          model.id === id ? { ...model, contextWindow: 163_840 }
+            : model.id === highspeed ? { ...model, discoveredMetadata: { supportsImageInput: false } } : model,
+        ) },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({ contextWindow: 163_840, supportsImageInput: true });
+      expect(planModel('claude-code', highspeed)).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: false });
+      expect(planModel('codex')?.userModelConfig).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+
+      const edited = structuredClone(config);
+      expect(applyCustomModelEdit(edited, 'claude-code', id, {
+        kind: 'interface', api: 'auto', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([edited]);
+      expect(planModel('claude-code')).toMatchObject({
+        contextWindow: 1_000_000, supportsImageInput: true, userModelConfig: { interfaceId: 'auto' },
+      });
+
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        'claude-code': {
+          ...runtime,
+          models: [{ id, name: id, contextWindow: 204_800, supportsImageInput: false }],
+        },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
     } finally {
       setCustomProviders([]);
       setActiveCatalog(BUNDLED_CATALOG);
