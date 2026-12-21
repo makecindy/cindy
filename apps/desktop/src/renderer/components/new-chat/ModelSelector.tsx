@@ -4859,8 +4859,11 @@ export function ModelSelector({
   const pendingRouteModelId = pendingMergedRoute?.candidates.some((candidate) => !candidate.off && candidate.agentKind !== 'acp')
     ? pendingMergedRoute.parent?.model : undefined;
   const pendingRouteModelName = pendingRouteModelId ? sourceRouteCatalogName(pendingRouteModelId) : undefined;
+  const triggerRouteName = purpose === 'task-config' && currentSelection && !modelGroups?.active?.deviceId
+    && pendingMergedRoute?.candidates.every(candidate => candidate.off)
+    ? modelGroups?.managedMeta?.routeName : shownModelGroupRow?.name;
   const shownModelGroupName = pendingRouteModelName
-    ? localizedModelName(pendingRouteModelName, t) : shownModelGroupRow?.name;
+    ? localizedModelName(pendingRouteModelName, t) : triggerRouteName;
   const routeCatalogHostId = remoteAgent?.catalogHostDeviceId ?? remoteAgent?.homeDeviceId ?? deviceId;
   const pendingRouteCatalogKeys = [...new Set((pendingMergedRoute?.candidates ?? []).flatMap((candidate) => {
     if (candidate.off || candidate.agentKind === 'acp' || !candidate.agentDeviceId) return [];
@@ -5924,7 +5927,7 @@ export function ModelSelector({
       ) : shownModelGroupRow ? (
         <>
           {engineIconOnly ? (
-            <span className="inline-flex shrink-0" role="img" aria-label={shownModelGroupRow.name} title={shownModelGroupRow.name}>
+            <span className="inline-flex shrink-0" role="img" aria-label={triggerRouteName} title={triggerRouteName}>
               <PluginEngineIcon size={14} className="text-current" />
             </span>
           ) : (() => {
