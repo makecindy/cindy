@@ -433,3 +433,10 @@ iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，�
 - 共享包 `@cindy/device-link-sharing` 与自建中转 `@cindy/agent-net-relay` 同步将 `PROVIDER_SHARE_LINK_TTL_MS` 放宽为 24 小时，`POST /api/device-link/provider-shares/requests`（含跨区 `/x/requests` 与 Agent-Net 同路径）在校验签名身份名片后原子消耗一次性链接并直接返回 `status: 'approved'`、`shareId`、`memberId`（保留占位 `pairingCode: '0000'` 与跨区 `requestToken` 兼容旧端）。`GET /api/device-link/provider-shares` 在每个 `OwnerShare` 上追加可选字段 `links?: Array<{ linkId, createdAt, expiresAt }>`（仅未过期且未使用链接摘要，不含明文口令），并新增 `POST /api/device-link/provider-shares/links/:linkId/revoke`（空体 `{}`，仅宿主设备可调，返回 `{ linkId, status: 'withdrawn' }`）。
 - 桌面端与手机端远控管理通道 `provider-group:remote`（`manage-share`）与本地 `provider-share:command` 追加 `revoke-link` 动作（参数 `{ linkId }`，64 位小写 hex 摘要）；`ProviderShareOwnedView` 追加可选 `links`。
 - 滚动兼容：保留旧 `approve`、`reject`、`withdraw`、`GET /requests/:requestId` 及 `status: 'pending'` 展示与轮询路径；连旧服务端或旧被控电脑时，`OwnerShare.links` 缺省且前端隐藏未用链接撤销列表，受邀端遇到旧服务端返回 `status: 'pending'` 时自动回退到既有等待审批与配对码流程；新客户端连接旧被控电脑尝试 `revoke-link` 时按既有 `UNSUPPORTED_CAPABILITY` 降级提示。无新增中转帧、独立通道或数据库迁移。
+
+## 远程 Agent 个人与托管 Skill 文件增量缓存
+
+- 执行端在既有 `maker:remote-agent:v1` 的 `op: 'caps'` 响应中追加可选 `personalFileCache: { version: 1, maxBytes, bucketId?, evictionSeq? }`，无缓存桶时不分配内存、仅声明 `version` 与 `maxBytes`，不暴露文件名、路径或摘要。
+- 控制端仅在检测到 `caps.personalFileCache?.version === 1` 时在 `open` 的 `personal` 载荷内追加可选 `fileCache: { version: 1, bucketId?, files?, managedFiles? }`：冷启动发送完整内联文件与 `{ version: 1 }`，热启动在本地 `bucketId` 与 `evictionSeq` 与 `caps` 一致时以 `{ kind: 'ref', path, sha256, bytes }` 引用未变化文件、仅内联变化或新增文件。执行端在接收 `open` 后通过响应附加可选 `personalFileCache: { version: 1, bucketId?, evictionSeq, complete }` 回执确认已缓存。
+- 缓存按已认证控制端与当前账号隔离、按内容摘要与路径双重绑定并受单控制端（20 MiB）/ 全局（64 MiB）/ 空闲 30 分钟淘汰上限约束，不落盘，账号切换、设备撤权、清理或宿主释放时立即清空。执行端先完成授权检查再做只读还原，在产生任何会话副作用前对缺失引用返回 `REMOTE_AGENT_PERSONAL_CACHE_MISS`，控制端清理本地状态后最多全量回退重试一次；访客清洗仍在还原后的完整原始字节上执行，供应商组中继转发（带 `relay`）禁用该缓存。
+- 滚动兼容：新控制端连旧执行端缺少 `caps.personalFileCache` 时沿用原有全量载荷；旧控制端连新执行端省略 `personal.fileCache` 时沿用原流程且不占用执行端缓存内存。无新增通道、服务端接口或中转帧改动。

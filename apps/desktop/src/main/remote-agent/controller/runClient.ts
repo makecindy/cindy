@@ -33,7 +33,12 @@ import {
 
 import { readRemoteAgentErrorInfo } from '../remoteError.js';
 import { LineSplitter } from '../eventLog';
-import { openPayloadFieldBytes, remoteAgentStartupTiming, type StartupPayloadStats } from '../startupTiming';
+import {
+  openPayloadFieldBytes,
+  remoteAgentStartupTiming,
+  type StartupPayloadStats,
+  type StartupPersonalCacheStats,
+} from '../startupTiming';
 import { isRetryableLinkError, RemoteAgentPoller, type PolledRun, type RemoteAgentInvoke } from './poller';
 import { isDeliveryBackpressure, RemoteAgentDeliveryGate } from './deliveryPressure';
 import { currentScheduledModelDispatch } from './scheduledModelDispatch';
@@ -293,7 +298,11 @@ export class RemoteAgentRunClient implements PolledRun {
 
   async open(agentKind: RemoteAgentEngineKind, openPayload: unknown, requireActive?: () => void,
     onOpenRequest?: () => void, checkAuthorityBeforeWrite = false,
-    writeGuard?: { signal: AbortSignal; assertCurrent(): void }): Promise<Record<string, unknown>> {
+    writeGuard?: { signal: AbortSignal; assertCurrent(): void },
+    openOptions?: {
+      onOpenAccepted?: (reply: unknown) => void;
+      personalCacheStats?: StartupPersonalCacheStats;
+    }): Promise<Record<string, unknown>> {
     if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
     requireActive?.();
     const sessionId =
@@ -333,8 +342,9 @@ export class RemoteAgentRunClient implements PolledRun {
         };
       });
       void started.catch(() => undefined);
+      let openReply: unknown;
       try {
-        await timing.measure('open-request', () => {
+        openReply = await timing.measure('open-request', () => {
           onOpenRequest?.();
           const args = [{ op: 'open', runId: this.runId, agentKind, payload }];
           if (!writeGuard) return invoke(args);
@@ -351,6 +361,7 @@ export class RemoteAgentRunClient implements PolledRun {
         this.recordInvokeTimeout(error, 'open-invoke-timeout');
         throw error;
       }
+      openOptions?.onOpenAccepted?.(openReply);
       if (this.closed) {
         await this.invoke([{ op: 'close', runId: this.runId, mode: 'close', reason: 'navigation' }]).catch(() => undefined);
         throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
@@ -362,7 +373,11 @@ export class RemoteAgentRunClient implements PolledRun {
       return result;
     } finally {
       const diagnostics = this.log?.debug
-        ? { ...payloadStats, fieldBytes: openPayloadFieldBytes(openPayload) }
+        ? {
+            ...payloadStats,
+            fieldBytes: openPayloadFieldBytes(openPayload),
+            ...(openOptions?.personalCacheStats ? { personalCache: openOptions.personalCacheStats } : {}),
+          }
         : undefined;
       timing.finish(status, undefined, diagnostics);
     }

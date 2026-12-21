@@ -32,6 +32,7 @@ import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 
 import { cleanupStaleTmpFiles, writeAtomicJsonFile } from './atomicJsonFile.js';
+import { HostPersonalFileCache, type HostPersonalFileCacheOptions } from './personalFileCache.js';
 import { isRecoveryArchiveRunId, newRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
@@ -334,6 +335,7 @@ export interface RemoteAgentHostDeps {
   runsRoot: string;
   archiveStartupId?: string;
   archiveGenerationLimit?: number;
+  personalFileCache?: Omit<HostPersonalFileCacheOptions, 'isOwnerCurrent' | 'now'>;
   readMemory?: HostMemoryReader;
   idleResidentReclaim?: Partial<IdleResidentReclaimPolicy> | false;
   now?: () => number;
@@ -731,6 +733,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const archiveEpoch = deps.archiveStartupId ?? archiveProcessEpoch;
   const archiveGenerationLimit = deps.archiveGenerationLimit ?? 4096;
   const now = deps.now ?? Date.now;
+  const personalFileCache = new HostPersonalFileCache({
+    ...deps.personalFileCache,
+    now,
+    newId: deps.personalFileCache?.newId ?? randomUUID,
+    isOwnerCurrent: deps.isOwnerCurrent,
+  });
   function boundProvider(run: Run): string | null {
     return (run.hostSessionId ? deps.readHostedSessionProvider?.(run.hostSessionId) : null)
       ?? run.ownerRoute?.currentProvider() ?? run.providerId ?? null;
@@ -1437,6 +1445,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     for (const [uploadKey, upload] of uploads) {
       if (t - upload.touchedAt > UPLOAD_IDLE_MS) uploads.delete(uploadKey);
     }
+    personalFileCache.sweep();
     let reclaimMs = 0;
     try {
       reclaimMs = idleReclaimMinutes() * 60_000;
@@ -4979,6 +4988,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareConsent: true } : {}),
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareBatch: true } : {}),
           managedSkills: { digests: managedSkillDigests },
+          personalFileCache: personalFileCache.describeForCaps(controller),
         };
         return caps;
       }
@@ -5145,7 +5155,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (payload.virtualWorkspace !== true) {
             fail('REMOTE_AGENT_UNSUPPORTED', 'shared users need the virtual workspace; update Cindy on the other computer');
           }
-          payload = sanitizeGuestOpenPayload(payload);
           const resumeId = payload.options.resumeSessionId;
           if (resumeId && !(await guestOwnsSession(controller, relayKey, resumeId))) {
             fail('REMOTE_AGENT_INVALID', 'this conversation cannot be resumed on this computer');
@@ -5187,6 +5196,27 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
           providerId = resolved;
           payload = { ...payload, options: { ...payload.options, providerId: resolved } };
+        }
+        const applicationMcpOpen = pluginEngine && !!payload.options.localApplication;
+        let rawPersonalForCache: RemoteAgentWirePersonal | undefined;
+        if (payload.personal.fileCache) {
+          if (relayKey) {
+            fail('REMOTE_AGENT_INVALID', 'personal file cache is not supported on relayed runs');
+          }
+          if (applicationMcpOpen) {
+            const { fileCache: _ignoredFileCache, ...restPersonal } = payload.personal;
+            payload = { ...payload, personal: restPersonal };
+          } else {
+            const resolvedCache = personalFileCache.resolve(controller, payload.personal);
+            if ('miss' in resolvedCache) {
+              fail('REMOTE_AGENT_PERSONAL_CACHE_MISS', 'cached personal files are no longer available');
+            }
+            rawPersonalForCache = resolvedCache.personal;
+            payload = { ...payload, personal: resolvedCache.personal };
+          }
+        }
+        if (trust === 'guest') {
+          payload = sanitizeGuestOpenPayload(payload);
         }
         let relayTo: GroupRelayMember | null = null;
         let blockedResumeMember: GroupRelayMember | null = null;
@@ -5427,6 +5457,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           runStarts.set(run, starting);
           void starting;
         }
+        if (rawPersonalForCache && !blockedResumeMember && !disposed && deps.isOwnerCurrent(openOwner) && deps.isControllerAuthorized(controller)) {
+          const receipt = personalFileCache.commit(controller, openOwner, rawPersonalForCache);
+          if (receipt) return { personalFileCache: receipt };
+        }
         return {};
       }
       case 'call': {
@@ -5565,6 +5599,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return null;
     },
     async abortAll(reason: RemoteAgentTeardownReason = 'navigation'): Promise<void> {
+      personalFileCache.clear();
       await Promise.all([...runs.values()].map((run) => finishForHostStop(run, reason)));
     },
     async revalidateModelAccess(): Promise<void> {
@@ -5576,6 +5611,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .map(run => finishRun(run, 'access-revoked', 'navigation')));
     },
     async abortControllers(match: (controller: string) => boolean): Promise<void> {
+      personalFileCache.evictControllers(match);
       await Promise.all([...runs.values()]
         .filter((run) => match(run.controller))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
@@ -5586,6 +5622,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
     async purgeControllers(match: (controller: string) => boolean, requireComplete = false): Promise<void> {
+      personalFileCache.evictControllers(match);
       await purgeGuests((run) => match(run.controller), (record) => match(record.controller), true,
         undefined, undefined, requireComplete);
     },
@@ -5639,6 +5676,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (sweepTimer) clearInterval(sweepTimer);
       sweepTimer = null;
       disposed = true;
+      personalFileCache.dispose();
       memoryReclaimInFlight.clear();
       memorySampler.dispose();
       sharedImageJobs.dispose();
