@@ -133,7 +133,7 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
         pluginEngineView: providerId => link.pluginEngineView(providerId),
         listProviders: () => link.listProviders(),
         deviceId: () => link.deviceId(),
-        createLink: (input, check) => server().createLink(input, check),
+        createLink: (input, check) => server().createLink(input, () => { check?.(); route(); }),
         markActive: () => owner.markActive(),
         refresh,
         linkFor: invitation => link.linkFor(invitation),

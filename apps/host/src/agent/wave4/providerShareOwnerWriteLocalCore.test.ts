@@ -70,7 +70,7 @@ function harness(overrides: Partial<ProviderShareOwnerWriteLocalSources> = {}, r
     assertCurrent() {},
     ...overrides,
   };
-  return { calls, state, owner, local: createProviderShareOwnerWriteLocal(sources) };
+  return { calls, state, owner, sources, local: createProviderShareOwnerWriteLocal(sources) };
 }
 
 async function commit(local: ReturnType<typeof harness>['local'], raw: Record<string, unknown>, check: () => void = () => undefined) {
@@ -154,7 +154,7 @@ test('Agent-Net routes, aliases and encrypted-only policy refuse instead of fall
   assert.deepEqual(late.calls, []);
 });
 
-test('an Agent-Net route that appears during the admission refresh or provider listing still keeps the write off the legacy server', async () => {
+test('an Agent-Net route that appears during the admission refresh, provider listing or identity-card fetch still keeps the write off the legacy server', async () => {
   const routes: Array<[Record<string, unknown>, (state: ReturnType<typeof harness>['state']) => void]> = [
     [{ action: 'approve', requestId: 'r1' }, state => { state.aliases.add('requests:r1'); }],
     [{ action: 'reject', requestId: 'r1' }, state => { state.aliases.add('requests:r1'); }],
@@ -175,6 +175,21 @@ test('an Agent-Net route that appears during the admission refresh or provider l
     state = f.state;
     await assert.rejects(commit(f.local, { action: 'create-link', providerId: 'openai' }), code('UNSUPPORTED_CAPABILITY'));
     assert.ok(!f.calls.some(call => call.startsWith('api:')));
+    let cardState: ReturnType<typeof harness>['state'] | undefined;
+    const card = harness();
+    cardState = card.state;
+    const posted: string[] = [];
+    const api = { ...card.sources.api!, createLink: async (input: { providerLabel: string }, check?: () => void) => {
+      await Promise.resolve();
+      appear(cardState!);
+      check?.();
+      posted.push(input.providerLabel);
+      return { invitation: 'inv', expiresAt: '2026-12-22T00:00:00.000Z', linkId: 'l1' };
+    } };
+    const late = harness({ api: api as typeof card.sources.api });
+    cardState = late.state;
+    await assert.rejects(commit(late.local, { action: 'create-link', providerId: 'openai' }), code('UNSUPPORTED_CAPABILITY'));
+    assert.deepEqual(posted, []);
   }
 });
 
