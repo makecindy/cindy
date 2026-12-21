@@ -116,7 +116,7 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
     const files = new Map([
       ['/proc/self/cgroup', '0::/app.slice/app-cindy.scope\n'],
       ['/sys/fs/cgroup/app.slice/app-cindy.scope/memory.max', `${16 * GiB}\n`],
-      ['/sys/fs/cgroup/app.slice//memory.max', `${8 * GiB}\n`],
+      ['/sys/fs/cgroup/app.slice/memory.max', `${8 * GiB}\n`],
       ['/sys/fs/cgroup/memory.max', 'max\n'],
     ]);
     const readFile = (filePath) => {
@@ -134,6 +134,20 @@ describe('run-ts7-typecheck env & concurrency helpers', () => {
       return rootOnly.get(filePath);
     };
     assert.equal(readCgroupMemoryLimitBytes(readRootOnly), 4 * GiB);
+  });
+
+  it('parses the cgroup v1 memory controller line and its ancestors', () => {
+    const GiB = 1024 ** 3;
+    const files = new Map([
+      ['/proc/self/cgroup', '4:cpu:/user.slice\n5:memory:/user.slice/user-1000.slice/app.slice/app-cindy.scope\n'],
+      ['/sys/fs/cgroup/memory/user.slice/user-1000.slice/app.slice/app-cindy.scope/memory.limit_in_bytes', `${16 * GiB}\n`],
+      ['/sys/fs/cgroup/memory/user.slice/user-1000.slice/memory.limit_in_bytes', `${10 * GiB}\n`],
+    ]);
+    const readFile = (filePath) => {
+      if (!files.has(filePath)) throw Object.assign(new Error(`ENOENT: ${filePath}`), { code: 'ENOENT' });
+      return files.get(filePath);
+    };
+    assert.equal(readCgroupMemoryLimitBytes(readFile), 10 * GiB);
   });
 
   it('resolves the side-by-side typescript-7 bin explicitly', () => {

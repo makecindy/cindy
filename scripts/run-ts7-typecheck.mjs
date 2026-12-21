@@ -34,25 +34,33 @@ const CGROUP_MEMORY_LIMIT_PATHS = [
 const CGROUP_RESERVE_DEFAULT_MB = 4096;
 const CGROUP_BUDGET_MIN_MB = 2048;
 
-function readSelfCgroupRelativePath(readFile = fs.readFileSync) {
+function readSelfCgroupRelativePaths(readFile = fs.readFileSync) {
+  const paths = [];
   try {
     for (const line of readFile('/proc/self/cgroup', 'utf8').split('\n')) {
-      const match = /^0::(.+)$/.exec(line);
-      if (match) return match[1];
+      const v2 = /^0::(.+)$/.exec(line);
+      if (v2) {
+        paths.push(v2[1]);
+        continue;
+      }
+      // cgroup v1：内存条目形如 "5:memory:/path" 或 "5:cpu,memory:/path"
+      const v1 = /^\d+:([^:]*):(.+)$/.exec(line);
+      if (v1 && v1[1].split(',').includes('memory')) paths.push(v1[2]);
     }
   } catch {
   }
-  return null;
+  return [...new Set(paths)];
 }
 
 export function readCgroupMemoryLimitBytes(readFile = fs.readFileSync) {
-  const relative = readSelfCgroupRelativePath(readFile);
+  const relatives = readSelfCgroupRelativePaths(readFile);
   const candidates = [];
-  if (relative) {
+  for (const relative of relatives) {
     let current = relative;
     while (true) {
-      candidates.push(`/sys/fs/cgroup${current}/memory.max`);
-      candidates.push(`/sys/fs/cgroup/memory${current}/memory.limit_in_bytes`);
+      const base = current.replace(/\/+$/, '');
+      candidates.push(`/sys/fs/cgroup${base}/memory.max`);
+      candidates.push(`/sys/fs/cgroup/memory${base}/memory.limit_in_bytes`);
       const parent = current.replace(/[^/]+\/?$/, '');
       if (parent === current || parent === '/') break;
       current = parent;
