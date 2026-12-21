@@ -29608,7 +29608,8 @@
       "markDone": "Marcar como atendido",
       "markOpen": "Marcar como pendiente",
       "openTask": "Abrir tarea",
-      "recalled": "El remitente retiró este mensaje."
+      "recalled": "El remitente retiró este mensaje.",
+      "handleHere": "Atender en este ordenador"
     },
     "note": {
       "person": "Cindy lo atenderá en la tarea de {{name}}.",
@@ -29633,7 +29634,7 @@
       "minutes": "{{n}} min",
       "cap": "Límite automático por persona",
       "capValue": "{{n}} por hora",
-      "hint": "Solo este ordenador atiende los mensajes, y solo cambia si lo cambias tú. Puedes definir qué ocurre al llegar para cada persona."
+      "hint": "Las respuestas vuelven automáticamente al ordenador y a la tarea que enviaron el mensaje."
     },
     "mode": {
       "person": "Una tarea por persona",

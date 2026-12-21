@@ -29260,7 +29260,8 @@
       "markDone": "Mark as done",
       "markOpen": "Mark as open",
       "openTask": "Open session",
-      "recalled": "The sender withdrew this message."
+      "recalled": "The sender withdrew this message.",
+      "handleHere": "Handle on this computer"
     },
     "note": {
       "person": "Cindy will handle it in the session for {{name}}.",
@@ -29285,7 +29286,7 @@
       "minutes": "{{n}} min",
       "cap": "Auto limit per person",
       "capValue": "{{n}} per hour",
-      "hint": "Only this computer handles messages, and it changes only when you switch it. You can set what happens on arrival for each person."
+      "hint": "Replies return to the computer and session that sent the message."
     },
     "mode": {
       "person": "One session per person",

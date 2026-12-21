@@ -29608,7 +29608,8 @@
       "markDone": "Marquer comme traité",
       "markOpen": "Marquer comme à traiter",
       "openTask": "Ouvrir la tâche",
-      "recalled": "L'expéditeur a retiré ce message."
+      "recalled": "L'expéditeur a retiré ce message.",
+      "handleHere": "Traiter sur cet ordinateur"
     },
     "note": {
       "person": "Cindy le traitera dans la tâche de {{name}}.",
@@ -29633,7 +29634,7 @@
       "minutes": "{{n}} min",
       "cap": "Limite auto par personne",
       "capValue": "{{n}} par heure",
-      "hint": "Seul cet ordinateur traite les messages, et cela ne change que si vous le changez. Vous pouvez régler le comportement à réception pour chaque personne."
+      "hint": "Les réponses reviennent automatiquement à l’ordinateur et à la tâche ayant envoyé le message."
     },
     "mode": {
       "person": "Une tâche par personne",
