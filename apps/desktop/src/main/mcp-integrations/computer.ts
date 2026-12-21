@@ -2418,37 +2418,32 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
     },
   );
   const capabilities = cuaMcpSessionCursorCapabilities.get(sessionId);
-  async function connect(): Promise<void> {
+  async function start(): Promise<void> {
     const invocation = resolveDriverInvocation(['mcp']);
-    const args = await resolveCuaMcpArgs(invocation.command);
-    if (cuaMcpSessions.get(sessionId) !== entry) {
-      throw new ComputerDriverError('Computer Use session closed during startup.', 'REQUEST_CANCELLED');
+    const probe = resolveCuaMcpArgs(invocation.command);
+    function connect(args: string[]): Promise<void> {
+      if (cuaMcpSessions.get(sessionId) !== entry) {
+        throw new ComputerDriverError('Computer Use session closed during startup.', 'REQUEST_CANCELLED');
+      }
+      transport = new StdioClientTransport({
+        command: invocation.command,
+        args,
+        env: {
+          ...inheritedProcessEnv(),
+          ...(invocation.env ?? {}),
+        },
+        stderr: 'pipe',
+      });
+      const stderr = transport.stderr;
+      if (stderr) logCuaMcpStderr(sessionId, stderr);
+      return client.connect(transport);
     }
-    transport = new StdioClientTransport({
-      command: invocation.command,
-      args,
-      env: {
-        ...inheritedProcessEnv(),
-        ...(invocation.env ?? {}),
-      },
-      stderr: 'pipe',
-    });
-    const stderr = transport.stderr;
-    if (stderr) logCuaMcpStderr(sessionId, stderr);
-    await client.connect(transport);
-  }
-  const entry: CuaMcpSessionEntry = {
-    logicalSessionId: sessionId,
-    client,
-    driverSessionId: getDriverSessionId(sessionId),
-    toolSchemas: new Map(),
-    outputValidators: new Map(),
-    cursorSetup: {
-      motion: capabilities?.motion === 'unavailable' ? 'unavailable' : 'pending',
-      style: capabilities?.style === 'unavailable' ? 'unavailable' : 'pending',
-    },
-    ready: withTimeout(
-      connect().then(async () => {
+    const startupLabel = `cua-driver mcp session ${sessionId} startup`;
+    const connected = process.platform === 'win32'
+      ? connect(await withTimeout(probe, MCP_STARTUP_TIMEOUT_MS, startupLabel))
+      : probe.then(connect);
+    return withTimeout(
+      connected.then(async () => {
         let cursor: string | undefined;
         const seen = new Set<string>();
         do {
@@ -2469,8 +2464,20 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
         } while (cursor);
       }),
       MCP_STARTUP_TIMEOUT_MS,
-      `cua-driver mcp session ${sessionId} startup`,
-    ).catch(async (err) => {
+      startupLabel,
+    );
+  }
+  const entry: CuaMcpSessionEntry = {
+    logicalSessionId: sessionId,
+    client,
+    driverSessionId: getDriverSessionId(sessionId),
+    toolSchemas: new Map(),
+    outputValidators: new Map(),
+    cursorSetup: {
+      motion: capabilities?.motion === 'unavailable' ? 'unavailable' : 'pending',
+      style: capabilities?.style === 'unavailable' ? 'unavailable' : 'pending',
+    },
+    ready: start().catch(async (err) => {
       if (cuaMcpSessions.get(sessionId) === entry) cuaMcpSessions.delete(sessionId);
       try {
         await client.close();
