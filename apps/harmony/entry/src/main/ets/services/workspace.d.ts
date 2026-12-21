@@ -235,6 +235,7 @@ export class Workspace {
   removeUpload(id: string): void;
   retryFile(id?: string): Promise<boolean | undefined>;
   reconnect(): Promise<void>;
+  historicalWorkerRows(status: string, query: string, scope: string): Row[];
   setHomeScope(id: string): void;
   setHomeStatus(status: string): Promise<void> | void;
   more(): Promise<void>;
