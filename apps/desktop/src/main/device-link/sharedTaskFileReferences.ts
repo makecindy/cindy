@@ -155,12 +155,15 @@ export async function sharedTaskReferencesFile(
         if (!uses.length) continue;
         const tool = parseMessageToolUse({ role: 'tool_use', content: decode(uses[0].content) });
         const descriptor = describeToolUse(tool.toolName, tool.input);
-        const delivered = extractTurnFiles('deliver_files', typeof content === 'string' ? content : JSON.stringify(content));
+        const text = typeof content === 'string' ? content : JSON.stringify(content);
         const toolName = tool.mcpToolName ?? tool.toolName;
+        const delivered = extractTurnFiles('deliver_files', text);
         if (delivered.length && !isDeliveryTool(toolName)) continue;
-        const saved = extractTurnFiles('ghost_call', typeof content === 'string' ? content : JSON.stringify(content));
-        if (saved.length && !delivered.length && !extractTurnFiles(toolName, typeof content === 'string' ? content : JSON.stringify(content)).length) continue;
-        if (!delivered.length && descriptor.kind !== 'mcp' && descriptor.kind !== 'dynamic') continue;
+        const saved = extractTurnFiles('ghost_call', text);
+        // A receipt is only trusted when the paired tool identity (including a bare name plus mcpToolName) emits it.
+        const receiptTool = extractTurnFiles(toolName, text).length > 0;
+        if (saved.length && !delivered.length && !receiptTool) continue;
+        if (!receiptTool && descriptor.kind !== 'mcp' && descriptor.kind !== 'dynamic') continue;
         if (toolResultFailed(content)) continue;
       }
       if (row.role === 'tool_use') {
