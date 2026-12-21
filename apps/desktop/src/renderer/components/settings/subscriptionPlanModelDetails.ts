@@ -1,5 +1,6 @@
-import { catalogModelMetadata, defaultWireProtocol, miniMaxPlanModelMetadata, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
+import { catalogModelMetadata, defaultWireProtocol, miniMaxPlanModelMetadata, type AgentKind, type ProviderView } from '@cindy/model-providers';
 
+import type { ModelImageInputCatalogModel } from '../../../shared/modelImageInputOverride';
 import { resolveSubscriptionPlanPreset } from '../../../shared/subscriptionPlanRoute';
 
 const kimiCodeMaxContext = new Map([
@@ -7,7 +8,7 @@ const kimiCodeMaxContext = new Map([
   ['k3-256k', 262_144], ['kimi-for-coding', 1_048_576], ['kimi-for-coding-highspeed', 262_144],
 ]);
 
-export function subscriptionPlanModelDetails(provider: ProviderView, agent: AgentKind, model: CatalogModel) {
+export function subscriptionPlanModelDetails(provider: ProviderView, agent: AgentKind, model: ModelImageInputCatalogModel) {
   const candidate = resolveSubscriptionPlanPreset(provider, agent, model);
   if (candidate === undefined) return undefined;
   const routing = provider.routing[agent];
@@ -21,11 +22,15 @@ export function subscriptionPlanModelDetails(provider: ProviderView, agent: Agen
   const reported = miniMaxPlan ? undefined : model.userModelConfig?.discoveredMetadata;
   const isKimiCode = candidate?.preset.id === 'moonshot-kimi-code';
   const kimiProductMax = isKimiCode ? kimiCodeMaxContext.get(model.id) : undefined;
+  const baseline = miniMaxPlan ? model.imageInputDefault : undefined;
   return {
     contextWindow: reported?.contextWindow ?? declared?.contextWindow,
     contextWindowMax: reported?.contextWindowMax ?? kimiProductMax ?? declared?.contextWindowMax,
     maxOutput: reported?.maxOutputTokens ?? (isKimiCode ? undefined : declared?.maxOutputTokens),
     imageInput: reported?.supportsImageInput ?? (kimiProductMax !== undefined ? true : declared?.supportsImageInput),
+    imageInputBaseline: baseline
+      ? baseline.supportsImageInput ?? baseline.modalities?.input.includes('image') ?? null
+      : undefined,
     modalities: reported?.modalities ?? (kimiProductMax !== undefined ? {
       input: model.id === 'k3-256k' ? ['text', 'image'] : ['text', 'image', 'video'], output: [],
     } : declared?.modalities),

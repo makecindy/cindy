@@ -1498,6 +1498,29 @@ describe('model advanced editor', () => {
     }
   });
 
+  it.each([true, false])('labels the MiniMax subscription catalog image default %s despite a local override', async (baseline) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const source = { ...buildUserProvider({
+      id: 'minimax', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { codex: {
+        ...providerPresetOAuthRuntimes(preset).codex!,
+        models: [{ id: 'MiniMax-M2.7', name: 'MiniMax-M2.7' }],
+      } },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }), connected: true };
+    const configured = { ...source.models.codex![0], supportsImageInput: !baseline, imageInputDefault: { supportsImageInput: baseline } };
+    mocks.imageValue = !baseline;
+    render(drawer(configured, configured.defaultEffort, configured.efforts, source));
+    const trigger = screen.getByRole('combobox', { name: 'settings.providers.models.advanced.imageInput' });
+    expect(trigger.textContent).toBe(`settings.providers.models.advanced.${baseline ? 'unsupported' : 'supported'}`);
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const label = `settings.providers.models.advanced.imageInputDefault settings.providers.models.advanced.${baseline ? 'supported' : 'unsupported'}`;
+    const resetOption = await screen.findByRole('option', { name: label });
+    expect(resetOption.getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(resetOption);
+    expect(mocks.imageSet).toHaveBeenLastCalledWith(null);
+  });
+
   it.each([true, false])('offers only two image-input choices with catalog default %s', async (catalogDefault) => {
     mocks.imageValue = !catalogDefault;
     draw({ ...model, supportsImageInput: !catalogDefault, imageInputDefault: { supportsImageInput: catalogDefault } });
