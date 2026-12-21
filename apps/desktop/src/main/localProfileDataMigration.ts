@@ -877,6 +877,18 @@ async function recoverIncompleteDatabasePublication(
   return 'clean';
 }
 
+export async function recoverLocalProfileDatabasePublication(
+  ownerId: string,
+  deps: LocalProfileDataMigrationDeps,
+): Promise<boolean> {
+  const lockDb = await acquireLocalProfileMigrationLock(migrationMarkerPath(deps));
+  try {
+    return (await recoverIncompleteDatabasePublication(deps, dbPath(deps, ownerId.trim()))) === 'clean';
+  } finally {
+    releaseLocalProfileMigrationLock(lockDb);
+  }
+}
+
 export type PassiveLocalProfileAdoptionPreflight =
   | { status: 'not-required'; reason: 'no-local-db' | 'target-exists' | 'claimed-by-other-owner' }
   | { status: 'required' }

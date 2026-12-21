@@ -37,6 +37,7 @@ import {
   createProductionLocalProfileDataMigrationDeps,
   localProfileDatabasePath,
   readLocalProfileDataOwner,
+  recoverLocalProfileDatabasePublication,
   type LocalProfileDataMigrationDeps,
 } from './localProfileDataMigration.js';
 import {
@@ -90,6 +91,7 @@ export function createProductionGuestAdoptionDeps(
       claimLocalNativeProviderAuthWithoutTransfer(ownerId);
     },
     adoptDatabase: (ownerId, options) => adoptLocalProfileDatabase(ownerId, migrationDeps, options),
+    recoverDatabasePublication: (ownerId) => recoverLocalProfileDatabasePublication(ownerId, migrationDeps),
     now: () => Date.now(),
   };
 }

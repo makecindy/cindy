@@ -53,6 +53,7 @@ function harness(overrides: Partial<GuestAdoptionCoreDeps> = {}) {
       files.add(`/data/${OWNER}.db`);
       return { status: 'adopted' as const, sourceDb: `/data/${GUEST}.db`, targetDb: `/data/${OWNER}.db` };
     }),
+    recoverDatabasePublication: vi.fn(async () => true),
     now: () => 1_700_000_000_000,
     ...overrides,
   };
@@ -261,6 +262,46 @@ describe('resolveGuestAdoption', () => {
     expect(resumed.deps.copyOwnerFiles).not.toHaveBeenCalled();
     expect(resumed.deps.adoptDatabase).not.toHaveBeenCalled();
     expect(resumed.deps.transferNativeSubscriptions).toHaveBeenCalledWith(OWNER);
+  });
+
+  it('settles an unfinished database publication before trusting what the account holds', async () => {
+    const resumed = harness({ isDbEmpty: () => false });
+    const recoverDatabasePublication = vi.fn(async () => {
+      resumed.files.delete(`/data/${OWNER}.db`);
+      return true;
+    });
+    resumed.deps.recoverDatabasePublication = recoverDatabasePublication;
+    resumed.records.set(OWNER, JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }));
+    resumed.files.add(`/data/${OWNER}.db`);
+
+    await expect(resolveGuestAdoption(resumed.deps, OWNER, undefined)).resolves.toEqual({ kind: 'adopted' });
+
+    expect(recoverDatabasePublication).toHaveBeenCalledWith(OWNER);
+    expect(resumed.deps.copyOwnerFiles).toHaveBeenCalled();
+    expect(resumed.deps.adoptDatabase).toHaveBeenCalled();
+
+    const unproven = harness({ isDbEmpty: () => false, recoverDatabasePublication: vi.fn(async () => false) });
+    unproven.records.set(OWNER, JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }));
+    unproven.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(unproven.deps, OWNER, { accept: false })).resolves.toEqual({
+      kind: 'declined',
+    });
+    expect(unproven.deps.discardCopiedOwnerFiles).toHaveBeenCalledWith(OWNER);
+
+    const locked = harness({
+      isDbEmpty: () => false,
+      recoverDatabasePublication: vi.fn(async () => {
+        throw Object.assign(new Error('/secret/path busy'), { code: 'SQLITE_BUSY' });
+      }),
+    });
+    locked.records.set(OWNER, JSON.stringify({ status: 'adopting', selection: ALL, decidedAt: 1 }));
+    locked.files.add(`/data/${OWNER}.db`);
+    await expect(resolveGuestAdoption(locked.deps, OWNER, { accept: false })).rejects.toMatchObject({
+      step: 'database',
+      code: 'SQLITE_BUSY',
+    });
+    expect(locked.deps.discardCopiedOwnerFiles).not.toHaveBeenCalled();
+    expect(parseGuestAdoptionRecord(locked.records.get(OWNER) ?? null)?.status).toBe('adopting');
   });
 
   it('reports failures by step and safe code without file paths', async () => {

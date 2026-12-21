@@ -220,6 +220,51 @@ describe('guest adoption snapshot', () => {
     expect(isGuestAdoptionTargetDbEmpty(file)).toBe(false);
   });
 
+  it('offers projects the guest only named or allowed, counting each project once', () => {
+    const file = freshDb();
+    const db = createBetterSqliteDatabase(file);
+    try {
+      db.prepare("INSERT INTO project_aliases (project_key, alias, updated_at) VALUES ('device:fixture:/remote/app', 'App', 1)").run();
+      db.prepare("INSERT INTO project_automation_consents (working_dir, consented_at, config_hash) VALUES ('/fixture/c', 1, 'h')").run();
+    } finally {
+      db.close();
+    }
+    expect(readGuestAdoptionDbSummary(file).projects).toBe(2);
+
+    seed(file);
+    const named = createBetterSqliteDatabase(file);
+    try {
+      named.prepare("INSERT INTO project_aliases (project_key, alias, updated_at) VALUES ('local:/fixture/a', 'A', 1)").run();
+    } finally {
+      named.close();
+    }
+    expect(readGuestAdoptionDbSummary(file).projects).toBe(4);
+  });
+
+  it('treats tags the person made or changed as existing account content, but not untouched built-in tags', () => {
+    const file = freshDb();
+    expect(read<number>(file, 'SELECT count(*) FROM task_tags')).toBeGreaterThan(0);
+    expect(isGuestAdoptionTargetDbEmpty(file)).toBe(true);
+
+    const renamed = freshDb();
+    const db = createBetterSqliteDatabase(renamed);
+    try {
+      db.prepare('UPDATE task_tags SET name = name || ?, name_customized = 1, revision = revision + 1 WHERE rowid = (SELECT min(rowid) FROM task_tags)').run(' (mine)');
+    } finally {
+      db.close();
+    }
+    expect(isGuestAdoptionTargetDbEmpty(renamed)).toBe(false);
+
+    const created = freshDb();
+    const added = createBetterSqliteDatabase(created);
+    try {
+      added.prepare("INSERT INTO task_tags (id, name, color) VALUES ('tag-fixture', 'Fixture', 'blue')").run();
+    } finally {
+      added.close();
+    }
+    expect(isGuestAdoptionTargetDbEmpty(created)).toBe(false);
+  });
+
   it('treats saved project names as existing account content', () => {
     const file = freshDb();
     const db = createBetterSqliteDatabase(file);

@@ -1,5 +1,7 @@
+import { projectIdentityKey, projectKeyComparisonKey } from '../../shared/projectKeys.js';
 import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { createBetterSqliteDatabase } from './betterSqliteFactory.js';
+import { BUILT_IN_TASK_TAG_IDS } from './taskTagPresets.js';
 
 export interface GuestAdoptionDbSelection {
   tasks: boolean;
@@ -112,12 +114,46 @@ function countTable(db: SnapshotDb, table: string): number {
   return hasTable(db, table) ? countRows(db, `SELECT count(*) AS n FROM ${quoted(table)}`) : 0;
 }
 
+function columnValues(db: SnapshotDb, table: string, column: string): string[] {
+  if (!hasTable(db, table) || !hasColumn(db, table, column)) return [];
+  return db.prepare(`SELECT ${quoted(column)} FROM ${quoted(table)}`).pluck().all() as string[];
+}
+
+function countProjects(db: SnapshotDb): number {
+  const keys = new Set<string>();
+  const add = (key: string | null) => {
+    if (key) keys.add(key);
+  };
+  const localDirs = [
+    ...columnValues(db, 'recent_workdirs', 'path'),
+    ...columnValues(db, 'project_automation_consents', 'working_dir'),
+  ];
+  for (const dir of localDirs) {
+    add(projectKeyComparisonKey(projectIdentityKey('local', dir, null), process.platform));
+  }
+  for (const key of columnValues(db, 'project_aliases', 'project_key')) {
+    add(projectKeyComparisonKey(key, process.platform));
+  }
+  return keys.size;
+}
+
+function hasCustomTaskTags(db: SnapshotDb): boolean {
+  if (!hasTable(db, 'task_tags')) return false;
+  const edited = [
+    hasColumn(db, 'task_tags', 'revision') ? 'revision > 1' : null,
+    hasColumn(db, 'task_tags', 'name_customized') ? 'name_customized <> 0' : null,
+  ].filter((condition) => condition !== null);
+  const builtIn = [...BUILT_IN_TASK_TAG_IDS];
+  const conditions = [`id NOT IN (${builtIn.map(() => '?').join(', ')})`, ...edited];
+  return db.prepare(`SELECT 1 FROM task_tags WHERE ${conditions.join(' OR ')} LIMIT 1`).get(...builtIn) !== undefined;
+}
+
 export function readGuestAdoptionDbSummary(dbFile: string): GuestAdoptionDbSummary {
   const db = createBetterSqliteDatabase(dbFile, { readonly: true, fileMustExist: true });
   try {
     return {
       tasks: countVisibleTasks(db),
-      projects: countTable(db, 'recent_workdirs'),
+      projects: countProjects(db),
       schedules: countSchedules(db),
       customProviders: countTable(db, 'custom_providers'),
     };
@@ -129,10 +165,12 @@ export function readGuestAdoptionDbSummary(dbFile: string): GuestAdoptionDbSumma
 export function isGuestAdoptionTargetDbEmpty(dbFile: string): boolean {
   const db = createBetterSqliteDatabase(dbFile, { readonly: true, fileMustExist: true });
   try {
-    return TARGET_CONTENT_TABLES.every(
-      (table) =>
-        !hasTable(db, table) ||
-        db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get() === undefined,
+    return (
+      TARGET_CONTENT_TABLES.every(
+        (table) =>
+          !hasTable(db, table) ||
+          db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get() === undefined,
+      ) && !hasCustomTaskTags(db)
     );
   } finally {
     db.close();

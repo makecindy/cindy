@@ -46,6 +46,7 @@ export interface GuestAdoptionCoreDeps {
     ownerId: string,
     options: LocalProfileDatabaseAdoptionOptions,
   ): Promise<LocalProfileDataMigrationResult>;
+  recoverDatabasePublication(ownerId: string): Promise<boolean>;
   now(): number;
 }
 
@@ -249,7 +250,8 @@ async function adoptDatabase(
   }
 }
 
-function databaseCommitted(deps: GuestAdoptionCoreDeps, ownerId: string): boolean {
+async function databaseCommitted(deps: GuestAdoptionCoreDeps, ownerId: string): Promise<boolean> {
+  if (!(await deps.recoverDatabasePublication(ownerId))) return false;
   const targetDb = deps.ownerDbPath(ownerId);
   try {
     return deps.fileExists(targetDb) && !deps.isDbEmpty(targetDb);
@@ -290,7 +292,7 @@ async function applyAdoption(
   listener: GuestAdoptionProgressListener | undefined,
 ): Promise<void> {
   const report = createProgressReporter(resumed, listener);
-  if (!resumed || !databaseCommitted(deps, ownerId)) {
+  if (!resumed || !(await atStep('database', () => databaseCommitted(deps, ownerId)))) {
     report('files', 0);
     try {
       await atStep('files', () =>
@@ -343,7 +345,7 @@ export async function resolveGuestAdoption(
   if (record?.status === 'adopting' && record.selection) {
     if (observe) return { kind: 'waiting' };
     if (decision?.accept === false) {
-      if (databaseCommitted(deps, ownerId)) {
+      if (await atStep('database', () => databaseCommitted(deps, ownerId))) {
         await finishAdoption(deps, ownerId, record.selection);
         return { kind: 'adopted' };
       }

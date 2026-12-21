@@ -17,6 +17,7 @@ import {
   LOCAL_PROFILE_MIGRATION_LOCK_DB_SUFFIX,
   LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX,
   LOCAL_PROFILE_MIGRATION_TMP_SUFFIX,
+  recoverLocalProfileDatabasePublication,
   recoverPendingLocalProfileDataOwner,
   reserveCommittedLocalProfileDataOwner,
   reserveCommittedLocalProfileDataOwnerDetailed,
@@ -442,6 +443,27 @@ describe('adoptLocalProfileDatabase', () => {
     });
     await expect(fs.readFile(target, 'utf8')).resolves.toBe('local-db');
     await expect(fs.access(pending)).rejects.toThrow();
+  });
+
+  it('settles an unfinished publication on its own so a full-looking copy is not trusted', async () => {
+    const { root, deps } = await fixture();
+    const target = path.join(root, 'cindy-owner-a.db');
+    const pending = `${target}.local-profile-copy-pending`;
+    await fs.writeFile(target, 'complete-bytes-but-unconfirmed');
+    await fs.writeFile(pending, JSON.stringify({ version: 1, attemptId: 'crashed', phase: 'copying' }));
+
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.access(target)).rejects.toThrow();
+    await expect(fs.access(pending)).rejects.toThrow();
+
+    await fs.writeFile(target, 'someone-else');
+    await fs.writeFile(pending, JSON.stringify({ version: 1, attemptId: 'claim', phase: 'claiming' }));
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(false);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('someone-else');
+
+    await fs.rm(pending);
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('someone-else');
   });
 
   it('preserves a raced cloud target when pending-marker cleanup fails', async () => {
