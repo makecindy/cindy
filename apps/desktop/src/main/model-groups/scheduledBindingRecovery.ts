@@ -1,5 +1,8 @@
 import { makerToDbEngineKind } from '../../shared/agentKindConversion';
-import { modelGroupCandidateAccountId, type ModelGroupSelection } from '../../shared/modelGroups';
+import {
+  modelGroupCandidateAccountId, modelGroupCandidateBaseKey, modelGroupCandidateKey,
+  type ModelGroupCandidate, type ModelGroupSelection,
+} from '../../shared/modelGroups';
 import { targetMatchesPickedKey, type ModelGroupSessionBinding } from './sessionBindings';
 
 export interface ScheduledBindingRecoveryPorts {
@@ -51,6 +54,18 @@ export async function recoverScheduledCommittedBinding(
     agentDeviceId: profile.agentDeviceId ?? null,
     ...(markedAccountId ? { accountId: markedAccountId } : {}),
   })) return false;
+  if (!markedAccountId && profile.providerId) {
+    const rawKind = profile.agentKind === 'claude-code' ? 'cc' : profile.agentKind;
+    const kind = rawKind === 'cc' || rawKind === 'codex' || rawKind === 'pi' || rawKind === 'acp' ? rawKind : null;
+    const liveAccountId = ports.readTaskAccount(profile.providerId);
+    if (kind && modelGroupCandidateKey({
+      agentKind: kind,
+      providerId: profile.providerId,
+      model: profile.model,
+      agentDeviceId: profile.agentDeviceId || undefined,
+      accountId: liveAccountId,
+    }) === binding.pickedKey) return false;
+  }
   const owner = ports.captureOwner();
   let retired = false;
   try {
@@ -73,4 +88,54 @@ export async function recoverScheduledCommittedBinding(
     });
   }
   return true;
+}
+
+export function reconcileScheduledBindingTarget(args: {
+  binding: ModelGroupSessionBinding | null;
+  baseline: {
+    agentKind: string;
+    providerId: string | null;
+    model: string;
+    agentDeviceId?: string | null;
+    accountId?: string | null;
+  };
+  profile: { agentDeviceId?: string | null };
+  candidates: () => ModelGroupCandidate[];
+}): string | null {
+  const { binding, baseline, profile } = args;
+  if (!binding || binding.alignment || !baseline.providerId) return null;
+  const target = {
+    agentKind: baseline.agentKind,
+    providerId: baseline.providerId,
+    model: baseline.model,
+    agentDeviceId: baseline.agentDeviceId !== undefined
+      ? baseline.agentDeviceId : (profile.agentDeviceId ?? null),
+    ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
+  };
+  if (targetMatchesPickedKey(binding.pickedKey, target)
+    && (baseline.accountId !== null || modelGroupCandidateAccountId(binding.pickedKey) === undefined)) return null;
+  const kind = makerToDbEngineKind(baseline.agentKind);
+  const canonicalKey = modelGroupCandidateKey({
+    agentKind: kind,
+    providerId: baseline.providerId,
+    model: baseline.model,
+    agentDeviceId: target.agentDeviceId ?? undefined,
+  });
+  let key = canonicalKey;
+  if (baseline.accountId) {
+    const matches = args.candidates().filter(candidate =>
+      modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)) === modelGroupCandidateBaseKey(canonicalKey));
+    const explicitAccount = matches.some(candidate => candidate.accountId === baseline.accountId);
+    const accountless = matches.some(candidate => !candidate.accountId);
+    if (!accountless && (explicitAccount || matches.length === 0)) {
+      key = modelGroupCandidateKey({
+        agentKind: kind,
+        providerId: baseline.providerId,
+        model: baseline.model,
+        agentDeviceId: target.agentDeviceId ?? undefined,
+        accountId: baseline.accountId,
+      });
+    }
+  }
+  return binding.pickedKey === key ? null : key;
 }

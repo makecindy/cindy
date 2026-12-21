@@ -1855,15 +1855,13 @@ import {
   findModelGroupRoute,
   isAutoModelGroupId,
   modelGroupAutoSwitchFor,
-  modelGroupCandidateAccountId,
-  modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
   sanitizeLocalCustomModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
-import { recoverScheduledCommittedBinding } from '../model-groups/scheduledBindingRecovery.js';
+import { reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../model-groups/scheduledBindingRecovery.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
@@ -14709,44 +14707,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     reconcileBinding: (sessionId, baseline, profile) => {
       const binding = peekModelGroupSessionBinding(sessionId);
-      if (!binding || binding.alignment || !baseline.providerId) return true;
-      const target = {
-        agentKind: baseline.agentKind,
-        providerId: baseline.providerId,
-        model: baseline.model,
-        agentDeviceId: baseline.agentDeviceId !== undefined
-          ? baseline.agentDeviceId : (profile.agentDeviceId ?? null),
-        ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
-      };
-      if (targetMatchesPickedKey(binding.pickedKey, target)
-        && (baseline.accountId !== null || modelGroupCandidateAccountId(binding.pickedKey) === undefined)) return true;
-      const kind = makerToDbEngineKind(baseline.agentKind);
-      const canonicalKey = modelGroupCandidateKey({
-        agentKind: kind,
-        providerId: baseline.providerId,
-        model: baseline.model,
-        agentDeviceId: target.agentDeviceId ?? undefined,
+      const key = reconcileScheduledBindingTarget({
+        binding,
+        baseline,
+        profile,
+        candidates: () => {
+          const config = readModelGroupsConfigForSelected();
+          const route = findModelGroupRoute(config, binding!.selection);
+          return route ? expandMergedSources(route, config).candidates : [];
+        },
       });
-      let key = canonicalKey;
-      if (baseline.accountId) {
-        const config = readModelGroupsConfigForSelected();
-        const route = findModelGroupRoute(config, binding.selection);
-        const candidates = route ? expandMergedSources(route, config).candidates : [];
-        const matches = candidates.filter(candidate =>
-          modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)) === modelGroupCandidateBaseKey(canonicalKey));
-        const explicitAccount = matches.some(candidate => candidate.accountId === baseline.accountId);
-        const accountless = matches.some(candidate => !candidate.accountId);
-        if (explicitAccount || (!accountless && matches.length === 0)) {
-          key = modelGroupCandidateKey({
-            agentKind: kind,
-            providerId: baseline.providerId,
-            model: baseline.model,
-            agentDeviceId: target.agentDeviceId ?? undefined,
-            accountId: baseline.accountId,
-          });
-        }
-      }
-      if (binding.pickedKey === key) return true;
+      if (!key || !binding) return true;
       return bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
       });

@@ -7,7 +7,7 @@ import * as sessionBindings from '../sessionBindings.js';
 import { createPendingAgentSwitchRegistry } from '../../maker-ipc/sessionAgentSwitchHandler.js';
 import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../applyTurnRouting.js';
-import { recoverScheduledCommittedBinding } from '../scheduledBindingRecovery.js';
+import { reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../scheduledBindingRecovery.js';
 import { createModelGroupAlignmentRuntime } from '../alignmentSessionCore.js';
 import { evaluateModelGroupBeforeSend, type ModelGroupTurnDecision } from '../turnRouting.js';
 import { readModelGroupsConfigForSelected } from '../store.js';
@@ -1730,6 +1730,54 @@ describe('persisted alignment', () => {
     });
     expect(readModelGroupSessionBinding('retire-fail')?.pickedKey).toBe(targetKey);
     expect(readModelGroupSessionBinding('retire-fail')?.alignment).toBeUndefined();
+  });
+
+  it('rejects an accountless recovery marker while the live account still matches its source baseline', async () => {
+    const sessionId = 'recover-accountless-source-unchanged';
+    const fromAccountKey = modelGroupCandidateKey({ ...from, accountId: 'acct-a' });
+    const accountlessKey = modelGroupCandidateKey(from);
+    expect(bindModelGroupSession(sessionId, selection, fromAccountKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, accountlessKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, accountId: 'acct-a', effort: null, fastMode: false,
+    });
+    const retire = vi.fn(async () => true);
+    const bind = vi.fn(bindModelGroupSession);
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: from.providerId, model: from.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      readTaskAccount: () => 'acct-a',
+      retire,
+      bind,
+      captureOwner: () => 'owner-a',
+      ownerMatches: () => true,
+      logWarn: vi.fn(),
+    })).resolves.toBe(false);
+    expect(retire).not.toHaveBeenCalled();
+    expect(bind).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({
+      pickedKey: fromAccountKey, recoveryTargetKey: accountlessKey,
+    });
+  });
+
+  it('keeps an accountless binding when an explicit-account peer is configured', () => {
+    const sessionId = 'reconcile-accountless-mixed';
+    const accountlessKey = modelGroupCandidateKey(to);
+    expect(bindModelGroupSession(sessionId, selection, accountlessKey, now - 10)).toBe(true);
+    const binding = readModelGroupSessionBinding(sessionId)!;
+    expect(reconcileScheduledBindingTarget({
+      binding,
+      baseline: {
+        agentKind: 'codex', providerId: to.providerId, model: to.model,
+        agentDeviceId: null, accountId: 'acct-a',
+      },
+      profile: { agentDeviceId: null },
+      candidates: () => [{ ...to, accountId: 'acct-a' }, to],
+    })).toBeNull();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(accountlessKey);
   });
 
   it('does not recover an accountless alignment while the live route still matches its source baseline', async () => {
