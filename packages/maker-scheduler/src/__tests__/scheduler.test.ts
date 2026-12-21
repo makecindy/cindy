@@ -6499,6 +6499,69 @@ describe('Scheduler cross-instance dedupe', () => {
     expect(firedEvents).toHaveLength(0);
   });
 
+  it('不在对端终结延迟期间恢复确定输掉 CAS 的循环认领', async () => {
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    let releaseRunner!: () => void;
+    let runnerEntered!: () => void;
+    const runnerGate = new Promise<void>((resolve) => { releaseRunner = resolve; });
+    const runnerReady = new Promise<void>((resolve) => { runnerEntered = resolve; });
+    const winner = makeHarness({
+      storage,
+      clock,
+      generateId: (() => { let n = 0; return () => `winner-${++n}`; })(),
+      runnerImpl: async () => {
+        runnerEntered();
+        await runnerGate;
+        return { sessionId: 'winner-session' };
+      },
+    });
+    const loser = makeHarness({
+      storage,
+      clock,
+      generateId: (() => { let n = 0; return () => `loser-${++n}`; })(),
+    });
+    const schedule = await winner.scheduler.create(baseInput);
+    const loserState = loser.scheduler as unknown as {
+      activeSchedules: Map<string, Schedule>;
+      lastDbSyncAt: number;
+    };
+    clock.setTo(schedule.nextFireAt!);
+    loserState.activeSchedules.set(schedule.id, { ...schedule });
+    loserState.lastDbSyncAt = clock.now();
+
+    let releaseFinalization!: () => void;
+    let finalizationEntered!: () => void;
+    const finalizationGate = new Promise<void>((resolve) => { releaseFinalization = resolve; });
+    const finalizationReady = new Promise<void>((resolve) => { finalizationEntered = resolve; });
+    let holdFinalization = true;
+    const update = storage.update.bind(storage);
+    vi.spyOn(storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (holdFinalization && id === schedule.id && patch.lastFiredAt !== undefined) {
+        holdFinalization = false;
+        finalizationEntered();
+        await finalizationGate;
+      }
+      return update(id, patch, expected);
+    });
+
+    const winnerTick = winner.scheduler.tick();
+    await runnerReady;
+    await loser.scheduler.tick();
+    expect(await storage.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'running' })]);
+
+    clock.advance(30_000);
+    await loser.scheduler.tick();
+    clock.advance(30_000);
+    releaseRunner();
+    await finalizationReady;
+    await loser.scheduler.tick();
+    expect((await storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+
+    releaseFinalization();
+    await winnerTick;
+  });
+
   async function loseRecurringClaim(failure: 'claim reply' | 'insert') {
     const h = makeHarness();
     const schedule = await h.scheduler.create(baseInput);

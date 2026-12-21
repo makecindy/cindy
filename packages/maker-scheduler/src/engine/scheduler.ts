@@ -1465,7 +1465,6 @@ export class Scheduler extends EventEmitter {
         return;
       }
       if (!claimed) {
-        this.watchUnconfirmedClaim(schedule, claimRevision);
         const fresh = await this.storage.get(schedule.id);
         if (fresh && fresh.status === 'active') this.activeSchedules.set(fresh.id, fresh);
         else this.activeSchedules.delete(schedule.id);
