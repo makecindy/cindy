@@ -392,11 +392,17 @@ export class PrivacyScreen {
     });
     return window;
   }
+  private watchLock(window: BrowserWindow): void {
+    if (process.platform !== 'darwin' || !this.options.nonActivating) return;
+    if (this.monitor?.watchLock && !this.monitor.watchLock(window.getNativeWindowHandle()))
+      log.warn('Away mask native lock observation unavailable');
+  }
   private showMask(window: BrowserWindow, windowsShell: WindowsShell | null, taskbar: boolean): void {
     const target = screen
       .getAllDisplays()
       .find((display) => display.id === this.maskDisplays.get(window))?.bounds;
     if (!target) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    this.watchLock(window);
     window.showInactive();
     window.setBounds(target, false);
     configureMacPrivacyMask(window, this.lowered);
@@ -549,6 +555,7 @@ export class PrivacyScreen {
         return;
       }
       this.monitor = monitor;
+      for (const win of this.windows) if (!win.isDestroyed()) this.watchLock(win);
       log.warn('privacy input guard restarted');
     } catch (error) {
       log.warn('privacy input guard could not restart', error);
@@ -577,6 +584,7 @@ export class PrivacyScreen {
       return;
     }
     this.monitor = monitor;
+    for (const win of this.windows) if (!win.isDestroyed()) this.watchLock(win);
   }
 
   lowerForSystemPrompt(lowered: boolean): void {

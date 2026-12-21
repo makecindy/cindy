@@ -112,11 +112,24 @@ for phase in [0, 1, 2, 0] {
 }
 
 do {
+  let target = HandoffConfine(window: 71, pid: 20)
+  let point = CGPoint(x: -80, y: -50)
+  precondition(confineHit(target, point, primaryHeight: 900) { hit in
+    hit == CGPoint(x: -80, y: 950) ? 71 : 0
+  })
+  precondition(!confineHit(target, point, primaryHeight: 900) { _ in 72 }, "Another window of the same app must block input")
+  precondition(!confineHit(target, point, primaryHeight: 900) { _ in 0 }, "An unknown recipient must block input")
+}
+do {
   let absent = HandoffConfine(window: 0xFFFF_FFF0, pid: 99_999_999)
   keys = []; buttons = []; location = CGPoint(x: 40, y: 50)
   precondition(confined(["kind": "move", "x": 0.5, "y": 0.5], absent) == nil, "No window, no pointer")
   precondition(confined(["kind": "button", "button": 0, "down": true, "x": 0.5, "y": 0.5], absent) == nil)
-  let up = confined(["kind": "button", "button": 0, "down": false, "x": 0.9, "y": 0.9], absent)
+  let release: [String: Any] = ["kind": "button", "button": 0, "down": false, "x": 0.9, "y": 0.9]
+  precondition(confined(release, absent) == nil, "A blocked press must not send a stray release")
+  buttons = [0]
+  let up = confined(release, absent)
+  buttons = []
   precondition(up?["x"] as? Double == 40 && up?["y"] as? Double == 50, "A release always lands where the pointer is")
   precondition(confined(["kind": "scroll", "dx": 0.0, "dy": 3.0], absent) == nil)
   precondition(confined(["kind": "text", "text": "a"], absent) == nil, "Typing only while the app is focused")
@@ -269,6 +282,18 @@ do {
   let fallbackExit = LockKeys { results.append(($0, $1)) }
   fallbackExit.finish(code: 0, fallback: true)
   precondition(results.count == 1 && results[0] == (true, 0))
+}
+do {
+  var health = AwayGuardHealth(lastPing: 10)
+  precondition(health.lockReason(now: 39.99, callerAlive: true) == nil)
+  health.lastPing = 39
+  precondition(health.lockReason(now: 40, callerAlive: true) == nil)
+  precondition(health.lockReason(now: 40, callerAlive: false) == "main-gone")
+  precondition(health.lockReason(now: 69, callerAlive: true) == "main-timeout")
+  precondition(health.needsRetry(now: 69, callerAlive: true))
+  precondition(!health.needsRetry(now: 69, callerAlive: false))
+  health.lastPing = 70
+  precondition(!health.needsRetry(now: 71, callerAlive: true))
 }
 print("native away input gate passed")
 

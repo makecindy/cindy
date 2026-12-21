@@ -230,7 +230,11 @@ describe('模型列表里供应商组的标题', () => {
   it('本机建的组：标题与左栏带台数，每行的来源名不带', async () => {
     renderLocalTaskPanel();
     fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
-    expect(list().textContent).not.toContain('供应商组');
+    expect(headings()).toEqual(['A Local · 供应商组 · 2 台电脑', 'A Plain']);
+    const modelRow = within(list()).getByText('A Model').closest('[role="option"]') as HTMLElement;
+    expect(within(modelRow).getByText('A Local', { exact: true })).toBeTruthy();
+    expect(modelRow.textContent).not.toContain('供应商组');
+    expect(modelRow.textContent).not.toContain('2 台电脑');
     await browse('A Local · 供应商组 · 2 台电脑');
     expect(within(list()).getByText('A Model')).toBeTruthy();
     expect(headings()).toEqual(['A Local · 供应商组 · 2 台电脑']);

@@ -141,6 +141,7 @@ function createSearchDb(): Database.Database {
       created_at INTEGER NOT NULL,
       rewind_at INTEGER
     );
+    CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
     CREATE TABLE bot_profiles (
       id TEXT PRIMARY KEY, display_name TEXT NOT NULL, status TEXT NOT NULL, hidden_at INTEGER
     );
@@ -183,6 +184,24 @@ afterEach(() => {
   clearCurrentDbClient();
   vi.useRealTimers();
   mocks.searchChatHistoryHybrid.mockReset();
+});
+
+it('matches whole title characters and returns offsets in the original title', async () => {
+  const db = createSearchDb();
+  setCurrentDbClient(makeSearchDbClient(db), 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({ hits: [], vectorUsed: false, vectorSkipReason: null });
+  try {
+    db.exec(`
+      INSERT INTO sessions (id, title, created_at, updated_at) VALUES
+        ('release', '📌 发布 🚀', 1, 1),
+        ('unrelated', '🙂 周报 🪀', 2, 2),
+        ('city', 'İstanbul', 3, 3);
+    `);
+    for (const [query, id, indices] of [['🚀', 'release', [6, 7]], ['bul', 'city', [5, 6, 7]]] as const) {
+      const { results } = await searchConversations({ query, semanticMode: 'keyword' });
+      expect(results.map(item => [item.session.id, item.titleMatchIndices])).toEqual([[id, indices]]);
+    }
+  } finally { db.close(); }
 });
 
 it('searches task pins and pinned project history before limiting the page', async () => {

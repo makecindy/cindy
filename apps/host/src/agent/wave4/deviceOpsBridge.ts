@@ -36,6 +36,16 @@ type Generation = {
 };
 const sharing = new WeakMap<Generation['database'], (source: Generation) => Deletion | undefined>();
 
+export function registerSharedTaskDeletion(
+  database: Generation['database'],
+  project: (source: Generation) => Deletion | undefined,
+): () => void {
+  sharing.set(database, project);
+  return () => {
+    if (sharing.get(database) === project) sharing.delete(database);
+  };
+}
+
 export function captureSharedTaskDeletion(source: Generation) {
   return sharing.get(source.database)?.(source);
 }
@@ -131,11 +141,11 @@ export function createWave4DeviceOpsBridge(p: DeviceOpsPorts) {
       grant = requireGrant(p.captureDeviceAuthority(origin.controllerDeviceId,
         origin.channel === 'maker:worker-roles:get' ? 'read' : 'write', scope.deliver));
     }
-    const source = { connection: grant, assertCurrent: () => grant.assertDeliveryCurrent() };
+    const source = { connection: grant, assertCurrent: () => grant.check(), assertDeliveryCurrent: () => grant.assertDeliveryCurrent() };
     const ports: OperationAuthority = {
       profileDir: profile, profileHoldGeneration: () => p.profileHoldGeneration(),
       isOwnerBoundaryPending: () => p.isOwnerBoundaryPending(), readOwnerStamp: () => p.readOwnerStamp(),
-      admission: () => ({ profile: scope.lease.profile, assertCurrent: scope.deliver }),
+      admission: () => ({ profile: scope.lease.profile, assertCurrent: scope.check, assertDeliveryCurrent: scope.deliver }),
       assertWritable() { scope.check(); grant.check(); },
       controller: peer => !request && peer === origin?.controllerDeviceId ? source : null,
       document: ctx => request && ctx === request ? source : null,

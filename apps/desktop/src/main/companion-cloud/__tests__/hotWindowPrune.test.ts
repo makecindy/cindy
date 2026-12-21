@@ -76,6 +76,14 @@ function createPruneSchemaDb(): Database.Database {
       ref_id TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE bot_session_links (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      route_key TEXT,
+      archived_at INTEGER
+    );
   `);
   installDeletedTaskVectorCleanup(db);
   return db;
@@ -265,6 +273,7 @@ describe('runPruneCompanionHotWindow', () => {
       createdAt: 67 * DAY_MS,
     });
     seedMessage(db, { id: 'keep-empty', sessionId: 's1', role: 'assistant', content: '', createdAt: 68 * DAY_MS });
+    seedMessage(db, { id: 'keep-media-ref', clientId: 'cid-keep-media-ref', sessionId: 's1', role: 'user', content: 'message with media ref', createdAt: 69 * DAY_MS });
     seedMessage(db, { id: 'del-at-mirror-a', sessionId: 's1', role: 'assistant', content: 'at mirror cursor a', createdAt: mirrorAt });
     seedMessage(db, { id: 'keep-at-mirror-z', sessionId: 's1', role: 'assistant', content: 'past mirror cursor z', createdAt: mirrorAt });
     seedMessage(db, { id: 'keep-post-mirror', sessionId: 's1', role: 'user', content: 'after mirror cursor', createdAt: 110 * DAY_MS });
@@ -284,8 +293,8 @@ describe('runPruneCompanionHotWindow', () => {
     const keepJobInfo = db.prepare("INSERT INTO embedding_jobs (source, source_id) VALUES ('chat', 'pre-since')").run();
     db.prepare("INSERT INTO chat_messages_vec_v1 (rowid, embedding) VALUES (?, X'02')").run(Number(keepJobInfo.lastInsertRowid));
 
-    db.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('mr-1', 'h1', 'message', 'del-user', 1)").run();
-    db.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('mr-2', 'h2', 'message', 'cid-del-user', 1)").run();
+    db.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('mr-1', 'h1', 'message', 'keep-media-ref', 1)").run();
+    db.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('mr-2', 'h2', 'message', 'cid-keep-media-ref', 1)").run();
     db.prepare("INSERT INTO media_refs (id, hash, ref_kind, ref_id, created_at) VALUES ('mr-keep', 'h3', 'bot-avatar', 'del-user', 1)").run();
 
     const batches: Array<ReturnType<typeof runPruneCompanionHotWindow>> = [];
@@ -311,7 +320,7 @@ describe('runPruneCompanionHotWindow', () => {
       [0, 3, true],
       [0, 3, true],
       [0, 3, true],
-      [1, 0, false],
+      [1, 1, false],
     ]);
     expect(batches.reduce((sum, result) => sum + result.deletedCount, 0)).toBe(2);
     expect(batches.at(-1)?.maxDeletedCreatedAt).toBe(mirrorAt);
@@ -337,6 +346,7 @@ describe('runPruneCompanionHotWindow', () => {
       'keep-hidden-input',
       'keep-failed-sampling',
       'keep-empty',
+      'keep-media-ref',
       'keep-at-mirror-z',
       'keep-post-mirror',
       'ctx-rebuild',
@@ -350,7 +360,11 @@ describe('runPruneCompanionHotWindow', () => {
     expect(db.prepare("SELECT source_id FROM embedding_jobs WHERE source = 'chat'").all()).toEqual([{ source_id: 'pre-since' }]);
     expect(db.prepare('SELECT rowid FROM chat_messages_vec_v1').all()).toEqual([{ rowid: Number(keepJobInfo.lastInsertRowid) }]);
     expect(db.prepare('SELECT count(*) FROM deleted_chat_vector_rows').pluck().get()).toBe(0);
-    expect(db.prepare('SELECT id FROM media_refs').all()).toEqual([{ id: 'mr-keep' }]);
+    expect(db.prepare('SELECT id FROM media_refs ORDER BY id ASC').all()).toEqual([
+      { id: 'mr-1' },
+      { id: 'mr-2' },
+      { id: 'mr-keep' },
+    ]);
     expect(db.prepare("SELECT list_preview, list_message_count FROM sessions WHERE id = 's1'").get()).toEqual({
       list_preview: 'recent preview',
       list_message_count: null,
@@ -422,8 +436,16 @@ describe('runPruneCompanionHotWindow', () => {
           runMigrationReplay(seedDb, { drizzleDir: DRIZZLE_DIR });
           seedDb.prepare(
             `INSERT INTO sessions (id, title, model, effort, permission_mode, status, agent_kind, workspace_kind, created_at, updated_at, list_message_count)
-             VALUES ('s-worker', 'Cindy', 'm', 'medium', 'default', 'active', 'cc', 'dialogue', 1, 1, 10)`,
+             VALUES
+               ('s-worker', 'Cindy', 'm', 'medium', 'default', 'active', 'cc', 'dialogue', 1, 1, 10),
+               ('s-other', 'Other', 'm', 'medium', 'default', 'active', 'cc', 'dialogue', 1, 1, 10)`,
           ).run();
+          for (let i = 0; i < 6; i += 1) {
+            seedDb.prepare(
+              `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+               VALUES (?, ?, 's-other', ?, ?, ?)`,
+            ).run(`other-${i}`, `cid-other-${i}`, i % 2 === 0 ? 'user' : 'assistant', `other text ${i}`, (10 + i) * DAY_MS);
+          }
         } else {
           seedDb.exec(`
             CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'active', list_message_count INTEGER);
@@ -483,14 +505,118 @@ describe('runPruneCompanionHotWindow', () => {
 
       const verifyDb = new Database(dbPath, { readonly: true });
       try {
-        const ids = (verifyDb.prepare('SELECT id FROM messages ORDER BY created_at ASC').all() as Array<{ id: string }>).map(r => r.id);
+        const ids = (verifyDb.prepare("SELECT id FROM messages WHERE session_id = 's-worker' ORDER BY created_at ASC").all() as Array<{ id: string }>).map(r => r.id);
         expect(ids).toEqual(['old-tool-use', 'old-ask-user', 'ctx-w', 'hot-0', 'hot-1', 'hot-2', 'hot-3']);
         expect(verifyDb.prepare("SELECT list_message_count FROM sessions WHERE id = 's-worker'").pluck().get()).toBeNull();
+        if (supportsBundledSqliteVec && mode === 'bundled') {
+          const boundaryPlan = (verifyDb.prepare(
+            `EXPLAIN QUERY PLAN SELECT created_at AS createdAt FROM messages
+              WHERE session_id = ? AND role IN ('context_rebuild', 'agent_switch') AND role = 'context_rebuild'
+              ORDER BY created_at DESC LIMIT 1`,
+          ).all('s-worker') as Array<{ detail: string }>).map(r => r.detail).join('\n');
+          const visiblePlan = (verifyDb.prepare(
+            `EXPLAIN QUERY PLAN SELECT id, role, content, agent_meta, created_at FROM messages
+              WHERE session_id = ? AND role IN ('user', 'assistant') AND rewind_at IS NULL
+              ORDER BY created_at DESC, +id DESC LIMIT 128`,
+          ).all('s-worker') as Array<{ detail: string }>).map(r => r.detail).join('\n');
+          const scanPlan = (verifyDb.prepare(
+            `EXPLAIN QUERY PLAN SELECT id, client_id, role, content, agent_meta, created_at FROM messages
+              WHERE session_id = ? AND created_at < ? AND created_at <= ?
+                AND role IN ('user', 'assistant') AND rewind_at IS NULL
+              ORDER BY created_at ASC, +id ASC LIMIT 100`,
+          ).all('s-worker', 150 * DAY_MS, now) as Array<{ detail: string }>).map(r => r.detail).join('\n');
+          expect(boundaryPlan).toMatch(/idx_messages_session_boundary/i);
+          expect(visiblePlan).toMatch(/idx_messages_session_visible/i);
+          expect(scanPlan).toMatch(/idx_messages_session_visible/i);
+        }
       } finally {
         verifyDb.close();
       }
     }
   }, 60_000);
+
+  it('rejects agent_switch as Gate 1 boundary, ignores hidden rows in Gate 2, and preserves active DM thread anchors and local media attachments', () => {
+    const db = createPruneSchemaDb();
+    openDbs.push(db);
+    const now = 200 * DAY_MS;
+    const keepAfterMs = now - COMPANION_HOT_WINDOW_KEEP_MS;
+    db.prepare("INSERT INTO sessions (id, status, list_preview, list_message_count) VALUES ('s-safe', 'active', 'ok', 20)").run();
+
+    seedMessage(db, { id: 'old-plain', clientId: 'cid-old-plain', sessionId: 's-safe', role: 'user', content: 'plain mirrored text', createdAt: 10 * DAY_MS });
+    seedMessage(db, { id: 'old-dm-anchor', clientId: 'cid-dm-anchor', sessionId: 's-safe', role: 'assistant', content: 'anchored dm reply', createdAt: 11 * DAY_MS });
+    seedMessage(db, { id: 'old-archived-anchor', clientId: 'cid-archived-anchor', sessionId: 's-safe', role: 'assistant', content: 'archived thread anchor', createdAt: 12 * DAY_MS });
+    seedMessage(db, { id: 'old-small-img', sessionId: 's-safe', role: 'user', content: JSON.stringify({ text: 'photo', images: [{ url: 'cindy-media://blobs/h1' }] }), createdAt: 13 * DAY_MS });
+    seedMessage(db, { id: 'old-reply-blob', sessionId: 's-safe', role: 'assistant', content: 'Rendered ![img](cindy-media://blobs/h2)', createdAt: 14 * DAY_MS });
+    seedMessage(db, { id: 'old-reply-xdt-file', sessionId: 's-safe', role: 'assistant', content: 'Saved xdt-file://session/report.pdf', createdAt: 15 * DAY_MS });
+    seedMessage(db, { id: 'old-block-img', sessionId: 's-safe', role: 'user', content: JSON.stringify([{ type: 'text', text: 'check' }, { type: 'image', source: {} }]), createdAt: 16 * DAY_MS });
+    seedMessage(db, { id: 'switch-only', sessionId: 's-safe', role: 'agent_switch', content: JSON.stringify({ modelOnly: true }), createdAt: 100 * DAY_MS });
+
+    db.prepare(
+      `INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, archived_at)
+       VALUES
+         ('link-active-thread', 'thread-1', 'bot-1', 'thread', 'dm-thread:s-safe:cid-dm-anchor', NULL),
+         ('link-archived-thread', 'thread-2', 'bot-1', 'thread', 'dm-thread:s-safe:cid-archived-anchor', 999)`,
+    ).run();
+
+    for (let i = 0; i < 4; i += 1) {
+      seedMessage(db, {
+        id: `hidden-recent-${i}`,
+        sessionId: 's-safe',
+        role: 'assistant',
+        content: `hidden commentary ${i}`,
+        agentMeta: JSON.stringify({ assistantPhase: 'commentary' }),
+        createdAt: (185 + i) * DAY_MS,
+      });
+    }
+    seedMessage(db, { id: 'hot-visible-1', sessionId: 's-safe', role: 'user', content: 'recent 1', createdAt: 190 * DAY_MS });
+    seedMessage(db, { id: 'hot-visible-2', sessionId: 's-safe', role: 'assistant', content: 'recent 2', createdAt: 191 * DAY_MS });
+
+    const onlySwitch = runPruneCompanionHotWindow(db, {
+      sessionId: 's-safe',
+      mirrorCreatedAt: now,
+      mirrorId: 'zzz',
+      keepAfterMs,
+      keepVisibleMessages: 2,
+      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+      batchSize: 100,
+    });
+    expect(onlySwitch.deletedCount).toBe(0);
+    expect(onlySwitch.skipReason).toBe('no_boundary');
+
+    seedMessage(db, { id: 'ctx-real', sessionId: 's-safe', role: 'context_rebuild', content: '{}', createdAt: 150 * DAY_MS });
+
+    const belowTrueVisible = runPruneCompanionHotWindow(db, {
+      sessionId: 's-safe',
+      mirrorCreatedAt: now,
+      mirrorId: 'zzz',
+      keepAfterMs,
+      keepVisibleMessages: 10,
+      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+      batchSize: 100,
+    });
+    expect(belowTrueVisible.deletedCount).toBe(0);
+    expect(belowTrueVisible.skipReason).toBe('below_hot_window');
+
+    const pruned = runPruneCompanionHotWindow(db, {
+      sessionId: 's-safe',
+      mirrorCreatedAt: now,
+      mirrorId: 'zzz',
+      keepAfterMs,
+      keepVisibleMessages: 2,
+      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+      batchSize: 100,
+    });
+    expect(pruned.deletedCount).toBe(2);
+
+    const remainingIds = (db.prepare('SELECT id FROM messages ORDER BY created_at ASC').all() as Array<{ id: string }>).map(r => r.id);
+    expect(remainingIds).not.toContain('old-plain');
+    expect(remainingIds).not.toContain('old-archived-anchor');
+    expect(remainingIds).toContain('old-dm-anchor');
+    expect(remainingIds).toContain('old-small-img');
+    expect(remainingIds).toContain('old-reply-blob');
+    expect(remainingIds).toContain('old-reply-xdt-file');
+    expect(remainingIds).toContain('old-block-img');
+  });
 });
 
 describe('pruneCompanionHotWindowTick & runtime wiring', () => {
@@ -699,5 +825,64 @@ describe('pruneCompanionHotWindowTick & runtime wiring', () => {
     expect(state.bot('bot-cloud')?.localPrunedBefore).toBe(7001);
     expect(state.bot('bot-local')?.localPrunedBefore).toBeUndefined();
     expect(state.bot('bot-remote')?.localPrunedBefore).toBeUndefined();
+  });
+
+  it('preserves local-only media schemes, question-reply markers, and structured local cards in Gate 6', () => {
+    const db = createPruneSchemaDb();
+    try {
+      db.prepare("INSERT INTO sessions (id, status, list_preview, list_message_count) VALUES ('s-cards', 'active', 'latest', 20)").run();
+
+      const boundaryAt = 120 * DAY_MS;
+      const mirrorAt = 100 * DAY_MS;
+      const keepAfterMs = 150 * DAY_MS;
+
+      seedMessage(db, { id: 'del-plain', sessionId: 's-cards', role: 'assistant', content: 'plain mirrored text', createdAt: 10 * DAY_MS });
+      seedMessage(db, { id: 'keep-xdt-img', sessionId: 's-cards', role: 'assistant', content: 'preview ![p](xdt-image://local/1.png)', createdAt: 11 * DAY_MS });
+      seedMessage(db, { id: 'keep-xdt-vid', sessionId: 's-cards', role: 'assistant', content: 'clip xdt-video://local/1.mp4', createdAt: 12 * DAY_MS });
+      seedMessage(db, { id: 'keep-xdt-aud', sessionId: 's-cards', role: 'assistant', content: 'clip xdt-audio://local/1.mp3', createdAt: 13 * DAY_MS });
+      seedMessage(db, { id: 'keep-cindy-media', sessionId: 's-cards', role: 'assistant', content: 'asset cindy-media://attachments/1.png', createdAt: 14 * DAY_MS });
+      seedMessage(db, { id: 'keep-question-reply', clientId: 'question-reply:req-1:1', sessionId: 's-cards', role: 'user', content: 'Option A', createdAt: 15 * DAY_MS });
+      seedMessage(db, { id: 'keep-voice-call', sessionId: 's-cards', role: 'assistant', content: 'Call ended', agentMeta: JSON.stringify({ voiceCall: { id: 'vc-1' } }), createdAt: 16 * DAY_MS });
+      seedMessage(db, { id: 'keep-mcp-app', sessionId: 's-cards', role: 'assistant', content: 'Interactive widget', agentMeta: JSON.stringify({ mcpApp: true }), createdAt: 17 * DAY_MS });
+      seedMessage(db, { id: 'keep-bot-auth', sessionId: 's-cards', role: 'assistant', content: 'Grant request', agentMeta: JSON.stringify({ botAuthorization: { id: 'auth-1' } }), createdAt: 18 * DAY_MS });
+      seedMessage(db, { id: 'keep-bot-collab', sessionId: 's-cards', role: 'assistant', content: 'Delegation summary', agentMeta: JSON.stringify({ botCollaboration: { delegationId: 'd-1' } }), createdAt: 19 * DAY_MS });
+      seedMessage(db, { id: 'keep-bot-dm', sessionId: 's-cards', role: 'assistant', content: 'Direct card', agentMeta: JSON.stringify({ botDirectMessage: { botId: 'b2' } }), createdAt: 20 * DAY_MS });
+      seedMessage(db, { id: 'keep-make-card', sessionId: 's-cards', role: 'assistant', content: 'Build ready', agentMeta: JSON.stringify({ cindyMakeCompletion: { status: 'done' } }), createdAt: 21 * DAY_MS });
+      seedMessage(db, { id: 'keep-review-run', sessionId: 's-cards', role: 'assistant', content: 'Review run', agentMeta: JSON.stringify({ reviewRun: { runId: 'r-1' } }), createdAt: 22 * DAY_MS });
+      seedMessage(db, { id: 'ctx', sessionId: 's-cards', role: 'context_rebuild', content: '{}', createdAt: boundaryAt });
+      for (let i = 0; i < 4; i += 1) {
+        seedMessage(db, { id: `hot-${i}`, sessionId: 's-cards', role: i % 2 === 0 ? 'user' : 'assistant', content: `hot ${i}`, createdAt: keepAfterMs + i * DAY_MS });
+      }
+
+      const result = runPruneCompanionHotWindow(db, {
+        sessionId: 's-cards',
+        mirrorCreatedAt: mirrorAt,
+        mirrorId: 'z',
+        keepAfterMs,
+        keepVisibleMessages: 3,
+        maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+        batchSize: 50,
+      });
+      expect(result.deletedCount).toBe(1);
+      expect(result.skippedGate6Count).toBe(12);
+      const remainingIds = (db.prepare("SELECT id FROM messages WHERE session_id = 's-cards' ORDER BY created_at ASC").all() as Array<{ id: string }>).map(row => row.id);
+      expect(remainingIds).not.toContain('del-plain');
+      expect(remainingIds).toEqual(expect.arrayContaining([
+        'keep-xdt-img',
+        'keep-xdt-vid',
+        'keep-xdt-aud',
+        'keep-cindy-media',
+        'keep-question-reply',
+        'keep-voice-call',
+        'keep-mcp-app',
+        'keep-bot-auth',
+        'keep-bot-collab',
+        'keep-bot-dm',
+        'keep-make-card',
+        'keep-review-run',
+      ]));
+    } finally {
+      db.close();
+    }
   });
 });

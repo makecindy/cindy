@@ -1,7 +1,7 @@
 import { useWindowFontScale, useWindowWidth } from '@/platform/windowDimension';
 import type { ViewInstance } from 'react-native';
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
-import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
+import { parseBotGroupAttachmentLinkHref, type BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
 import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -43,6 +43,8 @@ type BodyOptions = {
   active?: boolean;
   interactive?: boolean;
   selectable?: boolean;
+  inlineAttachmentIds?: ReadonlySet<string>;
+  onOpenInlineAttachment?: (attachmentId: string) => void;
   onOpenDiagram?: (source: string) => void;
   onChildLongPress?: () => void;
   onLinkLongPress?: (url: string) => void;
@@ -223,6 +225,28 @@ function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles,
       );
     }
     if (inline.type === 'link') {
+      const attachmentId = parseBotGroupAttachmentLinkHref(inline.url);
+      if (attachmentId) {
+        const canOpenAttachment = options.richContent
+          && options.interactive !== false
+          && Boolean(options.onOpenInlineAttachment)
+          && Boolean(options.inlineAttachmentIds?.has(attachmentId));
+        return (
+          <Span
+            key={index}
+            style={[textStyle, canOpenAttachment && styles.link]}
+            accessibilityRole={canOpenAttachment ? 'button' : undefined}
+            onPress={canOpenAttachment
+              ? (event) => {
+                  event.stopPropagation();
+                  options.onOpenInlineAttachment?.(attachmentId);
+                }
+              : undefined}
+          >
+            {text}
+          </Span>
+        );
+      }
       const clickable = options.richContent && options.interactive !== false && /^https?:\/\//i.test(inline.url);
       return <Span key={index} style={[textStyle, clickable && styles.link, linkDisplay?.github && styles.githubChip]}
         onPress={clickable ? event => { event.stopPropagation(); void Linking.openURL(inline.url).catch(() => undefined); } : undefined}
@@ -394,7 +418,7 @@ function parseHumanGroupBody(content: string): MobileMarkdownBlock[] {
   return body;
 }
 
-export function BotGroupMarkdownText({ content, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, onOpenDiagram, messageKey, messageId, readOnly = false }: {
+export function BotGroupMarkdownText({ content, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false }: {
   content: string; authorKind?: BotGroupAuthorKind; mentionContext?: BotGroupMentionContext;
   messageKey?: string; messageId?: string; readOnly?: boolean;
 } & BodyOptions) {
@@ -474,6 +498,8 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
           <ChatFilePathContext.Provider value={null}>
             <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}
               groupExternalLinks={richContent ? (interactive ? 'interactive' : 'static') : undefined}
+              inlineAttachmentIds={inlineAttachmentIds}
+              onOpenInlineAttachment={onOpenInlineAttachment}
               codeCopyEnabled={interactive}
               markdownImageCacheKey={messageKey ?? instanceKey} layout={layout} text={content} selectable={selectable} allowIosUITextView={selectable}
               onOpenPayload={next => {
@@ -492,6 +518,7 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   return <View ref={touch.ref} collapsable={false} style={styles.body} onTouchStart={touch.onTouchStart}>{blocks.map(block =>
     <BotGroupMarkdownBlock key={block.key} block={block} styles={styles} diagramLabel={diagramLabel}
       context={touch.context} richContent={richContent} interactive={interactive} selectable={selectable}
+      inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={onOpenInlineAttachment}
       renderSvgSource={block.type === 'svg' || block.type === 'carousel' ? renderSvgSource : undefined}
       onChildLongPress={suppressMessageLongPress}
       onLinkLongPress={openLinkActionSheet}

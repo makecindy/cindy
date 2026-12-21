@@ -759,6 +759,18 @@ it('preserves edits made while a released voice message is finishing on both scr
   expect(holdToTalkCreatePendingRef.current).toBeNull();
 });
 
+it('sends an unchanged original draft when a minimized recording heard no speech', () => {
+  const composer = mountVoiceOverlayEdit('ios');
+  composer.handle({ type: 'send', text: '' });
+  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({ documentOverride: textComposerDocument('ab') });
+
+  composer.sendLatest.mockClear();
+  composer.applyTypedComposerChange(textComposerDocument('new draft'));
+  composer.handle({ type: 'send', text: '' });
+  expect(composer.sendLatest).not.toHaveBeenCalled();
+  expect(composerDocumentProjectedText(composer.composerDocumentRef.current)).toBe('new draft');
+});
+
 it('keeps a new attachment out of the automatic voice submission', () => {
   const existing = mountVoiceOverlayEdit();
   existing.attachmentsRef.current = ['photo'];

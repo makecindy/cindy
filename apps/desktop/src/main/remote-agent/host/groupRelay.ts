@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { remoteAgentErrorInfo } from '../remoteError.js';
 
 import { parseProviderSharePeer, REMOTE_AGENT_GROUP_SWITCH_STATE_KEY, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
@@ -47,11 +48,7 @@ export function relayErrorForGuest(info: RemoteAgentErrorInfo | undefined): Remo
 }
 
 export function relayErrorInfoFrom(error: unknown): RemoteAgentErrorInfo {
-  const err = error instanceof Error ? error : new Error(String(error));
-  const rawCode = (err as unknown as { code?: unknown }).code;
-  const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(err.message)?.[1]
-    ?? (typeof rawCode === 'string' && rawCode ? rawCode : 'AGENT_ERROR');
-  const info: RemoteAgentErrorInfo = { code: code.slice(0, 128), message: err.message.slice(0, 2048), name: err.name };
+  const info = remoteAgentErrorInfo(error);
   return relayErrorForGuest(info) ?? info;
 }
 

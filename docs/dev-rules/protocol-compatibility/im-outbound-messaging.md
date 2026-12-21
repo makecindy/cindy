@@ -18,6 +18,12 @@
 
 ## Telegram 附件分块
 
-先发布兼容服务端，再更新客户端。Telegram 在 hello / welcome 双向声明 `telegram-upload-v1` 后，使用原鉴权 WebSocket 发送二进制帧。帧头 84 字节依次为 ASCII `CTG1`、请求 UUID 和文件 UUID（各 36 字节）、总字节数和偏移（各 4 字节无符号大端）。非末块为 1 MiB，末块可小于 1 MiB，单文件不超过 50 MiB。每个分块通过 `tool.response.replyTo` 确认后继续。分块超时可用新请求 UUID 重放同一块，明确拒绝返回 `UPLOAD_FAILED`。
+先发布兼容服务端，再更新客户端。Telegram 在 hello / welcome 双向声明 `telegram-upload-v1` 后，使用原鉴权 WebSocket 发送二进制帧。帧头 84 字节依次为 ASCII `CTG1`、请求 UUID 和文件 UUID（各 36 字节）、总字节数和偏移（各 4 字节无符号大端）。非末块为 1 MiB，末块可小于 1 MiB，基础能力单文件不超过 50 MiB。每个分块通过 `tool.response.replyTo` 确认后继续。分块超时可用新请求 UUID 重放同一块，明确拒绝返回 `UPLOAD_FAILED`。
+
+自建 Telegram Bot API 可在原有能力上协商以下扩展。只有 hello 和 welcome 都含对应标志时才能启用，连接重建后重新协商。
+
+- `telegram-local-upload-2000000000-v1` 使 `telegram-upload-v1` 单文件上限变为 2,000,000,000 字节。超过 50 MiB 的文件按原 CTG1 格式逐块写盘。末块确认带有 `result.sha256`，小写十六进制摘要在客户端匹配后才能使用上传 ID。大文件作为文档发送，普通回复、后台续跑和主动发送使用同一上限。Hook 和 Bot API 共享本地文件，桌面端不能传入服务器路径。
+- `telegram-local-download-2000000000-v1` 允许 Telegram 的 `task.dispatch.attachments[]` 带可选 `telegramDownload`，值为 `{ id, size }`。id 是随机 UUID，size 是 1 到 2,000,000,000 的整数字节数，`dataBase64` 必须为空，不能同时包含上传引用。桌面端向同源 `POST /telegram/task-file` 提交 `{ requestId, id }`，使用当前设备认证，校验 Content-Length 和 X-Cindy-SHA256 后原子落盘。禁止重定向和转发 Telegram 原始文件标识或路径。
+- 协商下载能力后，若双方还声明 `telegram-task-file-chunks-v1`，同一请求增加 `offset`（从 0 起，4 MiB 对齐）。HTTP 202 空响应表示文件准备中，2 秒后重试原偏移。HTTP 200 的正文为 4 MiB 或最后一片剩余字节，X-Cindy-Offset 与 X-Cindy-Size 分别为起点和总字节数，X-Cindy-SHA256 始终是整份文件的摘要。每片带当前设备认证。只有完整写入一片才提交偏移和哈希进度，短暂断流或网关超时从当前分片开头重试，最多三次。拒绝错位、长度异常、摘要变化或连接失效的响应，整份校验通过才交给会话。单次请求限 5 分钟，整次限 65 分钟。未协商分片能力的连接继续用原始下载，重连后重新协商。
 
 普通及后台 `turn.end.attachments[]` 增加可选 `telegramUploadId`，此时 `dataBase64` 为空字符串，入站任务不接受上传引用。主动发送在 `im.send_file` 参数中用 `telegramUploadId` 代替内联字节。与原设备绑定的引用只能消费一次，每设备最多暂存 128 个文件，30 分钟无活动过期，服务重启不恢复。正常发送前仍检查目标与授权。旧端不发送新帧，沿用内联；回滚重新协商后，未消费的暂存文件可能需单独重发。

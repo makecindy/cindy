@@ -1,3 +1,4 @@
+import { requireProviderIdle, runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import path from 'node:path';
 import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
@@ -299,6 +300,14 @@ interface OwnerRuntime {
   defaultClaudeAuthEpoch: number;
 }
 let runtime: OwnerRuntime | undefined;
+
+requireProviderIdle('subscription', () => {
+  if (runtime && (runtime.logins.size || runtime.tokenChecks.size || runtime.flights.size ||
+    runtime.pendingStarts.size || runtime.claudeModelFlights.size || runtime.codexModelFlights.size ||
+    [...runtime.running.values()].some(tokens => tokens.size))) {
+    throw new Error('[PRECONDITION_FAILED] Subscription activity not drained');
+  }
+});
 const listeners = new Set<(providerId: SubscriptionProvider, resetAccountId?: string, change?: 'usage' | 'load') => void>();
 const codexModelListeners = new Set<() => void>();
 const claudeModelListeners = new Set<() => void>();
@@ -466,8 +475,8 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
   } else if (provider === 'openai' && info.usage.codexUsage) {
     observeCodexCapacityQuota(id, info.usage.codexUsage, observedAt);
   }
-  await writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
-    && state.cache.get(keyOf(provider, id)) === info).catch(() => log.warn('Account quota persistence unavailable'));
+  await runDesktopProviderWork(() => writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
+    && state.cache.get(keyOf(provider, id)) === info)).catch(() => log.warn('Account quota persistence unavailable'));
 }
 
 function readSavedUsage(provider: SubscriptionProvider, id: string) {
@@ -1082,10 +1091,14 @@ export async function hasRestoredPooledCodexQuota(scope: string, taskId: string,
   const usage = providerGroupMemberUsageState(info.usage ?? {}, model?.replace(/^chatgpt\//, ''), Date.now(), 'codex');
   return usage.quota !== null && !usage.limited;
 }
+function canInferCodexAccount(taskId: string, id: string): boolean {
+  return !apiKeyPoolMembers('openai').length && !legacyApiKeyPoolBinding(taskId, 'openai')
+    && accountProviderId('openai', id) === 'openai';
+}
+
 export function isOrphanedCodexAccount(taskId: string, id: string): boolean {
   const pool = readPool('openai');
-  if (!pool || pool.disconnected || apiKeyPoolMembers('openai').length || legacyApiKeyPoolBinding(taskId, 'openai')
-    || accountProviderId('openai', id) !== 'openai') return false;
+  if (!pool || pool.disconnected || !canInferCodexAccount(taskId, id)) return false;
   const original = pool.accounts.find(account => account.id === id);
   return original ? original.paused : id === 'default' || id.startsWith(`cindy-${accountOwnerPrefix()}-`);
 }
@@ -1096,9 +1109,11 @@ export function codexSubscriptionAccountForHistoryHome(historyHome: string, loca
   const ids = new Set([...pool.accounts.map(a => a.id), ...Object.values(pool.legacyCodexAccounts ?? {})]);
   const matches = [...ids].filter(id => path.resolve(directoryFor('openai', id)) === path.resolve(historyHome));
   if (matches.length > 1) throw new Error('Codex history account is ambiguous');
-  if (!matches.length && localTaskId && isOrphanedCodexAccount(localTaskId, 'default')
-    && samePhysicalPath(historyHome, getCodexHome())) return 'default';
-  return matches[0];
+  if (matches.length || !localTaskId || pool.disconnected) return matches[0];
+  if (!samePhysicalPath(historyHome, getCodexHome()) || !canInferCodexAccount(localTaskId, 'default')) return;
+  const system = pool.accounts.find(account => account.id === 'default');
+  if (!system || system.paused) return 'default';
+  if (ids.size === 1 && !system.linkedLogin && !legacyCodexDefault('openai') && defaultAccountBound('openai')) return 'default';
 }
 function updatePool(
   provider: SubscriptionProvider,
@@ -2007,11 +2022,8 @@ export async function resetRoutedTaskSubscriptionAccount(
     const restoreLegacy = await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
     if (!restoreLegacy) return restoreTask;
     return async () => {
-      try {
-        await restoreTask();
-      } finally {
-        await restoreLegacy();
-      }
+      await restoreTask();
+      await restoreLegacy();
     };
   } catch (error) {
     await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));

@@ -78,10 +78,16 @@ export type RemoteAgentPayload =
   | { json: unknown }
   | { uploadId: string; chunks: number; bytes: number };
 
+export interface RemoteAgentGroupCooling {
+  model: string;
+  resetAtMs: number;
+}
+
 export interface RemoteAgentErrorInfo {
   code: string;
   message: string;
   name?: string;
+  providerGroupCooling?: RemoteAgentGroupCooling;
 }
 
 export type RemoteAgentReverseRequest =
@@ -954,11 +960,23 @@ export function parseRemoteAgentPollResult(value: unknown): RemoteAgentPollResul
   };
 }
 
+export function parseRemoteAgentGroupCooling(value: unknown): RemoteAgentGroupCooling | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { model, resetAtMs } = value as Record<string, unknown>;
+  if (typeof model !== 'string' || !model.trim() || model.length > 512 || /[\p{C}\p{Zl}\p{Zp}]/u.test(model)) return undefined;
+  if (typeof resetAtMs !== 'number' || !Number.isSafeInteger(resetAtMs) || resetAtMs <= 0 || resetAtMs > 8.64e15) return undefined;
+  return { model: model.trim(), resetAtMs };
+}
+
 function errorInfo(value: unknown): RemoteAgentErrorInfo {
   const v = record(value);
+  const providerGroupCooling = v.code === 'REMOTE_AGENT_MODEL_UNAVAILABLE'
+    ? parseRemoteAgentGroupCooling(v.providerGroupCooling)
+    : undefined;
   return {
     code: typeof v.code === 'string' ? v.code.slice(0, 128) : 'INTERNAL',
     message: typeof v.message === 'string' ? v.message.slice(0, MAX_MESSAGE) : '',
+    ...(providerGroupCooling && { providerGroupCooling }),
     ...(typeof v.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v.name) ? { name: v.name } : {}),
   };
 }

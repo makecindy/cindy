@@ -58,6 +58,7 @@ vi.mock('../../device-link/index', () => ({
   getDeviceLinkStatus: () => 'online',
   getUnresponsiveDeviceIds: () => ['a'],
   getDeviceLinkPeerLinks: () => fixture.peerLinks,
+  hasDirectDesktopFilePath: () => false,
   remoteInvoke: vi.fn(async (...args: any[]) => {
     args[3]?.preSend?.();
     fixture.calls.push(args);
@@ -126,6 +127,7 @@ vi.mock('../../resource-usage-window/window', () => ({
   },
 }));
 import { RemoteDesktopViewerWindows } from '../windows';
+import { RemoteViewerConnection } from '../connection';
 import { REMOTE_VIEWER } from '../../../shared/remoteDesktopViewer';
 import { PluginLiveScreenViews } from '../pluginViews';
 import { LIVE_SCREEN_RELAY } from '../../../shared/liveScreenView';
@@ -148,6 +150,22 @@ afterEach(() => {
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
 const call = (channel: string, win: any, ...args: unknown[]) =>
   fixture.handlers.get(channel)!(event(win), ...args);
+it('distinguishes an unconfirmed copy from a transfer failure without exposing local errors', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows(value => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'computer' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  const copy = () => call(REMOTE_VIEWER.CLIPBOARD, win, generation, { kind: 'files', value: 'copy' });
+  vi.spyOn(RemoteViewerConnection.prototype, 'files')
+    .mockRejectedValueOnce(new Error('DESKTOP_CLIPBOARD_COPY_FAILED'))
+    .mockRejectedValueOnce(new Error('untrusted file path'));
+  await expect(copy()).rejects.toThrow('DESKTOP_CLIPBOARD_COPY_FAILED');
+  await expect(copy()).rejects.toThrow('DESKTOP_FILE_TRANSFER_FAILED');
+});
+
 it('requires the Windows privacy handshake through viewer IPC and keeps safety in sync', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);
@@ -634,6 +652,9 @@ it.each(['pending', 'live'] as const)(
     manager.register(views);
     const register = (sender: unknown) => fixture.handlers.get(LIVE_SCREEN_RELAY.HOST)!({ sender });
     const open = () => views.handle('sim', { op: 'open', deviceId: 'remote', id: 'phone' });
+    const listing = { screens: [{ plugin: 'sim', pluginIdentity: 'sim', pluginName: 'Simulator',
+        id: 'phone', name: 'Phone', platform: 'ios', state: 'running', taskIds: [] }] };
+    let reads = 0;
     let finish!: (value: unknown) => void;
     let began!: () => void;
     const started = new Promise<void>((resolve) => { began = resolve; });
@@ -641,6 +662,7 @@ it.each(['pending', 'live'] as const)(
       selfDeviceId: () => 'local',
       invoke: async (_device, request) => {
         if (request.op === 'capabilities') return { version: 1, enabled: true, liveScreens: true };
+        if (++reads > 1) return listing;
         began();
         return new Promise((resolve) => { finish = resolve; });
       },
@@ -651,8 +673,7 @@ it.each(['pending', 'live'] as const)(
       const opening = open();
       await started;
       if (phase === 'pending') register(secondary);
-      finish({ screens: [{ plugin: 'sim', pluginIdentity: 'sim', pluginName: 'Simulator',
-        id: 'phone', name: 'Phone', platform: 'ios', state: 'running', taskIds: [] }] });
+      finish(listing);
       const opened = await opening;
       expect(opened).toMatchObject({ ok: true });
       if (phase === 'live') register(secondary);
@@ -664,6 +685,7 @@ it.each(['pending', 'live'] as const)(
       expect(await open()).toEqual({ ok: false, errorCode: 'HOST_NOT_READY' });
       register(main);
       expect(await open()).toMatchObject({ ok: true });
+      expect(reads).toBe(2);
     } finally { views.endAll(); }
   },
 );
@@ -891,4 +913,18 @@ it('keeps powerMonitor listeners deduplicated across register() calls, preserved
   manager.dispose();
   expect(powerMonitor.listenerCount('lock-screen')).toBe(0);
   expect(powerMonitor.listenerCount('suspend')).toBe(0);
+});
+
+it('routes an attached viewer through Host while Desktop Device Link is stopped', async () => {
+  const sender: any = { id: 100 };
+  const relay = vi.fn(async () => ({ ok: true as const, result: { canControl: false } }));
+  vi.mocked(remoteInvoke).mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized'));
+  manager = new RemoteDesktopViewerWindows(value => value === sender, undefined, undefined, false, relay);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'computer' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  await expect(call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'capabilities' })).resolves.toMatchObject({ canControl: false });
+  expect(relay).toHaveBeenCalledTimes(1);
 });

@@ -140,6 +140,7 @@ import {
   StatusDot,
 } from '@/components/MobilePrimitives';
 import { RemoteAccessGuide } from '@/components/RemoteAccessGuide';
+import { RecapTicket } from '@/recap/RecapTicket';
 import { DrawerUsage } from '@/widgets/UsageDashboard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
@@ -7446,6 +7447,7 @@ export const HomeListHeader = memo(function HomeListHeader({
 }: HomeListHeaderProps) {
   return (
     <>
+      {active && !query && <RecapTicket gift />}
       <ProjectImportBanner
         deviceId={importDeviceId}
         deviceNames={importDeviceNames}

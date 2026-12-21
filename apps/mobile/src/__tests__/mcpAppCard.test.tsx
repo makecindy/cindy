@@ -139,6 +139,14 @@ const state = vi.hoisted(() => ({
   mounts: 0,
   webviews: [] as Array<any>,
 }));
+const storage = new Map<string, string>();
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => storage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { storage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { storage.delete(key); }),
+  },
+}));
 vi.mock('../session/NativeMcpAppSurface', () => ({
   get mcpAppSurfaceAvailable() { return state.surfaceAvailable; },
   NativeMcpAppHost: ({ children, surfaceId }: any) => createElement('div', { 'data-host': surfaceId }, children),
@@ -220,6 +228,8 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 }));
 vi.mock('expo-router', () => ({
   router: { push: state.push },
+  useFocusEffect: () => {},
+  useNavigation: () => ({ getState: () => undefined }),
   Stack: {
     Screen: () => null,
     Toolbar: Object.assign(({ children }: { children: React.ReactNode }) => <>{children}</>, {
@@ -346,6 +356,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   authOwnerTesting.reset();
   resetMobileRemoteReadReplayForTests();
+  storage.clear();
   setMobileAuthOwner(`mcp-test-${++ownerTestCounter}`);
   state.random = 0;
   state.keyboardVisible = false;
@@ -1194,6 +1205,34 @@ it.each(['cindy-media://blobs/file.png', 'library:reports/one.pdf', 'handoff:000
     expect(container.querySelector('[data-slot]') === null).toBe(local);
   },
 );
+it('delivers granted plugin files as data URLs instead of the execution-computer notice', async () => {
+  const token = '00000000-0000-4000-8000-000000000001';
+  const url = `cindy-mcp-app://${doc.viewId}-view/__cindy/files/${token}`;
+  let delivered = false;
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return { ...doc, files: 1 };
+    if (input.op === 'file-read') return { offset: 0, size: 3, mimeType: 'image/png', data: 'AQID' };
+    if (input.op === 'poll') {
+      if (delivered) return new Promise(() => {});
+      delivered = true;
+      return [{ seq: 1, message: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: {
+        content: [{ type: 'resource_link', uri: 'library:a.png', name: 'a', _meta: { 'cindy/file': { url, mimeType: 'image/png', size: 3 } } }],
+      } } }];
+    }
+    return {};
+  });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="Plugin"
+    plugin={{ name: 'Plugin' }} fallbackText="Saved text" />));
+  await act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({ key: state.prepare.mock.calls[0][1],
+    message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }) } }));
+  await vi.waitFor(() => expect(state.inject.mock.calls.some(([script]) => script.includes('data:image/png;base64,AQID'))).toBe(true));
+  const calls = state.invoke.mock.calls.map(call => call[2][1] as Record<string, unknown>);
+  expect(calls.find(input => input.op === 'open')).toMatchObject({ files: 1 });
+  expect(calls.find(input => input.op === 'file-read')).toEqual({ op: 'file-read', viewId: doc.viewId, token, offset: 0 });
+  expect(state.inject.mock.calls.some(([script]) => script.includes(url))).toBe(false);
+  expect(container.textContent).not.toContain('mcpApps.filesOnExecutionComputer');
+});
+
 it.each([
   ['MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
   ['[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],

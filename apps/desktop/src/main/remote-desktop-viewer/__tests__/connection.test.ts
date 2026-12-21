@@ -78,6 +78,21 @@ describe('standalone remote viewer authority', () => {
     };
     return { connection, request, enables, control, stop, clipboard };
   }
+  it('blocks renderer-supplied file protocol requests even when the peer advertises transfers', async () => {
+    const { connection, request } = fixture();
+    const generation = connection.generation;
+    request.mockResolvedValueOnce({ desktopFiles: true });
+    await connection.request(generation, { op: 'capabilities' });
+    await connection.request(generation, { op: 'start', displayId: '1' });
+    const begin = { op: 'desktopFiles', action: 'begin', lease: 'lease-a',
+      entries: [{ path: 'file', size: 1 }] } as const;
+    expect(await connection.request(generation, { ...begin, entries: [...begin.entries] }))
+      .toEqual({ ok: false, code: 'DESKTOP_UNAVAILABLE' });
+    expect(request.mock.calls.some(([, req]) => req.op === 'desktopFiles')).toBe(false);
+    await expect(connection.files(generation, 'paste')).rejects.toThrow();
+    expect(await connection.files(generation, 'cancel')).toBe(false);
+  });
+
   it('keeps the computer sync on across focus changes: one last pass on blur, an immediate one on focus', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     let focused = true;

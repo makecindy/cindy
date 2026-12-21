@@ -377,7 +377,7 @@ export function createSshKeyActionWindowCore<E extends Event>(ports: {
       }
 
       if (!session.sessionMatches(ports.session())) throwIpcError('PRECONDITION_FAILED', 'The Desktop login session changed');
-      if (!session.agentHealthy()) throwIpcError('PRECONDITION_FAILED', 'The SSH agent changed');
+      if (action === 'load' && !session.agentHealthy()) throwIpcError('PRECONDITION_FAILED', 'The SSH agent changed');
 
       let begun: Promise<string> | undefined;
       session.setRun({

@@ -633,6 +633,9 @@ function mediaItemFor(ref: WechatMediaRef, fileName: string): IlinkMessageItem {
         video_item: {
           media,
           video_size: ref.encryptedByteLength ?? ref.byteLength,
+          ...(ref.durationMs && Number.isSafeInteger(ref.durationMs) && ref.durationMs > 0
+            ? { play_length: ref.durationMs }
+            : {}),
         },
       };
     case "file":
