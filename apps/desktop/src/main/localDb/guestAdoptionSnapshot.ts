@@ -1,0 +1,240 @@
+import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
+import { createBetterSqliteDatabase } from './betterSqliteFactory.js';
+
+export interface GuestAdoptionDbSelection {
+  tasks: boolean;
+  projects: boolean;
+  schedules: boolean;
+  customProviders: boolean;
+}
+
+export interface GuestAdoptionDbSummary {
+  tasks: number;
+  projects: number;
+  schedules: number;
+  customProviders: number;
+}
+
+export type GuestAdoptionPruneProgress = (fraction: number) => void;
+
+type SnapshotDb = ReturnType<typeof createBetterSqliteDatabase>;
+
+const PRUNE_BATCH_ROWS = 2_000;
+
+const TARGET_CONTENT_TABLES = [
+  'sessions',
+  'schedules',
+  'recent_workdirs',
+  'custom_providers',
+  'custom_mcp_servers',
+  'bot_profiles',
+  'im_bindings',
+  'orca_teams',
+  'hook_group_messages',
+  'wechat_inbox',
+] as const;
+
+const PROJECT_TABLES = ['recent_workdirs', 'project_aliases', 'project_automation_consents'] as const;
+
+const TASK_ORIGIN_COLUMNS = [
+  ['media_refs', 'origin_session_id'],
+  ['ghost_cards', 'session_id'],
+  ['im_notification_origins', 'session_id'],
+] as const;
+
+const TASK_DETACHED_COLUMNS = [['bot_direct_messages', 'bridge_session_id']] as const;
+
+const TASK_INDEX_TABLES = ['messages_fts', 'messages_fts_rows'] as const;
+
+function hasTable(db: SnapshotDb, table: string): boolean {
+  return (
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !==
+    undefined
+  );
+}
+
+function hasColumn(db: SnapshotDb, table: string, column: string): boolean {
+  return db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column) !== undefined;
+}
+
+function quoted(identifier: string): string {
+  return `"${identifier.replaceAll('"', '""')}"`;
+}
+
+function countRows(db: SnapshotDb, sql: string, ...params: unknown[]): number {
+  const row = db.prepare(sql).get(...params) as { n: number | bigint } | undefined;
+  return Number(row?.n ?? 0);
+}
+
+function countVisibleTasks(db: SnapshotDb): number {
+  if (!hasTable(db, 'sessions')) return 0;
+  const column = (name: string) => hasColumn(db, 'sessions', name);
+  const conditions = ["status IN ('active', 'archived')"];
+  const params: unknown[] = [];
+  if (column('hidden_at')) conditions.push('hidden_at IS NULL');
+  if (column('orca_role')) conditions.push("(orca_role IS NULL OR orca_role <> 'worker')");
+  if (column('orca_remote_lead')) conditions.push('orca_remote_lead IS NULL');
+  if (column('source')) {
+    const sources = DESKTOP_TASK_LIST_SESSION_SOURCES.map(() => '?').join(', ');
+    params.push(...DESKTOP_TASK_LIST_SESSION_SOURCES);
+    conditions.push(
+      column('side_chat_promoted')
+        ? `(source IN (${sources}) OR (source = 'side-chat' AND side_chat_promoted = 1))`
+        : `source IN (${sources})`,
+    );
+  }
+  if (column('user_send_at') && hasTable(db, 'messages')) {
+    conditions.push(
+      '(user_send_at IS NOT NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id))',
+    );
+  }
+  return countRows(db, `SELECT count(*) AS n FROM sessions WHERE ${conditions.join(' AND ')}`, ...params);
+}
+
+function countSchedules(db: SnapshotDb): number {
+  if (!hasTable(db, 'schedules')) return 0;
+  return hasColumn(db, 'schedules', 'source')
+    ? countRows(db, "SELECT count(*) AS n FROM schedules WHERE source IS NULL OR source <> 'bot'")
+    : countRows(db, 'SELECT count(*) AS n FROM schedules');
+}
+
+function countTable(db: SnapshotDb, table: string): number {
+  return hasTable(db, table) ? countRows(db, `SELECT count(*) AS n FROM ${quoted(table)}`) : 0;
+}
+
+export function readGuestAdoptionDbSummary(dbFile: string): GuestAdoptionDbSummary {
+  const db = createBetterSqliteDatabase(dbFile, { readonly: true, fileMustExist: true });
+  try {
+    return {
+      tasks: countVisibleTasks(db),
+      projects: countTable(db, 'recent_workdirs'),
+      schedules: countSchedules(db),
+      customProviders: countTable(db, 'custom_providers'),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function isGuestAdoptionTargetDbEmpty(dbFile: string): boolean {
+  const db = createBetterSqliteDatabase(dbFile, { readonly: true, fileMustExist: true });
+  try {
+    return TARGET_CONTENT_TABLES.every(
+      (table) =>
+        !hasTable(db, table) ||
+        db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get() === undefined,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+class PruneProgress {
+  private done = 0;
+
+  constructor(
+    private readonly total: number,
+    private readonly report: GuestAdoptionPruneProgress | undefined,
+  ) {}
+
+  advance(rows: number): void {
+    this.done += rows;
+    if (this.total > 0) this.report?.(Math.min(1, this.done / this.total));
+  }
+}
+
+async function deleteInBatches(
+  db: SnapshotDb,
+  table: string,
+  where: string | null,
+  progress: PruneProgress,
+): Promise<void> {
+  const filter = where ? `WHERE ${where}` : '';
+  const statement = db.prepare(
+    `DELETE FROM ${quoted(table)} WHERE rowid IN (SELECT rowid FROM ${quoted(table)} ${filter} LIMIT ${PRUNE_BATCH_ROWS})`,
+  );
+  for (;;) {
+    const { changes } = statement.run();
+    progress.advance(changes);
+    if (changes < PRUNE_BATCH_ROWS) return;
+    await yieldToEventLoop();
+  }
+}
+
+function estimatePruneRows(db: SnapshotDb, selection: GuestAdoptionDbSelection): number {
+  let total = 0;
+  if (!selection.tasks) {
+    total += countTable(db, 'messages') + countTable(db, 'sessions');
+    if (hasTable(db, 'embedding_jobs')) {
+      total += countRows(db, "SELECT count(*) AS n FROM embedding_jobs WHERE source = 'chat'");
+    }
+  }
+  if (!selection.schedules) total += countTable(db, 'schedules');
+  if (!selection.projects) for (const table of PROJECT_TABLES) total += countTable(db, table);
+  if (!selection.customProviders) total += countTable(db, 'custom_providers');
+  return total;
+}
+
+async function removeTasks(db: SnapshotDb, progress: PruneProgress): Promise<void> {
+  if (hasTable(db, 'embedding_jobs')) {
+    if (hasTable(db, 'deleted_chat_vector_rows')) {
+      db.exec(
+        "INSERT OR IGNORE INTO deleted_chat_vector_rows (rowid) SELECT rowid FROM embedding_jobs WHERE source = 'chat'",
+      );
+    }
+    await deleteInBatches(db, 'embedding_jobs', "source = 'chat'", progress);
+  }
+  if (hasTable(db, 'messages')) await deleteInBatches(db, 'messages', null, progress);
+  for (const table of TASK_INDEX_TABLES) {
+    if (hasTable(db, table)) await deleteInBatches(db, table, null, new PruneProgress(0, undefined));
+  }
+  for (const [table, column] of TASK_ORIGIN_COLUMNS) {
+    if (hasTable(db, table) && hasColumn(db, table, column)) {
+      await deleteInBatches(db, table, `${quoted(column)} IS NOT NULL`, new PruneProgress(0, undefined));
+    }
+  }
+  for (const [table, column] of TASK_DETACHED_COLUMNS) {
+    if (hasTable(db, table) && hasColumn(db, table, column)) {
+      db.exec(`UPDATE ${quoted(table)} SET ${quoted(column)} = NULL WHERE ${quoted(column)} IS NOT NULL`);
+    }
+  }
+  if (hasTable(db, 'sessions')) await deleteInBatches(db, 'sessions', null, progress);
+}
+
+export async function pruneGuestAdoptionSnapshot(
+  dbFile: string,
+  selection: GuestAdoptionDbSelection,
+  onProgress?: GuestAdoptionPruneProgress,
+): Promise<void> {
+  if (selection.tasks && selection.projects && selection.schedules && selection.customProviders) return;
+  const db = createBetterSqliteDatabase(dbFile, { fileMustExist: true });
+  try {
+    if (db.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') {
+      throw new Error('guest adoption snapshot could not leave WAL mode');
+    }
+    db.pragma('journal_mode = MEMORY');
+    db.pragma('synchronous = OFF');
+    db.pragma('foreign_keys = ON');
+    const progress = new PruneProgress(estimatePruneRows(db, selection), onProgress);
+    if (!selection.schedules && hasTable(db, 'schedules')) {
+      await deleteInBatches(db, 'schedules', null, progress);
+    }
+    if (!selection.projects) {
+      for (const table of PROJECT_TABLES) {
+        if (hasTable(db, table)) await deleteInBatches(db, table, null, progress);
+      }
+    }
+    if (!selection.customProviders && hasTable(db, 'custom_providers')) {
+      await deleteInBatches(db, 'custom_providers', null, progress);
+    }
+    if (!selection.tasks) await removeTasks(db, progress);
+    db.pragma('journal_mode = DELETE');
+    onProgress?.(1);
+  } finally {
+    db.close();
+  }
+}

@@ -1,0 +1,260 @@
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createBetterSqliteDatabase } from '../betterSqliteFactory';
+import { runMigrations } from '../migrate';
+import { configureMigrationRuntime } from '../migrationRuntime';
+import { registerCjkSeg } from '../registerCjkSeg';
+import {
+  isGuestAdoptionTargetDbEmpty,
+  pruneGuestAdoptionSnapshot,
+  readGuestAdoptionDbSummary,
+} from '../guestAdoptionSnapshot';
+import { loadSqliteVec } from './sqliteVecTestUtils';
+
+vi.mock('../../logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock('../backup', () => ({
+  backupDb: vi.fn(async () => ({ noDb: true })),
+  estimateDbSizeBytes: () => 0,
+  getFreeDiskBytes: () => null,
+  isoBackupTotalBudgetBytes: () => 0,
+  pruneIsoBackupsToBudget: () => [],
+}));
+
+const REVIEWED_SESSION_REFERENCES = new Set([
+  'sessions.sdk_session_id',
+  'messages_fts.session_id',
+  'media_refs.origin_session_id',
+  'ghost_cards.session_id',
+  'im_notification_origins.session_id',
+  'bot_direct_messages.bridge_session_id',
+  'orca_workers.remote_session_id',
+  'orca_remote_opens.remote_session_id',
+  'session_imports.source_session_id',
+  'skill_usage_exposures.session_id',
+  'skill_usage_exposures.sdk_session_id',
+  'skill_usage_sources.session_id',
+  'skill_usage_sources.sdk_session_id',
+  'daily_session_usage.session_id',
+  'plugin_usage_events.session_id',
+  'pi_usage_receipts.session_id',
+  'auxiliary_usage_receipts.session_id',
+  'video_settlements.session_id',
+]);
+
+const ALL = { tasks: true, projects: true, schedules: true, customProviders: true };
+
+let dir = '';
+let template = '';
+let counter = 0;
+
+function freshDb(): string {
+  const file = path.join(dir, `snapshot-${counter++}.db`);
+  copyFileSync(template, file);
+  return file;
+}
+
+function seed(file: string): void {
+  const db = createBetterSqliteDatabase(file);
+  try {
+    const now = 1_700_000_000_000;
+    const session = db.prepare(
+      `INSERT INTO sessions (id, status, source, parent_session_id, hidden_at, user_send_at, side_chat_promoted, orca_role, created_at, updated_at)
+       VALUES (@id, @status, @source, @parent, @hidden, @sent, @promoted, @role, ${now}, ${now})`,
+    );
+    const base = { status: 'active', source: 'desktop', parent: null, hidden: null, sent: now, promoted: 0, role: null };
+    session.run({ ...base, id: 's-visible' });
+    session.run({ ...base, id: 's-second' });
+    session.run({ ...base, id: 's-promoted', source: 'side-chat', parent: 's-visible', promoted: 1 });
+    session.run({ ...base, id: 's-side', source: 'side-chat', parent: 's-visible' });
+    session.run({ ...base, id: 's-hidden', hidden: now });
+    session.run({ ...base, id: 's-deleted', status: 'deleted' });
+    session.run({ ...base, id: 's-draft', sent: null });
+    session.run({ ...base, id: 's-worker', role: 'worker' });
+    db.prepare("INSERT INTO recent_workdirs (path, last_used_at) VALUES ('/fixture/a', ?), ('/fixture/b', ?)").run(now, now);
+    db.prepare(
+      "INSERT INTO schedules (id, name, prompt, cron_expr, timezone, agent_kind, status, source, created_at, updated_at) VALUES ('sch-bot', 'bot', 'run', '0 9 * * *', 'UTC', 'claude', 'active', 'bot', ?, ?)",
+    ).run(now, now);
+    db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('m-1', 'c-1', 's-visible', 'user', 'hello guest', ?)",
+    ).run(now);
+    db.prepare(
+      "INSERT INTO embedding_jobs (source, source_id, model_id, vec_table, scheduled_at) VALUES ('chat', 'm-1', 'fixture', 'chat_messages_vec_v1', ?)",
+    ).run(now);
+    db.prepare(
+      "INSERT INTO schedules (id, name, prompt, cron_expr, timezone, agent_kind, status, target_session_id, created_at, updated_at) VALUES ('sch-1', 'daily', 'run', '0 9 * * *', 'UTC', 'claude', 'active', 's-visible', ?, ?)",
+    ).run(now, now);
+    db.prepare(
+      "INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status) VALUES ('run-1', 'sch-1', 's-visible', ?, 'success')",
+    ).run(now);
+    db.prepare(
+      "INSERT INTO custom_providers (id, name, created_at, updated_at) VALUES ('cp-1', 'Fixture', ?, ?)",
+    ).run(now, now);
+    db.prepare(
+      "INSERT INTO media_blobs (hash, ext, mime_type, bytes, created_at, last_access_at) VALUES ('h', 'png', 'image/png', 1, ?, ?)",
+    ).run(now, now);
+    db.prepare(
+      "INSERT INTO media_refs (id, hash, ref_kind, ref_id, origin_session_id, created_at) VALUES ('mr-1', 'h', 'message', 'm-1', 's-visible', ?)",
+    ).run(now);
+  } finally {
+    db.close();
+  }
+}
+
+function read<T>(file: string, sql: string): T {
+  const db = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
+  try {
+    return db.prepare(sql).pluck().get() as T;
+  } finally {
+    db.close();
+  }
+}
+
+beforeAll(async () => {
+  dir = mkdtempSync(path.join(tmpdir(), 'guest-adoption-snapshot-'));
+  configureMigrationRuntime({
+    drizzleDir: fileURLToPath(new URL('../../../../drizzle', import.meta.url)),
+    isPackaged: true,
+  });
+  template = path.join(dir, 'template.db');
+  const db = createBetterSqliteDatabase(template);
+  try {
+    loadSqliteVec(db);
+    registerCjkSeg(db);
+    await runMigrations(db, template);
+    db.pragma('journal_mode = DELETE');
+  } finally {
+    db.close();
+  }
+}, 30_000);
+
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('guest adoption snapshot', () => {
+  it('reviews every task reference that SQLite does not clean up on its own', () => {
+    const db = createBetterSqliteDatabase(template, { readonly: true, fileMustExist: true });
+    try {
+      loadSqliteVec(db);
+      const tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .pluck()
+        .all() as string[];
+      const unreviewed: string[] = [];
+      for (const table of tables) {
+        const columns = db.prepare('SELECT name FROM pragma_table_info(?)').pluck().all(table) as string[];
+        const sessionKeys = new Set(
+          (db.prepare('SELECT "from", "table" FROM pragma_foreign_key_list(?)').all(table) as {
+            from: string;
+            table: string;
+          }[])
+            .filter((fk) => fk.table === 'sessions')
+            .map((fk) => fk.from),
+        );
+        for (const column of columns) {
+          if (!/(^|_)session_id$/.test(column) || sessionKeys.has(column)) continue;
+          const key = `${table}.${column}`;
+          if (!REVIEWED_SESSION_REFERENCES.has(key)) unreviewed.push(key);
+        }
+      }
+      expect(unreviewed).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('only lets session and schedule children follow their parent through delete actions', () => {
+    const db = createBetterSqliteDatabase(template, { readonly: true, fileMustExist: true });
+    try {
+      loadSqliteVec(db);
+      const parents = new Set(['sessions', 'schedules', 'custom_providers', 'recent_workdirs', 'messages', 'embedding_jobs']);
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
+      const blocking: string[] = [];
+      for (const table of tables) {
+        const keys = db.prepare('SELECT "table", "from", on_delete FROM pragma_foreign_key_list(?)').all(table) as {
+          table: string;
+          from: string;
+          on_delete: string;
+        }[];
+        for (const key of keys) {
+          if (parents.has(key.table) && !['CASCADE', 'SET NULL'].includes(key.on_delete)) {
+            blocking.push(`${table}.${key.from}`);
+          }
+        }
+      }
+      expect(blocking).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('counts only tasks a person can see', () => {
+    const file = freshDb();
+    seed(file);
+    expect(readGuestAdoptionDbSummary(file)).toEqual({ tasks: 3, projects: 2, schedules: 1, customProviders: 1 });
+  });
+
+  it('treats a migrated database without user content as empty', () => {
+    const file = freshDb();
+    expect(isGuestAdoptionTargetDbEmpty(file)).toBe(true);
+    seed(file);
+    expect(isGuestAdoptionTargetDbEmpty(file)).toBe(false);
+  });
+
+  it('keeps everything when every item is selected', async () => {
+    const file = freshDb();
+    seed(file);
+    const progress = vi.fn();
+    await pruneGuestAdoptionSnapshot(file, ALL, progress);
+    expect(progress).not.toHaveBeenCalled();
+    expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
+    expect(read<number>(file, 'SELECT count(*) FROM schedules')).toBe(2);
+    expect(read<number>(file, 'SELECT count(*) FROM recent_workdirs')).toBe(2);
+    expect(read<number>(file, 'SELECT count(*) FROM custom_providers')).toBe(1);
+  });
+
+  it('drops tasks with their history while keeping schedules and settings', async () => {
+    const file = freshDb();
+    seed(file);
+    const progress = vi.fn();
+    await pruneGuestAdoptionSnapshot(file, { ...ALL, tasks: false }, progress);
+    expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM messages')).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM messages_fts')).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM media_refs')).toBe(0);
+    expect(read<number>(file, "SELECT count(*) FROM embedding_jobs WHERE source = 'chat'")).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM deleted_chat_vector_rows')).toBe(1);
+    expect(read<string | null>(file, "SELECT target_session_id FROM schedules WHERE id = 'sch-1'")).toBeNull();
+    expect(read<number>(file, 'SELECT count(*) FROM schedule_runs')).toBe(1);
+    expect(read<number>(file, 'SELECT count(*) FROM recent_workdirs')).toBe(2);
+    expect(read<number>(file, 'SELECT count(*) FROM custom_providers')).toBe(1);
+    expect(read<number>(file, 'SELECT count(*) FROM task_tags')).toBeGreaterThan(0);
+    expect(read<string>(file, 'PRAGMA journal_mode')).toBe('delete');
+    const fractions = progress.mock.calls.map(([fraction]) => fraction as number);
+    expect(fractions.at(-1)).toBe(1);
+    expect(fractions).toEqual([...fractions].sort((a, b) => a - b));
+    const db = createBetterSqliteDatabase(file, { readonly: true, fileMustExist: true });
+    try {
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('drops schedules, projects and custom model services on request', async () => {
+    const file = freshDb();
+    seed(file);
+    await pruneGuestAdoptionSnapshot(file, { ...ALL, projects: false, schedules: false, customProviders: false });
+    expect(read<number>(file, 'SELECT count(*) FROM schedules')).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM schedule_runs')).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM recent_workdirs')).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM custom_providers')).toBe(0);
+    expect(read<number>(file, 'SELECT count(*) FROM sessions')).toBe(8);
+    expect(read<number>(file, 'SELECT count(*) FROM messages')).toBe(1);
+  });
+});

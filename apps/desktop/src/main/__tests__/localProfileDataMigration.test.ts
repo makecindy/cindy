@@ -911,6 +911,89 @@ describe('adoptLocalProfileDatabase', () => {
     );
   });
 
+  it('sets an empty cloud database aside only after the guest source is proven', async () => {
+    const { root, deps } = await fixture();
+    deps.fs.rename = (source, target) => fs.rename(source, target);
+    const target = path.join(root, 'cindy-owner-a.db');
+    await fs.writeFile(target, 'empty-cloud-db');
+    await fs.writeFile(`${target}-wal`, 'empty-cloud-wal');
+    const replaceEmptyTarget = vi.fn(() => true);
+
+    await expect(adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget })).resolves.toEqual({
+      status: 'no-local-db',
+    });
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('empty-cloud-db');
+
+    await fs.writeFile(path.join(root, 'cindy-local-v1.db'), 'local-db');
+    await expect(adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget })).resolves.toMatchObject({
+      status: 'adopted',
+    });
+    expect(replaceEmptyTarget).toHaveBeenCalledWith(target);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('local-db');
+    await expect(fs.access(`${target}-wal`)).rejects.toThrow();
+    const asideFiles = (await fs.readdir(root)).filter((name) =>
+      name.startsWith('cindy-owner-a.db.before-guest-adoption-'),
+    );
+    expect(asideFiles).toHaveLength(2);
+    const asideMain = asideFiles.find((name) => !name.endsWith('-wal'));
+    await expect(fs.readFile(path.join(root, asideMain ?? ''), 'utf8')).resolves.toBe('empty-cloud-db');
+  });
+
+  it('keeps a cloud database that is not confirmed empty', async () => {
+    const { root, deps } = await fixture();
+    deps.fs.rename = (source, target) => fs.rename(source, target);
+    await fs.writeFile(path.join(root, 'cindy-local-v1.db'), 'local-db');
+    await fs.writeFile(path.join(root, 'cindy-owner-a.db'), 'cloud-db');
+
+    await expect(
+      adoptLocalProfileDatabase('owner-a', deps, { replaceEmptyTarget: () => false }),
+    ).resolves.toEqual({ status: 'target-exists' });
+    await expect(fs.readFile(path.join(root, 'cindy-owner-a.db'), 'utf8')).resolves.toBe('cloud-db');
+  });
+
+  it('copies only the selected guest items and skips provider keys when model services are left out', async () => {
+    const { root, deps } = await fixture();
+    deps.fs.pruneDatabase = createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.pruneDatabase;
+    const source = path.join(root, 'cindy-local-v1.db');
+    const db = createBetterSqliteDatabase(source);
+    try {
+      db.exec('CREATE TABLE custom_providers (id TEXT, runtimes TEXT, auth TEXT, created_at INTEGER, updated_at INTEGER)');
+      db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY, status TEXT)");
+      db.exec("INSERT INTO custom_providers VALUES ('example', '{}', NULL, 1, 1)");
+      db.exec("INSERT INTO schedules VALUES ('sch-1', 'active')");
+    } finally {
+      db.close();
+    }
+    expect(reserveLocalProfileDataOwnerDetailed('owner-a', root, 'cindy', true).status).toBe('claimed');
+    expect(recoverPendingLocalProfileDataOwner('owner-a', root, 'cindy')).toBe('finalized');
+    const markerFile = path.join(root, `cindy-local-v1${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
+    expect(JSON.parse(await fs.readFile(markerFile, 'utf8'))).toHaveProperty('adoptProviderKeys');
+
+    await expect(
+      adoptLocalProfileDatabase('owner-a', deps, {
+        selection: { tasks: true, projects: true, schedules: true, customProviders: false },
+      }),
+    ).resolves.toMatchObject({ status: 'adopted' });
+
+    expect(JSON.parse(await fs.readFile(markerFile, 'utf8'))).not.toHaveProperty('adoptProviderKeys');
+    const target = createBetterSqliteDatabase(path.join(root, 'cindy-owner-a.db'), {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      expect(target.prepare('SELECT count(*) FROM custom_providers').pluck().get()).toBe(0);
+      expect(target.prepare('SELECT count(*) FROM schedules').pluck().get()).toBe(1);
+    } finally {
+      target.close();
+    }
+    const guest = createBetterSqliteDatabase(source, { readonly: true, fileMustExist: true });
+    try {
+      expect(guest.prepare('SELECT count(*) FROM custom_providers').pluck().get()).toBe(1);
+    } finally {
+      guest.close();
+    }
+  });
+
   it('does not publish into an existing cloud database file group', async () => {
     const { root, deps } = await fixture();
     const target = path.join(root, 'cindy-owner-a.db');

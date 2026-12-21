@@ -2,10 +2,16 @@ import { isSqliteCorruption } from './client/sqliteCorruption.js';
 import { performance } from 'node:perf_hooks';
 
 import { issueLocalDbFatalDetails } from './fatalDetailsClipboard.js';
+import { GUEST_ADOPTION_FAILED, type GuestAdoptionOffer } from '../../shared/guestAdoption.js';
 
 export type EnsureReadyReply =
   | { ready: true }
-  | { ready: false; error: { code: string; message: string } };
+  | { ready: false; error: { code: string; message: string } }
+  | { ready: false; guestAdoption: GuestAdoptionOffer };
+
+function isGuestAdoptionReply(result: EnsureReadyReply): boolean {
+  return !result.ready && ('guestAdoption' in result || result.error.code === GUEST_ADOPTION_FAILED);
+}
 
 interface EnsureReadyReplyDeps {
   run: (userId: string) => Promise<EnsureReadyReply>;
@@ -18,7 +24,7 @@ export async function replyToEnsureReady(userId: unknown, deps: EnsureReadyReply
   const startedAt = performance.now();
   const finish = (result: EnsureReadyReply): EnsureReadyReply => {
     record(result);
-    issueLocalDbFatalDetails(result);
+    if (!isGuestAdoptionReply(result)) issueLocalDbFatalDetails(result);
     return result;
   };
   log.info(JSON.stringify({
@@ -43,7 +49,7 @@ export async function replyToEnsureReady(userId: unknown, deps: EnsureReadyReply
     userId,
     ready: result.ready,
     elapsedMs: Math.round(performance.now() - startedAt),
-    ...(result.ready ? {} : { error: result.error }),
+    ...(result.ready ? {} : 'guestAdoption' in result ? { guestAdoption: 'decision-required' } : { error: result.error }),
   }));
   return result;
 }

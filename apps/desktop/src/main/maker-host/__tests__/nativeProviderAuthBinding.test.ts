@@ -18,7 +18,9 @@ vi.mock('../../ownerContext.js', () => ({
 import {
   bindNativeProviderAuth,
   claimDetectedNativeProviderAuth,
+  claimLocalNativeProviderAuthWithoutTransfer,
   getNativeProviderAuthSource,
+  inspectLocalNativeProviderAuthTransfer,
   isNativeProviderAuthBound,
   isNativeProviderAuthBoundToSharedSystemCredential,
   isNativeProviderAuthRevoked,
@@ -520,6 +522,26 @@ describe('local → cloud native provider binding migration', () => {
       sources: { openai: 'native-harness-inherited' },
     });
     expect(isNativeProviderAuthBound('openai')).toBe(true);
+  });
+
+  it('lets the first cloud owner leave the local subscription with the guest', () => {
+    session.dataOwnerId = 'local-v1';
+    expect(claimDetectedNativeProviderAuth('openai', () => true)).toBe(true);
+
+    session.dataOwnerId = 'owner-a';
+    expect(inspectLocalNativeProviderAuthTransfer('owner-a')).toEqual(['openai']);
+    expect(claimLocalNativeProviderAuthWithoutTransfer('owner-a')).toBe(true);
+    expect(JSON.parse(fs.readFileSync(bindingFile, 'utf8'))).toMatchObject({
+      openai: 'local-v1',
+      legacyClaimOwner: 'owner-a',
+    });
+    expect(isNativeProviderAuthBound('openai')).toBe(false);
+    expect(claimLocalNativeProviderAuthWithoutTransfer('owner-a')).toBe(false);
+
+    session.dataOwnerId = 'owner-b';
+    expect(inspectLocalNativeProviderAuthTransfer('owner-b')).toEqual([]);
+    expect(migrateLocalNativeProviderAuthBindings('owner-b')).toBe(false);
+    expect(JSON.parse(fs.readFileSync(bindingFile, 'utf8'))).toMatchObject({ openai: 'local-v1' });
   });
 
   it('avoids the mutation lock when no local binding can move', () => {
