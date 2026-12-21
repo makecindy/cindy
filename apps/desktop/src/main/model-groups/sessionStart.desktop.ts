@@ -67,7 +67,8 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
 }
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
-  resolve: (request) => resolver.resolve(request),
+  resolve: (request, limits) => resolver.resolve(request, limits),
+  discardDecision: id => resolver.discard(id),
   commit: (decisionId) => {
     try {
       resolver.commit(decisionId);
@@ -124,6 +125,8 @@ registerModelGroupStartBridge({
   commit: (decisionId) => resolver.commit(decisionId),
   refresh: () => refreshAutoModelGroupRoutes(),
   prepare: modelGroupSessionStart.prepare,
+  discard: modelGroupSessionStart.discard,
+  retrySharedAcp: modelGroupSessionStart.retrySharedAcp,
   attach: modelGroupSessionStart.attach,
   dispatched: modelGroupSessionStart.dispatched,
 });

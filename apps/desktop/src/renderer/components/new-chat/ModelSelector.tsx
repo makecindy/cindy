@@ -3240,6 +3240,16 @@ function ModelSelectorContentView({
         }
         return applied;
       });
+    const activateRemoteSource = (target: { deviceId: string; providerId: string } | null) => {
+      closeOptionsPanel();
+      setRemoteBrowseTouched(true);
+      setRemoteBrowse(target && !target.providerId ? { deviceId: target.deviceId, providerId: null } : target);
+      if (!target) return;
+      const catalog = remoteDeviceCatalogs.get(target.deviceId);
+      if (!catalog?.providers.length || catalog.retained) return;
+      const key = modelCatalogKey(target.deviceId, remoteAgent?.catalogHostDeviceId);
+      if (key) void prefetchDeviceProviders(key, { revalidate: true });
+    };
     const selectDeviceFavorite: NonNullable<
       NonNullable<UnifiedModelPanelProps['remoteSources']>['onSelectDeviceFavorite']
     > = ({ deviceId: targetDeviceId, providerId, modelId: id, effort: rowEffort, config: rowConfig }) => {
@@ -3285,9 +3295,7 @@ function ModelSelectorContentView({
           }),
         ).then(dismissIfApplied);
       }
-      closeOptionsPanel();
-      setRemoteBrowseTouched(true);
-      setRemoteBrowse({ deviceId: targetDeviceId, providerId });
+      activateRemoteSource({ deviceId: targetDeviceId, providerId });
       return false;
     };
     const baseSessionEngineFilter =
@@ -3599,11 +3607,7 @@ function ModelSelectorContentView({
                           ),
                         }
                       : {}),
-                    onActivate: (target: { deviceId: string; providerId: string } | null) => {
-                      closeOptionsPanel();
-                      setRemoteBrowseTouched(true);
-                      setRemoteBrowse(target && !target.providerId ? { deviceId: target.deviceId, providerId: null } : target);
-                    },
+                    onActivate: activateRemoteSource,
                   },
                 }
               : {})}

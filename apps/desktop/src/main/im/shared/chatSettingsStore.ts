@@ -60,6 +60,10 @@ function filePath(channel: ImChatSettingsChannel, rootPath?: string): string {
   return rootPath ? path.join(rootPath, fileName(channel)) : ownerScopedImUserDataPath(fileName(channel));
 }
 
+export function imChatSettingsFile(channel: ImChatSettingsChannel, rootPath?: string): string {
+  return filePath(channel, rootPath);
+}
+
 function emptyDocument(): StoredDocument {
   return { version: VERSION, bots: {} };
 }
@@ -200,6 +204,7 @@ export function writeImChatSettings(
   update: ImChatSettingsUpdate,
   name: string | null,
   rootPath?: string,
+  assertWriter?: () => void,
 ): StoredImChatSettings | null {
   if (!BOT_ID_RE.test(botId) || !isImChatSettingsKey(channel, chatId)) throw new Error('IM_CHAT_SETTINGS_INVALID');
   const doc = readDocumentStrict(channel, rootPath);
@@ -228,6 +233,7 @@ export function writeImChatSettings(
   if (Object.keys(nextGroups).length > 0 || bot?.seeded) {
     bots[botId] = { groups: nextGroups, ...(bot?.seeded ? { seeded: true as const } : {}) };
   } else delete bots[botId];
+  assertWriter?.();
   writeDocument(channel, { version: VERSION, bots }, rootPath);
   return keep ? next : null;
 }

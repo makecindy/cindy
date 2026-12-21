@@ -23,7 +23,7 @@ import { pendingCleanupStandbyGuests, reconcileStandbyGuest, standbyGuestFenceSt
 import { withAvailabilityPolicyLock, rememberAvailabilityShare } from './providerShareAvailabilityPolicy.js';
 import { consistentShareAvailabilityModels, type ShareAvailabilityModel as Model } from './providerShareAvailabilityModels.js';
 import { parseProviderSharePeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
-import { remoteInvocationModels, supportsSubscriptionFastPolicy, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
+import { isModelSelectableForNewRoute, remoteInvocationModels, supportsSubscriptionFastPolicy, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getDeviceId } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { ServerApiError } from '../serverApiClient.js';
@@ -137,6 +137,9 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
                 const metadata = Object.fromEntries(['supportsToolCalls', 'reasoningRequired', 'supportsImageInput', 'supportsFastMode', 'supportsUltrafastMode', 'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'group', 'mode', 'family', 'icon', 'status', 'modalities'].flatMap(field => {
                   const value = model[field as keyof CatalogModel]; return value === undefined ? [] : [[field, value]];
                 }));
+                if (model.mode === 'image_generation' && isModelSelectableForNewRoute(model, { userProvider: effectiveView.source === 'user' })) {
+                  metadata.mode = 'chat';
+                }
                 models.push({ kind, id: model.id, name: model.name, ...(Object.keys(metadata).length ? { metadata } : {}), contextWindow: model.contextWindow, efforts: [...model.efforts], defaultEffort: model.defaultEffort });
               }
             }

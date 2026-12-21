@@ -8,6 +8,7 @@ import { queuedAppMessageGuard } from '../message.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { McpAppsHostDeps } from '../host.js';
 import { GhostPickSlot } from '../../cindy-brain/pickSlot.js';
+import { buildRangedMediaResponse } from '../../cindy-media/rangeResponse.js';
 import { GhostPipeDispatcher } from '../../cindy-brain/pipeDispatcher.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1303,11 +1304,10 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
   });
 });
 
-it('projects plugin files for same-account remote viewers through view-scoped block reads', async () => {
+async function openRemotePluginFile(bytes: Buffer) {
   const { createPluginAppTransport, pluginAppTool } = await import('../pluginServer.js');
   const tools = [{ name: 'open', description: 'Open' }];
   const ui = { resources: [{ uri: 'ui://form', file: 'ui/form.html' }], tools: { open: { resourceUri: 'ui://form' } } };
-  const bytes = Buffer.alloc(192 * 1024 + 7, 3);
   const content = [{ type: 'resource_link' as const, name: 'photo.png', uri: 'library:photo.png' }];
   const config: AppServerConfig = { id: 'plugin-remote-files', url: '', transport: 'in-process', plugin: {
     instance: 'plugin', revision: 'approved', packageSha256: 'hash', directory: '/fixture', title: 'Plugin', trust: 'unverified', assetPage: () => undefined, browserFeatures: () => undefined, domains: [], assertCurrent() {},
@@ -1318,11 +1318,9 @@ it('projects plugin files for same-account remote viewers through view-scoped bl
     describe: vi.fn(async (instance: string, uri: string) => instance === 'plugin' && uri === 'library:photo.png' ? { mimeType: 'image/png', size: bytes.length } : null),
     read: vi.fn(async (instance: string, uri: string, request: Request) => {
       reads.push([instance, uri, request.headers.get('range')]);
-      const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range')!)!;
-      const end = Math.min(Number(to), bytes.length - 1);
-      return new Response(bytes.subarray(Number(from), end + 1), { status: 206, headers: {
-        'Content-Type': 'image/png', 'Content-Range': `bytes ${from}-${end}/${bytes.length}`,
-      } });
+      return buildRangedMediaResponse({
+        buffer: bytes, mimeType: 'image/png', rangeHeader: request.headers.get('range'), cacheControl: 'no-store',
+      });
     }),
   };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
@@ -1348,6 +1346,12 @@ it('projects plugin files for same-account remote viewers through view-scoped bl
     expect(url).toMatch(new RegExp(`^cindy-mcp-app://${doc.viewId}-view/__cindy/files/[0-9a-f-]{36}$`));
   });
   const token = url.split('/').pop()!;
+  return { host, doc, token, reads, pluginFiles };
+}
+
+it('projects plugin files for same-account remote viewers through view-scoped block reads', async () => {
+  const bytes = Buffer.alloc(192 * 1024 + 7, 3);
+  const { host, doc, token, reads } = await openRemotePluginFile(bytes);
   const first = await host.readRemoteFile('device:phone', 'task', doc.viewId, token, 0);
   const last = await host.readRemoteFile('device:phone', 'task', doc.viewId, token, 192 * 1024);
   expect(first).toMatchObject({ offset: 0, size: bytes.length, mimeType: 'image/png' });
@@ -1357,6 +1361,20 @@ it('projects plugin files for same-account remote viewers through view-scoped bl
   await expect(host.readRemoteFile('device:phone', 'other-task', doc.viewId, token, 0)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
   await expect(host.readRemoteFile('device:phone', 'task', doc.viewId, '00000000-0000-4000-8000-000000000000', 0)).rejects.toThrow('MCP_APP_FILE_NOT_AUTHORIZED');
   expect((await host.readPluginFile(doc.viewId, token, new Request('https://cindy.invalid/'))).status).toBe(404);
+});
+
+it('returns a single empty block only for the initial read of an authorized zero-byte file', async () => {
+  const { host, doc, token, reads, pluginFiles } = await openRemotePluginFile(Buffer.alloc(0));
+  const read = (offset: number) => host.readRemoteFile('device:phone', 'task', doc.viewId, token, offset);
+  await expect(read(0)).resolves.toEqual({ offset: 0, size: 0, mimeType: 'image/png', data: '' });
+  expect(reads).toEqual([['plugin', 'library:photo.png', 'bytes=0-196607']]);
+  await expect(read(192 * 1024)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  pluginFiles.read.mockResolvedValueOnce(new Response(null, { status: 416 }));
+  await expect(read(0)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  pluginFiles.read.mockResolvedValueOnce(new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */7' } }));
+  await expect(read(0)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+  pluginFiles.read.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await expect(read(0)).rejects.toThrow('MCP_APP_FILE_NOT_AUTHORIZED');
 });
 
 it('keeps remote file blocks owner-only and off for local frames', async () => {

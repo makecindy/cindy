@@ -121,11 +121,11 @@ describe('encrypted BYOK snapshot contract', () => {
       expect.objectContaining({ pluginEngine: binding, models: [
         expect.objectContaining({ name: 'Updated chat' }), expect.objectContaining({ id: pluginModel.id, agents: [], pluginEngine: pluginModel.pluginEngine }),
       ] }),
-    ], source === 'live', false]);
+    ], source === 'live', false, new Set()]);
     expect(onDirectoryAccepted).not.toHaveBeenCalled();
     fetch.mockResolvedValueOnce({ ...confirmed, revision: '2', providers: [] });
     await runtime.sync();
-    expect(replace.mock.lastCall?.slice(2)).toEqual([[], true, true]);
+    expect(replace.mock.lastCall?.slice(2)).toEqual([[], true, true, new Set()]);
     expect(onDirectoryAccepted).toHaveBeenCalledOnce();
   });
 
@@ -163,7 +163,8 @@ describe('encrypted BYOK snapshot contract', () => {
       const projected = replace.mock.lastCall?.[2][0];
       expect(projected.pluginEngine).toEqual(pluginEngine);
       expect(projected.upstreamGuide).toEqual(legacy === 'v3-copy-only' ? { hint: 'Current guide' } : undefined);
-      expect(replace.mock.lastCall?.slice(3)).toEqual([true, false]);
+      expect(projected.upstreamAccess).toEqual(legacy === 'v3-copy-only' ? upstreamAccess : undefined);
+      expect(replace.mock.lastCall?.slice(3)).toEqual([true, false, new Set([provider.id])]);
       expect(onDirectoryAccepted).not.toHaveBeenCalled();
       const cached = cache.load(owner)!;
       expect(cached.catalog.capabilities).toEqual([plugin]);
