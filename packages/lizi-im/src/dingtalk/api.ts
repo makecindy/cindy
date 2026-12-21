@@ -1,3 +1,4 @@
+import { MAX_DINGTALK_FILE_BYTES } from "../outboundLimits.js";
 import { randomUUID } from "node:crypto";
 
 const ACCESS_TOKEN_URL = "https://api.dingtalk.com/v1.0/oauth2/accessToken";
@@ -13,7 +14,7 @@ const CARD_CREATE_AND_DELIVER_URL =
 const CARD_INSTANCES_URL = "https://api.dingtalk.com/v1.0/card/instances";
 const CARD_STREAMING_URL = "https://api.dingtalk.com/v1.0/card/streaming";
 export const MAX_DINGTALK_IMAGE_BYTES = 20 * 1024 * 1024;
-export const MAX_DINGTALK_FILE_BYTES = 20 * 1024 * 1024;
+export { MAX_DINGTALK_FILE_BYTES };
 export const MAX_DINGTALK_VOICE_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_REDIRECTS = 3;
 const HTTP_TIMEOUT_MS = 30_000;

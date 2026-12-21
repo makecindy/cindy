@@ -5,6 +5,7 @@ import {
   type MobileUsageWidgetSnapshot,
 } from '@cindy/maker-shared/device-link-contract';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import {
   getActiveSelfHostedRelay,
   getSelfHostedRelayRouteGeneration,
@@ -143,7 +144,8 @@ function syncRelayScope(): void {
 interface AccountSyncWatermark {
   accountId: string;
   rosterSeq: number;
-  onAccount: ReadonlySet<string>;
+  completeRosterSeq: number;
+  onAccount: Map<string, number>;
   deviceSeq: Map<string, number>;
 }
 
@@ -152,7 +154,7 @@ let syncWatermark: AccountSyncWatermark | null = null;
 
 function watermarkForAccount(accountId: string): AccountSyncWatermark {
   if (!syncWatermark || syncWatermark.accountId !== accountId) {
-    syncWatermark = { accountId, rosterSeq: 0, onAccount: new Set(), deviceSeq: new Map() };
+    syncWatermark = { accountId, rosterSeq: 0, completeRosterSeq: 0, onAccount: new Map(), deviceSeq: new Map() };
   }
   return syncWatermark;
 }
@@ -263,7 +265,39 @@ function sameComputerList(
   return left.every((item, index) => item.id === right[index]?.id && item.name === right[index]?.name);
 }
 
-function commitUsageWidgetDelta(delta: UsageWidgetDelta): {
+function reconcileUsageComputers(
+  watermark: AccountSyncWatermark,
+  live: UsageWidgetStore | null,
+  delta: UsageWidgetDelta,
+  partialDeviceIds: ReadonlySet<string> | null,
+): UsageWidgetStore['computers'] {
+  if (delta.rosterSeq < watermark.completeRosterSeq) return live?.computers ?? [];
+  const covered = (id: string) => (partialDeviceIds === null || partialDeviceIds.has(id))
+    && (watermark.onAccount.get(id) ?? 0) <= delta.rosterSeq;
+  const retained = live?.computers.filter(({ id }) => !covered(id)) ?? [];
+  const computers = [...delta.computers.filter(({ id }) => covered(id)), ...retained];
+  const onAccount = watermark.onAccount;
+  for (const { id } of retained) {
+    if (!onAccount.has(id)) onAccount.set(id, 0);
+  }
+  for (const id of Object.keys(live?.states ?? {})) {
+    if (!covered(id) && !onAccount.has(id)) onAccount.set(id, 0);
+  }
+  for (const id of onAccount.keys()) {
+    if (covered(id) && !delta.onAccount.has(id)) {
+      onAccount.delete(id);
+      watermark.deviceSeq.delete(id);
+    }
+  }
+  for (const id of delta.onAccount) {
+    if (covered(id)) onAccount.set(id, delta.rosterSeq);
+  }
+  if (partialDeviceIds === null) watermark.completeRosterSeq = delta.rosterSeq;
+  watermark.rosterSeq = Math.max(watermark.rosterSeq, delta.rosterSeq);
+  return computers;
+}
+
+function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: ReadonlySet<string> | null): {
   store: UsageWidgetStore;
   persisted: boolean;
   changed: boolean;
@@ -271,22 +305,13 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta): {
   const watermark = watermarkForAccount(delta.accountId);
   const live = usageWidgetStoreForAccount(readUsageWidgetStore(), delta.accountId);
   const rosterIsFresh = delta.rosterSeq >= watermark.rosterSeq;
-  if (rosterIsFresh) {
-    watermark.rosterSeq = delta.rosterSeq;
-    watermark.onAccount = new Set(delta.onAccount);
-  }
-  const activeAccountDevices = rosterIsFresh ? delta.onAccount : watermark.onAccount;
+  const computers = reconcileUsageComputers(watermark, live, delta, partialDeviceIds);
+  const activeAccountDevices = watermark.onAccount;
 
-  const computers = rosterIsFresh || !live ? delta.computers : live.computers;
   const states: Record<string, UsageWidgetState> = {};
   for (const [id, state] of Object.entries(live?.states ?? {})) {
-    if (!rosterIsFresh || activeAccountDevices.has(id)) {
+    if (activeAccountDevices.has(id)) {
       states[id] = state;
-    }
-  }
-  if (rosterIsFresh) {
-    for (const id of [...watermark.deviceSeq.keys()]) {
-      if (!activeAccountDevices.has(id)) watermark.deviceSeq.delete(id);
     }
   }
 
@@ -311,7 +336,7 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta): {
     }
   }
 
-  let autoDeviceId = live?.autoDeviceId && (!rosterIsFresh || activeAccountDevices.has(live.autoDeviceId))
+  let autoDeviceId = live?.autoDeviceId && activeAccountDevices.has(live.autoDeviceId)
     ? live.autoDeviceId
     : null;
   const candidateAuto = delta.autoDeviceId && (delta.autoDeviceId in states) ? delta.autoDeviceId : null;
@@ -444,7 +469,7 @@ export type UsageComputerScope = 'auto' | 'all' | { deviceId: string };
 
 export async function refreshUsageWidgets(
   latest: { readonly current: {
-    readDeviceList: () => Promise<{ devices: DeviceView[] }>;
+    readDeviceList: DeviceLinkContextValue['readDeviceList'];
     invoke: Invoke;
     accountGeneration: number;
     userId: string | null;
@@ -465,8 +490,11 @@ export async function refreshUsageWidgets(
   const initialAccountId = latest.current.userId;
   if (!initialAccountId) return false;
   const rosterSeq = ++nextSyncSeq;
-  const { devices } = await latest.current.readDeviceList();
+  const { devices, accountDirectory, stale, partial } = await latest.current.readDeviceList();
   if (!isCurrent() || latest.current.userId !== initialAccountId) return false;
+  const partialDeviceIds = accountDirectory === true && !stale && !partial
+    ? null
+    : new Set(devices.map(device => device.deviceId));
   const isSameAccount = () => isCurrent() && latest.current.userId === initialAccountId;
   const getStore = () => usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId);
   if (scope && scope !== 'auto') {
@@ -481,7 +509,7 @@ export async function refreshUsageWidgets(
           accountId: initialAccountId,
           rosterSeq,
           autoMode: scope === 'all' ? 'fallback' : 'preserve',
-        }).store;
+        }, partialDeviceIds).store;
       },
     });
     return result !== null && isSameAccount();
@@ -501,7 +529,7 @@ export async function refreshUsageWidgets(
     onAccount,
     updates: capturedUpdates,
     autoDeviceId: store.autoDeviceId,
-  }).persisted;
+  }, partialDeviceIds).persisted;
 }
 
 export const USAGE_ALL_COMPUTERS_CONCURRENCY = 4;

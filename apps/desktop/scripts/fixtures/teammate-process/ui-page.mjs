@@ -13,7 +13,7 @@ export default {
     'long-tool-title': { about: 'A title-only ACP command stays compact until inspected' },
     'feishu-columns': { about: 'Saved and incoming Feishu cards align with companion replies and keep quoted context collapsible' },
     'feishu-edit': { about: 'The inline Feishu editor keeps the source card’s responsive column' },
-    'reply-columns': { about: 'Generated media, plan, running task and MCP App share the companion reply column', data: { columns: true } },
+    'reply-columns': { about: 'Generated media, plan, running task and Interactive view share the companion reply column', data: { columns: true } },
     'reply-columns-narrow': { about: 'All four top-level card kinds fit a narrow reply column', data: { columns: true }, viewport: { width: 320, height: 850 } },
     'reply-columns-task': { about: 'Ordinary tasks keep their original unindented card column', data: { columns: true, ordinary: true } },
     'unread-turn': { about: 'NEW precedes the portrait and completed process instead of splitting the answer', data: { unread: true, done: true } },

@@ -9,6 +9,7 @@ import {
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import { isSyncErrorCode } from './syncErrorCode';
+import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import { JS_ERROR_NAMES } from './diagnosticEvents';
 
 export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => boolean | void;
@@ -88,22 +89,34 @@ export function buildNativeCrashDiagnostic(
   record: NativeCrashRecord,
   now?: number,
 ): StructuredDiagnosticEventInput {
+  const scene = safeCrashScene(record.scene);
+  const { origin, work, anr, summaryMs } = safeProcessEvidence(record);
+  const evidence = crashEvidence(record.reason, record.detailTrace, anr);
+  const enhanced = origin || summaryMs || work || anr;
   return {
+    route: null,
+    stack: evidence.stack,
     ts: record.timestampMs,
     level: 'error',
     category: 'runtime-error',
     code: NATIVE_CRASH_CODE_BY_REASON[record.reason],
     message: 'android process exit',
     meta: compactMeta({
-      source: record.source,
       reason: record.reason,
       status: boundedCount(record.status),
       foreground: record.foreground,
+      code: safeCrashId(record.id),
+      kind: evidence.kind,
+      action: scene,
+      component: enhanced ? `${origin ?? 'unknown'}|summary=${summaryMs ?? 'u'}` : undefined,
+      phase: work,
+      stage: anr,
+      errorName: safeCrashClass(record.exceptionClass),
       sizeBucket: record.pssBucket,
-      errorName: record.exceptionClass,
-      fatal: true,
-      handled: false,
-      elapsedMs: now !== undefined ? boundedCount(Math.max(0, now - record.timestampMs)) : undefined,
+      source: record.source,
+      fatal: enhanced ? undefined : true,
+      handled: scene || enhanced ? undefined : false,
+      elapsedMs: !enhanced && now !== undefined ? boundedCount(Math.max(0, now - record.timestampMs)) : undefined,
     }),
   };
 }

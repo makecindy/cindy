@@ -264,8 +264,35 @@ describe('provider share identity scrubbing', () => {
     };
     expect(scrubSharedProvider(provider)).toEqual({ id: 'openai-2', name: 'OpenAI', connected: true });
     expect(JSON.stringify(scrubSharedProviderCatalog({ providers: [provider], providerOrder: ['openai-2'] }))).not.toContain('alice');
+    const upstreamGuide = { hint: 'Local-only hint', description: 'Local-only explanation' };
+    const publicModels = { pi: [{ id: 'chat' }] };
+    const catalog = scrubSharedProviderCatalog({ providers: [{ id: 'byok-a', upstreamGuide,
+      models: { pi: [{ id: 'chat', upstreamGuide }] }, byokPluginModels: [{ id: 'plugin', upstreamGuide }],
+    }] });
+    expect(catalog).toEqual({ providers: [{ id: 'byok-a', models: publicModels, byokPluginModels: [{ id: 'plugin' }] }] });
     expect(scrubSharedProvider({ id: 'anthropic', name: 'Anthropic', group: { members: [{ label: 'Mini' }] } }))
       .toEqual({ id: 'anthropic', name: 'Anthropic' });
+  });
+
+  it('removes application links and guide copy from a shared BYOK catalog', async () => {
+    const { scrubSharedProviderCatalog } = await import('../providerShareCatalog.js');
+    const lock = { state: 'requires_application', reason: 'revoked' };
+    const upstreamAccess = { ...lock, applyUrl: 'https://apply.example.test/request?invite=fixture' };
+    const upstreamGuide = { hint: 'Local hint', description: 'Local instructions' };
+    const catalog = scrubSharedProviderCatalog({ providers: [{
+      id: 'byok-a', upstreamAccess, upstreamGuide,
+      models: { pi: [{ id: 'chat', upstreamAccess, upstreamGuide }] },
+      byokPluginModels: [{ id: 'plugin', upstreamAccess, upstreamGuide }],
+    }] });
+    expect(catalog).toEqual({ providers: [{
+      id: 'byok-a', upstreamAccess: lock,
+      models: { pi: [{ id: 'chat', upstreamAccess: lock }] },
+      byokPluginModels: [{ id: 'plugin', upstreamAccess: lock }],
+    }] });
+    const serialized = JSON.stringify(catalog);
+    expect(serialized).not.toContain('upstreamGuide');
+    expect(serialized).not.toContain('applyUrl');
+    expect(serialized).not.toContain('apply.example.test');
   });
 
   it('keeps only a sane group size for guests', async () => {

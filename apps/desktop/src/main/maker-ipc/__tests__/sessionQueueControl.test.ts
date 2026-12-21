@@ -306,6 +306,7 @@ describe('queue reorder adapter', () => {
     const steering: string[] = [];
     const coordinator: QueueReorderCoordinator = {
       steerControlInput: vi.fn(async () => 'steered' as const),
+      retryStaleQueueBoundary: vi.fn(),
       isQueuePaused: () => paused,
       getQueueControlSnapshot: () => ({ pendingQueue: queue }),
       getProjection: () => ({ queueEditLocks: editLocks, steeringQueueClientIds: steering }),

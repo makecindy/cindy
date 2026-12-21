@@ -115,6 +115,7 @@ export async function readAllRoomMessages(api: CompanionApi, roomId: string, bot
 
 export interface CompanionRoomSearchHit {
   teammateId: string; teammateName: string; messageId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
+  attachments?: CompanionTranscriptMessage['attachments'];
 }
 export interface CompanionRoomSearchResult {
   hits: CompanionRoomSearchHit[];
@@ -175,7 +176,10 @@ export async function searchCompanionRooms(api: CompanionApi, companions: Array<
         for (const message of rows) {
           const view = roomMessageView(message, companion.id);
           if (!view || !keeps(view)) continue;
-          result.hits.push({ teammateId: companion.externalId, teammateName: companion.name, messageId: view.id, role: view.role, text: view.text, createdAt: view.createdAt });
+          result.hits.push({
+            teammateId: companion.externalId, teammateName: companion.name, messageId: view.id, role: view.role, text: view.text, createdAt: view.createdAt,
+            ...(view.attachments ? { attachments: view.attachments } : {}),
+          });
         }
         if (rows.length < ROOM_SEARCH_PAGE) return;
         before = rows.at(-1)!.seq;

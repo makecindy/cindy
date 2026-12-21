@@ -116,7 +116,7 @@ it('keeps final media in order across link styles, skips drafts and continues pa
   }
 });
 
-it.each(['feishu', 'slack', 'discord'] as const)('streams ordered mixed files and skips only the failed or oversized entry for %s', async provider => {
+it.each(['feishu', 'slack', 'discord', 'wecom', 'dingtalk'] as const)('streams ordered mixed files and skips only the failed or oversized entry for %s', async provider => {
   const dir = await mkdtemp(path.join(tmpdir(), 'hook mixed '));
   try {
     const names = ['clip.mp4', 'poster.png', 'large.zip', 'sound.m4a', 'finish.glb'];

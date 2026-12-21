@@ -13,6 +13,7 @@ import {
 } from "@/auth/authOwnerGeneration";
 import { useDeviceLink, type DeviceLinkInvokeOptions } from "@/device-link/DeviceLinkContext";
 import { localNetworkStore } from "@/device-link/localNetworkStatus";
+import { revokedDevicesStore } from "@/device-link/revokedDevicesStore";
 import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import {
   classifyOutboxCreationFailure,
@@ -101,6 +102,14 @@ import {
   peekOutboxSessionClearBoundary,
   takeOutboxSessionHandoff,
 } from "./mobileOutboxSessionAdapter";
+
+function outboxPeerReady(link: ReturnType<typeof useDeviceLink>, deviceId: string) {
+  return canConnectOutboxPeer(link, deviceId, {
+    localNetwork: localNetworkStore.getSnapshot(),
+    isDeviceUnresponsive: unresponsiveDevicesStore.has,
+    isDeviceRevoked: revokedDevicesStore.has,
+  });
+}
 
 export function MobileOutboxBridge() {
   const auth = useAuth();
@@ -218,10 +227,7 @@ export function MobileOutboxBridge() {
         canDeliverNewSessionInBackground(record)
         || hasOutboxBackgroundSend(record)
         || attachmentContinuation.canContinue(record),
-      canConnect: (deviceId) => canConnectOutboxPeer(latest.current.link, deviceId, {
-        localNetworkStatus: localNetworkStore.getSnapshot().status,
-        isDeviceUnresponsive: unresponsiveDevicesStore.has,
-      }),
+      canConnect: (deviceId) => outboxPeerReady(latest.current.link, deviceId),
       isCreationHeld: id => isDurableOutboxCreationHeld(id) || sessionPendingWrites.pendingFields(id).includes('status'),
       hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null,
       needsReconciliation,
@@ -597,11 +603,12 @@ export function MobileOutboxBridge() {
       prevUnresponsive = new Set(nextUnresponsive);
       run();
     });
-    let prevLocalNetwork = localNetworkStore.getSnapshot().status;
+    let prevLocalNetwork = localNetworkStore.getSnapshot();
     const offNetwork = localNetworkStore.subscribe(() => {
-      const nextStatus = localNetworkStore.getSnapshot().status;
-      const recovered = prevLocalNetwork === 'unavailable' && nextStatus !== 'unavailable';
-      prevLocalNetwork = nextStatus;
+      const next = localNetworkStore.getSnapshot();
+      const recovered = prevLocalNetwork.status === 'unavailable' && (next.status !== 'unavailable'
+        || (prevLocalNetwork.connectedType === undefined && next.connectedType !== undefined));
+      prevLocalNetwork = next;
       if (recovered) delivery.wake();
       run();
     });
@@ -698,10 +705,7 @@ export function MobileOutboxBridge() {
         .map((record) => record.deviceId),
     );
     for (const deviceId of deviceIds) {
-      const ready = canConnectOutboxPeer(currentLink, deviceId, {
-        localNetworkStatus: localNetworkStore.getSnapshot().status,
-        isDeviceUnresponsive: unresponsiveDevicesStore.has,
-      });
+      const ready = outboxPeerReady(currentLink, deviceId);
       nextPeerReady.set(deviceId, ready);
       if (ready && prev.peerReady.get(deviceId) === false) {
         recoveredDevices.push(deviceId);

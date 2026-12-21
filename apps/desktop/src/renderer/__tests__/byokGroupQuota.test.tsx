@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import type { ComponentProps } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ByokGroupQuotaSnapshot } from '../../shared/modelAccess';
+import { groupQuotaAmount, groupQuotaMeter } from '../components/new-chat/byokGroupQuotaPresentation';
+import { useByokGroupQuota } from '../components/new-chat/useByokGroupQuota';
+import { UnifiedModelRow } from '../components/new-chat/UnifiedModelRow';
+
+const auth = vi.hoisted(() => ({ organizationId: 'org' as string | null, member: 'one', generation: 1 }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuthUser: () => auth.organizationId ? { membershipKind: 'org', orgId: auth.organizationId, id: auth.member } : null,
+  useOptionalDataOwnerGeneration: () => auth.generation,
+}));
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+}));
+
+describe('group quota display', () => {
+  it.each([
+    [100, 79.9, 'ok', 20, false],
+    [100, 80, 'warn', 20, false],
+    [100, 94.9, 'warn', 5, false],
+    [100, 95, 'hot', 5, false],
+    [100, 99.999, 'hot', 1, false],
+    [100, 100, 'hot', 0, true],
+    [100, 101, 'hot', 0, true],
+    [0, 0, 'hot', 0, true],
+  ])('formats limit %s and spend %s', (limit, spend, tone, percent, exhausted) => {
+    expect(groupQuotaMeter({ limit, spend })).toMatchObject({ tone, percent, exhausted });
+  });
+
+  it('formats major currency units and distinguishes a positive sub-cent balance', () => {
+    expect(groupQuotaAmount(1180, 'CNY', 'zh-CN')).toEqual({ amount: '¥1,180', minimum: false });
+    expect(groupQuotaAmount(1500 - 1499.9, 'USD', 'en')).toEqual({ amount: '$0.1', minimum: false });
+    expect(groupQuotaAmount(0.001, 'CNY', 'zh-CN')).toEqual({ amount: '¥0.01', minimum: true });
+  });
+});
+
+const snapshot: ByokGroupQuotaSnapshot = { organizationId: 'org', currency: 'CNY', groups: [], consoleUsageUrl: null };
+const read = vi.fn<() => Promise<ByokGroupQuotaSnapshot | null>>();
+const openExternal = vi.fn();
+const callbacks = new Set<(visible: boolean) => void>();
+let element: HTMLDivElement;
+
+function visible(value: boolean) {
+  act(() => callbacks.forEach(callback => callback(value)));
+}
+
+function mount(open: boolean, candidates: boolean) {
+  const ref = { current: element };
+  return renderHook(props => useByokGroupQuota(ref, props.open, props.candidates), { initialProps: { open, candidates } });
+}
+
+beforeEach(() => {
+  Object.assign(auth, { organizationId: 'org', member: 'one', generation: 1 });
+  read.mockReset().mockResolvedValue(snapshot);
+  openExternal.mockReset();
+  element = document.createElement('div');
+  document.body.append(element);
+  vi.stubGlobal('electronAPI', { modelAccess: { getByokGroupQuota: read }, openExternal });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    private readonly notify = (visible: boolean) => this.callback([
+      { isIntersecting: visible, intersectionRatio: Number(visible) } as IntersectionObserverEntry,
+    ], this as unknown as IntersectionObserver);
+    observe() { callbacks.add(this.notify); }
+    disconnect() { callbacks.delete(this.notify); }
+  });
+});
+
+function rowProps(): ComponentProps<typeof UnifiedModelRow> {
+  return {
+    entry: {
+      providerId: 'byok-acme', modelId: 'byok-acme/astra', displayName: 'Astra',
+      candidates: ['codex'], recommended: 'codex', nativeAgent: 'codex', capabilities: {},
+    },
+    anchor: { kind: 'model', providerId: 'byok-acme', modelId: 'byok-acme/astra' },
+    config: null, selected: false, active: false, isFavoriteRow: false, justFavorited: false, interactionDisabled: false,
+    providers: [], effortLabelOf: (_, effort) => effort,
+    onReveal: vi.fn(), onRevealForKeyboard: vi.fn(), onSelect: vi.fn(),
+  };
+}
+
+const quota = {
+  currency: 'USD' as const, consoleUsageUrl: 'https://console.example.test/orgs/org/personal/overview',
+  group: { accessGroupId: 'limited', name: 'Monthly Astra', models: ['Astra Preview'], modelIds: ['byok-acme/astra'], limit: 100, spend: 20, resetAt: null },
+};
+
+describe('quota within the model row', () => {
+  it('omits the badge for nonmembers and for an application-locked matching row', () => {
+    const props = rowProps();
+    const view = render(<UnifiedModelRow {...props} />);
+    expect(view.container.querySelector('[data-byok-group-quota]')).toBeNull();
+    const access = { state: 'requires_application', reason: 'not_listed' } as const;
+    view.rerender(<UnifiedModelRow {...props} entry={{ ...props.entry, upstreamAccess: access }}
+      upstreamApplication={{ access: { providerId: props.entry.providerId, upstreamGuide: { hint: 'Complete training' } }, grouped: true }} groupQuota={quota} />);
+    expect(view.container.querySelector('[data-upstream-application-row]')).not.toBeNull();
+    expect(view.container.querySelector('[data-byok-group-quota]')).toBeNull();
+  });
+
+  it('hovers, pins, and dismisses details without selecting the row', async () => {
+    vi.useFakeTimers();
+    try {
+      const props = rowProps();
+      const view = render(<UnifiedModelRow {...props} groupQuota={quota} />);
+      const badge = view.container.querySelector('[data-byok-group-quota]')!;
+      fireEvent.pointerOver(badge, { pointerType: 'mouse' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+      expect(screen.getByRole('dialog', { hidden: true }).textContent).toContain('Monthly Astra');
+      expect(screen.getByRole('dialog', { hidden: true }).textContent).toContain('Astra Preview');
+      fireEvent.pointerDown(badge);
+      fireEvent.keyDown(badge, { key: 'Enter' });
+      fireEvent.keyDown(badge, { key: ' ' });
+      fireEvent.click(badge);
+      fireEvent.pointerOut(badge);
+      act(() => vi.advanceTimersByTime(250));
+      expect(screen.getByRole('dialog', { hidden: true })).toBeTruthy();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { hidden: true })).toBeNull();
+      expect(props.onSelect).not.toHaveBeenCalled();
+      expect(props.onRevealForKeyboard).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens usage for exhausted groups and leaves the model selectable', () => {
+    const props = rowProps();
+    const view = render(<UnifiedModelRow {...props} groupQuota={{ ...quota, group: { ...quota.group, spend: 101 } }} />);
+    fireEvent.click(view.container.querySelector('[data-byok-group-quota="exhausted"]')!);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.xd.asset.viewUsage' }));
+    expect(openExternal).toHaveBeenCalledWith(quota.consoleUsageUrl);
+    expect(props.onSelect).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('option'));
+    expect(props.onSelect).toHaveBeenCalledTimes(1);
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  element.remove();
+  vi.unstubAllGlobals();
+});
+
+describe('on-demand quota fetching', () => {
+  it('starts once when open and visible, and ignores repeats', async () => {
+    const hook = mount(false, true);
+    visible(true);
+    expect(read).not.toHaveBeenCalled();
+    hook.rerender({ open: true, candidates: true });
+    visible(false);
+    expect(read).not.toHaveBeenCalled();
+    element.hidden = true;
+    visible(true);
+    expect(read).not.toHaveBeenCalled();
+    element.hidden = false;
+    await act(async () => { visible(true); });
+    visible(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(hook.result.current?.currency).toBe('CNY');
+  });
+
+  it('skips requests without an organization or unlocked candidates', () => {
+    const hook = mount(true, false);
+    visible(true);
+    expect(read).not.toHaveBeenCalled();
+    auth.organizationId = null;
+    hook.rerender({ open: true, candidates: true });
+    visible(true);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('keeps the request across candidate changes and discards it on account changes', async () => {
+    const first = Promise.withResolvers<ByokGroupQuotaSnapshot>();
+    read.mockReturnValueOnce(first.promise);
+    const hook = mount(true, true);
+    visible(true);
+    hook.rerender({ open: true, candidates: false });
+    hook.rerender({ open: true, candidates: true });
+    visible(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { first.resolve(snapshot); });
+    expect(hook.result.current?.currency).toBe('CNY');
+    const previous = Promise.withResolvers<ByokGroupQuotaSnapshot>();
+    read.mockReturnValueOnce(previous.promise);
+    hook.rerender({ open: false, candidates: true });
+    hook.rerender({ open: true, candidates: true });
+    visible(true);
+    auth.member = 'two';
+    auth.generation++;
+    hook.rerender({ open: true, candidates: true });
+    await act(async () => { previous.resolve(snapshot); });
+    expect(hook.result.current).toBeNull();
+    await act(async () => { visible(true); });
+    expect(hook.result.current?.currency).toBe('CNY');
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+});

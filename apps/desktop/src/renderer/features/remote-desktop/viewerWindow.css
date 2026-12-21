@@ -233,6 +233,16 @@
 .remote-viewer-panel-section:empty {
   display: none;
 }
+.remote-file-target[hidden] {
+  display: none;
+}
+.remote-file-target {
+  pointer-events: none;
+}
+.remote-file-target[data-active] {
+  outline: 2px solid var(--focus-ring);
+}
+.remote-file-target,
 .remote-viewer-feedback {
   position: absolute;
   bottom: var(--space-4);

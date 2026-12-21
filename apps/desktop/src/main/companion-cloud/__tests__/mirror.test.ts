@@ -451,4 +451,45 @@ describe('cursor safety', () => {
     await t.mirror.syncBot('bot', 'actor', 'Mia');
     expect(t.imported().at(-1)!.map(m => m.content[0]!.text)).toEqual(['typed after']);
   });
+
+  it('skips rows at or before sessionClearedAt during backfill and incremental mirror', async () => {
+    const before = user('before clear', { createdAt: 10_000 });
+    const atBoundary = reply('at clear', { createdAt: 20_000 });
+    const after = user('after clear', { createdAt: 30_000 });
+    const rows = [before, atBoundary, after];
+    let clearedAt: number | null = 20_000;
+    const { api, calls } = fakeApi((route, method) => {
+      if (route === '/conversations' && method === 'POST') return { id: ROOM };
+      if (route.endsWith('/import')) return { messages: [] };
+      throw new Error(`unexpected ${route}`);
+    });
+    const { state } = memoryState();
+    const mirror = createCompanionMirror({
+      api,
+      state,
+      humanActorId: () => 'human',
+      canonicalSession: async () => 'session-1',
+      sessionClearedAt: async () => clearedAt,
+      rowsAfter: async (_sessionId, cursor, limit) => rows
+        .filter(r => r.createdAt > cursor.createdAt || (r.createdAt === cursor.createdAt && r.id > cursor.id))
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+        .slice(0, limit),
+      latestRows: async (_sessionId, limit) => [...rows].reverse().slice(0, limit),
+    });
+    const importedTexts = () => calls
+      .filter(call => call.route.endsWith('/import'))
+      .flatMap(call => (call.data as { messages: Array<{ content: Array<{ text: string }> }> }).messages)
+      .map(message => message.content[0]!.text);
+
+    await mirror.syncBot('bot', 'actor', 'Mia');
+    expect(importedTexts()).toEqual(['after clear']);
+
+    clearedAt = 40_000;
+    rows.push(
+      reply('pre-second-clear', { createdAt: 35_000 }),
+      user('post-second-clear', { createdAt: 45_000 }),
+    );
+    await mirror.syncBot('bot', 'actor', 'Mia');
+    expect(importedTexts()).toEqual(['after clear', 'post-second-clear']);
+  });
 });

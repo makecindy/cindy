@@ -8,6 +8,7 @@ export { discoveredVideoModelMaxOutput } from './videoModelLimits.js';
 export {
   BYOK_CREDENTIALS_PATH,
   BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   BYOK_PROVIDERS_PATH,
   BYOK_PROVIDERS_PATHS,
   BYOK_PROVIDERS_V1_PATH,
@@ -24,6 +25,7 @@ export type {
   ByokProvider,
   ByokProvidersResponse,
   ByokUpstreamAccess,
+  ByokUpstreamGuide,
 } from './byok.js';
 
 export type {
@@ -328,7 +330,7 @@ export {
   applyModelMetadata,
 } from "./modelMetadataLayers.js";
 
-export { mergeDiscoveredRuntimeModels } from "./modelMetadataLayers.js";
+export { mergeDiscoveredModelMetadata, mergeDiscoveredRuntimeModels } from "./modelMetadataLayers.js";
 export type { DiscoveredModel } from "./modelMetadataLayers.js";
 
 export { runtimeUserModelMetadata } from "./modelMetadataLayers.js";
@@ -337,7 +339,7 @@ export { PROVIDER_MEDIA_FIELDS, providerMediaField, projectProviderMediaModels }
 
 export { PROVIDER_MODEL_CATALOG, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, providerModelMetadata, providerCatalogForPi, providerModelsForRoute } from "./providerModelCatalog.js";
 
-export { copilotModelsUrl, openAiSpecializedModelDefaults, parseModelsListResponse, isOpenRouterModelsUrl, isOpenHubsModelsUrl } from "./modelDiscovery.js";
+export { copilotModelsUrl, openAiSpecializedModelDefaults, parseModelsListResponse, isOpenRouterApiBaseUrl, isOpenRouterChatImageModel, isOpenRouterModelsUrl, openRouterDiscoveryCatalogUrl, isOpenHubsModelsUrl } from "./modelDiscovery.js";
 
 export type { ProviderModelRecord } from "./providerModelCatalog.js";
 

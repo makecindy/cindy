@@ -187,6 +187,8 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         archivedTaskCount: row.archivedTaskCount,
         messageCount: row.messageCount,
         estimatedMessageBytes: row.estimatedMessageBytes,
+        ...(row.auxReclaimableCount ? { auxReclaimableCount: row.auxReclaimableCount } : {}),
+        ...(row.auxReclaimableBytes ? { auxReclaimableBytes: row.auxReclaimableBytes } : {}),
         databaseBytes,
         temporaryBytesRequired: dbSlimmingTemporaryBytesRequired(databaseBytes),
         databaseVolumeFreeBytes: dbVolumeFreeBytes(dbFilePath),
@@ -250,7 +252,7 @@ export function createDbMaintenanceCommands(deps: LocalDbMaintenanceIpcDeps) {
         throwIpcError('PRECONDITION_FAILED', 'database maintenance scan expired; scan again');
       }
       assertDatabaseCurrent(scan.database);
-      if (scan.messageCount === 0) return { scheduled: false };
+      if (scan.messageCount + (scan.auxReclaimableCount ?? 0) === 0) return { scheduled: false };
       if (pendingScheduleIds.has(scan.scanId)) {
         throwIpcError('PRECONDITION_FAILED', 'database maintenance confirmation is already open');
       }

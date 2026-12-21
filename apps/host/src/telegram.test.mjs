@@ -12,7 +12,7 @@ import { eq } from 'drizzle-orm';
 import { WebSocketServer } from 'ws';
 import {
   HOOK_FEATURE_FEISHU_CARDS, HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
-  ATTACHMENT_UPLOAD_FEATURE, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2,
+  ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2,
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_DISCORD, HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER, makePing, makeProviderBindSelection, makeProviderBindState, makeProviderBindUpdate,
@@ -300,7 +300,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const discordRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/discord' });
   await once(discordRelay, 'listening');
   const discordFeatures = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DISCORD];
-  const discordHelloFeatures = [...discordFeatures, ATTACHMENT_UPLOAD_FEATURE, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2];
+  const discordHelloFeatures = [...discordFeatures, ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2];
   const discordAppId = '555555555555555555';
   const discordCode = 'FIXT-DCRD';
   const discordLink = `https://discord.com/oauth2/authorize?client_id=${discordAppId}`;

@@ -37,7 +37,7 @@ export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
               {
                 name: 'send_file_to_user',
                 description:
-                  '向当前个人微信联系人发送不超过 5 MB 的图片（本机任意路径）或文件（须在当前工作目录内）。参数：{ absPath: 绝对路径, displayName?: 展示文件名 }。',
+                  '向当前个人微信联系人发送图片（本机任意路径）或文件（须在当前工作目录内），大小以微信实际接收能力为准。参数：{ absPath: 绝对路径, displayName?: 展示文件名 }。',
               },
             ],
           }),

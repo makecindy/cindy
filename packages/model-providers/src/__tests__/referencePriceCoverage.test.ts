@@ -43,6 +43,7 @@ describe("November 12 merged catalog prices", () => {
     ["gemini-3.1-pro-preview", 2, 12, 0.2],
     ["gemini-3-flash-preview", 0.5, 3, 0.05],
     ["gemini-4-hydrogen", 1.5, 7.5, 0.075],
+    ["gemini-helium", 1.5, 7.5, 0.075],
   ] as const)("resolves the explicit public alias %s", (model, input, output, read) => {
     expect(resolveBaseModelReferencePrice(registry, model, options)?.price).toMatchObject({ currency: "USD", inputPerMtok: input, outputPerMtok: output, cacheReadPerMtok: read });
     expect(resolveBaseModelReferencePrice(registry, `private/${model}`, options)).toBeUndefined();
