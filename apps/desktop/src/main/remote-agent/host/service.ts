@@ -6,6 +6,7 @@ import {
   assertOwnerTokenLimit,
   memberBudgetAllows,
   memberBudgetDenial,
+  ownerTokenLimitAllows,
 } from '../../device-link/providerShareBudgetRuntime.js';
 import { hasActiveMemberBudgetRestriction } from '../../../shared/providerShareBudget.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
@@ -994,25 +995,31 @@ export function installRemoteAgentHost(options: {
         const views = await getDesktopProviderService().listProviders({ allowSideEffects: false });
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
         const memberId = access?.memberId;
-        const allowed = (id: string) => {
-          if (!providerOpenTo(controller, id) || !shareTaskModelAllowed(controller, model, sessionId) || !remoteModelAccess.allows(id, model, memberId)) return false;
-          if (isProviderSharePeer(controller)) assertMemberBudget(id, model, memberId);
-          else assertOwnerTokenLimit(id);
-          return true;
-        };
+        const baseAllowed = (id: string) =>
+          providerOpenTo(controller, id)
+          && shareTaskModelAllowed(controller, model, sessionId)
+          && remoteModelAccess.allows(id, model, memberId);
         if (isProviderSharePeer(controller)) {
           const delegated = sessionId ? delegatedProviderShareTaskAccess(controller, sessionId) : null;
           return resolveGuestProviderId(
             views,
             access?.providerId,
-            (id) => guestAllows(controller, id, sessionId) && allowed(id),
+            (id) => {
+              if (!guestAllows(controller, id, sessionId) || !baseAllowed(id)) return false;
+              assertMemberBudget(id, model, memberId);
+              return true;
+            },
             kind,
             model,
             delegated ? undefined : providerId,
             context,
           );
         }
-        return resolveSharedProviderId(views, allowed, kind, model, providerId, context);
+        return resolveSharedProviderId(views, baseAllowed, kind, model, providerId, {
+          ...context,
+          quotaAllows: ownerTokenLimitAllows,
+          assertQuota: assertOwnerTokenLimit,
+        });
       },
       isAllowed: (providerId, controller, model, sessionId) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;

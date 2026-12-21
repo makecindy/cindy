@@ -187,4 +187,36 @@ describe('provider party usage store', () => {
     expect(fs.existsSync(path.join(dir, 'owner-a', 'provider-usage-by-party.json'))).toBe(true);
     expect(fs.existsSync(path.join(dir, 'owner-b', 'provider-usage-by-party.json'))).toBe(false);
   });
+
+  it('counts only input and output tokens over the exact rolling calendar day window in tokenSnapshot', () => {
+    let now = new Date(2026, 9, 28, 12).getTime();
+    const file = path.join(dir, 'token-snapshot.json');
+    const store = createProviderPartyUsageStore(file, { now: () => now });
+    const withCache = (model: string, input: number, output: number, cacheRead: number, cacheCreate: number) => ({
+      model, turns: 1, inputTokens: input, outputTokens: output,
+      cacheReadTokens: cacheRead, cacheCreateTokens: cacheCreate, sdkCostUsd: 0,
+    });
+
+    now = new Date(2026, 8, 28, 12).getTime();
+    store.record({ kind: 'local' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [withCache('opus', 500, 500, 1000, 1000)] });
+    now = new Date(2026, 8, 29, 12).getTime();
+    store.record({ kind: 'local' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [withCache('opus', 100, 40, 9000, 3000)] });
+    now = new Date(2026, 9, 28, 12).getTime();
+    store.record({ kind: 'device', deviceId: 'studio' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [withCache('opus', 20, 10, 5000, 2000)] });
+    store.record({ kind: 'relay', deviceId: 'mini' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [withCache('opus', 800, 800, 0, 0)] });
+    store.record({ kind: 'group', deviceId: 'mini' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [withCache('opus', 700, 700, 0, 0)] });
+    store.record({ kind: 'local' }, { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [withCache('gpt', 600, 600, 0, 0)] });
+    now = new Date(2026, 9, 29, 12).getTime();
+    store.record({ kind: 'local' }, { kind: 'claude-code', providerId: 'anthropic', memberKey: 'local', samples: [withCache('opus', 999, 999, 0, 0)] });
+
+    now = new Date(2026, 9, 28, 12).getTime();
+    const snapshot = store.tokenSnapshot('anthropic', 30);
+    expect(snapshot).toEqual({
+      available: true,
+      windowStart: '2026-09-29',
+      windowEnd: '2026-10-28',
+      nextWindowAt: new Date(2026, 9, 29, 0, 0, 0, 0).getTime(),
+      models: [{ model: 'opus', tokens: 170 }],
+    });
+  });
 });
