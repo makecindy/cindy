@@ -44,6 +44,19 @@ describe('readTurnImageUrls', () => {
     expect(turn.files).toEqual([url('plain-parent'), url('ok'), url('string')]);
   });
 
+  it('keeps scanning past the first page of matching receipts', async () => {
+    const add = setup();
+    add('user', 'user', JSON.stringify({ text: 'files' }), 100);
+    for (let i = 0; i < 120; i += 1) {
+      const key = 'n' + i;
+      add('use-' + key, 'tool_use', JSON.stringify({ toolName: i < 119 ? 'mcp:cindy:ghost_call' : 'mcp:cindy:deliver_files' }), 101 + i * 2);
+      add('result-' + key, 'tool_result', JSON.stringify({ ok: true, note: 'xdt_delivered_files', ...(i === 119 ? { xdt_delivered_files: [{ url: 'xdt-file://local/?path=%2Fwork%2Flast.pdf' }] } : {}) }), 102 + i * 2);
+      raw!.prepare('UPDATE messages SET tool_use_id = ? WHERE id IN (?, ?)').run(key, 'use-' + key, 'result-' + key);
+    }
+    const turn = await readTurnReplyArtifacts(orm, 's1', { id: 'final', createdAt: 500 });
+    expect(turn.files).toEqual(['xdt-file://local/?path=%2Fwork%2Flast.pdf']);
+  });
+
   it('still finds deliveries when the only earlier input is a direct-room row the mirror excludes', async () => {
     const add = setup();
     add('direct', 'user', JSON.stringify({ text: '发给我' }), 100);

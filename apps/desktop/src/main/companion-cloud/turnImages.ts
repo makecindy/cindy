@@ -26,12 +26,20 @@ export async function readTurnDeliveries(db: Db, sessionId: string, start: numbe
   const scope = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt),
     gt(messages.createdAt, start), lte(messages.createdAt, end));
   const columns = { content: messages.content, toolUseId: messages.toolUseId, meta: messages.agentMeta, at: messages.createdAt };
-  const receipts = await db.select(columns).from(messages).where(and(scope, eq(messages.role, 'tool_result'),
-    like(messages.content, '%xdt_delivered_files%'))).orderBy(asc(messages.createdAt)).limit(50);
-  const ids = receipts.flatMap(r => r.toolUseId ? [r.toolUseId] : []);
+  const receipts: Array<{ content: string; toolUseId: string | null; meta: string | null; at: number }> = [];
+  const calls: typeof receipts = [];
+  for (let page = 0; page < 40; page += 1) {
+    const rows = await db.select(columns).from(messages).where(and(scope, eq(messages.role, 'tool_result'),
+      like(messages.content, '%xdt_delivered_files%'))).orderBy(asc(messages.createdAt), asc(messages.id)).limit(50).offset(page * 50);
+    receipts.push(...rows);
+    if (rows.length < 50) break;
+  }
+  const ids = [...new Set(receipts.flatMap(r => r.toolUseId ? [r.toolUseId] : []))];
   if (!ids.length) return [];
-  const calls = await db.select(columns).from(messages).where(and(scope, eq(messages.role, 'tool_use'),
-    inArray(messages.toolUseId, ids))).limit(100);
+  for (let i = 0; i < ids.length; i += 100) {
+    calls.push(...await db.select(columns).from(messages).where(and(scope, eq(messages.role, 'tool_use'),
+      inArray(messages.toolUseId, ids.slice(i, i + 100)))));
+  }
   const files = new Map<string, string>();
   for (const receipt of receipts) {
     const matches = calls.filter(c => c.toolUseId === receipt.toolUseId && c.at <= receipt.at);

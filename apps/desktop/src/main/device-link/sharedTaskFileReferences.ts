@@ -7,6 +7,7 @@ import { visit } from 'unist-util-visit';
 import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isContentToolFailureLike } from '@cindy/maker-shared/message-presentation';
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseToolResultPayload, extractTurnFiles, isDeliveryTool } from '@cindy/maker-shared/payload-summary';
 import { extractCommandOutputPathCandidates } from '../../shared/commandOutputPaths.js';
 import { findPathMatches } from '../../shared/bareFilePathTokens.js';
@@ -22,6 +23,10 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 function decode(value: string): unknown {
   try { return JSON.parse(value); } catch { return value; }
+}
+function notPublicMain(meta: Record<string, unknown> | null): boolean {
+  return Boolean(meta?.parentToolUseId || meta?.parent_tool_use_id || meta?.failedSamplingAttempt || meta?.botPrivateReply
+    || (typeof meta?.parentUuid === 'string' && isSubagentParentToolUseId(meta.parentUuid)));
 }
 
 function toolResultFailed(content: unknown): boolean {
@@ -145,8 +150,8 @@ export async function sharedTaskReferencesFile(
       })) continue;
       if (row.role === 'tool_result') {
         if (!row.toolUseId) continue;
-        const uses = await getDbClient().query<{ content: string }>(
-          `SELECT content FROM messages WHERE session_id = ? AND role = 'tool_use'
+        const uses = await getDbClient().query<{ content: string; agentMeta: string | null }>(
+          `SELECT content, agent_meta AS agentMeta FROM messages WHERE session_id = ? AND role = 'tool_use'
            AND rewind_at IS NULL AND tool_use_id = ? AND rowid < ?
            AND ${visibleHistory} ORDER BY rowid DESC LIMIT 1`,
           [capture.author.sessionId, row.toolUseId, row.rowid],
@@ -162,6 +167,8 @@ export async function sharedTaskReferencesFile(
         const saved = extractTurnFiles('ghost_call', text);
         const receiptTool = extractTurnFiles(toolName, text).length > 0;
         if (saved.length && !delivered.length && !receiptTool) continue;
+        if ((delivered.length || saved.length) && (notPublicMain(meta)
+          || notPublicMain(uses[0].agentMeta ? record(decode(uses[0].agentMeta)) : null))) continue;
         if (!receiptTool && descriptor.kind !== 'mcp' && descriptor.kind !== 'dynamic') continue;
         if (toolResultFailed(content)) continue;
       }
