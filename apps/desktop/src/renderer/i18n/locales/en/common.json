@@ -3583,6 +3583,7 @@
         "dbSlimmingBackupDirectoryFailed": "Could not choose a backup folder. Try again.",
         "dbSlimmingScanFailed": "Could not scan the database. Try again.",
         "dbSlimmingScheduleFailed": "Could not schedule database cleanup. Scan again and retry.",
+        "dbSlimmingRestartRefused": "Cindy could not restart to clean up the database. Nothing was changed. Try again later",
         "dbSlimmingBackupMissing": "The latest cleanup backup could not be found.",
         "dbSlimmingBackupOpenFailed": "Could not open the cleanup backup location. Try again.",
         "dbSlimmingReportTasks": "Will clean {{deleted}} soft-deleted sessions and {{archived}} archived sessions",
@@ -3623,6 +3624,8 @@
         "cancelButton": "Cancel",
         "confirmCleanup": "Clean up {{size}}",
         "confirmCleanupNoSize": "Clean up",
+        "cleanupProtectionUnavailable": "Cleanup is unavailable because Cindy couldn’t check which files are still in use. Try again later.",
+        "cleanupInterrupted": "Cleanup stopped because Cindy couldn’t check which files are still in use. Freed {{size}}. Items skipped: {{skipped}}. Try again later.",
         "cleanupDoneToast": "Freed {{size}}",
         "cleanupFailed": "Cleanup failed",
         "cleanupResult": "Cleanup finished, freed {{size}}; {{skipped}} items were safely skipped because their state changed",
@@ -21051,10 +21054,10 @@
       "savedModel": {
         "loading": "Connecting to the selected model…",
         "checkFailed": "Could not check the selected model",
-        "engine": "The selected engine is unavailable. Choose a model for this session.",
-        "source": "The selected source is unavailable. Choose a model for this session.",
-        "model": "The selected model is unavailable. Choose a model for this session.",
-        "thisTaskOnly": "Model selected for this session only"
+        "engine": "The selected engine is unavailable. Choose another model.",
+        "source": "The selected source is unavailable. Choose another model.",
+        "model": "The selected model is unavailable. Choose another model.",
+        "recentEffortOnly": "The previous reasoning effort applies to this session only"
       },
       "deviceStillLoading": "The remote device is still loading. Wait a moment.",
       "remoteDefaultsLoadFailed": "Could not load the remote device settings. Check the connection; Cindy is retrying.",
