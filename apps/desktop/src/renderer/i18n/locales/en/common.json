@@ -29329,7 +29329,7 @@
       "request": "Send request",
       "requested": "Request sent. Waiting for them to accept",
       "already": "You can already message each other",
-      "incoming": "They've sent a request. Accept it in Messages.",
+      "incoming": "Request received. Accept in Messages.",
       "self": "This is your own card code",
       "notFound": "No one has this card code",
       "hint": "Send this code to someone. After they send a request, accept it in Messages."

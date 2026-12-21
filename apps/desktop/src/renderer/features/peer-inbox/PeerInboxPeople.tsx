@@ -338,7 +338,16 @@ function AddPerson() {
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-13 font-medium leading-[1.43] text-[var(--text-primary)]">{peerInboxDisplayName(found)}</span>
                 {(foundNote || peerInboxPersonLine(found)) && (
-                  <span className="truncate text-12 leading-[1.43] text-[var(--text-secondary)]">{foundNote ?? peerInboxPersonLine(found)}</span>
+                  <span
+                    className={cn(
+                      'text-12 leading-[1.43] text-[var(--text-secondary)]',
+                      found?.relation === 'incoming'
+                        ? 'whitespace-normal [overflow-wrap:anywhere]'
+                        : 'truncate',
+                    )}
+                  >
+                    {foundNote ?? peerInboxPersonLine(found)}
+                  </span>
                 )}
               </span>
               {found.relation === 'none' && (

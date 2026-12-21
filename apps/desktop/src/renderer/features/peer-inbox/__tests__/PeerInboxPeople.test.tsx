@@ -75,7 +75,14 @@ describe('AddPerson card previews', () => {
       none: null,
     }[nextRelation];
 
-    if (expectedKey) expect(await screen.findByText(expectedKey)).toBeTruthy();
+    if (expectedKey) {
+      const note = await screen.findByText(expectedKey);
+      expect(note).toBeTruthy();
+      if (nextRelation === 'incoming') {
+        expect(note.className).toContain('whitespace-normal');
+        expect(note.className).not.toContain('truncate');
+      }
+    }
     else expect(screen.queryByText(/peerInbox\.add\.(self|already|requested|incoming)/)).toBeNull();
 
     const requestButton = screen.queryByRole('button', { name: 'peerInbox.add.request' });
@@ -90,7 +97,7 @@ describe('AddPerson card previews', () => {
   });
 
   it('has the incoming copy in the English and Simplified Chinese resources', () => {
-    expect(en.peerInbox.add.incoming).toBe("They've sent a request. Accept it in Messages.");
+    expect(en.peerInbox.add.incoming).toBe('Request received. Accept in Messages.');
     expect(zhCN.peerInbox.add.incoming).toBe('对方已发来申请，请在消息中同意');
   });
 });
