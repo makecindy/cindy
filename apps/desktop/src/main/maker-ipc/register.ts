@@ -13337,7 +13337,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     stop: (id, check) => remoteWorkerHost.stopOwnedRuntime(id, check),
     runtimeIdentity: id => maker.getSession(id) ?? undefined,
     isRuntimeAlive: id => !!maker.getSession(id) || hasPendingRemoteStart(id),
-    publishArchive: id => broadcastSessionPatched(id, { status: 'archived' }),
+    publishArchive: broadcastSessionPatched,
   });
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, remoteWorkerHost);
 
