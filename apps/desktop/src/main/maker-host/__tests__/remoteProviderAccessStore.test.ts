@@ -71,4 +71,15 @@ describe('remote provider access', () => {
       expect(store.isRemoteProviderInvocationAllowed('openai')).toBe(true);
     } finally { setMergedProviderPoolResolver(null); }
   });
+
+  it('blocks local-only Google AI Ultra even when persisted as allowed on disk', async () => {
+    fs.writeFileSync(prefsFile(), JSON.stringify({
+      allowedProviders: { 'google-ai-ultra': true, openai: true },
+    }));
+    expect(store.isRemoteProviderInvocationAllowed('google-ai-ultra')).toBe(false);
+    expect(store.isRemoteProviderInvocationAllowed('openai')).toBe(true);
+    await expect(store.setRemoteProviderInvocationEnabled('google-ai-ultra', true))
+      .rejects.toThrow(/does not support remote access/);
+    expect(store.isRemoteProviderInvocationAllowed('google-ai-ultra')).toBe(false);
+  });
 });
