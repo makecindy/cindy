@@ -3586,6 +3586,8 @@
         "cancelButton": "罷",
         "confirmCleanup": "清 {{size}}",
         "confirmCleanupNoSize": "清之",
+        "cleanupProtectionUnavailable": "未能查明諸檔所用，暫緩清理。請稍後再試。",
+        "cleanupInterrupted": "未明諸檔所用，清理已止。已騰出 {{size}}，略過 {{skipped}} 項。請稍後再試。",
         "cleanupDoneToast": "已釋 {{size}}",
         "cleanupFailed": "清理未成",
         "cleanupResult": "清理已畢，釋 {{size}}；{{skipped}} 項因狀態有變，已安然略過",
