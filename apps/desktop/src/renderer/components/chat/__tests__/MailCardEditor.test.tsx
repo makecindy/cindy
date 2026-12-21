@@ -767,6 +767,8 @@ it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate f
   if (locked) {
     expect(pending.view(callId)).toMatchObject({ clickId: 'sharedclick1', phase });
     expect(button('save').textContent).toBe('Saving…');
+    expect(button('other').textContent).toBe('Start');
+    expect(button('other').hasAttribute('aria-busy')).toBe(false);
     expect(submit().disabled).toBe(true);
     fireEvent.keyDown(input(), { key: 'Enter' });
     expect(dispatchCardAction).toHaveBeenCalledTimes(1);

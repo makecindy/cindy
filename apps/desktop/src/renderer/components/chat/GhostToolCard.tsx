@@ -626,7 +626,7 @@ function GhostCardCanvas({
     inFlightClickRef.current = click;
     setLocalClick(click);
     const doc = iframeRef.current?.contentDocument;
-    if (doc) {
+    if (doc && !busyRef.current) {
       applyGhostCardBusyVisual(doc, { actionId, ...(label ? { label } : {}), slow: false });
       appliedBusyActionRef.current = actionId;
     }
