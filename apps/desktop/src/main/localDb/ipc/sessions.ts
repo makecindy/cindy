@@ -482,6 +482,7 @@ export function broadcastSessionPatched(
 ): void {
   invalidateSessionGetFlight(sessionId);
   if (ownerScope !== undefined && !isOwnerScopeCurrent(ownerScope)) return;
+  notifyGhostSessionChange(sessionId, { title: rawPatch.title }, ownerScope === undefined ? undefined : () => isOwnerScopeCurrent(ownerScope));
   const normalizedPatch =
     typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
@@ -699,15 +700,30 @@ function notifyGhostSessionStatusChange(
   workingDir?: string | null,
   isCurrent?: () => boolean,
 ): void {
-  if (status === 'active' || status === 'archived') requestSessionArchiveSync();
-  if (status !== 'archived') return;
+  notifyGhostSessionChange(sessionId, { status, workingDir }, isCurrent);
+}
+
+function notifyGhostSessionChange(
+  sessionId: string,
+  change: { status?: unknown; workingDir?: string | null; title?: unknown },
+  isCurrent?: () => boolean,
+): void {
+  if (change.status === 'active' || change.status === 'archived') requestSessionArchiveSync();
+  const archived = change.status === 'archived';
+  const title = change.title;
+  const renamed = typeof title === 'string' && !isProvisionalSession(sessionId);
+  if (!archived && !renamed) return;
   void import('../../cindy-brain/index.js')
-    .then((m) =>
-      isCurrent?.() === false ? undefined : m.notifyGhostSessionEvent('archived', {
-        sessionId,
-        ...(workingDir ? { workdir: workingDir } : {}),
-      }),
-    )
+    .then((m) => {
+      if (isCurrent?.() === false) return;
+      if (archived) {
+        m.notifyGhostSessionEvent('archived', {
+          sessionId,
+          ...(change.workingDir ? { workdir: change.workingDir } : {}),
+        });
+      }
+      if (renamed) m.notifyGhostSessionEvent('updated', { sessionId, changes: { title } });
+    })
     .catch(() => {});
 }
 

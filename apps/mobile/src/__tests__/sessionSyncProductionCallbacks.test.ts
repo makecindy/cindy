@@ -161,7 +161,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     setReadAckSyncedKey: (value: string) => { state.readAck = value; },
     formatRemoteError: (error: Error) => error.message,
     isScheduleDetail: false, loadingEarlier: false, hasOlderMessages: true,
-    oldestLoadedMessageCursor: 'before-m1', abandonInFlightBackfill: vi.fn(),
+    oldestLoadedMessageCursor: 'before-m1', abandonInFlightBackfill: vi.fn(), exitQuestionReading: vi.fn(),
     historyRequestSeqRef: { current: 0 }, historyRequestInFlightRef: { current: null as number | null },
     setLoadingEarlier: (value: boolean) => { state.historyLoading = value; },
     setHistoryError: (value: string | null) => { state.historyError = value; },
@@ -557,11 +557,11 @@ describe('production session recovery callbacks', () => {
       ts.forEachChild(node, find);
     };
     find(source); if (!onSync) throw new Error('Missing banner retry');
-    const loadEarlierMessages = vi.fn(), requestSync = vi.fn(), retry = vi.fn();
-    const run = new Function('bannerRetriesHistory', 'companionEntry', 'loadEarlierMessages', 'requestSync', `return (${onSync.getText(source)})();`);
-    run(true, { error: null, retry }, loadEarlierMessages, requestSync);
-    expect(loadEarlierMessages).toHaveBeenCalledOnce(); expect(requestSync).not.toHaveBeenCalled(); expect(retry).not.toHaveBeenCalled();
-    run(false, { error: 'lookup failed', retry }, loadEarlierMessages, requestSync);
+    const loadEarlierReading = vi.fn(), requestSync = vi.fn(), retry = vi.fn();
+    const run = new Function('bannerRetriesHistory', 'companionEntry', 'loadEarlierReading', 'requestSync', `return (${onSync.getText(source)})();`);
+    run(true, { error: null, retry }, loadEarlierReading, requestSync);
+    expect(loadEarlierReading).toHaveBeenCalledOnce(); expect(requestSync).not.toHaveBeenCalled(); expect(retry).not.toHaveBeenCalled();
+    run(false, { error: 'lookup failed', retry }, loadEarlierReading, requestSync);
     expect(retry).toHaveBeenCalledOnce(); expect(requestSync).toHaveBeenCalledExactlyOnceWith({ reason: 'manual', replaceMessages: false });
     function evaluate(expression: ts.Expression | undefined, bindings: Record<string, unknown>) {
       if (!expression) throw new Error('Missing production banner expression');

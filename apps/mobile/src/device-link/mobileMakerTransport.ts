@@ -1,3 +1,4 @@
+import type { MobileNavIndexPageOptions } from '../session/mobileNavIndex';
 import type { DeviceLinkContextValue } from './DeviceLinkContext';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ComposerSlashCommand } from '@cindy/maker-shared/composer-palette';
@@ -528,6 +529,7 @@ export interface MobileMakerTransport {
     sessionId: string,
     opts?: MessageListOptions,
   ): Promise<RemoteMessage[]>;
+  readNavIndex(sessionId: string, opts?: MobileNavIndexPageOptions, cancelWhileQueued?: AbortSignal): Promise<unknown>;
   readHistoryView(
     sessionId: string,
     before?: string,
@@ -969,6 +971,7 @@ export type SessionMetaPatch = Partial<
   Pick<RemoteSession, "status" | "title" | "pinnedAt" | "snoozedUntil">
 >;
 
+const MOBILE_NAV_INDEX_CHANNEL = "local-db:messages:nav-index";
 export const MOBILE_MAKER_CHANNELS = MOBILE_REMOTE_INVOKE_CHANNELS;
 const fileReferences = new Map<string, string>();
 let fileReferencesOwner = '';
@@ -1398,6 +1401,10 @@ export function createMobileMakerTransport({
       call("maker:regenerate-title", [{ sessionId }]),
     listMessages: (sessionId, opts) =>
       call("local-db:messages:list", [sessionId, opts]),
+    readNavIndex: (sessionId, opts, cancelWhileQueued) => {
+      const hasOpts = opts && (opts.before !== undefined || opts.clearedAtMs !== undefined || opts.limit !== undefined);
+      return call(MOBILE_NAV_INDEX_CHANNEL, hasOpts ? [sessionId, opts] : [sessionId], cancelWhileQueued);
+    },
     readHistoryView: (sessionId, before, cancelWhileQueued) =>
       call("local-db:messages:view", [sessionId, { before, lazyDetails: true, workLines: true }], cancelWhileQueued),
     readWorkDetails: (sessionId, ref, after) =>

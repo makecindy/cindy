@@ -16,6 +16,7 @@ function checksumFor(record: OutgoingCopy, owner: string, progress: Progress) {
   return createHash('sha256').update(JSON.stringify([
     owner, record.sourceDeviceId, record.targetDeviceId, record.sessionId, record.id, record.workingDir,
     record.peerCopyDigest, progress.files, progress.next, progress.outcome,
+    ...(record.move ? [record.peerMove, record.autoContinue] : []),
   ])).digest('hex');
 }
 
@@ -34,7 +35,9 @@ export function abortedUpload(record: OutgoingCopy, owner: string, refs: string[
 function checkManifest(record: PendingCopy, owner: string) {
   const pending = record.peerCleanup ?? invalid();
   const { files, next, outcome, checksum } = pending;
-  if (record.stage !== 'transferring' || record.move || record.workers || record.targetProject !== null ||
+  if (record.stage !== 'transferring' || record.workers || record.targetProject !== null || record.finalized ||
+      (record.move ? record.move !== true || !/^[a-f0-9]{64}$/.test(record.peerMove ?? '') || typeof record.autoContinue !== 'boolean'
+        : record.peerMove !== undefined || record.autoContinue !== undefined) ||
       record.targetSessionId !== record.id || !Number.isSafeInteger(next) || next < 0 ||
       (outcome !== undefined && outcome !== 'complete' && outcome !== 'cancelled') || (next && !outcome) ||
       checksum !== checksumFor(record, owner, pending)) invalid();
@@ -69,6 +72,8 @@ function checkManifest(record: PendingCopy, owner: string) {
 export async function settleTaskCopy(input: {
   owner: string; record: PendingCopy; settlement: TaskSettlement;
   cancel: boolean; retry?: boolean; signal: AbortSignal; check(): void; publish(record: OutgoingCopy): void;
+  finishMove?(record: OutgoingCopy, check: () => void): Promise<void>;
+  beforeResend?(): Promise<void>;
 }): Promise<OutgoingCopy> {
   const { record, settlement, owner, signal } = input;
   const preSend = () => {
@@ -78,10 +83,10 @@ export async function settleTaskCopy(input: {
   };
   preSend();
   const plan = 'peerCleanup' in record ? checkManifest(record, owner) : undefined;
-  if (!plan && record.peerCopyDigest !== undefined) invalid();
+  if (!plan && (record.peerCopyDigest !== undefined || record.move)) invalid();
   if (plan && settlement.peer !== record.targetDeviceId) invalid();
   const resend = input.retry && !input.cancel && plan && !plan.outcome ? plan.receive : undefined;
-  const stage = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend);
+  const stage = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
   preSend();
   if (plan) {
     if ((plan.outcome && plan.outcome !== stage) || (Array.isArray(plan.files) && stage !== 'cancelled')) invalid();
@@ -103,5 +108,11 @@ export async function settleTaskCopy(input: {
   }
   preSend();
   const { peerCleanup, ...rest } = record;
+  if (record.move && stage === 'complete') {
+    if (!plan?.receive || !input.finishMove) invalid();
+    await input.finishMove(rest, preSend);
+    preSend();
+    return { ...rest, stage, finalized: true };
+  }
   return { ...rest, stage };
 }
