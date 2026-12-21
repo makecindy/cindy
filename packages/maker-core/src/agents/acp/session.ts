@@ -2430,7 +2430,7 @@ export class AcpSession {
     this.clearOpenToolCap();
     this.turn = turn;
     this.resetTurnChangeCaptureState();
-    this.subagents.beginTurn();
+    if (!turn.compaction) this.subagents.beginTurn();
     this.backgroundPermission = null;
     this.usage = { ...this.usage, tokenUsage: 0 };
     this.generationTiming.setModel(this.model);
@@ -3210,7 +3210,11 @@ export class AcpSession {
     const reject = firstOfKind(options, ['reject_once']);
     const allowOnce = firstOfKind(options, ['allow_once']);
     const fields = normalizeToolCallFields(params.toolCall);
-    const child = this.subagents.resolveChild(params.sessionId, fields?.toolCallId);
+    let child = this.subagents.resolveChild(params.sessionId, fields?.toolCallId);
+    const ensureChild = () => {
+      child = this.subagents.resolveOrCreateWireChild(this.id, params.sessionId, fields?.toolCallId);
+      return child;
+    };
     const permission = this.turn ?? this.backgroundPermission;
     const requestGate = asRecord(asRecord(params._meta).permissionGate);
     const settleAlreadyTracked = (denialText: string): void => {
@@ -3230,16 +3234,17 @@ export class AcpSession {
       }
     };
     const noteAndRejectEarly = (denialText: string): AcpPermissionOutcome => {
-      const translator = child?.translator ?? this.translator;
+      const activeChild = ensureChild();
+      const translator = activeChild?.translator ?? this.translator;
       const { events, toolCall: nativeCall } = translator
         .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
       const settled = translator.rejectToolCall(nativeCall.toolCallId, denialText);
       const combined = [...events, ...settled];
-      if (child) this.subagents.tools(child, combined);
+      if (activeChild) this.subagents.tools(activeChild, combined);
       else this.emit(combined);
-      const scopedId = child ? child.taskId + '/' + nativeCall.toolCallId : nativeCall.toolCallId;
+      const scopedId = activeChild ? activeChild.taskId + '/' + nativeCall.toolCallId : nativeCall.toolCallId;
       this.notePermissionRejected(scopedId);
-      if (!child && this.turn) {
+      if (!activeChild && this.turn) {
         const speedChanged = this.generationTiming.observeToolCall(scopedId, 'failed', this.now());
         const awaitingChanged = this.refreshAwaitingOpenTools(this.turn);
         if (this.translator.openTools().length === 0) this.clearInTurnTextIdleClose();
@@ -3300,6 +3305,7 @@ export class AcpSession {
         formatPermissionDenial('system', 'Subagent working directory does not match the session directory scope.'),
       );
     }
+    ensureChild();
     const wasTrackedBeforePermission = !child && Boolean(
       fields && this.translator.getToolCall(fields.toolCallId),
     );
