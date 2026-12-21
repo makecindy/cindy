@@ -4,8 +4,8 @@ import { useTranslation } from 'react-i18next';
 
 import { getRemoteSessionActivity, subscribeRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { getBucket, subscribe } from '../../store';
-import { hydrateSideChatState, type SideChatState } from './state';
+import { getSideChatLinks, subscribe } from '../../store';
+import type { SideChatState } from './state';
 
 function useSideChatsRunning(chats: readonly SideChatState[]): boolean {
   const readRunning = useCallback(() => chats.some(({ sessionId, deviceId }) => {
@@ -59,15 +59,12 @@ export function ParentSideChatRunningIndicator({ sessionId, deviceId }: {
   deviceId?: string | null;
 }) {
   const { t } = useTranslation();
-  const subscribeTabs = useCallback((onChange: () => void) => subscribe((changedId) => {
+  const subscribeLinks = useCallback((onChange: () => void) => subscribe((changedId) => {
     if (changedId === sessionId) onChange();
   }), [sessionId]);
-  const readTabs = useCallback(() => getBucket(sessionId).tabs, [sessionId]);
-  const tabs = useSyncExternalStore(subscribeTabs, readTabs, readTabs);
-  const chats = useMemo(() => tabs
-    .filter((tab) => tab.kind === 'side-chat')
-    .map((tab) => hydrateSideChatState(tab.state))
-    .filter((chat) => chat.deviceId === (deviceId ?? null)), [tabs, deviceId]);
+  const readLinks = useCallback(() => getSideChatLinks(sessionId), [sessionId]);
+  const links = useSyncExternalStore(subscribeLinks, readLinks, readLinks);
+  const chats = useMemo(() => links.filter((chat) => chat.deviceId === (deviceId ?? null)), [links, deviceId]);
   const running = useSideChatsRunning(chats);
   return running
     ? <RunningIcon label={`${t('chat.sideChat.title')} · ${t('ccAgent.sidebar.status.running')}`} />

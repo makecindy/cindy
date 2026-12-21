@@ -4,6 +4,7 @@ import { normalizePersistableFavicon } from '../../../shared/faviconPersistence'
 import { createIpcError } from '../../../shared/ipc-errors';
 import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getTabKind } from './registry';
 import { clearAllBrowserTabNavigations, clearBrowserTabNavigation } from './lib/browserTabNavigation';
 import { browserWebviewPool } from './lib/browserWebviewPool';
@@ -13,6 +14,7 @@ import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
+import { hydrateSideChatState, type SideChatState } from './plugins/side-chat/state';
 import type { TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
 import type { SidebarTabReturnSnapshot } from '../../../shared/sidebarTabWindow';
@@ -30,6 +32,8 @@ export type TabCloseInterceptor = () => Promise<boolean | void> | boolean | void
 
 const MAX_TABS_PER_SESSION = 20;
 const cache = new Map<string, TabBucket>();
+const sideChatLinks = new Map<string, { chats: readonly SideChatState[]; refreshRevision: number }>();
+const EMPTY_SIDE_CHAT_LINKS: readonly SideChatState[] = [];
 const inflight = new Map<string, Promise<void>>();
 const singletonInflight = new Map<string, Promise<TabState>>();
 const listeners = new Set<Listener>();
@@ -107,6 +111,12 @@ const EMPTY_BUCKET: TabBucket = { hydrated: false, tabs: [], activeTabId: null }
 function notify(sessionId: string): void {
   for (const l of listeners) l(sessionId);
 }
+
+subscribeDataOwnerGeneration(() => {
+  const sessionIds = [...sideChatLinks.keys()];
+  sideChatLinks.clear();
+  for (const sessionId of sessionIds) notify(sessionId);
+});
 
 function ipcApi() {
   return typeof window !== 'undefined' ? window.electronAPI?.localDb?.rightSidebarTabs : undefined;
@@ -295,11 +305,24 @@ export async function settleTabStateWrites(sessionId?: string, tabId?: string): 
   }
 }
 
+function updateSideChatLinks(sessionId: string, tabs: readonly { kind: string; state: unknown }[]): boolean {
+  const chats = tabs.filter((tab) => tab.kind === 'side-chat')
+    .map((tab) => hydrateSideChatState(tab.state))
+    .filter((chat) => chat.sessionId !== null);
+  const previous = getSideChatLinks(sessionId);
+  if (chats.length === previous.length && chats.every((chat, index) =>
+    chat.sessionId === previous[index].sessionId && chat.deviceId === previous[index].deviceId)) return false;
+  if (chats.length) sideChatLinks.set(sessionId, { chats, refreshRevision: 0 });
+  else sideChatLinks.delete(sessionId);
+  return true;
+}
+
 function setBucket(sessionId: string, next: Partial<TabBucket>): TabBucket {
   const current = cache.get(sessionId);
   const base: TabBucket = current ?? { hydrated: true, tabs: [], activeTabId: null };
   const merged: TabBucket = { ...base, ...next };
   cache.set(sessionId, merged);
+  if (next.tabs && next.tabs !== current?.tabs) updateSideChatLinks(sessionId, next.tabs);
   notify(sessionId);
   return merged;
 }
@@ -350,6 +373,10 @@ function sanitizeHydratedTabState(kind: string, raw: unknown): unknown {
 export function getBucket(sessionId: string | null | undefined): TabBucket {
   if (!sessionId) return EMPTY_BUCKET;
   return cache.get(sessionId) ?? EMPTY_BUCKET;
+}
+
+export function getSideChatLinks(sessionId: string): readonly SideChatState[] {
+  return sideChatLinks.get(sessionId)?.chats ?? EMPTY_SIDE_CHAT_LINKS;
 }
 
 export function getTabSnapshot(sessionId: string | null | undefined): RsbWindowTabSnapshot | null {
@@ -467,8 +494,10 @@ export async function refreshSessionFromDb(
 ): Promise<void> {
   const ipc = ipcApi();
   if (!ipc || !shouldPersist(sessionId)) return;
-  const before = cache.get(sessionId);
-  if (!before?.hydrated) return;
+  const hydrated = cache.get(sessionId)?.hydrated;
+  const detachedLinks = hydrated ? undefined : sideChatLinks.get(sessionId);
+  if (!hydrated && !detachedLinks) return;
+  const refreshRevision = detachedLinks ? ++detachedLinks.refreshRevision : 0;
   const generation = cacheGeneration;
   let result: RightSidebarTabsListResult;
   try {
@@ -479,6 +508,12 @@ export async function refreshSessionFromDb(
   }
   if (generation !== cacheGeneration) return;
   const current = cache.get(sessionId);
+  if (detachedLinks) {
+    if (current?.hydrated || sideChatLinks.get(sessionId) !== detachedLinks
+      || detachedLinks.refreshRevision !== refreshRevision || result.persistable === false) return;
+    if (updateSideChatLinks(sessionId, result.tabs)) notify(sessionId);
+    return;
+  }
   if (!current?.hydrated) return;
   if (result.persistable === false) {
     markMemoryOnlySession(sessionId);
@@ -563,7 +598,7 @@ function ensureTabsChangeSubscription(): void {
 }
 
 export function resetCachesForHostTransition(): void {
-  invalidateSessionCaches();
+  invalidateTabCaches(true);
   for (const [sessionId, bucket] of pendingHandoffBuckets) {
     pendingHandoffBuckets.delete(sessionId);
     setBucket(sessionId, bucket);
@@ -1052,14 +1087,22 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
   }
 }
 
-export function invalidateSessionCaches(): void {
+function invalidateTabCaches(keepSideChatLinks: boolean): void {
   clearAllBrowserTabNavigations();
-  const sessionIds = [...cache.keys()];
+  const sessionIds = new Set(cache.keys());
+  if (!keepSideChatLinks) {
+    for (const sessionId of sideChatLinks.keys()) sessionIds.add(sessionId);
+    sideChatLinks.clear();
+  }
   cacheGeneration += 1;
   cache.clear();
   inflight.clear();
   singletonInflight.clear();
   for (const sessionId of sessionIds) notify(sessionId);
+}
+
+export function invalidateSessionCaches(): void {
+  invalidateTabCaches(false);
 }
 
 export function subscribe(listener: Listener): () => void {

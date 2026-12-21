@@ -31,7 +31,10 @@ import { TabStrip } from '../TabBar';
 import { useTabCreationMenu } from '../lib/useTabCreationMenu';
 import '../plugins/side-chat';
 import { ParentSideChatRunningIndicator } from '../plugins/side-chat/SideChatRunningIndicator';
-import { importTabSnapshot, invalidateSessionCaches } from '../store';
+import {
+  ensureHydrated, getBucket, importTabSnapshot, invalidateSessionCaches,
+  refreshSessionFromDb, resetCachesForHostTransition,
+} from '../store';
 import type { TabState } from '../types';
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -283,6 +286,50 @@ it('hides the local side chat running hints while issue submission awaits confir
     cleanup();
     invalidateSessionCaches();
     makerChatStore.__teardownGlobalListeners();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps the parent task running hint when the whole right sidebar detaches', async () => {
+  const parentId = 'detached-side-chat-parent';
+  const sessionId = 'detached-side-chat-child';
+  const tab = { id: 'detached-side-chat-tab', kind: 'side-chat', state: { sessionId, deviceId: null } };
+  const label = 'chat.sideChat.title · ccAgent.sidebar.status.running';
+  const list = vi.fn().mockResolvedValue({ tabs: [tab], activeTabId: tab.id, persistable: true });
+  vi.stubGlobal('electronAPI', { localDb: { rightSidebarTabs: { list } } });
+  const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {
+    sessionId, isRunning, status: isRunning ? 'Working' : 'Done', tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+  });
+  try {
+    await ensureHydrated(parentId);
+    const view = render(<ParentSideChatRunningIndicator sessionId={parentId} />);
+    act(() => update(true));
+    expect(screen.getByRole('img', { name: label })).toBeTruthy();
+
+    act(() => resetCachesForHostTransition());
+    expect(getBucket(parentId).hydrated).toBe(false);
+    expect(screen.getByRole('img', { name: label })).toBeTruthy();
+    act(() => update(false));
+    expect(screen.queryByRole('img', { name: label })).toBeNull();
+    act(() => update(true));
+    view.unmount();
+    render(<ParentSideChatRunningIndicator sessionId={parentId} />);
+    expect(screen.getByRole('img', { name: label })).toBeTruthy();
+    expect(list).toHaveBeenCalledOnce();
+
+    let resolveEarlierList!: (result: { tabs: typeof tab[]; activeTabId: string }) => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { resolveEarlierList = resolve; }));
+    const earlierRefresh = refreshSessionFromDb(parentId);
+    list.mockResolvedValueOnce({ tabs: [], activeTabId: null, persistable: true });
+    await act(() => refreshSessionFromDb(parentId));
+    resolveEarlierList({ tabs: [tab], activeTabId: tab.id });
+    await act(() => earlierRefresh);
+    expect(getBucket(parentId).hydrated).toBe(false);
+    expect(screen.queryByRole('img', { name: label })).toBeNull();
+  } finally {
+    cleanup();
+    invalidateSessionCaches();
+    act(() => update(false));
     vi.unstubAllGlobals();
   }
 });
