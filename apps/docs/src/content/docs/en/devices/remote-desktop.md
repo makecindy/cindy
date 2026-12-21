@@ -42,7 +42,7 @@ sources:
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
 verified: 2026-12-21
-verifiedRevision: ca5dfe52f507564d9d5ab0ee14c3f246ae2b970b
+verifiedRevision: 819919763940f8618996afa6ad91758ecb920ecf
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -79,7 +79,7 @@ If the status is unclear, select **Check again**. When finished, select **Remove
 
 ## Paste text from Windows into a Mac
 
-Take control of the Mac desktop. On supported connections, plain text syncs automatically. Copy text on Windows, click a text field in the remote view, and press Ctrl+V once. When the Mac supports clipboard sync, you can also right-click the field and choose **Paste** after the text syncs.
+Take control of the Mac desktop and copy text on Windows. Connecting and copying locally leave the Mac clipboard unchanged. Click a text field in the remote view and press Ctrl+V once. On supported connections, Cindy writes the text to the Mac clipboard and pastes it once. You can then right-click a field on the Mac and choose **Paste** to use the same text again.
 
 If the connection lacks clipboard support, Ctrl+V can enter plain text directly. This leaves the Mac clipboard unchanged. If Cindy says the text is too large, copy and paste it in smaller sections. Update Cindy on both computers and reconnect to use the Mac’s Paste command.
 
