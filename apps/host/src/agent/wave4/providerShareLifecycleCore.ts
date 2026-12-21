@@ -3,6 +3,7 @@ import { createLogger } from '../../../../desktop/src/main/logger.js';
 import type {
   OwnedShareGuestAccessCheck, OwnedShareMemberRef,
 } from '../../../../desktop/src/main/device-link/providerShareOwnedSnapshotCore.js';
+import type { ProviderShareMemberCommit } from '../../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import type { ProviderShareUsageStore } from '../../../../desktop/src/main/device-link/providerShareUsageStore.js';
 import { createShareMembership, matchesShareMember, type ShareMemberEffects, type ScopedShareSnapshotEvents } from './providerShareMembershipCore.js';
 
@@ -11,6 +12,7 @@ const log = createLogger('provider-share:lifecycle');
 type Unsubscribe = () => void;
 type Check = () => void;
 type Member = OwnedShareMemberRef & { joinedAt: string; providerId: string; status: string };
+type MemberStatus = 'active' | 'paused' | 'removed';
 
 export interface ShareLifecycleSources {
   effects: ShareMemberEffects;
@@ -34,7 +36,24 @@ interface Snapshot {
   guestAccess(controller: string): OwnedShareGuestAccessCheck;
   onChanged(listener: () => void): Unsubscribe;
   revision(): number;
+  markActive(): void;
+  applyLinkRevocation(linkId: string): void;
+  applyRequestDecision(requestId: string): void;
+  applyMemberChange(memberId: string, status: MemberStatus, proof?: ProviderShareMemberCommit): void;
+  captureMemberCommit?(memberId: string): (status: MemberStatus) => ProviderShareMemberCommit;
   stop(): void;
+}
+
+export interface ShareOwnerHandle {
+  running(): boolean;
+  refresh(reason: string): Promise<void>;
+  complete(): readonly ProviderShareOwned[] | null;
+  captureMemberWrite(memberId: string, providerId: string): () => void;
+  captureMemberCommit(memberId: string): (status: MemberStatus) => ProviderShareMemberCommit;
+  markActive(): void;
+  applyLinkRevocation(linkId: string): void;
+  applyRequestDecision(requestId: string): void;
+  applyMemberChange(memberId: string, status: MemberStatus, proof?: ProviderShareMemberCommit): void;
 }
 
 interface Runtime {
@@ -43,6 +62,7 @@ interface Runtime {
   membership: ReturnType<typeof createShareMembership>;
   detach: Unsubscribe;
   controller: AbortController;
+  owner?: ShareOwnerHandle;
 }
 
 export interface ShareLifecycleHooks {
@@ -272,30 +292,52 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
     return { access: result.access, assertCurrent };
   }
 
+  function captureMemberWrite(memberId: string, providerId: string) {
+    const runtime = live;
+    const epoch = revision;
+    const share = readable()?.complete()?.find(row => row.providerId === providerId && row.members.some(m => m.memberId === memberId));
+    const original = share?.members.find(m => m.memberId === memberId);
+    if (!runtime || !share || !original) throw new Error('Share member unavailable');
+    const check = () => {
+      const row = readable()?.complete()?.find(item => item.shareId === share.shareId);
+      const member = row?.members.find(m => m.memberId === memberId);
+      if (live !== runtime || revision !== epoch || !row || row.providerId !== providerId || row.hostDeviceId !== share.hostDeviceId ||
+          member?.joinedAt !== original.joinedAt || runtime.snapshot.memberBlocked(share.shareId, memberId) ||
+          !runtime.membership.events.memberReady({
+            shareId: share.shareId, memberId, joinedAt: original.joinedAt,
+          })) throw new Error('Share membership expired');
+    };
+    check();
+    return check;
+  }
+
+  function owner(): ShareOwnerHandle | null {
+    const rt = live;
+    if (!running || !rt?.current()) return null;
+    const bound = () => (live === rt && rt.current() ? rt.snapshot : undefined);
+    const unbound = () => () => ({ isCurrent: () => false, allowsResume: () => false });
+    return rt.owner ??= {
+      running: () => running && live === rt && rt.current(),
+      refresh: reason => refresh(reason),
+      complete: () => (live === rt && rt.current() && rt.membership.ready() ? structuredClone(rt.snapshot.complete()) : null),
+      captureMemberWrite(memberId, providerId) {
+        if (live !== rt) throw new Error('Share member unavailable');
+        return captureMemberWrite(memberId, providerId);
+      },
+      captureMemberCommit: memberId => bound()?.captureMemberCommit?.(memberId) ?? unbound(),
+      markActive: () => bound()?.markActive(),
+      applyLinkRevocation: linkId => bound()?.applyLinkRevocation(linkId),
+      applyRequestDecision: requestId => bound()?.applyRequestDecision(requestId),
+      applyMemberChange: (memberId, status, proof) => bound()?.applyMemberChange(memberId, status, proof),
+    };
+  }
+
   return {
-    start, stop, refresh, guestAccess, captureGuest,
+    start, stop, refresh, guestAccess, captureGuest, owner, captureMemberWrite,
     memberExists(providerId: string, memberId: string) {
       const snapshot = readable();
       return !!snapshot?.complete()?.some(row => row.providerId === providerId && !snapshot.memberBlocked(row.shareId, memberId)
         && row.members.some(m => m.memberId === memberId));
-    },
-    captureMemberWrite(memberId: string, providerId: string) {
-      const runtime = live;
-      const epoch = revision;
-      const share = readable()?.complete()?.find(row => row.providerId === providerId && row.members.some(m => m.memberId === memberId));
-      const original = share?.members.find(m => m.memberId === memberId);
-      if (!runtime || !share || !original) throw new Error('Share member unavailable');
-      const check = () => {
-        const row = readable()?.complete()?.find(item => item.shareId === share.shareId);
-        const member = row?.members.find(m => m.memberId === memberId);
-        if (live !== runtime || revision !== epoch || !row || row.providerId !== providerId || row.hostDeviceId !== share.hostDeviceId ||
-            member?.joinedAt !== original.joinedAt || runtime.snapshot.memberBlocked(share.shareId, memberId) ||
-            !runtime.membership.events.memberReady({
-              shareId: share.shareId, memberId, joinedAt: original.joinedAt,
-            })) throw new Error('Share membership expired');
-      };
-      check();
-      return check;
     },
     loaded: () => structuredClone(readable()?.loaded() ?? null),
     complete: () => structuredClone(readable()?.complete() ?? null),
