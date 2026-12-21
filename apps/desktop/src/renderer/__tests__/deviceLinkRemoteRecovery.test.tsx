@@ -39,7 +39,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
@@ -604,6 +604,39 @@ describe('multi-device recovery lifecycle', () => {
     expect(remoteProjectsStore.hasDevice('slow')).toBe(true);
     expect(remoteProjectsStore.hasDevice('healthy')).toBe(true);
   });
+  it('applies remote run bindings and settlements ahead of a late schedule snapshot', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const snapshot = deferred<unknown>();
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel !== 'maker:schedule:list-sidebar-index-runs') return [];
+      return peer === 'healthy' ? snapshot.promise : { runs: [] };
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    const rows = renderHook(() => useRemoteRunningScheduleRows());
+    await settle();
+    const push = (type: string, runId: string) => act(() => listeners.onRemotePush({
+      deviceId: 'healthy', channel: 'maker:schedule:event',
+      payload: { type, scheduleId: 'job', runId, sessionId: 'task' },
+    }));
+    push('session-bound', 'first');
+    expect([...rows.result.current]).toEqual(['healthy:task']);
+    push('completed', 'first');
+    expect(rows.result.current.size).toBe(0);
+    push('session-bound', 'second');
+    snapshot.resolve({ runs: [], inflightPolicies: [
+      { runId: 'first', sessionId: 'task', silenced: true },
+      { runId: 'third', sessionId: 'restored', silenced: true },
+    ] });
+    await settle();
+    expect(rows.result.current).toEqual(new Set(['healthy:task', 'healthy:restored']));
+    push('failed', 'second');
+    expect([...rows.result.current]).toEqual(['healthy:restored']);
+    act(() => remoteProjectsStore.markDeviceDisconnected('healthy'));
+    push('session-bound', 'late');
+    expect(rows.result.current.size).toBe(0);
+  });
+
   it('coalesces a remote schedule event burst into one index read after a quiet period', async () => {
     setDataOwnerGeneration('test-owner', 1);
     onTestFinished(() => setDataOwnerGeneration(null));

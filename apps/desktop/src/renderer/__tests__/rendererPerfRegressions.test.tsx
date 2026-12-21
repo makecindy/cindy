@@ -13,6 +13,7 @@ import {
   buildMessageStreamRenderProjection,
   buildRenderItems,
   collectTaskImageGallery,
+  type TaskImageGalleryCache,
   type RenderItem,
 } from '../components/chat/MessageStream';
 import type { ChatMessage } from '../lib/makerChatStore';
@@ -231,5 +232,61 @@ describe('renderer performance regressions', () => {
     expect(galleryCache.size).toBe(180);
     expect(galleryCache.has('img-0')).toBe(false);
     expect(galleryCache.has('img-100')).toBe(true);
+  });
+
+  it('reuses unchanged task gallery rows when a long conversation receives a new tail item', () => {
+    const cache: TaskImageGalleryCache = { context: {}, entries: new Map() };
+    const replyOptions = {
+      cache: new Map(),
+      resolveInWorkspace: false,
+      workingDir: '/repo',
+      allowPrivilegedLinks: false,
+      remoteMediaOrigin: undefined,
+      ownershipPending: false,
+    };
+    const structuredImages = vi.fn((item: RenderItem) =>
+      item.type === 'message' && item.message.role === 'user'
+        ? [{ src: `cindy-media://blobs/${item.message.clientId}.png` }]
+        : [],
+    );
+    const initialItems: RenderItem[] = Array.from({ length: 2700 }, (_, index) => ({
+      type: 'message',
+      key: `message-${index}`,
+      message: {
+        clientId: `message-${index}`,
+        role: 'user',
+        content: `image ${index}`,
+      },
+    }));
+
+    collectTaskImageGallery(initialItems, structuredImages, replyOptions, undefined, cache);
+    const initialCalls = structuredImages.mock.calls.length;
+
+    const tail = {
+      type: 'message' as const,
+      key: 'message-2700',
+      message: { clientId: 'message-2700', role: 'user' as const, content: 'image 2700' },
+    };
+    collectTaskImageGallery(
+      [...initialItems, tail],
+      structuredImages,
+      replyOptions,
+      undefined,
+      cache,
+    );
+
+    expect(initialCalls).toBe(2700);
+    expect(structuredImages).toHaveBeenCalledTimes(2701);
+
+    const newContext = {};
+    collectTaskImageGallery(
+      [...initialItems, tail],
+      structuredImages,
+      replyOptions,
+      undefined,
+      cache,
+      newContext,
+    );
+    expect(structuredImages).toHaveBeenCalledTimes(5402);
   });
 });

@@ -524,15 +524,31 @@ describe('right-sidebar-window IPC', () => {
       type: 'open-web-browser', sessionId: 's1', url: 'http://127.0.0.1:5555/relay/',
       pluginPreview: { instanceId: 'preview', ownerStamp, remoteCard: 'relay' },
     };
-    const send = (pluginPreview: typeof command.pluginPreview) =>
+    const send = (pluginPreview: Record<string, unknown>) =>
       handler({ sender: mainWebContents }, { command: { ...command, pluginPreview }, allowOpen: true });
 
     await expect(send(command.pluginPreview)).resolves.toBe('routed');
     await expect(send({ ...command.pluginPreview, remoteCard: 'unknown' })).rejects.toThrow(/Invalid plugin preview context/);
+    await expect(send({ ...command.pluginPreview, slot: 'bad slot!' })).rejects.toThrow(/Invalid plugin preview context/);
+    await expect(send({ ...command.pluginPreview, reload: 'yes' })).rejects.toThrow(/Invalid plugin preview context/);
     await expect(send({ ...command.pluginPreview, ownerStamp: {
       ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1,
     } })).resolves.toBe('stale-context');
     expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true, userInitiated: false });
+  });
+
+  it('forwards validated slot and reload flags in pluginPreview to detached sidebar window', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const command = {
+      type: 'open-web-browser',
+      sessionId: 's1',
+      url: 'http://localhost:8792/_studio/?view=single',
+      pluginPreview: { instanceId: '_root__taptap-play', ownerStamp, reuseExisting: true as const, slot: 'studio', reload: true as const },
+    };
+    await expect(handler({ sender: mainWebContents }, { command, allowOpen: true })).resolves.toBe('routed');
+    expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true, userInitiated: false });
   });
 
   it('routes ACP child focus once and drops the same request while switching accounts', async () => {

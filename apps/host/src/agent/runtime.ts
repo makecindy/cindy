@@ -1139,5 +1139,6 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,
     listBotCreationCapabilities: options.companion?.listCreationCapabilities,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
+    ensureSharedGlobalSkills: () => options.sharedGlobalSkills?.ensureSharedGlobalSkills() ?? Promise.resolve(),
     agents: Object.keys(agents) as AgentKind[] };
 }
