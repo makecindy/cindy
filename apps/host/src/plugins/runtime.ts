@@ -140,6 +140,7 @@ import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
+import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
 
@@ -783,6 +784,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
     sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    hostRequests: {
+      media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
+      machineStatus: () => readLocalMachineStatusCore({ readRunningTasks: () => null }),
+      warn: (message, meta) => log.warn(message, meta),
+    },
   });
   const changeChecks = createHostPluginChangeChecks({
     owner: () => {

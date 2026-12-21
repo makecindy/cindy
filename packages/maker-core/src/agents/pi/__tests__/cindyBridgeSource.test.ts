@@ -3629,6 +3629,61 @@ it('intercepts a double-wrapped envelope and an entry-tool name before they reac
   });
 });
 
+it('rejects misplaced args2 before approval only for helper send_to_session', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const requests: Array<{ method: string; params: unknown }> = [];
+  const client = { request: async (method: string, params: unknown) => {
+    requests.push({ method, params });
+    return { content: [{ type: 'text', text: 'ok' }] };
+  } };
+  const gateway = new context.Gateway();
+  gateway.add('cindy_helper', client, [
+    { name: 'list_tools', inputSchema: { type: 'object' } },
+    { name: 'call_tool', inputSchema: { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object' } }, required: ['name'] } },
+  ]);
+  gateway.register({ registerTool: () => undefined });
+  await gateway.listResult({ server: 'cindy_helper', tool: 'call_tool' });
+  const malformed = {
+    server: 'cindy_helper',
+    tool: 'call_tool',
+    args: { name: 'send_to_session', args2: { target_session_id: 'session-a', message: 'finished' } },
+  };
+  expect(gateway.resolveHookedCall('cindy_mcp_call_tool', malformed)).toBeNull();
+  await expect(gateway.executeCall(malformed)).rejects.toThrow(/send_to_session.*args2.*args[.]args/);
+  expect(requests).toHaveLength(0);
+
+  const valid = { name: 'send_to_session', args: malformed.args.args2 };
+  for (const args of [valid, { ...valid, args2: { message: 'ignored' } }, { name: 'another_tool', args2: {} }]) {
+    await gateway.executeCall({ ...malformed, args });
+    expect(requests.at(-1)?.params).toEqual({ name: 'call_tool', arguments: args });
+  }
+
+  for (const server of ['acme_tools', 'cindy_helper']) {
+    gateway.add(server, client, [{
+      name: 'call_tool',
+      inputSchema: {
+        type: 'object', required: ['name', 'args2'],
+        properties: { name: { type: 'string' }, args: { type: 'object' }, args2: { type: 'object' } },
+      },
+    }]);
+    await gateway.listResult({ server, tool: 'call_tool' });
+    await gateway.executeCall({ ...malformed, server });
+    expect(requests.at(-1)?.params).toEqual({ name: 'call_tool', arguments: malformed.args });
+  }
+  expect(requests).toHaveLength(5);
+});
+
 it('passes through inner tools that legitimately declare an args parameter, repeatedly', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const compiled = ts.transpileModule(

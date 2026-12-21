@@ -5862,8 +5862,8 @@ function initHostUsageRuntime(ownerScope: string): void {
           }
         },
         readCache: (userId) => readPeerUsageCacheFile(peerUsageCacheFilePath(profileDir, userId)),
-        writeCache: (userId, contents) => {
-          if (inputQueue.isHeldForDesktop()) return Promise.resolve();
+        writeCache: async (userId, contents) => {
+          if (inputQueue.isHeldForDesktop()) return false;
           return writePeerUsageCacheFile(peerUsageCacheFilePath(profileDir, userId), contents);
         },
         now: () => Date.now(),
