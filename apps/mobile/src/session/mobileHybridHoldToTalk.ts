@@ -3,6 +3,8 @@ import { getLocales } from 'expo-localization';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import type { DictationRefinementContext, RetainedFailedVoiceAudio } from '@cindy/voice-input-core';
 import type { ApiFetchOptions } from '@/api/client';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { i18n } from '@/i18n';
 import {
   CINDY_MANAGED_REFINER_PROVIDER,
@@ -238,7 +240,13 @@ export function createMobileHybridHoldToTalkDriver(
         if (readInteractionSound) {
           void readInteractionSound(deviceId).then(
             (enabled) => { endCueEnabled = enabled ?? defaultEndCue; },
-            () => { endCueEnabled = defaultEndCue; },
+            (error) => {
+              const errorCode = classifySyncErrorCode(error);
+              mobileDebugLog(errorCode === 'SYNC_ABORTED' ? 'debug' : 'warn', 'voice', 'end cue settings read failed', {
+                stage: 'get-settings', errorCode,
+              });
+              endCueEnabled = defaultEndCue;
+            },
           );
         }
         const voiceContext = prewarmedVoice

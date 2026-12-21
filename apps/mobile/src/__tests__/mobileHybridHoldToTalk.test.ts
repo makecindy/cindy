@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
 import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
 import { playMobileVoiceInputEndCue } from '@/session/mobileVoiceCue';
@@ -39,6 +40,13 @@ function createDriver(getDeviceId = () => 'host') {
     refreshAccessToken: async () => null,
     apiFetch: async () => { throw new Error('Unexpected network request'); },
   });
+}
+
+function captureCueDiagnostics() {
+  const log = vi.fn();
+  setMobileDebugSink(log);
+  onTestFinished(() => setMobileDebugSink(undefined));
+  return log;
 }
 
 async function stopSilentInput(
@@ -85,13 +93,31 @@ describe('mobile hybrid hold to talk', () => {
     expect(readSound.mock.calls).toEqual([['quiet'], ['audible'], ['quiet']]);
   });
 
-  it('keeps the credential default on a missing flag, failed read or ordinary hold', async () => {
+  it('keeps the credential default on a missing flag or ordinary hold without reporting a failure', async () => {
     const play = vi.mocked(playMobileVoiceInputEndCue).mockClear();
     const driver = createDriver();
+    const log = captureCueDiagnostics();
     await stopSilentInput(driver, async () => undefined);
-    await stopSilentInput(driver, async () => { throw new Error('offline'); });
     await stopSilentInput(driver);
-    expect(play).toHaveBeenCalledTimes(3);
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['DEVICE_OFFLINE', 'warn', 'SYNC_DEVICE_OFFLINE'],
+    ['NOT_CONNECTED', 'warn', 'SYNC_NOT_CONNECTED'],
+    ['PRIVATE_REMOTE_CODE', 'warn', 'SYNC_FAILED'],
+    ['ABORT_ERR', 'debug', 'SYNC_ABORTED'],
+  ])('keeps the cue default and reports only a controlled code for %s', async (code, level, errorCode) => {
+    const play = vi.mocked(playMobileVoiceInputEndCue).mockClear();
+    const log = captureCueDiagnostics();
+    await stopSilentInput(createDriver(), async () => {
+      throw Object.assign(new Error('private response'), { code });
+    });
+    expect(play).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledExactlyOnceWith(level, 'voice', [
+      'end cue settings read failed', { stage: 'get-settings', errorCode },
+    ]);
   });
 
   it('does not block capture or play a delayed cue when the read outlives the tap', async () => {
