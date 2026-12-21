@@ -1,0 +1,54 @@
+import { useRef } from 'react';
+import type { MobileMessageRenderItem } from './messageRenderModel';
+
+export const COMPANION_FIRST_UNREAD_CONTEXT_PX = 64;
+export const COMPANION_UNREAD_SETTLE_FRAMES = 90;
+
+let companionEntryVisits = 0;
+
+export interface CompanionEntry {
+  visit: string;
+  readAt?: number;
+}
+
+export function companionReplyTime(item: MobileMessageRenderItem): number | undefined {
+  if (item.type !== 'message' || item.message.kind !== 'assistant') return undefined;
+  const stamp = new Date(item.message.createdAt).getTime();
+  return Number.isFinite(stamp) ? stamp : undefined;
+}
+
+export function findFirstUnreadCompanionReplyIndex(
+  items: readonly MobileMessageRenderItem[],
+  readAt: number | undefined,
+): number {
+  if (readAt === undefined || !Number.isFinite(readAt)) return -1;
+  return items.findIndex((item) => (companionReplyTime(item) ?? Number.NEGATIVE_INFINITY) > readAt);
+}
+
+function knownReadAt(value: number | null | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function useCompanionEntry(
+  visitScope: string,
+  enabled: boolean,
+  hostReadAt: number | null | undefined,
+  localReadAt: number | null | undefined,
+): CompanionEntry | undefined {
+  const host = knownReadAt(hostReadAt);
+  const local = knownReadAt(localReadAt);
+  const readAt = host === undefined ? local : local === undefined ? host : Math.max(host, local);
+  const visitRef = useRef<{ scope: string; entry: CompanionEntry } | null>(null);
+  if (!enabled) return undefined;
+  const current = visitRef.current;
+  if (!current || current.scope !== visitScope) {
+    companionEntryVisits += 1;
+    visitRef.current = {
+      scope: visitScope,
+      entry: { visit: `${visitScope}:${companionEntryVisits}`, ...(readAt !== undefined ? { readAt } : {}) },
+    };
+  } else if (current.entry.readAt === undefined && readAt !== undefined) {
+    visitRef.current = { scope: visitScope, entry: { visit: current.entry.visit, readAt } };
+  }
+  return visitRef.current!.entry;
+}

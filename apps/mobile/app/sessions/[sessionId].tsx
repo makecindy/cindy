@@ -82,6 +82,8 @@ import {
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
+import { useCompanionEntry } from '@/session/companionEntryPosition';
+import { peekRemoteResourceReadAt } from '@/device-link/remoteResourceCache';
 import { MakerMemoryEntrySheet, type MobileMemoryEntryTarget } from '@/session/MakerMemoryEntrySheet';
 import { CompanionHeader } from '@/session/CompanionHeader';
 import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained } from '@/session/CloudHomeUnreachableNotice';
@@ -2638,6 +2640,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
     companionResource?.ref.kind === 'bot' ? { source: 'bot' } : currentSession,
     false,
+  );
+  const companionReadable = companionChat && companionResource?.ref.kind === 'bot'
+    && !companionEntry.readOnly && !companionEntry.threadRootSessionId && !companionEntry.threadRootClientId;
+  const companionHistoryEntry = useCompanionEntry(
+    JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
+    companionChat,
+    companionReadable ? companionResource.display.lastReadAt : undefined,
+    companionReadable ? peekRemoteResourceReadAt(auth.user?.id ?? '', deviceId, companionResource.ref.id) : undefined,
   );
   const lastAckKeyRef = useRef<string | null>(null);
   const permanentReadFailureRef = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
@@ -14471,7 +14481,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings}
                     onOpenMemoryEntry={deviceId && !isSharedTaskPeer(deviceId) ? openMemoryEntry : undefined}
-                    onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined} companionWorkingLabel={companionWorkGroupLabel}
+                    onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined}
+                    companionEntry={companionHistoryEntry} companionWorkingLabel={companionWorkGroupLabel}
                     companionAttentionLabel={activePendingKind ? (companionWorkGroupLabel ?? undefined)
                               : undefined}
                     companionAvatar={companionReplyAvatar}
