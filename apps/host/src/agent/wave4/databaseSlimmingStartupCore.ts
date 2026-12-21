@@ -621,6 +621,7 @@ export interface HostDbSlimmingStartupOptions {
   authoritySignal?: AbortSignal;
   onJobLifecycle?: (jobId: string | null) => void;
   onStageChange?: (stage: HostDbSlimmingStartupStage | null) => void;
+  stageAllowsCancel?: () => boolean;
   beforeDiscardCancelled?: (request: DbSlimmingRequestRecord) => void;
   beforeCommit?: (request: DbSlimmingRequestRecord) => void;
 }
@@ -742,7 +743,7 @@ export async function runHostPendingDbSlimmingAtStartup(
   };
   const cancellableAtStart =
     initialStage === 'fresh' && canCancelDbSlimmingMaintenance(options.dbFilePath, request);
-  const progressJob = beginDbSlimmingStartupProgress(request, now, cancellableAtStart);
+  const progressJob = beginDbSlimmingStartupProgress(request, now, cancellableAtStart, options.stageAllowsCancel);
   options.onJobLifecycle?.(request.id);
   options.onStageChange?.(initialStage);
   try {
@@ -877,6 +878,11 @@ export function createHostDbSlimmingStartupController(
 
   const targetOf = (jobId: string | null): HostDbSlimmingStartupTarget =>
     Object.freeze({ processInstance, generation, ownerId, jobId });
+  const stageAllowsCancel = (): boolean =>
+    !retired &&
+    activeStage !== 'non-cancellable-commit' &&
+    activeStage !== 'post-commit-finalize' &&
+    activeStage !== 'crash-recovery';
 
   return {
     get processInstance() {
@@ -921,13 +927,7 @@ export function createHostDbSlimmingStartupController(
             throwIpcError('PRECONDITION_FAILED', 'Database startup job changed');
           }
           beforeCommit();
-          if (
-            activeStage === 'non-cancellable-commit' ||
-            activeStage === 'post-commit-finalize' ||
-            activeStage === 'crash-recovery'
-          ) {
-            return false;
-          }
+          if (!stageAllowsCancel()) return false;
           return cancelDbSlimmingStartupProgress(ownerId);
         },
       };
@@ -972,6 +972,7 @@ export function createHostDbSlimmingStartupController(
         onStageChange: (stage) => {
           activeStage = stage;
         },
+        stageAllowsCancel,
       });
     },
     retire() {

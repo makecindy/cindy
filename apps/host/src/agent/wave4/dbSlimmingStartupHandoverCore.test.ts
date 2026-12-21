@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { HOST_DB_SLIMMING_STARTUP_PROGRESS as cleanupRoute } from '@cindy/maker-shared/host-channel-contract';
+import { beginDbSlimmingStartupProgress } from '../../../../desktop/src/main/localDb/dbSlimmingStartupState.js';
+import {
+  cancelHostDbSlimmingStartup,
+  observeHostDbSlimmingStartup,
+  type DbSlimmingStartupFrame,
+  type DbSlimmingStartupScope,
+} from '../../../../desktop/src/main/localDb/hostDbSlimmingStartupCore.js';
 import { createDbMaintenanceCommands } from '../../../../desktop/src/main/localDb/ipc/maintenance.js';
 import {
   dbSlimmingRequestPath,
@@ -18,7 +28,9 @@ import type { WorkspaceMaintenanceCheck } from '../../../../desktop/src/main/wor
 import type { BoundReceipt } from '../../maintenance-launch.js';
 import type { MaintenanceGeneration } from '../../maintenance-exit-proof.js';
 import type { MaintenanceTarget } from '../../maintenance-restart.js';
+import { createMigrationProgress } from '../../assembly/migration-progress.js';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
+import { createHostServer } from '../../server.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { turnChangeSetSessionDirectory } from '../../../../desktop/src/main/turn-change-set/storagePaths.js';
 import {
@@ -664,4 +676,268 @@ test('a target list that contradicts the schedule when the worker asks to commit
   assert.notEqual(readDbSlimmingResult(f.profile)?.status, 'completed');
   assert.equal(fs.existsSync(recentChanges), true);
   assert.equal(await plainMessageCount(f), 7);
+});
+
+const CLEANUP_HOST = { token: 'cleanup-token', instanceId: 'host-cleanup' } as const;
+
+async function preReadyHost(t: ReturnType<typeof lifoCleanup>, isOwnerReady: () => boolean) {
+  const projection = createMigrationProgress();
+  let settled = false;
+  const server = createHostServer({
+    service: {},
+    token: CLEANUP_HOST.token,
+    instanceId: CLEANUP_HOST.instanceId,
+    migrationProgress: projection,
+    isStartupSettled: () => settled,
+    isOwnerReady,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    projection.finish();
+    server.closeAllConnections();
+    server.close();
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    projection,
+    baseUrl,
+    config: { baseUrl, ...CLEANUP_HOST },
+    settle: () => {
+      settled = true;
+    },
+  };
+}
+
+const trustedHeaders: Record<string, string> = {
+  authorization: `Bearer ${CLEANUP_HOST.token}`,
+  'x-cindy-host-instance': CLEANUP_HOST.instanceId,
+};
+
+async function ownerIpcStatus(baseUrl: string, channel: string) {
+  const response = await fetch(`${baseUrl}/api/ipc/${encodeURIComponent(channel)}`, {
+    method: 'POST',
+    headers: { ...trustedHeaders, 'content-type': 'application/json' },
+    body: JSON.stringify({ args: [] }),
+  });
+  await response.arrayBuffer();
+  return response.status;
+}
+
+async function bindCleanupChannel(baseUrl: string, headers: Record<string, string>) {
+  const challenge = randomUUID();
+  const response = await fetch(baseUrl + cleanupRoute.bind, {
+    method: 'POST',
+    headers: { ...headers, [cleanupRoute.challenge]: challenge },
+  });
+  const body = response.status === 200 ? (await response.json()) as { handle: string } : (await response.arrayBuffer(), null);
+  return { status: response.status, handle: body?.handle ?? 'missing', challenge };
+}
+
+async function postCleanupCancel(
+  baseUrl: string,
+  headers: Record<string, string>,
+  binding: { handle: string; challenge: string },
+  body: unknown,
+) {
+  const response = await fetch(baseUrl + cleanupRoute.cancel, {
+    method: 'POST',
+    headers: {
+      ...headers,
+      'content-type': 'application/json',
+      [cleanupRoute.challenge]: binding.challenge,
+      [cleanupRoute.header]: binding.handle,
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) as unknown : null };
+}
+
+function heldRequest(ownerId: string): DbSlimmingRequestRecord {
+  const now = Date.now();
+  return {
+    version: 1,
+    id: randomUUID(),
+    ownerId,
+    createdAt: now,
+    scannedAt: now,
+    archivedBeforeMs: now - 30 * 24 * 60 * 60 * 1000,
+    archiveAgeMonths: 1,
+    includeActiveTasks: false,
+    deletedTaskCount: 0,
+    archivedTaskCount: 1,
+    messageCount: 4,
+    beforeBytes: 1_000_000,
+    backupEnabled: false,
+    phase: 'scheduled',
+  };
+}
+
+test('while the owner is not ready, the original window cancels the running startup cleanup through the pre-ready channel and the original database opens', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-pre-ready-wire');
+  const { request, record } = schedule(f);
+  const handover = successor(f.ownerId, record);
+  const live = { dataOwnerId: f.ownerId, ownerGeneration: 3 };
+  let ready = false;
+  const host = await preReadyHost(t, () => ready);
+  const matches = (scope: DbSlimmingStartupScope, instanceId: string) =>
+    scope.owner === f.ownerId && scope.realm === 'global' && scope.generation === 3 && instanceId === CLEANUP_HOST.instanceId;
+  const commitHold = Promise.withResolvers<void>();
+  t.after(() => commitHold.resolve());
+  const startup = createDbMaintenanceStartup({
+    handover: () => handover,
+    readOwnerStamp: () => live,
+    runMaintenance: (options) =>
+      runHostDbSlimmingInWorker({
+        ...options,
+        onCommitReady: async () => {
+          await commitHold.promise;
+          await options.onCommitReady?.();
+        },
+      }),
+  });
+  t.after(() => startup.dispose());
+
+  let databaseOpened = false;
+  const frames: DbSlimmingStartupFrame[] = [];
+  let cancelling: Promise<{ gated: number[]; outcome: string; jobId: string; openedAtCancel: boolean; readyAtCancel: boolean }> | undefined;
+  const observerAbort = new AbortController();
+  t.after(() => observerAbort.abort());
+  const observing = observeHostDbSlimmingStartup(host.config, observerAbort.signal, matches, (frame) => {
+    frames.push(frame);
+    const shown = frame.progress;
+    if (cancelling || !shown?.cancellable) return;
+    cancelling = (async () => {
+      const gated = [
+        await ownerIpcStatus(host.baseUrl, 'local-db:maintenance:cancel-startup'),
+        await ownerIpcStatus(host.baseUrl, 'local-db:maintenance:startup-progress'),
+      ];
+      const outcome = await cancelHostDbSlimmingStartup(host.config, AbortSignal.timeout(10_000), matches, shown.requestId);
+      return { gated, outcome, jobId: shown.requestId, openedAtCancel: databaseOpened, readyAtCancel: ready };
+    })().finally(() => commitHold.resolve());
+  });
+  void observing.catch(() => undefined).finally(() => commitHold.resolve());
+
+  const opened = await host.projection.open(
+    { owner: f.ownerId, realm: 'global', generation: 3, userDataDir: f.profile },
+    () => true,
+    async () => {
+      const db = await openOwnerDatabase({
+        userDataDir: f.profile,
+        ownerId: f.ownerId,
+        isPackaged: false,
+        drizzleDir: layout.drizzleDir,
+        sqliteVecExtPath: layout.sqliteVecPath,
+        ...startup.openDatabasePorts(f.ownerId),
+      });
+      databaseOpened = true;
+      return db;
+    },
+  );
+  const messages = (opened.db.prepare('SELECT COUNT(*) AS c FROM messages').get() as { c: number }).c;
+  opened.db.close();
+  ready = true;
+  host.settle();
+  host.projection.finish();
+  await observing;
+
+  assert.deepEqual(await cancelling, {
+    gated: [409, 409],
+    outcome: 'cancelled',
+    jobId: request.id,
+    openedAtCancel: false,
+    readyAtCancel: false,
+  });
+  assert.equal(messages, 5);
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  assert.equal(readDbSlimmingResult(f.profile), null);
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), {
+    state: 'terminal',
+    terminal: 'cancelled',
+    backupRemaining: false,
+  });
+  assert.equal(startup.current(f.ownerId)?.jobId, null);
+  assert.ok(frames.some((frame) => frame.progress?.requestId === request.id && frame.progress.phase === 'cancelling' && !frame.progress.cancellable));
+  assert.equal(frames.at(-1)?.done, true);
+  assert.equal(host.projection.dbSlimmingBindingCount, 0);
+  assert.equal(await cancelHostDbSlimmingStartup(host.config, AbortSignal.timeout(5_000), () => true, request.id), 'not-running');
+});
+
+test('the pre-ready cleanup cancel refuses unauthenticated callers, another owner, a different job and an idle startup without touching the running job', async (context) => {
+  const t = lifoCleanup(context);
+  const host = await preReadyHost(t, () => false);
+  const stopped = Promise.withResolvers<void>();
+  t.after(() => stopped.resolve());
+  const opening = host.projection.open({ owner: 'owner-a', realm: 'global', generation: 4 }, () => true, () => stopped.promise);
+  const bound = await bindCleanupChannel(host.baseUrl, trustedHeaders);
+  assert.equal(bound.status, 200);
+  const cancel = (body: unknown, headers = trustedHeaders, binding = bound) =>
+    postCleanupCancel(host.baseUrl, headers, binding, body).then((reply) => reply.status);
+
+  const idle = await cancel({ jobId: randomUUID(), owner: 'owner-a', generation: 4 });
+
+  const foreignRequest = heldRequest('owner-b');
+  const foreign = beginDbSlimmingStartupProgress(foreignRequest, Date.now, true);
+  const otherOwnersJob = await cancel({ jobId: foreignRequest.id, owner: 'owner-a', generation: 4 });
+  const foreignUntouched = !foreign.signal.aborted;
+  foreign.finish();
+
+  const committingRequest = heldRequest('owner-a');
+  const committing = beginDbSlimmingStartupProgress(committingRequest, Date.now, true, () => false);
+  const pastCommit = await postCleanupCancel(host.baseUrl, trustedHeaders, bound, { jobId: committingRequest.id, owner: 'owner-a', generation: 4 });
+  const commitUntouched = !committing.signal.aborted;
+  committing.finish();
+
+  const ownRequest = heldRequest('owner-a');
+  const job = beginDbSlimmingStartupProgress(ownRequest, Date.now, true);
+  t.after(() => job.finish());
+  const ownBody = { jobId: ownRequest.id, owner: 'owner-a', generation: 4 };
+  const refused = {
+    unauthenticatedBind: (await bindCleanupChannel(host.baseUrl, { 'x-cindy-host-instance': CLEANUP_HOST.instanceId })).status,
+    unauthenticated: await cancel(ownBody, { 'x-cindy-host-instance': CLEANUP_HOST.instanceId }),
+    wrongToken: await cancel(ownBody, { ...trustedHeaders, authorization: 'Bearer other-token' }),
+    wrongInstance: await cancel(ownBody, { ...trustedHeaders, 'x-cindy-host-instance': 'host-other' }),
+    wrongChallenge: await cancel(ownBody, trustedHeaders, { ...bound, challenge: randomUUID() }),
+    unboundHandle: await cancel(ownBody, trustedHeaders, { ...bound, handle: randomUUID() }),
+    otherOwnerBody: await cancel({ ...ownBody, owner: 'owner-b' }),
+    otherGeneration: await cancel({ ...ownBody, generation: 5 }),
+    extraField: await cancel({ ...ownBody, realm: 'global' }),
+    differentJob: await cancel({ ...ownBody, jobId: randomUUID() }),
+    ownerIpc: await ownerIpcStatus(host.baseUrl, 'local-db:maintenance:cancel-startup'),
+  };
+  const untouched = !job.signal.aborted;
+  const accepted = await postCleanupCancel(host.baseUrl, trustedHeaders, bound, ownBody);
+  const again = await postCleanupCancel(host.baseUrl, trustedHeaders, bound, ownBody);
+  stopped.resolve();
+  await opening;
+
+  assert.deepEqual(
+    { idle, otherOwnersJob, foreignUntouched, pastCommit, commitUntouched, refused, untouched },
+    {
+      idle: 409,
+      otherOwnersJob: 409,
+      foreignUntouched: true,
+      pastCommit: { status: 200, body: { cancelled: false } },
+      commitUntouched: true,
+      refused: {
+        unauthenticatedBind: 403,
+        unauthenticated: 403,
+        wrongToken: 403,
+        wrongInstance: 403,
+        wrongChallenge: 403,
+        unboundHandle: 403,
+        otherOwnerBody: 403,
+        otherGeneration: 403,
+        extraField: 403,
+        differentJob: 409,
+        ownerIpc: 409,
+      },
+      untouched: true,
+    },
+  );
+  assert.deepEqual(accepted, { status: 200, body: { cancelled: true } });
+  assert.deepEqual(again, { status: 200, body: { cancelled: false } });
+  assert.equal(job.signal.aborted, true);
 });
