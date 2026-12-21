@@ -298,7 +298,8 @@
   },
   "taskActionConfirmation": {
     "title": "Confirmar ação da tarefa",
-    "once": "Reveja o destino, a ação e o conteúdo completo abaixo. A permissão aplica-se apenas a esta ação, uma vez."
+    "once": "Reveja o destino, a ação e o conteúdo completo abaixo. A permissão aplica-se apenas a esta ação, uma vez.",
+    "teammateHistoryAccess": "Após a atribuição, este amigo poderá pesquisar o histórico destas tarefas."
   },
   "logSupport": {
     "title": "Registos e comentários",

@@ -296,7 +296,8 @@
   },
   "taskActionConfirmation": {
     "title": "確認差事操作",
-    "once": "請核下方之目標、動作與全文。所許僅及此一操作。"
+    "once": "請核下方之目標、動作與全文。所許僅及此一操作。",
+    "teammateHistoryAccess": "掛靠後，此同伴可檢索諸差事之往史。"
   },
   "logSupport": {
     "title": "日誌與進言",

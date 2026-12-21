@@ -296,7 +296,8 @@
   },
   "taskActionConfirmation": {
     "title": "确认任务操作",
-    "once": "请核对下面的目标、动作和完整内容。允许仅对本次操作生效。"
+    "once": "请核对下面的目标、动作和完整内容。允许仅对本次操作生效。",
+    "teammateHistoryAccess": "挂靠后，该伙伴可检索这些任务的历史记录。"
   },
   "logSupport": {
     "title": "日志与反馈",

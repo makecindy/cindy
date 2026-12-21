@@ -296,7 +296,8 @@
   },
   "taskActionConfirmation": {
     "title": "Konfirmasi tindakan tugas",
-    "once": "Periksa target, tindakan, dan isi lengkapnya di bawah. “Izinkan” hanya berlaku untuk tindakan ini."
+    "once": "Periksa target, tindakan, dan isi lengkapnya di bawah. “Izinkan” hanya berlaku untuk tindakan ini.",
+    "teammateHistoryAccess": "Setelah ditetapkan, rekan ini dapat menelusuri riwayat tugas-tugas ini."
   },
   "logSupport": {
     "title": "Log dan Masukan",

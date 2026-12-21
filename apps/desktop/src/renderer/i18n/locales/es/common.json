@@ -298,7 +298,8 @@
   },
   "taskActionConfirmation": {
     "title": "Confirmar acción de tarea",
-    "once": "Revisa el objetivo, la acción y el contenido completo a continuación. «Permitir» solo se aplica una vez a esta acción."
+    "once": "Revisa el objetivo, la acción y el contenido completo a continuación. «Permitir» solo se aplica una vez a esta acción.",
+    "teammateHistoryAccess": "Después de la asignación, este amigo puede buscar en el historial de estas tareas."
   },
   "logSupport": {
     "title": "Registros y comentarios",

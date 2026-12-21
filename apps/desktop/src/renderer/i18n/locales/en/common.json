@@ -296,7 +296,8 @@
   },
   "taskActionConfirmation": {
     "title": "Confirm session action",
-    "once": "Review the target, action and full content below. Allow applies to this action once."
+    "once": "Review the target, action and full content below. Allow applies to this action once.",
+    "teammateHistoryAccess": "After assignment, this buddy can search the history of these sessions."
   },
   "logSupport": {
     "title": "Logs and Feedback",

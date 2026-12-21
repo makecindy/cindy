@@ -24,6 +24,7 @@ export interface SetTaskTeammateDeps {
 const DESCRIPTION = [
   '把存量本机普通任务挂靠到指定伙伴名下，或传 teammate_id=null 取消挂靠并恢复为普通任务（最多一次 50 个）。',
   '挂靠后：该任务在 list_tasks 中会标出 ownerBotId 并进入对应伙伴名下任务视图（scope="mine" / teammate_id）与桌面伙伴工作台，且原对话历史与所在项目目录不变。',
+  '挂靠后该伙伴可检索此任务的历史记录。',
   '仅支持本机普通任务（desktop / plugin）；不支持伙伴原生对话/渠道/群聊、协同 Worker、伙伴专属工作区内的任务、由其他伙伴发起创建的任务或带设备前缀的远端任务。',
   '写操作固定走逐次确认。',
 ].join('\n');
