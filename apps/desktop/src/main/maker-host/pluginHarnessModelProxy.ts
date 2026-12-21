@@ -13,7 +13,7 @@ import {
 import type { AgentKind } from '@cindy/maker-core';
 import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
-import { getActiveCatalog, getBaseOfficialCatalog } from './active-catalog.js';
+import { getActiveCatalog, getBaseOfficialCatalog, getPublishedProviderPresets } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
   getProviderRouteCredentialRevision,
@@ -707,7 +707,7 @@ function buildHostProxyProvider(config: CustomProviderConfig) {
   const { presets: activePresets } = getActiveCatalog();
   const { presets: basePresets, modelRegistry } = getBaseOfficialCatalog();
   const presets = activePresets?.length ? activePresets : basePresets;
-  const provider = buildUserProvider(config, presets?.length ? { presets } : undefined);
+  const provider = buildUserProvider(config, { presets, publishedPresets: getPublishedProviderPresets() });
   const openCodeAgents = RUNTIME_PREFERENCE.filter(agent => {
     const presetId = config.runtimes[agent]?.catalogPresetId;
     return presetId === 'opencode' || presetId === 'opencode-go';

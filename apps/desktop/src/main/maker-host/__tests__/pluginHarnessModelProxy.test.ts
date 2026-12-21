@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
-import { BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, mergeWithBundled, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
 
 import {
@@ -17,6 +17,42 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  it('reports published MiniMax plan limits to the harness and restores the offline fallback', async () => {
+    const previous = getBaseOfficialCatalog();
+    const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'minimax-cn')!;
+    const modelId = 'MiniMax-M2.7';
+    const agent = 'claude-code';
+    const provider: CustomProviderConfig = {
+      id: 'test-minimax-plan', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: {
+        ...providerPresetOAuthRuntimes(preset)[agent]!,
+        models: [{ id: modelId, name: modelId }],
+      } },
+    };
+    const published = { ...BUNDLED_CATALOG, presets: [{ ...preset, runtimes: { [agent]: {
+      ...preset.runtimes[agent]!,
+      models: [{ id: modelId, name: modelId, maxOutputTokens: 131_072 }],
+    } } }] };
+    const resolve = () => resolveHostModelProxyRoute({
+      hostProviderId: provider.id, modelId, supportedProtocols: ['anthropic-messages'],
+    }, {
+      isXaiSubscriptionProviderId: () => false, hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '', getCustomProvider: async () => provider,
+      readCustomProviderKey: () => undefined,
+    });
+    try {
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      setActiveCatalog(BUNDLED_CATALOG);
+      await expect(resolve()).resolves.toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 524_288 });
+    } finally {
+      setActiveCatalog(previous);
+    }
+  });
+
   it.each([
     { basePath: 'api', apiVersion: 'v1' },
     { basePath: 'api/v1beta', apiVersion: 'v1beta' },

@@ -1775,6 +1775,10 @@ export function getBaseOfficialCatalog(): Catalog {
   return base ?? BUNDLED_CATALOG;
 }
 
+export function getPublishedProviderPresets(): Catalog['presets'] {
+  return piGatewayAuthorityCatalog?.presets;
+}
+
 export function getMagpieDiscoveredProviderIds(
   providerId?: string | null,
 ): ReadonlyMap<string, readonly string[]> {
