@@ -9674,6 +9674,7 @@ export class PiAgent extends BaseAgent {
               question,
               header: title || 'Pi extension',
               ...(questionOptions ? { options: questionOptions } : {}),
+              ...(method === 'select' ? { answerConstraints: { required: false } } : {}),
             },
           ],
         }),
