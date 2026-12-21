@@ -960,6 +960,7 @@ function FilePreviewPage({
   } else if (item.previewKind === 'pdf' ||
     /\.(glb|gltf)$/i.test(item.relPath)
   ) {
+    if (Platform.OS === 'android' && !retainPlayer) return null;
     content = (
       <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );

@@ -20,6 +20,8 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
+    'local-single-three-columns': { about: 'A local subscription in front of two remote account pools', data: { localSingle: true, withRemote: true }, viewport: { width: 1160, height: 760 } },
+    'local-single-two-columns': { about: 'A local subscription and a metered source in a two-column map', data: { localSingle: true, withRemote: false }, viewport: { width: 1160, height: 760 } },
     'remote-computer-group': { about: 'An expandable remote computer group sharing a login with a local source', data: { remoteGroup: true } },
     'recovered-source-task': { about: 'A completed retry on a source with an unread previous failure', data: { remoteCredits: true, recoveredTask: true }, viewport: { width: 1080, height: 860 } },
     'read-failed-source-task': { about: 'A source task with a read scheduled failure and no retry', data: { remoteCredits: true, recoveredTask: true, readFailedTask: true }, viewport: { width: 1080, height: 860 } },
@@ -52,6 +54,51 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.localSingle) {
+      const map = page.getByTestId('model-groups-map');
+      const sources = map.locator('[data-model-group-node^="source:"]');
+      const source = sources.first();
+      const accounts = map.locator('[data-model-group-node^="account:"]');
+      const email = 'local-demo@example.com';
+      await source.locator('[data-model-group-node-credits]').waitFor();
+      assert.match(await source.textContent(), /89%/);
+      assert.match(await sources.nth(1).textContent(), /OpenAI API/);
+      if (ui.data.withRemote) {
+        await accounts.filter({ hasText: email }).waitFor();
+        await accounts.filter({ hasText: 'demo-1-1@example.com' }).waitFor();
+        assert.equal(await accounts.count(), 5);
+        const localAccount = accounts.first();
+        assert.match(await localAccount.textContent(), /local-demo@example\.com/);
+        assert.equal(await localAccount.locator('[data-model-group-node-detail]').textContent(), await ui.t('providerGroup.member.local'));
+        assert.equal(await sources.nth(2).locator('[data-model-group-node-detail]').textContent(), '演示 Mac');
+        assert.equal(await sources.nth(3).locator('[data-model-group-node-detail]').textContent(), '演示电脑');
+        const accountRows = await accounts.evaluateAll(cells => cells.map(cell => ({
+          name: cell.textContent,
+          top: cell.getBoundingClientRect().top,
+        })));
+        assert.deepEqual(accountRows.map(row => row.name.match(/[-\w]+@example\.com/)?.[0]), [
+          email, 'demo-0-0@example.com', 'demo-0-1@example.com', 'demo-1-0@example.com', 'demo-1-1@example.com',
+        ]);
+        assert.ok(accountRows.every((row, index) => index === 0 || row.top > accountRows[index - 1].top));
+        await ui.capture('three-columns');
+        const fold = source.locator('..').locator('[data-model-group-fold]');
+        await fold.click();
+        await localAccount.getByText(email, { exact: true }).waitFor({ state: 'hidden' });
+        assert.equal(await accounts.count(), 4);
+        await fold.click();
+        await localAccount.click();
+        assert.deepEqual(await page.evaluate(() => window.overviewFixture.calls.opened), ['provider:local:openai']);
+      } else {
+        assert.equal(await accounts.count(), 0);
+        assert.equal(await sources.count(), 2);
+        assert.equal(await source.locator('[data-model-group-node-detail]').textContent(), email);
+        await ui.capture('two-columns');
+      }
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-routing-privacy')));
+      await map.getByText(email, { exact: true }).waitFor({ state: 'hidden' });
+      assert.doesNotMatch(await map.textContent(), /example\.com|演示 Mac|演示电脑/);
+      return;
+    }
     if (ui.data.remoteGroup) {
       const map = page.getByTestId('model-groups-map');
       const group = map.locator('[data-model-group-node^="source:"]').filter({ hasText: '演示电脑 A' });
