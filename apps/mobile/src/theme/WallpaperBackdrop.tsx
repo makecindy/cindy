@@ -1,8 +1,8 @@
-import { useCallback, useRef, useState, type ComponentRef, type RefObject } from 'react';
+import { useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useTheme } from './ThemeProvider';
-import type { ThemeMode } from './tokens';
+import { androidWallpaperBlurTint, type ThemeMode } from './tokens';
 import { defaultWallpaperAppearance, useWallpaper, wallpaperSources, wallpaperVisibility, wallpaperReadingFill, type WallpaperScope, type WallpaperChoice, type WallpaperAppearance } from './wallpaper';
 
 const ANDROID_MAX_STATIC_BLUR_RADIUS = 25;
@@ -86,9 +86,13 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
   const staticBlurTintOpacity = useStaticAndroidBlur
     ? androidStaticWallpaperBlurTintOpacity(appearance.blur, mode)
     : 0;
-  const contentPosition = useStaticAndroidBlur
-    ? { left: resolveHorizontalContentPosition(size.width, width, left, focus), top: '50%' as const }
-    : undefined;
+  const contentLeft = useStaticAndroidBlur
+    ? resolveHorizontalContentPosition(size.width, width, left, focus)
+    : null;
+  const contentPosition = useMemo(
+    () => (contentLeft ? { left: contentLeft, top: '50%' as const } : undefined),
+    [contentLeft],
+  );
   return <View ref={scene} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none"
     style={[StyleSheet.absoluteFill, { overflow: 'hidden', backgroundColor: colors.surface }]}
     onLayout={({ nativeEvent: { layout } }) => setSize(previous =>
@@ -110,7 +114,7 @@ function Scene({ image, video, aspect, focus, appearance = defaultWallpaperAppea
         {staticBlurTintOpacity > 0 && (
           <View
             testID="wallpaper.staticBlurTint"
-            style={[StyleSheet.absoluteFill, { backgroundColor: colors.wallpaperBlurTint, opacity: staticBlurTintOpacity }]}
+            style={[StyleSheet.absoluteFill, { backgroundColor: androidWallpaperBlurTint[mode], opacity: staticBlurTintOpacity }]}
           />
         )}
       </>

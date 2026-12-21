@@ -9,7 +9,7 @@ import { NewSessionLayout } from '@/session/NewSessionLayout';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { WallpaperBackdrop, androidStaticWallpaperBlurRadius, androidStaticWallpaperBlurTintOpacity } from '@/theme/WallpaperBackdrop';
-import { palettes, type ThemeMode } from '@/theme/tokens';
+import { androidWallpaperBlurTint, palettes, type ThemeMode } from '@/theme/tokens';
 import { type WallpaperChoice, useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, withReadingWallpaper } from '@/theme/wallpaper';
 import { contrastRatio, compositeColor, compositeFill, hexToRgb } from './wallpaperContrast';
 
@@ -343,7 +343,7 @@ it.each([
     expect(view.container.querySelector('[data-video]')).toBeNull();
     const tint = view.queryByTestId('wallpaper.staticBlurTint') as HTMLElement;
     expect(tint).not.toBeNull();
-    expect(tint.dataset.color).toBe(palettes[mode].wallpaperBlurTint);
+    expect(tint.dataset.color).toBe(androidWallpaperBlurTint[mode]);
     expect(Number(tint.dataset.opacity)).toBeCloseTo(androidStaticWallpaperBlurTintOpacity(blur, mode));
     const veil = Array.from(view.container.querySelectorAll<HTMLElement>('[data-opacity]')).find(
       node => node.dataset.testid !== 'wallpaper.staticBlurTint',
