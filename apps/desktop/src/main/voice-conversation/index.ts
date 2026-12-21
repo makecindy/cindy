@@ -207,7 +207,13 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
       typeof value.wakeEpoch === 'number' && Number.isSafeInteger(value.wakeEpoch)
       ? value.wakeEpoch
       : undefined;
-  return { type: value.type, sessionId, ...(wakeEpoch !== undefined ? { wakeEpoch } : {}) } as VoiceCallCommand;
+  const confirmOnly = value.type === 'end' && value.confirmOnly === true;
+  return {
+    type: value.type,
+    sessionId,
+    ...(wakeEpoch !== undefined ? { wakeEpoch } : {}),
+    ...(confirmOnly ? { confirmOnly: true } : {}),
+  } as VoiceCallCommand;
 }
 
 function boundedString(value: unknown, name: string, limit: number): string {
@@ -915,6 +921,7 @@ export function registerVoiceConversationIpc(deps: {
       !getWakeWordService().isWakeResumeAuthorized(command.wakeEpoch)
     )
       return { ok: false };
+    if (command.type === 'end' && command.confirmOnly === true) return { ok: true };
     return { ok: voiceCallCoordinator.command(command) };
   });
   ipcMain.on('voice-conversation:call-publish', (event, raw: unknown) => {

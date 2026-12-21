@@ -1216,4 +1216,13 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
   };
   await expect(call('start', { ...hotwordCall, wakeEpoch: 6 })).rejects.toThrow('VOICE_WAKE_REVOKED');
   await expect(call('set-call-sleeping', 'call-hot', false, 6)).rejects.toThrow('VOICE_WAKE_REVOKED');
+
+  const beforeConfirm = receivedCommands.length;
+  expect(
+    await call('call-command', { type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 7, confirmOnly: true }),
+  ).toEqual({ ok: true });
+  expect(receivedCommands).toHaveLength(beforeConfirm);
+  expect(
+    await call('call-command', { type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 6, confirmOnly: true }),
+  ).toEqual({ ok: false });
 });

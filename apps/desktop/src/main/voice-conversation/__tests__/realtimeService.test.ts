@@ -169,6 +169,16 @@ it('sleeps a live realtime call in place, ignores audio and task results, and re
   );
 });
 
+it('tears down a hotword realtime start whose authorization is revoked during initialization', async () => {
+  const f = await fixture();
+  let authorized = true;
+  const opening = f.service.start(1, f.selection, { isWakeAuthorized: () => authorized });
+  authorized = false;
+  await expect(opening).rejects.toThrow('VOICE_WAKE_REVOKED');
+  expect(hasVoiceConversationLease()).toBe(false);
+  await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+});
+
 it('uses the native production call entrance with exact ownership, mute generations and lease cleanup', async () => {
   const f = await fixture();
   await f.service.start(1, f.selection);

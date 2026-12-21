@@ -151,6 +151,7 @@ export type VoiceCallCommand =
       type: 'end' | 'mute' | 'interrupt' | 'send' | 'cancel-exit' | 'resume';
       sessionId: string;
       wakeEpoch?: number;
+      confirmOnly?: boolean;
     };
 
 export type VoiceExitDecision = boolean | 'submit_then_exit';

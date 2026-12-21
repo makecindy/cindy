@@ -542,6 +542,8 @@ export class VoiceConversationService {
       call.dialogue?.requestChatSync?.();
       const realtimeStartMs = Date.now() - realtimeStartedAt;
       assertCurrent();
+      if (options?.isWakeAuthorized && !options.isWakeAuthorized())
+        throw createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
       this.deps.log?.info('realtime call ready', {
         callId: id,
         protocol: initialConnection.protocol,

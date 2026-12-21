@@ -341,7 +341,19 @@ export function GlobalVoiceCallHost() {
       if (!current || current.phase === 'closing' || current.sessionId !== command.sessionId)
         return false;
       const controls = controlsRef.current;
-      if (command.type === 'end') close();
+      if (command.type === 'end' && command.wakeEpoch !== undefined) {
+        void sendVoiceCallCommand({
+          type: 'end',
+          sessionId: command.sessionId,
+          wakeEpoch: command.wakeEpoch,
+          confirmOnly: true,
+        })
+          .catch(() => false)
+          .then((authorized) => {
+            if (authorized && hostedRef.current?.phase !== 'closing') close();
+          });
+      }
+      else if (command.type === 'end') close();
       else if (command.type === 'mute') controls?.mute();
       else if (command.type === 'interrupt') controls?.interrupt();
       else if (command.type === 'send') controls?.send();
