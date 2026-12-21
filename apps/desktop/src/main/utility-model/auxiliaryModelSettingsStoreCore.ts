@@ -410,12 +410,15 @@ function isAuxiliaryModelCustomized(): boolean {
 }
 
 async function writeAuxiliaryModelSettingsPatch(
-  patch: AuxiliaryModelSettingsPatch,
+  input: AuxiliaryModelSettingsPatch | ((current: OverrideSettingsState<AuxiliaryModelSettings>) => AuxiliaryModelSettingsPatch | null),
   beforeWrite?: () => void,
   publishLocked?: LockedPublication,
-): Promise<void> {
-  await store.updateAtomic(() => {
+): Promise<boolean> {
+  const unchanged = Symbol('unchanged');
+  const written = await store.updateAtomic((current) => {
     beforeWrite?.();
+    const patch = typeof input === 'function' ? input(current) : input;
+    if (patch === null) throw unchanged;
     if (patch.models?.length === 0) {
       const legacyVoice =
         hasLegacyVoiceMigrationMarker() ||
@@ -424,11 +427,16 @@ async function writeAuxiliaryModelSettingsPatch(
       if (legacyVoice) markLegacyVoiceMigrationComplete();
     }
     return patch;
-  }, publishLocked ? { publishLocked } : undefined);
+  }, publishLocked ? { publishLocked } : undefined).then(() => true, (error: unknown) => {
+    if (error === unchanged) return false;
+    throw error;
+  });
+  if (!written) return false;
   log.info('auxiliary model settings written', {
     customizedKeys: store.readState().customizedKeys,
     models: store.read().models.length,
   });
+  return true;
 }
 
 async function resetAuxiliaryModelSettings(): Promise<AuxiliaryModelSettings> {

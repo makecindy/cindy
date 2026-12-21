@@ -37,7 +37,7 @@ function unsupported(): never {
 export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Promise<SetupMigrationApplyResponse> {
   const { planId } = ports;
   ports.admission();
-  const capabilities = await ports.window({ action: 'capabilities' });
+  const capabilities = await ports.window({ action: 'capabilities', maxVersion: SETUP_HOST_EXECUTION_VERSION });
   const version = capabilities?.setupHostExecution;
   if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 4 && version !== 3 && version !== 2 && version !== 1) unsupported();
   ports.admission();

@@ -160,9 +160,10 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     readSettings: () => settings.readAuxiliaryModelSettings(),
     readSettingsState: () => settings.readAuxiliaryModelSettingsState(),
     writeSettingsPatch: async (...args) => {
-      await settings.writeAuxiliaryModelSettingsPatch(...args);
+      const written = await settings.writeAuxiliaryModelSettingsPatch(...args);
       const run = runGate.getStore();
-      if (run) run.committed = true;
+      if (run && written) run.committed = true;
+      return written;
     },
     captureRoutes: (...args) => agent().oneShot.captureAuxiliaryRoutes(...args),
     requestText: (...args) => agent().oneShot.requestUtilityText(...args),
@@ -220,8 +221,8 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     },
     migration: {
       readState: () => settings.readAuxiliaryModelSettingsState(),
-      importSettings: (models: unknown, guard: Parameters<typeof core.importAuxiliaryModelSettings>[1]) =>
-        gated(() => core.importAuxiliaryModelSettings(models, guard)),
+      importSettings: (...args: Parameters<typeof core.importAuxiliaryModelSettings>) =>
+        gated(() => core.importAuxiliaryModelSettings(...args)),
     },
   };
 }

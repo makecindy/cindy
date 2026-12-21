@@ -1891,8 +1891,16 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
         try { return await production(ports, source); } finally { stopped.resolve(); }
       };
       if (mode === 'absent') second.setupExecution = undefined;
-      if (mode === 'old-window' || mode === 'v4-host') second.setupExecution = (ports, source) => production({ ...ports,
-        window: op => ports.window(op.action === 'handoff' ? { ...op, version: mode === 'old-window' ? 1 : 4 } : op) }, source);
+      if (mode === 'old-window') second.setupExecution = (ports, source) => production({ ...ports,
+        window: op => ports.window(op.action === 'handoff' ? { ...op, version: 1 } : op) }, source);
+      if (mode === 'v4-host') second.setupExecution = (ports, source) => production({ ...ports, async window(op) {
+        if (op.action !== 'capabilities') return ports.window(op);
+        const reply = await ports.window({ action: 'capabilities' });
+        if (![1, 2, 3, 4].includes(reply?.setupHostExecution as number)) {
+          throw Object.assign(new Error('Original window cannot hand migration to this service'), { code: 'PRECONDITION_FAILED' });
+        }
+        return reply;
+      } }, source);
       if (mode === 'one-key') second.setupExecution = (ports, source) =>
         production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, selection: undefined } : op) }, source);
     },
@@ -2620,6 +2628,47 @@ test('setup apply writes a Host-owned settings group on Host with a Skill and fi
   assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
   const again = await f.a.plan();
   assert.deepEqual([...again.skills, ...again.settings].map(item => item.state), ['present', 'present', 'present']);
+});
+
+test('setup apply still hands v4 settings and a Skill to a Host that only speaks v4', async t => {
+  for (const withSkill of [true, false]) {
+    await t.test(withSkill ? 'with a Skill' : 'settings only', async t => {
+      const f = await hostExecution(t, 'v4-host');
+      f.session.value = snapshot({ skills: withSkill ? [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }] : [],
+        settings: [{ id: 'providerOrder', values: hostOrder }], transfer: 2 });
+      const plan = await f.a.plan();
+      const keys = [...(withSkill ? ['skill:notes'] : []), 'settings:providerOrder'];
+      const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+      assert.deepEqual(answer.results, keys.map(key => ({ key, outcome: 'done' })));
+      assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.desktopSettings, f.effects.continued], [withSkill ? 1 : 0, 0, 0, 0]);
+      assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+      assert.equal(f.installed(), withSkill);
+      assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+    });
+  }
+});
+
+test('setup apply keeps v4 items on a v4 Host and continues the newer settings on Desktop', async t => {
+  const f = await hostExecution(t, 'v4-host');
+  const memory = path.join(f.account, 'memory-settings.json');
+  await fs.writeFile(memory, JSON.stringify({ claudeCode: false }));
+  f.session.value = snapshot({ skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }],
+    settings: [{ id: 'providerOrder', values: hostOrder }, { id: 'memory', values: { maker: false } },
+      { id: 'collaboration', values: { workerSoftLimit: 3, workerHardLimit: 6 } }, { id: 'windowBehavior', values: { limit: 3 } }],
+    transfer: 2 });
+  const plan = await f.a.plan();
+  const keys = ['skill:notes', 'settings:providerOrder', 'settings:memory', 'settings:collaboration', 'settings:windowBehavior'];
+  assert.deepEqual(plan.settings.map(item => [item.key, item.state]), keys.slice(1).map(key => [key, 'ready']));
+  const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+  assert.deepEqual(answer.results.map(item => [item.key, item.outcome]).sort(), [['settings:collaboration', 'done'],
+    ['settings:memory', 'skipped'], ['settings:providerOrder', 'done'], ['settings:windowBehavior', 'done'], ['skill:notes', 'done']]);
+  assert.deepEqual([f.effects.host, f.effects.desktop, f.effects.desktopSettings, f.effects.continued], [1, 0, 1, 1]);
+  assert.ok(f.installed());
+  assert.deepEqual(providerOrderPortableSettings.readCustomized(), hostOrder);
+  assert.equal(await fs.readFile(memory, 'utf8'), JSON.stringify({ claudeCode: false }));
+  assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), { workerSoftLimit: 3, workerHardLimit: 6 });
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
 });
 
 test('setup apply hands a selection of only Host-owned settings to Host without a Desktop continuation', async t => {

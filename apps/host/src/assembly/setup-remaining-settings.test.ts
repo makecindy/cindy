@@ -9,6 +9,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getActiveCatalog, setXdGatewayModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { readHostCollaborationSettings } from '../../../desktop/src/main/maker-host/collaborationSettingsCore.js';
@@ -277,6 +278,25 @@ test('setup auxiliary models keeps only routable pins and never runs a connectio
   assert.deepEqual(f.settings.readCustomized(), { models: [f.allowed] });
   assert.deepEqual(f.requests, []);
   assert.equal(await f.settings.applyPatch(() => ({ models: [f.allowed] })), false);
+});
+
+test('setup auxiliary models decides what to import inside the write lock and keeps a save that landed first', async t => {
+  const f = auxiliaryFixture(t);
+  const seen: Record<string, unknown>[] = [];
+  let migration: Promise<boolean> | undefined;
+  await withCrossProcessLock(f.file + '.lock', { label: 'competing-auxiliary-save' }, async lock => {
+    assert.equal(lock.held, true);
+    migration = f.settings.applyPatch(current => {
+      seen.push(current);
+      return Object.keys(current).length ? {} : { models: [f.disallowed, f.allowed] };
+    });
+    assert.deepEqual(seen, []);
+    fs.writeFileSync(f.file, JSON.stringify({ models: [f.allowed] }));
+  });
+  assert.equal(await migration, false);
+  assert.deepEqual(seen, [{ models: [f.allowed] }]);
+  assert.deepEqual(readJson(f.file), { models: [f.allowed] });
+  assert.deepEqual(f.requests, []);
 });
 
 test('setup auxiliary models writes nothing when no imported pin is routable here', async t => {

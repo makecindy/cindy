@@ -58,6 +58,7 @@ export function createSetupWindowHandoff(input: {
   fence: Pick<ReturnType<typeof createSetupApplyFence>, 'seal'>;
   binding: SetupWriterBinding;
   request: SetupHostExecutionRequest;
+  deferToDesktop(keys: readonly string[]): void;
   current(): void;
   sameRoot(root: unknown, profile: unknown): void;
   progress(progress: SetupMigrationProgress): void;
@@ -65,6 +66,7 @@ export function createSetupWindowHandoff(input: {
   const { request } = input;
   if (!request.keys.length || new Set(request.keys).size !== request.keys.length ||
       request.keys.some(key => !isSetupHostExecutionKey(key))) expired();
+  let version: number | undefined;
   let offer: string | undefined;
   let finished: SetupMigrationResult[] | undefined;
   const offered = (op: Op) => {
@@ -76,10 +78,18 @@ export function createSetupWindowHandoff(input: {
     async answer(op: Op): Promise<unknown> {
       input.current();
       switch (op.action) {
-        case 'capabilities':
-          return { setupHostExecution: SETUP_HOST_EXECUTION_VERSION };
+        case 'capabilities': {
+          if (version !== undefined) expired();
+          const newer = request.keys.filter(key => HOST_V5_SETTINGS_KEYS.has(key));
+          const maximum = typeof op.maxVersion === 'number' ? op.maxVersion : 4;
+          if (newer.length && newer.length < request.keys.length && maximum < SETUP_HOST_EXECUTION_VERSION) {
+            input.deferToDesktop(newer);
+          }
+          version = request.keys.some(key => HOST_V5_SETTINGS_KEYS.has(key)) ? SETUP_HOST_EXECUTION_VERSION : 4;
+          return { setupHostExecution: version };
+        }
         case 'handoff': {
-          if (offer || op.planId !== request.planId || op.version !== SETUP_HOST_EXECUTION_VERSION ||
+          if (!version || offer || op.planId !== request.planId || op.version !== version ||
               (request.keys.length > 1 && op.selection !== SETUP_HOST_EXECUTION_SELECTION)) expired();
           input.sameRoot(op.root, op.profile);
           input.current();

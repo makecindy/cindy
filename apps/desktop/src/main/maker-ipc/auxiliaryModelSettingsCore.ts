@@ -38,6 +38,11 @@ type OneShot = ReturnType<typeof createOneShotCandidates>;
 type RequestUtilityText = OneShot['requestUtilityText'];
 type SettingsStore = ReturnType<typeof createAuxiliaryModelSettingsStore>;
 
+export interface AuxiliaryModelImportState {
+  customizedKeys: readonly string[];
+  value: { models: readonly string[] };
+}
+
 export interface AuxiliaryModelSettingsPorts {
   ownerScopeKey(): string;
   isSessionBoundaryPending(): boolean;
@@ -353,28 +358,32 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
   }
 
   async function importAuxiliaryModelSettings(
-    models: unknown,
+    select: (current: AuxiliaryModelImportState) => unknown,
     guard?: { assertWritable(): void; publishLocked?: LockedPublication },
   ): Promise<boolean> {
-    if (!Array.isArray(models)) return false;
     const owner = ports.ownerScopeKey();
-    const saved = ports.readSettings().models;
     const allowed = allowedPins();
-    const persisted = new Set(saved);
-    const next: string[] = [];
-    for (const entry of models) {
-      if (next.length >= AUXILIARY_MODEL_CHAIN_MAX) break;
-      if (!isValidAuxiliaryModelRefInput(entry) || next.includes(entry)) continue;
-      if (!isUtilityModelProviderKind(entry) && !allowed.has(entry) && !persisted.has(entry)) continue;
-      next.push(entry);
-    }
-    if (next.length === 0 || JSON.stringify(next) === JSON.stringify(saved)) return false;
     const assertCurrent = () => {
       if (ports.isSessionBoundaryPending() || ports.ownerScopeKey() !== owner) throwIpcError('INVALID_PARAMS', 'Session changed');
       guard?.assertWritable();
     };
     assertCurrent();
-    await ports.writeSettingsPatch({ models: next }, assertCurrent, guard?.publishLocked);
+    const written = await ports.writeSettingsPatch((current) => {
+      const models = select(current);
+      if (!Array.isArray(models)) return null;
+      const saved = current.value.models;
+      const persisted = new Set(saved);
+      const next: string[] = [];
+      for (const entry of models) {
+        if (next.length >= AUXILIARY_MODEL_CHAIN_MAX) break;
+        if (!isValidAuxiliaryModelRefInput(entry) || next.includes(entry)) continue;
+        if (!isUtilityModelProviderKind(entry) && !allowed.has(entry) && !persisted.has(entry)) continue;
+        next.push(entry);
+      }
+      if (next.length === 0 || JSON.stringify(next) === JSON.stringify(saved)) return null;
+      return { models: next };
+    }, assertCurrent, guard?.publishLocked);
+    if (!written) return false;
     if (ports.ownerScopeKey() === owner && !ports.isSessionBoundaryPending()) {
       ports.retainRoutes(ports.getEffectiveChain(), true);
     }
