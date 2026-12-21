@@ -7,6 +7,7 @@ import { WorkerListToolbar } from '../../../src/renderer/features/cc-agent/RoleP
 import { createWorkerDraft } from '../../../src/renderer/features/cc-agent/workerFormDraft';
 import type { WorkerTeamDraft, WorkerTeamExistingMember } from '../../../src/renderer/features/cc-agent/workerTeamDraft';
 import type { WorkerInfo } from '../../../src/renderer/features/cc-agent/hooks/useWorkers';
+import type { WorkerRuntimeAccess } from '../../../src/renderer/features/cc-agent/useExistingWorkerRuntime';
 
 const member: WorkerTeamExistingMember = {
   id: 'demo-dev', name: '开发 5', identity: { workerId: 'demo-dev', role: 'developer', label: 'developer-5' },
@@ -19,7 +20,17 @@ const remote: WorkerTeamExistingMember = {
   executionDeviceId: 'demo-remote', status: 'idle', worktreeBranch: 'layout-review',
 };
 
-function Canvas({ readOnly }: { readOnly: boolean }) {
+const runtimeAccess: WorkerRuntimeAccess = {
+  key: 'fixture', observe: () => {},
+  async run(_member, _active, writing, operation) {
+    if (writing) throw new Error('Read-only fixture');
+    return operation({ sessionId: 'demo-task', deviceId: null, crossDevice: false },
+      { id: 'fixture', leadSessionId: 'lead', leadDeviceId: null, localDeviceId: 'here' },
+      () => {}, async () => { throw new Error('Unexpected write'); });
+  },
+};
+
+function Canvas({ readOnly, pending }: { readOnly: boolean; pending: boolean }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<WorkerTeamDraft>({
     members: readOnly ? [] : [{ id: 'pending', values: { ...createWorkerDraft(false), selectedRole: 'tester', initialTask: '核对新版首页' } }],
@@ -29,6 +40,7 @@ function Canvas({ readOnly }: { readOnly: boolean }) {
     open title={t('orca.teamView.appendTitle')} onClose={() => {}} existingTeamId="fixture"
     lead={{ name: '新版官网改版', computer: { name: '我的 MacBook Pro', isCurrent: true } }}
     draft={draft} onDraftChange={setDraft} existingMembers={readOnly ? [remote] : [member, remote]}
+    existingMemberRuntime={pending ? runtimeAccess : undefined}
     onArchiveExistingMember={() => {}} onSaveExistingMember={readOnly ? undefined : async () => true}
     devices={[{ deviceId: 'demo-remote', name: '旧版演示电脑', online: true, supported: false, platform: 'linux' }]}
     roles={['developer', 'reviewer', 'tester']} companions={[]} limits={{ activeCount: readOnly ? 1 : 2, softLimit: 6, hardLimit: 8 }}
@@ -57,6 +69,25 @@ function Toolbar() {
 }
 
 void mountPage({
-  host: { localDb: { orcaWorkflows: { projectLabel: async () => ({ name: '界面示例', path: '/demo/layout' }) } } },
-  render: ({ case: scene }) => scene === 'pencil' ? <Toolbar /> : <Canvas readOnly={scene === 'read-only'} />,
+  host: {
+    localDb: {
+      orcaWorkflows: { projectLabel: async () => ({ name: '界面示例', path: '/demo/layout' }) },
+      sessions: { get: async () => ({
+        id: 'demo-task', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'lead', workingDir: member.projectPath,
+        agentKind: 'codex', model: member.modelId, effort: 'high', permissionMode: 'auto',
+        runtimePending: { generation: 2, source: 'agent', profile: {
+          agentKind: 'codex', model: 'nova-3-mini', providerId: null, effort: 'low', fastMode: false,
+        } },
+      }) },
+    },
+    modelGroups: { getSessionBinding: async () => null },
+    maker: {
+      getSessionAgentSwitchIntent: async () => ({ targetAgentKind: 'codex', model: 'nova-4', providerId: null, effort: 'high' }),
+      getCapabilities: async () => ({
+        availableModels: [{ id: 'nova-4', displayName: 'Nova 4', contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' }],
+        effortLevels: [{ id: 'high', displayName: 'High' }], hasFastMode: false, permissionModes: [{ id: 'auto', displayName: 'Auto' }],
+      }),
+    },
+  },
+  render: ({ case: scene }) => scene === 'pencil' ? <Toolbar /> : <Canvas readOnly={scene === 'read-only'} pending={scene === 'pending-model'} />,
 });

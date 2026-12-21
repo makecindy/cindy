@@ -8,6 +8,7 @@ export default {
   notCovered: 'Uses isolated example data without an account, network calls or real Host writes',
   cases: {
     default: { about: 'Existing member selected, identity dirty, append action blocked' },
+    'pending-model': { about: 'Reopening an existing worker shows the chosen model ahead of a stale runtime projection' },
     'read-only': { about: 'Older execution host only shows member details' },
     pencil: { about: 'The detail pencil is keyboard accessible', viewport: { width: 520, height: 380 } },
   },
@@ -50,6 +51,22 @@ export default {
 
     const target = page.getByRole('group', { name: ui.case === 'read-only' ? '审查' : '开发 5', exact: true });
     await target.waitFor();
+    if (ui.case === 'pending-model') {
+      const edit = target.getByRole('button', { name: '开发 5', exact: true });
+      const runtime = page.locator('[data-existing-runtime]');
+      await edit.click();
+      await runtime.getByRole('status').waitFor();
+      await page.locator('button[data-team-member-id="pending"]').click();
+      await runtime.waitFor({ state: 'detached' });
+      await edit.click();
+      await runtime.getByRole('status').waitFor();
+      if (ui.role === 'after') {
+        await runtime.getByRole('button').filter({ hasText: 'Nova 4' }).waitFor();
+        assert.match(await runtime.getByRole('status').innerText(), /Nova 4/);
+      }
+      await ui.capture('comparison');
+      return;
+    }
     if (ui.role === 'after') {
       await target.getByRole('button', { name: ui.case === 'read-only' ? '审查' : '开发 5', exact: true }).click();
       const archive = await target.locator('.lucide-archive').boundingBox();
