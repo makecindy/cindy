@@ -45,11 +45,8 @@ export function createCodexImageAuthAcquirer(ports: {
   return async (providerId, modelId, remote) => {
     const ref = ports.resolveSubscriptionPoolProvider(providerId);
     const created = ref?.kind === 'openai' && ref.created === true;
-    // The built-in OpenAI provider may serve local images from its subscription account pool
-    // (for example when its default account lives outside Cindy's own codex-home).
     const builtinPool = !remote && ref?.kind === 'openai' && ref.providerId === 'openai' && !ref.apiKey
       && modelId === subscriptionImageModelId(providerId);
-    // Accounts of created providers serve local requests only; remote (shared) requests use the built-in provider.
     if (created ? remote : !remote && !builtinPool) throw new Error('OpenAI image account is unavailable');
     const poolLocal = created || builtinPool;
     const lease = await ports.acquireSubscriptionAccount(providerId, modelId, [], false, { remote, capability: 'image.generate' });
@@ -90,16 +87,10 @@ export type PoolCodexImageOptions = Pick<CreateCodexImageChannelOptions, 'before
   ) => Promise<Response>;
 };
 
-/** Whether a local subscription account pool can currently serve images for this provider. */
 export function hasPoolCodexImageAuth(providerId: string): boolean {
   return binding?.hasPoolImageAuth?.(providerId) === true;
 }
 
-/**
- * Leases one image-capable account from the provider's subscription pool and runs a single
- * Codex image request with it. `assertSource` re-checks before dispatch that the caller still
- * routes this provider through its pool.
- */
 export async function runPoolCodexImage(
   providerId: string,
   model: string,

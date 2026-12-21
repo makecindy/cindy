@@ -6363,8 +6363,6 @@ function getImageChannelRegistry(): ImageChannelRegistry {
       fetchImplementation: ((url, init) => outboundFetch(url as string, init)) as typeof fetch,
       beforeDispatch: (model) => assertMediaModelStillEnabled('image', model, 'openai'),
     });
-    // When Cindy's own codex-home has no ChatGPT login (e.g. the default account lives in the
-    // shared system ~/.codex), fall back to the built-in provider's subscription account pool.
     const usesBuiltinImagePool = () => !codexImagesClient.ready() && hasPoolCodexImageAuth('openai');
     const runCodexImage = (
       model: string,
@@ -6382,7 +6380,6 @@ function getImageChannelRegistry(): ImageChannelRegistry {
     registry.register('openai', {
       imageProtocol: 'openai',
       ready: () => hasOpenaiPlatformKey() || codexImagesClient.ready() || hasPoolCodexImageAuth('openai'),
-      // The account pool only serves the subscription image model.
       isModelReady: (model) => !usesBuiltinImagePool() || hasOpenaiPlatformKey()
         || model === subscriptionImageModelId('openai'),
       generateImage: (params) =>

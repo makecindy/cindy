@@ -354,7 +354,7 @@ function publishCodexCatalogChange(state: OwnerRuntime, refreshId?: string): voi
   const models = pool ? Object.fromEntries([...providers].sort().map(providerId =>
     [providerId, {
       ...subscriptionCatalogForPublication(providerId, readSubscriptionPoolCodexModels),
-      ...(providerId !== 'openai' && { imageReady: hasCreatedOpenAiImageAuth(providerId) }),
+      imageReady: hasCreatedOpenAiImageAuth(providerId),
     }])) : null;
   if (isDeepStrictEqual(state.publishedCodexCatalog ?? null, models)) return;
   if (refreshId && models) {
@@ -1813,10 +1813,6 @@ export function hasConnectedSubscriptionPool(
     .some(account => state.cache.get(keyOf(found.kind, account.id))?.auth.authenticated === true);
 }
 
-/**
- * Providers whose own subscription accounts may serve local image generation: providers created
- * for subscription accounts, and the built-in OpenAI provider's account pool.
- */
 function servesLocalPoolImages(ref: SubscriptionPoolProviderRef | null | undefined): boolean {
   return ref?.kind === 'openai' && !ref.apiKey && (ref.created === true || ref.providerId === 'openai');
 }
@@ -3540,8 +3536,6 @@ export async function acquireSubscriptionAccount(
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return null;
   const provider = ref.kind;
-  // The built-in provider's pool serves only local requests for the subscription image model;
-  // its other image models and remote (shared) requests keep their existing routing.
   const createdImage = provider === 'openai' && options.capability === 'image.generate'
     && servesLocalPoolImages(ref) && (ref.created === true
       || (!options.remote && model === subscriptionImageModelId(providerId)));

@@ -2694,7 +2694,6 @@ describe('duplicate subscription account profiles', () => {
       ? { data: [{ id: directory.endsWith('/other') ? 'model-b' : 'gpt-6' }], nextCursor: null } : undefined);
     expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 1, totalRunning: 0 });
     expect(await readSubscriptionPoolScheduling('openai', 'model-b')).toMatchObject({ accounts: 1, totalRunning: 0 });
-    // Local subscription images come from the built-in pool, so only accounts with image credentials count.
     expect(await readSubscriptionPoolScheduling('openai', 'openai/gpt-image-2', { capability: 'image.generate' }))
       .toMatchObject({ accounts: 0, totalRunning: 0 });
     h.owner += ':image';
@@ -2866,6 +2865,38 @@ describe('duplicate subscription account profiles', () => {
 
     h.pools.openai = { ...h.pools.openai, disconnected: true };
     expect(hasCreatedOpenAiImageAuth('openai')).toBe(false);
+  });
+
+  it('publishes built-in OpenAI pool image readiness changes when the model catalog is unchanged', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    let imageAuth = false;
+    h.tokens.mockImplementation(async (directory: string) => ({
+      ...(imageAuth ? { accessToken: `fixture-token:${directory}` } : {}),
+      chatgptAccountId: `fixture-workspace:${directory}`, canDispatch: () => true,
+    }));
+    const observed = vi.fn(() => hasCreatedOpenAiImageAuth('openai'));
+    const unsubscribe = onSubscriptionPoolCodexModelsChanged(observed);
+    try {
+      await refreshSubscriptionPool('openai', true);
+      expect(hasCreatedOpenAiImageAuth('openai')).toBe(false);
+      const models = readSubscriptionPoolCodexModels('openai');
+      observed.mockClear();
+
+      imageAuth = true;
+      await refreshSubscriptionPool('openai', true);
+      expect(readSubscriptionPoolCodexModels('openai')).toEqual(models);
+      expect(observed).toHaveBeenCalled();
+      expect(observed).toHaveLastReturnedWith(true);
+      observed.mockClear();
+
+      imageAuth = false;
+      await refreshSubscriptionPool('openai', true);
+      expect(readSubscriptionPoolCodexModels('openai')).toEqual(models);
+      expect(observed).toHaveBeenCalled();
+      expect(observed).toHaveLastReturnedWith(false);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('merges into two accounts, empties the source and retains the old task directory', async () => {
