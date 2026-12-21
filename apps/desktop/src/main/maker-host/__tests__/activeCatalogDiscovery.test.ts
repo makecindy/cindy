@@ -129,6 +129,18 @@ describe('active-catalog discovered augment', () => {
         ...runtimes['claude-code']!,
         models: [{ id, name: id, maxOutputTokens: 131_072, supportsImageInput: false }],
       } } }] };
+      for (const [requestPath, expected] of [
+        ['/v1/messages', { maxOutput: 131_072, supportsImageInput: false }],
+        ['/v1/custom-messages', { maxOutput: 524_288, supportsImageInput: true }],
+      ] as const) {
+        const explicit = parseCatalog({
+          ...fallback, presets: [{ ...preset, runtimes: { 'claude-code': {
+            ...fallback.presets[0].runtimes['claude-code'], requestPath,
+          } } }],
+        });
+        setActiveCatalog(mergeWithBundled(explicit), { authorityCatalog: explicit });
+        expect(planModel('claude-code')).toMatchObject(expected);
+      }
       for (const cache of [false, true]) {
         const result = await loadCatalogWithSource({
           baseUrl: 'https://primary.example.com', fallbackBaseUrl: 'https://cdn.example.com',

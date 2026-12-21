@@ -649,7 +649,7 @@ export function buildUserProvider(
           };
           if (withoutTrailingSlashes(route.baseUrl) !== withoutTrailingSlashes(planRoute.baseUrl) ||
               route.wireProtocol !== planRoute.wireProtocol ||
-              (route.requestPath ?? '') !== (planRoute.requestPath ?? '')) continue;
+              !miniMaxPlanModelMetadata(m.id, oauth, route)) continue;
           publishedPlanDefaults = mergeModelMetadata(model.discoveredMetadata, pickModelMetadata({
             ...model,
             efforts: model.reasoning === false ? [] : model.reasoningEfforts,
