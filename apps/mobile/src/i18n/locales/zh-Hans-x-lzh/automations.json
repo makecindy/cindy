@@ -52,6 +52,7 @@
     "expandPrompt": "展全文",
     "collapsePrompt": "收起",
     "loadMoreRuns": "载更多往绩",
+    "runsCapped": "仅示近 {{count}} 次施行之录。",
     "loadConfigError": "未能载取全备设置，请重试。",
     "groupDelivery": "发往群聊",
     "groupSenderAssistant": "@{{appName}}",

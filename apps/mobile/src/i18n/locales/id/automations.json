@@ -52,6 +52,7 @@
     "expandPrompt": "Tampilkan instruksi lengkap",
     "collapsePrompt": "Tampilkan lebih sedikit",
     "loadMoreRuns": "Muat lebih banyak eksekusi",
+    "runsCapped": "Hanya menampilkan {{count}} eksekusi terbaru",
     "loadConfigError": "Tidak dapat memuat pengaturan otomasi lengkap. Coba lagi.",
     "groupDelivery": "Kirim ke grup",
     "groupSenderAssistant": "@{{appName}}",

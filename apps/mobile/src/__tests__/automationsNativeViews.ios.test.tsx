@@ -13,6 +13,7 @@ import {
 } from '@/scheduler/AutomationDetailSheet.ios';
 import { AutomationFormSheet } from '@/scheduler/AutomationFormSheet.ios';
 import type { HostedAutomationItem } from '@/scheduler/automationsModel';
+import { MAX_RUNS_LIMIT } from '@/scheduler/useAutomationsData';
 
 const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
@@ -135,6 +136,8 @@ vi.mock('@/scheduler/automationsLocalizer', () => ({
     translate: (_key: string, fallback: string) => fallback,
   },
 }));
+
+vi.mock('@/scheduler/useAutomationsData', () => ({ MAX_RUNS_LIMIT: 100 }));
 
 vi.mock('@expo/ui', () => ({
   Host: ({ children }: any) => createElement('div', { 'data-native': 'Host' }, children),
@@ -566,5 +569,56 @@ describe('iOS native automations views', () => {
       }),
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { count: MAX_RUNS_LIMIT, hasMoreRuns: false, capped: true },
+    { count: 40, hasMoreRuns: false, capped: false },
+    { count: MAX_RUNS_LIMIT, hasMoreRuns: true, capped: false },
+  ])('puts the capped footnote under the last run only at the cap with nothing left to load ($count runs, hasMoreRuns $hasMoreRuns)', async ({ count, hasMoreRuns, capped }) => {
+    const runs: RemoteScheduleRun[] = Array.from({ length: count }, (_, i) => ({
+      id: `run-${i + 1}`,
+      scheduleId: 'sched-1',
+      status: 'skipped',
+      firedAt: 100_000 - i,
+    }));
+
+    await act(async () => {
+      root.render(
+        <AutomationDetailModal
+          visible
+          snap="half"
+          onSnapChange={vi.fn()}
+          onClose={vi.fn()}
+          item={sampleItem}
+          runs={runs}
+          runsLoading={false}
+          hasMoreRuns={hasMoreRuns}
+          runsError={null}
+          busy={false}
+          onRunNow={vi.fn()}
+          onToggleStatus={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onOpenSession={vi.fn()}
+          onMarkAllRead={vi.fn()}
+          onDeleteRun={vi.fn()}
+          onRetryRuns={vi.fn()}
+          onLoadMoreRuns={vi.fn()}
+        />,
+      );
+    });
+
+    const footnote = container.querySelector('[data-testid="automations.detail.runsCapped"]');
+    const loadMore = container.querySelector('[data-testid="automations.detail.loadMoreRuns"]');
+    const lastRun = container.querySelector(`[data-testid="automations.run.run-${count}"]`);
+    expect(lastRun).not.toBeNull();
+    expect(loadMore !== null).toBe(hasMoreRuns);
+    expect(footnote?.textContent ?? null).toBe(
+      capped ? `automations.detail.runsCapped:{"count":${MAX_RUNS_LIMIT}}` : null,
+    );
+    if (footnote) {
+      expect(lastRun!.compareDocumentPosition(footnote) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 });
