@@ -138,6 +138,7 @@ type HostedCallProps = {
   instanceId: number;
   bot: VoiceCallBot;
   sessionId: string;
+  wakeEpoch?: number;
   open: boolean;
   controlsRef: React.RefObject<VoiceCallControls | null>;
   onClose(): void;
@@ -149,6 +150,7 @@ function HostedVoiceCall({
   instanceId,
   bot,
   sessionId,
+  wakeEpoch,
   open,
   controlsRef,
   onClose,
@@ -304,6 +306,7 @@ type Hosted = {
   instanceId: number;
   bot: VoiceCallBot;
   sessionId: string;
+  wakeEpoch?: number;
   phase: 'mounting' | 'open' | 'closing';
 };
 
@@ -327,6 +330,7 @@ export function GlobalVoiceCallHost() {
           instanceId: ++nextInstanceIdRef.current,
           bot: command.bot,
           sessionId: command.sessionId,
+          ...(command.wakeEpoch !== undefined ? { wakeEpoch: command.wakeEpoch } : {}),
           phase: 'mounting',
         };
         hostedRef.current = next;
@@ -391,6 +395,7 @@ export function GlobalVoiceCallHost() {
       instanceId={hosted.instanceId}
       bot={hosted.bot}
       sessionId={hosted.sessionId}
+      wakeEpoch={hosted.wakeEpoch}
       open={hosted.phase === 'open'}
       controlsRef={controlsRef}
       onClose={close}

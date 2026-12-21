@@ -240,7 +240,9 @@ export type RemoteVoiceConversationStart = {
   sessionId: string;
   locale?: string;
 };
-export type VoiceConversationStartInput = VoiceConversationStart | RemoteVoiceConversationStart;
+export type VoiceConversationStartInput = (VoiceConversationStart | RemoteVoiceConversationStart) & {
+  wakeEpoch?: number;
+};
 export type VoiceConversationStartResult = {
   callId: string;
   inputGeneration?: number;

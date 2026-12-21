@@ -571,12 +571,14 @@ export class VoiceConversationController {
     selection: VoiceCallSelection,
     sentencePlayback = this.sentencePlayback,
     openingGreeting = this.openingGreeting,
+    wakeEpoch?: number,
   ): Promise<void> {
     return this.startSession({
       remote: false,
       selection,
       sentencePlayback,
       openingGreeting,
+      wakeEpoch,
     });
   }
 
@@ -593,6 +595,7 @@ export class VoiceConversationController {
           selection: VoiceCallSelection;
           sentencePlayback: boolean;
           openingGreeting: boolean;
+              wakeEpoch?: number;
         },
   ): Promise<void> {
     if (this.blocked || this.callId || this.state.phase === 'connecting') return;
@@ -884,6 +887,7 @@ export class VoiceConversationController {
             callId: this.callId,
             ...(this.deps.botId ? { botId: this.deps.botId } : {}),
             sessionId: this.deps.sessionId,
+            ...(config.remote ? {} : config.wakeEpoch !== undefined ? { wakeEpoch: config.wakeEpoch } : {}),
           });
       this.pendingStart = opening
         .then(async (result) => {
@@ -927,6 +931,10 @@ export class VoiceConversationController {
     } catch (error) {
       if (current()) {
         const code = extractIpcError(error)?.code;
+        if (code === 'VOICE_WAKE_REVOKED') {
+          this.end('user');
+          return;
+        }
         if (code === 'VOICE_MODEL_UNAVAILABLE' && localCompanionSpeech) {
           this.fail('companionSpeechUnsupported');
           return;

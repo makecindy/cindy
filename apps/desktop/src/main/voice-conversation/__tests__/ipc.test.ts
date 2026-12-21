@@ -1203,4 +1203,17 @@ it('routes remote voice calls, typed IPC errors, audio/readSpeech, dictation sus
     ok: true,
   });
   expect(receivedCommands.at(-1)).toEqual({ type: 'end', sessionId: 'sess-sleeping', wakeEpoch: 7 });
+
+  const hotwordCall = {
+    callId: 'call-hot',
+    sessionId: 'sess-hot',
+    botId: 'buddy',
+    mode: 'realtime' as const,
+    providerId: 'xd',
+    modelId: 'realtime',
+    voice: 'v',
+    protocol: 'openai-realtime' as const,
+  };
+  await expect(call('start', { ...hotwordCall, wakeEpoch: 6 })).rejects.toThrow('VOICE_WAKE_REVOKED');
+  await expect(call('set-call-sleeping', 'call-hot', false, 6)).rejects.toThrow('VOICE_WAKE_REVOKED');
 });

@@ -484,6 +484,7 @@ export function registerVoiceConversationIpc(deps: {
         return await action(event, ...args);
       } catch (error) {
         log.warn('IPC operation failed', { operation: name, reason: voiceIpcFailureReason(error) });
+        if (isIpcError(error) && error.code === 'VOICE_WAKE_REVOKED') throw error;
         if (error instanceof SpeechError && error.code === 'timeout')
           throwIpcError('VOICE_SPEECH_TIMEOUT', 'Speech response timed out.');
         if (error instanceof Error && error.message === 'realtime_guide_outdated')
@@ -757,6 +758,12 @@ export function registerVoiceConversationIpc(deps: {
     handle(operation, async (event, raw) => {
       if (isAppSessionBoundaryPending()) throw new Error('changing_account');
       const value = requireObject(raw);
+      if (operation === 'start' && value.wakeEpoch !== undefined) {
+        if (typeof value.wakeEpoch !== 'number' || !Number.isSafeInteger(value.wakeEpoch))
+          throwIpcError('INVALID_PARAMS', 'Invalid wake epoch');
+        if (!getWakeWordService().isWakeResumeAuthorized(value.wakeEpoch))
+          throwIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
+      }
       if (operation === 'start' && value.remote === true) {
         const deviceId = boundedString(value.deviceId, 'deviceId', 256).trim();
         if (isScopedPeer(deviceId)) throw new Error('remote_unsupported_host');

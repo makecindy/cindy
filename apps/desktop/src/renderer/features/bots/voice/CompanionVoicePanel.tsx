@@ -43,6 +43,7 @@ type Props = {
   open: boolean;
   bot: VoiceCallBot;
   sessionId: string;
+  wakeEpoch?: number;
   messages: readonly ChatMessage[];
   blocked: boolean;
   questionPending?: boolean;
@@ -161,7 +162,7 @@ export function CompanionVoicePanel(props: Props) {
         return;
       }
       controller.setBlocked(false);
-      await controller.start(selection, sentencePlayback, openingGreeting);
+      await controller.start(selection, sentencePlayback, openingGreeting, latest.current.wakeEpoch);
       if (version === launchVersion.current && latest.current.open && !latest.current.blocked)
         controller.retryUnsent();
     } catch {
