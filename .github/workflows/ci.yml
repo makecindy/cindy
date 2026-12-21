@@ -756,14 +756,33 @@ jobs:
   host-regressions:
     needs: changes
     if: needs.changes.outputs.host == 'true'
-    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/8)
+    name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.count }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    # Each platform has its own shard count, planned from measured CI times with
+    # apps/host/scripts/regression-durations.ts plan. Exclude every shard above a
+    # platform's count; scripts/__tests__/hardcoded-color-audit.test.mjs checks both agree.
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        include:
+          - os: ubuntu-latest
+            count: 8
+          - os: windows-latest
+            count: 14
+          - os: macos-latest
+            count: 12
+        exclude:
+          - { os: ubuntu-latest, shard: 9 }
+          - { os: ubuntu-latest, shard: 10 }
+          - { os: ubuntu-latest, shard: 11 }
+          - { os: ubuntu-latest, shard: 12 }
+          - { os: ubuntu-latest, shard: 13 }
+          - { os: ubuntu-latest, shard: 14 }
+          - { os: macos-latest, shard: 13 }
+          - { os: macos-latest, shard: 14 }
     steps:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -831,7 +850,7 @@ jobs:
           path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
           key: ${{ steps.pnpm-verification.outputs.cache-primary-key }}
       - name: Run Host regressions
-        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/8
+        run: pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/${{ matrix.count }}
       # Split acceptance work between shards. Each step still runs once on every
       # OS for which it was enabled before sharding.
       - name: Run Host companion integration
