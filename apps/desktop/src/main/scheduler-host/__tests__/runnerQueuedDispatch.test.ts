@@ -1770,6 +1770,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const { runner } = createRunnerHarness(harness.session, queue.deps, {
       metaModel: 'auto',
       metaEffort: 'max',
+      prepareModelPreferences: vi.fn(async () => undefined),
     });
     const fire = runner.fire(
       heartbeatSchedule({ agentKind: 'codex', model: undefined, modelAgentKind: undefined, providerId: undefined }),

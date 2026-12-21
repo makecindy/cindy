@@ -1702,6 +1702,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let heartbeatPermissions: { permissionMode: PermissionMode; planMode: boolean } | undefined;
     let heartbeatProviderId: string | null = null;
     let heartbeatAgentDeviceId: string | undefined;
+    let inheritedHeartbeatRuntimeOverride = false;
     let resolvedSelection: ScheduledModelSelection | undefined;
 
     if (isHeartbeat) {
@@ -1838,6 +1839,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
         confirmedBoundSessionId = sessionId;
         let meta = initialMeta;
         let row = initialRow;
+        const runtimeOverride = !schedule.model?.trim()
+          ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId)
+          : null;
+        inheritedHeartbeatRuntimeOverride = runtimeOverride !== null;
+        heartbeatModel = runtimeOverride?.model ?? meta?.model;
+        heartbeatEffort = runtimeOverride?.effort ?? meta?.effort;
+        heartbeatAgentKind = runtimeOverride?.agentKind ?? meta?.agentKind;
+        heartbeatFastMode = runtimeOverride?.fastMode ?? meta?.fastMode;
+        heartbeatProviderId = runtimeOverride ? runtimeOverride.providerId : (row?.providerId ?? null);
+        heartbeatAgentDeviceId = !row.remoteHostId
+          ? (runtimeOverride ? runtimeOverride.agentDeviceId : row.agentDeviceId) ?? undefined
+          : undefined;
         const pluginEngineTarget = meta?.agentKind === 'acp' || isPluginEngineKind(row.agentKind);
         if (pluginEngineTarget || schedule.modelAgentKind === 'acp') {
           const refusal = boundPluginEngineRefusal(schedule, { ...row, agentKind: pluginEngineTarget ? 'acp' : row.agentKind })
@@ -2013,7 +2026,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             model: heartbeatModel ?? meta?.model,
             effort: heartbeatEffort ?? meta?.effort,
             fastMode: heartbeatFastMode ?? meta?.fastMode,
-            providerId: heartbeatProviderId ?? row?.providerId ?? null,
+            providerId: heartbeatProviderId,
           }, { enqueuePrompt });
         }
         if (selection && !resolvedSelection) {
@@ -2765,7 +2778,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       session.id,
       {
         ...(schedule.source === 'bot' || isHeartbeat ? { permissionMode: null } : {}),
-        effort: effortSwitchApplied ? runtimeReconciledEffort : undefined,
+        effort: effortSwitchApplied && (!isHeartbeat || !inheritedHeartbeatRuntimeOverride)
+          ? runtimeReconciledEffort
+          : undefined,
         fastMode: resolvedSelection?.fastMode ?? heartbeatFastOverride,
         model: heartbeatModelChanged && modelSwitchApplied ? model : undefined,
         providerId:
@@ -3736,7 +3751,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             effort: runtimeOverride?.effort ?? (meta ? meta.effort : routingBaseline.effort),
             fastMode: runtimeOverride?.fastMode
               ?? ((hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode)),
-            providerId: runtimeOverride?.providerId ?? refreshedProviderId,
+            providerId: runtimeOverride ? runtimeOverride.providerId : refreshedProviderId,
           };
         }
         if (preparingLocalCodexRebuild) return;
