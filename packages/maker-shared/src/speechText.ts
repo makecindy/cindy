@@ -1,4 +1,19 @@
 import { Lexer, type Token, type Tokens } from 'marked';
+import { clipBareHttpAutolink } from './urlTextBoundary';
+
+export function speechAfterBareUrl(raw: string): string {
+  const urls = /https?:\/\//gi;
+  let end = clipBareHttpAutolink(raw);
+  let result = '';
+  urls.lastIndex = end;
+  let match: RegExpExecArray | null;
+  while ((match = urls.exec(raw))) {
+    result += raw.slice(end, match.index);
+    end = match.index + clipBareHttpAutolink(raw.slice(match.index));
+    urls.lastIndex = end;
+  }
+  return result + raw.slice(end);
+}
 
 export function streamingSpeechText(markdown: string, complete: boolean): string {
   let held = false;
@@ -23,7 +38,8 @@ export function streamingSpeechText(markdown: string, complete: boolean): string
               .map((row) => row.map((cell) => prose(cell.tokens)).join(' '))
               .join('\n');
           case 'link':
-            if (/^https?:\/\//.test(token.text)) return '';
+            if (/^https?:\/\//i.test(token.raw)) return speechAfterBareUrl(token.raw);
+            if (/^https?:\/\//i.test(token.text)) return '';
             return prose(token.tokens ?? []);
           default: {
             if ('tokens' in token && token.tokens) {
@@ -47,7 +63,7 @@ export function streamingSpeechText(markdown: string, complete: boolean): string
       })
       .join('');
   return prose(Lexer.lex(markdown))
-    .replace(/https?:\/\/\S+/g, '')
+    .replace(/https?:\/\/\S+/gi, speechAfterBareUrl)
     .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();

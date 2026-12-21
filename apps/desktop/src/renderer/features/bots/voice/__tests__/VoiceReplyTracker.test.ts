@@ -136,3 +136,9 @@ it('decodes signed PCM across odd byte boundaries and refuses a truncated last s
   expect([...decoder.decode(new Uint8Array([0]).buffer)]).toEqual([0]);
   expect(() => decoder.finish()).not.toThrow();
 });
+
+it('keeps adjacent Chinese instructions when suppressing bare URLs in a full reply', () => {
+  expect(speechText('请查看 https://example.org/test。然后点确定。')).toBe('请查看 。然后点确定。');
+  expect(speechText('打开 https://example.org/教程，下一步。')).toBe('打开 ，下一步。');
+  expect(speechText('https://a.test/一。https://b.test/二。完成。')).toBe('。。完成。');
+});
