@@ -57,7 +57,8 @@ vi.mock('../../authManager.js', () => ({
   getActiveAuthRealm: () => 'global',
   getDeviceId: () => 'host-device',
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
+const guestWarning = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: guestWarning, info: vi.fn(), debug: vi.fn() }) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://device-link.cindy.app' }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: (id: string) => state.allowed.has(id),
@@ -1356,6 +1357,22 @@ describe('provider share guest routing', () => {
     await expect(receiveRemoteProviderShare({ operation: 'accept', link })).resolves.toEqual({ status: 'approved' });
     expect(send).toHaveBeenCalledTimes(1);
     expect(findReceivedShare('share-1')?.memberId).toBe('m1');
+  });
+
+  it('keeps only the controlled cause code when an invitation fails', async () => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    const link = 'https://device-link.cindy.app/provider-share/join#' + 'F'.repeat(43);
+    vi.mocked(providerShareApi.preview).mockRejectedValueOnce(Object.assign(new Error(link), {
+      code: 'PROVIDER_SHARE_IDENTITY_INVALID',
+    }));
+    guestWarning.mockClear();
+    await expect(receiveRemoteProviderShare({ operation: 'preview', link })).rejects.toMatchObject({
+      code: 'SHARE_UNAVAILABLE', message: expect.not.stringContaining(link),
+    });
+    expect(guestWarning).toHaveBeenCalledWith('remote provider share failed', {
+      operation: 'preview', code: 'PROVIDER_SHARE_IDENTITY_INVALID',
+    });
+    expect(JSON.stringify(guestWarning.mock.calls)).not.toContain(link);
   });
 
   it('rejects unrelated commands, malformed links and used invitations without sending requests', async () => {

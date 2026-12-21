@@ -205,7 +205,10 @@ export async function receiveRemoteProviderShare(raw: { operation?: unknown; lin
         case 'INVALID_PARAMS': return { status: 'invalid' };
       }
     }
-    throwIpcError('SHARE_UNAVAILABLE', 'Could not receive provider share', { cause: error });
+    if (rt.current() && !(error instanceof Error && error.name === 'AbortError')) {
+      log.warn('remote provider share failed', { operation, code: isIpcError(error) ? error.code : 'INTERNAL' });
+    }
+    throwIpcError('SHARE_UNAVAILABLE', 'Could not receive provider share');
   }
 }
 

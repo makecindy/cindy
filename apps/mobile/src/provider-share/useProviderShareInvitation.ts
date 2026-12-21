@@ -6,6 +6,7 @@ import {
 } from '@cindy/device-link';
 
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { toDeviceListItems } from '@/device-link/devices';
 import { refreshProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
@@ -22,6 +23,14 @@ type View =
   | { kind: 'preview' | 'accepting'; owner: string; provider: string; computer: Computer }
   | { kind: 'pending'; code: string }
   | { kind: 'approved' | 'member'; computer: Computer };
+
+function recordFailure(stage: 'devices' | 'preview' | 'accept' | 'catalog', error: unknown) {
+  const code = classifyShareManagementError(error);
+  if (code !== 'needs-update' && !(error instanceof Error && error.name === 'AbortError')) {
+    mobileDebugLog('warn', 'device-link', 'provider share invitation failed', { stage, code });
+  }
+  return code;
+}
 
 export function useProviderShareInvitation(link: string, sequence: number, relay: number) {
   const { readDeviceList, invoke } = useDeviceLinkActions();
@@ -54,7 +63,9 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
         void refreshProviderShareCatalogs(deviceId, () => invoke(
           deviceId, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
           [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] }], { preSend },
-        ), { force: true }).catch(() => undefined);
+        ), { force: true }).catch(error => {
+          if (valid() && allowed(deviceId)) recordFailure('catalog', error);
+        });
       } else if (operation === 'preview' && reply.status === 'preview'
         && typeof reply.owner === 'string' && reply.owner.trim()
         && typeof reply.provider === 'string' && reply.provider.trim()) {
@@ -70,7 +81,7 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
       }
     } catch (error) {
       if (!valid()) return;
-      const code = classifyShareManagementError(error);
+      const code = allowed(deviceId) ? recordFailure(operation, error) : 'offline';
       setView({ kind: operation === 'accept' ? 'uncertain' : code === 'needs-update' ? 'update'
         : code === 'offline' ? 'offline' : 'failed' });
     }
@@ -97,7 +108,11 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
           .map(({ device }) => ({ deviceId: device.deviceId, name: deviceDisplayName(device.deviceId, device.name, devices) }));
         if (computers.length === 1) setSelection(computers[0]);
         else setView(computers.length ? { kind: 'choose', computers } : { kind: 'offline' });
-      }).catch(() => { if (valid()) setView({ kind: 'failed' }); });
+      }).catch(error => {
+        if (!valid()) return;
+        recordFailure('devices', error);
+        setView({ kind: 'failed' });
+      });
     }
     return () => { cancelled = true; };
   }, [current, readDeviceList, request, revoked, round, selection]);

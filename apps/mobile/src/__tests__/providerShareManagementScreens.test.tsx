@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   share: vi.fn(async () => undefined),
   alert: vi.fn(),
+  diagnostic: vi.fn(),
   clipboard: vi.fn(async () => undefined),
   params: {} as Record<string, string>,
   catalog: { providers: [] as unknown[], ready: false, error: null as string | null },
@@ -126,6 +127,7 @@ vi.mock('@/device-link/devices', () => ({
   toDeviceListItems: (devices: Array<{ deviceId: string; name: string; online: boolean; remoteControlEnabled: boolean }>) =>
     devices.map((device) => ({ device, canOpen: device.online && device.remoteControlEnabled })),
 }));
+vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: mocks.diagnostic }));
 vi.mock('lucide-react-native', () => ({ Laptop: () => null }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => mocks.push }));
@@ -305,6 +307,18 @@ it('does not let an earlier preview replace a newer expired invitation', async (
   await screen.findByText('providerShare.link.invalid');
   await act(async () => { reply.resolve(preview); });
   expect(screen.queryByTestId('providerShare.accept')).toBeNull();
+});
+
+it('keeps the confirmed membership and logs only a controlled code if catalog refresh fails', async () => {
+  mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({ status: 'approved' })
+    .mockRejectedValueOnce(new Error(incomingShare));
+  openInvitation();
+  fireEvent.click(await screen.findByTestId('providerShare.accept'));
+  await screen.findByText('providerShare.link.approved');
+  await waitFor(() => expect(mocks.diagnostic).toHaveBeenCalledWith('warn', 'device-link',
+    'provider share invitation failed', { stage: 'catalog', code: 'failed' }));
+  expect(JSON.stringify(mocks.diagnostic.mock.calls)).not.toContain(incomingShare);
+  expect(mocks.invoke).toHaveBeenCalledTimes(3);
 });
 
 it('does not retry a write when the confirmation is lost', async () => {
