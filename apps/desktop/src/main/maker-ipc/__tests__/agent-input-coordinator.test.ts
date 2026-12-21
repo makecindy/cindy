@@ -6,7 +6,12 @@ import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
-import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
+import {
+  BotCapabilityRefreshDeferredError,
+  createBotCompactRuntimeRefreshCoordinator,
+  prepareBotCapabilityEpochBeforeSend,
+} from '../botCompactRuntimeRefresh.js';
+import { createSessionActivityReader } from '../sessionActivityReader.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
 import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
@@ -21,7 +26,10 @@ import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-sourc
 import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from '../interactionTimeout.js';
 import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.desktop.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
-import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
+import { materializeQueuedOssAttachmentsDeferred, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
+import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
+import { rewriteOutboundMedia } from '../../device-link/outboundMedia.js';
+import { withSharedTaskMedia } from '../../device-link/sharedTaskMediaContext.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -1060,11 +1068,11 @@ describe('private topic input admission', () => {
   it.each(['local', 'remote', 'during preparation', 'valid anchor'] as const)('admits input only while the open topic anchor is visible (%s)', async mode => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER, list_message_count INTEGER);
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
       CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, agent_meta TEXT, created_at INTEGER);
-      INSERT INTO sessions VALUES ('chat', 'bot', 'active', NULL, NULL), ('topic', 'bot', 'active', NULL, NULL);
+      INSERT INTO sessions (id, source, status, remote_host_id, cleared_at) VALUES ('chat', 'bot', 'active', NULL, NULL), ('topic', 'bot', 'active', NULL, NULL);
       INSERT INTO bot_profiles VALUES ('bot', 'active', 'chat');
       INSERT INTO bot_session_links VALUES ('chat', 'bot', 'canonical', NULL, NULL), ('topic', 'bot', 'thread', 'dm-thread:chat:anchor', NULL);
       INSERT INTO messages VALUES ('chat', 'anchor', 'assistant', NULL, NULL, 1);
@@ -1176,6 +1184,50 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     },
   );
 
+  it.each(['file', 'image', 'text'] as const)('preserves shared %s input once through a busy host queue', async kind => {
+    const sid = 'shared-queue';
+    const h = createHarness();
+    h.setRunning(true);
+    const author = { sharedTaskId: 'share', sessionId: sid, memberId: 'member', accountId: 'guest', displayName: 'Guest' };
+    const item = makeItem('guest-input', kind === 'image' ? '' : 'Read this', { durableDelivery: true });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      sharedTask: { capture: { author, isCurrent: () => true, authorize: () => true }, task: item.createOpts },
+    });
+    if (kind !== 'text') {
+      const ext = kind === 'image' ? '.png' : '.pdf';
+      const name = `sample${ext}`;
+      const mimeType = kind === 'image' ? 'image/png' : 'application/pdf';
+      const path = buildAttachmentOssRef({ ossKey: `cindy/device-link/shared-task/share/u/${name}`, mimeType });
+      item.files = [{ id: 'upload', name, path, mimeType, ext, category: kind, size: 10 }];
+      item.persistedContent = JSON.stringify({ text: item.text, [kind === 'image' ? 'images' : 'files']:
+        kind === 'image' ? [{ url: path, mimeType }] : [{ name, path }] });
+      if (kind === 'image') item.chatMessage.images = [{ url: '/guest/preview.png', mimeType, originalName: name }];
+      else item.chatMessage.files = [{ name, path: '/guest/sample.pdf' }];
+      await expect(enqueue({}, sid, item)).rejects.toThrow(/PERMISSION_DENIED/);
+    }
+    const [, rewritten] = await withSharedTaskMedia('share', () =>
+      rewriteOutboundMedia('maker:input:enqueue', [sid, item]));
+    const { item: deferred } = await materializeQueuedOssAttachmentsDeferred(sid, rewritten, { deferRemoteOssMaterialization: true });
+    await enqueue({}, sid, deferred as AgentInputQueuedMessage);
+    await enqueue({}, sid, deferred as AgentInputQueuedMessage);
+    const { pendingQueue } = h.coordinator.getProjection(sid);
+    expect(pendingQueue).toHaveLength(1);
+    expect(pendingQueue[0].sharedTaskAuthor).toEqual(author);
+    expect(pendingQueue[0].files?.map(file => file.name)).toEqual(item.files?.map(file => file.name));
+    expect(pendingQueue[0].chatMessage.images).toBeUndefined();
+    expect(pendingQueue[0].chatMessage.files).toBeUndefined();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.setRunning(false);
+    h.coordinator.resume(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    const [, message, , options] = h.sendToAgent.mock.calls[0];
+    const content = typeof message === 'string' ? message : message.content;
+    const attachments = Array.isArray(content) ? content.filter(block => block.type === 'image' || block.type === 'file') : [];
+    expect(attachments.map(block => block.type)).toEqual(kind === 'text' ? [] : [kind]);
+    expect(options?.persistUserMessage).toMatchObject({ clientId: item.clientId, content: pendingQueue[0].persistedContent });
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
   it('enqueues shared ACP input on the host-owned route without a Worker Lead binding', async () => {
     const sid = 'shared-plugin-task';
     const h = createHarness();
@@ -1208,7 +1260,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
     setCurrentDbClient({
@@ -1297,7 +1349,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
     setCurrentDbClient({
@@ -3229,7 +3281,241 @@ it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission pr
   } finally { release(); await writer; h.coordinator.clearSession(sid); snapshot.mockRestore(); vi.useRealTimers(); }
 });
 
+describe('remote automatic reports during sleep', () => {
+  function setup() {
+    let sleeping = true;
+    const listeners = new Set<() => void>();
+    const h = createHarness({
+      remoteAutoBridgeWake: {
+        shouldDefer: (_sid, item) => sleeping && Boolean(item.createOpts.agentDeviceId),
+        subscribeAwake: listener => {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+      },
+    });
+    const report = (id: string, agentDeviceId?: string) => {
+      const row = makeWorkerReportBatchItem(id, id, 'worker');
+      return {
+        ...row,
+        origin: { kind: 'orca' as const, displayText: id, senderLabel: 'Worker', autoBridge: true as const },
+        createOpts: { ...row.createOpts, agentDeviceId },
+      };
+    };
+    return { ...h, report, listeners, wake() {
+      sleeping = false;
+      for (const listener of [...listeners]) listener();
+    } };
+  }
+
+  it.each(['remote-device', 'share:provider'])('keeps the report for %s queued while the manual input behind it dispatches', async device => {
+    const h = setup();
+    const sid = 'sleeping-lead';
+    const dispatched = trackDispatches(h);
+    await h.coordinator.enqueue(sid, h.report('report', device));
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.listeners.size).toBe(1);
+    const manual = makeItem('manual', 'hello');
+    await h.coordinator.enqueue(sid, { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: device } }, { manualUiSend: true });
+    await dispatched.next('manual');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['manual']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['report']);
+    finishTurn(h, sid);
+    await Promise.resolve();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    h.wake();
+    await dispatched.next('report');
+    expect(h.listeners.size).toBe(0);
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['report']);
+  });
+
+  it('dispatches a local automatic report without adding a remote follower to its batch', async () => {
+    const h = setup();
+    const sid = 'batch';
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    await h.coordinator.enqueue(sid, h.report('local'));
+    await h.coordinator.enqueue(sid, h.report('remote', 'remote-device'));
+    finishTurn(h, sid);
+    await dispatched.next('local');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['local']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['remote']);
+    h.coordinator.clearSession(sid);
+    expect(h.listeners.size).toBe(0);
+  });
+
+  it.each(['remove', 'clear', 'close', 'shutdown'] as const)('releases its wake listener on %s', async action => {
+    const h = setup();
+    const sid = 'clean-up';
+    await h.coordinator.enqueue(sid, h.report('remote', 'remote-device'));
+    expect(h.listeners.size).toBe(1);
+    if (action === 'remove') h.coordinator.remove(sid, 'remote');
+    if (action === 'clear') h.coordinator.clearSession(sid);
+    if (action === 'close') h.coordinator.onSessionClosed(sid);
+    if (action === 'shutdown') h.coordinator.releaseRemoteAutoBridgeWaits();
+    expect(h.listeners.size).toBe(0);
+    h.wake();
+    await Promise.resolve();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it('keeps the wake listener across boundary-preserving session close and earlier wake emits', async () => {
+    const h = setup();
+    const sid = 'wake-race';
+    const dispatched = trackDispatches(h);
+    h.listeners.add(() => {
+      h.coordinator.onSessionClosed(sid, { preserveInputBoundary: true });
+    });
+    await h.coordinator.enqueue(sid, h.report('remote', 'remote-device'));
+    expect(h.listeners.size).toBe(2);
+    h.coordinator.onSessionClosed(sid, { preserveInputBoundary: true });
+    expect(h.listeners.size).toBe(2);
+    h.wake();
+    await dispatched.next('remote');
+    expect(h.listeners.size).toBe(1);
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['remote']);
+  });
+
+  it('does not schedule external turn retry polling while only a deferred remote report is queued', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = setup();
+      const sid = 'busy-sleep';
+      const dispatched = trackDispatches(h);
+      h.setRunning(true);
+      await h.coordinator.enqueue(sid, h.report('remote', 'remote-device'));
+      expect(vi.getTimerCount()).toBe(0);
+      h.setRunning(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      h.wake();
+      await dispatched.next('remote');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['remote']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['device-ready', 'fallback-timer'] as const)(
+    'resumes a manual input waiting on RemoteAccountReadUnavailable behind a deferred remote report (%s)',
+    async trigger => {
+      vi.useFakeTimers();
+      try {
+        const h = setup();
+        const sid = `sleep-account-wait-${trigger}`;
+        const dispatched = trackDispatches(h);
+        await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+        h.sendToAgent.mockRejectedValueOnce(new RemoteAccountReadUnavailable('peer-a', new Error('timeout')));
+        const manual = makeItem('manual', 'hello');
+        await h.coordinator.enqueue(
+          sid,
+          { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+          { manualUiSend: true },
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.coordinator.getProjection(sid)).toMatchObject({
+          error: null,
+          pendingQueue: [
+            { clientId: 'report' },
+            { clientId: 'manual', waitingForRemoteAccount: true },
+          ],
+        });
+        if (trigger === 'device-ready') {
+          h.coordinator.onRemoteAccountDeviceReady('peer-a');
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          await vi.advanceTimersByTimeAsync(10_000);
+        }
+        await dispatched.next('manual');
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+        expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['manual']);
+        expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['report']);
+        finishTurn(h, sid);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+        h.wake();
+        await vi.advanceTimersByTimeAsync(0);
+        await dispatched.next('report');
+        expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['report']);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('clears a displaced RemoteAccountReadUnavailable wait when waking unblocks an earlier deferred report', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = setup();
+      const sid = 'sleep-account-wait-wake';
+      const dispatched = trackDispatches(h);
+      await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+      h.sendToAgent.mockRejectedValueOnce(new RemoteAccountReadUnavailable('peer-a', new Error('timeout')));
+      const manual = makeItem('manual', 'hello');
+      await h.coordinator.enqueue(
+        sid,
+        { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+        { manualUiSend: true },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: null,
+        pendingQueue: [
+          { clientId: 'report' },
+          { clientId: 'manual', waitingForRemoteAccount: true },
+        ],
+      });
+      h.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      await dispatched.next('report');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['report']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([
+        expect.objectContaining({ clientId: 'manual' }),
+      ]);
+      expect(h.coordinator.getProjection(sid).pendingQueue[0]?.waitingForRemoteAccount).toBeUndefined();
+      finishTurn(h, sid);
+      await vi.advanceTimersByTimeAsync(0);
+      await dispatched.next('manual');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['manual']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drains an unblocked report when wake fires while a manual input behind it fails with RemoteAccountReadUnavailable', async () => {
+    const h = setup();
+    const sid = 'sleep-account-wait-inflight-wake';
+    const dispatched = trackDispatches(h);
+    await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>(resolve => { markFirstStarted = resolve; });
+    let rejectFirst!: (error: Error) => void;
+    h.sendToAgent.mockImplementationOnce(() => {
+      markFirstStarted();
+      return new Promise((_resolve, reject) => { rejectFirst = reject; });
+    });
+    const manual = makeItem('manual', 'hello');
+    await h.coordinator.enqueue(
+      sid,
+      { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+      { manualUiSend: true },
+    );
+    await firstStarted;
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.wake();
+    rejectFirst(new RemoteAccountReadUnavailable('peer-a', new Error('timeout')));
+    await dispatched.next('report');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['report']);
+    finishTurn(h, sid);
+    await dispatched.next('manual');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['manual']);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+});
+
 function createHarness(opts?: {
+  remoteAutoBridgeWake?: AgentInputCoordinatorDeps['remoteAutoBridgeWake'];
   now?: () => number;
   onAutoResumeDispatchFailed?: AgentInputCoordinatorDeps['onAutoResumeDispatchFailed'];
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
@@ -3400,6 +3686,7 @@ function createHarness(opts?: {
   const rewindPersistedUserMessageAfterClear = vi.fn(async (_sessionId: string, _clientId: string) => {});
   const coordinator = new AgentInputCoordinator({
     closeSessionForRebuild: async () => {},
+    remoteAutoBridgeWake: opts?.remoteAutoBridgeWake,
     now: opts?.now,
     onNetworkRecoverableError: opts?.onNetworkRecoverableError,
     workerInputs: opts?.workerInputs,
@@ -4414,6 +4701,82 @@ describe('AgentInputCoordinator send transaction', () => {
       const projection = h.coordinator.getProjection(sid);
       expect(projection.pendingQueue.map(item => item.clientId)).toEqual(action === 'withdraw' ? [] : ['waiting']);
       expect(projection.error).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['task', 'continuation'])('resumes a deferred companion input when only a background %s remains', async kind => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const queue = harness.coordinator;
+      const sid = 'companion-background';
+      let turnActive = true;
+      const session = {
+        id: sid, instanceId: 'current',
+        isTurnRunning: () => false,
+        getTurnControlSnapshot: () => ({ active: turnActive }),
+        listBackgroundTasks: () => kind === 'task' ? [{}] : [],
+        countPendingWakeContinuations: () => kind === 'continuation' ? 1 : 0,
+      };
+      harness.setTurnSessionIdentity(session);
+      const refresh = vi.fn(async () => 'refreshed' as const);
+      const coordinator = createBotCompactRuntimeRefreshCoordinator({
+        hasPendingInteraction: () => false, refresh,
+        onReady: id => queue.onBotCapabilityRefreshReady(id),
+      });
+      const accepting = deferred<void>();
+      const dispatch = harness.sendToAgent.getMockImplementation()!;
+      harness.sendToAgent.mockImplementation(async (...args) => {
+        const outcome = await prepareBotCapabilityEpochBeforeSend(session, {
+          readSession: async () => ({ role: 'canonical', source: 'bot', status: 'active', workingDir: '/repo' }),
+          preflight: async () => true, coordinator,
+        });
+        if (outcome === 'deferred') throw new BotCapabilityRefreshDeferredError();
+        await accepting.promise;
+        return dispatch(...args);
+      });
+      await queue.ensureQueueRestored(sid);
+      queue.enqueue(sid, makeItem('original', 'queued before the terminal event'));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(harness.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(harness.onDispatchedUserTurn).not.toHaveBeenCalled();
+
+      turnActive = false;
+      queue.onTurnEvent(sid, 'done');
+      queue.resume(sid);
+      const readActivity = createSessionActivityReader({
+        getLiveSnapshot: () => null,
+        getPersistedFacts: async () => ({ status: 'active', title: null, startedAt: 1, endedAt: 2, clearedAt: null }),
+        getLatestTerminal: async () => undefined,
+        isTurnRunning: session.isTurnRunning,
+      });
+      expect(await readActivity(sid)).toMatchObject({ phase: 'completed', currentTurnActive: false });
+      expect(queue.getProjection(sid)).toMatchObject({ queuePaused: false, error: null, recovery: null });
+      expect(queue.getQueueInspection(sid)).toMatchObject([{ queuedMessageId: 'original', consuming: false }]);
+      expect(queue.getActiveInputClientId(sid)).toBeNull();
+      expect(coordinator.isBlockedOnlyByBackgroundTasks(session)).toBe(true);
+      await Promise.all([coordinator.attempt(session), coordinator.attempt(session)]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(queue.getQueueInspection(sid)).toMatchObject([{ queuedMessageId: 'original', consuming: true }]);
+      await coordinator.attempt(session);
+      accepting.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(coordinator.hasPending(sid, session)).toBe(true);
+      expect(harness.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(harness.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+      expect(queue.getActiveInputClientId(sid)).toBe('original');
+      expect(queue.getQueueInspection(sid)).toEqual([]);
+      const snapshot = harness.persistQueueSnapshot.mock.calls.at(-1)![1];
+      expect(snapshot).toEqual([]);
+      const restarted = createHarness();
+      restarted.setLoadQueueSnapshot(async () => snapshot);
+      await restarted.coordinator.ensureQueueRestored(sid);
+      expect(restarted.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+      await flush();
+      expect(restarted.sendToAgent).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -6804,10 +7167,10 @@ describe('AgentInputCoordinator send transaction', () => {
       const next = new Database(':memory:');
       const initialise = (sqlite: Database.Database) => {
         sqlite.exec(`
-          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER, list_message_count INTEGER);
           CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
             tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER);
-          INSERT INTO sessions VALUES ('oversized-notice', 'active', NULL), ('other-task', 'active', NULL);
+          INSERT INTO sessions (id, status, cleared_at) VALUES ('oversized-notice', 'active', NULL), ('other-task', 'active', NULL);
           INSERT INTO messages VALUES ('old-row', 'oversized-notice', 'original', 'user', '"first input"',
             NULL, '{"sourceDevice":{"platform":"ios"}}', NULL, NULL, 100);
           INSERT INTO messages VALUES ('other-row', 'other-task', 'original', 'user', '"other prompt"',
@@ -13901,6 +14264,99 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(latestProjection(h.projections).pendingQueue.map((q) => q.clientId)).toEqual(['q-1']);
   });
 
+  it.each(['preparing', 'dispatched'])('drains input queued while the first turn was %s if its done callback is lost', async (phase) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'queued-before-live-idle';
+      h.setTurnGeneration(7);
+      h.reconcileTurnIdle.mockReturnValue(true);
+      const ready = deferred<void>();
+      if (phase === 'preparing') h.beforeDispatchUserTurn.mockImplementationOnce(() => ready.promise);
+      h.coordinator.enqueue(sid, makeItem('first', 'first'));
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('second', 'second'));
+      await flush();
+      ready.resolve();
+      await flush();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+      h.setRunning(false);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 7 });
+      await vi.advanceTimersByTimeAsync(2_249);
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(['first', 'second']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    'normal-done', 'unknown', 'wrong-generation', 'replaced', 'no-terminal', 'error', 'idle-denied',
+    'pending-interaction', 'editing', 'held', 'paused', 'credential-switch', 'closed', 'cleared',
+  ])('rechecks a queued turn without bypassing the current boundary: %s', async (boundary) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = `queued-turn-${boundary}`;
+      h.setTurnGeneration(7);
+      h.reconcileTurnIdle.mockReturnValue(boundary !== 'idle-denied');
+      h.coordinator.enqueue(sid, makeItem('first', 'first'));
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('second', 'second'));
+      await flush();
+      h.setRunning(false);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 7 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+
+      if (boundary === 'normal-done') h.coordinator.onTurnEvent(sid, 'done');
+      if (boundary === 'unknown') h.setLiveRunning('unknown');
+      if (boundary === 'wrong-generation') {
+        h.setRunning(true);
+        h.setLiveRunning(false);
+        h.setTurnGeneration(8);
+        h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 8 });
+      }
+      if (boundary === 'replaced') h.setTurnSessionIdentity({ instanceId: 'replacement' });
+      if (boundary === 'no-terminal') h.setObservedCurrentTurnTerminal({ kind: 'none' });
+      if (boundary === 'error') h.setObservedCurrentTurnTerminal({ kind: 'error', generation: 7 });
+      if (boundary === 'pending-interaction') h.setPendingInteraction(true);
+      if (boundary === 'editing') h.coordinator.setEditLock(sid, 'second', true);
+      if (boundary === 'held') h.coordinator.hold(sid, 'second');
+      if (boundary === 'paused') {
+        h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+        await flush();
+        expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      }
+      if (boundary === 'credential-switch') h.setHasPendingCredentialSwitch(() => true);
+      if (boundary === 'closed') h.coordinator.onSessionClosed(sid);
+      if (boundary === 'cleared') h.coordinator.clearSession(sid);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      if (boundary === 'idle-denied') expect(h.reconcileTurnIdle).toHaveBeenCalled();
+      else if (boundary === 'paused') {
+        expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      } else expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(boundary === 'normal-done' ? ['first', 'second'] : ['first']);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId))
+        .toEqual(boundary === 'normal-done' || boundary === 'cleared' ? [] : ['second']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reclaims a leftover activeTurn when the live Session already observed the current terminal', async () => {
     vi.useFakeTimers();
     try {
@@ -20736,7 +21192,7 @@ describe('Orca report durable recovery', () => {
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
     setCurrentDbClient(db, 'report-admission-test');

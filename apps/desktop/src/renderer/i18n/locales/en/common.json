@@ -3613,6 +3613,7 @@
         "dbSlimmingBackupDirectoryFailed": "Could not choose a backup folder. Try again.",
         "dbSlimmingScanFailed": "Could not scan the database. Try again.",
         "dbSlimmingScheduleFailed": "Could not schedule database cleanup. Scan again and retry.",
+        "dbSlimmingRestartRefused": "Cindy could not restart to clean up the database. Nothing was changed. Try again later",
         "dbSlimmingBackupMissing": "The latest cleanup backup could not be found.",
         "dbSlimmingBackupOpenFailed": "Could not open the cleanup backup location. Try again.",
         "dbSlimmingReportTasks": "Will clean {{deleted}} soft-deleted sessions and {{archived}} archived sessions",
@@ -3653,6 +3654,8 @@
         "cancelButton": "Cancel",
         "confirmCleanup": "Clean up {{size}}",
         "confirmCleanupNoSize": "Clean up",
+        "cleanupProtectionUnavailable": "Cleanup is unavailable because Cindy couldn’t check which files are still in use. Try again later.",
+        "cleanupInterrupted": "Cleanup stopped because Cindy couldn’t check which files are still in use. Freed {{size}}. Items skipped: {{skipped}}. Try again later.",
         "cleanupDoneToast": "Freed {{size}}",
         "cleanupFailed": "Cleanup failed",
         "cleanupResult": "Cleanup finished, freed {{size}}; {{skipped}} items were safely skipped because their state changed",
@@ -5624,6 +5627,8 @@
         "codexResetCredits": "{{count}} limit reset credits"
       },
       "localAccount": {
+        "usePi": "Use local Pi sign-in",
+        "piUnavailable": "The local Pi sign-in is no longer available. Sign in with Google to connect.",
         "useClaude": "Sign in with Claude Code",
         "unavailable": "The built-in Claude Code isn't ready yet. Try again shortly."
       },
@@ -14152,6 +14157,7 @@
         "cancel": "Cancel",
         "dismissFailed": "Dismiss",
         "scheduledToast": "Workspace move scheduled for the next restart",
+        "restartRefused": "Cindy could not restart this time. The move is still scheduled. Try restarting again later",
         "cancelledToast": "Workspace move cancelled",
         "previewTitle": "Ready to move workspace",
         "previewSummary": "File size: {{size}}",
@@ -17951,7 +17957,10 @@
         "customTitle": "Before using this model",
         "customHint": "Application required before use. Click for details.",
         "provider": "Provider: {{provider}}",
-        "destination": "Opens {{domain}}"
+        "destination": "Opens {{domain}}",
+        "pluginPreparation": "Once access is confirmed, Cindy will prepare the required plugin. On first use, you may need to download a tool and sign in.",
+        "pluginPreparationMixed": "Once access is confirmed, Cindy will prepare the required plugin if you use it. On first use, you may need to download a tool and sign in.",
+        "pluginSettingsLocked": "Get access before setting up the required plugin."
       },
       "hidden": "Hidden",
       "modelListAria": "Model list",
@@ -21077,10 +21086,10 @@
       "savedModel": {
         "loading": "Connecting to the selected model…",
         "checkFailed": "Could not check the selected model",
-        "engine": "The selected engine is unavailable. Choose a model for this session.",
-        "source": "The selected source is unavailable. Choose a model for this session.",
-        "model": "The selected model is unavailable. Choose a model for this session.",
-        "thisTaskOnly": "Model selected for this session only"
+        "engine": "The selected engine is unavailable. Choose another model.",
+        "source": "The selected source is unavailable. Choose another model.",
+        "model": "The selected model is unavailable. Choose another model.",
+        "recentEffortOnly": "The previous reasoning effort applies to this session only"
       },
       "deviceStillLoading": "The remote device is still loading. Wait a moment.",
       "remoteDefaultsLoadFailed": "Could not load the remote device settings. Check the connection; Cindy is retrying.",
@@ -23413,6 +23422,7 @@
       }
     },
     "deadline": {
+      "retention": "Cindy removes this automation and its run history 7 days after it expires. Unread failures delay cleanup. Linked sessions are kept.",
       "label": "End date and time",
       "clear": "Clear",
       "hint": "Leave empty for no limit. Times use {{timezone}}. No new automatic runs start after this time; runs already started can finish.",

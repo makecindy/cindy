@@ -207,6 +207,7 @@ import {
   stopProviderShareRuntime,
   trimProviderUsageHistory,
 } from '../providerShareRuntime';
+import { providerShareReceivedNotes } from '../providerShareMemberNotes';
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import { runDeviceLinkInvokeContext } from '../invoke-context';
 import { startProviderShareHost } from '../providerShareHost';
@@ -275,7 +276,11 @@ it('persists private received notes in the requesting account and rejects stale 
     const read = handler(PROVIDER_SHARE_IPC.READ_NOTES);
     const owner = { dataOwnerId: state.owner, ownerGeneration: 1 };
     const event = {} as Electron.IpcMainInvokeEvent;
+    const seen: Record<string, string>[] = [];
+    const unsubscribe = providerShareReceivedNotes.onChanged(() => seen.push(providerShareReceivedNotes.read()));
     await write(event, owner, 'share-2', 'Office');
+    unsubscribe();
+    expect(seen).toEqual([{ 'share-2': 'Office' }]);
     expect(JSON.parse(fs.readFileSync(path.join(state.noteRoot, state.owner, 'provider-share-received-notes.json'), 'utf8')))
       .toEqual({ notes: { 'share-2': 'Office' } });
     expect(localBroadcast).toHaveBeenCalledWith(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner);

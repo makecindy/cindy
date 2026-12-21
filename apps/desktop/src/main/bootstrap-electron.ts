@@ -149,6 +149,7 @@ import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees
 import { broadcastBotProfileChanged } from './localDb/ipc/bots.js';
 import { scheduleReplyOrigins } from './scheduler-host/replyOriginFilesCore.js';
 import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
+import { agentHandoffPending } from './maker-ipc/agentHandoffPendingSingleton.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
@@ -376,6 +377,8 @@ import {
   prepareImDefaultSettingsChange,
   registerBotImConnectionIpc,
   registerTelegramBotConfigIpc,
+  enableRegionalClientHandoff,
+  startRegionalLocal,
   startImOrchestrators,
   startImConnection,
   stopImConnection,
@@ -585,17 +588,22 @@ import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { runOwnerLocationPicker } from './owner-location-picker.js';
-import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
+import { openManagementAuthorization } from './host-settings/managementAuthorization.js';
+import { REGIONAL_PUSH_CHANNELS, WECHAT_AUTHORIZATION_PUSH_CHANNEL } from './im/regionalPushDelivery.js';
 import { createFeishuRegistrationPushDelivery, isDocumentScopedImPushChannel } from './im/feishuRegistrationPushDelivery.js';
+import { createHostWechatAuthorizationDelivery } from './im/hostWechatAuthorization.js';
 import { assertTrustedOfficialActionSender, openHostOfficialProviderAction } from './im/hostOfficialActionOpen.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
+import { createDesktopRegionalClientCoordinator, isRegionalClientCall } from './im/regionalClientProduction.js';
+import { createRegionalClientKeeper } from './im/regionalClientKeeperCore.js';
 import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
 import { isConsentChannel } from './privacyConsentCore.js';
-import { createHostWindowRoles, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
+import { createHostWindowRoles, nativeWindowPublicKey, type CaptureTrafficWindowInput } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from './host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPluginWindowOpenCore.js';
 import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
+import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
@@ -661,6 +669,10 @@ import {
 } from './host-window-adapters/cloudLoginWindow.desktop.js';
 import { runDbSlimmingScanInWorker } from './localDb/dbSlimmingWorkerClient';
 import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
+import {
+  registerAttachedMaintenancePickerGuard,
+  registerAttachedMaintenanceWriteGuard,
+} from './localDb/maintenanceAttachedGuard.js';
 import {
   createDialogueWorkspaceHandlers,
   checkDialogueDirectoryWritable,
@@ -1432,6 +1444,7 @@ import {
   redactConsumedDeepLinkInArgv,
   setDeepLinkMainWindow,
   openMainWindowSettingsNavigation,
+  openMainWindowSession,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';
@@ -1721,6 +1734,7 @@ import { EventEmitter, once } from 'node:events';
 import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, isRepeatedSignedOutAttachment, readDelegatedMigrationScope, readDelegatedWorkspaceMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWorkspaceMigrationWindow } from './workspace-migration/startupWindow.js';
+import { registerDbSlimmingStartupWindow, type DbSlimmingStartupWindow } from './localDb/dbSlimmingStartupWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createSessionPreferenceWindow } from './host-platform/session-model-preference.desktop.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -1728,6 +1742,7 @@ import { connectHostPlatformClient } from './host-platform/client.desktop.js';
 import {
   createMaintenanceWindowPickerBridge,
   isMaintenanceDirectoryPickerChannel,
+  maintenanceDirectoryPickerPurpose,
 } from './localDb/maintenanceWindowPickerAdapterCore.js';
 import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
@@ -1760,6 +1775,7 @@ const serviceSetupAvailable = serviceAttached || (!hostClientMode && usesDefault
 announceHostWindowKey(hostDelegation());
 let terminalStream: import('@cindy/maker-shared/host-event-stream').HostWallpaperStream | undefined;
 let capturePickerDocument: ((sender: Electron.WebContents, event?: Electron.IpcMainInvokeEvent) => { id: string; signal: AbortSignal }) | undefined;
+let dbSlimmingStartupWindow: DbSlimmingStartupWindow | undefined;
 let localModeHost: LocalModeHost & {
   apply(auth: authManager.AuthState): Promise<void>;
 } | undefined;
@@ -2208,12 +2224,72 @@ function installHostClientMode(): boolean {
       return Boolean(win && isTrustedAppRendererWindow(win));
     },
   });
+  const hostWechatAuthorization = createHostWechatAuthorizationDelivery({
+    currentStream: () => modelConnection,
+    boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    owner: readMemberOwner,
+    isTrustedWindow: contents => {
+      const win = BrowserWindow.fromWebContents(contents as Electron.WebContents);
+      return Boolean(win && isTrustedAppRendererWindow(win));
+    },
+    openExternal: url => openManagementAuthorization(url, target => shell.openExternal(target)),
+  });
+  const regionalClient = createDesktopRegionalClientCoordinator({
+    gate: regionalClientGate,
+    profileDir: () => app.getPath('userData'),
+    publicKey: nativeWindowPublicKey,
+    readOwner: () => ({ ...projectWindowOwnerStamp(), canEnterApp: authManager.getAuthState().canEnterApp }),
+    readRealm: () => authManager.getActiveAuthRealm(),
+    isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+    currentStream: () => modelConnection ?? null,
+    captureDocument: sender => capturePickerDocument?.(sender as Electron.WebContents) ?? null,
+    openWindow: sender => openRegionalClientWindow(sender as Electron.WebContents),
+    isTrusted: sender => {
+      const contents = sender as Electron.WebContents;
+      const win = BrowserWindow.fromWebContents(contents);
+      return !contents.isDestroyed() && Boolean(win && isTrustedAppRendererWindow(win));
+    },
+    frameOf: sender => (sender as Electron.WebContents).mainFrame ?? null,
+    wechatAuthorization: hostWechatAuthorization,
+    invokeHost: (channel, args, document) => {
+      const target = findHostIpcEntry(channel);
+      if (!target) throwIpcError('UNSUPPORTED_CAPABILITY', `Unknown Host IPC channel: ${channel}`);
+      return ipcProxy.invoke(target, args, document);
+    },
+    receiveRegionalPush: (channel, payload, ownerStamp) => ipcProxy.receiveRegional?.(channel, payload, ownerStamp) === true,
+    enableHandoff: enableRegionalClientHandoff,
+    startLocal: startRegionalLocal,
+  });
   const selectMainShellWindow = () => {
     const windows = BrowserWindow.getAllWindows().filter(
       win => !win.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  const regionalKeeper = createRegionalClientKeeper({
+    ready: () => Boolean(modelConnection && !modelConnection.signal.aborted) && authManager.getAuthState().canEnterApp
+      && !isAppSessionBoundaryPending() && authManager.getAuthState().ownerBoundaryPending !== true,
+    driver: () => {
+      const win = selectMainShellWindow();
+      if (!win || !isTrustedAppRendererWindow(win)) return null;
+      const document = capturePickerDocument?.(win.webContents);
+      return document ? { sender: win.webContents, document } : null;
+    },
+    isHostServing: () => regionalClient.isHostServing(),
+    hostSignal: () => regionalClient.hostSignal(),
+    probeHost: () => regionalClient.probeHost(),
+    ensureServed: ({ sender, document }) => regionalClient.ensureServed(sender, document),
+    serveWithoutDriver: () => regionalClient.serveLocally(),
+    schedule: (run, delayMs) => {
+      const timer = setTimeout(run, delayMs);
+      timer.unref?.();
+      return () => clearTimeout(timer);
+    },
+    warn: message => console.warn(`[host] ${message}`),
+  });
+  app.on('browser-window-created', (_event, win) => {
+    win.webContents.on('did-finish-load', () => regionalKeeper.kick());
+  });
   let captureTrafficDocument:
     | ((event: Electron.IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
     | undefined;
@@ -2232,15 +2308,17 @@ function installHostClientMode(): boolean {
     isMainShellUrl: isMainShellWindowUrl,
     windowFromSender: (sender) => BrowserWindow.fromWebContents(sender),
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
-    resolveTitle: () => t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
+    resolveTitle: purpose => purpose === 'database-backup'
+      ? t('settings.about.storage.dbSlimmingBackupDirectoryDialogTitle')
+      : t('bots.homeFolder.workspaceLocation.chooseDialogTitle'),
   });
-  const pluginPickDialog = createHostPluginPickDialog<BrowserWindow>({
+  const pluginWindowAccess = {
     readOwner: () => {
       const stamp = projectWindowOwnerStamp();
       return stamp.dataOwnerId ? { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration } : null;
     },
     isBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
-    findDocumentWindow: documentId => {
+    findDocumentWindow: (documentId: string) => {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!isTrustedAppRendererWindow(win) || win.isDestroyed() || win.webContents.isDestroyed()) continue;
         const doc = capturePickerDocument?.(win.webContents);
@@ -2248,11 +2326,20 @@ function installHostClientMode(): boolean {
       }
       return undefined;
     },
-    isMainWindow: win => win === mainWindowRef && !isSecondaryAppWindow(win) && !win.isDestroyed()
+    isMainWindow: (win: BrowserWindow) => win === mainWindowRef && !isSecondaryAppWindow(win) && !win.isDestroyed()
       && !win.webContents.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
-    dialogText: ({ fileAccess }) => ({ title: t('settings.ghosts.pick.dialogTitle'),
-      message: t(fileAccess ? 'settings.ghosts.perm.filesPickMessage' : 'settings.ghosts.pick.dialogMessage') }),
+  };
+  const pluginPickDialog = createHostPluginPickDialog<BrowserWindow>({
+    ...pluginWindowAccess,
+    dialogText: ({ fileAccess, lane }) => lane === 'workspace'
+      ? { title: t('settings.ghosts.workspace.dialogTitle'), message: t('settings.ghosts.workspace.dialogMessage') }
+      : { title: t('settings.ghosts.pick.dialogTitle'),
+          message: t(fileAccess ? 'settings.ghosts.perm.filesPickMessage' : 'settings.ghosts.pick.dialogMessage') },
     showOpenDialog: (win, options) => dialog.showOpenDialog(win, options),
+  });
+  const pluginTaskFocus = createHostPluginTaskFocus<BrowserWindow>({
+    ...pluginWindowAccess,
+    openSession: (_win, sessionId) => openMainWindowSession(sessionId, { focus: 'if-active' }),
   });
   attachConsentWriter();
   const captureLibraryPickerCaller = createFileCallerCapture(() => {
@@ -2307,10 +2394,13 @@ function installHostClientMode(): boolean {
         return nativeOAuthWindow(ipcProxy, document, captureWindowAction(event), entry.channel, args);
       }
       if (isSshKeyAction(entry.channel)) return sshKeyActionWindow(event, entry, args, document);
+      if (entry.channel === 'local-db:maintenance:cancel-startup' && dbSlimmingStartupWindow) {
+        return dbSlimmingStartupWindow.cancel(event, () => ipcProxy.invoke(entry, args, document));
+      }
       if (isMaintenanceDirectoryPickerChannel(entry.channel)) {
         return maintenanceDirectoryPicker.withDocumentWindow(event, document, () =>
           ipcProxy.invoke(entry, args, document),
-        );
+        maintenanceDirectoryPickerPurpose(entry.channel));
       }
       if (isConsentChannel(entry.channel)) {
         const accept = hostWindowRoles.consent(event, document, entry.channel, {
@@ -2327,11 +2417,8 @@ function installHostClientMode(): boolean {
         return invokeHostCloudLoginWindow(event, entry.channel, args, document, (key, body, caller) =>
           ipcProxy.invoke(findHostIpcEntry(key)!, [body], caller));
       }
-      if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
-        && regionalClientGate.phase() === 'remote') {
-        const origin = await openRegionalClientWindow(event.sender);
-        document.signal.throwIfAborted();
-        origin.control.assertCurrent();
+      if (isRegionalClientCall(entry.channel, args)) {
+        return regionalClient.invokeWindowCall(event, entry.channel, args, document);
       }
       if (isCloudDirectoryRead(entry.channel)) {
         return deliverCloudDirectoryRead(document.signal, readMemberOwner, () => authManager.getActiveAuthRealm(),
@@ -2975,6 +3062,7 @@ function installHostClientMode(): boolean {
           (request, ownerStamp, signal) =>
             maintenanceDirectoryPicker.handlePlatformRequest(request, ownerStamp, signal),
           pluginPickDialog,
+          pluginTaskFocus,
         ); platformOwner = owner;
       }
     });
@@ -2988,6 +3076,8 @@ function installHostClientMode(): boolean {
     eventBridge.refreshOwner();
     if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) {
       resetHostAppearanceProjection();
+      regionalClient.onOwnerChanged();
+      regionalKeeper.reset();
       refreshWindowBindings();
     }
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
@@ -3012,6 +3102,7 @@ function installHostClientMode(): boolean {
     onModelConnection: stream => {
       modelConnection = stream;
       if (stream) migrationConfirmations.emit('guide-ready', stream);
+      if (stream) regionalKeeper.reset();
     },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
@@ -3069,6 +3160,7 @@ function installHostClientMode(): boolean {
         hostTerminalClient.recover();
       }
       if (state.status !== 'connected') {
+        regionalClient.onConnectionDisconnected();
         if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
@@ -3087,8 +3179,15 @@ function installHostClientMode(): boolean {
         feishuRegistrationPush.receive(channel, payload, ownerStamp);
         return;
       }
+      if (channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL) {
+        if (regionalClient.isRemoteActive()) hostWechatAuthorization.receive(channel, payload, ownerStamp);
+        return;
+      }
       if (REGIONAL_PUSH_CHANNELS.has(channel)) {
-        if (regionalClientGate.enabled()) ipcProxy.receiveRegional?.(channel, payload, ownerStamp);
+        if (regionalClient.isRemoteActive()) {
+          if (channel === 'wechatBot:state-changed') hostWechatAuthorization.observeState(payload, ownerStamp);
+          regionalClient.receivePush(channel, payload, ownerStamp);
+        }
         return;
       }
       const currentOwner = () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
@@ -10886,20 +10985,26 @@ const registerIpcHandlers = () => {
         localDbMaintenanceHandlers.openLastBackupDirectory(),
       );
     });
-    ipcMain.handle('local-db:maintenance:startup-progress', (event) => {
-      assertTrustedAppRendererEvent(event);
-      return getDbSlimmingStartupProgress();
-    });
     ipcMain.handle('local-db:maintenance:cancel-startup', (event) => {
       assertTrustedAppRendererEvent(event);
       return localDbMaintenanceHandlers.cancelStartup();
     });
-    subscribeDbSlimmingStartupProgress((progress) => {
-      const target = mainWindowRef;
-      if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
-      target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
-    });
     const migrationDelegation = hostDelegation();
+    if (migrationDelegation) dbSlimmingStartupWindow = registerDbSlimmingStartupWindow(ipcMain,
+      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
+        waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
+      readDelegatedWorkspaceMigrationScope, assertTrustedAppRendererEvent);
+    else {
+      ipcMain.handle('local-db:maintenance:startup-progress', (event) => {
+        assertTrustedAppRendererEvent(event);
+        return getDbSlimmingStartupProgress();
+      });
+      subscribeDbSlimmingStartupProgress((progress) => {
+        const target = mainWindowRef;
+        if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
+        target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
+      });
+    }
     if (migrationDelegation) registerMigrationWindow(ipcMain,
       { ...migrationDelegation, confirmedInstance: () => confirmedMigrationClient?.()?.instanceId, attachmentSignal: () => migrationAttachment.signal,
         waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
@@ -10991,28 +11096,34 @@ const registerIpcHandlers = () => {
         workspaceMigrationHandlers.getStatus(botId),
       );
     });
-    ipcMain.handle('local-db:bots:workspace-migration:choose-target', (event, botId, useDefault) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('choose-target', () =>
-        workspaceMigrationHandlers.chooseTarget(botId, useDefault),
-      );
+    registerAttachedMaintenancePickerGuard(ipcMain, {
+      hostAttached: hostClientMode,
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      handlers: {
+        chooseWorkspaceMigrationTarget: (botId, useDefault) =>
+          invokeWorkspaceMigrationIpc('choose-target', () =>
+            workspaceMigrationHandlers.chooseTarget(botId as string, useDefault as boolean | undefined),
+          ),
+      },
     });
-    ipcMain.handle('local-db:bots:workspace-migration:schedule', (event, input) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('schedule', () =>
-        workspaceMigrationHandlers.schedule(input),
-      );
+    registerAttachedMaintenanceWriteGuard(ipcMain, {
+      hostAttached: hostClientMode,
+      assertTrustedSender: assertTrustedAppRendererEvent,
+      handlers: {
+        scheduleWorkspaceMigration: (input) =>
+          invokeWorkspaceMigrationIpc('schedule', () =>
+            workspaceMigrationHandlers.schedule(input as Parameters<typeof workspaceMigrationHandlers.schedule>[0]),
+          ),
+        restartWorkspaceMigration: (botId) =>
+          invokeWorkspaceMigrationIpc('restart', () =>
+            workspaceMigrationHandlers.restartForPending(botId as string),
+          ),
+      },
     });
     ipcMain.handle('local-db:bots:workspace-migration:cancel', (event, botId) => {
       assertTrustedAppRendererEvent(event);
       return invokeWorkspaceMigrationIpc('cancel', () =>
         workspaceMigrationHandlers.cancel(botId),
-      );
-    });
-    ipcMain.handle('local-db:bots:workspace-migration:restart', (event, botId) => {
-      assertTrustedAppRendererEvent(event);
-      return invokeWorkspaceMigrationIpc('restart', () =>
-        workspaceMigrationHandlers.restartForPending(botId),
       );
     });
     if (migrationDelegation) registerWorkspaceMigrationWindow(ipcMain,
@@ -12588,6 +12699,7 @@ function startReadyWorktreeMaintenance(): void {
     if (!client || !isReady()) return null;
     const ownerScope = captureDataOwnerBroadcastScope();
     return {
+      pendingHandoff: agentHandoffPending,
       ensureQueueRestored: id => ensureSchedulerQueueRestored(id),
       hasPendingInput: id => hasPendingSchedulerTargetInput(id),
       getScheduleReplyOrigins: () => scheduleReplyOrigins,

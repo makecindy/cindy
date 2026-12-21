@@ -191,6 +191,7 @@ beforeEach(() => {
       list_preview_role TEXT,
       list_message_count INTEGER,
       orca_role TEXT,
+      orca_remote_lead TEXT,
       provider_id TEXT,
       agent_kind TEXT,
       model TEXT,

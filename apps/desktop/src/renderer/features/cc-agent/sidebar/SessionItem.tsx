@@ -105,6 +105,7 @@ import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import {
   isSessionAutoContinueWaiting,
+  isSidebarRightStatusUnreadOrBusy,
   projectSidebarSessionActivity,
   resolveSessionRowRightStatus,
 } from './sidebarRightStatus';
@@ -543,6 +544,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   );
   useMiniRowStatus(session.id, session.deviceLinkDeviceId, rightStatusKind);
   const showRightStatus = rightStatusKind !== 'time';
+  const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
@@ -1165,7 +1167,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           ) : null}
           <SidebarTitleMarquee
             title={displayTitle}
-            className={isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground'}
+            className={cn(
+              isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground',
+              emphasizeTitle && 'font-semibold',
+            )}
           >
             {titleContent}
           </SidebarTitleMarquee>
@@ -1371,12 +1376,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
             showActiveTaskShortcuts={isActive}
             archiveShortcutEnabled={!inboxMode}
-            hasUnreadOrBusyState={
-              rightStatusKind === 'done' ||
-              rightStatusKind === 'awaiting' ||
-              rightStatusKind === 'error' ||
-              rightStatusKind === 'running'
-            }
+            hasUnreadOrBusyState={emphasizeTitle}
             move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>

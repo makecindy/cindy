@@ -26,8 +26,34 @@ export function copyDirectory(directory: string) {
   return [stat.dev, stat.ino, stat.birthtimeNs, realpathSync.native(directory)].join(':');
 }
 
+export function ownedCopyDirectory(record: IncomingMigration, root: string) {
+  const selected = record.selectedProject;
+  if (!selected) return path.dirname(record.workingDir) === root && path.basename(record.workingDir).startsWith('project-');
+  return path.dirname(record.workingDir) === path.resolve(selected.project) && path.basename(record.workingDir).startsWith('cindy-') &&
+    selected.children.length === 1 && selected.children[0][0] === record.workingDir && !selected.worktree;
+}
+
 export function verifyCommittedCopyProject(record: IncomingMigration) {
   if (!record.copyProof || copyDirectory(record.workingDir) !== record.copyProof.directory) conflict();
+}
+
+const digestText = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+function validMoveProof(record: IncomingMigration) {
+  const proof = record.copyProof;
+  if (!proof) return false;
+  const { dividerId, autoContinue, prompt, accepting } = proof;
+  const continued = record.move?.continued;
+  if (dividerId === undefined) {
+    return record.move === undefined && autoContinue === undefined && prompt === undefined && accepting === undefined;
+  }
+  const expected = { autoContinue: autoContinue === true, divided: true, ...(continued && { continued: true }) };
+  return /^[0-9a-f-]{36}$/.test(dividerId) && isDeepStrictEqual(record.move, expected) &&
+    (autoContinue === undefined || autoContinue === true) &&
+    (prompt === undefined) === (accepting === undefined) &&
+    (accepting === undefined || (autoContinue === true && typeof prompt === 'string' && prompt.length > 0 &&
+      prompt.length <= 16384 && digestText(accepting) && record.stage === 'active')) &&
+    (continued === undefined || (continued === true && accepting !== undefined));
 }
 
 function stamp(file: string) {
@@ -44,7 +70,7 @@ export async function reconcilePeerCopy(
   const proof = record.copyProof;
   const caller = getDeviceLinkInvokeContext();
   const db = getCurrentDbClientSnapshot();
-  if (!proof || record.move !== undefined || record.workers || record.newProject || record.receiveFailed || record.commitWriter ||
+  if (!proof || !validMoveProof(record) || record.workers || record.newProject || record.receiveFailed || record.commitWriter ||
       record.id !== record.sessionId || record.id !== request.id || record.sourceDeviceId !== peer ||
       record.sourceSessionId !== request.sourceSessionId || !record.receiverDeviceId || record.receiverDeviceId === peer ||
       !caller || caller.sharedTask || caller.controllerDeviceId !== peer || caller.channel !== TASK_MIGRATION_CHANNEL ||
@@ -52,7 +78,7 @@ export async function reconcilePeerCopy(
       !db || db.client !== scope.db || !/^[0-9a-f]{64}$/.test(proof.digest) ||
       !/^[0-9a-f-]{36}$/.test(proof.messageId) || typeof proof.provider !== 'string' || !proof.provider ||
       (request.action === 'receive' && copyDigest(request) !== proof.digest) ||
-      path.dirname(record.workingDir) !== scope.root || !path.basename(record.workingDir).startsWith('project-')) conflict();
+      !ownedCopyDirectory(record, scope.root)) conflict();
 
   const journal = migrationScope({ repair: false });
   if (journal.root !== scope.root) conflict();
@@ -89,6 +115,14 @@ export async function reconcilePeerCopy(
     throw new Error('MIGRATION_CANNOT_CANCEL');
   }
   if (row.matched !== 1) conflict();
+  if (proof.dividerId) {
+    const divider = await db.client.queryOne<{ id: string }>(
+      "SELECT id FROM messages WHERE session_id = ? AND client_id = ? AND role = 'assistant' AND agent_meta = ?",
+      [record.id, `task-move:${record.id}:in`, JSON.stringify({ taskMove: { direction: 'in', from: '', to: '' } })],
+    );
+    current();
+    if (divider?.id !== proof.dividerId) conflict();
+  }
   committed = true;
   current();
   const active = { ...record, stage: 'active' as const, commitPending: false };

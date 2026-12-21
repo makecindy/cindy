@@ -1,5 +1,5 @@
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -13,7 +13,8 @@ import { createSessionShareImporter } from '../../../../desktop/src/main/session
 import { copyDigest, copyDirectory } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import type { IncomingMigration } from '../../../../desktop/src/main/task-migration/journal.js';
 import { isDbTransportOutcomeUnknown } from '../../../../desktop/src/main/localDb/client/DbTransport.js';
-import { restoreTaskWorkspace, trackTaskDirectory } from './taskWorkspaceCore.js';
+import { restoreTaskWorkspace, taskTreeDigest, trackTaskDirectory } from './taskWorkspaceCore.js';
+import { createProjectTaskDirectory, type TaskProject } from './taskProjectCore.js';
 import { readPeerWorkspace } from '../../../../desktop/src/main/task-migration/peerWorkspaceCore.js';
 import type { createTaskReceiver } from '../../../../desktop/src/main/task-migration/receiverCore.js';
 import { assertMemoryCapacity, memoryBudget } from '../../../../desktop/src/main/task-migration/resources.js';
@@ -48,23 +49,27 @@ function importer() {
 
 export function assertCopyRequest(request: Receive, peer: string, self: string) {
   const { files } = request;
-  if (request.targetProject !== null || peer === self || files.repository || files.additionalWorkspaces?.length || files.transcripts?.length ||
+  if (request.targetProject === '' || peer === self || files.repository || files.additionalWorkspaces?.length || files.transcripts?.length ||
       files.manifest.size > 8 * 1024 ** 2 || files.session.size > 32 * 1024 ** 2 ||
       files.workspace.size > 72 * 1024 ** 2) unsupported();
 }
 
 export async function receiveDeviceCopy(
   scope: Scope, receiver: Receiver, request: Receive, peer: string, self: string,
-  signal: AbortSignal, delivery: () => void, checkJournal: () => void,
+  signal: AbortSignal, delivery: () => void, checkJournal: () => void, canContinue: boolean,
+  select?: () => Promise<TaskProject>,
 ): Promise<IncomingMigration> {
-  const { files, id, sourceSessionId } = request;
+  const { files, id, sourceSessionId, targetProject } = request;
   assertCopyRequest(request, peer, self);
   const resources = {
     transferBytes: files.manifest.size + files.workspace.size + files.session.size,
     manifestBytes: files.manifest.size, contextBytes: files.session.size, repositoryBytes: 0,
     unpackedBytes: 0, entries: 0,
   };
-  await receiver.checkTargetResources(scope, null, scope.root, resources);
+  if (!!select !== !!targetProject) conflict();
+  const selected = await select?.();
+  const destination = targetProject ?? scope.root;
+  await receiver.checkTargetResources(scope, targetProject, destination, resources);
   assertMemoryCapacity(resources.transferBytes);
   const inbox = path.join(path.dirname(scope.root), 'peer-attachment-inbox');
   const checkInbox = pinTransferEntry(inbox, true);
@@ -75,8 +80,8 @@ export async function receiveDeviceCopy(
   } }));
   const stage = await fs.mkdtemp(path.join(scope.root, 'receiving-'));
   const pinned = pinTransferEntry(stage, true);
-  let project: { dir: string; check(): void } | undefined;
-  let pending: IncomingMigration | undefined;
+  let project: ReturnType<typeof trackTaskDirectory> | undefined;
+  let pending: (IncomingMigration & { peerTree?: string }) | undefined;
   let keep = false;
   let sending: 'idle' | 'flipping' | 'sent' | 'committed' | 'rejected' | 'unknown' = 'idle';
   const phase = (): typeof sending => sending;
@@ -163,10 +168,12 @@ export async function receiveDeviceCopy(
     } finally { await handle.close(); }
   }
   try {
-    const workspace = readPeerWorkspace(await copy(files.manifest, 'workspace.json'), false, id);
-    if (workspace.git || workspace.move) unsupported();
+    const workspace = readPeerWorkspace(await copy(files.manifest, 'workspace.json'), true, id);
+    const autoContinue = workspace.move?.autoContinue === true;
+    if (workspace.git || (autoContinue && !canContinue)) unsupported();
+    const dividerId = workspace.move ? randomUUID() : undefined;
     check();
-    await receiver.checkTargetResources(scope, null, scope.root, {
+    await receiver.checkTargetResources(scope, targetProject, destination, {
       ...resources, unpackedBytes: workspace.unpackedBytes, entries: Object.keys(workspace.archive.files).length,
       contextBytes: Math.max(resources.contextBytes, workspace.contextBytes ?? 0),
     });
@@ -180,18 +187,22 @@ export async function receiveDeviceCopy(
       check();
       if (draft.encrypted || draft.preview.agentKind !== 'acp' || draft.preview.fidelity !== 'db-only' ||
           draft.preview.orcaWorkerCount || draft.preview.mediaCount) unsupported();
-      const target = trackTaskDirectory(await fs.mkdtemp(path.join(scope.root, 'project-')), check);
+      selected?.check();
+      const target = selected ? createProjectTaskDirectory(selected, id, self, check)
+        : trackTaskDirectory(await fs.mkdtemp(path.join(scope.root, 'project-')), check);
       const { dir } = target;
       project = target;
       check();
       await restoreTaskWorkspace(workspace, payload, undefined, id, stage, target, check);
       check();
+      selected?.check();
       const profile = realpathSync.native(getUserDataDir());
       const validate = () => {
         check();
         target.verify();
         if (profile !== realpathSync.native(getUserDataDir())) conflict();
         if (pending?.copyProof && !providers().has(pending.copyProof.provider)) conflict();
+        selected?.check();
       };
       try {
         await service.commitShareImport({
@@ -204,15 +215,18 @@ export async function receiveDeviceCopy(
           migration: {
             sessionId: id, workingDir: dir, availableAcpProviders: providers(),
             peerCopy: {
-              sourceSessionId,
+              sourceSessionId, ...(dividerId && { dividerId }),
               prepare(messageId, provider) {
                 validate();
                 if (pending || !providers().has(provider)) conflict();
                 pending = {
                   kind: 'incoming', id, sessionId: id, sourceDeviceId: peer, sourceSessionId, receiverDeviceId: self,
                   stage: 'receiving', workingDir: dir, commitPending: false,
+                  ...(selected && { selectedProject: selected.proof, peerTree: taskTreeDigest(dir) }),
+                  ...(dividerId && { move: { autoContinue, divided: true as const } }),
                   copyProof: {
                     digest: copyDigest(request), directory: copyDirectory(dir), messageId, provider,
+                    ...(dividerId && { dividerId }), ...(autoContinue && { autoContinue: true }),
                   },
                 };
                 scope.save(pending);
@@ -240,7 +254,9 @@ export async function receiveDeviceCopy(
     }
   } finally {
     try {
-      if (project && !keep) {
+      if (project && !keep && selected) {
+        try { project.clean(() => scope.assertCurrent()); } catch {}
+      } else if (project && !keep) {
         project.check();
         await fs.rm(project.dir, { recursive: true, force: true });
       }

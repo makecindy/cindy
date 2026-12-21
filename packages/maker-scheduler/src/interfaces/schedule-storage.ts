@@ -43,5 +43,6 @@ export interface ScheduleStorage {
     expectedNextFireAt: number,
     excludeRunId?: string,
   ): Promise<boolean>;
+  pruneExpiredSchedules?(cutoff: number, limit: number, excludeIds: readonly string[]): Promise<string[]>;
   pruneOldSkippedRuns?(olderThanMs: number, keepPerSchedule?: number): Promise<number>;
 }

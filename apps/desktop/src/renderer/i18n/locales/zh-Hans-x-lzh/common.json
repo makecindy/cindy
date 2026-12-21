@@ -3575,6 +3575,7 @@
         "dbSlimmingBackupDirectoryFailed": "未能择备份目录，请再试",
         "dbSlimmingScanFailed": "未能扫描数据库，请再试",
         "dbSlimmingScheduleFailed": "未能安排数据库清理，请重扫后再试",
+        "dbSlimmingRestartRefused": "此番未能重启以清理数据库，数据未易，请稍后再试",
         "dbSlimmingBackupMissing": "未见最近一次清理备份",
         "dbSlimmingBackupOpenFailed": "未能启清理备份之处，请再试",
         "dbSlimmingReportTasks": "将清软删除差事 {{deleted}} 件、封存差事 {{archived}} 件",
@@ -3615,6 +3616,8 @@
         "cancelButton": "罢",
         "confirmCleanup": "清 {{size}}",
         "confirmCleanupNoSize": "清之",
+        "cleanupProtectionUnavailable": "未能查明诸档所用，暂缓清理。请稍后再试。",
+        "cleanupInterrupted": "未明诸档所用，清理已止。已腾出 {{size}}，略过 {{skipped}} 项。请稍后再试。",
         "cleanupDoneToast": "已释 {{size}}",
         "cleanupFailed": "清理未成",
         "cleanupResult": "清理已毕，释 {{size}}；{{skipped}} 项因状态有变，已安然略过",
@@ -5562,6 +5565,8 @@
         "codexResetCredits": "限额重计之券 {{count}} 张"
       },
       "localAccount": {
+        "usePi": "用此机 Pi 登录",
+        "piUnavailable": "此机 Pi 登录之凭证已不可用，可用 Google 名籍登录。",
         "useClaude": "以 Claude Code 登门",
         "unavailable": "内置 Claude Code 尚未就绪，请稍候再试。"
       },
@@ -14083,6 +14088,7 @@
         "cancel": "罢之",
         "dismissFailed": "阖旧录",
         "scheduledToast": "已登迁徙之约，俟下次重启 Cindy 行之",
+        "restartRefused": "此番未能重启 Cindy，迁移仍存，可稍后再试",
         "cancelledToast": "已罢工坊迁徙",
         "previewTitle": "工坊迁徙已备",
         "previewSummary": "文件大小：{{size}}",
@@ -17863,7 +17869,10 @@
         "customTitle": "用前须知",
         "customHint": "欲用先请，点此阅详",
         "provider": "供应商：{{provider}}",
-        "destination": "将往 {{domain}}"
+        "destination": "将往 {{domain}}",
+        "pluginPreparation": "资格既定，Cindy 自备所需法器。初用或须下载工具并登录。",
+        "pluginPreparationMixed": "资格既定，若用配套法器，Cindy 自备之。初用或须下载工具并登录。",
+        "pluginSettingsLocked": "先获访问资格，方可配置配套法器。"
       },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {
@@ -20964,10 +20973,10 @@
       "savedModel": {
         "loading": "方连所择模型…",
         "checkFailed": "未能察所择模型",
-        "engine": "所择引擎不可用，请为此务另择模型",
-        "source": "所择来源不可用，请为此务另择模型",
-        "model": "所择模型不可用，请为此务另择模型",
-        "thisTaskOnly": "所择模型仅用于此务"
+        "engine": "所择引擎不可用，请另择模型",
+        "source": "所择来源不可用，请另择模型",
+        "model": "所择模型不可用，请另择模型",
+        "recentEffortOnly": "旧思考深度仅用于此务"
       },
       "deviceStillLoading": "远程设备犹方载，请稍候",
       "remoteDefaultsLoadFailed": "不能读远程设备之配置。请察连接，Cindy 方再试。",
@@ -23275,6 +23284,7 @@
       }
     },
     "deadline": {
+      "retention": "期满七日，自动清除此项及运行记录，所系任务仍存。若有未阅之败报，暂缓清理。",
       "label": "截止时刻",
       "clear": "清除",
       "hint": "留空则不限。时依 {{timezone}}；届期不再自动运行，已启者仍可完成。",

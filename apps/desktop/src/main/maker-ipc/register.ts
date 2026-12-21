@@ -1654,6 +1654,8 @@ import {
   readPiNativeCompatOverride,
   recordPiNativeCompatOverride,
 } from '../maker-host/pi-native-compat-overrides-store.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { cancelPiGoogleAiUltraLogin, hasLocalPiGoogleAiUltraLogin, loginPiGoogleAiUltra, logoutPiGoogleAiUltra } from '../maker-host/pi-google-ai-ultra.desktop.js';
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
@@ -2856,6 +2858,10 @@ function isLocalSleepItem(item: AgentInputQueuedMessage): boolean {
   return isLocalSleepExecution(item, getSelfDeviceId());
 }
 
+function shouldDeferRemoteAutoBridge(createOpts: { remoteHostId?: string | null; agentDeviceId?: string | null }): boolean {
+  return REMOTE_AGENT_WAKE_GATE.isHeld() && !isLocalSleepExecution({ createOpts }, getSelfDeviceId());
+}
+
 function isLocalSleepWait(record: SavedNetworkRecoveryWait): boolean {
   return record.errorReason === REMOTE_RUN_ENDED_REASON || (record.reason !== 'remote-device' && isLocalSleepItem(record.item));
 }
@@ -2994,6 +3000,7 @@ function cancelSavedNetworkRecoveryWaitForUser(sessionId: string): void {
 export function suspendNetworkRecoveryWaits(): void {
   networkRecoverySuspended = true;
   networkRecoveryAutoResume.suspend();
+  agentInputCoordinatorHolder?.releaseRemoteAutoBridgeWaits();
   for (const [sessionId, pending] of savedNetworkRecoveryWaits) {
     agentInputCoordinatorHolder?.unloadNetworkRecovery(sessionId, pending.token);
   }
@@ -5836,6 +5843,18 @@ function cancelPendingInteraction(requestId: string, decision: InteractionDecisi
     decision = entry.sharedPermission.decision ?? decision;
   }
   return resolvePendingInteraction(requestId, decision, true);
+}
+
+export function reconcilePendingAsyncQuestionNotPending(sessionId: string, requestId: string): boolean {
+  const entry = pendingInteractionResolvers.get(requestId);
+  if (
+    !entry ||
+    entry.sessionId !== sessionId ||
+    entry.kind !== 'ask_user_question' ||
+    entry.request.kind !== 'ask_user_question' ||
+    entry.request.delivery !== 'async'
+  ) return false;
+  return cancelPendingInteraction(requestId, { kind: 'ask_user_question', answers: {}, dismissed: true });
 }
 
 function resolvePendingInteraction(requestId: string, decision: InteractionDecision, fromShared = false, planCancellationSource?: PlanDecisionSource): boolean {
@@ -9756,6 +9775,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     listProviders: (opts) => getDesktopProviderService().listProviders(opts),
     getScopeKey: () => getActiveAppSession().generation,
     refreshCatalog: () => refreshActiveCatalogFromSourceWithChange(),
+    refreshStandaloneCodex: async (providerId, assertCurrent) => {
+      if (!codexAccountState(providerId).authenticated) return false;
+      return maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId, assertCurrent });
+    },
     refreshProvider: (providerId) =>
       refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,
@@ -9948,7 +9971,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     refreshBuiltinModels: refreshProviderModelsManually,
     requestModelsAutoRefresh: requestProviderModelAutoRefresh,
     requestByokPickerRefresh: () => options.requestByokPickerRefresh(),
-    scanLocalCli: () => scanLocalCliAuth(createLocalCliScanDeps()),
+    scanLocalCli: async includeLocalPi => {
+      const detections = await scanLocalCliAuth(createLocalCliScanDeps());
+      if (includeLocalPi && !cloudManagementExecution() && hasLocalPiGoogleAiUltraLogin()) {
+        detections.push({ cli: 'pi-cli', providerId: PI_GOOGLE_AI_ULTRA_PROVIDER,
+          installed: true, loggedIn: true, sharedWithCindy: false });
+      }
+      return detections;
+    },
     setModelsDisabled: (providerId, modelIds, disabled) =>
       setModelsDisabled(providerId, modelIds, disabled),
     setProviderDisabled: (providerId, disabled) => setProviderDisabled(providerId, disabled),
@@ -10103,6 +10133,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isCurrent = () => {
         try { cloudExecution?.assertCurrent(); return originalIsCurrent(); } catch { return false; }
       };
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) {
+        if (cloudExecution || method === 'device') return { ok: false, reason: 'login_unsupported' };
+        const result = await loginPiGoogleAiUltra(isCurrent, onBrowserUrl, method);
+        if (!result.ok) return result;
+        return { ...result, afterCommit: async () => {
+          await result.afterCommit?.();
+          if (isCurrent()) broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
+        } };
+      }
+      if (method === 'local') return { ok: false, reason: 'login_unsupported' };
       if (subscriptionAccountKind(providerId)) {
         const result = await loginSubscriptionAccount(providerId, isCurrent, {
           method,
@@ -10252,6 +10292,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     storeCustomProviderKey,
     removeCustomProviderKey,
     oauthLogout: async (providerId) => {
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) { logoutPiGoogleAiUltra(); return; }
       if (subscriptionAccountKind(providerId)) { logoutSubscriptionAccount(providerId); await syncSubscriptionAccountUsage(providerId); return; }
       if (isCodexAccountProvider(providerId)) { await logoutCodexAccount(providerId); return; }
       if (!logoutGenericOAuth(storedCustomProviderId(providerId))) {
@@ -10259,6 +10300,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     oauthCancel: (providerId) => {
+      if (providerId === PI_GOOGLE_AI_ULTRA_PROVIDER) { cancelPiGoogleAiUltraLogin(); return; }
       if (subscriptionAccountKind(providerId)) { cancelSubscriptionAccountLogin(providerId); return; }
       if (isCodexAccountProvider(providerId)) cancelCodexAccountLogin(providerId);
       else cancelGenericOAuthLogin(storedCustomProviderId(providerId));
@@ -18008,6 +18050,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return ensured.missingModel ? { sessionId: ensured.sessionId, missingModel: true } : ensured.sessionId;
       },
       observeClearBoundary: (sessionId, clearedAtMs) => {
+        agentHandoffPending.sealClearBoundary(sessionId);
         inputCoordinator.observeClearBoundary(sessionId, clearedAtMs);
       },
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
@@ -18057,7 +18100,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onPeerInboxChanged: () => peerInboxHolder.noteChanged(),
     onAccountChangesResumed: (missed) => {
       desktopProviderUseResumed(missed);
-      if (missed) peerInboxHolder.noteChanged();
+      peerInboxHolder.noteChanged();
     },
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
@@ -20455,6 +20498,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const workerInputs = new WeakSet<object>();
   const orcaInterAgentDispatcher: OrcaInterAgentDispatcher = createOrcaInterAgentDispatcher({
+    shouldDeferRemoteAutoBridge,
     planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
     directWorkerRecovery: {
       getInputAbortSignal: id => inputCoordinator.getInputAbortSignal(id),
@@ -25792,6 +25836,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
     sessionReadHint: confirmedSessionReadHint,
+    remoteAutoBridgeWake: {
+      shouldDefer: (sessionId, item) =>
+        shouldDeferRemoteAutoBridge(maker.getSession(sessionId) ?? item.createOpts),
+      subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake,
+    },
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
       try {
@@ -26470,8 +26519,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await restoreSavedNetworkRecoveryWait(sessionId);
       const snapshot = await loadAgentInputQueueSnapshotState(sessionId);
       const filtered = snapshot.items.filter(item => !isRetiredGroupWelcomeInput(item));
-      if (filtered.length === snapshot.items.length) return snapshot;
-      return inheritSnapshotLoadedDbClient({ ...snapshot, items: filtered }, snapshot);
+      const lacksAutoBridgeRoute = (item: AgentInputQueuedMessage) => item.origin?.kind === 'orca' &&
+        item.origin.autoBridge === true && !item.createOpts.agentDeviceId && !item.createOpts.remoteHostId;
+      const agentDeviceId = filtered.some(lacksAutoBridgeRoute) ? await readSessionAgentDeviceId(sessionId) : null;
+      if (!agentDeviceId && filtered.length === snapshot.items.length) return snapshot;
+      const items = agentDeviceId ? filtered.map(item => lacksAutoBridgeRoute(item)
+        ? { ...item, createOpts: { ...item.createOpts, agentDeviceId } } : item) : filtered;
+      return inheritSnapshotLoadedDbClient({ ...snapshot, items }, snapshot);
     },
     getPersistedClientIds: getPersistedInputClientIds,
     getQueueAttachmentReceipts: (sid, cid) => queuedAttachmentOwnership.getCurrentReceipts(sid, cid),
