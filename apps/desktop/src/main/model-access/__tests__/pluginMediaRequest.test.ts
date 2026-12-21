@@ -35,7 +35,7 @@ function setup(settlementObserver?: VideoSettlementObserver) {
       ],
     },
   }));
-  const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  const send = vi.fn<(url: string, init: RequestInit, beforeDispatch?: () => void) => Promise<Response>>();
   const allowsModel = vi.fn(() => true);
   const onUnauthorized = vi.fn();
   const recordBilling = vi.fn<(response: Response) => Promise<void>>(async () => {});
@@ -251,5 +251,76 @@ describe('plugin media gateway dispatch', () => {
     send.mockResolvedValueOnce(new Response(new Uint8Array(4097)));
     expect(await dispatch(request, context)).toMatchObject({ ok: false, errorCode: 'RESPONSE_TOO_LARGE' });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts before gateway dispatch when beforeDispatch turns non-null during guide, audio, or billing preparation, while preserving post-send settlement', async () => {
+    const observer: VideoSettlementObserver = {
+      register: vi.fn(async () => true),
+      observe: vi.fn(async () => {}),
+    };
+    const { context, dispatch, getGuide, send, prepareBilling, recordBilling, finishBilling } = setup(observer);
+    const unavailable = { ok: false as const, errorCode: 'UNAVAILABLE', message: 'call closed' };
+    let live = true;
+    const guardedContext = { ...context, beforeDispatch: () => (live ? null : unavailable) };
+
+    const defaultGuide = await getGuide();
+    getGuide.mockImplementationOnce(async () => {
+      live = false;
+      return defaultGuide;
+    });
+    expect(await dispatch({ operation: 'image.generate', model, body: {} }, guardedContext)).toEqual(unavailable);
+    expect(prepareBilling).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    live = true;
+    context.resolveAudio.mockImplementationOnce(async () => {
+      live = false;
+      return '/tmp/unreachable-audio.mp3';
+    });
+    expect(await dispatch({ operation: 'audio.transcribe', model, audioHash: 'b'.repeat(64), body: {} }, guardedContext)).toEqual(unavailable);
+    expect(send).not.toHaveBeenCalled();
+
+    live = true;
+    prepareBilling.mockImplementationOnce(async () => {
+      live = false;
+      return Object.assign(recordBilling, { finish: finishBilling });
+    });
+    expect(await dispatch({ operation: 'image.generate', model, body: {} }, guardedContext)).toEqual(unavailable);
+    expect(send).not.toHaveBeenCalled();
+    expect(finishBilling).toHaveBeenCalledOnce();
+
+    live = true;
+    send.mockImplementationOnce(async (_url, _init, beforeDispatch) => {
+      live = false;
+      beforeDispatch?.();
+      return Response.json({ image: 'should-not-send' });
+    });
+    expect(await dispatch({ operation: 'image.generate', model, body: {} }, guardedContext)).toEqual(unavailable);
+    expect(finishBilling).toHaveBeenCalledTimes(2);
+
+    live = true;
+    const pendingProjection = { mode: 'final', settlement: { ref: 'ref-video-1', state: 'pending', currency: 'CNY' } } as const;
+    prepareBilling.mockImplementationOnce(async (input) => {
+      const recorder = vi.fn<(response: Response) => Promise<void>>(async () => {
+        await input.onVideoFinal?.(pendingProjection, {
+          dbOwnerId: 'owner',
+          db: {} as DbClient,
+          model,
+          createdAt: 456,
+        });
+      });
+      return Object.assign(recorder, { finish: finishBilling });
+    });
+    send.mockImplementationOnce(async (_url, _init, beforeDispatch) => {
+      beforeDispatch?.();
+      live = false;
+      return Response.json({ task: { id: 'task-settled-after-close' } }, { status: 200 });
+    });
+    const created = await dispatch({ operation: 'video.generate', model, body: {} }, guardedContext);
+    expect(created).toMatchObject({ ok: true, status: 200, jobRef: expect.any(String) });
+    expect(observer.register).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ owner: 'owner', taskId: 'task-settled-after-close', model, createdAt: 456 }),
+      pendingProjection,
+    );
   });
 });

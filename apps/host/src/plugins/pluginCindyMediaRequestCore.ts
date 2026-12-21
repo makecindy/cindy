@@ -20,8 +20,12 @@ export function createHostPluginMediaRequests(
   scope: { call(): HostPluginImageCall | undefined },
 ): { deps: Required<Pick<CindySlotDeps, 'dispatchMediaRequest'>> } {
   const dispatchMediaRequest: DispatchMediaRequest = async (request, context) => {
-    if (!(scope.call()?.isLive() ?? false)) return { ok: false, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE };
+    const call = scope.call();
+    const isCallLive = () => (call?.isLive() ?? false) && !(call?.signal?.aborted ?? false);
+    const pageUnavailable = () => ({ ok: false as const, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE });
+    if (!isCallLive()) return pageUnavailable();
     await ports.prepare().catch(() => undefined);
+    if (!isCallLive()) return pageUnavailable();
     let writer: () => void;
     try {
       writer = ports.captureWriter();
@@ -40,6 +44,7 @@ export function createHostPluginMediaRequests(
           return false;
         }
       },
+      beforeDispatch: () => (isCallLive() ? null : pageUnavailable()),
       writeFence: writer,
     };
     return ports.dispatch(request, hostContext);

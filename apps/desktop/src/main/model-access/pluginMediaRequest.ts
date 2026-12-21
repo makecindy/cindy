@@ -26,6 +26,7 @@ export interface PluginMediaRequestContext {
   isCurrent(): boolean;
   resolveAudio(hash: string): Promise<string | undefined>;
   writeFence?: () => void;
+  beforeDispatch?(): { ok: false; errorCode: string; message: string } | null | undefined;
 }
 
 interface Dependencies {
@@ -35,7 +36,13 @@ interface Dependencies {
   prepareBilling(input: Parameters<typeof prepareGatewayMediaBilling>[0]): Promise<GatewayMediaBillingRecorder>;
   settlementObserver?: VideoSettlementObserver;
   getSettlementObserver?(): VideoSettlementObserver | undefined;
-  send(url: string, init: RequestInit): Promise<Response>;
+  send(url: string, init: RequestInit, beforeDispatch?: () => void): Promise<Response>;
+}
+
+class PreDispatchRefusalError extends Error {
+  constructor(readonly refusal: { ok: false; errorCode: string; message: string }) {
+    super(refusal.errorCode);
+  }
 }
 
 interface VideoReference {
@@ -112,7 +119,7 @@ async function audioForm(body: Record<string, unknown>, hash: unknown, context: 
   const remainingBytes = MAX_PAYLOAD_BYTES - Buffer.byteLength(JSON.stringify(body));
   if (remainingBytes <= 0) return undefined;
   const path = await context.resolveAudio(hash);
-  if (!path || !context.isCurrent()) return undefined;
+  if (!path || !context.isCurrent() || context.beforeDispatch?.()) return undefined;
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = await file.stat();
@@ -147,7 +154,10 @@ export function createPluginMediaRequester(deps: Dependencies) {
     if (!request || typeof model !== 'string' || !model || model.length > 256 || !operation) {
       return failure('INVALID_INPUT', '请指定有效的媒体操作和模型');
     }
-    if (!context.isCurrent() || !deps.allowsModel(model, operation)) return denied();
+    const preDispatchRefusal = () => (!context.isCurrent() ? denied() : context.beforeDispatch?.() ?? null);
+    const initialRefusal = preDispatchRefusal();
+    if (initialRefusal) return initialRefusal;
+    if (!deps.allowsModel(model, operation)) return denied();
 
     let connection: ReturnType<Dependencies['getConnection']>;
     try {
@@ -193,7 +203,8 @@ export function createPluginMediaRequester(deps: Dependencies) {
       } else {
         if (operation === 'image.generate' || operation === 'video.generate') {
           const { guide } = await deps.getGuide(model);
-          if (!context.isCurrent()) return denied();
+          const guideRefusal = preDispatchRefusal();
+          if (guideRefusal) return guideRefusal;
           const media = guide.operations.find(item => item.capability === operation);
           if (!media || media.request.bodyEncoding === 'multipart') {
             return failure('UNAVAILABLE', '此模型没有可用的 Cindy AI JSON 媒体接口');
@@ -221,8 +232,8 @@ export function createPluginMediaRequester(deps: Dependencies) {
         if (!modelBody) return failure('INVALID_INPUT', '请求体中的模型与指定模型不一致');
         if (operation === 'audio.transcribe') {
           wireBody = await audioForm(modelBody, request.audioHash, context);
-          if (!wireBody) return context.isCurrent()
-            ? failure('INVALID_INPUT', '仅支持当前插件有权使用的有界音频文件和文本表单字段') : denied();
+          if (!wireBody) return preDispatchRefusal()
+            ?? failure('INVALID_INPUT', '仅支持当前插件有权使用的有界音频文件和文本表单字段');
         } else {
           wireBody = JSON.stringify(modelBody);
           if (Buffer.byteLength(wireBody) > maxRequestBytes) {
@@ -231,7 +242,7 @@ export function createPluginMediaRequester(deps: Dependencies) {
         }
       }
     } catch {
-      return context.isCurrent() ? failure('UNAVAILABLE', '无法准备媒体请求') : denied();
+      return preDispatchRefusal() ?? failure('UNAVAILABLE', '无法准备媒体请求');
     }
 
     const base = new URL(connection.baseUrl);
@@ -241,7 +252,9 @@ export function createPluginMediaRequester(deps: Dependencies) {
     const finalBilling: { projection?: GatewayVideoBillingProjection; target?: GatewayVideoBillingTarget } = {};
     try {
       if (operation === 'image.generate' || operation === 'video.generate') {
-        if (!context.isCurrent() || !deps.allowsModel(model, operation)) return denied();
+        const billingRefusal = preDispatchRefusal();
+        if (billingRefusal) return billingRefusal;
+        if (!deps.allowsModel(model, operation)) return denied();
         billing = await deps.prepareBilling({ model, sessionId: context.sessionId,
           ...(context.writeFence ? { preSend: context.writeFence } : {}),
           ...(settlementObserver && operation === 'video.generate' && pollGuide ? {
@@ -253,13 +266,15 @@ export function createPluginMediaRequester(deps: Dependencies) {
         });
       }
     } catch {
-      return context.isCurrent() ? failure('UNAVAILABLE', '无法准备媒体计费') : denied();
+      return preDispatchRefusal() ?? failure('UNAVAILABLE', '无法准备媒体计费');
     }
 
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (!context.isCurrent() || !deps.allowsModel(model, operation)) return denied();
+      const dispatchRefusal = preDispatchRefusal();
+      if (dispatchRefusal) return dispatchRefusal;
+      if (!deps.allowsModel(model, operation)) return denied();
       try {
         const currentConnection = deps.getConnection();
         if (currentConnection.baseUrl !== connection.baseUrl) return denied();
@@ -268,7 +283,7 @@ export function createPluginMediaRequester(deps: Dependencies) {
         return denied();
       }
       timeout = setTimeout(() => controller.abort(), timeoutMs);
-      const response = await deps.send(url.toString(), {
+      const init: RequestInit = {
         method,
         headers: {
           ...(typeof wireBody === 'string' ? { 'Content-Type': 'application/json' } : {}),
@@ -278,7 +293,17 @@ export function createPluginMediaRequester(deps: Dependencies) {
         body: wireBody,
         redirect: 'error',
         signal: controller.signal,
-      });
+      };
+      const assertBeforeDispatch = context.beforeDispatch
+        ? () => {
+            const refusal = preDispatchRefusal();
+            if (refusal) throw new PreDispatchRefusalError(refusal);
+            if (!deps.allowsModel(model, operation)) throw new PreDispatchRefusalError(denied());
+          }
+        : undefined;
+      const response = assertBeforeDispatch
+        ? await deps.send(url.toString(), init, assertBeforeDispatch)
+        : await deps.send(url.toString(), init);
       if (response.status === 401) connection.onUnauthorized();
       const recording = response.ok || (settlementObserver && operation === 'video.generate')
         ? billing?.(response) : undefined;
@@ -334,7 +359,8 @@ export function createPluginMediaRequester(deps: Dependencies) {
         }
       }
       return result;
-    } catch {
+    } catch (error) {
+      if (error instanceof PreDispatchRefusalError) return error.refusal;
       return context.isCurrent() ? failure('OUTCOME_UNKNOWN', '未收到网关响应，无法确认请求是否已执行') : denied();
     } finally {
       clearTimeout(timeout);
