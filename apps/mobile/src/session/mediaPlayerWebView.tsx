@@ -6,6 +6,7 @@ import {
   buildMediaPlayerWebViewCommand,
   buildMediaPlayerWebViewHtml,
   parseMediaPlayerWebViewMessage,
+  resolveMediaPlayerBaseUrl,
   type MobileMediaPlayerKind,
   type MobileMediaPlayerStatus,
 } from '@/session/mediaPlayerWebViewHtml';
@@ -54,7 +55,7 @@ export function RemoteMediaPlayerWebView({
   const chip = externalAudioControls ? undefined : colors.surfaceChip;
   const source = useMemo(() => ({
     html: buildMediaPlayerWebViewHtml({ kind, mimeType, title, url, surface, chip, externalAudioControls, audioRouteLabel }),
-    baseUrl: 'https://xdt-maker-mobile.local',
+    baseUrl: resolveMediaPlayerBaseUrl(url),
   }), [kind, mimeType, title, url, surface, chip, externalAudioControls, audioRouteLabel]);
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   const mountedRef = useRef(true);

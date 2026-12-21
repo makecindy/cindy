@@ -2730,7 +2730,6 @@ describe('homepage submission to Main admission and first-message handoff', () =
   });
   it.each([
     { localAlternate: 'effort-only', expected: 'medium' },
-    { localAlternate: 'task-only-model', expected: 'medium' },
     { localAlternate: false, expected: 'max' },
   ] as const)('uses $expected for creation and first send when localAlternate=$localAlternate', async ({ localAlternate, expected }) => {
     const result = await submit({

@@ -2077,24 +2077,38 @@ describe('the seed keeps a restored explicit choice', () => {
   });
 });
 
-it('applies a replacement for an unavailable saved model only to the current local draft', () => {
-  const setAlternateModel = vi.fn();
-  const switchVendor = vi.fn();
-  const patchVendorPrefs = vi.fn();
-  const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
-    localModelIssue: 'engine', localAlternate: null, usesDeviceCatalog: false, isDeviceLinkDraft: false,
-    effectiveRemoteHostId: null, setAlternateModel, dataOwnerGeneration: 12, location: { key: 'draft-page' },
-    switchVendor, patchVendorPrefs, clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
-  });
-  select({
-    vendor: 'pi', providerId: 'xd', modelId: 'auto', effort: 'high', fast: false, favoriteUid: null,
-  });
-  expect(setAlternateModel).toHaveBeenCalledWith({
-    ownerGeneration: 12, pageKey: 'draft-page', agentDevice: null, vendor: 'pi', prefs: { providerId: 'xd', model: 'auto', effort: 'high' },
-    fast: false, favoriteUid: null,
-  });
-  expect(switchVendor).not.toHaveBeenCalled();
-  expect(patchVendorPrefs).not.toHaveBeenCalled();
+it.each(['engine', 'source', 'model'] as const)('persists the explicitly selected replacement when the saved %s is unavailable', localModelIssue => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  };
+  vi.stubGlobal('window', { localStorage: storage });
+  vi.stubGlobal('localStorage', storage);
+  taskDraft.__resetForTest();
+  try {
+    taskDraft.switchVendor('pi', { userSelected: true });
+    taskDraft.patchVendorPrefs('pi', { model: 'old-model', providerId: 'old-source' });
+    const setAlternateModel = vi.fn();
+    const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
+      ...taskDraft, savedDraft: taskDraft.getDraft(), localModelIssue, localAlternate: null,
+      usesDeviceCatalog: false, isDeviceLinkDraft: false, effectiveRemoteHostId: null, effectiveAgentDeviceId: null,
+      setAlternateModel, dataOwnerGeneration: 12, location: { key: 'draft-page' },
+      clearPendingLocalWorkdirModelRestore: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setDraftFavoriteAnchor: vi.fn(), normalizeDbAgentKind, setRemoteDraftPluginEngine: vi.fn(),
+      rememberLocalWorkdirModelChoice: vi.fn(), buildBuiltinWorkdirModelChoice: vi.fn(),
+    });
+    select({ vendor: 'codex', providerId: 'new-source', modelId: 'new-model', effort: 'high', fast: false, favoriteUid: null });
+    taskDraft.__reloadForTest();
+    expect(taskDraft.readAppDefaultModelRoute(taskDraft.getDraft())).toMatchObject({
+      harness: 'codex', providerId: 'new-source', model: 'new-model', effort: 'high',
+    });
+    expect(setAlternateModel).toHaveBeenLastCalledWith(null);
+  } finally {
+    taskDraft.__resetForTest();
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each([
@@ -2120,17 +2134,10 @@ it.each([
   expect(alternate?.prefs.effort).toBe('medium');
   const next = { ...recent, modelId: 'next-model', providerId: 'next-source', effort: 'high', favoriteUid };
   select(alternate, null)(next);
-  if (savedModelIssue) {
-    expect(setAlternateModel).toHaveBeenLastCalledWith(expect.objectContaining({
-      prefs: { model: next.modelId, providerId: next.providerId, effort: next.effort }, favoriteUid,
-    }));
-    expect(patchVendorPrefs).not.toHaveBeenCalled();
-    expect(rememberLocalWorkdirModelChoice).not.toHaveBeenCalled();
-  } else {
-    expect(setAlternateModel).toHaveBeenLastCalledWith(null);
-    expect(patchVendorPrefs).toHaveBeenLastCalledWith('pi', { model: next.modelId, providerId: next.providerId, effort: next.effort });
-    expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledOnce();
-  }
+  expect(setAlternateModel).toHaveBeenLastCalledWith(null);
+  expect(patchVendorPrefs).toHaveBeenNthCalledWith(1, 'pi', { model: recent.modelId, providerId: recent.providerId });
+  expect(patchVendorPrefs).toHaveBeenLastCalledWith('pi', { model: next.modelId, providerId: next.providerId, effort: next.effort });
+  expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledOnce();
 });
 
 it('remembers an explicit remote replacement and applies the latest same-device selection', () => {
@@ -2140,7 +2147,7 @@ it('remembers an explicit remote replacement and applies the latest same-device 
   const setDlSel = vi.fn();
   const dlExplicitChoiceRef = { current: false };
   const dlSeedKeyRef = { current: null };
-  const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
+  const bindings = {
     localModelIssue: null, localAlternate: { agentDevice: { deviceId: 'other-computer' } }, usesDeviceCatalog: true,
     effectiveRemoteHostId: null, setAlternateModel, dataOwnerGeneration: 12, location: { key: 'draft-page' },
     switchVendor, patchDraft, normalizeDbAgentKind, dbToMakerAgentKind,
@@ -2150,7 +2157,9 @@ it('remembers an explicit remote replacement and applies the latest same-device 
     setDlSel, dlExplicitChoiceRef, dlSeedKeyRef, dlRuntimeTouchedRef: { current: false },
     dlSeedCapabilitiesRef: { current: null }, isDeviceLinkDraft: false,
     modelCatalogKey, controlledModelRoute: { catalogHostDeviceId: undefined },
-  });
+    patchVendorPrefs: vi.fn(), markDefaultTupleCustomized: vi.fn(), buildBuiltinWorkdirModelChoice: vi.fn(),
+  };
+  const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', bindings);
   const agentDevice = { deviceId: 'other-computer', name: 'Other computer' };
   select({ vendor: 'pi', providerId: 'xd', modelId: 'auto', effort: 'high',
     fast: false, favoriteUid: null, agentDevice });
@@ -2171,12 +2180,17 @@ it('remembers an explicit remote replacement and applies the latest same-device 
   expect(setDlSel).toHaveBeenLastCalledWith({
     model: 'remote-codex', providerId: 'openai', effort: 'high', fastMode: false,
   });
-  select({ vendor: 'codex', providerId: 'openai', modelId: 'local-model', effort: 'high',
+  const selectLocal = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
+    ...bindings, localAlternate: null, effectiveAgentDeviceId: agentDevice.deviceId,
+    getDraft: () => ({ agentDeviceId: agentDevice.deviceId }),
+  });
+  selectLocal({ vendor: 'codex', providerId: 'openai', modelId: 'local-model', effort: 'high',
     fast: false, favoriteUid: null, agentDevice: null });
   expect(setDlSel).toHaveBeenLastCalledWith(null);
   expect(dlSeedKeyRef.current).toBeNull();
   expect(dlExplicitChoiceRef.current).toBe(false);
   expect(switchVendor).toHaveBeenLastCalledWith('codex', { userSelected: true });
+  expect(bindings.patchVendorPrefs).toHaveBeenLastCalledWith('codex', { model: 'local-model', providerId: 'openai', effort: 'high' });
 });
 
 it('clears a same-account remote ACP default via production cleanup effect on unpair while keeping offline and share selections', async () => {

@@ -1624,7 +1624,11 @@ struct Index {
     const project = page === 'project' ? this.projectList : undefined;
     const query = (sharing ? this.shareQuery : project ? '' : this.query).trim().toLowerCase();
     const now = Date.now();
-    const rows = this.scopedRows(sharing, data).filter((r: Item) => page !== 'home' || matchesHomeDisplay(r, this.listOptions(data), now)).filter((r: Item) => (!project || (r.host === project.host && r.project === project.project)) && (sharing || (this.statusFilter === 'all' || (page === 'home' && this.listOptions(data).inbox && this.statusFilter === 'active') || (r.status === 'archived') === (this.statusFilter === 'archived'))) &&
+    const scoped = this.scopedRows(sharing, data);
+    const candidates = page === 'home'
+      ? scoped.concat(this.workspace.historicalWorkerRows(this.statusFilter, query, this.scope))
+      : scoped;
+    const rows = candidates.filter((r: Item) => page !== 'home' || matchesHomeDisplay(r, this.listOptions(data), now)).filter((r: Item) => (!project || (r.host === project.host && r.project === project.project)) && (sharing || (this.statusFilter === 'all' || (page === 'home' && this.listOptions(data).inbox && this.statusFilter === 'active') || (r.status === 'archived') === (this.statusFilter === 'archived'))) &&
       (r.title + ' ' + (r.project || '') + ' ' + (r.summary || '')).toLowerCase().includes(query));
     return sortHomeRows(rows, !sharing && this.sortBy === 'created', !sharing && this.listOptions(data).priority);
   }
