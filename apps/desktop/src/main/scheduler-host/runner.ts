@@ -3886,6 +3886,29 @@ export class MakerScheduleRunner implements ScheduleRunner {
               }
             }
           } else {
+            if (!routingBaseline.resolvedSelection && !routingBaseline.deferredSelection && !routingBaseline.explicitRoute) {
+              const runtimeRouting = await this.runtimeHeartbeatRouting(
+                schedule,
+                sessionId,
+                live.agentKind,
+                live.agentDeviceId ?? routingBaseline.agentDeviceId ?? null,
+              );
+              if (runtimeRouting) {
+                routingBaseline = {
+                  ...routingBaseline,
+                  model: runtimeRouting.model,
+                  agentKind: runtimeRouting.agentKind,
+                  agentDeviceId: runtimeRouting.agentDeviceId ?? null,
+                  effort: schedule.effort === undefined
+                    ? (runtimeRouting.effort ?? undefined)
+                    : routingBaseline.effort,
+                  fastMode: schedule.fastMode === undefined
+                    ? (runtimeRouting.fastMode ?? routingBaseline.fastMode)
+                    : routingBaseline.fastMode,
+                  providerId: runtimeRouting.providerId,
+                };
+              }
+            }
             const acceptedProviderId = routingBaseline.resolvedSelection
               ? (getSessionProvider(sessionId)
                 ?? (routingBaseline.resolvedSelection.agentKind === 'acp'

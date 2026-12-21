@@ -4717,6 +4717,51 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(mocks.backfillSessionMeta.mock.calls.every(([, , patch]) => patch.model === undefined && patch.effort === undefined)).toBe(true);
   });
 
+  it('refreshes inherited runtime routing after a pending selection rebuilds the session before acceptance', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    let effectiveModel = 'fallback-model';
+    const requiresModelSwitchRebuild = vi.fn(async (model: string) => model !== 'saved-model');
+    Object.assign(harness.session, {
+      agentKind: 'codex',
+      model: 'fallback-model',
+      requiresModelSwitchRebuild,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'saved-model',
+      providerId: 'xd',
+      agentDeviceId: null,
+      remoteHostId: null,
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const readSessionRuntimeProfile = vi.fn(async () => ({
+      effective: {
+        agentKind: 'codex' as const,
+        agentDeviceId: null,
+        model: effectiveModel,
+        providerId: 'xd',
+        effort: 'high',
+        fastMode: false as const,
+      },
+    }));
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'saved-model',
+      readSessionRuntimeProfile,
+    });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await enqueueLast(queue).onPreparing?.();
+    effectiveModel = 'saved-model';
+    Object.assign(harness.session, { model: 'saved-model' });
+    await queue.accept();
+    harness.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(requiresModelSwitchRebuild.mock.calls.every(([model]) => model === 'saved-model')).toBe(true);
+  });
+
   it('keeps an explicit null runtime provider for an override-free heartbeat', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(harness.session, {
@@ -4850,7 +4895,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await queue.accept();
     harness.emit({ type: 'done', data: {}, source: 'codex' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
-    expect(readSessionRuntimeProfile).toHaveBeenCalledTimes(2);
+    expect(readSessionRuntimeProfile).toHaveBeenCalledTimes(3);
     expect(requiresModelSwitchRebuild.mock.calls.every(([model]) => model === 'current-model')).toBe(true);
   });
 
