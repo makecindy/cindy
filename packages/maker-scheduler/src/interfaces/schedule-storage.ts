@@ -9,7 +9,7 @@ export interface ScheduleStorage {
   listActive(): Promise<Schedule[]>;
   get(id: string): Promise<Schedule | null>;
   insert(schedule: Schedule): Promise<Schedule>;
-  update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan'): Promise<Schedule | null>;
+  update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'recover-claim'): Promise<Schedule | null>;
   delete(id: string): Promise<void>;
   latestClosureFailure?(scheduleId: string, sessionId: string): Promise<ScheduleClosureFailure | undefined>;
 

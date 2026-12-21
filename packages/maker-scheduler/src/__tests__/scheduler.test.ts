@@ -6499,6 +6499,51 @@ describe('Scheduler cross-instance dedupe', () => {
     expect(firedEvents).toHaveLength(0);
   });
 
+  async function loseRecurringClaim(failure: 'claim reply' | 'insert') {
+    const h = makeHarness();
+    const schedule = await h.scheduler.create(baseInput);
+    if (failure === 'claim reply') {
+      const claim = h.storage.claimDueFire.bind(h.storage);
+      vi.spyOn(h.storage, 'claimDueFire').mockImplementationOnce(async (...args) => {
+        await claim(...args);
+        throw new Error('RPC timed out after commit');
+      });
+    } else {
+      vi.spyOn(h.storage, 'insertRun').mockRejectedValueOnce(new Error('insert unavailable'));
+    }
+    h.clock.setTo(schedule.nextFireAt!);
+    await h.scheduler.tick();
+    await h.scheduler.tick();
+    expect((await h.storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+    return { ...h, schedule };
+  }
+
+  async function syncClaims(h: Harness, rounds = 3) {
+    for (let i = 0; i < rounds; i++) {
+      h.clock.advance(30_000);
+      await h.scheduler.tick();
+    }
+  }
+
+  it.each(['claim reply', 'insert'] as const)('replans an orphaned recurring claim after losing the %s without replaying it', async (failure) => {
+    const h = await loseRecurringClaim(failure);
+    await syncClaims(h);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(await h.storage.listRuns(h.schedule.id)).toHaveLength(0);
+    expect((await h.storage.get(h.schedule.id))?.nextFireAt).toBeGreaterThan(h.clock.now());
+  });
+
+  it('leaves a concurrent running claim alone after an ambiguous reply', async () => {
+    const h = await loseRecurringClaim('claim reply');
+    await h.storage.insertRun({ id: 'peer', scheduleId: h.schedule.id, status: 'running', firedAt: h.clock.now() });
+    await syncClaims(h, 3);
+    expect((await h.storage.get(h.schedule.id))?.nextFireAt).toBeUndefined();
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    await h.storage.updateRun('peer', { status: 'success', finishedAt: h.clock.now() });
+    await syncClaims(h, 1);
+    expect((await h.storage.get(h.schedule.id))?.nextFireAt).toBeGreaterThan(h.clock.now());
+  });
+
   it('claimDueFire 抛错时:放回内存,下个 tick 重试成功', async () => {
     const h = makeHarness();
     const sch = await h.scheduler.create({ ...baseInput });

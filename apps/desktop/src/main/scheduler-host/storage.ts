@@ -586,7 +586,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return inserted;
   }
 
-  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
+  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'recover-claim' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt',
@@ -604,7 +604,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     };
     const where = and(
       eq(schedules.id, id),
-      mode === 'replan' ? sql`${patch.nextFireAt ?? null} > unixepoch('subsec') * 1000` : undefined,
+      mode === 'replan' || mode === 'recover-claim'
+        ? sql`${patch.nextFireAt ?? null} > unixepoch('subsec') * 1000` : undefined,
+      mode === 'recover-claim' ? sql`NOT EXISTS (
+        SELECT 1 FROM ${scheduleRuns}
+        WHERE ${scheduleRuns.scheduleId} = ${id} AND ${scheduleRuns.status} = 'running'
+      )` : undefined,
       expected ? and(
         eq(schedules.scheduleRevision, expected.scheduleRevision ?? 0),
         sql`${schedules.lastFiredAt} IS ${expected.lastFiredAt ?? null}`,

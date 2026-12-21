@@ -635,6 +635,7 @@ export class Scheduler extends EventEmitter {
   private readonly inFlightGuardReads = new Map<string, { read: Promise<Schedule | null>; generation: number }>();
   private inFlightSweep: { sweep: Promise<void>; generation: number } | undefined;
   private readonly invalidScheduleIds = new Set<string>();
+  private readonly unconfirmedClaims = new Map<string, { checkAt: number; identity: string }>();
   private readonly workingDirFences = new Set<WorktreeWorkingDirFence>();
   private readonly pendingScheduleWrites = new Set<Promise<unknown>>();
 
@@ -838,6 +839,7 @@ export class Scheduler extends EventEmitter {
     this.silencedRuns.clear();
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
+    this.unconfirmedClaims.clear();
     this.lifecycleGeneration += 1;
     this.nextExpiredPruneAt = 0;
     this.pendingExpireWrites.clear();
@@ -1449,10 +1451,12 @@ export class Scheduler extends EventEmitter {
     const scheduledIntervalMs = schedule.intervalMs;
     if (schedule.nextFireAt !== undefined) {
       let claimed: Schedule | null;
+      const claimRevision = schedule.scheduleRevision === undefined ? undefined : schedule.scheduleRevision + 1;
       try {
         const expectedUpdatedAt = this.canManageAutomaticSchedule ? schedule.updatedAt : undefined;
         claimed = await this.storage.claimDueFire(schedule.id, schedule.nextFireAt, expectedUpdatedAt);
       } catch (err) {
+        this.watchUnconfirmedClaim(schedule, claimRevision);
         this.logger?.warn?.('scheduler: claimDueFire errored, retry next tick', {
           scheduleId: schedule.id,
           error: String(err),
@@ -1461,6 +1465,7 @@ export class Scheduler extends EventEmitter {
         return;
       }
       if (!claimed) {
+        this.watchUnconfirmedClaim(schedule, claimRevision);
         const fresh = await this.storage.get(schedule.id);
         if (fresh && fresh.status === 'active') this.activeSchedules.set(fresh.id, fresh);
         else this.activeSchedules.delete(schedule.id);
@@ -1469,6 +1474,7 @@ export class Scheduler extends EventEmitter {
         });
         return;
       }
+      this.unconfirmedClaims.delete(schedule.id);
       if (this.automaticDispatchSchedules.get(runId) === schedule) {
         this.automaticDispatchSchedules.set(runId, claimed);
       }
@@ -1498,10 +1504,16 @@ export class Scheduler extends EventEmitter {
       }
       await this.storage.insertRun(run);
     } catch (err) {
+      this.watchUnconfirmedClaim(schedule);
       this.logger?.error?.('insertRun failed', err);
       return;
     }
-    await this.executePreparedDispatch(schedule, runId, firedAt, { kind: 'timed', plannedFireAt, scheduledIntervalMs, sleepCatchUpPlannedAt }, assertFireContext);
+    try {
+      await this.executePreparedDispatch(schedule, runId, firedAt, { kind: 'timed', plannedFireAt, scheduledIntervalMs, sleepCatchUpPlannedAt }, assertFireContext);
+    } catch (error) {
+      if (plannedFireAt !== undefined) this.watchUnconfirmedClaim(schedule);
+      throw error;
+    }
   }
 
   private async executePreparedDispatch(schedule: Schedule, runId: string, firedAt: number, dispatch: PreparedDispatch, assertFireContext?: () => void, onDetached?: () => void): Promise<DispatchResult> {
@@ -3250,17 +3262,48 @@ export class Scheduler extends EventEmitter {
         [...this.inflightControllers.keys()],
         { legacyStaleBefore: now - RUN_LEGACY_STALE_MS },
       );
-      if (affected.length === 0) return;
-      this.logger?.info?.(
-        `scheduler: swept ${affected.length} stale running run(s) as interrupted`,
-      );
+      if (affected.length > 0) {
+        this.logger?.info?.(`scheduler: swept ${affected.length} stale running run(s) as interrupted`);
+      }
       for (const scheduleId of new Set(affected)) {
         this.schedulesWithKnownCleanCheck.delete(scheduleId);
         await this.rescheduleAfterSweep(scheduleId, now);
         this.emitEvent({ type: 'changed', scheduleId });
       }
+      await this.reconcileUnconfirmedClaims(now);
     } catch (err) {
       this.logger?.warn?.('scheduler: stale running-run sweep failed', err);
+    }
+  }
+
+  private watchUnconfirmedClaim(schedule: Schedule, revision = schedule.scheduleRevision): void {
+    if (!schedule.recurring || schedule.manual || this.stopRequested) return;
+    this.unconfirmedClaims.set(schedule.id, {
+      checkAt: this.clock.now() + RUN_HEARTBEAT_STALE_MS,
+      identity: replanWriteIdentity({ ...schedule, nextFireAt: undefined, scheduleRevision: revision }),
+    });
+  }
+
+  private async reconcileUnconfirmedClaims(now: number): Promise<void> {
+    for (const [id, check] of this.unconfirmedClaims) {
+      if (now < check.checkAt || this.hasInflightAttemptForSchedule(id)) continue;
+      try {
+        const row = await this.replanStorage.get(id);
+        if (row && replanWriteIdentity(row) === check.identity && !this.invalidScheduleIds.has(id) &&
+          this.canManageAutomaticSchedule?.(row) !== false) {
+          if (await this.storage.hasRunningRuns(id) || this.hasInflightAttemptForSchedule(id)) continue;
+          const nextFireAt = computeNextFireAt(row, this.clock.now());
+          if (nextFireAt !== undefined && this.unconfirmedClaims.get(id) === check) {
+            const updated = await this.replanStorage.update(id, { nextFireAt }, row, 'recover-claim');
+            if (!updated || this.unconfirmedClaims.get(id) !== check) continue;
+            this.activeSchedules.set(id, updated);
+            this.emitEvent({ type: 'changed', scheduleId: id });
+          }
+        }
+        if (this.unconfirmedClaims.get(id) === check) this.unconfirmedClaims.delete(id);
+      } catch (error) {
+        this.logger?.warn?.('scheduler: unconfirmed claim check failed', { scheduleId: id, error: String(error) });
+      }
     }
   }
 

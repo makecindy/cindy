@@ -2765,6 +2765,27 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
+  it('recover-claim: 在同一条条件更新中保留活跃竞争运行的归属', async () => {
+    const harness = createStorageHarness();
+    const due = Date.now() - 1_000;
+    const next = Date.now() + 60_000;
+    try {
+      await harness.storage.insert(baseSchedule({ id: 'sch-recover-claim', nextFireAt: due }));
+      const claimed = await harness.storage.claimDueFire('sch-recover-claim', due);
+      expect(claimed).not.toBeNull();
+      harness.sqlite.prepare(
+        'INSERT INTO schedule_runs (id, schedule_id, fired_at, status) VALUES (?, ?, ?, ?)',
+      ).run('peer-run', 'sch-recover-claim', due, 'running');
+      expect(await harness.storage.update('sch-recover-claim', { nextFireAt: next }, claimed!, 'recover-claim')).toBeNull();
+      harness.sqlite.prepare('UPDATE schedule_runs SET status = ? WHERE id = ?').run('success', 'peer-run');
+      expect(await harness.storage.update('sch-recover-claim', { nextFireAt: next }, claimed!, 'recover-claim')).toMatchObject({
+        nextFireAt: next,
+      });
+    } finally {
+      harness.close();
+    }
+  });
+
   it('claimDueFire: 经 DbClient drizzleProxy(worker RPC)也能拿到 changes 完成 CAS', async () => {
     const client = await createDbClient({ useInlineWorker: true });
     const due = 1_700_000_060_000;
