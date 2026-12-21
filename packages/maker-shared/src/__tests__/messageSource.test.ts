@@ -4,17 +4,20 @@ import {
   buildMessageSourceNote,
   describeMessageSourceSender,
   isCrossDeviceSourceSessionId,
+  isPeerSourcePluginId,
   isRealAutomationOrigin,
   parseSourceSessionTarget,
   messageSourceIdEntries,
   formatSourceRef,
   promptSafeSourceName,
   messageSourceSenderFromMeta,
+  peerSourcePlugin,
   readMessageSourceDevice,
   readMessageSourceGroup,
   readMessageSourceGroupRequest,
   readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  readPeerSource,
   sanitizeSourceMessageClientId,
   sanitizeSourceName,
   shouldShowSourceDevice,
@@ -204,7 +207,7 @@ describe('messageSourceIdEntries', () => {
     const meta = { sourcePlugin: { pluginId: 'mcp-app:reports', name: 'Reports' } };
     expect(messageSourceIdEntries(meta)).toEqual([{ kind: 'mcpApp', id: 'reports' }]);
     expect(describeMessageSourceSender(messageSourceSenderFromMeta(meta)!)).toBe(
-      '由 MCP App「Reports」(mcp_server_id: reports) 发送',
+      '由交互视图「Reports」(mcp_server_id: reports) 发送',
     );
   });
 
@@ -254,6 +257,24 @@ describe('describeMessageSourceSender', () => {
 });
 
 describe('buildMessageSourceNote', () => {
+  it('tells a Cindy message apart from the local user and says where the answer goes', () => {
+    const actor = '00000000-0000-4000-8000-000000000002';
+    const inbound = buildMessageSourceNote(messageSourceSenderFromMeta({ sourcePlugin: peerSourcePlugin(actor, 'Lin') }));
+    expect(inbound).toContain('发言人不是本机用户');
+    expect(inbound).toContain('这一轮最后的回答会原样发回给对方的 Cindy');
+    expect(inbound).toContain('答不了就如实告诉对方');
+    expect(inbound).toContain('整条回答只写 NO_REPLY');
+
+    const reply = buildMessageSourceNote(messageSourceSenderFromMeta({ sourcePlugin: peerSourcePlugin(actor, 'Lin', true) }));
+    expect(reply).toContain('是对本任务之前发出的消息的回复');
+    expect(reply).toContain('不会发给对方');
+    expect(reply).not.toContain('NO_REPLY');
+
+    expect(readPeerSource(peerSourcePlugin(actor, 'Lin', true).pluginId)).toEqual({ actorId: actor, reply: true });
+    expect(readPeerSource('cindy-peer:')).toBeUndefined();
+    expect(isPeerSourcePluginId('feishu')).toBe(false);
+  });
+
   it('states the dispatch receipt status from the sending task', () => {
     const meta = (dispatchReceipt: unknown) => ({ origin: { kind: 'session', senderSessionId: 's-1', senderSessionTitle: '执行任务', displayText: 'x', dispatchReceipt } });
     expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'done' })))).toContain('这是对方对本任务所派工作的回执，状态：完成。');

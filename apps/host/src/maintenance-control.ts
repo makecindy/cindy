@@ -15,7 +15,8 @@ export interface MaintenanceControlView {
 export interface MaintenanceControlPorts {
   store: ReturnType<typeof createMaintenanceEvidenceStore>;
   withVerifiedReceipt<T>(receiptId: string, act: (
-    stamp: MaintenanceGeneration, readCurrent: () => MaintenanceControlView,
+    stamp: MaintenanceGeneration, readCurrent: (pending?: boolean) => MaintenanceControlView,
+    isPendingLive?: () => Promise<boolean>,
   ) => Promise<T>): Promise<T>;
   stopThisInstance(): void;
 }
@@ -25,17 +26,18 @@ export function createFixedMaintenanceControl(ports: MaintenanceControlPorts, no
   let current: { ticket: string; expiresAt: number; targetKey: string; attempt: Attempt } | undefined;
   return async (
     body: unknown, pinnedInstance: string, response: { destroyed: boolean; once(event: 'close' | 'finish', cb: () => void): unknown }, currentOwner: () => boolean, replyAccepted: (onCommitted: () => void) => void,
+    commitIfDrained: (accept: () => boolean) => boolean = accept => accept(),
   ) => {
     if (!body || typeof body !== 'object' || !('receiptId' in body) || typeof body.receiptId !== 'string'
       || !('action' in body)) return null;
     const receiptId = body.receiptId;
     if (!/^[0-9a-f-]{36}$/i.test(receiptId)) return null;
-    return ports.withVerifiedReceipt(receiptId, async (stamp, readCurrent) => {
+    return ports.withVerifiedReceipt(receiptId, async (stamp, readCurrent, isPendingLive) => {
       const before = readCurrent();
       if (before.target.receipt.receiptId !== receiptId || before.target.host.instanceId !== pinnedInstance) return null;
       const beforeKey = maintenanceTargetKey(before.target);
       await ports.store.requirePending(stamp, before.target);
-      const view = readCurrent();
+      const view = readCurrent(isPendingLive && await isPendingLive());
       if (beforeKey !== maintenanceTargetKey(view.target)) return null;
       if (!currentOwner() || response.destroyed || view.target.host.instanceId !== pinnedInstance
         || view.target.receipt.receiptId !== receiptId || !view.check.writableControl) return null;
@@ -52,7 +54,12 @@ export function createFixedMaintenanceControl(ports: MaintenanceControlPorts, no
         if (!current.attempt.defer()) return null;
         return { status: 200, body: { deferred: true } };
       }
-      if (body.action !== 'commit' || !current.attempt.acceptStop(view.target, view.check)) return null;
+      if (body.action !== 'commit') return null;
+      const { attempt } = current;
+      if (!commitIfDrained(() => attempt.acceptStop(view.target, view.check))) {
+        attempt.defer();
+        return null;
+      }
       let consumed = false;
       const stop = () => {
         if (consumed) return;

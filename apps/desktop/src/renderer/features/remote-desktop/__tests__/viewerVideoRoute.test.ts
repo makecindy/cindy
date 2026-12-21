@@ -8,6 +8,7 @@ import { DesktopViewerController, type ViewerSnapshot } from '../viewerControlle
 
 const runtime = vi.hoisted(() => ({
   post: null as ((message: Record<string, unknown>) => void) | null,
+  lowLatencyVideo: undefined as unknown,
   receive: vi.fn(),
   logInfo: vi.fn(),
 }));
@@ -22,8 +23,9 @@ vi.mock('@/lib/logger', () => ({
   }),
 }));
 vi.mock('@cindy/maker-shared/remote-desktop-viewer', () => ({
-  mountRemoteDesktopViewer: (_root: HTMLElement, post: typeof runtime.post) => {
+  mountRemoteDesktopViewer: (_root: HTMLElement, post: typeof runtime.post, config: { lowLatencyVideo?: unknown }) => {
     runtime.post = post;
+    runtime.lowLatencyVideo = config.lowLatencyVideo;
     return { receive: runtime.receive, dispose: vi.fn() };
   },
 }));
@@ -44,6 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   controller?.dispose();
   controller = null;
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -125,6 +128,16 @@ async function mount(options: Options = {}) {
   };
   return { controller: controller!, offers, ice, receive, offerRoute, state: () => snapshot };
 }
+
+it.each([
+  ['darwin', 'after-idle'],
+  ['win32', true],
+  ['linux', false],
+] as const)('selects the canvas policy for the local %s viewer', async (platform, policy) => {
+  vi.stubGlobal('window', { electronAPI: { platform } });
+  await mount();
+  expect(runtime.lowLatencyVideo).toBe(policy);
+});
 
 it('tries direct first while the device link is direct and lets the service choose after it fails', async () => {
   const h = await mount();

@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../logger', () => ({
@@ -130,6 +131,32 @@ describe('usage device rows wire format', () => {
     });
     expect(parseUsageDeviceRowsRequest({ sinceDay: 'yesterday' })).toBeNull();
     expect(parseUsageDeviceRowsRequest('2026-09-25')).toBeNull();
+  });
+
+  it('can request all model days without reading tasks or sending account and billing fields', async () => {
+    const req = parseUsageDeviceRowsRequest({ modelsOnly: true });
+    expect(req).toEqual({ sinceDay: null, modelsOnly: true });
+    const unexpected = async (): Promise<never> => { throw new Error('unexpected read'); };
+    const reply = await readUsageDeviceRows({
+      getProviderYears: () => ({ 2026: ['a'.repeat(24)] }),
+      getModelUsageSince: async since => {
+        expect(since).toBe('0000-01-01');
+        return [{ ...rowsFor(['2026-01-01']).modelRows[0], providerId: 'private' }];
+      },
+      getSessionUsageSince: unexpected,
+      getAllSpendDays: unexpected,
+      remoteVisibleTaskIds: unexpected,
+      todayKey: () => '2026-12-19',
+    }, req!);
+    if (!('rowsGz' in reply)) throw new Error('no rows');
+    const rows = JSON.parse(gunzipSync(Buffer.from(reply.rowsGz, 'base64')).toString());
+    expect(rows.modelRows[0].day).toBe('2026-01-01');
+    expect(rows.providerYears[2026]).toContain('a'.repeat(24));
+    expect(JSON.stringify(rows)).not.toContain('private');
+    expect(rows.modelRows[0]).not.toHaveProperty('money');
+    expect(rows.modelRows[0]).not.toHaveProperty('providerId');
+    expect(rows.tasks).toEqual([]);
+    expect(rows.sessionRows).toEqual([]);
   });
 
   it('rejects malformed responses and drops malformed rows', async () => {
@@ -319,6 +346,14 @@ describe('usage device rows wire format', () => {
     });
     expect(merged.tasks.map((row) => [row.sessionId, row.title])).toEqual([['renamed', 'New']]);
     expect(merged.sessionRows.map((row) => row.sessionId)).toEqual(['renamed']);
+  });
+
+  it('replaces the full provider summary on incremental reads and drops stale data from legacy peers', () => {
+    const cached = { ...rowsFor(['2026-09-24']), providerYears: { 2026: ['a'.repeat(24)] } };
+    const delta = rowsFor(['2026-09-25']);
+    const providerYears = { 2026: ['b'.repeat(24)] };
+    expect(mergeIncrementalRows(cached, '2026-09-25', { ...delta, providerYears }).providerYears).toEqual(providerYears);
+    expect(mergeIncrementalRows(cached, '2026-09-25', delta).providerYears).toBeUndefined();
   });
 
   it('replaces only the incremental window when merging', () => {

@@ -100,6 +100,7 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 vi.mock('../semanticExit.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../semanticExit.js')>(),
+  readVoiceCompanionBinding: async () => ({ providerId: 'xd', agentKind: 'codex', model: 'gpt-5' }),
   readVoiceCompanionRoute: async () => ({
     providerId: 'xd',
     agentKind: 'codex' as const,
@@ -210,6 +211,7 @@ beforeEach(() => {
       feishu_open_id TEXT,
       active_turn_started_at INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       created_at INTEGER NOT NULL DEFAULT 1700000000000,
       updated_at INTEGER NOT NULL DEFAULT 1700000000000
     );

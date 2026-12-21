@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   codexLinks: vi.fn(),
   managedSkills: [] as Array<{ claudeCommandName: string; path?: string }>,
   fingerprint: 'fp-1',
+  readFingerprint: vi.fn(),
   projectionHome: '',
   logs: [] as Array<{ level: string; scope: string; warning?: unknown }>,
 }));
@@ -36,11 +37,14 @@ vi.mock('../managed-skills.js', () => ({
 vi.mock('../shared-global-skills.js', async (original) => ({
   ...await original<typeof import('../shared-global-skills.js')>(),
   prepareSharedGlobalSkillLinks: state.links,
-  sharedGlobalSkillLinksFingerprint: async () => state.projectionHome
-    ? (await original<typeof import('../shared-global-skills.js')>()).sharedGlobalSkillLinksFingerprint({
-      homeDir: state.projectionHome, isCrossAgentSyncEnabled: () => true,
-    })
-    : state.fingerprint,
+  sharedGlobalSkillLinksFingerprint: async () => {
+    state.readFingerprint();
+    return state.projectionHome
+      ? (await original<typeof import('../shared-global-skills.js')>()).sharedGlobalSkillLinksFingerprint({
+          homeDir: state.projectionHome, isCrossAgentSyncEnabled: () => true,
+        })
+      : state.fingerprint;
+  },
 }));
 vi.mock('../built-in-skills.js', async (original) => ({
   ...await original<typeof import('../built-in-skills.js')>(),
@@ -75,6 +79,7 @@ beforeEach(() => {
   state.codexLinks.mockReset().mockResolvedValue({ changed: false, sources: [], warnings: [] });
   state.managedSkills = [];
   state.fingerprint = 'fp-1';
+  state.readFingerprint.mockClear();
   state.logs = [];
 });
 
@@ -126,6 +131,46 @@ describe('asset preparation boundaries', () => {
     } finally {
       state.projectionHome = '';
       rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([0, 50, 256])('shares a burst at %i directories but rechecks later requests', async count => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-burst-'));
+    try {
+      state.projectionHome = home;
+      for (let i = 0; i < count; i++) mkdirSync(path.join(home, '.agents', 'skills', String(i)), { recursive: true });
+      state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+      const adapter = new DesktopClaudeAuthAdapter();
+      await Promise.all(Array.from({ length: 10 }, () => adapter.ensureSharedGlobalSkills()));
+      expect(state.links).toHaveBeenCalledOnce();
+      expect(state.readFingerprint).toHaveBeenCalledTimes(2);
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.readFingerprint).toHaveBeenCalledTimes(3);
+      expect(state.links).toHaveBeenCalledOnce();
+    } finally {
+      state.projectionHome = '';
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('prepares oversized trees once per request without caching an unverifiable result', async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-budget-'));
+    try {
+      state.projectionHome = home;
+      for (let i = 0; i < 257; i++) mkdirSync(path.join(home, '.agents', 'skills', String(i)), { recursive: true });
+      state.links.mockResolvedValue({ changed: false, warnings: [], persistentWarnings: [] });
+      const adapter = new DesktopClaudeAuthAdapter();
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.links).toHaveBeenCalledOnce();
+      expect(state.readFingerprint).toHaveBeenCalledOnce();
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.links).toHaveBeenCalledTimes(2);
+      state.links.mockResolvedValueOnce({ changed: true, warnings: [], persistentWarnings: [] });
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.links).toHaveBeenCalledTimes(4);
+    } finally {
+      state.projectionHome = '';
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

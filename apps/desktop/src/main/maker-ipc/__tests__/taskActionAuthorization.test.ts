@@ -154,6 +154,32 @@ describe('Host task action authorization', () => {
     }
     expect(write).not.toHaveBeenCalled();
   });
+  it('authorizes teammate management writes and deletion while leaving read actions open', async () => {
+    const h = fixture();
+    for (const [tool, operation] of [
+      ['control_teammate', { action: 'project_repository' }],
+      ['manage_teammate_profile', { action: 'get' }],
+      ['manage_teammate_capabilities', { action: 'list_skills' }],
+      ['manage_teammate_memory', { action: 'list' }],
+      ['manage_teammate_voice', { action: 'inspect' }],
+      ['manage_teammate_channels', { action: 'list' }],
+    ] as const) {
+      expect(await withToolCallAuthority(h.authorize, { ...call(tool), args: { teammate_id: 'b1', operation } }, async () => 'read')).toBe('read');
+    }
+    const write = vi.fn();
+    for (const [tool, args] of [
+      ['delete_teammate', { teammate_id: 'b1', confirm_name: 'Grok' }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'pause' } }],
+      ['manage_teammate_profile', { teammate_id: 'b1', operation: { action: 'update', expected_version: 1, name: 'X' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'delete_skill', slug: 's1' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'delete', filename: 'user_a.md', expected_updated_at: '1' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'apply', revision: 'a'.repeat(64), sentence_playback: true } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'remove_connection', connection_id: 'c1' } }],
+    ] as const) {
+      expect(await withToolCallAuthority(h.authorize, { ...call(tool), args }, write)).toMatchObject({ isError: true });
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
   it('permits observation and notification, but rejects every alternate task-write entrance before effects', async () => {
     const h = fixture();
     const queue: string[] = [];

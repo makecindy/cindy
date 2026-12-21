@@ -61,7 +61,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const [width, setWidth] = useState(0);
   const canvas = bare ? colors.surface : colors.surfaceChip;
   const cacheKey = JSON.stringify(['mermaid', source, mode, canvas, colors.surfaceElevated,
-    colors.border, colors.permAutoAccent, colors.textPrimary, colors.textSecondary, colors.textTertiary, width, height]);
+    colors.border, colors.permAutoAccent, colors.textPrimary, colors.textSecondary, colors.textTertiary]);
   const [snapshot, setSnapshot] = useState<{ runtime: typeof runtime; key: string; uri: string;
   } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);

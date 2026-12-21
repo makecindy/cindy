@@ -135,7 +135,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     event: AgentEvent,
   ) => boolean;
   readonly isGatewayProxyTokenRecoveryErrorEvent: (sessionId: string, event: AgentEvent) => boolean;
-  readonly wireNoteMemory?: { reset(sessionId: string): void };
+  readonly wireNoteMemory?: { compact(sessionId: string): void };
   readonly turnNotificationRegistry?: Pick<
     TurnNotificationRegistry,
     'isSilenced' | 'hasQuietArchivePending' | 'bindTurnGeneration'
@@ -150,7 +150,7 @@ export function prepareSessionEvent(
 ) {
   if (event.hostProjection) return;
   if (event.type === 'turn_diff') return;
-  if (event.type === 'compact_boundary') deps.wireNoteMemory?.reset(session.id);
+  if (event.type === 'compact_boundary') deps.wireNoteMemory?.compact(session.id);
   if (
     event.turnScope === 'background' &&
     Object.prototype.hasOwnProperty.call(event, 'backgroundTurnStartedAt') &&

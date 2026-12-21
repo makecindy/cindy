@@ -23,6 +23,28 @@ function requireRelease(ok: unknown): asserts ok {
   if (!ok) throw new Error('Invalid managed Host release');
 }
 
+const TREE_OBSERVER = 'resources/native/cindy-tree-observer';
+const TREE_OBSERVER_CPU: Record<string, { macho: number; elf: number }> = {
+  arm64: { macho: 0x0100000c, elf: 0xb7 },
+  x64: { macho: 0x01000007, elf: 0x3e },
+};
+
+function requireObserver(ok: unknown): asserts ok {
+  if (!ok) throw new Error('Invalid managed Host release: tree observer');
+}
+
+export function treeObserverHeaderMatches(header: Uint8Array, platform: string, arch: string) {
+  const cpu = TREE_OBSERVER_CPU[arch];
+  const view = Buffer.from(header.buffer, header.byteOffset, header.byteLength);
+  if (!cpu) return false;
+  if (platform === 'darwin') {
+    return view.length >= 32 && view.readUInt32LE(0) === 0xfeedfacf && view.readUInt32LE(12) === 2 &&
+      view.readUInt32LE(4) === cpu.macho;
+  }
+  return platform === 'linux' && view.length >= 64 && view.readUInt32BE(0) === 0x7f454c46 &&
+    view[4] === 2 && view[5] === 1 && [2, 3].includes(view.readUInt16LE(16)) && view.readUInt16LE(18) === cpu.elf;
+}
+
 function regular(io: Files, file: string) {
   const stat = io.lstatSync(file, { bigint: true });
   requireRelease(stat.isFile() && stat.nlink === 1n && io.realpathSync.native(file) === file);
@@ -78,6 +100,9 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
   const remaining = new Map(Object.entries(entries));
   const node = platform === 'win32' ? 'bin/node.exe' : 'bin/node';
   for (const name of [node, 'bin/host.mjs', 'release.json']) requireRelease(remaining.has(name));
+  const observes = platform === 'darwin' || platform === 'linux';
+  const rootDev = io.lstatSync(canonicalRoot, { bigint: true }).dev;
+  let observerSeen = false;
   async function visit(dir: string) {
     for (const item of await io.promises.readdir(dir, { withFileTypes: true })) {
       const file = pathApi.join(dir, item.name);
@@ -97,17 +122,35 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
         hash.update('link\0' + link);
       } else {
         const before = regular(io, file);
+        const observer = observes && name === TREE_OBSERVER;
         if (name === node || name === 'bin/host.mjs') requireRelease(before.size > 0n);
         if (name === node && platform !== 'win32') requireRelease((before.mode & 0o111n) !== 0n);
-        for await (const chunk of io.createReadStream(file)) hash.update(chunk);
+        if (observer) {
+          requireObserver((before.mode & 0o111n) !== 0n && (before.mode & 0o022n) === 0n && before.dev === rootDev);
+        }
+        let header: Buffer | undefined;
+        for await (const chunk of io.createReadStream(file)) {
+          header ??= chunk;
+          hash.update(chunk);
+        }
         const after = regular(io, file);
         requireRelease(before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs);
+        if (observer) {
+          requireObserver(header && treeObserverHeaderMatches(header, platform, arch));
+          try {
+            io.accessSync(file, io.constants.X_OK);
+          } catch {
+            requireObserver(false);
+          }
+          observerSeen = true;
+        }
       }
       requireRelease(remaining.get(name) === hash.digest('hex'));
       remaining.delete(name);
     }
   }
   await visit(canonicalRoot);
+  requireObserver(!observes || observerSeen);
   requireRelease(!remaining.size && createHash('sha256').update(readReleaseFile(io, pathApi.join(canonicalRoot, 'SHA256SUMS.json'), 32 * 1024 * 1024)).digest('hex') === pin.sha256);
   const raw = readReleaseFile(io, pathApi.join(canonicalRoot, 'release.json'));
   requireRelease(createHash('sha256').update(raw).digest('hex') === entries['release.json']);

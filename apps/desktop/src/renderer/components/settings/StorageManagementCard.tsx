@@ -34,6 +34,7 @@ import { BuddyWorkspaceDirectorySection } from './BuddyWorkspaceDirectorySection
 import { ProjectsRootSection } from './ProjectsRootSection';
 import { TaskExportDirectorySection } from './TaskExportDirectorySection';
 import { TaskManagementSection } from './TaskManagementSection';
+import { cleanupStorageInBatches } from './storageCleanupBatches';
 import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
   DB_SLIMMING_DEFAULT_ARCHIVE_AGE,
@@ -52,6 +53,12 @@ type ReconcileResult = Awaited<ReturnType<typeof window.electronAPI.cindyMediaSt
 const GIB_BYTES = 1024 ** 3;
 
 type FixedCacheDirKey = 'legacyImages' | 'chatAttachments';
+
+function cacheClearButtonProps(bytes: number | undefined) {
+  return bytes === 0
+    ? { disabled: true, tone: 'quiet' as const }
+    : { disabled: false, tone: 'danger' as const };
+}
 
 const FIXED_CACHE_DIRS: readonly {
   key: FixedCacheDirKey;
@@ -452,6 +459,7 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
+      const owner = getDataOwnerGeneration();
       const api = window.electronAPI.cindyMediaStorage;
       const scan = await api.scan({ draftUrls: getAllDraftAttachmentUrls(), scope: 'remote-media' });
       if (!scan.success) throw new Error('scan failed');
@@ -462,8 +470,9 @@ export function StorageManagementCard() {
         confirmText: t('settings.about.storage.remoteMediaClearButton'),
         cancelText: t('settings.about.storage.cancelButton'),
       })) return;
-      const result = await api.cleanup({
-        scope: 'remote-media', draftUrls: getAllDraftAttachmentUrls(),
+      const result = await cleanupStorageInBatches((params) => api.cleanup(params), {
+        scope: 'remote-media', readDraftUrls: getAllDraftAttachmentUrls,
+        isCurrent: () => isDataOwnerGenerationCurrent(owner),
         evictCacheHashes: scan.cache.evictable.map((entry) => entry.hash),
         zeroRefHashes: [], deadDirNames: [], cleanTmpFiles: false,
       });
@@ -471,6 +480,7 @@ export function StorageManagementCard() {
       void refreshStats();
     } catch {
       toast.error(t('settings.about.storage.cleanupFailed'));
+      void refreshStats();
     } finally {
       cleanupBusyRef.current = false;
     }
@@ -499,8 +509,10 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
-      const result = await window.electronAPI.cindyMediaStorage.cleanup({
-        draftUrls: getAllDraftAttachmentUrls(),
+      const owner = getDataOwnerGeneration();
+      const result = await cleanupStorageInBatches((params) => window.electronAPI.cindyMediaStorage.cleanup(params), {
+        readDraftUrls: getAllDraftAttachmentUrls,
+        isCurrent: () => isDataOwnerGenerationCurrent(owner),
         zeroRefHashes: scan.zeroRef.hashes,
         evictCacheHashes: scan.cache.evictable.map((e) => e.hash),
         deadDirNames: scan.deadDirs.filter((d) => d.eligible).map((d) => d.name),
@@ -513,6 +525,7 @@ export function StorageManagementCard() {
       void refreshStats();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('settings.about.storage.cleanupFailed'));
+      void refreshStats();
     } finally {
       cleanupBusyRef.current = false;
     }
@@ -602,7 +615,7 @@ export function StorageManagementCard() {
                   <Button
                     data-settings-search-action="Clear this local media cache directory"
                     variant="secondary"
-                    tone="danger"
+                    {...cacheClearButtonProps(fixedCaches?.[dir.key].bytes)}
                     size="sm"
                     compact
                     onClick={() => void clearFixedCacheDir(dir)}
@@ -630,7 +643,7 @@ export function StorageManagementCard() {
                 <Button
                   data-settings-search-action="Clear remote IM media cache files"
                   variant="secondary"
-                  tone="danger"
+                  {...cacheClearButtonProps(stats?.remoteMedia?.bytes)}
                   size="sm"
                   compact
                   onClick={handleClearRemoteMedia}
@@ -1446,8 +1459,8 @@ function DatabaseCleanupDialog({
                     <ReportLine
                       visible
                       text={t('settings.about.storage.dbSlimmingReportMessages', {
-                        count: scanned.messageCount,
-                        size: formatBytes(scanned.estimatedMessageBytes),
+                        count: scanned.messageCount + (scanned.auxReclaimableCount ?? 0),
+                        size: formatBytes(scanned.estimatedMessageBytes + (scanned.auxReclaimableBytes ?? 0)),
                       })}
                     />
                     <ReportLine
@@ -1484,7 +1497,7 @@ function DatabaseCleanupDialog({
                       tone="danger-solid"
                       ref={confirmButtonRef}
                       type="button"
-                      disabled={insufficientSpace || scanned.messageCount === 0}
+                      disabled={insufficientSpace || scanned.messageCount + (scanned.auxReclaimableCount ?? 0) === 0}
                       onClick={onConfirm}
                       className="min-w-[96px]"
                     >

@@ -7,6 +7,7 @@ import {
 } from '@/session/remoteMedia';
 
 export interface RemoteMediaRequest {
+  adaptivePlayback?: boolean;
   kind: 'image' | 'video' | 'audio' | 'file';
   url: string;
   thumbnail?: boolean;
@@ -15,7 +16,7 @@ export interface RemoteMediaRequest {
 
 function requestKeyOf(media: RemoteMediaRequest, source: string): string {
   const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
-  return prefix + source;
+  return (media.adaptivePlayback ? 'adaptive\u0000' : '') + prefix + source;
 }
 
 export interface RemoteMediaResolveHooks {
@@ -161,7 +162,7 @@ export function createRemoteMediaResolveQueue(
     entries.delete(key);
     for (const waiter of entry.waiters) {
       detachWaiter(entry, waiter);
-      if (result) waiter.resolve(result);
+      if (result) waiter.resolve(!waiter.signal?.aborted && result.takeStream ? result.takeStream() : result);
       else waiter.reject(err);
     }
     entry.waiters.length = 0;
@@ -304,7 +305,7 @@ export function createRemoteMediaResolveQueue(
     if (cached && !opts.forceRefresh && isFresh(cached, now())) {
       touchCacheEntry(key, cached);
       if (imageOpen) imageOpen.details.cache = 'memory';
-      return Promise.resolve(cached);
+      return Promise.resolve(cached.takeStream?.() ?? cached);
     }
     const existing = entries.get(key);
     const preview = opts.cachedOnly && media.kind === 'image' && media.thumbnail && !opts.forceRefresh;
@@ -389,6 +390,9 @@ export function createRemoteMediaResolveQueue(
     evict(url) {
       const key = sourceKey(url);
       const cached = deleteCacheEntry(key);
+      const adaptive = keyOf({ kind: 'video', url, adaptivePlayback: true });
+      retire(deleteCacheEntry(adaptive));
+      errorCache.delete(adaptive);
       retire(cached);
       errorCache.delete(key);
       return cached;

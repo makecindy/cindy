@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { AtSign } from 'lucide-react';
+import { AtSign, CheckCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -13,13 +13,14 @@ interface Props {
   mentions?: readonly GroupMaskMention[];
   onLocate(entry: GroupMaskMention): void;
   onOpen(): void;
+  onMarkAllRead?: () => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   retryRead?: () => void;
   saving?: boolean;
 }
 
-export function GroupMentionHistoryButton({ mentions = [], onLocate, onOpen, open: controlledOpen, onOpenChange, retryRead, saving }: Props) {
+export function GroupMentionHistoryButton({ mentions = [], onLocate, onOpen, onMarkAllRead, open: controlledOpen, onOpenChange, retryRead, saving }: Props) {
   const { t } = useTranslation();
   const [internalOpen, setOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
@@ -44,7 +45,19 @@ export function GroupMentionHistoryButton({ mentions = [], onLocate, onOpen, ope
       if (locating.current) { locating.current = false; event.preventDefault(); }
     }} className="flex max-h-[min(420px,80vh)] w-[380px] max-w-[calc(100vw-32px)] flex-col overflow-hidden p-0">
       {open && <section data-testid="group-mention-list" className="flex min-h-0 flex-1 flex-col">
-        <h3 className="shrink-0 border-b border-[var(--border-default)] px-3.5 py-2.5 text-13 font-medium text-[var(--text-primary)]">{title}</h3>
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] py-2.5 pl-3.5 pr-2">
+          <h3 className="text-13 font-medium text-[var(--text-primary)]">{title}</h3>
+          {mentions.length > 0 && onMarkAllRead && (
+            <ChromeIconButton
+              className="-my-1.5 shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-60"
+              aria-label={t('bots.groupChat.mask.catchup.markAll')}
+              disabled={saving}
+              onClick={() => onMarkAllRead()}
+            >
+              <CheckCheck size={17} aria-hidden />
+            </ChromeIconButton>
+          )}
+        </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {retryRead && <ErrorNotice role="alert" className="mx-1.5 mb-1.5"
             message={t('bots.groupChat.mask.catchup.markReadFailed')}

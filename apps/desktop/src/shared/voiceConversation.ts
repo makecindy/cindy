@@ -101,6 +101,7 @@ export type VoiceCallSnapshot = {
     | 'speech'
     | 'speechTimeout'
     | 'guideOutdated'
+    | 'companionSpeechUnsupported'
     | 'modelUnavailable'
     | 'unsupportedHost'
     | 'hostOffline'

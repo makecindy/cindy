@@ -14,7 +14,10 @@ import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
 const themeVarsState = vi.hoisted(() => ({ value: '' }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }),
+}));
 vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => themeVarsState.value }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [{

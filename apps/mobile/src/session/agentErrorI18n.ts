@@ -1,12 +1,15 @@
+import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
   ACP_ACTION_REQUIRED_REASON,
   formatAcpActionRequiredMessage,
   readAcpActionRequiredDetails,
+  CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   isAcpAccountLicenseRequiredError,
+  isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
@@ -67,13 +70,16 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
 }
 
 export function requiresAgentErrorConfigurationChange(message: string): boolean {
-  return message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]') || requiresConfigurationChange(message);
+  return message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')
+    || message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')
+    || requiresConfigurationChange(message);
 }
 
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
   if (reason === ACP_ACTION_REQUIRED_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
+  if (text.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   if (isCodexSharedAuthLinkUnavailableError(text)) return null;
   const authGuidance = describeAgentAuthError(text);
@@ -160,6 +166,7 @@ export function localizeAgentError(
   if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
   if (isAcpTransientExecutorStepErrorMessage(message, reasonStr)) return i18n.t('session.tail.acpExecutorStepInterrupted');
   if (isProviderSafetyRefusalError(message, reasonStr)) {
+    if (message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return i18n.t('session.tail.claudeRefusalFallbackUnavailable');
     return provider
       ? i18n.t('session.tail.providerSafetyRefusalWithProvider', { provider })
       : i18n.t('session.tail.providerSafetyRefusal');
@@ -192,6 +199,7 @@ export function localizeAgentError(
   }
   if (isAcpAccountVerificationRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.verificationRequired');
   if (isAcpAccountLicenseRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.licenseRequired');
+  if (isAcpSourceUnavailableError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.sourceUnavailable');
   if (reason === 'acp-auth-required') return i18n.t('chat.subscriptionAccountError.loginRequired');
   if (reason === 'UPSTREAM_OVERLOADED' || reason === 'acp-overloaded') {
     if (retry) {
@@ -203,6 +211,7 @@ export function localizeAgentError(
       ? i18n.t('session.tail.overloadBusyWithProvider', { provider })
       : i18n.t('interaction.contextSheet.goalStatus.capacityLimited');
   }
+  if (reason === WORKTREE_RESERVATION_CONFLICT_REASON) return i18n.t('session.tail.worktreeReservationConflict');
   if (reason === 'unexecuted-tool-markup') return i18n.t('session.tail.unexecutedToolMarkup');
   if (reason === 'yield-continuation-incomplete') return i18n.t('session.tail.executionResultUnavailable');
   if (reason === 'codex_reconnect_stalled') {
@@ -273,6 +282,7 @@ export function autoReviewUnavailableGuidanceCode(sessionSource: unknown): strin
 
 export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: unknown): string {
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
+  if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
   if (limitReason) return `session.remoteError.REMOTE_AGENT_${limitReason}`;
@@ -290,6 +300,7 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
 
 export function remoteActionErrorI18nKey(message: string): string | null {
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
+  if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const code = parseAgentErrorCode(message)?.code;
   const key = code ? `session.remoteError.${code}` : null;

@@ -11,11 +11,12 @@ export const aboutSettings = defineSettings({
   },
   appVersionLabel: {
     id: 'settings.about.appVersionLabel',
-    isVisible: ({ region, hostClientMode }) => region === 'cn' && !hostClientMode,
+    isVisible: ({ hostClientMode }) => !hostClientMode,
     fallbackTargetId: 'settings-panel-about',
     tab: 'about',
     targetId: 'settings-search-settings-about-appVersionLabel',
     titleKey: 'settings.about.appVersionLabel',
+    aliases: ['检查更新', '手动更新', '更新版本', 'check for updates'],
     sectionKey: 'settings.tabs.about',
   },
   desktopClientVersionLabel: {
@@ -24,6 +25,7 @@ export const aboutSettings = defineSettings({
     tab: 'about',
     targetId: 'settings-search-settings-about-desktopClientVersionLabel',
     titleKey: 'settings.about.desktopClientVersionLabel',
+    aliases: ['检查更新', '手动更新', '更新版本', 'check for updates'],
     sectionKey: 'settings.tabs.about',
   },
   hostVersionLabel: {

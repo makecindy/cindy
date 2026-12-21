@@ -554,6 +554,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     () => {
       if (mermaidModalOpen() || hasOpenLightboxLayer(bodyRootRef.current)) return false;
       if (!canEdit || !editMode) return false;
+      const focusedFileEditor = document.activeElement?.closest('[data-file-save-owner]');
+      if (focusedFileEditor && focusedFileEditor !== bodyRootRef.current) return false;
       if (!saving) void writeToDisk();
       return true;
     },
@@ -838,6 +840,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   return (
     <div
       ref={bodyRootRef}
+      data-file-save-owner={visible && canEdit && editMode ? '' : undefined}
       data-outline-toggle={showOutlineToggle ? 'true' : undefined}
       className="relative flex h-full w-full min-h-0 flex-row overflow-hidden"
     >

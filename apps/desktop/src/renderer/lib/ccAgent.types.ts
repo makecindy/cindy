@@ -36,30 +36,12 @@ export type NativeForkAnchor = {
   id: string;
 };
 
-export interface MessageSchedulerOrigin {
-  kind: 'scheduler';
-  scheduleId?: string;
-  scheduleName?: string;
-  runId?: string;
-}
-
-export interface MessageSessionOrigin {
-  kind: 'session';
-  senderSessionId?: string;
-  senderMessageClientId?: string;
-  senderSessionTitle?: string;
-  senderBotId?: string;
-  senderBotName?: string;
-  groupThread?: MessageSourceGroupThread;
-  groupRequest?: MessageSourceGroupRequest;
-  orcaSenderLabel?: string;
-  orcaAutoBridgeBatchCount?: number;
-  orcaAutoBridge?: true;
-  orcaFollowUpEvent?: true;
-  orca?: true;
-}
-
-export type MessageAutomationOrigin = MessageSchedulerOrigin | MessageSessionOrigin;
+import type {
+  MessageAutomationOrigin,
+  MessageSchedulerOrigin,
+  MessageSessionOrigin,
+} from '../../shared/messageAutomationOrigin';
+export type { MessageAutomationOrigin, MessageSchedulerOrigin, MessageSessionOrigin };
 
 export type StoredMessageOrigin =
   | MessageSchedulerOrigin
@@ -298,6 +280,7 @@ export interface Session {
   autoContinuePending?: boolean;
   taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   worktreePath?: string | null;
   usedProjectContext?: boolean;
   extraDirs: string[];

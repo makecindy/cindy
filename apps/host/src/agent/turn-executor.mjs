@@ -15,6 +15,7 @@ import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
+import { isMobileControllerInvoke } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
@@ -23,6 +24,7 @@ import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-rep
 import { assertPublicSessionOptions } from '../create-session-request.ts';
 import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
+import { recordRestoredSession } from './sessionRestoreClaimCore.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
 import { createHostContextRecovery } from './context-recovery.ts';
 import { createHostSilentStop } from './silent-stop.ts';
@@ -92,6 +94,21 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
+  const installSessionReadHint = session => {
+    const hint = resolveAgentSessionReadHint({
+      agentKind: session.agentKind,
+      remoteHostId: session.remoteHostId,
+      supportsRemote: false,
+      supportsTaskDigest: false,
+      hasHelperMcp: session.agentKind === 'acp'
+        ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+        : undefined,
+    });
+    session.sessionReadHint = hint && {
+      ...hint,
+      get selfDeviceId() { return deps.getLocalDeviceId?.() ?? undefined; },
+    };
+  };
   const assertHostTaskExecutionSupported = (facts, stored = facts) => {
     const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
@@ -428,6 +445,11 @@ export function createTurnExecutor(deps) {
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
         } : undefined;
+        if (turn.session?.instanceId && typeof turn.generation === 'number' && deps.isCurrent()
+          && !recoveryOwnsError && !turn.interruptedByShutdown && (event || turn.abortRequested)) {
+          deps.onPluginTerminal?.(sessionId, { instanceId: turn.session.instanceId, generation: turn.generation },
+            event, error, consumed ?? undefined);
+        }
         deps.onTerminal(sessionId, error ? 'error' : 'done', error, turn.terminalMeta, turn.direct === true,
           turn.terminalHandedOver === true, groupTerminal);
       }
@@ -763,7 +785,7 @@ export function createTurnExecutor(deps) {
         }
       }
       if (event.turnScope === 'background') noteBackgroundActivity(session, event);
-      if (event.type === 'compact_boundary') wireNotes.reset(sessionId);
+      if (event.type === 'compact_boundary') wireNotes.compact(sessionId);
       noteTurnDiffEvent(sessionId, event, session.remoteHostId !== null);
       if (event.type === 'turn_diff') return;
       if (turn.changeRecordStarted && event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
@@ -842,6 +864,7 @@ export function createTurnExecutor(deps) {
           return;
         }
         silentStop?.supersede(sessionId);
+        deps.recordTurnInboxPolicy?.(sessionId, event.agentMeta?.turnInboxPolicy);
         turn.terminalMeta = { sessionTurnGeneration: event.sessionTurnGeneration,
           sessionInstanceId: event.sessionInstanceId };
         if (turn.resumeOf !== undefined && !fields.autoResumePending) deps.resumeAnswered?.(sessionId, turn.resumeOf);
@@ -857,17 +880,21 @@ export function createTurnExecutor(deps) {
             isSuccessfulForegroundDoneForSilence ? 'done' : 'error',
             event.sessionTurnGeneration,
           );
-          if (settled.silenced && settled.quietArchive && settled.turnToken) {
-            const quietArchive = settled.quietArchive;
-            const turnToken = settled.turnToken;
+          const { quietArchive, turnToken, quietArchiveAttempt } = settled;
+          if (settled.silenced && quietArchive && turnToken && deps.onQuietSilentTurnArchive) {
             const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {
-              if (!deps.isCurrent()) return;
-              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken, excludeRunId);
+              if (deps.isCurrent()) {
+                deps.onQuietSilentTurnArchive(sessionId, quietArchive, turnToken, excludeRunId, quietArchiveAttempt);
+              } else {
+                quietArchiveAttempt?.finish();
+              }
             }, () => {
+              quietArchiveAttempt?.finish();
               deps.onSilentTurnSettled?.(sessionId, turnToken);
             });
           } else {
+            quietArchiveAttempt?.finish();
             if (!settled.silenced && settled.presetSilent) {
               deps.onPresetSilentTurnNotified?.(sessionId);
             }
@@ -1152,17 +1179,7 @@ export function createTurnExecutor(deps) {
         }
         turn?.check();
         rememberLiveSessionSettings(session, opts);
-        Object.assign(session, {
-          sessionReadHint: resolveAgentSessionReadHint({
-            agentKind: session.agentKind,
-            remoteHostId: session.remoteHostId,
-            supportsRemote: false,
-            supportsTaskDigest: false,
-            hasHelperMcp: session.agentKind === 'acp'
-              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
-              : undefined,
-          }),
-        });
+        installSessionReadHint(session);
         setSessionProvider(opts.id, opts.providerId ?? null);
         wireNotes.reset(opts.id);
         if (turn) bindTurnSession(opts.id, session);
@@ -1247,7 +1264,8 @@ export function createTurnExecutor(deps) {
     beforeDispatchDirectUserTurn: startGitBaseline,
     onUndispatchedDirectUserTurn: id => { const turn = turns.get(id); if (turn) settleGitBaseline(id, turn, 'abort'); },
     readHostDeviceIdentity: deps.readHostDeviceIdentity,
-    planRepeatableWireNotes: (id, notes, options) => wireNotes.plan(id, notes, options),
+    isMobileClientInvoke: isMobileControllerInvoke,
+    planRepeatableWireNotes: wireNotes.reserve,
     peekPlanReconcileNote: async id => {
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
@@ -1483,7 +1501,7 @@ export function createTurnExecutor(deps) {
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     drainHistory(id) { return histories.get(id)?.drain(); },
-    resetWireNotes: id => wireNotes.reset(id),
+    resetWireNotes: wireNotes.reset,
     closeRuntime(id, expected) {
       if (expected === undefined) return closeRuntime(id);
       const maker = deps.getMaker();
@@ -1687,20 +1705,11 @@ export function createTurnExecutor(deps) {
         const settling = assertCurrent();
         await settling;
         session = await maker.createSession({ ...start }, undefined, observer);
+        recordRestoredSession(session);
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);
-        Object.assign(session, {
-          sessionReadHint: resolveAgentSessionReadHint({
-            agentKind: session.agentKind,
-            remoteHostId: session.remoteHostId,
-            supportsRemote: false,
-            supportsTaskDigest: false,
-            hasHelperMcp: session.agentKind === 'acp'
-              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
-              : undefined,
-          }),
-        });
+        installSessionReadHint(session);
       }
       deps.assertCurrent(); await assertCurrent();
       observer?.beforeListen(session);
@@ -1757,7 +1766,27 @@ export function createTurnExecutor(deps) {
     isRecovering(id) { return recovery?.isRecovering(id) === true; },
     reconcileIdle(id) {
       const turn = turns.get(id);
-      if (!turn?.abortRequested || turn.terminal || turn.session?.isTurnRunning?.() !== false) return false;
+      if (!turn || turn.terminal || turn.session?.isTurnRunning?.() !== false) return false;
+      if (!turn.abortRequested) {
+        const session = turn.session;
+        if (!turn.running || !deps.isCurrent() || deps.isStoppingRuntime() || deps.isProfileHeld?.()
+          || turn.assertMarkerCurrent || turn.exclusiveReservation || turn.silentStopPending
+          || recovery?.isRecovering(id) || deps.isAutoResumeHeld?.(id)
+          || deps.getMaker()?.getSession(id) !== session || bindings.get(id)?.session !== session
+          || session.hasStartedClosing?.() || typeof turn.generation !== 'number'
+          || session.getTurnGeneration() !== turn.generation) return false;
+        const observed = session.getObservedCurrentTurnTerminal?.();
+        if (observed?.kind !== 'done' || observed.generation !== turn.generation) return false;
+        try { turn.check(); } catch { return false; }
+        turn.terminalMeta = { sessionInstanceId: session.instanceId, sessionTurnGeneration: turn.generation };
+        if (turn.changeRecordStarted) void finalizeTurnChangeSet(id, null, 'partial');
+        settleGitBaseline(id, turn, 'end');
+        noteClaudeSessionTurnState(id, false);
+        deps.usage?.noteTurnEnded(id);
+        listActivityInTurn.delete(id);
+        deps.productTurn?.listActivity.deleteSession(id);
+        deps.turnNotificationRegistry?.clearSession(id);
+      }
       void finish(id, turn);
       return false;
     },

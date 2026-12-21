@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
+  GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -548,6 +549,8 @@ export interface PluginIdleUpgradeRuntimeConfig {
   autonomousGraceMs?: number;
   resumeCooldownMs?: number;
   statefulSystemIdleSeconds?: number;
+  runDrain?: (drain: () => Promise<void>) => Promise<void>;
+  isWriteHeld?: () => boolean;
 }
 
 const DEFERRED_MANUAL_UPGRADE_POLL_MS = 5_000;
@@ -1136,6 +1139,7 @@ export class PluginMarketService {
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
   private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
+  private idleUpgradeWriteHeld: (() => boolean) | null = null;
   private readonly deferredManualUpgrades = new Map<string, DeferredManualUpgradeEntry>();
   private readonly deferredManualUpgradeInFlight = new Map<string, DeferredManualUpgradeEntry>();
   private deferredManualUpgradeTimer: ReturnType<typeof setInterval> | null = null;
@@ -1190,14 +1194,19 @@ export class PluginMarketService {
     this.idleUpgradeCoordinator?.dispose();
     if (!config) {
       this.idleUpgradeCoordinator = null;
+      this.idleUpgradeWriteHeld = null;
       return;
     }
+    this.idleUpgradeWriteHeld = config.isWriteHeld ?? null;
     this.idleUpgradeCoordinator = new PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry>({
       ...config,
       readPluginBusy: id => isGhostBusyByRuntimeId(this.ports, id),
       currentOwnerKey: () =>
         canCaptureMarketOwner() ? marketOwnerKey(this.ports, getActiveAppSession()) : null,
-      drainReady: (entries) => this.drainIdleAutomaticUpgrades(entries),
+      drainReady: (entries) => {
+        const run = () => this.drainIdleAutomaticUpgrades(entries);
+        return config.runDrain ? config.runDrain(run) : run();
+      },
       log,
     });
   }
@@ -1241,9 +1250,18 @@ export class PluginMarketService {
     await this.idleUpgradeCoordinator?.tick();
   }
 
+  resolvePendingIdleUpgrade(pluginId: string): void {
+    this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
+  }
+
+  resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
+    this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.runtimeId === runtimeId);
+  }
+
   disposeIdleUpgradeGate(): void {
     this.idleUpgradeCoordinator?.dispose();
     this.idleUpgradeCoordinator = null;
+    this.idleUpgradeWriteHeld = null;
     this.clearAllDeferredManualUpgrades();
   }
 
@@ -1789,7 +1807,7 @@ export class PluginMarketService {
       : { entries: [], unavailableSourceNames: [] };
     assertCurrent();
     const isInstalled = (item: PluginMarketItem) => item.installState === 'installed' || item.installState === 'update-available';
-    const matches = (item: PluginMarketItem) => `${item.name} ${item.description ?? ''} ${item.ghostId} ${item.author ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
+    const matches = (item: PluginMarketItem) => `${item.name} ${item.description ?? ''} ${item.whenToUse ?? ''} ${item.ghostId} ${item.author ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase());
     let custom = this.projectCustomItems(discovery.entries, local).filter(item => matches(item) && (!input.excludeInstalled || !isInstalled(item)));
     const items: PluginMarketItem[] = [];
     let counts: PluginMarketCounts | null = null;
@@ -4031,6 +4049,7 @@ export class PluginMarketService {
         : !sourceSwitch && (record?.releaseId === releaseId || isPluginDowngrade(plugin.version, ghost))
           ? 'installed'
           : 'update-available';
+    const whenToUse = stripDirectionalControls(plugin.manifest.whenToUse ?? '').trim();
     return withInstallSnapshot({
       pluginId,
       ghostId: plugin.ghostId,
@@ -4040,6 +4059,7 @@ export class PluginMarketService {
         plugin.manifest.description != null
           ? stripDirectionalControls(plugin.manifest.description)
           : null,
+      ...(whenToUse && whenToUse.length <= GHOST_MANIFEST_SUMMARY_MAX_CHARS ? { whenToUse } : {}),
       author:
         plugin.manifest.author != null ? stripDirectionalControls(plugin.manifest.author) : null,
       scope: 'public',
@@ -4713,6 +4733,7 @@ export class PluginMarketService {
       ...deliveryNamespaceFields(target),
       name: plugin.name,
       description: plugin.description,
+      ...(plugin.whenToUse ? { whenToUse: plugin.whenToUse } : {}),
       author,
       ...(plugin.scope === 'public' && plugin.marketCategory ? { marketCategory: plugin.marketCategory } : {}),
       ...(plugin.scope === 'public' && plugin.publisherKind !== undefined ? { publisherKind: plugin.publisherKind } : {}),
@@ -5578,7 +5599,7 @@ export class PluginMarketService {
         }
         if (error instanceof SilentOrganizationDefaultTakeoverSupersededError) {
           completed = false;
-        } else if (error instanceof SilentUpgradeBusyError) {
+        } else if (error instanceof SilentUpgradeBusyError || this.idleUpgradeWriteHeld?.()) {
           if (state === 'conflict' && this.idleUpgradeCoordinator) {
             this.idleUpgradeCoordinator.defer({
               key: takeoverRetryKey,
@@ -5826,7 +5847,7 @@ export class PluginMarketService {
         });
         return 'skipped';
       }
-      if (error instanceof SilentUpgradeBusyError) {
+      if (error instanceof SilentUpgradeBusyError || this.idleUpgradeWriteHeld?.()) {
         if (this.idleUpgradeCoordinator) {
           this.idleUpgradeCoordinator.defer({
             key: retryKey,

@@ -382,6 +382,49 @@ describe('provider share guest polling (characterization of the received-list po
     await settle();
     expect(state.requestReads.filter(id => id === 'stopped')).toHaveLength(2);
   });
+
+  it('refreshes received shares immediately without polling when sendProviderShareRequest returns approved directly', async () => {
+    const cross = await import('../providerShareCrossRegion');
+    state.listed = [[], [share('m-direct', 'share-direct')]];
+    const changed = vi.fn();
+    const settled = vi.fn();
+    guest.startProviderShareGuest({ changed, settled });
+    await settle();
+    const listsBefore = state.listCalls.length;
+    vi.mocked(api.sendRequest).mockResolvedValueOnce({
+      requestId: 'req-direct',
+      status: 'approved',
+      pairingCode: '0000',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      shareId: 'share-direct',
+      memberId: 'm-direct',
+    });
+    const result = await guest.sendProviderShareRequest({ invitation: 'direct-join-secret', server: '' });
+    expect(result.status).toBe('approved');
+    expect(state.listCalls.length).toBe(listsBefore + 1);
+    expect(state.requestReads).toEqual([]);
+    expect(settled).not.toHaveBeenCalled();
+    expect(guest.getReceivedShares().map(s => s.shareId)).toEqual(['share-direct']);
+
+    vi.mocked(cross.crossRegionOfIntent).mockResolvedValueOnce('cn');
+    vi.mocked(cross.crossRegionPreview).mockResolvedValueOnce(null as unknown as never);
+    vi.mocked(cross.crossRegionSendRequest).mockResolvedValueOnce({
+      state: {
+        requestId: 'req-cross-direct',
+        status: 'approved',
+        pairingCode: '0000',
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        shareId: 'share-cross',
+        memberId: 'm-cross',
+      },
+      requestToken: 't'.repeat(43),
+    });
+    vi.mocked(cross.refreshProviderShareCrossRegion).mockResolvedValueOnce(undefined);
+    const crossResult = await guest.sendProviderShareRequest({ invitation: 'cross-direct-secret', server: 'https://cn.test' });
+    expect(crossResult.status).toBe('approved');
+    expect(cross.refreshProviderShareCrossRegion).toHaveBeenCalledWith('cn');
+  });
+
   it('refuses share requests, withdrawals and leaving once the signed-in account is no longer current', async () => {
     state.listed = [[share('m1', 'share-signed-out')]];
     guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });

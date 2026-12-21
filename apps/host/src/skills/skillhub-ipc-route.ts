@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { HOST_IPC_REJECTION } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from '../ipc-route.mjs';
+import { nativeInternalRoute } from '../assembly/native-internal-ipc.js';
 
 const uninstall = 'skillhub:uninstall';
 const nativeSkills = new Set([uninstall, 'skillhub:retry-uninstall-cleanup',
@@ -10,14 +11,14 @@ export function createSkillhubHostIpcRoute(deps: Parameters<typeof createHostIpc
   allowOwnerDrainSettlement?(): boolean;
 }) {
   const nativeCall = new AsyncLocalStorage<{ settling: boolean } | undefined>();
-  const bindings = { ...deps.bindings };
+  const { entries, bindings } = nativeInternalRoute(deps);
   for (const channel of nativeSkills) {
     const binding = bindings[channel];
     if (binding) bindings[channel] = (args, ctx) => binding(args, nativeCall.getStore()
       ? Object.freeze({ ...ctx, nativeHostInstance: deps.instanceId }) : ctx);
   }
   const route = createHostIpcRoute({
-    ...deps, bindings,
+    ...deps, entries, bindings,
     isOwnerBoundaryPending: () => Boolean(deps.isOwnerBoundaryPending?.())
       && !(nativeCall.getStore()?.settling && deps.allowOwnerDrainSettlement?.()),
     assertWritable: deps.assertWritable && (() => {

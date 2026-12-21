@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
@@ -11,6 +12,9 @@ type Call = Parameters<ToolCallAuthorizer>[0];
 type Decision = Awaited<ReturnType<ToolCallAuthorizer>>;
 
 export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
+  'create_teammate',
+  'delete_teammate',
+  'move_teammate_home',
   'set_teammate_project',
   'configure_teammate_imessage_group',
   'remove_teammate_personal_skill',
@@ -439,6 +443,7 @@ export function createTaskActionAuthorizer(deps: {
       call.server === 'cindy_helper'
         ? TASK_ACTION_TOOLS.has(call.tool) ||
           isProjectAccessAction(call.tool, call.args) ||
+          isTeammateManagementWriteAction(call.tool, call.args) ||
           HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool) ||
           (call.tool === 'teammate_workspace_migration' &&
             !['preview', 'status'].includes(String((call.args as Record<string, unknown>)?.action)))
