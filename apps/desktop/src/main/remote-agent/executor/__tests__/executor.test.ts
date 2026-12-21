@@ -75,11 +75,14 @@ function text(result: { content: Array<{ type: string; text?: string }> }): stri
   return result.content.map((item) => item.text ?? '').join('');
 }
 
+const hasWindowsGitBash = process.platform === 'win32' && Boolean(findWindowsGitBash());
+
 function windowsPipeline(first: string, second: string): string {
   const quote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+  const nodeBin = quote(process.execPath.replace(/\\/g, '/'));
   const grandchild = `const fs=require("fs");console.log("GRANDCHILD_READY");setTimeout(()=>fs.writeFileSync(${JSON.stringify(second)},"alive"),2500)`;
   const parent = `const {spawn}=require("child_process");spawn(process.execPath,["-e",${JSON.stringify(grandchild)}],{stdio:["ignore","inherit","inherit"]});setInterval(()=>{},10000)`;
-  return `(sleep 8; echo alive > ${quote(first)}) | (node -e ${quote(parent)} | cat)`;
+  return `(sleep 8; echo alive > ${quote(first)}) | (${nodeBin} -e ${quote(parent)} | cat)`;
 }
 
 function windowsCleanupFixture() {
@@ -1159,7 +1162,7 @@ describe('raw operations for Pi', () => {
     })).toMatchObject({ aborted: true });
   });
 
-  it.runIf(process.platform === 'win32')('kills disconnected Win32 descendants after a timeout', async () => {
+  it.runIf(hasWindowsGitBash)('kills disconnected Win32 descendants after a timeout', async () => {
     const m1 = path.join(project, 'timeout-parent.txt');
     const m2 = path.join(project, 'timeout-grandchild.txt');
     const started = Date.now();
@@ -1173,7 +1176,7 @@ describe('raw operations for Pi', () => {
     expect(fs.existsSync(m2)).toBe(false);
   });
 
-  it.runIf(process.platform === 'win32')('kills disconnected Win32 descendants after abort', async () => {
+  it.runIf(hasWindowsGitBash)('kills disconnected Win32 descendants after abort', async () => {
     const m1 = path.join(project, 'abort-parent.txt');
     const m2 = path.join(project, 'abort-grandchild.txt');
     const controller = new AbortController();
@@ -1192,7 +1195,7 @@ describe('raw operations for Pi', () => {
     expect(fs.existsSync(m2)).toBe(false);
   });
 
-  it.runIf(process.platform === 'win32')('bounds cold-start timeout cleanup', async () => {
+  it.runIf(hasWindowsGitBash)('bounds cold-start timeout cleanup', async () => {
     const started = Date.now();
     const result = await runOnce('sleep 10 | cat', { cwd: project, timeoutMs: 100 });
     expect(Date.now() - started).toBeLessThan(7_000);
