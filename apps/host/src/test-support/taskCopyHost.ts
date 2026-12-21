@@ -13,6 +13,7 @@ import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { memorySource } from '../../../desktop/src/main/task-migration/resources.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
@@ -120,6 +121,9 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
   const harness = { key: 'example:agent', availability: { state: 'available' } };
   context.mock.method(getPluginHarnessRegistry(), 'list', () => [harness]);
   const hold = () => { state.held = true; ++state.generation; };
-  return { root, profile, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner, confirmations, owners, busy: services.busy,
+  const memory = { budget: 1024 ** 3 };
+  context.mock.method(memorySource, 'read', () => ({ pinned: memory.budget * 4 }));
+  const pinMemory = (bytes: number) => { memory.budget = bytes; };
+  return { pinMemory, root, profile, account, raw, client, state, session, owner, link, providerId, harness, hold, switchOwner, confirmations, owners, busy: services.busy,
     maker: services.agentGraph.maker as { getSession(id: string): unknown } };
 }
