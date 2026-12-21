@@ -329,6 +329,7 @@ interface VideoSlot {
   hyprlandCapture: HyprlandCapture;
   gpuCapture: WindowsGpuCapture;
   host: WebContents | null;
+  reservedLease: string | null;
   videoLease: string | null;
   portalReady: Promise<void> | null;
   portalGrant: boolean;
@@ -364,6 +365,7 @@ function createVideoSlot(isPrimary = false): VideoSlot {
     hyprlandCapture: new HyprlandCapture(),
     gpuCapture: new WindowsGpuCapture(),
     host: null,
+    reservedLease: null,
     videoLease: null,
     portalReady: null,
     portalGrant: false,
@@ -386,16 +388,7 @@ function createVideoSlot(isPrimary = false): VideoSlot {
     windowsFrameLockChecked: null,
   };
   slot.captureWindow = new DesktopCaptureWindow(() => {
-    const activeLease = slot.videoLease;
-    if (
-      activeLease &&
-      typeof remoteDesktop.stopLeaseById === 'function' &&
-      (remoteDesktop.activeLeases?.length ?? 0) > 1
-    ) {
-      remoteDesktop.stopLeaseById(activeLease, 'capture-exited');
-    } else {
-      remoteDesktop.stop(undefined, undefined, 'capture-exited');
-    }
+    stopSlotSession(slot, 'capture-exited');
   });
   if (!isPrimary) {
     const excluded = [...privacyExcluded, ...overlayExcluded, ...awayExcluded];
@@ -407,31 +400,63 @@ function createVideoSlot(isPrimary = false): VideoSlot {
 
 const primarySlot = createVideoSlot(true);
 
+function reserveSlotLease(slot: VideoSlot, lease: string): void {
+  if (
+    slot.reservedLease &&
+    slot.reservedLease !== lease &&
+    slotsByLease.get(slot.reservedLease) === slot
+  ) {
+    slotsByLease.delete(slot.reservedLease);
+  }
+  slot.reservedLease = lease;
+  slotsByLease.set(lease, slot);
+}
+
 function setSlotLease(slot: VideoSlot, lease: string | null): void {
-  if (slot.videoLease && slotsByLease.get(slot.videoLease) === slot) {
+  if (
+    slot.videoLease &&
+    slot.videoLease !== lease &&
+    slotsByLease.get(slot.videoLease) === slot
+  ) {
     slotsByLease.delete(slot.videoLease);
   }
   slot.videoLease = lease;
-  if (lease) slotsByLease.set(lease, slot);
+  if (lease) {
+    reserveSlotLease(slot, lease);
+  } else {
+    slot.reservedLease = null;
+  }
+}
+
+function stopSlotSession(slot: VideoSlot, reason: 'capture-exited' | 'capture-stop'): void {
+  const activeLease = slot.videoLease ?? slot.reservedLease;
+  if (activeLease) {
+    if (typeof remoteDesktop.stopLeaseById === 'function') {
+      remoteDesktop.stopLeaseById(activeLease, reason);
+    } else {
+      remoteDesktop.stop(undefined, undefined, reason);
+    }
+    return;
+  }
+  stopSlot(slot);
 }
 
 function slotForLease(lease: string, create = false): VideoSlot | null {
   const existing = slotsByLease.get(lease);
   if (existing) return existing;
   if (!create) return null;
-  const primaryBound = [...slotsByLease.values()].includes(primarySlot);
   if (
-    !primaryBound &&
+    primarySlot.reservedLease === null &&
     primarySlot.videoLease === null &&
     !primarySlot.preparingOffer &&
     !primarySlot.host &&
     !primarySlot.pending
   ) {
-    slotsByLease.set(lease, primarySlot);
+    reserveSlotLease(primarySlot, lease);
     return primarySlot;
   }
   const slot = createVideoSlot(false);
-  slotsByLease.set(lease, slot);
+  reserveSlotLease(slot, lease);
   return slot;
 }
 
@@ -1033,6 +1058,7 @@ function stopSlot(slot: VideoSlot): void {
   for (const [leaseKey, owner] of Array.from(slotsByLease.entries())) {
     if (owner === slot) slotsByLease.delete(leaseKey);
   }
+  slot.reservedLease = null;
   slot.videoLease = null;
   slot.host = null;
   slot.preparingOffer = false;
@@ -1282,7 +1308,7 @@ async function offer(
   let slot = slotForLease(lease.lease, true)!;
   if (slot === primarySlot && !existing) {
     stopSlot(slot);
-    slotsByLease.set(lease.lease, slot);
+    reserveSlotLease(slot, lease.lease);
   }
   slot.nativeCapture.setWindow(handoff?.windowId ?? null);
   slot.preparingOffer = true;
@@ -1537,7 +1563,7 @@ async function offer(
           throw new Error('DESKTOP_LEASE_EXPIRED');
         if (slot.offerGeneration === activeGeneration) stopSlot(slot);
         else if (slot.preparingOffer || slot.pending) throw new Error('DESKTOP_LEASE_EXPIRED');
-        const fallbackSlot = slot === primarySlot ? slot : slotForLease(lease.lease, true)!;
+        const fallbackSlot = slotForLease(lease.lease, true)!;
         slot = fallbackSlot;
         fallbackSlot.preparingOffer = true;
         activeGeneration = fallbackSlot.offerGeneration;
@@ -1626,6 +1652,7 @@ async function liveScreenOffer(
   if (!session) throw new Error('DESKTOP_SCREEN_ENDED');
   stopVideo();
   const slot = primarySlot;
+  reserveSlotLease(slot, lease.lease);
   slot.preparingOffer = true;
   const generation = slot.offerGeneration;
   const current = () =>
@@ -3144,16 +3171,7 @@ export function registerRemoteDesktopIpc(
   ipcMain.handle(DESKTOP_LOCAL.CAPTURE_STOP, (event) => {
     const slot = findSlotForSender(event.sender);
     slot.captureWindow.assertSender(event);
-    const activeLease = slot.videoLease;
-    if (
-      activeLease &&
-      typeof remoteDesktop.stopLeaseById === 'function' &&
-      (remoteDesktop.activeLeases?.length ?? 0) > 1
-    ) {
-      remoteDesktop.stopLeaseById(activeLease, 'capture-stop');
-    } else {
-      remoteDesktop.stop(undefined, undefined, 'capture-stop');
-    }
+    stopSlotSession(slot, 'capture-stop');
   });
   ipcMain.handle(DESKTOP_LOCAL.REPLY, (event, id: unknown, sdp: unknown) => {
     const slot = findSlotForSender(event.sender);
