@@ -1440,6 +1440,9 @@ interface ElectronAPI {
   onSystemTransientNetworkError: (
     callback: (payload: { code: string; address?: string; port?: number }) => void,
   ) => () => void;
+  onMainRendererOomRecovery?: (
+    callback: (payload: { reason: 'oom'; route?: string }) => void,
+  ) => () => void;
 
   // Renderer 日志转发到 main.log（全级别 + scope，main 端按 LOG_LEVEL 过滤）
   logToMain: (

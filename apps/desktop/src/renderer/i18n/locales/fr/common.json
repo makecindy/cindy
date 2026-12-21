@@ -29689,4 +29689,9 @@
       "FAILED": "Cela n'a pas fonctionné. Réessayez plus tard"
     }
   }
+,
+  "rendererOomRecovery": {
+    "message": "The window recovered automatically after running out of memory. Running tasks were kept.",
+    "return": "Return to original session"
+  }
 }

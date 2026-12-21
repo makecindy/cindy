@@ -1,0 +1,34 @@
+.renderer-oom-recovery-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  z-index: var(--z-toast, 90);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(620px, calc(100vw - 32px));
+  padding: 10px 12px;
+  transform: translateX(-50%);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow-menu);
+  color: var(--text-primary);
+}
+
+.renderer-oom-recovery-notice__message {
+  flex: 1;
+  line-height: 1.4;
+}
+
+.renderer-oom-recovery-notice button {
+  white-space: nowrap;
+}
+
+.renderer-oom-recovery-notice__close {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+}

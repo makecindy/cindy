@@ -1,0 +1,47 @@
+// @vitest-environment jsdom
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RendererOomRecoveryNotice } from '../RendererOomRecoveryNotice';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{location.pathname}</div>;
+}
+
+describe('RendererOomRecoveryNotice', () => {
+  let emit: ((payload: { reason: 'oom'; route?: string }) => void) | undefined;
+
+  beforeEach(() => {
+    emit = undefined;
+    window.history.replaceState(null, '', '/');
+    window.electronAPI = {
+      onMainRendererOomRecovery: (callback) => {
+        emit = callback;
+        return () => {};
+      },
+    } as unknown as typeof window.electronAPI;
+  });
+
+  it('shows recovery state, returns to the original route, and can be dismissed', () => {
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/new']}>
+        <RendererOomRecoveryNotice />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+    act(() => emit?.({ reason: 'oom', route: '/cc-agent/original' }));
+    expect(screen.getByRole('status').textContent).toContain('rendererOomRecovery.message');
+    fireEvent.click(screen.getByRole('button', { name: 'rendererOomRecovery.return' }));
+    expect(screen.getByTestId('location').textContent).toContain('/cc-agent/original');
+    expect(screen.queryByRole('status')).toBeNull();
+
+    act(() => emit?.({ reason: 'oom' }));
+    fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+});

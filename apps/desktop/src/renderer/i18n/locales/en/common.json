@@ -29341,4 +29341,9 @@
       "FAILED": "That didn't work. Try again later"
     }
   }
+,
+  "rendererOomRecovery": {
+    "message": "The window recovered automatically after running out of memory. Running tasks were kept.",
+    "return": "Return to original session"
+  }
 }

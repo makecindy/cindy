@@ -647,6 +647,7 @@ const fanOutGitContextPrStatusChanged = createIpcFanOut('git-context:pr-status-c
 const fanOutGithubConnected = createIpcFanOut('git-context:github-connected');
 const fanOutGithubSetupOpen = createIpcFanOut('git-context:github-setup:open');
 const fanOutSystemTransientNetworkError = createIpcFanOut('system:transient-network-error');
+const fanOutMainRendererOomRecovery = createIpcFanOut('main-renderer:oom-recovered');
 const fanOutFindInPageResult = createIpcFanOut('find-in-page:result');
 const fanOutSelectionContextMenuAddToChat = createIpcFanOut(
   SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL,
@@ -1323,6 +1324,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
         typeof (payload as { code?: unknown }).code === 'string'
       ) {
         callback(payload as { code: string; address?: string; port?: number });
+      }
+    }),
+
+  onMainRendererOomRecovery: (
+    callback: (payload: { reason: 'oom'; route?: string }) => void,
+  ): (() => void) =>
+    fanOutMainRendererOomRecovery((payload) => {
+      if (payload && typeof payload === 'object' && (payload as { reason?: unknown }).reason === 'oom') {
+        const route = (payload as { route?: unknown }).route;
+        callback({ reason: 'oom', ...(typeof route === 'string' ? { route } : {}) });
       }
     }),
 

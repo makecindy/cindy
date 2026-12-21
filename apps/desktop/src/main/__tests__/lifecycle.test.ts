@@ -968,6 +968,80 @@ describe('installQuitHandler render-process-gone', () => {
       restore();
     }
   });
+
+  it('loads a bounded safe view for the first two main renderer OOMs and sends only route metadata', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/large-session',
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledWith(expect.stringContaining('#/cc-agent/new'));
+      expect(contents.loadURL.mock.calls[0][0]).toContain('oomRecovery=1');
+      contents.emit('did-finish-load');
+      expect(contents.send).toHaveBeenCalledWith('main-renderer:oom-recovered', {
+        reason: 'oom',
+        route: '/cc-agent/large-session',
+      });
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledTimes(2);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(mocks.logger.error).toHaveBeenCalledWith(expect.stringContaining('reason=oom'));
+    } finally {
+      restore();
+    }
+  });
+
+  it('allows OOM recovery again after the ten-minute budget window expires', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 1);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledTimes(3);
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shuts down with reason=oom when the safe view fails to load', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => Promise.reject(new Error('load failed'))),
+      send: vi.fn(),
+    });
+    const { handler, app, fatal, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(fatal).toHaveBeenCalledWith('render-process-gone:oom');
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe('installQuitHandler', () => {

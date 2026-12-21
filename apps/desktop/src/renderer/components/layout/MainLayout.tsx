@@ -20,6 +20,7 @@ import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
 import { useTranslation } from 'react-i18next';
+import { RendererOomRecoveryNotice } from './RendererOomRecoveryNotice';
 
 import { BrowserWebviewPool } from '@/components/layout/BrowserWebviewPool';
 import { ChromeActions } from '@/components/layout/ChromeActions';
@@ -2481,6 +2482,7 @@ function MainLayoutContent() {
         ownsPrerequisiteDialogs={isSettingsRoute}
         onOpenVersionNotice={openVersionNotice}
       />
+      {!isSecondaryWindow() && <RendererOomRecoveryNotice />}
       <VoiceCallFloatingSlot />
       {releaseNotes && (
         <Suspense fallback={null}>

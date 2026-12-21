@@ -359,8 +359,17 @@ interface MainRendererRecoveryState {
   timeout?: NodeJS.Timeout;
 }
 const mainRendererRecoveryStates = new WeakMap<Electron.WebContents, MainRendererRecoveryState>();
+interface MainRendererOomRecoveryState {
+  timestamps: number[];
+  timeout?: NodeJS.Timeout;
+  route?: string;
+  notified?: boolean;
+}
+const mainRendererOomRecoveryStates = new WeakMap<Electron.WebContents, MainRendererOomRecoveryState>();
 const MAIN_RENDERER_RELOAD_LIMIT = 2;
 const MAIN_RENDERER_RELOAD_TIMEOUT_MS = 30_000;
+const MAIN_RENDERER_OOM_WINDOW_MS = 10 * 60 * 1000;
+const MAIN_RENDERER_OOM_RECOVERY_LIMIT = 2;
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
 
 export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
@@ -375,9 +384,27 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
     const recovery = mainRendererRecoveryStates.get(contents);
     if (recovery?.timeout) clearTimeout(recovery.timeout);
     mainRendererRecoveryStates.delete(contents);
+    const oomRecovery = mainRendererOomRecoveryStates.get(contents);
+    if (oomRecovery && !oomRecovery.notified) {
+      if (oomRecovery.timeout) clearTimeout(oomRecovery.timeout);
+      oomRecovery.timeout = undefined;
+      oomRecovery.notified = true;
+      try {
+        contents.send('main-renderer:oom-recovered', {
+          reason: 'oom',
+          route: oomRecovery.route,
+        });
+      } catch (err) {
+        log.warn('failed to send main renderer OOM recovery state', err);
+      }
+    }
   });
   contents.on?.('did-fail-load', (_event, errorCode, _description, _validatedURL, isMainFrame) => {
     if (isMainFrame !== true || errorCode === -3) return;
+    if (mainRendererOomRecoveryStates.has(contents)) {
+      shutDownAfterMainRendererOomRecoveryFailure();
+      return;
+    }
     if (mainRendererRecoveryStates.has(contents) && !reloadMainRendererAfterExternalKill(contents, isQuitting)) {
       shutDownAfterMainRendererRecoveryFailure();
     }
@@ -385,6 +412,63 @@ export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean
   window.on('close', () => {
     if (isQuitting() && currentMainRenderer?.deref() === contents) currentMainRenderer = undefined;
   });
+}
+
+function shutDownAfterMainRendererOomRecoveryFailure(): void {
+  if (_isDisposing) return;
+  armShutdownHardKillWatchdog();
+  log.error('main renderer OOM safe view did not recover — shutting down reason=oom');
+  void beginShutdown(_quitTimeoutMs, 'render-process-gone:oom').finally(() => {
+    flushMainLogSync({ enterSyncMode: true });
+    app.exit(1);
+  });
+}
+
+function safeMainRendererRoute(contents: Electron.WebContents): string | undefined {
+  try {
+    const url = new URL(contents.getURL());
+    return url.hash.length > 1 ? url.hash.slice(1).slice(0, 2048) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function recoverMainRendererAfterOom(
+  contents: Electron.WebContents,
+  isQuitting?: () => boolean,
+): boolean {
+  if (currentMainRenderer?.deref() !== contents || isQuitting?.() === true) return false;
+  const now = Date.now();
+  const previous = mainRendererOomRecoveryStates.get(contents);
+  const timestamps = (previous?.timestamps ?? []).filter((timestamp) => now - timestamp < MAIN_RENDERER_OOM_WINDOW_MS);
+  if (timestamps.length >= MAIN_RENDERER_OOM_RECOVERY_LIMIT) {
+    if (previous?.timeout) clearTimeout(previous.timeout);
+    mainRendererOomRecoveryStates.delete(contents);
+    return false;
+  }
+  const route = safeMainRendererRoute(contents);
+  const state: MainRendererOomRecoveryState = { timestamps: [...timestamps, now], route };
+  mainRendererOomRecoveryStates.set(contents, state);
+  try {
+    const currentUrl = new URL(contents.getURL());
+    currentUrl.searchParams.set('oomRecovery', '1');
+    if (route) currentUrl.searchParams.set('oomRoute', route);
+    currentUrl.hash = '#/cc-agent/new';
+    void Promise.resolve(contents.loadURL(currentUrl.toString())).catch((err: unknown) => {
+      log.error('failed to load main renderer OOM safe view', err);
+      shutDownAfterMainRendererOomRecoveryFailure();
+    });
+    state.timeout = setTimeout(() => {
+      if (mainRendererOomRecoveryStates.get(contents) !== state) return;
+      shutDownAfterMainRendererOomRecoveryFailure();
+    }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
+    log.warn(`main renderer ran out of memory; loading safe view (${state.timestamps.length}/${MAIN_RENDERER_OOM_RECOVERY_LIMIT})`);
+    return true;
+  } catch (err) {
+    mainRendererOomRecoveryStates.delete(contents);
+    log.error('failed to prepare main renderer OOM safe view', err);
+    return false;
+  }
 }
 
 function shutDownAfterMainRendererRecoveryFailure(): void {
@@ -622,6 +706,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
       return;
     }
     if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
+    if (details.reason === 'oom' && !_isDisposing && recoverMainRendererAfterOom(webContents)) return;
     armShutdownHardKillWatchdog();
     log.error(`render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`);
     if (_isDisposing) {
