@@ -758,7 +758,9 @@ jobs:
     if: needs.changes.outputs.host == 'true'
     name: Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/8)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # macOS runner 上最重的分片（2/8）实测 1676 项用例 ~17.5 分钟，加装依赖会顶到 20 分钟；
+    # 提到 30 分钟避免纯超时误杀（测试全过也被标记失败）。
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
