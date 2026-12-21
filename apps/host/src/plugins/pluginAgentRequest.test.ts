@@ -35,6 +35,7 @@ import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIde
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostSessionReader } from '../agent/companion-assembly.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
+import { createHostSessionHandoff } from '../agent/session-handoff.js';
 import type { CardDeliveryPorts } from '../agent/wave4/plugin43/cardDelivery.js';
 import { bindPluginTaskCreation } from '../assembly/plugin-task-creation.js';
 import { createHostAttachments } from '../attachments.js';
@@ -123,6 +124,7 @@ async function setup(t: TestContext) {
     held: false, writable: true, generation: 1, ownerId: LOCAL_DATA_OWNER_ID as string,
     duringRoute: undefined as (() => void) | undefined,
     duringLookup: undefined as (() => void) | undefined,
+    duringProviders: undefined as (() => void | Promise<void>) | undefined,
     replyOnLookup: undefined as string | undefined,
   };
   const maker = createFakeMaker();
@@ -149,6 +151,22 @@ async function setup(t: TestContext) {
   });
   const queue = newQueue();
   cleanup.after(() => queue.dispose());
+  const broadcasts: string[] = [];
+  const handoff = createHostSessionHandoff({
+    input: queue,
+    worktree: {} as never,
+    async readProviders() {
+      const during = state.duringProviders;
+      state.duringProviders = undefined;
+      await during?.();
+      return models.views;
+    },
+    agents: () => ['claude-code'],
+    hasCindyAiApiKey: () => true,
+    isSelfDeviceId: () => false,
+    assertProviderExecutionSupported() {},
+    broadcastCreated: sessionId => { broadcasts.push(sessionId); },
+  });
   const sends: string[] = [];
   const sendWaiters = new Set<() => void>();
   cleanup.after(maker.onSent((sessionId: string) => {
@@ -162,6 +180,7 @@ async function setup(t: TestContext) {
   const sent: CardAction[] = [];
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId: LOCAL_DATA_OWNER_ID, manager, log: log as never, isProfileHeld: () => state.held,
+    agentTaskHandoff: () => handoff,
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
     credentials: { read: () => null, write() {}, remove: () => true },
     getLoginEmail: () => null,
@@ -260,7 +279,8 @@ async function setup(t: TestContext) {
   ).all(sessionId) as { content: string }[];
   return {
     db, id, ghost, runtime, queue, maker, state, pages, sent, created, install, task, click, send, agent, live, userMessages,
-    sends,
+    sends, broadcasts,
+    sessionIds: () => (db.prepare('SELECT id FROM sessions').all() as { id: string }[]).map(row => row.id).sort(),
     async idle(sessionId: string) {
       const deadline = Date.now() + 8_000;
       while (queue.isTurnRunning(sessionId) !== false || queue.isTurnRecovering(sessionId) !== false
@@ -324,10 +344,8 @@ test('a card click lets the plugin continue its task once through the Host queue
   assert.equal(session.sent.length, 1);
 
   const second = await f.click(target);
-  for (const mode of ['new', 'fork']) {
-    const refused = await f.agent({ userActionToken: second, mode, title: 'Elsewhere' }) as { ok: boolean; errorCode?: string };
-    assert.deepEqual([refused.ok, refused.errorCode], [false, 'HOST_NOT_READY']);
-  }
+  const fork = await f.agent({ userActionToken: second, mode: 'fork', title: 'Elsewhere' }) as { ok: boolean; errorCode?: string };
+  assert.deepEqual([fork.ok, fork.errorCode], [false, 'HOST_NOT_READY']);
   assert.deepEqual(await f.agent({ userActionToken: second, userMessage: 'again' }),
     { ok: true, sessionId: target, mode: 'continue', disposition: 'queued' });
   assert.equal(f.queue.hasPendingQueuedWork(target), true);
@@ -394,6 +412,104 @@ test('hold, owner change and plugin replacement stop an agent turn before it wri
   assert.equal(await f.started(1), target);
   assertFromPlugin(f.id, f.live(target)!.sent, ['fresh']);
   assert.equal(f.userMessages(target).length, 1);
+});
+
+test('a card click starts one new task with the card task settings through the Host task service', async t => {
+  const f = await setup(t);
+  const source = await f.task();
+  const token = await f.click(source);
+
+  const result = await f.agent({ userActionToken: token, mode: 'new', title: 'Follow-up' }) as {
+    ok: boolean; sessionId: string; mode?: string; disposition?: string };
+  assert.deepEqual({ ...result, sessionId: typeof result.sessionId }, {
+    ok: true, sessionId: 'string', mode: 'new', disposition: 'created' });
+  const fresh = result.sessionId;
+  assert.notEqual(fresh, source);
+  assert.equal(await f.started(1), fresh);
+  assert.deepEqual([...f.queue.listSessionsPreparingHandoffFirstInput()], [fresh]);
+  assert.deepEqual(f.broadcasts, [fresh]);
+  assert.deepEqual(f.db.prepare(`SELECT title, agent_kind AS agent, model, provider_id AS provider,
+    permission_mode AS mode, workspace_kind AS workspace FROM sessions WHERE id = ?`).get(fresh),
+  { title: 'Follow-up', agent: 'cc', model: route.model, provider: 'xd', mode: 'plan', workspace: 'dialogue' });
+  assertFromPlugin(f.id, f.live(fresh)!.sent, ['Card says: go']);
+  const persisted = JSON.parse(f.userMessages(fresh)[0]!.content);
+  assert.equal(persisted.ghostAgent.mode, 'new');
+  assert.equal(f.userMessages(source).length, 0);
+
+  const replay = await f.agent({ userActionToken: token, mode: 'new' }) as { ok: boolean; errorCode?: string };
+  assert.deepEqual([replay.ok, replay.errorCode], [false, 'TOKEN_EXPIRED']);
+  assert.deepEqual(f.sessionIds(), [source, fresh].sort());
+});
+
+test('hold, owner change, write handover and plugin replacement never create a new task', async t => {
+  const f = await setup(t);
+  const source = await f.task();
+  const retirements: [string, () => void][] = [
+    ['writable', () => { f.state.writable = false; }],
+    ['generation', () => { f.state.generation++; }],
+    ['account', () => { f.state.ownerId = 'other-account'; }],
+    ['queue hold', () => { f.queue.holdForDesktop(HOLD_MESSAGE); }],
+    ['profile hold', () => { f.state.held = true; }],
+  ];
+  for (const [name, retire] of retirements) {
+    const token = await f.click(source);
+    let fired = false;
+    f.state.duringProviders = () => { fired = true; retire(); };
+    const result = await f.agent({ userActionToken: token, mode: 'new' }) as { ok: boolean; errorCode?: string };
+    assert.equal(fired, true, name);
+    assert.deepEqual([result.ok, result.errorCode], [false, 'HOST_NOT_READY'], name);
+    assert.deepEqual(f.sessionIds(), [source], name);
+    Object.assign(f.state, { writable: true, generation: 1, ownerId: LOCAL_DATA_OWNER_ID, held: false });
+    if (f.queue.isHeldForDesktop()) assert.equal(await f.queue.releaseDesktopHold(), true);
+    const spent = await f.agent({ userActionToken: token, mode: 'new' }) as { ok: boolean; errorCode?: string };
+    assert.deepEqual([spent.ok, spent.errorCode], [false, 'TOKEN_EXPIRED'], name);
+  }
+  const before = await f.click(source);
+  f.state.held = true;
+  await assert.rejects(f.agent({ userActionToken: before, mode: 'new' }));
+  f.state.held = false;
+
+  const stale = await f.click(source);
+  await f.install('2.0.0', ghostInstallApprovalToken(f.ghost.approval));
+  await assert.rejects(f.agent({ userActionToken: stale, mode: 'new' }));
+  assert.deepEqual(f.sessionIds(), [source]);
+  assert.deepEqual([f.broadcasts, f.sends], [[], []]);
+});
+
+test('a new task is never started from a task that runs on another device', async t => {
+  const f = await setup(t);
+  for (const column of ['agent_device_id', 'remote_host_id']) {
+    const source = await f.task(column);
+    f.db.prepare(`UPDATE sessions SET ${column} = ? WHERE id = ?`).run('desk-1', source);
+    const result = await f.agent({ userActionToken: await f.click(source), mode: 'new' }) as {
+      ok: boolean; errorCode?: string; message?: string };
+    assert.deepEqual([result.ok, result.errorCode], [false, 'SESSION_UNAVAILABLE'], column);
+    assert.match(result.message!, /another device/);
+  }
+  assert.equal(f.sessionIds().length, 2);
+  assert.deepEqual([f.broadcasts, f.sends], [[], []]);
+});
+
+test('a submitted errand keeps the plugin busy until its turn ends', async t => {
+  const f = await setup(t);
+  writePluginTaskConfig(f.id, route);
+  await f.click(await f.task());
+  const accepted = await f.send({ type: 'agent-errand-request', kind: 'run', task: 'In the background' }) as {
+    ok: boolean; jobId: string; status: string };
+  assert.deepEqual([accepted.ok, accepted.status], [true, 'running']);
+  const errand = await f.started(1);
+  assert.equal(f.runtime.isPluginBusy(f.id), true);
+  finish(f.live(errand)!, 'Background reply');
+  const deadline = Date.now() + 8_000;
+  let done = await f.send({ type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId }) as { status?: string };
+  while (done.status === 'running') {
+    assert.ok(Date.now() < deadline, 'errand did not finish');
+    // real-wait: the errand runner settles after the executor reports the finished turn.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    done = await f.send({ type: 'agent-errand-request', kind: 'query', jobId: accepted.jobId }) as { status?: string };
+  }
+  assert.equal(done.status, 'done');
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
 });
 
 test('an errand runs in its own plugin task and hands back the reply', async t => {
@@ -485,23 +601,24 @@ test('an errand whose saved model left the catalog is refused instead of using a
   assert.deepEqual(f.sends, []);
 });
 
-test('an errand task that belongs to another device is never reused on the Host', async t => {
-  const f = await setup(t);
-  writePluginTaskConfig(f.id, route);
-  const source = await f.task();
-  await f.click(source);
-  const bound = await f.task('Device errand');
-  f.db.prepare('UPDATE sessions SET agent_device_id = ? WHERE id = ?').run('desk-1', bound);
-  writeGhostErrandSessionId(f.id, bound);
-  const onDevice = await f.send({ type: 'agent-errand-request', kind: 'run', task: 'Elsewhere', mode: 'wait' }) as {
-    ok: boolean; errorCode?: string; message?: string;
-  };
-  assert.deepEqual([onDevice.ok, onDevice.errorCode], [false, 'SESSION_UNAVAILABLE']);
-  assert.match(onDevice.message!, /desktop app/);
-  assert.equal(readGhostErrandSessionId(f.id), bound);
-  assert.deepEqual(f.created, []);
-  assert.equal(f.userMessages(bound).length, 0);
-  assert.deepEqual(f.sends, []);
-  assert.deepEqual((f.db.prepare('SELECT id FROM sessions').all() as { id: string }[]).map(row => row.id).sort(),
-    [source, bound].sort());
-});
+for (const column of ['agent_device_id', 'remote_host_id']) {
+  test(`an errand task bound by ${column} is never replaced on the Host`, async t => {
+    const f = await setup(t);
+    writePluginTaskConfig(f.id, route);
+    const source = await f.task();
+    await f.click(source);
+    const bound = await f.task('Elsewhere errand');
+    f.db.prepare(`UPDATE sessions SET ${column} = ? WHERE id = ?`).run('desk-1', bound);
+    writeGhostErrandSessionId(f.id, bound);
+    const elsewhere = await f.send({ type: 'agent-errand-request', kind: 'run', task: 'Elsewhere', mode: 'wait' }) as {
+      ok: boolean; errorCode?: string; message?: string;
+    };
+    assert.deepEqual([elsewhere.ok, elsewhere.errorCode], [false, 'SESSION_UNAVAILABLE']);
+    assert.match(elsewhere.message!, /another device or SSH host/);
+    assert.equal(readGhostErrandSessionId(f.id), bound);
+    assert.equal(f.userMessages(bound).length, 0);
+    assert.deepEqual(f.created, []);
+    assert.deepEqual(f.sends, []);
+    assert.deepEqual(f.sessionIds(), [source, bound].sort());
+  });
+}

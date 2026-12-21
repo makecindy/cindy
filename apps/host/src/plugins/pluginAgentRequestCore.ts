@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
+import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { and, desc, eq, gte, isNull } from 'drizzle-orm';
 import {
   GhostAgentSlot, type GhostAgentTurnRunRequest, type GhostAgentTurnRunResult,
@@ -21,6 +23,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/ghostErrandRunner.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import type { GhostPipeAgentErrandResult, GhostPipeAgentResult, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { RemoteSessionCreation } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import type { CardUserActionPeek } from '../agent/wave4/plugin43/cardDelivery.js';
 import {
@@ -33,8 +36,10 @@ const MAX_ASSOCIATED_SESSIONS = 128;
 const ERRAND_START_TIMEOUT_MS = 60_000;
 const AGENT_CLIENT_PREFIX = 'plugin-agent:';
 const NOT_READY = 'Agent turns are not ready on this Host. Try again shortly.';
-const UNSUPPORTED_MODE = 'This Host can only continue the task where the card was used. Start new or forked agent turns from the desktop app.';
+const UNSUPPORTED_FORK = 'This Host cannot fork tasks for plugins yet. Fork from the desktop app.';
+const OTHER_DEVICE_TASK = 'This task runs on another device. Use it there.';
 const DESKTOP_ROUTE = 'This plugin task uses a remote device, model group or plugin engine that only the desktop app can run. Change the model in the plugin task settings.';
+const OTHER_DEVICE = 'This plugin errand task runs on another device or SSH host. Use it there; this Host never replaces it.';
 const ROUTE_UNAVAILABLE = 'The plugin task model is unavailable. Choose another model in the plugin task settings; the model is never switched automatically.';
 const OWNER_CHANGED = 'The plugin or Host owner changed. Ask the user to try again.';
 const HELD = 'Host is paused or handing writes to the desktop app. Try again shortly.';
@@ -49,7 +54,13 @@ export type HostPluginAgentSession = ObservableSession & {
   readonly stablePermissionModeState?: { readonly mode?: string | null } | null;
 };
 
-export type HostPluginErrandSessionRow = GhostErrandSessionRow & { remoteHostId: string | null };
+export type HostPluginErrandSessionRow = GhostErrandSessionRow & { remoteHostId: string | null; projectDir: string | null };
+
+type Failure = { ok: false; errorCode: string; message: string };
+
+export interface HostPluginAgentTaskSessions {
+  create(input: RemoteSessionCreation, guard: () => Promise<void>): Promise<{ ok: true; sessionId: string } | Failure>;
+}
 
 export interface HostPluginErrandStore {
   readConfig(id: string): PluginTaskConfig;
@@ -70,6 +81,7 @@ export interface HostPluginAgentRequestPorts {
     consume(token: string, id: string, session: string): boolean;
   };
   execution(): HostPluginTaskExecutionPorts | undefined;
+  taskSessions?: HostPluginAgentTaskSessions;
   getSession(id: string): HostPluginAgentSession | undefined;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   callSession(id: string, callId: string): string | undefined;
@@ -102,8 +114,6 @@ interface Context {
   tasks: NonNullable<HostPluginTaskExecutionPorts['tasks']>;
   check(): void;
 }
-
-type Failure = { ok: false; errorCode: string; message: string };
 
 const silentLog = { info() {}, warn() {} };
 
@@ -187,6 +197,7 @@ async function readSessionRow(id: string): Promise<HostPluginErrandSessionRow | 
     permissionMode: sessions.permissionMode,
     workingDir: sessions.workingDir,
     workspaceKind: sessions.workspaceKind,
+    projectDir: sessions.projectDir,
     remoteHostId: sessions.remoteHostId,
   }).from(sessions).where(eq(sessions.id, id)).limit(1);
   return row ?? null;
@@ -261,14 +272,14 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
   }
 
   function enqueue(ctx: Context, target: string, text: string, persistedContent: string, ghostId: string,
-    onAccepted?: () => void) {
+    options: { onAccepted?: () => void; firstInput?: true } = {}) {
     return ctx.tasks.queue().enqueueAgentInput(target, {
       clientId: AGENT_CLIENT_PREFIX + randomUUID(),
       text,
       persistedContent,
       sourcePlugin: sourcePlugin(ports.getGhost(ghostId), ghostId),
       onQueueAcceptanceStarted() {},
-      ...(onAccepted ? { onAccepted } : {}),
+      ...options,
     }, async () => writable(ctx));
   }
 
@@ -285,56 +296,98 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     });
   }
 
-  async function runContinue(request: GhostAgentTurnRunRequest): Promise<GhostAgentTurnRunResult> {
+  async function readLocalSource(ctx: Context, id: string): Promise<HostPluginErrandSessionRow | Failure> {
+    writable(ctx);
+    const row = await store.readSessionRow(id);
+    writable(ctx);
+    if (!row) return { ok: false, errorCode: 'NOT_FOUND', message: 'The task no longer exists.' };
+    if (row.status !== 'active') {
+      return { ok: false, errorCode: row.status === 'deleted' ? 'DELETED' : 'ARCHIVED', message: 'The task is archived or deleted.' };
+    }
+    if (row.remoteHostId || row.agentDeviceId) return { ok: false, errorCode: 'SESSION_UNAVAILABLE', message: OTHER_DEVICE_TASK };
+    return row;
+  }
+
+  async function runContinue(ctx: Context, request: GhostAgentTurnRunRequest): Promise<GhostAgentTurnRunResult> {
+    const target = request.sourceSessionId;
+    const row = await readLocalSource(ctx, target);
+    if ('ok' in row) return row;
+    const running = !ctx.tasks.idle(target);
+    const wasLive = ports.getSession(target) !== undefined;
+    const outcome = await enqueue(ctx, target, request.prompt, request.persistedContent, request.ghostId);
+    live(ctx);
+    if (!outcome.ok) return { ok: false, errorCode: outcome.errorCode, message: outcome.message };
+    const disposition = outcome.wakeKind === 'steered' ? 'active'
+      : outcome.wakeKind === 'queued' || running ? 'queued' : wasLive ? 'active' : 'resumed';
+    return { ok: true, sessionId: target, disposition };
+  }
+
+  async function runNew(ctx: Context, sessions: HostPluginAgentTaskSessions,
+    request: GhostAgentTurnRunRequest): Promise<GhostAgentTurnRunResult> {
+    const source = await readLocalSource(ctx, request.sourceSessionId);
+    if ('ok' in source) return source;
+    const agent = localAgent(source.agentKind);
+    if (!agent || !source.model) {
+      return { ok: false, errorCode: 'MODEL_UNAVAILABLE', message: 'The task engine cannot start new tasks on this Host.' };
+    }
+    const dialogue = source.workspaceKind === 'dialogue';
+    const created = await sessions.create({
+      title: request.title ?? normalizeAutoTitle(request.prompt),
+      agentKind: agent === 'cc' ? 'claude-code' : agent,
+      model: source.model,
+      ...(source.effort ? { effort: source.effort as RemoteSessionCreation['effort'] } : {}),
+      fast: source.fastMode ?? false,
+      projectDir: dialogue ? null : source.projectDir ?? null,
+      ...(!dialogue && source.workingDir ? { workingDir: source.workingDir } : {}),
+      permissionMode: permissionModeOrAsk(source.permissionMode),
+    }, async () => writable(ctx));
+    if (!created.ok) {
+      writable(ctx);
+      return created;
+    }
+    live(ctx);
+    const outcome = await enqueue(ctx, created.sessionId, request.prompt, request.persistedContent, request.ghostId,
+      { firstInput: true });
+    live(ctx);
+    if (!outcome.ok) {
+      log.warn('plugin agent task created without its first input', { ghostId: request.ghostId, sessionId: created.sessionId });
+      return { ok: false, errorCode: outcome.errorCode, message: outcome.message };
+    }
+    return { ok: true, sessionId: created.sessionId, disposition: 'created' };
+  }
+
+  async function runTurn(request: GhostAgentTurnRunRequest): Promise<GhostAgentTurnRunResult> {
     const ctx = agentCalls.get(request.ghostId);
     if (!ctx) return { ok: false, errorCode: 'HOST_NOT_READY', message: NOT_READY };
-    if (request.mode !== 'continue') return { ok: false, errorCode: 'HOST_NOT_READY', message: UNSUPPORTED_MODE };
+    const sessions = ports.taskSessions;
+    if (request.mode === 'fork' || (request.mode === 'new' && !sessions)) {
+      return { ok: false, errorCode: 'HOST_NOT_READY', message: request.mode === 'fork' ? UNSUPPORTED_FORK : NOT_READY };
+    }
     try {
-      writable(ctx);
-      const target = request.sourceSessionId;
-      const row = await store.readSessionRow(target);
-      writable(ctx);
-      if (!row) return { ok: false, errorCode: 'NOT_FOUND', message: 'The task no longer exists.' };
-      if (row.status !== 'active') {
-        return { ok: false, errorCode: row.status === 'deleted' ? 'DELETED' : 'ARCHIVED', message: 'The task is archived or deleted.' };
-      }
-      if (row.remoteHostId || row.agentDeviceId) {
-        return { ok: false, errorCode: 'SESSION_UNAVAILABLE', message: 'This task runs on another device. Continue it there.' };
-      }
-      const running = !ctx.tasks.idle(target);
-      const wasLive = ports.getSession(target) !== undefined;
-      const outcome = await enqueue(ctx, target, request.prompt, request.persistedContent, request.ghostId);
-      live(ctx);
-      if (!outcome.ok) return { ok: false, errorCode: outcome.errorCode, message: outcome.message };
-      const disposition = outcome.wakeKind === 'steered' ? 'active'
-        : outcome.wakeKind === 'queued' || running ? 'queued' : wasLive ? 'active' : 'resumed';
-      return { ok: true, sessionId: target, disposition };
+      return request.mode === 'new' ? await runNew(ctx, sessions!, request) : await runContinue(ctx, request);
     } catch (error) {
       return failureOf(error);
     }
   }
 
-  function contextFor(id: string) {
-    return agentCalls.get(id) ?? errandCalls.get(id);
+  function consumeFor(ctx: Context | undefined, token: string, id: string, session: string) {
+    if (!ctx) return false;
+    try {
+      writable(ctx);
+    } catch {
+      return false;
+    }
+    return ports.userActions.consume(token, id, session);
   }
 
   const agentSlot = new GhostAgentSlot({
     getGhost: id => ports.getGhost(id),
     userActions: {
       peek: (token, id) => ports.userActions.peek(token, id),
-      consume(token, id, session) {
-        const ctx = contextFor(id);
-        if (!ctx) return false;
-        try {
-          writable(ctx);
-        } catch {
-          return false;
-        }
-        return ports.userActions.consume(token, id, session);
-      },
+      consume: (token, id, session) => consumeFor(agentCalls.get(id), token, id, session),
       isAssociated: (id, session) => associations.get(id)?.has(session) === true,
     },
-    runner: runContinue,
+    runner: runTurn,
     ...(ports.now ? { now: ports.now } : {}),
     log,
   });
@@ -383,8 +436,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
         live(ctx);
         if (!row) return null;
         const { remoteHostId, ...local } = row;
-        if (remoteHostId) return { ...local, status: 'remote' };
-        if (local.agentDeviceId) throw new Error(DESKTOP_ROUTE);
+        if (remoteHostId || local.agentDeviceId) throw new Error(OTHER_DEVICE);
         const session = ports.getSession(id);
         const mode = session ? session.stablePermissionModeState?.mode : row.permissionMode;
         if (session && !mode) throw new Error('The task is switching permission mode. Try again shortly.');
@@ -414,11 +466,11 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
         let started!: () => void;
         const accepted = new Promise<void>(resolve => { started = resolve; });
         try {
-          const outcome = await enqueue(ctx, targetSessionId, message, message, ghostId, () => {
+          const outcome = await enqueue(ctx, targetSessionId, message, message, ghostId, { onAccepted() {
             const session = ports.getSession(targetSessionId);
             if (!turn.done && !turn.recorded && session) turn.recorded = recordTurn(session);
             started();
-          });
+          } });
           live(ctx);
           if (!outcome.ok) return { ok: false, errorCode: outcome.errorCode, message: outcome.message };
           if (outcome.wakeKind === 'queued' || outcome.wakeKind === 'steered') return { ok: true, wakeKind: 'queued' };
@@ -454,7 +506,10 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     runner: runErrand,
     ...(ports.holdCall ? { holdPipeCall: ports.holdCall } : {}),
     ...(ports.releaseCall ? { releasePipeCall: ports.releaseCall } : {}),
-    consumeUserActionToken: (token, id) => agentSlot.consumeUserActionToken(token, id),
+    consumeUserActionToken(token, id) {
+      const peeked = ports.userActions.peek(token, id);
+      return peeked.ok && consumeFor(errandCalls.get(id), token, id, peeked.sessionId);
+    },
     ...(ports.now ? { now: ports.now } : {}),
     log,
   });
@@ -463,8 +518,8 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     async handleAgentRequest(id, payload, call) {
       const ghost = ports.getGhost(id);
       if (ghost?.enabled && ghost.manifest.agent && isRecord(payload) && payload.type === 'agent-request'
-        && (payload.mode === 'new' || payload.mode === 'fork')) {
-        return { ok: false, errorCode: 'HOST_NOT_READY', message: UNSUPPORTED_MODE };
+        && (payload.mode === 'fork' || (payload.mode === 'new' && !ports.taskSessions))) {
+        return { ok: false, errorCode: 'HOST_NOT_READY', message: payload.mode === 'fork' ? UNSUPPORTED_FORK : NOT_READY };
       }
       if (agentCalls.has(id)) {
         return { ok: false, errorCode: 'RATE_LIMITED', message: 'This plugin already has an agent request in progress.' };

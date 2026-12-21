@@ -1974,6 +1974,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess, holdGeneration: () => inputQueue.profileHoldGeneration() }),
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
+    agentTaskHandoff: () => groupTaskHandoff,
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),

@@ -51,6 +51,7 @@ interface TaskHandoff {
   assertTaskPending(): void;
   onQueueAcceptanceStarted(): void;
   onFirstGroupInputAccepted?(): void;
+  handoffFirstInput?: true;
   taskActionDeliveryGuard(): Promise<void>;
 }
 
@@ -61,6 +62,7 @@ export interface PluginAgentInput {
   sourcePlugin: { pluginId: string; name?: string };
   onQueueAcceptanceStarted(): void;
   onAccepted?(): void;
+  firstInput?: true;
 }
 
 interface PluginQueueOwner {
@@ -129,6 +131,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         assertTaskPending: check,
         onQueueAcceptanceStarted: input.onQueueAcceptanceStarted,
         ...(input.onAccepted ? { onFirstGroupInputAccepted: input.onAccepted } : {}),
+        ...(input.firstInput ? { handoffFirstInput: true as const } : {}),
         requireDurable: true,
         sourcePlugin: input.sourcePlugin,
         async validateTarget() {

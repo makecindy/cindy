@@ -132,6 +132,7 @@ import type { HostPluginOneshotTextPorts } from './pluginOneshotTextCore.js';
 import { pluginTaskSourceSessionId, type HostPluginCindyImagePorts } from './pluginCindyImageCore.js';
 import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
+import { createHostPluginAgentTaskSessions, type HostPluginAgentHandoff } from '../assembly/plugin-agent-sessions.js';
 import { createHostPluginAgentRequests } from './pluginAgentRequestCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
@@ -148,6 +149,7 @@ let activeRuntimeProbe: ((id: string) => boolean) | null = null;
 interface PluginRuntimeOptions {
   maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
+  agentTaskHandoff?(): HostPluginAgentHandoff | null;
   isProfileHeld?(): boolean;
   assertWritable?(): void;
   profileDir: string;
@@ -768,6 +770,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     getGhost: id => (current() ? getGhost(id) ?? null : null),
     userActions: cardDelivery.userActions,
     execution: () => taskExecution,
+    ...(options.agentTaskHandoff ? { taskSessions: createHostPluginAgentTaskSessions({ handoff: options.agentTaskHandoff }) } : {}),
     getSession: id => (current() ? options.getSession(id) : undefined),
     modelRouteSources: options.modelRouteSources,
     callSession: (id, callId) => pluginTaskSourceSessionId(id, callId, {
@@ -1192,6 +1195,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       || network.hasInFlightRequests(id)
       || fsSlot.hasInFlightRequests(id)
       || handoff.isBusy(id)
+      || agentRequests.busy(id)
       || (hostToolsInFlight.get(id) ?? 0) > 0;
   }
   function shouldDeferRestart(id: string): boolean {
