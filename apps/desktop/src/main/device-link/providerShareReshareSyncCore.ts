@@ -46,7 +46,8 @@ export interface ReshareOperation {
   confirm(): void;
   read(): readonly ProviderShareReshareRecord[];
   sync(peer: ProviderShareResharePeer, entries: readonly RemoteAgentReshareEntry[]): Promise<ProviderShareReshareSyncResult>;
-  retry?(peer: ProviderShareResharePeer): Promise<void> | undefined;
+  retry?(peer: ProviderShareResharePeer): void;
+  blocked?(peer: ProviderShareResharePeer): ReadonlySet<string>;
   published(result: ProviderShareReshareSyncResult): void;
 }
 
@@ -109,9 +110,8 @@ export function createProviderShareReshareSync(capture: (controller: string) => 
     batch?: RemoteAgentReshareBatch,
   ): Promise<RemoteAgentReshareResult> {
     op.check();
-    const retry = op.retry?.(peer);
-    if (retry) {
-      await retry;
+    if (op.retry) {
+      op.retry(peer);
       op.check();
     }
     if (activeRevision !== op.revision) {
@@ -203,7 +203,11 @@ export function createProviderShareReshareSync(capture: (controller: string) => 
     try {
       const result = await run;
       op.confirm();
-      return result;
+      const blocked = op.blocked?.(peer);
+      if (!blocked?.size) return result;
+      const entries = result.entries.map(entry => entry.state === 'approved' && blocked.has(entry.key)
+        ? { ...entry, state: 'pending' as const } : entry);
+      return { ...result, entries };
     } finally {
       if (reshareLocks.get(key) === settled) reshareLocks.delete(key);
     }

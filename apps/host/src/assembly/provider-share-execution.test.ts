@@ -98,7 +98,7 @@ async function setup(t: TestContext) {
   const base = { lifecycle, models, scopeKey: key, captureOwner, policyRevision: () => state.policy, remoteControlEnabled: () => state.remote };
   const access = createHostProviderShareOwnerAccess(() => base);
   const scope: ShareExecutionScope = {
-    lifecycle, models, access, usage, captureOwner, policyRevision: base.policyRevision,
+    lifecycle, models, access, usage, captureOwner, ownerLifetime: () => state.owner, policyRevision: base.policyRevision,
     captureWritable() {
       const writer = state.writer;
       return () => { if (state.held || state.writer !== writer) throw new Error('writer expired'); };
@@ -695,4 +695,128 @@ test('partial abort failures retain only the unconfirmed key', async t => {
   await assert.rejects(prune(), /interrupted/);
   await prune();
   assert.deepEqual(calls, [carol.key, david.key, david.key]);
+});
+
+for (const path of ['sync', 'prune']) {
+  test('temporary outage after committed ' + path + ' preserves the abort and fence', async t => {
+    const f = await approvedReshare(t);
+    const store = f.scope.reshares;
+    const { sync, prune } = store;
+    store.sync = async (...args) => {
+      const result = await sync(...args);
+      f.state.online = false;
+      return result;
+    };
+    store.prune = async (...args) => {
+      const result = await prune(...args);
+      f.state.online = false;
+      return result;
+    };
+    const cleanup = () => f.membership.pruneReshares(() => true, () => {});
+    await assert.rejects(path === 'sync' ? f.reshare.sync(peer, []) : cleanup());
+    assert.deepEqual(readProviderShareReshares(), []);
+    assert.deepEqual(f.attempts, []);
+    store.sync = sync;
+    store.prune = prune;
+    f.state.online = true;
+    await syncProviderShareReshare({ shareId: share, memberId: member, deviceId: 'guest-device' }, [carol]);
+    await decideProviderShareReshare(readProviderShareReshares()[0]!.id, 'approve');
+    assert.equal(f.reshare.allows(peer, carol.key), false);
+    await f.reshare.sync(peer, [carol]);
+    assert.equal(f.reshare.allows(peer, carol.key), false);
+    await f.reshare.sync(peer, [carol]);
+    assert.equal(f.reshare.allows(peer, carol.key), true);
+    assert.deepEqual(f.attempts, [carol.key, carol.key]);
+  });
+}
+
+test('an interrupted owner check while stopping another key preserves earlier withdrawals', async t => {
+  const f = await approvedReshare(t);
+  await f.reshare.sync(peer, []);
+  const store = f.scope.reshares;
+  const prune = store.prune;
+  store.prune = async (...args) => {
+    const result = await prune(...args);
+    f.state.online = false;
+    return result;
+  };
+  await assert.rejects(f.membership.pruneReshares(() => false, () => {}));
+  store.prune = prune;
+  f.state.online = true;
+  await f.membership.pruneReshares(() => true, () => {});
+  assert.deepEqual(f.attempts, [carol.key, carol.key]);
+});
+
+for (const mode of ['failed', 'stalled']) {
+  test('a ' + mode + ' retry does not block withdrawing another approved key', async t => {
+    const f = await setup(t);
+    await f.reshare.sync(peer, [carol, david]);
+    for (const record of readProviderShareReshares()) await decideProviderShareReshare(record.id, 'approve');
+    const calls: string[] = [];
+    const resume = barrier(), submitted = barrier();
+    f.scope.reshares.abortRuns = async (_match, key) => {
+      calls.push(key);
+      if (key !== carol.key) return;
+      if (calls.length === 1 || mode === 'failed') throw new Error('interrupted');
+      await resume.open;
+    };
+    await f.reshare.sync(peer, [david]);
+    assert.equal(f.reshare.allows(peer, david.key), true);
+    const sync = f.scope.reshares.sync;
+    f.scope.reshares.sync = (...args) => { submitted.release(); return sync(...args); };
+    const withdrawing = f.reshare.sync(peer, []);
+    try {
+      if (mode === 'stalled') {
+        const reached = await Promise.race([submitted.open.then(() => true), new Promise<boolean>(resolve => setImmediate(() => resolve(false)))]);
+        assert.equal(reached, true);
+      }
+      await withdrawing;
+      assert.equal(f.reshare.allows(peer, david.key), false);
+      assert.deepEqual(calls, [carol.key, carol.key, david.key]);
+    } finally {
+      resume.release();
+      await withdrawing.catch(() => {});
+    }
+  });
+}
+
+test('a delayed removal receipt cannot target the replacement owner', async t => {
+  const f = await approvedReshare(t);
+  const sync = f.scope.reshares.sync;
+  f.scope.reshares.sync = async (...args) => {
+    const result = await sync(...args);
+    f.state.owner++;
+    return result;
+  };
+  await assert.rejects(f.reshare.sync(peer, []));
+  await f.membership.pruneReshares(() => true, () => {});
+  assert.deepEqual(f.attempts, []);
+});
+
+test('an unconfirmed stop hides renewed approval on full and replayed snapshots', async t => {
+  const f = await approvedReshare(t);
+  await f.reshare.sync(peer, []);
+  await syncProviderShareReshare({ shareId: share, memberId: member, deviceId: 'guest-device' }, [carol]);
+  await decideProviderShareReshare(readProviderShareReshares()[0]!.id, 'approve');
+  f.scope.reshares.abortRuns = async () => { throw new Error('still active'); };
+  const block = { ...batch, count: 1 };
+  for (const b of [undefined, block, block]) {
+    const result = await f.reshare.sync(peer, [carol], b);
+    assert.deepEqual(result.entries, [{ key: carol.key, state: 'pending' }]);
+  }
+  f.scope.reshares.abortRuns = async () => {};
+  assert.equal((await f.reshare.sync(peer, [carol])).entries[0]?.state, 'approved');
+});
+
+test('an unknown owner lifetime blocks cleanup without forgetting old attempts', async t => {
+  const f = await approvedReshare(t);
+  await f.reshare.sync(peer, []);
+  Object.defineProperty(f.scope, 'ownerLifetime', { configurable: true, value: () => NaN });
+  assert.equal(f.reshare.canUse(peer), false);
+  const prune = () => f.membership.pruneReshares(() => true, () => {});
+  await assert.rejects(prune());
+  assert.deepEqual(f.attempts, [carol.key]);
+  Object.defineProperty(f.scope, 'ownerLifetime', { value: () => f.state.owner });
+  await prune();
+  assert.deepEqual(f.attempts, [carol.key, carol.key]);
 });

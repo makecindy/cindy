@@ -38,6 +38,7 @@ export interface ShareExecutionScope extends ShareBudgetSources {
   policyRevision(): number;
   usage: Pick<ProviderShareUsageStore, 'memberTokenSnapshot' | 'record'>;
   reshares: GuestReshareSources;
+  ownerLifetime(): number;
   captureOwner(): Check;
   captureWritable(): Check;
   providerAllowed(id: string): boolean;
@@ -65,27 +66,35 @@ function requireReshares(scope: ShareExecutionScope) {
 
 interface PendingAbort {
   record: ProviderShareReshareRecord;
-  owner: Check;
+  owner: number;
   work?: Promise<void>;
 }
 
-function createReshareAborts() {
+function lifetime(scope: ShareExecutionScope) {
+  const value = scope.ownerLifetime?.();
+  if (!Number.isSafeInteger(value) || value < 0) unavailable();
+  return value;
+}
+
+function createReshareAborts(live: () => ShareExecutionScope | null) {
   const pending = new WeakMap<ShareExecutionScope, Map<string, PendingAbort>>();
 
   function select(scope: ShareExecutionScope, match: (row: ProviderShareReshareRecord) => boolean) {
+    const owner = lifetime(scope);
     const rows = pending.get(scope);
     const selected: PendingAbort[] = [];
     if (rows) {
       for (const [id, item] of rows) {
-        if (!ready(item.owner)) rows.delete(id);
+        if (item.owner > owner) expired();
+        if (item.owner < owner) rows.delete(id);
         else if (match(item.record)) selected.push(item);
       }
     }
     return selected;
   }
 
-  function remember(scope: ShareExecutionScope, owner: Check, records: readonly ProviderShareReshareRecord[]) {
-    if (!records.length || !ready(owner)) return;
+  function remember(scope: ShareExecutionScope, owner: number, records: readonly ProviderShareReshareRecord[]) {
+    if (!records.length) return;
     const rows = pending.get(scope) ?? new Map<string, PendingAbort>();
     pending.set(scope, rows);
     for (const record of records) {
@@ -93,13 +102,17 @@ function createReshareAborts() {
     }
   }
 
-  function drain(scope: ShareExecutionScope, store: GuestReshareSources, match: (row: ProviderShareReshareRecord) => boolean) {
-    const selected = select(scope, match);
+  function drain(
+    scope: ShareExecutionScope, store: GuestReshareSources,
+    match: (row: ProviderShareReshareRecord) => boolean, mode: 'join' | 'start' = 'join',
+  ) {
+    const selected = select(scope, match).filter(item => mode === 'join' || !item.work);
     if (!selected.length) return;
     return Promise.all(selected.map(async item => {
       if (item.work) return item.work;
       const { record } = item;
-      item.owner();
+      scope.captureOwner()();
+      if (live() !== scope || scope.reshares !== store || lifetime(scope) !== item.owner) expired();
       const stop = async () => {
         await store.abortRuns(providerShareReshareControllerMatcher(record), record.key);
         const rows = pending.get(scope);
@@ -256,11 +269,11 @@ export function createProviderShareExecutionCore(live: () => ShareExecutionScope
     };
   }
 
-  const aborts = createReshareAborts();
+  const aborts = createReshareAborts(live);
   const batches = createProviderShareReshareSync(controller => {
     const grant = capture(controller);
     const store = requireReshares(grant.scope);
-    const owner = grant.scope.captureOwner();
+    const owner = lifetime(grant.scope);
     const writable = grant.write();
     const confirm = () => {
       grant.check();
@@ -272,13 +285,20 @@ export function createProviderShareExecutionCore(live: () => ShareExecutionScope
     };
     return {
       revision: grant.revision, check, confirm,
-      retry: peer => aborts.drain(grant.scope, store, row => sameProviderShareResharePeer(row, peer)),
+      retry(peer) {
+        const work = aborts.drain(grant.scope, store, row => sameProviderShareResharePeer(row, peer), 'start');
+        void work?.catch(error => store.warn(error));
+      },
+      blocked(peer) {
+        const pending = aborts.select(grant.scope, row => sameProviderShareResharePeer(row, peer));
+        return new Set(pending.map(item => item.record.key));
+      },
       read: () => store.read(),
       sync: (peer, entries) => store.sync(peer, entries, Date.now(), check),
       published(result) {
         aborts.remember(grant.scope, owner, result.droppedApproved);
         const dropped = new Set(result.droppedApproved.map(row => row.id));
-        void aborts.drain(grant.scope, store, row => dropped.has(row.id))?.catch(error => store.warn(error));
+        void aborts.drain(grant.scope, store, row => dropped.has(row.id), 'start')?.catch(error => store.warn(error));
         confirm();
         if (result.added.length) store.requested(result.added);
         else if (result.changed) store.changed();
@@ -289,7 +309,11 @@ export function createProviderShareExecutionCore(live: () => ShareExecutionScope
   const reshare: Required<NonNullable<RemoteAgentHostDeps['reshare']>> = {
     sync: batches.sync,
     canUse(controller) {
-      return ready(() => requireReshares(capture(controller).scope));
+      return ready(() => {
+        const { scope } = capture(controller);
+        requireReshares(scope);
+        lifetime(scope);
+      });
     },
     allows(controller, key) {
       const peer = providerShareResharePeerOf(controller);
@@ -308,11 +332,12 @@ export function createProviderShareExecutionCore(live: () => ShareExecutionScope
     check();
     const scope = live() ?? unavailable();
     const store = requireReshares(scope);
-    const owner = scope.captureOwner();
+    const owner = lifetime(scope);
+    const current = scope.captureOwner();
     const writable = scope.captureWritable();
     const guard = () => {
       check();
-      owner();
+      current();
       writable();
       if (live() !== scope || scope.reshares !== store) expired();
     };
