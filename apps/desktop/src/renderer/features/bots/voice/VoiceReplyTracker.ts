@@ -1,4 +1,4 @@
-import { Lexer } from 'marked';
+import { Lexer, walkTokens } from 'marked';
 import type { ChatMessage, SessionChatState } from '@/lib/makerChatStore';
 import { completeSpeechPrefix, streamingSpeechText } from '@/../shared/speechTextBuffer';
 
@@ -98,7 +98,20 @@ export class VoiceReplyTracker {
   }
 }
 
+function isInlineCodeSpan(text: string, at: number, raw: string): boolean {
+  if (!/[\r\n]/.test(raw)) return true;
+  const lineStart = Math.max(text.lastIndexOf('\n', at - 1), text.lastIndexOf('\r', at - 1)) + 1;
+  const fragment = text.slice(lineStart, at + raw.length);
+  const normalized = raw.replace(/\r\n?/g, '\n');
+  let found = false;
+  walkTokens(Lexer.lex(fragment), (token) => {
+    if (token.type === 'codespan' && token.raw === normalized) found = true;
+  });
+  return found;
+}
+
 function stripInlineHtml(text: string): string {
+  if (!text.includes('<')) return text;
   const { tag, autolink, code } = Lexer.rules.inline.normal;
   const marker = /\\[\\`]|`+|</g;
   let result = '';
@@ -109,7 +122,7 @@ function stripInlineHtml(text: string): string {
     const tail = text.slice(at);
     if (token[0] !== '<') {
       const span = code.exec(tail);
-      if (span) marker.lastIndex = at + span[0].length;
+      if (span && isInlineCodeSpan(text, at, span[0])) marker.lastIndex = at + span[0].length;
       continue;
     }
     const match = tag.exec(tail) ?? autolink.exec(tail);

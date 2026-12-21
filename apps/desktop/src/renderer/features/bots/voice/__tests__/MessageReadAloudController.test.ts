@@ -108,6 +108,15 @@ it('sends the full inline comparison to speech on first play and replay', async 
   ]);
 });
 
+it('keeps HTML comments out of speech between unmatched delimiters in separate blocks', async () => {
+  const f = fixture();
+  const replyText = 'Before `alpha\r\n\r\n<!-- internal note -->\r\n\r\nomega` after';
+  f.api.startPlayback.mockImplementation(async ({ callId }) => ({ callId, replyText }));
+  await f.controller.start('reply', replyText, async () => selection);
+  await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('idle'));
+  expect(f.api.speak.mock.calls.map(([input]) => input.text)).toEqual(['Before alpha omega after']);
+});
+
 it('does not invent a route or synthesize unreadable content', async () => {
   const f = fixture();
   await f.controller.start('code', '```js\nx();\n```', async () => selection);

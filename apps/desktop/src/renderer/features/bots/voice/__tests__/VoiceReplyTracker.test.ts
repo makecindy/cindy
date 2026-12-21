@@ -127,6 +127,14 @@ it('keeps angle brackets in code spans while stripping markup around them', () =
   expect(speechText('\\`<b>keep</b>\\`')).toBe('\\keep\\');
 });
 
+it('keeps code spans within Markdown blocks when removing markup for speech', () => {
+  expect(speechText('Alpha `note\n \t\n<!-- draft -->\n\nend` omega')).toBe('Alpha note end omega');
+  expect(speechText('# `Title\n<b>Details</b>`')).toBe('Title Details');
+  expect(speechText('- `Done\n- <i>Next</i>`')).toBe('Done Next');
+  expect(speechText('See `left\nbox<Key>` here')).toBe('See left box<Key> here');
+  expect(speechText('`alpha\n\n`box<Key>`')).toBe('alpha box<Key>');
+});
+
 it('reads prose and link labels without executing markup or speaking code/image URLs', () => {
   expect(
     speechText(
