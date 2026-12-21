@@ -110,6 +110,14 @@ describe('voice reply correlation', () => {
   });
 });
 
+it('keeps both sides of comparisons when stripping inline HTML for read-aloud', () => {
+  expect(speechText('当 x < 10 且 y > 20 时，执行<b>下一步</b>。')).toBe('当 x < 10 且 y > 20 时，执行下一步。');
+  expect(speechText('`x < 10 && y > 2`')).toBe('x < 10 && y > 2');
+  expect(speechText('before <https://example.org> <me@example.org> after')).toBe('before after');
+  expect(speechText('a<b && c>d')).toBe('a<b && c>d');
+  expect(speechText('x<br />y<!-- hidden --><span title="a > b">z</span>')).toBe('xyz');
+});
+
 it('reads prose and link labels without executing markup or speaking code/image URLs', () => {
   expect(
     speechText(
