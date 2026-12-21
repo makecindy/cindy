@@ -27,6 +27,7 @@ describe('instance retirement', () => {
     'retires captured Host operations across Desktop handover: %s', async scenario => {
     const exit = deferred();
     const pipeDrain = deferred();
+    const cancelMediaPreferences = vi.fn();
     const order: string[] = [];
     let revision: string | null = 'r1';
     let current = true;
@@ -72,7 +73,7 @@ describe('instance retirement', () => {
       node: { stopAndWait: async () => { await exit.promise; if (scenario === 'exit-failed') throw Error('exit failed'); } },
       known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
       download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
-      agentRequests: hostAgentRequests(),
+      agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
       log: { warn }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
@@ -104,6 +105,7 @@ describe('instance retirement', () => {
     expect(old.generationCurrent()).toBe(false);
     old.release();
     await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith(undefined, 3_000));
+    expect(cancelMediaPreferences).toHaveBeenCalledWith('anonymous');
     if (scenario !== 'owner-changed') {
       expect(resumeSettled).toBe(false);
     }
@@ -160,7 +162,7 @@ describe('instance retirement', () => {
       node: { stopAndWait: async () => {} },
       known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
       download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
-      agentRequests: hostAgentRequests(),
+      agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences: vi.fn() },
       log: { warn }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
@@ -195,6 +197,7 @@ describe('instance retirement', () => {
     const suspended = new Set<string>();
     let revision = 'r1';
     const pipeDrain = deferred();
+    const cancelMediaPreferences = vi.fn();
     const order: string[] = [];
     const sandbox = {
       revokeStale: vi.fn(async () => {
@@ -222,7 +225,7 @@ describe('instance retirement', () => {
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox, pluginPipe, deviceSync,
-      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(),
+      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
     let stopSettled = false;
@@ -231,6 +234,8 @@ describe('instance retirement', () => {
     expect(deviceSync.invalidate).toHaveBeenCalledExactlyOnceWith('anonymous');
     expect(deviceSync.invalidate.mock.invocationCallOrder[0]).toBeLessThan(sandbox.revokeStale.mock.invocationCallOrder[0]!);
     expect(deviceSync.refresh).not.toHaveBeenCalled();
+    expect(cancelMediaPreferences).toHaveBeenCalledWith('anonymous');
+    expect(cancelMediaPreferences).toHaveBeenCalledBefore(pluginPipe.drain);
     expect(stopSettled).toBe(false);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
     expect(fixture.retirement.admit('anonymous')).not.toBeNull();

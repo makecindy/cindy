@@ -3451,6 +3451,8 @@ export class PiAgent extends BaseAgent {
         ...(next.model ? { model: next.model } : {}),
         ...(next.provider ? { provider: next.provider } : {}),
         modelRoutes: subagentModelRoutes,
+        ...(next.provider && nativeProviderById.get(next.provider)?.nativeAuth
+          ? { allowParentModelInheritance: false } : {}),
         ...(next.pending ? { pending: true } : {}),
       };
       const run = subagentRuntimeWriteChain.then(async (): Promise<boolean> => {
@@ -7056,7 +7058,7 @@ export class PiAgent extends BaseAgent {
             Boolean(gatewaySubagentProxyToken));
         }
         for (const spec of nextProviders) {
-          if (spec.id === PI_PROVIDER_ID) continue;
+          if (spec.id === PI_PROVIDER_ID || spec.nativeAuth) continue;
           const source = spec.sourceProviderId ?? spec.id;
           if (this.deps.isNativeProviderSourceConnected?.(source) === false) continue;
           const wasRegistered = subagentProxyTokens.has(source);
