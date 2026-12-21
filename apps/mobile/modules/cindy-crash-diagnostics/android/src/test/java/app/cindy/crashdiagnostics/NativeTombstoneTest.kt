@@ -95,6 +95,35 @@ class NativeTombstoneTest {
   }
 
   @Test
+  fun rechecksProcessThreadAndSignalBeforeUsingReopenedFrames() {
+    val entry = data.copyOfRange(header.size, data.size)
+    fun replay(second: ByteArray?): String {
+      var opens = 0
+      return NativeTombstone.read(42, 11) {
+        if (opens++ == 0) (entry + header).inputStream() else second?.inputStream()
+      }
+    }
+    fun second(pid: Long = 42, tid: Long = 71, signal: Long = 11, code: Long = -6) =
+      entry + number(5, pid) + number(6, tid) + message(10, number(1, signal) + number(3, code))
+    assertEquals(expected, replay(second()))
+    assertEquals("native-trace: mismatch", replay(second(pid = 43)))
+    assertEquals("native-trace: mismatch", replay(second(tid = 72)))
+    assertEquals("native-trace: mismatch", replay(second(signal = 6)))
+    assertEquals("native-trace: mismatch", replay(second(code = 1)))
+    assertEquals("native-trace: failed", replay(null))
+    assertEquals("native-trace: invalid", replay(entry))
+  }
+
+  @Test
+  fun retainsKnownLibrariesInFallbackWithoutExposingPathsOrPrivateSuffixes() {
+    val bytes = "\u0000/data/private/libappmodules.so /data/private/libexpo-modules-core.so libGLESv3.so libmonochrome_64.so libmonochrome_private.so".toByteArray()
+    assertEquals(
+      "native-trace: invalid\nnative-tombstone-libs: libappmodules.so, libexpo-modules-core.so\nnative-tombstone-system: libGLESv3.so, libmonochrome_64.so",
+      NativeTombstone.read(42, null) { bytes.inputStream() },
+    )
+  }
+
+  @Test
   fun distinguishesMissingFailedTruncatedAndInvalidStreamsWithoutReturningRawContent() {
     assertEquals("native-trace: missing", NativeTombstone.read(42, 11) { null })
     assertEquals("native-trace: missing", NativeTombstone.read(42, 11) { byteArrayOf().inputStream() })

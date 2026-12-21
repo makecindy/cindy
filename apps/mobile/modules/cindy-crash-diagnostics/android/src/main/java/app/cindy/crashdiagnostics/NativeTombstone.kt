@@ -6,7 +6,6 @@ import java.io.InputStream
 
 internal object NativeTombstone {
   private val buildId = Regex("(?:[a-fA-F0-9]{2}){4,64}")
-  private val library = Regex("""lib(?:hermes|react|jsi|fabric|turbomodule|reanimated|worklets|cindy|onnx|webrtc|yoga|fbjni)[\w.-]{0,48}\.so|lib(?:appmodules|expo-modules-(?:core|jsi|v2|worklets)|expo-updates|gesturehandler|rnscreens|c|art|android_runtime|log|utils|c\+\+_shared|hwui|GLESv[23]|EGL|binder|m|dl|vulkan|gui|ui|webviewchromium|monochrome(?:_64|_32|_64_32|_32_64|_trichrome)?|skia|android|nativewindow|surfaceflinger|renderengine)\.so""")
 
   fun shouldRead(reason: Int, status: Int) =
     reason == CrashDiagnosticsLogic.EXIT_REASON_CRASH_NATIVE ||
@@ -15,13 +14,21 @@ internal object NativeTombstone {
   fun read(pid: Int, expectedSignal: Int?, open: () -> InputStream?): String {
     val snapshot = Snapshot()
     val failure = try {
-      fun scan() = open()?.buffered()?.use { snapshot.scan(Wire(it)) } ?: false
-      if (!scan()) return "native-trace: missing"
-      if (snapshot.needsReplay && snapshot.frames == null && snapshot.tid > 0) scan()
+      fun scan(target: Snapshot) = open()?.buffered()?.use { target.scan(Wire(it)) } ?: false
+      if (!scan(snapshot)) return "native-trace: missing"
       when {
         snapshot.pid != pid.toLong() || pid <= 0 || snapshot.tid !in 1L..Int.MAX_VALUE ||
           snapshot.signal !in 1L..64L -> "invalid"
         expectedSignal != null && snapshot.signal != expectedSignal.toLong() -> "mismatch"
+        snapshot.needsReplay && snapshot.frames == null -> {
+          val replay = Snapshot(snapshot.tid)
+          if (!scan(replay)) return "native-trace: failed"
+          if (replay.pid == 0L || replay.tid == 0L || replay.signal == 0L) return "native-trace: invalid"
+          if (replay.pid != snapshot.pid || replay.tid != snapshot.tid ||
+            replay.signal != snapshot.signal || replay.code != snapshot.code) return "native-trace: mismatch"
+          if (!replay.frames.isNullOrEmpty()) return replay.summary()
+          "no_frames"
+        }
         snapshot.frames.isNullOrEmpty() -> "no_frames"
         else -> return snapshot.summary()
       }
@@ -41,7 +48,7 @@ internal object NativeTombstone {
     return "$marker\n$tokens"
   }
 
-  private class Snapshot {
+  private class Snapshot(private val replayTid: Long = 0L) {
     var pid = 0L
     var tid = 0L
     var signal = 0L
@@ -62,21 +69,24 @@ internal object NativeTombstone {
               24 -> code = number.toInt()
             }
           }
-          130 -> if (tid == 0L) needsReplay = true else if (frames == null) readEntry(wire, value)
+          130 -> {
+            val target = if (replayTid != 0L) replayTid else tid
+            if (target == 0L) needsReplay = true else if (frames == null) readEntry(wire, value, target)
+          }
         }
-        if (frames != null && signal != 0L && pid != 0L) return true
+        if (frames != null && signal != 0L && pid != 0L && tid != 0L) return true
       }
       return wire.position != 0L
     }
 
-    private fun readEntry(wire: Wire, end: Long) {
+    private fun readEntry(wire: Wire, end: Long, target: Long) {
       var key = 0L
       var threadId = 0L
       var index = 0
       val ordered = mutableListOf<String>()
       wire.fields(end) { field, value ->
         if (field == 8) key = value
-        if (field == 18 && (key == 0L || key == tid)) {
+        if (field == 18 && (key == 0L || key == target)) {
           wire.fields(value) { item, data ->
             if (item == 8) threadId = data
             if (item == 34 && index < CrashDiagnosticsLogic.MAX_STACK_FRAMES) {
@@ -85,7 +95,7 @@ internal object NativeTombstone {
           }
         }
       }
-      if (key == tid && threadId == tid) frames = ordered
+      if (key == target && threadId == target) frames = ordered
     }
 
     private fun readFrame(wire: Wire, end: Long, index: Int): String? {
@@ -96,7 +106,7 @@ internal object NativeTombstone {
         when (tag) {
           8 -> pc = value
           50 -> module = wire.text(value, 1024).substringAfterLast('/').substringAfterLast('!')
-            .takeIf { library.matches(it) } ?: "unknown"
+            .takeIf { CrashDiagnosticsLogic.NATIVE_PRIORITY_LIBRARY.matches(it) || CrashDiagnosticsLogic.SYSTEM_LIBRARY.matches(it) } ?: "unknown"
           66 -> id = wire.text(value, 128).takeIf { buildId.matches(it) }?.lowercase() ?: "-"
         }
       }

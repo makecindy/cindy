@@ -95,10 +95,20 @@ export function symbolizeFrame(directory, id, pc, bin) {
   if (!existsSync(file)) {
     const table = resolve(directory, id + '.dynsym.json');
     if (!existsSync(table)) return null;
-    const data = JSON.parse(readFileSync(table, 'utf8'));
-    if (data.id !== id) return null;
+    let data;
+    try {
+      data = JSON.parse(readFileSync(table, 'utf8'));
+    } catch {
+      return null;
+    }
+    if (data?.id !== id || !Array.isArray(data.functions)) return null;
     const address = BigInt('0x' + pc);
-    for (const [start, size, name] of data.functions) {
+    for (const entry of data.functions) {
+      if (!Array.isArray(entry) || entry.length !== 3) return null;
+      const [start, size, name] = entry;
+      if (typeof start !== 'string' || !/^[a-f0-9]{1,16}$/.test(start) ||
+          typeof size !== 'string' || !/^[a-f0-9]{1,16}$/.test(size) ||
+          typeof name !== 'string' || !name || /[\r\n]/.test(name)) return null;
       const offset = address - BigInt('0x' + start);
       if (offset >= 0n && offset < BigInt('0x' + size)) return name + '+0x' + offset.toString(16) + ' [dynsym]';
     }

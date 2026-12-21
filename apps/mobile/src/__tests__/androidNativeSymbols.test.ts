@@ -67,6 +67,28 @@ describe('Android native symbols', () => {
     await expect(reportAndroidExits(['{'], undefined)).rejects.toThrow(SyntaxError);
   });
 
+  it('keeps processing other frames when a dynamic symbol archive is corrupt', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'android-corrupt-symbols-'));
+    try {
+      const id = 'aabbccdd';
+      const file = join(base, id + '.dynsym.json');
+      for (const functions of [null, [null], [['oops', '10', 'bad']], [['100', '10', 123]]]) {
+        writeFileSync(file, JSON.stringify({ id, functions }));
+        expect(symbolizeFrame(base, id, '100', base)).toBeNull();
+      }
+      writeFileSync(file, '{"id":');
+      writeFileSync(join(base, '11223344.dbg'), '11223344');
+      const stack = 'native-fault: tid=71 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)\n#1 pc 110 libreactnative.so (BuildId: 11223344)';
+      const row = JSON.stringify({ message: 'android process exit', meta: { reason: 'native_crash' }, stack });
+      const locations: Array<string | null> = [];
+      await reportAndroidExits([row], (_record: number, _group: string, _index: string, buildId: string, pc: string) =>
+        locations.push(symbolizeFrame(base, buildId, pc, base)));
+      expect(locations).toEqual([null, 'render\nfixture.cpp:42']);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('counts real frames separately from legacy tokens and missing stacks by signal', async () => {
     const event = (reason: string, status: number, stack?: string) =>
       JSON.stringify({ message: 'android process exit', meta: { reason, status }, stack });
