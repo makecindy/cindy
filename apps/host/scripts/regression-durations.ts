@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 type LocalFile = { file: string; wallMs: number; code: number | null; tests: { name: string; ms: number }[] };
 type CiJob = { os: string; shard: number; count: number; batchMs: number[]; tests: { name: string; ms: number }[] };
@@ -66,7 +66,7 @@ function makespan(files: string[], weight: (file: string) => number, workers: nu
 async function measure(out: string, concurrency: number, only: string[]) {
   const files = only.length > 0 ? only : testFiles();
   const scratch = mkdtempSync(join(tmpdir(), 'host-regression-timing-'));
-  const reporter = join(here, 'regression-timing-reporter.mjs');
+  const reporter = pathToFileURL(join(here, 'regression-timing-reporter.mjs')).href;
   const results: LocalFile[] = [];
   let next = 0;
   async function worker() {
