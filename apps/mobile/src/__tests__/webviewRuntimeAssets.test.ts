@@ -154,6 +154,27 @@ describe('webviewRuntimeAssets', () => {
       nativeLoaderMocks.gunzip.mockResolvedValueOnce('not-json');
       await expect(nativeRuntime.loadPdfRuntime()).rejects.toThrow();
       expect(nativeRuntime.getCachedPdfRuntime()).toBeNull();
+
+      nativeRuntime.releaseWebViewRuntimeCache();
+      expect(nativeRuntime.getCachedMermaidRuntime()).toBeNull();
+      expect(nativeRuntime.getCachedDrawioRuntime()).toBeNull();
+      expect(nativeRuntime.getCachedPdfRuntime()).toBeNull();
+      expect(nativeRuntime.getCachedModelViewerRuntime()).toBeNull();
+
+      let resolveInFlight: ((value: string) => void) | undefined;
+      let markGunzipStarted: (() => void) | undefined;
+      const gunzipStarted = new Promise<void>((resolve) => { markGunzipStarted = resolve; });
+      nativeLoaderMocks.gunzip.mockImplementationOnce(
+        () => new Promise<string>((resolve) => {
+          resolveInFlight = resolve;
+          markGunzipStarted?.();
+        }),
+      );
+      const pending = nativeRuntime.loadMermaidRuntime();
+      await gunzipStarted;
+      nativeRuntime.releaseWebViewRuntimeCache();
+      resolveInFlight?.('window.mermaid = { reloaded: true };');
+      await expect(pending).resolves.toBe('window.mermaid = { reloaded: true };');
     } finally {
       if (previousExtension) cgzExtensions['.cgz'] = previousExtension;
       else delete cgzExtensions['.cgz'];

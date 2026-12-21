@@ -16,20 +16,40 @@ const appLifecycle = vi.hoisted(() => ({ currentState: 'active', listeners: new 
 const trim = vi.hoisted(() => ({
   platform: 'android',
   available: false,
+  foregroundSupported: false,
   listener: undefined as ((event: { id: number }) => void) | undefined,
+  foregroundListener: undefined as ((event: { id: number }) => void) | undefined,
   consumeTrim: vi.fn((_id: number) => true),
+  consumeForegroundTrim: vi.fn((_id: number) => true),
   remove: vi.fn(),
+  removeForeground: vi.fn(),
   release: vi.fn(() => ({ messageCacheMiBTotal: 1, evictedCount: 1 })),
+  releaseWebViewRuntimeCache: vi.fn(),
+  clearImageMemoryCache: vi.fn(async () => true),
 }));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: (name: string) => name === 'CindyHistoryPressure' && trim.available ? {
     addListener: (event: string, listener: typeof trim.listener) => {
+      if (event === 'onForegroundMemoryCritical') {
+        expect(trim.foregroundSupported).toBe(true);
+        trim.foregroundListener = listener;
+        return { remove: trim.removeForeground };
+      }
       expect(event).toBe('onHistoryTrim');
       trim.listener = listener;
       return { remove: trim.remove };
     },
     consumeTrim: trim.consumeTrim,
+    ...(trim.foregroundSupported ? { consumeForegroundTrim: trim.consumeForegroundTrim } : {}),
   } : null,
+}));
+vi.mock('expo-image', () => ({
+  Image: {
+    clearMemoryCache: () => trim.clearImageMemoryCache(),
+  },
+}));
+vi.mock('@/session/webviewRuntimeAssets', () => ({
+  releaseWebViewRuntimeCache: () => trim.releaseWebViewRuntimeCache(),
 }));
 const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
@@ -189,8 +209,11 @@ describe('resident five-task message lists outside route lifetimes', () => {
     state.width = 390; state.height = 844;
     state.native = false; state.upgrade = false; paper.selected = 'none'; paper.appearance.visibility = 100;
     appLifecycle.currentState = 'active';
-    trim.platform = 'android'; trim.available = false; trim.listener = undefined;
-    trim.consumeTrim.mockReset(); trim.release.mockClear(); trim.remove.mockClear();
+    trim.platform = 'android'; trim.available = false; trim.foregroundSupported = false;
+    trim.listener = undefined; trim.foregroundListener = undefined;
+    trim.consumeTrim.mockReset(); trim.consumeForegroundTrim.mockReset();
+    trim.release.mockClear(); trim.remove.mockClear(); trim.removeForeground.mockClear();
+    trim.releaseWebViewRuntimeCache.mockClear(); trim.clearImageMemoryCache.mockClear();
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
     companionQueries.pending = []; companionQueries.invoke.mockReset();
@@ -290,6 +313,46 @@ describe('resident five-task message lists outside route lifetimes', () => {
     await changeState('background');
     expect(trim.consumeTrim).toHaveBeenCalledExactlyOnceWith(2);
     expect(trim.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases peripheral and idle caches on foreground critical pressure without destroying the visible session', async () => {
+    trim.available = true;
+    trim.foregroundSupported = true;
+    trim.consumeForegroundTrim.mockReturnValue(true);
+    await show('a');
+    const leave = mountHistory('a', 'idle');
+    await show('b');
+    const active = mountHistory('b', 'visible');
+    await act(async () => leave());
+    const visibleButton = container.querySelector<HTMLButtonElement>('[data-task="b"]')!;
+    await act(async () => visibleButton.click());
+    expect(visibleButton.textContent).toBe('b:420');
+
+    trim.consumeForegroundTrim.mockReturnValueOnce(false);
+    await act(async () => trim.foregroundListener!({ id: 1 }));
+    expect(trim.release).not.toHaveBeenCalled();
+    expect(trim.releaseWebViewRuntimeCache).not.toHaveBeenCalled();
+    expect(trim.clearImageMemoryCache).not.toHaveBeenCalled();
+
+    await act(async () => {
+      trim.foregroundListener!({ id: 2 });
+      await Promise.resolve();
+    });
+    expect(trim.consumeForegroundTrim).toHaveBeenLastCalledWith(2);
+    expect(trim.releaseWebViewRuntimeCache).toHaveBeenCalledTimes(1);
+    expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+    expect(trim.release).toHaveBeenCalledTimes(1);
+    expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+    expect(unmounts).toEqual(['a']);
+    expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
+    expect(container.querySelector('[data-task="b"]')).toBe(visibleButton);
+    expect(visibleButton.textContent).toBe('b:420');
+    expect(mounts.get('b')).toBe(1);
+
+    await act(async () => root.render(null));
+    expect(trim.remove).toHaveBeenCalledTimes(1);
+    expect(trim.removeForeground).toHaveBeenCalledTimes(1);
+    active();
   });
 
   it('exposes the task wallpaper through the active Android history only while visible', async () => {

@@ -11,12 +11,16 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val EVENT = "onHistoryTrim"
+private const val FOREGROUND_EVENT = "onForegroundMemoryCritical"
 private const val MAX_SIGNAL_AGE_MS = 30_000L
+private const val FOREGROUND_THROTTLE_MS = 30_000L
 
 internal class HistoryTrimObserver(
   private val background: () -> Boolean,
   private val now: () -> Long,
   private val emit: (Int) -> Unit,
+  private val foreground: () -> Boolean = { !background() },
+  private val emitForeground: (Int) -> Unit = {},
 ) : ComponentCallbacks2 {
   private companion object {
     val sequence = AtomicInteger()
@@ -25,9 +29,27 @@ internal class HistoryTrimObserver(
   private var closed = false
   private var pending: Int? = null
   private var sentAt = 0L
+  private var pendingForeground: Int? = null
+  private var foregroundSentAt = 0L
+  private var hasForegroundSent = false
 
   override fun onTrimMemory(level: Int) {
-    if (level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) return
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+      emitBackground()
+    } else if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+      emitForegroundCritical()
+    }
+  }
+
+  override fun onLowMemory() {
+    if (background()) {
+      emitBackground()
+    } else if (foreground()) {
+      emitForegroundCritical()
+    }
+  }
+
+  private fun emitBackground() {
     val id = synchronized(this) {
       if (closed || !background()) return
       val at = now()
@@ -38,6 +60,19 @@ internal class HistoryTrimObserver(
     emit(id)
   }
 
+  private fun emitForegroundCritical() {
+    val id = synchronized(this) {
+      if (closed || !foreground()) return
+      val at = now()
+      if (hasForegroundSent && at - foregroundSentAt < FOREGROUND_THROTTLE_MS) return
+      if (pendingForeground != null && at - foregroundSentAt < MAX_SIGNAL_AGE_MS) return
+      hasForegroundSent = true
+      foregroundSentAt = at
+      sequence.incrementAndGet().also { pendingForeground = it }
+    }
+    emitForeground(id)
+  }
+
   @Synchronized
   fun consume(id: Int): Boolean {
     if (pending != id) return false
@@ -46,31 +81,84 @@ internal class HistoryTrimObserver(
   }
 
   @Synchronized
-  fun invalidate() { pending = null }
+  fun consumeForeground(id: Int): Boolean {
+    if (pendingForeground != id) return false
+    pendingForeground = null
+    return foreground() && now() - foregroundSentAt < MAX_SIGNAL_AGE_MS
+  }
+
+  @Synchronized
+  fun invalidate() {
+    pending = null
+    pendingForeground = null
+  }
+
+  @Synchronized
+  fun invalidateBackground() {
+    pending = null
+  }
+
+  @Synchronized
+  fun invalidateForeground() {
+    pendingForeground = null
+  }
 
   @Synchronized
   fun close() {
     closed = true
     pending = null
+    pendingForeground = null
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) = Unit
-  override fun onLowMemory() = Unit
 }
 
 class CindyHistoryPressureModule : Module() {
   private var application: Context? = null
+  private val observedEvents = mutableSetOf<String>()
   @Volatile private var observer: HistoryTrimObserver? = null
+  @Volatile private var observingBackground = false
+  @Volatile private var observingForeground = false
 
   override fun definition() = ModuleDefinition {
     Name("CindyHistoryPressure")
-    Events(EVENT)
-    OnStartObserving { start() }
-    OnStopObserving { stop() }
-    OnDestroy { stop() }
-    OnActivityEntersForeground { observer?.invalidate() }
+    Events(EVENT, FOREGROUND_EVENT)
+    OnStartObserving(EVENT) { startObserving(EVENT) }
+    OnStopObserving(EVENT) { stopObserving(EVENT) }
+    OnStartObserving(FOREGROUND_EVENT) { startObserving(FOREGROUND_EVENT) }
+    OnStopObserving(FOREGROUND_EVENT) { stopObserving(FOREGROUND_EVENT) }
+    OnDestroy { stopAll() }
+    OnActivityEntersForeground { observer?.invalidateBackground() }
+    OnActivityEntersBackground { observer?.invalidateForeground() }
     OnActivityDestroys { observer?.invalidate() }
     Function("consumeTrim") { id: Int -> observer?.consume(id) == true }
+    Function("consumeForegroundTrim") { id: Int -> observer?.consumeForeground(id) == true }
+  }
+
+  @Synchronized
+  private fun startObserving(eventName: String) {
+    observedEvents.add(eventName)
+    syncObservedFlags()
+    start()
+  }
+
+  @Synchronized
+  private fun stopObserving(eventName: String) {
+    observedEvents.remove(eventName)
+    syncObservedFlags()
+    if (observedEvents.isEmpty()) stop()
+  }
+
+  @Synchronized
+  private fun stopAll() {
+    observedEvents.clear()
+    syncObservedFlags()
+    stop()
+  }
+
+  private fun syncObservedFlags() {
+    observingBackground = EVENT in observedEvents
+    observingForeground = FOREGROUND_EVENT in observedEvents
   }
 
   @Synchronized
@@ -81,9 +169,14 @@ class CindyHistoryPressureModule : Module() {
     val next = HistoryTrimObserver(
       background = { react.lifecycleState == LifecycleState.BEFORE_RESUME },
       now = SystemClock::elapsedRealtime,
-    ) { id ->
-      runCatching { sendEvent(EVENT, mapOf("id" to id)) }
-    }
+      emit = { id ->
+        if (observingBackground) runCatching { sendEvent(EVENT, mapOf("id" to id)) }
+      },
+      foreground = { react.lifecycleState == LifecycleState.RESUMED },
+      emitForeground = { id ->
+        if (observingForeground) runCatching { sendEvent(FOREGROUND_EVENT, mapOf("id" to id)) }
+      },
+    )
     application = context
     observer = next
     context.registerComponentCallbacks(next)

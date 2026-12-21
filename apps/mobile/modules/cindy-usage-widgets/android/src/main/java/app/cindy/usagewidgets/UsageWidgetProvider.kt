@@ -7,10 +7,59 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.util.SizeF
 import android.widget.RemoteViews
+
+internal const val WIDGET_MIN_DRAW_DENSITY = 0.3f
+internal const val WIDGET_FALLBACK_DENSITY_SCALE = 0.5f
+internal const val WIDGET_FALLBACK_MAX_DENSITY = 1.5f
+internal const val WIDGET_FALLBACK_BITMAP_BUDGET_BYTES = 256L * 1024L
+
+internal fun computeWidgetDrawDensity(
+  widthDp: Float,
+  heightDp: Float,
+  displayDensity: Float,
+  budgetBytes: Long,
+  maxDensity: Float = displayDensity,
+  minDensity: Float = WIDGET_MIN_DRAW_DENSITY,
+): Float {
+  var density = minOf(displayDensity, maxDensity).coerceAtLeast(minDensity)
+  while (widthDp * density * heightDp * density * 4.0 > budgetBytes && density > minDensity) {
+    density = (density * 0.9f).coerceAtLeast(minDensity)
+  }
+  return density
+}
+
+internal fun <T, B> runWidgetUpdateWithFallback(
+  renderPrimary: (track: (B) -> Unit) -> T,
+  renderFallback: (track: (B) -> Unit) -> T,
+  applyUpdate: (T) -> Unit,
+  recycle: (B) -> Unit,
+  onFailure: (phase: String, error: Throwable) -> Unit = { _, _ -> },
+): Boolean {
+  fun execute(phase: String, render: (track: (B) -> Unit) -> T): Boolean {
+    val bitmaps = mutableListOf<B>()
+    return try {
+      val views = render { bitmaps.add(it) }
+      applyUpdate(views)
+      true
+    } catch (error: Throwable) {
+      runCatching { onFailure(phase, error) }
+      false
+    } finally {
+      for (bitmap in bitmaps) {
+        runCatching { recycle(bitmap) }
+      }
+      bitmaps.clear()
+    }
+  }
+  if (execute("primary", renderPrimary)) return true
+  return execute("fallback", renderFallback)
+}
 
 abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidgetProvider() {
   override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
@@ -34,7 +83,7 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
   }
 
   companion object {
-    private const val MIN_DRAW_DENSITY = 0.3f
+    private const val TAG = "CindyUsageWidgets"
 
     const val ACTION_RENDER_PREVIEWS = "app.cindy.usagewidgets.RENDER_PREVIEWS"
 
@@ -55,6 +104,14 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
     private val redraw = java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task, "cindy-usage-widgets").apply { isDaemon = true } }
     private val redrawQueued = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    private fun logWidgetFailure(stage: String, error: Throwable) {
+      runCatching {
+        val causeName = error.cause?.javaClass?.simpleName
+        val summary = if (causeName != null) "${error.javaClass.simpleName}($causeName)" else error.javaClass.simpleName
+        Log.w(TAG, "widget update failed at $stage: $summary")
+      }
+    }
+
     fun updateAllAsync(context: Context) {
       val app = context.applicationContext
       if (!redrawQueued.compareAndSet(false, true)) return
@@ -62,7 +119,8 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
         redrawQueued.set(false)
         try {
           updateAll(app)
-        } catch (_: Exception) {
+        } catch (error: Throwable) {
+          logWidgetFailure("updateAllAsync", error)
         }
       }
     }
@@ -75,9 +133,12 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
           for (id in appWidgetIds) {
             try {
               update(app, manager, id, kind)
-            } catch (_: Exception) {
+            } catch (error: Throwable) {
+              logWidgetFailure("updateAsync", error)
             }
           }
+        } catch (error: Throwable) {
+          logWidgetFailure("updateAsync.init", error)
         } finally {
           pending?.finish()
         }
@@ -90,7 +151,8 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
         for (id in manager.getAppWidgetIds(ComponentName(context, provider))) {
           try {
             update(context, manager, id, kind)
-          } catch (_: Exception) {
+          } catch (error: Throwable) {
+            logWidgetFailure("updateAll", error)
           }
         }
       }
@@ -114,37 +176,69 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       } else {
         null
       }
-      val views = if (!sizes.isNullOrEmpty()) {
-        val distinct = sizes.distinctBy { "${it.width.toInt()}x${it.height.toInt()}" }.take(4)
-        RemoteViews(distinct.associateWith { buildViews(context, kind, state, it.width, it.height, distinct.size, now, pinnedCount) })
-      } else {
-        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val width = (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH))
-          .takeIf { it > 0 }?.toFloat() ?: 160f
-        val height = (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT))
-          .takeIf { it > 0 }?.toFloat() ?: 160f
-        buildViews(context, kind, state, width, height, 1, now, pinnedCount)
-      }
-      try {
-        manager.updateAppWidget(appWidgetId, views)
-      } catch (_: IllegalArgumentException) {
-        val width = sizes?.firstOrNull()?.width ?: 160f
-        val height = sizes?.firstOrNull()?.height ?: 160f
-        manager.updateAppWidget(appWidgetId, buildViews(context, kind, state, width, height, 4, now, pinnedCount))
-      }
+      val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+      val resolvedWidth = (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH))
+        .takeIf { it > 0 }?.toFloat() ?: 160f
+      val resolvedHeight = (if (landscape) options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) else options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT))
+        .takeIf { it > 0 }?.toFloat() ?: 160f
+      val fallbackWidth = sizes?.firstOrNull()?.width ?: resolvedWidth
+      val fallbackHeight = sizes?.firstOrNull()?.height ?: resolvedHeight
+      val fallbackMaxDensity = minOf(context.resources.displayMetrics.density * WIDGET_FALLBACK_DENSITY_SCALE, WIDGET_FALLBACK_MAX_DENSITY)
+      runWidgetUpdateWithFallback(
+        renderPrimary = { track ->
+          if (!sizes.isNullOrEmpty() && Build.VERSION.SDK_INT >= 31) {
+            val distinct = sizes.distinctBy { "${it.width.toInt()}x${it.height.toInt()}" }.take(4)
+            RemoteViews(distinct.associateWith {
+              buildViews(context, kind, state, it.width, it.height, distinct.size, now, pinnedCount, track)
+            })
+          } else {
+            buildViews(context, kind, state, resolvedWidth, resolvedHeight, 1, now, pinnedCount, track)
+          }
+        },
+        renderFallback = { track ->
+          buildViews(
+            context,
+            kind,
+            state,
+            fallbackWidth,
+            fallbackHeight,
+            4,
+            now,
+            pinnedCount,
+            track,
+            maxDensity = fallbackMaxDensity,
+            maxBudgetBytes = WIDGET_FALLBACK_BITMAP_BUDGET_BYTES,
+          )
+        },
+        applyUpdate = { views -> manager.updateAppWidget(appWidgetId, views) },
+        recycle = { bitmap -> if (!bitmap.isRecycled) bitmap.recycle() },
+        onFailure = { phase, error -> logWidgetFailure("update.$phase", error) },
+      )
     }
 
     private fun buildViews(
-      context: Context, kind: WidgetKind, state: WidgetState, width: Float, height: Float, sharedBy: Int, now: Long, pinnedCount: Int,
+      context: Context,
+      kind: WidgetKind,
+      state: WidgetState,
+      width: Float,
+      height: Float,
+      sharedBy: Int,
+      now: Long,
+      pinnedCount: Int,
+      trackBitmap: (Bitmap) -> Unit,
+      maxDensity: Float = context.resources.displayMetrics.density,
+      maxBudgetBytes: Long = Long.MAX_VALUE,
     ): RemoteViews {
       val metrics = context.resources.displayMetrics
-      var density = metrics.density
-      val budget = metrics.widthPixels.toLong() * metrics.heightPixels * 4 * 3 / 2 / (2 * sharedBy)
-      while (width * density * height * density * 4 > budget && density > MIN_DRAW_DENSITY) density *= 0.9f
+      val normalBudget = maxOf(1L, metrics.widthPixels.toLong() * metrics.heightPixels * 4 * 3 / 2 / (2 * sharedBy))
+      val budget = minOf(normalBudget, maxBudgetBytes)
+      val density = computeWidgetDrawDensity(width, height, metrics.density, budget, maxDensity)
       val views = RemoteViews(context.packageName, R.layout.cindy_usage_widget)
       val description = describe(context, kind, state)
       for ((dark, id) in listOf(false to R.id.cindy_usage_widget_image, true to R.id.cindy_usage_widget_image_dark)) {
-        views.setImageViewBitmap(id, WidgetRenderer.render(context, kind, state, width, height, density, dark, now, pinnedCount = pinnedCount))
+        val bitmap = WidgetRenderer.render(context, kind, state, width, height, density, dark, now, pinnedCount = pinnedCount)
+        trackBitmap(bitmap)
+        views.setImageViewBitmap(id, bitmap)
         views.setContentDescription(id, description)
       }
       openAppIntent(context)?.let { views.setOnClickPendingIntent(R.id.cindy_usage_widget_root, it) }

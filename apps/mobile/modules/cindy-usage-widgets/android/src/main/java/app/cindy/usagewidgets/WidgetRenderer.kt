@@ -33,22 +33,27 @@ object WidgetRenderer {
     val pxWidth = max(1, (widthDp * density).roundToInt())
     val pxHeight = max(1, (heightDp * density).roundToInt())
     val bitmap = Bitmap.createBitmap(pxWidth, pxHeight, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    val scale = min(1f, min(widthDp / family.refWidth, heightDp / family.refHeight))
-    val width = widthDp / scale
-    val height = heightDp / scale
-    canvas.scale(density * scale, density * scale)
-    val palette = WidgetPalette(dark)
-    val painter = WidgetPainter(context, canvas, palette)
-    val corner = cornerRadiusDp(context) / scale
-    drawBackdrop(painter, palette, width, height, corner)
-    canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, width, height), corner, corner, Path.Direction.CW) })
-    val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), width, height, family, pinnedCount)
-    when (kind) {
-      WidgetKind.Quota -> scene.quota(state)
-      WidgetKind.Usage -> scene.usage(state)
+    try {
+      val canvas = Canvas(bitmap)
+      val scale = min(1f, min(widthDp / family.refWidth, heightDp / family.refHeight))
+      val width = widthDp / scale
+      val height = heightDp / scale
+      canvas.scale(density * scale, density * scale)
+      val palette = WidgetPalette(dark)
+      val painter = WidgetPainter(context, canvas, palette)
+      val corner = cornerRadiusDp(context) / scale
+      drawBackdrop(painter, palette, width, height, corner)
+      canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, width, height), corner, corner, Path.Direction.CW) })
+      val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), width, height, family, pinnedCount)
+      when (kind) {
+        WidgetKind.Quota -> scene.quota(state)
+        WidgetKind.Usage -> scene.usage(state)
+      }
+      return bitmap
+    } catch (error: Throwable) {
+      if (!bitmap.isRecycled) runCatching { bitmap.recycle() }
+      throw error
     }
-    return bitmap
   }
 
   private fun cornerRadiusDp(context: Context): Float {
