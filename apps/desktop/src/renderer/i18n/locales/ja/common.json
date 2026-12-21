@@ -3586,6 +3586,8 @@
         "cancelButton": "キャンセル",
         "confirmCleanup": "{{size}} をクリーンアップ",
         "confirmCleanupNoSize": "クリーンアップ",
+        "cleanupProtectionUnavailable": "使用中のファイルを確認できないため、クリーンアップできません。後でもう一度お試しください。",
+        "cleanupInterrupted": "使用中のファイルを確認できないため、クリーンアップを停止しました。{{size}} を解放し、{{skipped}} 件をスキップしました。後でもう一度お試しください。",
         "cleanupDoneToast": "{{size}} を解放しました",
         "cleanupFailed": "クリーンアップに失敗",
         "cleanupResult": "クリーンアップ完了、{{size}} を解放しました。{{skipped}} 件は状態が変わったため安全にスキップされました",
