@@ -26,10 +26,15 @@ export type ImChannelName =
   | 'wecom'
   | 'imessage';
 
+export interface ImDefaultResolutionOptions {
+  dryRun?: boolean;
+  newTask?: true;
+}
+
 export interface ImLaneProjectDefaults {
   fingerprint: string;
   permissionMode: PermissionMode | null;
-  resolve(providerSnapshot?: ProviderView[] | null, options?: { dryRun?: boolean }): Promise<ResolvedImSessionDefaults>;
+  resolve(providerSnapshot?: ProviderView[] | null, options?: ImDefaultResolutionOptions): Promise<ResolvedImSessionDefaults>;
 }
 
 export interface ImLaneRouteOverride {
@@ -112,7 +117,7 @@ export interface ImChannelAdapter {
   handleTextInteraction?(
     userId: string,
     request: InteractionRequest,
-    options?: { timeoutMs?: number; sharedPermission?: import('../../maker-ipc/sharedPermission').SharedPermission },
+    options?: import('./textInteractionSettlement').TextInteractionOptions,
   ): Promise<InteractionDecision>;
   cancelTextInteraction?(
     userId: string,

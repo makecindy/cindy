@@ -4,7 +4,7 @@ import {
   botGroupReadKey, botGroupUnreadCount, isBotGroupUnread, seedBotGroupReadState,
   getBotLastReadAt, getBotLastReadAtMap, markBotRead, pruneBotReadState,
   resetBotReadStateForTests, seedMissingBotReadState, setBotReadStateOwner, subscribeBotReadState,
-  startBotReadStateSync, getBotReadStateSyncStatus, acknowledgeGroupFailure,
+  startBotReadStateSync, getBotReadStateSyncStatus,
 } from '../botReadState';
 import { createBotReadStateProjection } from '../botReadStateSync';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -32,26 +32,6 @@ afterEach(async () => {
 });
 
 describe('Bot read positions', () => {
-  it('confirms a failure read only after the host persists its exact position for the same owner', async () => {
-    const key = 'thread:failure.g1.run.2';
-    expect(await acknowledgeGroupFailure(key, 300)).toBe(false);
-    const state = { ownerId: 'owner-1', positions: { [key]: 300 }, acknowledgedPositions: { [key]: 300 } as Record<string, number> };
-    const update = vi.fn(async () => state).mockRejectedValueOnce(new Error('write failed'));
-    window.electronAPI = { maker: fixture.bridge, localDb: { bots: { readState: { update } } } } as unknown as Window['electronAPI'];
-    expect(await acknowledgeGroupFailure(key, 300)).toBe(false);
-    expect(await acknowledgeGroupFailure(key, 400)).toBe(false);
-    update.mockResolvedValueOnce({ ...state, acknowledgedPositions: {} });
-    expect(await acknowledgeGroupFailure(key, 300)).toBe(false);
-    expect(await acknowledgeGroupFailure(key, 300)).toBe(true);
-    expect(update).toHaveBeenLastCalledWith({ ownerId: 'owner-1', mark: { [key]: 300 } });
-    expect(getBotLastReadAtMap()).not.toHaveProperty(key);
-    let finish!: (value: typeof state) => void;
-    update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const pending = acknowledgeGroupFailure(key, 300);
-    setDataOwnerGeneration('owner-1', 2);
-    finish(state);
-    expect(await pending).toBe(false);
-  });
   it('persists through Main and survives a fresh renderer without writing localStorage', async () => {
     const write = vi.spyOn(Storage.prototype, 'setItem');
     expect(markBotRead('bot-1', 5_000)).toBe(true);

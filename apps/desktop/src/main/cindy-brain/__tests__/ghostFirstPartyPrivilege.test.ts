@@ -638,3 +638,55 @@ it('only admits current enterprise market bytes and explicitly installed current
     { ...base, marketRecord: { ...orgMarket, source: 'legacy-adopted' as const } },
   ]) expect(byokModelRelayOrganization(facts(input))).toBeNull();
 });
+
+describe('public official slack token broker eligibility', () => {
+  it('authorizes verified public-market slack package only for broker slug slack, for personal and org users', () => {
+    const publicSlack = facts({
+      ghostId: 'slack',
+      namespace: null,
+      marketRecord: market({ scope: 'public', organizationId: null }),
+    });
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'slack')).toBe(true);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: { ...publicSlack, currentOrganization: CURRENT_ORG } }, 'slack')).toBe(true);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'feishu')).toBe(false);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack }, 'jira')).toBe(false);
+    expect(authorizeGhostTokenBroker('slack', { kind: 'ready', facts: publicSlack })).toBe(false);
+  });
+
+  it('rejects untrusted, tampered, custom-market, local, enterprise, or non-slack packages for slack broker', () => {
+    const orgMarket = facts({
+      ghostId: 'acme-slack',
+      namespace: CURRENT_ORG.orgSlug,
+      marketRecord: market({ scope: 'organization', organizationId: CURRENT_ORG.organizationId }),
+      currentOrganization: CURRENT_ORG,
+    });
+    const orgMarketNamedSlack = facts({
+      ghostId: 'slack',
+      namespace: CURRENT_ORG.orgSlug,
+      marketRecord: market({ scope: 'organization', organizationId: CURRENT_ORG.organizationId }),
+      currentOrganization: CURRENT_ORG,
+    });
+    const orgForge = facts({
+      ghostId: 'acme-forge',
+      namespace: CURRENT_ORG.orgSlug,
+      installOrigin: 'agent-forge',
+      currentOrganization: CURRENT_ORG,
+    });
+    const cases: GhostFirstPartyFacts[] = [
+      facts({ ghostId: 'slack', namespace: 'local', marketRecord: market({ scope: 'public', organizationId: null }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: market({ scope: 'public', organizationId: null, source: 'git-market' }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: market({ scope: 'public', organizationId: null, approvedPackageSha256: 'b'.repeat(64) }) }),
+      facts({ ghostId: 'slack', namespace: null, marketRecord: null }),
+      facts({ ghostId: 'other-plugin', namespace: null, marketRecord: market({ scope: 'public', organizationId: null }) }),
+      orgMarket,
+      orgMarketNamedSlack,
+      orgForge,
+    ];
+    for (const candidate of cases) {
+      expect(authorizeGhostTokenBroker(candidate.ghostId, { kind: 'ready', facts: candidate }, 'slack')).toBe(false);
+    }
+    expect(authorizeGhostTokenBroker(orgMarket.ghostId, { kind: 'ready', facts: orgMarket }, 'feishu')).toBe(true);
+    expect(authorizeGhostTokenBroker(orgMarket.ghostId, { kind: 'ready', facts: orgMarket }, 'jira')).toBe(true);
+    expect(authorizeGhostTokenBroker(orgForge.ghostId, { kind: 'ready', facts: orgForge }, 'feishu')).toBe(true);
+  });
+});

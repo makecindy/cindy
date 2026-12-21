@@ -35,6 +35,7 @@ export interface ResourceUsageWindowControllerDeps {
   keepPendingOpenOnNativeHide?: boolean;
   pauseWhenHidden?: boolean;
   onActivityChanged?: (window: BrowserWindow, active: boolean) => void;
+  onOpenWindowInvalidated?: (window: BrowserWindow) => void;
   onBeforeShow?: (window: BrowserWindow) => void;
   showWindow?: (win: BrowserWindow) => void;
   transferWindow?: (win: BrowserWindow, trigger: 'presentation-ready' | 'timeout') => void;
@@ -573,6 +574,7 @@ export class ResourceUsageWindowController {
     const reopen = !this.deps.transferWindow && (this.pendingOpen || this.visible);
     const owner = this.lastOwner;
     log.warn('resource-usage cached window invalidated', { reason, reopen });
+    if (reopen) this.deps.onOpenWindowInvalidated?.(win);
     this.destroyCachedWindow(win, { preserveOwner: reopen });
     if (this.disposed || (!reopen && !this.deps.recoverHiddenWindow)) return;
     if (this.automaticRecoveryAttempts >= MAX_AUTOMATIC_RECOVERY_ATTEMPTS) {

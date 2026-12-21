@@ -46,6 +46,7 @@ const sessionId = 'forge-example-task';
 const topics: Record<GhostDidEventName, GhostSubscribeTopic> = {
   'did-turn-start': 'turn',
   'did-turn-end': 'turn',
+  'did-subagent-usage': 'turn',
   'did-session-created': 'session',
   'did-session-archived': 'session',
   'did-session-switched': 'session',
@@ -59,6 +60,7 @@ const topics: Record<GhostDidEventName, GhostSubscribeTopic> = {
   'did-task-state-changed': 'task-state',
   'did-tool-execution': 'tool-execution',
   'did-native-recovery': 'native-recovery',
+  'did-composer-state-changed': 'composer-state',
 };
 
 function eventData(scenario: EventScenario): GhostDidEventData {

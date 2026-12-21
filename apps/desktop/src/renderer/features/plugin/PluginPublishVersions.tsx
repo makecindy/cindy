@@ -14,6 +14,7 @@ import type {
 } from '../../../shared/pluginContributions';
 import type { PluginMarketDetail } from '../../../shared/pluginMarket';
 import { GhostPluginIcon } from './GhostPluginIcon';
+import { useCachedServerIcon } from './lib/usePluginMarketIcon';
 import { PluginDetailRecordRow } from './PluginDetailRecord';
 import { PluginPermissionList, usePluginPermissionFacts } from './PluginPermissionList';
 import './plugin-publish-versions.css';
@@ -278,15 +279,30 @@ function VersionNotes({ value, state }: { value: unknown; state?: 'loading' | 's
   );
 }
 
-function VersionIntroduction({ content, icon, id }: {
+function VersionIntroduction({ content, icon, iconSha256, id }: {
   content: { name: string; description?: string };
   icon?: string | null;
+  iconSha256?: string | null;
   id: string;
 }) {
+  const cachedIcon = useCachedServerIcon(
+    icon !== undefined && (icon || iconSha256) ? { sha256: iconSha256, url: icon } : null,
+  );
   return (
     <div className="space-y-2">
       <div className="flex min-w-0 items-center gap-2.5 text-14 font-medium text-[var(--text-primary)]">
-        {icon !== undefined ? <GhostPluginIcon iconDataUrl={icon ?? undefined} iconId={id} iconName={content.name} size="sm" /> : null}
+        {icon !== undefined ? (
+          <GhostPluginIcon
+            iconContainerRef={cachedIcon.containerRef}
+            iconDataUrl={cachedIcon.iconDataUrl}
+            placeholderIconDataUrl={cachedIcon.placeholderIconDataUrl}
+            iconId={id}
+            iconName={content.name}
+            size="sm"
+            onIconLoad={cachedIcon.onIconLoad}
+            onIconLoadError={() => cachedIcon.onIconLoadError()}
+          />
+        ) : null}
         <span className="min-w-0 [overflow-wrap:anywhere]">{content.name}</span>
       </div>
       {content.description ? (
@@ -323,7 +339,7 @@ function VersionTechnicalFields({ release }: { release: ContributionReleaseView 
 function VersionSubmittedContent({ release, loading }: { release?: ContributionReleaseView; loading: boolean }) {
   const { t } = useTranslation();
   const content = release?.content;
-  const permissions = usePluginPermissionFacts(content?.permissions ?? []);
+  const permissions = usePluginPermissionFacts(content?.permissions ?? [], 'public');
   const notes = content?.manifestView.releaseNotes;
   if (loading) return <p role="status">{t(`${copy}.loading`)}</p>;
   return (
@@ -431,7 +447,7 @@ function VersionCard({
   const marketContent = row.kind === 'published' ? published : null;
   const preview = row.kind === 'local' ? draft.prepared : undefined;
   const content = release?.content;
-  const permissions = usePluginPermissionFacts(content?.permissions ?? (marketContent ? ghostPermissionItems(marketContent.manifest) : []));
+  const permissions = usePluginPermissionFacts(content?.permissions ?? (marketContent ? ghostPermissionItems(marketContent.manifest) : []), 'public');
   const reasons = [...new Set([release?.reason, ...events.map(event => event.reason)]
     .map(reason => reason?.trim()).filter((reason): reason is string => Boolean(reason)))];
   const alreadySubmitted = installation && status !== 'pending' && row.kind !== 'local' && row.kind !== 'market' &&
@@ -526,7 +542,7 @@ function VersionCard({
             {content && release ? <VersionIntroduction content={content} icon={content.iconUrl} id={release.releaseId} />
               : marketContent ? <VersionIntroduction content={{
                 name: marketContent.name, description: marketContent.description || marketContent.manifest.description,
-              }} icon={marketContent.icon?.url ?? null} id={marketContent.pluginId} />
+              }} icon={marketContent.icon?.url ?? null} iconSha256={marketContent.icon?.sha256 ?? null} id={marketContent.pluginId} />
               : preview ? <VersionIntroduction content={preview} id={preview.ghostId} /> : null}
           </PluginDetailRecordRow>
         ) : null}

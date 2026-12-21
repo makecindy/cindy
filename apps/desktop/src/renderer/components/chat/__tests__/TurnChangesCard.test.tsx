@@ -198,6 +198,20 @@ describe('TurnChangesCard file actions', () => {
     expect(mocks.toastSuccess).toHaveBeenCalledWith('chat.turnChanges.undoSuccess');
   });
 
+  it('labels a partial turn count as recorded files', () => {
+    const view = render(<TurnChangesCard sessionId="session-1" changeSet={CHANGE_SET} />);
+    expect(screen.getByText('chat.turnChanges.title:1')).toBeTruthy();
+
+    view.rerender(<TurnChangesCard sessionId="session-1" changeSet={{
+      ...CHANGE_SET,
+      state: 'partial',
+      incompleteReasons: ['opaque-tool'],
+    }} />);
+
+    expect(screen.getByText('chat.turnChanges.recordedTitle:1')).toBeTruthy();
+    expect(screen.queryByText('chat.turnChanges.title:1')).toBeNull();
+  });
+
   it('offers partial undo for the exactly captured subset and explains the boundary', async () => {
     const partial: TurnChangeSetSummary = {
       ...CHANGE_SET,
@@ -256,6 +270,44 @@ describe('TurnChangesCard file actions', () => {
     expect(screen.queryByText(/\+0/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'chat.turnChanges.review' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'chat.turnChanges.undoAria' })).toBeNull();
+  });
+
+  it('explains outside-workspace changes for both zero-file and partial recorded cards', () => {
+    const view = render(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: false,
+          incompleteReasons: ['outside-workspace'],
+          files: [],
+          fileCount: 0,
+          additions: 0,
+          deletions: 0,
+        }}
+      />,
+    );
+
+    expect(screen.getByText('chat.turnChanges.partialTitle')).toBeTruthy();
+    expect(screen.getByText('chat.turnChanges.outsideWorkingDirectory')).toBeTruthy();
+    expect(screen.queryByText(/\+0/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.turnChanges.review' })).toBeNull();
+
+    view.rerender(
+      <TurnChangesCard
+        sessionId="session-1"
+        changeSet={{
+          ...CHANGE_SET,
+          state: 'partial',
+          isReversible: false,
+          incompleteReasons: ['outside-workspace'],
+        }}
+      />,
+    );
+
+    expect(screen.getByText('chat.turnChanges.recordedTitle:1')).toBeTruthy();
+    expect(screen.getByText('chat.turnChanges.outsideWorkingDirectory')).toBeTruthy();
   });
 
   it('reconciles a lost remote undo response without replaying the write or touching local files', async () => {

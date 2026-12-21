@@ -50,7 +50,8 @@
       "high": "Élevé",
       "xhigh": "Très élevé",
       "max": "Maximal",
-      "ultra": "Ultra"
+      "ultra": "Ultra",
+      "persistent": "Persistant"
     }
   },
   "contextWindowSwitch": {
@@ -179,6 +180,8 @@
       "off": "Désactivée dans cette route",
       "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
       "limited": "Quota épuisé",
+      "belowReserve": "Réserve minimale de quota atteinte",
+      "belowReservePercent": "Réserve minimale de quota de {{percent}}% atteinte",
       "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
       "noVision": "Le message contient des images et cette source ne peut pas les voir",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
@@ -188,6 +191,8 @@
       "only": "La seule disponible pour l'instant",
       "soonest": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier",
       "soonestUntil": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier ({{reset}})",
+      "creditsFallback": "Le quota de tous les abonnements est épuisé ; on continue avec des crédits",
+      "creditsFallbackSource": "Le quota de tous les abonnements est épuisé ; on continue avec les crédits de {{source}}",
       "cheapest": "Prix affiché le plus bas",
       "cheapestFree": "Il reste du quota d'abonnement, sans coût supplémentaire",
       "drain": "Toujours utilisée jusqu’à épuisement de son quota",
@@ -199,13 +204,13 @@
       "exceptionImageFallback": "Le message contient des images, mais aucune source ne peut les voir : choix habituel",
       "exceptionHours": "Sur cette plage horaire, utilise « {{name}} »",
       "separator": " ; ",
-      "usageHabit": "Choisie en priorité selon vos habitudes d’utilisation",
-      "usageHabitQuota": "Choisie en priorité selon vos habitudes d’utilisation ({{left}} % de quota restant)",
-      "autoBalance": "Prend le relais pendant que les autres sources sont tendues ou occupées",
-      "autoBalanceQuota": "Équilibrée selon la marge de quota et la charge ({{left}} % de quota restant)",
+      "usageHabit": "Votre choix précédent a départagé les sources proches",
+      "usageHabitQuota": "Votre choix précédent a départagé les sources proches ({{left}} % de quota restant)",
+      "autoBalance": "Choix selon la tâche, le quota, la charge et les performances récentes",
+      "autoBalanceQuota": "Choix selon la tâche, le quota, la charge et les performances récentes ({{left}} % de quota restant)",
       "lessBusy": "Les autres sources exécutent des tâches, celle-ci est libre et passe en premier",
       "paygFallback": "Les sources principales et de secours sont indisponibles. Une source de repli facturée à l’usage prend le relais.",
-      "secondaryFallback": "Sources principales indisponibles ou tendues : bascule sur une source de secours",
+      "secondaryFallback": "Aucune source principale disponible, utilisation d’une source de secours",
       "tierFallback": "Sources principales et de secours indisponibles : bascule sur une source de repli"
     },
     "picker": {

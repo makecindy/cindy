@@ -28,6 +28,7 @@ import { agentNetRequiresEncryption, currentAgentNetClient, currentAgentNetExecu
   currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   supportsLinkedProviderShares } from './agentNetRuntime.js';
 import { officialAgentNetBase } from './agentNetOfficial.js';
+import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { relayDataPath, secureStorageAvailable } from './selfHostedRelayConfig.js';
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
@@ -1226,7 +1227,8 @@ function install(s: State, link: JoinedLink): void {
         guard();
         live.transientFailures = 0; live.notFoundFailures = 0; live.hostUnavailableStreak = 0; live.serverRetryUntil = 0;
         api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
-          createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
+          createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
+          mediaRoute: desktopAgentNetMediaRoute(route.server) });
         socket = await openScopedAgentNetAppSocket(api, guard); guard();
       } catch (error) {
         live.connecting = false;

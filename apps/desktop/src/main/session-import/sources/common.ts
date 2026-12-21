@@ -1,4 +1,4 @@
-import { constants as fsConstants, promises as fsp, statSync } from 'node:fs';
+import { constants as fsConstants, promises as fsp } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -170,14 +170,6 @@ export async function dirExists(p: string): Promise<boolean> {
   return !!stat?.isDirectory();
 }
 
-export function dirExistsSync(p: string): boolean {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 export async function fileExists(p: string): Promise<boolean> {
   const stat = await fsp.stat(p).catch(() => null);
   return !!stat?.isFile();
@@ -232,28 +224,6 @@ export function stringifyOutput(value: unknown): string {
   }
 }
 
-export function decodeDashedPath(name: string, exists: (p: string) => boolean): string | null {
-  const tokens = name.replace(/^-+/, '').split('-').filter((t) => t.length > 0);
-  if (tokens.length === 0) return null;
-  const leading = process.platform === 'win32' && /^[A-Za-z]$/.test(tokens[0]!) ? `${tokens.shift()}:` : '';
-  let best: string | null = null;
-  let budget = 4000;
-  const walk = (i: number, current: string, segment: string): void => {
-    if (best || budget-- <= 0) return;
-    if (i === tokens.length) {
-      const full = `${current}/${segment}`;
-      if (exists(full)) best = full;
-      return;
-    }
-    const token = tokens[i]!;
-    walk(i + 1, current, `${segment}-${token}`);
-    const closed = `${current}/${segment}`;
-    if (exists(closed)) walk(i + 1, closed, token);
-  };
-  walk(1, leading, tokens[0]!);
-  return best;
-}
-
 export function envDir(name: string, homeDir: string): string | null {
   const raw = process.env[name]?.trim();
   if (!raw) return null;
@@ -292,6 +262,35 @@ export async function withSqliteSnapshot<T>(dbPath: string, fn: (db: Database.Da
     try { db?.close(); } catch { }
     await snap.dispose();
   }
+}
+
+export function localFileUriToPath(raw: string, options?: { windows?: boolean }): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^file:\/\//i.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'file:' || parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '' && host !== 'localhost') return null;
+  let filePath: string;
+  try {
+    filePath = fileURLToPath(parsed, options);
+  } catch {
+    return null;
+  }
+  const windows = options?.windows ?? process.platform === 'win32';
+  const pathImpl = windows ? path.win32 : path.posix;
+  if (!filePath || filePath.includes('\0') || filePath.startsWith('\\\\') || filePath.startsWith('//') || !pathImpl.isAbsolute(filePath)) {
+    return null;
+  }
+  if (windows && !/^[A-Za-z]:\\/.test(filePath)) return null;
+  return filePath;
 }
 
 export function fileUriToPath(raw: string): string | null {

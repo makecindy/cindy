@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
-import type {
-  RemoteDesktopCapabilities,
-  RemoteDesktopLease,
-  RemoteDesktopRequest,
+import {
+  supportsRemoteDesktopPrivacyStart,
+  type ClipboardSyncIntent,
+  type RemoteDesktopCapabilities,
+  type RemoteDesktopLease,
+  type RemoteDesktopRequest,
 } from "@cindy/device-link";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
 import { useRemoteDesktopPreference } from "./useLockOnExitPreference";
@@ -12,9 +14,13 @@ import {
   type ClipboardSyncBaseline,
   type LocalClipboardReadCache,
 } from "./clipboardSync";
-import { clipboardSyncFailure } from "./clipboardSyncFailure";
+import {
+  clipboardSyncErrorCode,
+  clipboardSyncFailure,
+} from "./clipboardSyncFailure";
 
 const localReadCache: LocalClipboardReadCache = {};
+const CLIPBOARD_POLL_MS = 1000;
 
 export function useRemoteDesktopSafety(
   deviceId: string,
@@ -27,16 +33,18 @@ export function useRemoteDesktopSafety(
     preSend?: () => void,
   ) => Promise<T>,
   lockOnExit = false,
+  singleWindow = false,
 ) {
-  const [privacy, setPrivacy, privacyLoaded] = useRemoteDesktopPreference(
+  const [privacy, setPrivacy, privacyLoaded, readPrivacy] = useRemoteDesktopPreference(
     deviceId,
     "privacy-screen",
     true,
   );
-  const [sync, setSync, syncLoaded] = useRemoteDesktopPreference(
-    deviceId,
-    "clipboard-sync",
-    false,
+  const protectedDesktop = !singleWindow && caps?.platform === "win32";
+  const requirePrivacy = useCallback(
+    async (host: RemoteDesktopCapabilities) =>
+      !singleWindow && host.platform === "win32" && (await readPrivacy()),
+    [singleWindow, readPrivacy],
   );
   const [hostMute, setHostMute, hostMuteLoaded] = useRemoteDesktopPreference(
     deviceId,
@@ -46,7 +54,6 @@ export function useRemoteDesktopSafety(
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
   const [hostMuteNotice, setHostMuteNotice] = useState<string | null>(null);
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
-  const [syncAttempt, setSyncAttempt] = useState(0);
   const [privacyActive, setPrivacyActive] = useState(false);
   const [foreground, setForeground] = useState(
     AppState.currentState === "active",
@@ -57,8 +64,8 @@ export function useRemoteDesktopSafety(
     );
     return () => listener.remove();
   }, []);
-  const latest = useRef({ lease, sync, focused, connected });
-  latest.current = { lease, sync, focused, connected };
+  const latest = useRef({ lease, focused, connected });
+  latest.current = { lease, focused, connected };
   const syncSupported =
     caps?.clipboardSync === true &&
     !!remotePresentation?.clipboardVersion &&
@@ -71,33 +78,34 @@ export function useRemoteDesktopSafety(
     deviceId,
     value: { local: "", remote: "" },
   });
+  const hostEnabledLease = useRef<string | null>(null);
+  const localPermissionDenied = useRef(false);
+  const manualDepth = useRef(0);
+  const inFlightTick = useRef<Promise<void>>(Promise.resolve());
+  const triggerSync = useRef<
+    ((intent?: ClipboardSyncIntent) => Promise<void>) | null
+  >(null);
+  const resumeSync = useRef<(() => void) | null>(null);
+  const cancelPollTimer = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!sync || syncBaseline.current.deviceId !== deviceId)
+    if (syncBaseline.current.deviceId !== deviceId)
       syncBaseline.current = { deviceId, value: { local: "", remote: "" } };
+    localPermissionDenied.current = false;
     setClipboardNotice(null);
-  }, [deviceId, sync]);
+  }, [deviceId]);
   useEffect(() => {
-    console.debug("[clipboard-sync] state", {
-      enabled: sync,
-      loaded: syncLoaded,
-      supported: syncSupported,
-      connected,
-      controlling: lease?.controlling === true,
-      focused,
-      foreground,
-    });
-  }, [
-    sync,
-    syncLoaded,
-    syncSupported,
-    connected,
-    lease?.controlling,
-    focused,
-    foreground,
-  ]);
+    if (!lease?.controlling || !connected || !syncSupported)
+      hostEnabledLease.current = null;
+    else if (
+      hostEnabledLease.current &&
+      hostEnabledLease.current !== lease.lease
+    )
+      hostEnabledLease.current = null;
+  }, [lease?.lease, lease?.controlling, connected, syncSupported]);
   useEffect(() => {
     setPrivacyActive(false);
     setPrivacyNotice(null);
+    if (protectedDesktop) return;
     if (
       !lease?.controlling ||
       !connected ||
@@ -116,8 +124,13 @@ export function useRemoteDesktopSafety(
       .then((result) => {
         if (current) setPrivacyActive(result.enabled);
       })
-      .catch(() => {
-        if (current) setPrivacyNotice("privacyFailed");
+      .catch((error) => {
+        if (current)
+          setPrivacyNotice(
+            clipboardSyncErrorCode(error) === "DESKTOP_ACCESSIBILITY_REQUIRED"
+              ? "privacyPermissionRequired"
+              : "privacyFailed",
+          );
       });
     return () => {
       current = false;
@@ -128,6 +141,7 @@ export function useRemoteDesktopSafety(
     connected,
     privacy,
     privacyLoaded,
+    protectedDesktop,
     lockOnExit,
     caps?.privacyScreen,
     request,
@@ -166,32 +180,12 @@ export function useRemoteDesktopSafety(
     request,
   ]);
   useEffect(() => {
-    if (!lease || !connected || !syncLoaded || sync || !syncSupported) return;
-    let current = true;
-    void request(
-      { op: "clipboardSync", lease: lease.lease, enabled: false },
-      () => {
-        if (
-          !current ||
-          latest.current.sync ||
-          latest.current.lease?.lease !== lease.lease
-        )
-          throw new Error("DESKTOP_LEASE_EXPIRED");
-      },
-    ).catch(() => {});
-    return () => {
-      current = false;
-    };
-  }, [lease?.lease, connected, syncLoaded, sync, syncSupported, request]);
-  useEffect(() => {
     if (
       !lease ||
       !connected ||
       !lease.controlling ||
       !focused ||
       !foreground ||
-      !sync ||
-      !syncLoaded ||
       !syncSupported
     )
       return;
@@ -199,10 +193,10 @@ export function useRemoteDesktopSafety(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const valid = () =>
       current &&
+      manualDepth.current === 0 &&
       latest.current.lease?.lease === lease.lease &&
       latest.current.lease.controlling &&
       latest.current.connected &&
-      latest.current.sync &&
       latest.current.focused &&
       AppState.currentState === "active";
     const check = () => {
@@ -210,25 +204,39 @@ export function useRemoteDesktopSafety(
     };
     const guardedRequest = <T>(message: RemoteDesktopRequest) =>
       request<T>(message, check);
-    console.debug("[clipboard-sync] started");
     const engine = new ClipboardSync(
       {
         lease: lease.lease,
         current: valid,
         inline: caps?.clipboardInline === true,
         localReadCache,
-        trace: (stage) => {
-          console.debug("[clipboard-sync] progress", { stage });
+        trace: (stage, code) => {
+          console.debug("[clipboard-sync] progress", { stage, code });
           if (!valid()) return;
-          if (stage === "content-skipped")
-            setClipboardNotice("clipboardSyncSkipped");
-          if (
-            stage === "phone-to-computer-complete" ||
+          if (stage === "content-skipped" && code === "CLIPBOARD_TOO_LONG")
+            setClipboardNotice("clipboardSyncTooLarge");
+          else if (stage === "permission-denied") {
+            localPermissionDenied.current = true;
+            setClipboardNotice("clipboardSyncPermission");
+          } else if (stage === "phone-read-complete") {
+            localPermissionDenied.current = false;
+            setClipboardNotice((value) =>
+              value === "clipboardSyncPermission" ? null : value,
+            );
+          } else if (stage === "phone-to-computer-complete") {
+            localPermissionDenied.current = false;
+            setClipboardNotice(null);
+          } else if (
             stage === "computer-to-phone-complete" ||
             stage === "unchanged-content" ||
             stage === "content-empty"
           )
-            setClipboardNotice(null);
+            setClipboardNotice((value) =>
+              value === "clipboardSyncPermission" &&
+              localPermissionDenied.current
+                ? value
+                : null,
+            );
         },
         request: guardedRequest,
         localVersion: () => remotePresentation!.clipboardVersion!(),
@@ -238,48 +246,87 @@ export function useRemoteDesktopSafety(
       },
       syncBaseline.current.value,
     );
-    let enabledOnHost = false;
     let failures = 0;
-    const run = async () => {
+    let tickQueue: Promise<void> = Promise.resolve();
+    const clearScheduled = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const schedule = (delay: number) => {
+      clearScheduled();
+      if (valid()) timer = setTimeout(() => void enqueue(), delay);
+    };
+    const run = async (intent?: ClipboardSyncIntent) => {
+      clearScheduled();
+      if (!valid()) return;
       try {
-        if (!enabledOnHost) {
+        if (hostEnabledLease.current !== lease.lease) {
           await guardedRequest({
             op: "clipboardSync",
             lease: lease.lease,
             enabled: true,
           });
           check();
-          enabledOnHost = true;
+          hostEnabledLease.current = lease.lease;
         }
-        await engine.tick();
+        await engine.tick(intent);
         if (valid())
+          setClipboardNotice((value) =>
+            value === "clipboardSyncFailed" ||
+            (!localPermissionDenied.current &&
+              value === "clipboardSyncPermission")
+              ? null
+              : value,
+          );
+        failures = 0;
+        schedule(CLIPBOARD_POLL_MS);
+      } catch (error) {
+        if (!valid()) return;
+        const failure = clipboardSyncFailure(error, failures);
+        if (!failure.transient) failures++;
+        if (failure.code === "DESKTOP_CLIPBOARD_UNAVAILABLE")
+          hostEnabledLease.current = null;
+        console.debug("[clipboard-sync] failed", {
+          stage:
+            hostEnabledLease.current === lease.lease ? "transfer" : "enable",
+          code: failure.code,
+        });
+        if (failure.notice) setClipboardNotice(failure.notice);
+        else if (failure.code === "DESKTOP_CLIPBOARD_UNAVAILABLE")
           setClipboardNotice((value) =>
             value === "clipboardSyncFailed" ||
             value === "clipboardSyncPermission"
               ? null
               : value,
           );
-        failures = 0;
-        if (valid()) timer = setTimeout(() => void run(), 1500);
-      } catch (error) {
-        if (!valid()) return;
-        const failure = clipboardSyncFailure(error, failures++);
-        if (failure.code === "DESKTOP_CLIPBOARD_UNAVAILABLE")
-          enabledOnHost = false;
-        console.debug("[clipboard-sync] failed", {
-          stage: enabledOnHost ? "transfer" : "enable",
-          code: failure.code,
-        });
-        setClipboardNotice(failure.notice);
-        if (failure.delay !== null)
-          timer = setTimeout(() => void run(), failure.delay);
+        if (failure.delay !== null) schedule(failure.delay);
       }
     };
-    void run();
+    const enqueue = (intent?: ClipboardSyncIntent) => {
+      clearScheduled();
+      const next = tickQueue.then(() => run(intent));
+      tickQueue = next.catch(() => {});
+      inFlightTick.current = tickQueue;
+      return next;
+    };
+    cancelPollTimer.current = clearScheduled;
+    triggerSync.current = (intent?: ClipboardSyncIntent) => {
+      failures = 0;
+      return enqueue(intent);
+    };
+    resumeSync.current = () => {
+      if (valid()) void enqueue();
+    };
+    void enqueue();
     return () => {
-      console.debug("[clipboard-sync] paused");
       current = false;
-      clearTimeout(timer);
+      clearScheduled();
+      if (cancelPollTimer.current === clearScheduled)
+        cancelPollTimer.current = null;
+      triggerSync.current = null;
+      resumeSync.current = null;
     };
   }, [
     deviceId,
@@ -288,27 +335,53 @@ export function useRemoteDesktopSafety(
     connected,
     focused,
     foreground,
-    sync,
-    syncLoaded,
     syncSupported,
     caps?.clipboardInline,
-    syncAttempt,
     request,
-    setSync,
   ]);
+  const syncClipboardNow = useCallback(async (intent?: ClipboardSyncIntent) => {
+    await triggerSync.current?.(intent);
+  }, []);
+  const withClipboardSyncPaused = useCallback(
+    async <T,>(work: () => Promise<T>): Promise<T> => {
+      manualDepth.current++;
+      cancelPollTimer.current?.();
+      try {
+        await inFlightTick.current;
+        const result = await work();
+        localPermissionDenied.current = false;
+        setClipboardNotice((value) =>
+          value === "clipboardSyncPermission" ? null : value,
+        );
+        Object.assign(syncBaseline.current.value, {
+          local: "",
+          remote: "",
+          localDigest: undefined,
+          remoteDigest: undefined,
+          localWritten: undefined,
+          remoteWritten: undefined,
+          localDenied: undefined,
+          initial: undefined,
+        });
+        return result;
+      } finally {
+        manualDepth.current = Math.max(0, manualDepth.current - 1);
+        if (manualDepth.current === 0) resumeSync.current?.();
+      }
+    },
+    [],
+  );
   return {
     privacy,
-    privacyActive,
-    privacyAvailable: privacyLoaded && caps?.privacyScreen === true,
+    requirePrivacy,
+    privacyActive: protectedDesktop ? lease?.privacyActive === true : privacyActive,
+    privacyAvailable: privacyLoaded && (protectedDesktop
+      ? supportsRemoteDesktopPrivacyStart(caps)
+      : caps?.privacyScreen === true),
     onPrivacy: setPrivacy,
-    clipboardSync: sync,
-    clipboardSyncAvailable: syncLoaded && syncSupported,
-    onClipboardSync: setSync,
-    onClipboardSyncRetry: () => {
-      syncBaseline.current = { deviceId, value: { local: "", remote: "" } };
-      setClipboardNotice(null);
-      setSyncAttempt((value) => value + 1);
-    },
+    clipboardSyncSupported: syncSupported,
+    syncClipboardNow,
+    withClipboardSyncPaused,
     hostMute,
     hostMuteAvailable: hostMuteLoaded && caps?.hostMute === true,
     onHostMute: setHostMute,

@@ -5669,5 +5669,54 @@ describe('utility one-shot candidates', () => {
 
       expect(bodyOf(0)).toMatchObject({ thinking: { type: 'disabled' }, reasoning_effort: 'minimal' });
     });
+
+    it('invokes onUsage for both successful and rejected HTTP responses carrying usage tokens', async () => {
+      activeCatalog.mockReturnValue(customChatCatalog({
+        upstream: 'https://custom.example/v1',
+        model: { id: 'metered-model', reasoning: false },
+      }) as never);
+      readCustomKey.mockReturnValue('custom-secret');
+      const observed: Array<{ tokens: unknown; route: unknown }> = [];
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+        model: 'metered-model',
+        choices: [{ message: { content: 'ok' } }],
+        usage: { prompt_tokens: 120, completion_tokens: 30 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }) as never);
+
+      const okResult = await requestUtilityText(makerMock(false), 'hello', {
+        source: 'decisions',
+        providerId: 'custom-chat',
+        agentKind: 'codex',
+        model: 'metered-model',
+        disableReasoning: true,
+        onUsage: (tokens, route) => { observed.push({ tokens, route }); },
+      });
+      expect(okResult).toMatchObject({ ok: true, text: 'ok' });
+
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+        error: { message: 'upstream failed' },
+        usage: { prompt_tokens: 90, completion_tokens: 10 },
+      }), { status: 500, headers: { 'content-type': 'application/json' } }) as never);
+
+      const failResult = await requestUtilityText(makerMock(false), 'hello', {
+        source: 'decisions',
+        providerId: 'custom-chat',
+        agentKind: 'codex',
+        model: 'metered-model',
+        disableReasoning: true,
+        onUsage: (tokens, route) => { observed.push({ tokens, route }); },
+      });
+      expect(failResult).toMatchObject({ ok: false });
+      expect(observed).toEqual([
+        {
+          tokens: expect.objectContaining({ inputTokens: 120, outputTokens: 30 }),
+          route: expect.objectContaining({ providerId: 'custom-chat', model: 'metered-model', source: 'decisions' }),
+        },
+        {
+          tokens: expect.objectContaining({ inputTokens: 90, outputTokens: 10 }),
+          route: expect.objectContaining({ providerId: 'custom-chat', model: 'metered-model', source: 'decisions' }),
+        },
+      ]);
+    });
   });
 });

@@ -30,12 +30,15 @@ export interface SourceSession {
   dialogue?: boolean;
   unsupportedVersion?: string;
   ranByCindy?: boolean;
+  peerEdition?: boolean;
+  conversationOnly?: boolean;
   underlyingNativeKey?: string;
 }
 
 export interface ScanContext {
   homeDir: string;
   cindyUserDataDir: string | null;
+  peerEditionUserDataDirs?: readonly string[];
   signal?: AbortSignal;
 }
 
@@ -67,6 +70,8 @@ export interface ReadContext {
   cindySessionId: string;
   nativeSessionId?: string;
   signal?: AbortSignal;
+  assertCurrent?: () => void;
+  pathFor?: (logicalPath: string) => string;
   onBytes?: (bytes: number) => void;
   ownerId?: string;
   route?: { providerId: string | null; model: string };
@@ -89,6 +94,6 @@ export interface SourceAdapter {
   preferredPluginEngine?: 'antigravity' | 'deepseek';
   list(ctx: ScanContext): Promise<SourceListResult>;
   read(session: SourceSession, ctx: ReadContext): AsyncIterable<NormalizedMessage>;
-  materialize?(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization>;
+  materialize?(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization | null>;
   verify?(materialized: NativeMaterialization, session: SourceSession): Promise<VerifyOutcome>;
 }

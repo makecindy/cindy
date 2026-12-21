@@ -94,12 +94,15 @@ export function createRuntimePluginControl(deps: {
       requestBudget?: WaitBudget,
       scope?: {
         taskSelectionOnly?: boolean;
+        explicitTaskSelection?: boolean;
+        independentTurnBudget?: boolean;
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
         onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
       },
     ): Promise<Data> | undefined {
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
-      const read = taskOnly && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+      const explicit = taskOnly || (point === 'will-model-request' && scope?.explicitTaskSelection === true);
+      const read = explicit && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
       const selected = read(sessionId)?.[point];
       const companionTargets = point === 'will-model-request' && !taskOnly
         ? scope?.companionPayloadTargets?.filter(target => !selected?.some(item => item.pluginId === target.pluginId))
@@ -111,9 +114,11 @@ export function createRuntimePluginControl(deps: {
         : selected ?? []).map(target => target.pluginId));
       if (!targets?.length) return undefined;
       const saved = turns.get(sessionId);
-      const turnBudget = point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
-        ? createWaitBudget(GHOST_CONTROL_POINTS[point].timeoutMs, now)
-        : saved?.current() ? saved.budget : beginTurn(sessionId);
+      const turnBudget = point === 'will-model-request' && scope?.independentTurnBudget
+        ? createWaitBudget(5_000, now)
+        : point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
+          ? createWaitBudget(GHOST_CONTROL_POINTS[point].timeoutMs, now)
+          : saved?.current() ? saved.budget : beginTurn(sessionId);
       const selection = JSON.stringify(selected);
       const ownerCurrent = deps.captureOwner();
       const assertCurrent = () => {

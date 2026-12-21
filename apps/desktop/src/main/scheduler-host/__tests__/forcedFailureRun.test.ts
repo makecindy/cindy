@@ -47,6 +47,16 @@ describe('buildForcedFailureRun', () => {
     expect(buildForcedFailureRun({ ...BASE, run: row })).toBe(row);
   });
 
+  it('已成功的 run 被自动暂停 → 状态不变,暂停原因追加到结果文本', () => {
+    const row = runRow({ status: 'success', finishedAt: 1_700_000_050_000, resultText: 'ok' });
+    const out = buildForcedFailureRun({ ...BASE, errorMsg: 'Auto-paused after 2 runs', run: row, autoPaused: true });
+
+    expect(out.status).toBe('success');
+    expect(out.id).toBe(`${row.id}:auto-paused`);
+    expect(out.resultText).toBe('ok\n\nAuto-paused after 2 runs');
+    expect(buildForcedFailureRun({ ...BASE, run: row })).toBe(row);
+  });
+
   it('非 failed 的终态(如 aborted)也不被改写', () => {
     const row = runRow({ status: 'aborted', finishedAt: 1_700_000_050_000 });
 

@@ -29,6 +29,7 @@ export class McpAppController {
   private finishTeardown?: () => void;
   private closePromise?: Promise<void>;
   private ready = false;
+  private resourceLost = false;
   private generation = 0;
   private initialized = false;
   private sessionReady = false;
@@ -112,7 +113,9 @@ export class McpAppController {
     if (this.document.transport === 'sandbox') {
       if (message.method === 'ui/notifications/sandbox-failed') {
         const code = message.params?.code;
-        this.fail(new Error(code === 'MCP_PLUGIN_UNAVAILABLE' || code === 'MCP_APP_SERVER_CHANGED' ? code : 'MCP_APP_SANDBOX_FAILED'));
+        if (code === 'MCP_APP_RESOURCE_NAVIGATION_FAILED') this.resourceLost = true;
+        this.fail(new Error(code === 'MCP_APP_RESOURCE_NAVIGATION_FAILED' || code === 'MCP_PLUGIN_UNAVAILABLE' ||
+          code === 'MCP_APP_SERVER_CHANGED' ? code : 'MCP_APP_SANDBOX_FAILED'));
       }
       if (this.closing) return;
       if (message.method === 'ui/notifications/sandbox-escape')
@@ -199,12 +202,12 @@ export class McpAppController {
   }
   private suspended = false;
   private visibilityDelivery: Promise<void> = Promise.resolve();
-  suspend(): Promise<void> {
+  suspend(windowHidden = false): Promise<void> {
     if (this.document?.transport !== 'sandbox' || this.closing || this.suspended) return this.visibilityDelivery;
     this.suspended = true;
     const viewId = this.document.viewId;
     return this.visibilityDelivery = this.visibilityDelivery.then(async () => {
-      if (!this.closing) await this.invoke(this.sessionId, { op: 'suspend', viewId });
+      if (!this.closing) await this.invoke(this.sessionId, { op: 'suspend', viewId, ...(windowHidden ? { windowHidden: true } : {}) });
     });
   }
   resume(): Promise<void> {
@@ -340,7 +343,7 @@ export class McpAppController {
       await this.invoke(this.sessionId, {
         op: 'teardown',
         viewId: this.document.viewId,
-        alreadyNotified: !!this.teardownId,
+        alreadyNotified: this.resourceLost || !!this.teardownId,
       });
     } finally {
       this.suspended = false;

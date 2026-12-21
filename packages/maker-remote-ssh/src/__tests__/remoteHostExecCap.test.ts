@@ -63,6 +63,27 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
 }
 
+describe('RemoteHost.execStream setup admission', () => {
+  it('does not dispatch when the admission check fails', async () => {
+    const { host, channels } = makeHostWithFakeExec();
+    const retired = new Error('lease retired');
+    await expect(host.execStream('probe', { beforeDispatch() { throw retired; } })).rejects.toBe(retired);
+    expect(channels).toHaveLength(0);
+  });
+
+  it('rejects on abort before the channel opens and closes a late channel', async () => {
+    const { host, channels } = makeHostWithFakeExec();
+    const retirement = new AbortController();
+    const retired = new Error('lease retired');
+    const pending = host.execStream('probe', { signal: retirement.signal });
+    expect(channels).toHaveLength(1);
+    retirement.abort(retired);
+    await expect(pending).rejects.toBe(retired);
+    expect(channels[0]?.signals).toEqual(['TERM']);
+    expect(channels[0]?.closed).toBe(true);
+  });
+});
+
 describe('RemoteHost.exec maxOutputBytes', () => {
   it('caps stdout at the byte limit, tears down the command, resolves truncated', async () => {
     const { host, channels } = makeHostWithFakeExec();

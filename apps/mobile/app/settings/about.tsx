@@ -33,6 +33,7 @@ import {
   resolveMobileDownloadPageUrl,
   shouldShowIosBetaWebsiteHint,
 } from '@/settings/betaPreviewHint';
+import { AutoDiagnosticsGroup } from '@/settings/AutoDiagnosticsGroup';
 import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import {
   ActionInfoRow,
@@ -56,10 +57,15 @@ import {
   reconcileTestFlightManualOutcome,
   type TestFlightCheckOutcome,
 } from '@/update/testFlightUpdate';
+import { useTestFlightUpdateState } from '@/update/testFlightUpdateStore';
+import { TestFlightUpdateBadge } from '@/update/TestFlightUpdateIndicators';
 import { hasPrivacyConsent } from '@/update/updateConsentGate';
 import { useBetaChannel } from '@/update/useBetaChannel';
 import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
-import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
+import {
+  promptTestFlightUpdate,
+  useTestFlightUpdatePrompt,
+} from '@/update/useTestFlightUpdatePrompt';
 import { useUpdateChannelGate } from '@/update/useUpdateChannelGate';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 
@@ -95,6 +101,8 @@ export default function AboutSettingsScreen() {
     enabled: tfUpdateCheckEnabled,
     checkNow: checkTestFlightUpdate,
   } = useTestFlightUpdatePrompt({ auto: false });
+  const tfUpdateState = useTestFlightUpdateState();
+  const tfAvailableTarget = tfUpdateState.available;
   const playManagedUpdates = Platform.OS === 'android' && isGooglePlayInstallation();
   const bundleCheckEnabled = shouldCheckBundleUpdate({
     isSelfHosted: IS_OTA_SELFHOST,
@@ -330,6 +338,17 @@ export default function AboutSettingsScreen() {
             value={DESKTOP_PACKAGE_VERSION}
           />
         ) : null}
+        {tfAvailableTarget ? (
+          <ActionInfoRow
+            accessibilityLabel={`${t('update.testFlight.drawerTitle')}, ${tfAvailableTarget.formalVersion ?? tfAvailableTarget.buildNumber}`}
+            key="testflight-update"
+            label={t('update.testFlight.drawerTitle')}
+            onPress={() => promptTestFlightUpdate(tfAvailableTarget)}
+            testID="settings.testFlightUpdateRow"
+            trailing={<TestFlightUpdateBadge />}
+            value={tfAvailableTarget.formalVersion ?? tfAvailableTarget.buildNumber}
+          />
+        ) : null}
         {showManualUpdateCheck ? (
           <ActionInfoRow
             accessibilityLabel={updateBusy
@@ -431,6 +450,8 @@ export default function AboutSettingsScreen() {
           />
         </SettingsGroup>
       ) : null}
+
+      <AutoDiagnosticsGroup />
 
       <SettingsGroup testID="settings.debugGroup">
         <ActionInfoRow

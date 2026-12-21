@@ -263,7 +263,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           }
           opts = { ...opts, allowDownload: false, checkForUpdates: false };
         }
-        let manifest = getCachedManifest();
+        let manifest = opts?.manifest ?? getCachedManifest();
         if (!manifest) manifest = await fetchManifest(undefined, opts?.signal);
         
         if (!manifest) {
@@ -342,7 +342,11 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         }
 
         const versionDir = getVersionDir(config.installSubdir, asset.version);
-        if (!fs.existsSync(getVerifiedMarker(config.installSubdir, asset.version))) failedInstallDirectory = versionDir;
+        const alreadyVerified = fs.existsSync(getVerifiedMarker(config.installSubdir, asset.version));
+        if (opts?.preserveExistingVersions && alreadyVerified) {
+          throw new Error('existing_version_dir_protected');
+        }
+        if (!alreadyVerified) failedInstallDirectory = versionDir;
         fs.mkdirSync(versionDir, { recursive: true });
 
         const url = resolveVendorAssetUrl(getBaseUrl(), asset);
@@ -409,10 +413,21 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         if (process.platform !== 'win32') {
           try { fs.chmodSync(finalBinPath, 0o755); } catch { }
         }
+        if (opts?.verifyBinary) {
+          const valid = await opts.verifyBinary(finalBinPath, opts.signal);
+          if (!valid) {
+            if (!opts.signal?.aborted) {
+              await clearPreparedBinaryDownloads(config.vendorKey).catch(() => undefined);
+            }
+            throw new Error('extracted_binary_verification_failed');
+          }
+        }
         fs.writeFileSync(getVerifiedMarker(config.installSubdir, asset.version), '', 'utf-8');
         failedInstallDirectory = undefined;
 
-        cleanupOldVersions(config.installSubdir, asset.version);
+        if (!opts?.preserveExistingVersions) {
+          cleanupOldVersions(config.installSubdir, asset.version);
+        }
 
         emit({
           status: 'ready',
@@ -471,7 +486,15 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
     },
 
     async cleanup(keepVersion: string): Promise<void> {
-      cleanupOldVersions(config.installSubdir, keepVersion);
+      if (preparing) return;
+      await withCrossProcessLock(
+        path.join(getInstallRoot(config.installSubdir), 'install.lock'),
+        { label: 'agent-binary-install', waitMs: 0 },
+        async (status) => {
+          if (!status.held || preparing) return;
+          cleanupOldVersions(config.installSubdir, keepVersion);
+        },
+      );
     },
   };
 }

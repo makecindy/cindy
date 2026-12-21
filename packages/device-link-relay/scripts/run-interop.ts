@@ -105,7 +105,10 @@ async function main(): Promise<number> {
     const { certs } = await call(base, 'GET', '/api/device-link/relay/certs', { credential: owner.credential });
 
     return await new Promise<number>((resolve) => {
-      const child = spawn(process.execPath, ['apps/mobile/scripts/device-link-reconnect-smoke.mjs', '--interop'], {
+      const program = process.argv.includes('--remote-view-package')
+        ? ['apps/desktop/scripts/mcp-apps-remote-package.verify.mjs']
+        : ['apps/mobile/scripts/device-link-reconnect-smoke.mjs', '--interop'];
+      const child = spawn(process.execPath, program, {
         cwd: repoRoot,
         stdio: 'inherit',
         env: {

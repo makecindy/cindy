@@ -16,7 +16,7 @@ vi.mock('../../logger', () => ({ createLogger: () => ({ info() {}, warn() {} }) 
 vi.mock('../../appSessionState', () => ({ activeOwnerScopeKey: () => task.owner, isAppSessionBoundaryPending: () => task.pending }));
 vi.mock('../../app-settings/preferences', () => ({ manageAppPreferences: task.refresh }));
 
-import { inspectCindyFile } from '../../cindy-files/reader';
+import { inspectCindyFile } from '../../cindy-files/cindyFilesCore';
 import { getLocalThemesDir, loadLocalThemes, loadLocalThemesSync, resetLocalThemesMigrationForTest } from '../loader';
 import { installThemePackage, readThemePackageResource } from '../packages';
 import { importThemePackageFromTask } from '../agent';

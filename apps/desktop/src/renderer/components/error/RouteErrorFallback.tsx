@@ -14,9 +14,12 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { createLogger } from '@/lib/logger';
+import { routeDepthTrace } from './routeCrashDiagnostics';
 import { AppCrashScreen } from './AppCrashScreen';
 
 const log = createLogger('route-error-fallback');
+
+let lastDepthLogAt = -Infinity;
 
 interface NormalizedError {
   message: string;
@@ -73,8 +76,16 @@ export function RouteErrorFallback({
   }, [variant, enterRouteErrorFallback]);
 
   useEffect(() => {
+    const trace = routeDepthTrace(error);
+    if (trace) {
+      const now = Date.now();
+      if (now >= lastDepthLogAt && now - lastDepthLogAt < 60_000) return;
+      lastDepthLogAt = now;
+      log.error('route render crashed', { variant, ...trace });
+      return;
+    }
     log.error('route render crashed', { variant, message, stack });
-  }, [variant, message, stack]);
+  }, [error, variant, message, stack]);
 
   const handleDiagnose = () => {
     const session = crashedSession(pathname);
@@ -92,6 +103,12 @@ export function RouteErrorFallback({
   };
 
   return (
-    <AppCrashScreen variant={variant} message={message} stack={stack} onDiagnose={handleDiagnose} />
+    <AppCrashScreen
+      variant={variant}
+      message={message}
+      stack={stack}
+      onDiagnose={handleDiagnose}
+      diagnosticCode="REACT_ROUTE_CRASH"
+    />
   );
 }

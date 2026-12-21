@@ -11,7 +11,7 @@ export const MAKER_GOAL_RESULT_FIELDS = {
     result: {
       sessionId: 'required', objective: 'required', status: 'required', turnsUsed: 'required', tokensUsed: 'required',
       maxTurns: 'required', noProgressLimit: 'required', budgetTokens: 'required',
-      usageResetAt: 'required', startedAt: 'required', lastReason: 'required',
+      usageResetAt: 'required', startedAt: 'required', lastReason: 'required', waitingSince: 'optional',
     } satisfies ResultFields<GoalStatusPayload>,
   },
   'maker:goal:set': { result: { ok: 'required' } satisfies ResultFields<Awaited<ReturnType<HostGoalRuntime['set']>>> },

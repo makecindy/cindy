@@ -13,7 +13,9 @@ import {
   type CompanionCloudRemoteActionResult,
   type CompanionCloudRemoteTarget,
 } from '@cindy/device-link';
+import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { Text } from '@/components/AppText';
+import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { lineHeight, spacing, typeScale } from '@/theme/tokens';
@@ -40,7 +42,7 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const { invoke } = useDeviceLinkActions();
+  const { invoke, openLink } = useDeviceLinkActions();
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [error, setError] = useState<string | null>(null);
 
@@ -50,12 +52,20 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
     setPhase({ kind: 'loading' });
     setError(null);
     void (async () => {
-      const version = companionCloudCapsVersion(await invoke(homeDeviceId, COMPANION_CLOUD_CAPS_CHANNEL, []).catch(() => null));
+      const capsRaw = await withTransientRemoteRetry(async () => {
+        if (openLink) await openLink(homeDeviceId);
+        return invoke(homeDeviceId, COMPANION_CLOUD_CAPS_CHANNEL, []);
+      }, { maxAttempts: 3, shouldRetry: () => live }).catch(() => null);
+      const version = companionCloudCapsVersion(capsRaw);
       if (!live) return;
       if (version === 0) { setPhase({ kind: 'note', key: 'homeUnreachable' }); return; }
       if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) { setPhase({ kind: 'note', key: 'homeOutdated' }); return; }
       try {
-        const targets = cloudHomeTargets(parseCompanionCloudRemoteTargets(await invoke(homeDeviceId, COMPANION_CLOUD_TARGETS_CHANNEL, [])),
+        const rawTargets = await withTransientRemoteRetry(
+          () => invoke(homeDeviceId, COMPANION_CLOUD_TARGETS_CHANNEL, []),
+          { maxAttempts: 3, shouldRetry: () => live },
+        );
+        const targets = cloudHomeTargets(parseCompanionCloudRemoteTargets(rawTargets),
           homeDeviceId, selfDeviceId ?? null);
         if (live) setPhase(targets.length ? { kind: 'ready', targets } : { kind: 'note', key: 'noTargets' });
       } catch {
@@ -63,7 +73,7 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
       }
     })();
     return () => { live = false; };
-  }, [homeDeviceId, invoke, selfDeviceId, visible]);
+  }, [homeDeviceId, invoke, openLink, selfDeviceId, visible]);
 
   const move = async (target: CompanionCloudRemoteTarget, whenBusy?: 'wait' | 'stop') => {
     const offered = phase.kind === 'ready' ? phase.targets : [target];
@@ -109,14 +119,17 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
     ]);
   };
 
+  const knownHomeName = knownMobileDeviceName(homeDeviceId, homeName);
+  const homeDisplayName = knownHomeName ?? deviceDisplayName(homeDeviceId);
+
   return <CompanionSheet visible={visible} onClose={onClose} title={t('devices.cloudCompanion.homeTitle')} preventDismiss={phase.kind === 'moving'} testID="cloudHome.sheet">
     <View style={styles.content}>
-      <Text style={styles.note}>{t('devices.cloudCompanion.runsOn', { device: homeName })}</Text>
+      {knownHomeName ? <Text style={styles.note}>{t('devices.cloudCompanion.runsOn', { device: knownHomeName })}</Text> : null}
       {phase.kind === 'loading' || phase.kind === 'moving' ? <ActivityIndicator style={styles.spinner} /> : null}
       {phase.kind === 'moving' ? <Text style={styles.note}>{t('devices.cloudCompanion.moving', { name, device: phase.target.name })}</Text> : null}
-      {phase.kind === 'note' ? <Text style={styles.note}>{t(`devices.cloudCompanion.${phase.key}`, { device: homeName })}</Text> : null}
+      {phase.kind === 'note' ? <Text style={styles.note}>{t(`devices.cloudCompanion.${phase.key}`, { device: homeDisplayName })}</Text> : null}
       {phase.kind === 'ready' ? phase.targets.map(target => {
-        const moveLabel = t('devices.cloudCompanion.moveTo', { device: target.name || t('devices.cloudCompanion.unknownDevice') });
+        const moveLabel = t('devices.cloudCompanion.moveTo', { device: deviceDisplayName(target.deviceId, target.name) });
         const limitedLabel = isCloudDeviceId(target.deviceId) ? 'devices.cloudCompanion.projectUnavailable' : 'devices.cloudCompanion.olderTarget';
         return <CompanionSettingsRow key={target.deviceId} icon={null} trailing="chevron"
           label={target.outdated ? `${moveLabel} · ${t(limitedLabel)}` : moveLabel}

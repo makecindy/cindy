@@ -1,4 +1,4 @@
-import { expandedRegistryEntries } from "../modelMetadataLayers.js";
+import { expandedRegistryEntries, mergeDiscoveredRuntimeModels } from "../modelMetadataLayers.js";
 
 import { describe, it, expect } from "vitest";
 
@@ -11,10 +11,11 @@ import {
   xaiApiOfficialRuntimeAgents,
   XAI_API_CUSTOM_PROVIDER_ID,
 } from "../user-provider.js";
-import type { CustomProviderConfig } from "../types.js";
+import type { CustomProviderConfig, ProviderRuntimeModelConfig } from "../types.js";
 import type { ModelRegistry } from "../modelAccessBean.js";
 import { BUNDLED_CATALOG } from "../catalog.js";
 import { parseModelsListResponse } from "../modelDiscovery.js";
+import { isModelVisible, visibleModelUnion } from "../sections.js";
 import { orderEffortsForDisplay, reconcileInvocationEffort } from "../effortResolution.js";
 import { providerCatalogId } from "../provider-identity.js";
 
@@ -409,20 +410,20 @@ describe("buildUserProvider (per-runtime)", () => {
         );
         expect(buildUserProvider(config, { modelRegistry: oldRegistry }).models[agent]?.[0])
           .toMatchObject(agent === 'codex'
-            ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' }
+            ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' }
             : { efforts: [], defaultEffort: null });
         const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
         expect(provider.models[agent]?.[0]).toMatchObject({
           id,
           efforts: ["low", "medium", "high", "xhigh", "max"],
-          defaultEffort: "medium",
+          defaultEffort: "high",
         });
         expect(provider.routing[agent]?.upstream).toBe("https://custom.example/v1");
         expect(config).toEqual(before);
         const stored = config.runtimes[agent]!.models[0];
         stored.discoveredMetadata = { efforts: ["low", "high"] };
         expect(buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0])
-          .toMatchObject({ efforts: ["low", "high"], defaultEffort: "low" });
+          .toMatchObject({ efforts: ["low", "high"], defaultEffort: "high" });
         stored.reasoning = false;
         expect(buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models[agent]?.[0])
           .toMatchObject({ efforts: [], defaultEffort: null });
@@ -575,12 +576,12 @@ describe("buildUserProvider (per-runtime)", () => {
       expect.objectContaining({
         id: "gpt-5.6-sol",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       }),
       expect.objectContaining({
         id: "chatgpt/gpt-5.6-sol",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       }),
       expect.objectContaining({
         id: "unregistered-model",
@@ -646,7 +647,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "xd/codex/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -667,7 +668,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "xd/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -688,7 +689,7 @@ describe("buildUserProvider (per-runtime)", () => {
     expect(p.models.codex?.[0]).toMatchObject({
       id: "openai/gpt-5.6-sol",
       efforts: expect.arrayContaining(["ultra"]),
-      defaultEffort: "medium",
+      defaultEffort: "high",
     });
   });
 
@@ -744,7 +745,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
       expect(provider.models.codex?.[0]).toMatchObject({
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
     },
   );
@@ -783,7 +784,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
       expect(provider.models.codex?.[0]).toMatchObject({
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
-        defaultEffort: "medium",
+        defaultEffort: "high",
       });
     },
   );
@@ -1602,7 +1603,7 @@ describe("buildUserProvider (per-runtime)", () => {
 
 describe("custom model defaults with partial registry metadata", () => {
   it.each([
-    [undefined, "medium"],
+    [undefined, "high"],
     [null, null],
     ["max", "high"],
   ] as const)(
@@ -1819,6 +1820,47 @@ describe("official Pi catalog defaults for preset-marked sources (#4295)", () =>
 
 
 describe('imported model native engine defaults', () => {
+  it.each([
+    { setting: 'implicit', enabled: undefined, chatDefaults: [false, false, true] },
+    { setting: 'on', enabled: true, chatDefaults: [true, true, true] },
+    { setting: 'off', enabled: false, chatDefaults: [false, false, false] },
+  ])('keeps $setting engine and image defaults when a saved OpenRouter chat model gains image output',
+    ({ enabled, chatDefaults }) => {
+      const agents = ['claude-code', 'codex', 'pi'] as const;
+      const mixed = { id: 'vendor/mixed', name: 'Mixed', ...(enabled !== undefined && { defaultEnabled: enabled }) };
+      const pure = { ...mixed, id: 'vendor/image', name: 'Image' };
+      const build = (models: ProviderRuntimeModelConfig[]) => buildUserProvider({
+        id: 'custom-router', name: 'Custom Router',
+        runtimes: Object.fromEntries(agents.map(agent => [agent, {
+          baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat', models,
+        }])),
+      });
+      const original = build([mixed]);
+      expect(agents.map(agent => original.models[agent]?.[0]?.defaultEnabled)).toEqual(chatDefaults);
+      const saved = mergeDiscoveredRuntimeModels([mixed, pure], [
+        { ...mixed, discoveredMetadata: { mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] } } },
+        { ...pure, discoveredMetadata: { mode: 'image_generation', modalities: { input: ['text'], output: ['image'] } } },
+      ], true, true);
+      const provider = build(saved);
+      expect(provider.imageModels?.map(model => [model.id, model.defaultEnabled])).toEqual([
+        [mixed.id, enabled ?? true], [pure.id, enabled ?? true],
+      ]);
+      expect(agents.map(agent => provider.models[agent]?.[0]?.defaultEnabled)).toEqual(chatDefaults);
+      const connected = { ...provider, connected: true };
+      for (const [index, agent] of agents.entries()) {
+        const visible = (override?: boolean) => visibleModelUnion([connected], agent,
+          (_providerId, model) => isModelVisible(override, model.defaultEnabled)).map(model => model.id);
+        expect(visible()).toEqual(chatDefaults[index] ? [mixed.id] : []);
+        expect(visible(true)).toEqual([mixed.id]);
+        expect(visible(false)).toEqual([]);
+        const [chat, image] = provider.models[agent]!;
+        expect(chat.supportsChatOutput).toBe(true);
+        expect(image.supportsChatOutput).toBeUndefined();
+        expect(image.defaultEnabled).toBe(enabled ?? true);
+      }
+      expect(saved.map(model => model.defaultEnabled)).toEqual([enabled, enabled]);
+    });
+
   it.each([
     ['anthropic-messages', [true, false, true]],
     ['openai-responses', [false, true, true]],

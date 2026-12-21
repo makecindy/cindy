@@ -1,6 +1,11 @@
 import path from 'node:path';
 import { buildRemoteDaemonPaths } from '../paths.js';
 
+export const MAC_RESTART_INTERVAL_SECONDS = 60;
+export const WINDOWS_LAUNCHER = 'cindy-remote-launcher.exe';
+export const WINDOWS_TASK_LAUNCHER = 'cindy-remote-launcher-v2.exe';
+export const WINDOWS_TASK_RETRY_EXIT_CODE = 75;
+
 export interface PlatformServiceSpec {
   platform: NodeJS.Platform;
   serviceName: string;
@@ -48,6 +53,7 @@ export function buildPlatformServiceSpec(options: {
   daemonRoot: string;
   nodeExecutable: string;
   appBundleExecutable?: string;
+  macSupervisorExecutable?: string;
   brandSlug?: string;
 }): PlatformServiceSpec {
   const { platform, homeDir, daemonRoot, nodeExecutable, appBundleExecutable } = options;
@@ -63,7 +69,9 @@ export function buildPlatformServiceSpec(options: {
     const unitPath = path.posix.join(homeDir, 'Library', 'LaunchAgents', `${label}.plist`);
     const stdoutLog = path.posix.join(paths.logsDir, 'remote-daemon.stdout.log');
     const stderrLog = path.posix.join(paths.logsDir, 'remote-daemon.stderr.log');
-    const args = [nodeExecutable, paths.supervisorFile, 'supervise'];
+    const supervisor = options.macSupervisorExecutable;
+    if (supervisor) assertNoControlChars(supervisor, 'macSupervisorExecutable');
+    const args = supervisor ? [supervisor, 'supervise'] : [nodeExecutable, paths.supervisorFile, 'supervise'];
     if (appBundleExecutable) args.push('--app-bundle-exec', appBundleExecutable);
     const programArgs = args.map((arg) => `    <string>${xmlEscape(arg)}</string>`).join('\n');
     const content = `<?xml version="1.0" encoding="UTF-8"?>
@@ -80,8 +88,8 @@ ${programArgs}
   <dict>
     <key>CINDY_REMOTE_DAEMON_ROOT</key>
     <string>${xmlEscape(paths.root)}</string>
-    <key>CINDY_REMOTE_DAEMON_NODE</key>
-    <string>${xmlEscape(nodeExecutable)}</string>
+    ${supervisor ? '<key>CINDY_REMOTE_DAEMON_MAC_SUPERVISOR</key>\n    <string>1</string>' :
+      `<key>CINDY_REMOTE_DAEMON_NODE</key>\n    <string>${xmlEscape(nodeExecutable)}</string>`}
     <key>PATH</key>
     <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
@@ -90,7 +98,7 @@ ${programArgs}
   <key>KeepAlive</key>
   <true/>
   <key>ThrottleInterval</key>
-  <integer>2</integer>
+  <integer>${MAC_RESTART_INTERVAL_SECONDS}</integer>
   <key>StandardOutPath</key>
   <string>${xmlEscape(stdoutLog)}</string>
   <key>StandardErrorPath</key>
@@ -117,7 +125,7 @@ After=graphical-session.target network-online.target
 
 [Service]
 Type=simple
-Environment=CINDY_REMOTE_DAEMON_ROOT=${systemdQuote(paths.root)}
+Environment=${systemdQuote('CINDY_REMOTE_DAEMON_ROOT=' + paths.root)}
 ExecStart=${systemdQuote(nodeExecutable)} ${systemdQuote(paths.supervisorFile)} supervise
 Restart=always
 RestartSec=1
@@ -139,11 +147,34 @@ WantedBy=default.target
   const serviceName = `${slug}-remote-daemon`;
   const unitPath = path.win32.join(paths.stateDir, `${serviceName}-register.ps1`);
   const taskArg = `${psDoubleQuoteArg(paths.supervisorFile, 'entry')} supervise --root ${psDoubleQuoteArg(paths.root, 'daemonRoot')}`;
-  const content = `$ErrorActionPreference = 'Stop'
-$action = New-ScheduledTaskAction -Execute ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -Argument ${psSingleQuote(taskArg, 'taskArg')}
-$trigger = New-ScheduledTaskTrigger -AtLogOn
+  const previousLauncher = path.win32.join(paths.stateDir, WINDOWS_LAUNCHER);
+  const launcher = path.win32.join(paths.stateDir, WINDOWS_TASK_LAUNCHER);
+  const launcherArgs = `${psDoubleQuoteArg(nodeExecutable, 'nodeExecutable')} ${taskArg}`;
+  const content = `\uFEFFparam([switch]$MigrateOnly)
+$ErrorActionPreference = 'Stop'
+$action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')} -Argument ${psSingleQuote(launcherArgs, 'launcherArgs')}
+if ($MigrateOnly) {
+  try {
+    $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
+    if (!$task -or @($task.Actions).Count -ne 1) { return }
+    $current = $task.Actions[0]
+    $directNode = $current.Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $current.Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}
+    $previousLauncher = $current.Execute -eq ${psSingleQuote(previousLauncher, 'previousLauncher')} -and $current.Arguments -eq $action.Arguments
+    if ($directNode -or $previousLauncher) {
+      Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
+    }
+  } catch {
+    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*,Get-ScheduledTask') { return }
+    if ($_.CategoryInfo.Category -in 'PermissionDenied', 'SecurityError', 'ObjectNotFound') { throw }
+    exit ${WINDOWS_TASK_RETRY_EXIT_CODE}
+  }
+  return
+}
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 3650)
-Register-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')} -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+Register-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')} -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName ${psSingleQuote(serviceName, 'serviceName')}
 `;
   return {

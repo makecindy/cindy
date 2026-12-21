@@ -1,5 +1,9 @@
+import * as gitOps from '../gitExec';
+import * as lfsRecovery from '../restoreRecoveryLfsCore';
+import { estimateHibernationSavings } from '../hibernateWorktreeCore';
+import { lfsRecoveryDirectory } from '../restoreRecoveryLfsCore';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  maskPath: (value: string) => value,
 }));
 
 vi.mock('../legacyRuntimeGuard', () => ({
@@ -39,8 +44,10 @@ import {
   type HibernateFsOps,
 } from '../hibernateWorktreeCore';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../recycleJournal';
-import { recycleManagedWorktree } from '../managedRecycle';
+import { createScopedDesktopRecycler, recycleManagedWorktree } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
+import { restoreWorktreeFromPlan } from '../restoreMutation';
+import { configureWorktreeSparseProfile, requireWorktreeSparseProfile } from '../sparseProfiles';
 import type { WorktreeMeta } from '../types';
 import * as store from '../worktreeStore';
 
@@ -100,7 +107,7 @@ async function createWorktreeFixture(namePrefix = 'wt'): Promise<{
   return { sessionId, repoDir, worktreePath, branch, meta };
 }
 
-async function runHibernate(meta: WorktreeMeta, options?: { requireClean?: boolean }, fsOps: HibernateFsOps = fs) {
+async function runHibernate(meta: WorktreeMeta, options?: { requireClean?: boolean; automatic?: boolean; assertIdleBeforeRemove?: () => void }, fsOps: HibernateFsOps = fs) {
   return hibernateManagedWorktreeWith(
     meta,
     {
@@ -150,7 +157,80 @@ afterAll(async () => {
   if (root) await fs.rm(root, { recursive: true, force: true });
 });
 
+it('saves staged, unstaged and untracked changes through the guarded Desktop recycler before removing the tree', async () => {
+  const { meta, worktreePath, sessionId } = await createWorktreeFixture('remote-worker');
+  await fs.writeFile(path.join(worktreePath, 'README.md'), 'staged');
+  git(worktreePath, 'add', 'README.md');
+  await fs.writeFile(path.join(worktreePath, 'README.md'), 'unstaged');
+  await fs.writeFile(path.join(worktreePath, 'local.txt'), 'untracked');
+  const check = () => {};
+  const recycler = createScopedDesktopRecycler(check);
+  expect(await gitOps.withWorktreeGitAdmission(check, () =>
+    recycler.recycleManagedWorktree(meta, { canRemove: async () => true }))).toBe(true);
+  await expect(fs.lstat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  await runRestore(sessionId, worktreePath);
+  expect(git(worktreePath, 'show', ':README.md')).toBe('staged');
+  expect(await fs.readFile(path.join(worktreePath, 'README.md'), 'utf8')).toBe('unstaged');
+  expect(await fs.readFile(path.join(worktreePath, 'local.txt'), 'utf8')).toBe('untracked');
+}, 30_000);
+
 describe('hibernateWorktreeCore real-Git integration', () => {
+  it('restores a recycled sparse worktree without expanding its scope or losing out-of-cone edits', async () => {
+    const fixture = await createWorktreeFixture('sparse-recycle');
+    const profileFile = path.join(fixture.repoDir, '.cindy', 'worktree-profiles.json');
+    await fs.mkdir(path.dirname(profileFile));
+    const profileConfig = JSON.stringify({ schema_version: 1, profiles: { docs: { sparse_paths: ['docs'] } } });
+    await fs.writeFile(profileFile, profileConfig);
+    for (const directory of ['docs', 'assets']) {
+      await fs.mkdir(path.join(fixture.worktreePath, directory));
+      await fs.writeFile(path.join(fixture.worktreePath, directory, 'file.txt'), 'original\n');
+    }
+    await fs.writeFile(path.join(fixture.worktreePath, 'assets', 'untouched.txt'), 'not checked out\n');
+    git(fixture.worktreePath, 'add', 'docs', 'assets');
+    git(fixture.worktreePath, 'commit', '-m', 'Add sparse fixture');
+    await configureWorktreeSparseProfile(fixture.worktreePath, await requireWorktreeSparseProfile(fixture.repoDir, 'docs'));
+    await fs.mkdir(path.join(fixture.worktreePath, 'assets'), { recursive: true });
+    await fs.writeFile(path.join(fixture.worktreePath, 'assets', 'file.txt'), 'retained edit\n');
+    await fs.writeFile(path.join(fixture.worktreePath, 'docs', 'file.txt'), 'staged edit\n');
+    git(fixture.worktreePath, 'add', 'docs/file.txt');
+    await fs.writeFile(path.join(fixture.worktreePath, 'docs', 'file.txt'), 'unstaged edit\n');
+    const meta = { ...fixture.meta, sparseProfile: 'docs' };
+    await store.set(fixture.sessionId, meta, undefined, { syncDb: false });
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+
+    await fs.unlink(profileFile);
+    await expect(runRestore(fixture.sessionId, fixture.worktreePath)).rejects.toThrow('docs');
+    await expect(fs.lstat(fixture.worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readRecycleRecord(fixture.worktreePath, fixture.sessionId))?.phase).toBe('removed');
+
+    await fs.writeFile(profileFile, profileConfig);
+    expect(await runRestore(fixture.sessionId, fixture.worktreePath)).toBe(true);
+    expect(git(fixture.worktreePath, 'sparse-checkout', 'list')).toBe('docs');
+    expect(git(fixture.worktreePath, 'show', ':docs/file.txt')).toBe('staged edit');
+    expect(await fs.readFile(path.join(fixture.worktreePath, 'docs', 'file.txt'), 'utf8')).toBe('unstaged edit\n');
+    expect(await fs.readFile(path.join(fixture.worktreePath, 'assets', 'file.txt'), 'utf8')).toBe('retained edit\n');
+    await expect(fs.lstat(path.join(fixture.worktreePath, 'assets', 'untouched.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(git(fixture.worktreePath, 'status', '--porcelain').split('\n')).toEqual(['M assets/file.txt', 'MM docs/file.txt']);
+    expect(store.get(fixture.sessionId)?.sparseProfile).toBe('docs');
+  }, 20_000);
+
+  it('does not fall back to a full checkout when a missing worktree has a stale profile', async () => {
+    const fixture = await createWorktreeFixture('missing-sparse');
+    await store.set(fixture.sessionId, { ...fixture.meta, sparseProfile: 'removed-profile' }, undefined, { syncDb: false });
+    git(fixture.repoDir, 'worktree', 'remove', fixture.worktreePath);
+    const plan = {
+      status: { state: 'restorable' as const, worktreePath: fixture.worktreePath, hasSnapshot: false },
+      parsed: { baseRepo: fixture.repoDir, name: fixture.meta.name },
+      branch: fixture.branch,
+      sparseProfile: 'removed-profile',
+    };
+    expect(await restoreWorktreeFromPlan(fixture.sessionId, plan, async () => null)).toMatchObject({
+      ok: false, reason: 'git-error', detail: expect.stringContaining('removed-profile'),
+    });
+    await expect(fs.lstat(fixture.worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(store.get(fixture.sessionId)?.sparseProfile).toBe('removed-profile');
+  });
+
   it('hibernates a clean managed worktree preserving local branch, reports idempotency, and supports repeat restore cycles', async () => {
     const f = await createWorktreeFixture('clean');
     const head = git(f.worktreePath, 'rev-parse', 'HEAD');
@@ -423,6 +503,145 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
     expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
   }, 20_000);
+
+  it('rolls back before removing a worktree when the IM task becomes active during hibernation', async () => {
+    const f = await createWorktreeFixture('idle-cancel');
+    const assertIdleBeforeRemove = vi.fn(() => { throw new Error('IM task resumed'); });
+    await expect(runHibernate(f.meta, { requireClean: true, assertIdleBeforeRemove })).rejects.toThrow('IM task resumed');
+    expect(assertIdleBeforeRemove).toHaveBeenCalled();
+    expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('base\n');
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+  }, 20_000);
+
+  it.each(['hydrated', 'pointer', 'tampered', 'mirror', 'isolated', 'packed', 'legacy', 'full', 'receipt', 'collision', 'interrupted'] as const)('validates LFS %s bytes and restores from a private object directory with no LFS cache', async (scenario) => {
+    const f = await createWorktreeFixture('lfs');
+    const data = Buffer.alloc(256 * 1024 + 7, 0x81);
+    const sha = createHash('sha256').update(data).digest('hex');
+    const pointer = Buffer.from('version https://git-lfs.github.com/spec/v1\noid sha256:' + sha + '\nsize ' + data.length + '\n');
+    const file = path.join(f.worktreePath, 'model space.bin');
+    const expected = scenario === 'pointer' ? pointer : data;
+    const clean = path.join(f.repoDir, 'lfs-clean.cjs');
+    await fs.writeFile(clean, 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write(' + JSON.stringify(pointer.toString()) + '));');
+    git(f.repoDir, 'config', 'filter.lfs.clean', 'node "' + clean.replaceAll('\\', '/') + '"');
+    git(f.repoDir, 'config', 'filter.lfs.smudge', 'exit 1');
+    git(f.repoDir, 'config', 'filter.lfs.required', 'true');
+    await fs.writeFile(path.join(f.worktreePath, '.gitattributes'), '*.bin filter=lfs -text\n');
+    await fs.writeFile(file, expected);
+    git(f.worktreePath, 'add', '.gitattributes', 'model space.bin');
+    git(f.worktreePath, 'commit', '-m', 'add LFS pointer');
+    const head = git(f.worktreePath, 'rev-parse', 'HEAD');
+    if (scenario === 'hydrated') {
+      expect(await runHibernate(f.meta, { requireClean: true, automatic: true })).toMatchObject({
+        ok: false, reason: 'low-reclaimable-space',
+      });
+      expect((await fs.readFile(file)).equals(expected)).toBe(true);
+      expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+    }
+    if (scenario === 'full') {
+      const stat = await fs.statfs(f.repoDir, { bigint: true });
+      const space = vi.spyOn(fs, 'statfs').mockResolvedValue({ ...stat, bavail: 0n });
+      try {
+        expect(await runHibernate(f.meta, { requireClean: true })).toMatchObject({ ok: false, reason: 'lfs-backup-failed' });
+        expect((await fs.readFile(file)).equals(expected)).toBe(true);
+        expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+      } finally { space.mockRestore(); }
+      return;
+    }
+    if (scenario === 'mirror') git(f.repoDir, 'config', 'remote.replica.mirror', 'true');
+    if (scenario === 'tampered') {
+      const tampered = Buffer.alloc(data.length, 0x82);
+      await fs.writeFile(file, tampered);
+      expect(await runHibernate(f.meta, { requireClean: true })).toMatchObject({ ok: false, reason: 'lfs-unsupported' });
+      expect((await fs.readFile(file)).equals(tampered)).toBe(true);
+      expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+      return;
+    }
+    if (scenario === 'packed' || scenario === 'pointer') {
+      const readme = git(f.repoDir, 'rev-parse', 'HEAD:README.md');
+      git(f.repoDir, 'gc', '--prune=now');
+      await expect(fs.stat(path.join(f.repoDir, '.git', 'objects', readme.slice(0, 2), readme.slice(2))))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    const unrelated = path.join(f.repoDir, '.git', 'refs', 'broken');
+    if (scenario === 'isolated') await fs.writeFile(unrelated, 'invalid\n');
+    const backup = vi.spyOn(lfsRecovery, 'pinLfsRecovery');
+    try {
+      const hibernated = await runHibernate(f.meta, { requireClean: true });
+      const rejected = backup.mock.settledResults.find(result => result.type === 'rejected');
+      if (rejected) throw rejected.value;
+      expect(hibernated, JSON.stringify(hibernated)).toMatchObject({ ok: true, dirtyArchived: false });
+    } finally {
+      backup.mockRestore();
+    }
+    const record = await readRecycleRecord(f.worktreePath, f.sessionId);
+    const objects = lfsRecoveryDirectory(record!.snapshot!);
+    const raw = createHash('sha1').update('blob ' + data.length + '\0').update(data).digest('hex');
+    expect(record?.losslessVerify?.lfsTree).toBeTruthy();
+    expect(git(f.repoDir, 'rev-parse', record!.snapshot!.ref + '^{tree}')).toBe(record!.snapshot!.tree);
+    expect(() => git(f.repoDir, 'cat-file', '-e', raw)).toThrow();
+    expect((await fs.stat(objects)).isDirectory()).toBe(true);
+    if (scenario !== 'isolated') git(f.repoDir, 'gc', '--prune=now');
+    if (scenario === 'legacy') await fs.rm(path.join(objects, 'recovery.git'), { recursive: true });
+    const env = await lfsRecovery.lfsRecoveryEnv(f.repoDir, record!.snapshot!, record!.losslessVerify!.lfsTree!);
+    expect(env.GIT_DIR).toBe(path.join(objects, 'recovery.git'));
+    await fs.rm(clean);
+    if (scenario === 'collision') {
+      const execute = gitOps.gitExec;
+      const checkout = vi.spyOn(gitOps, 'gitExec').mockImplementation(async (args, cwd, options) => {
+        if (args.includes('checkout-index') && options?.extraEnv?.GIT_DIR === env.GIT_DIR) {
+          await fs.writeFile(file, expected, { flag: 'wx' });
+        }
+        return execute(args, cwd, options);
+      });
+      try {
+        await expect(runRestore(f.sessionId, f.worktreePath)).rejects.toMatchObject({ exitCode: 1 });
+      } finally { checkout.mockRestore(); }
+      expect((await readRecycleRecord(f.worktreePath, f.sessionId))?.phase).toBe('restoring');
+      expect(git(f.repoDir, 'rev-parse', record!.snapshot!.ref)).toBe(record!.snapshot!.commit);
+      expect((await fs.readFile(file)).equals(expected)).toBe(true);
+      await fs.writeFile(file, 'local change');
+      expect(await runRestore(f.sessionId, f.worktreePath)).toBe(false);
+      expect(await fs.readFile(file, 'utf8')).toBe('local change');
+      expect((await fs.stat(objects)).isDirectory()).toBe(true);
+      await fs.writeFile(file, expected);
+    }
+    if (scenario === 'interrupted') {
+      const original = lfsRecovery.restoreLfsFiles;
+      const partial = vi.spyOn(lfsRecovery, 'restoreLfsFiles').mockImplementationOnce(async (...args) => {
+        await original(...args);
+        await fs.unlink(file);
+        throw new Error('interrupted during checkout');
+      });
+      try {
+        expect(await runRestore(f.sessionId, f.worktreePath).catch(() => false)).toBe(false);
+        expect(partial).toHaveBeenCalledOnce();
+        expect(await fs.readFile(path.join(f.worktreePath, '.gitattributes'), 'utf8')).toContain('filter=lfs');
+        expect((await fs.stat(objects)).isDirectory()).toBe(true);
+      } finally {
+        partial.mockRestore();
+      }
+    }
+    if (scenario === 'receipt') {
+      const receipt = path.join(objects, 'receipt');
+      const saved = await fs.readFile(receipt);
+      await fs.writeFile(receipt, 'wrong snapshot');
+      expect(await runRestore(f.sessionId, f.worktreePath)).toBe(false);
+      expect((await fs.stat(objects)).isDirectory()).toBe(true);
+      expect(git(f.repoDir, 'rev-parse', record!.snapshot!.ref)).toBe(record!.snapshot!.commit);
+      await fs.writeFile(receipt, saved);
+    }
+    expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
+    expect((await fs.readFile(file)).equals(expected)).toBe(true);
+    if (scenario === 'isolated') expect(await fs.readFile(unrelated, 'utf8')).toBe('invalid\n');
+    expect(git(f.worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(f.worktreePath, 'branch', '--show-current')).toBe(f.branch);
+    expect(git(f.worktreePath, 'show', ':model space.bin')).toBe(pointer.toString().trim());
+    expect(git(f.worktreePath, 'config', 'filter.lfs.required')).toBe('true');
+    expect(() => git(f.repoDir, 'cat-file', '-e', raw)).toThrow();
+    await expect(fs.stat(objects)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+  }, 60_000);
 
   it('fails closed on Git LFS tracked worktrees without deleting checkout or writing recovery journal', async () => {
     const f = await createWorktreeFixture('lfs-reject');
@@ -1075,4 +1294,80 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     activeIno = bumpedIno;
     expect(await verifyDiskInventoryUnchanged(worktreeRoot, baseline, mockFs)).toBe(false);
   });
+
+  it('never spawns fsmonitor daemon or executes core.fsmonitor hook during hibernation preflight', async () => {
+    const fixture = await createWorktreeFixture('fsmonitor-preflight');
+    const markerPath = path.join(root, `hibernate-fsmonitor-${++sequence}.marker`);
+    const hookScriptPath = path.join(root, `hibernate-fsmonitor-${sequence}.cjs`);
+    const fsOps: HibernateFsOps = {
+      lstat: fs.lstat,
+      readdir: fs.readdir,
+      readlink: fs.readlink,
+      open: fs.open,
+      link: fs.link,
+      rm: fs.rm,
+    };
+
+    const isDaemonRunning = (cwd: string): boolean => {
+      try {
+        git(cwd, 'fsmonitor--daemon', 'status');
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const stopDaemonQuietly = (cwd: string): void => {
+      try {
+        git(cwd, 'fsmonitor--daemon', 'stop');
+      } catch {
+      }
+    };
+
+    try {
+      git(fixture.repoDir, 'config', 'core.fsmonitor', 'true');
+      const resultWithDaemonConfig = await preflightHibernateManagedWorktree(
+        fixture.meta,
+        OWNER_ID,
+        fsOps,
+        { requireClean: true },
+      );
+      expect(resultWithDaemonConfig).toEqual({ ok: true });
+      expect(isDaemonRunning(fixture.worktreePath)).toBe(false);
+
+      await fs.writeFile(
+        hookScriptPath,
+        `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');\n`,
+      );
+      git(
+        fixture.repoDir,
+        'config',
+        'core.fsmonitor',
+        `${JSON.stringify(process.execPath)} ${JSON.stringify(hookScriptPath)}`,
+      );
+
+      const resultWithHook = await preflightHibernateManagedWorktree(
+        fixture.meta,
+        OWNER_ID,
+        fsOps,
+        { requireClean: true },
+      );
+      expect(resultWithHook).toEqual({ ok: true });
+      const markerExists = await fs.access(markerPath).then(() => true, () => false);
+      expect(markerExists).toBe(false);
+      expect(isDaemonRunning(fixture.worktreePath)).toBe(false);
+    } finally {
+      stopDaemonQuietly(fixture.worktreePath);
+      stopDaemonQuietly(fixture.repoDir);
+    }
+  });
+});
+
+it('counts physical blocks once, excludes shared hard links and subtracts unique raw LFS backup costs', () => {
+  const disk = (mib: number, nlink = 1n) => ({ nlink, blocks: BigInt(mib * 2048) });
+  const backup = { oid: 'raw', mode: '100644', relPath: 'asset', size: 200 * 1024 ** 2 };
+  const estimate = estimateHibernationSavings([disk(300), disk(700, 2n)], [backup, { ...backup, relPath: 'copy' }]);
+  expect(estimate.checkoutBytes).toBe(300n * 1024n ** 2n);
+  expect(estimate.worthwhile).toBe(true);
+  expect(estimateHibernationSavings([disk(250)], [backup]).worthwhile).toBe(false);
+  expect(estimateHibernationSavings([disk(1000)], [{ ...backup, size: 920 * 1024 ** 2 }]).worthwhile).toBe(false);
 });

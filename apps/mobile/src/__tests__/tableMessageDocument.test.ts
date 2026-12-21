@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { TableMessageDocument as TableView, TableDocumentRowContext, useTableDocumentList } from '@/session/TableMessageDocument';
+import { MessageHistoryActive } from '@/session/messageHistoryActivity';
 import { RichContentContext } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
@@ -315,5 +316,27 @@ describe('actual message carrier lifecycle', () => {
     expect(ready).toHaveBeenLastCalledWith(false);
     send({ kind: 'height', revision: current.revision, height: 431, width: 360, slots: [] });
     expect(ready).toHaveBeenLastCalledWith(true);
+  });
+  it('unmounts the table WebView and clears selection pin when the history becomes inactive', () => {
+    const drawWithHistoryActive = (historyActive: boolean) => {
+      act(() => root.render(createElement(MessageHistoryActive.Provider, { value: historyActive },
+        createElement(ReadingScaleContext.Provider, { value: 'md' as ReadingScale },
+          createElement(RichContentContext.Provider, { value: runtime },
+            createElement(TableDocumentRowContext.Provider, { value: { key: 'row', visible: true, pin: native.pin } },
+              createElement(SelectionQuoteContext.Provider, { value: context },
+                createElement(TableView, { text: source, blocks: parseMobileMarkdown(source), layout,
+                  documentKey: 'one-message', selectable: true, initialHeight: 120,
+                  onReadyChange: ready, onFailure: fail }))))))));
+      act(() => native.layout({ nativeEvent: { layout: { width: 360 } } }));
+      act(() => vi.advanceTimersByTime(250));
+    };
+    drawWithHistoryActive(true);
+    const first = load();
+    send({ kind: 'selection', revision: first.revision, active: true });
+    expect(native.live).toBe(1);
+    expect(native.pin).toHaveBeenLastCalledWith('row', true, expect.any(String));
+    drawWithHistoryActive(false);
+    expect(native.live).toBe(0);
+    expect(native.pin).toHaveBeenLastCalledWith('row', false, expect.any(String));
   });
 });

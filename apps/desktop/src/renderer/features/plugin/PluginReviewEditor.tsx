@@ -1,20 +1,18 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { MyPluginReview, PluginReviewStars } from '@cindy/plugin-protocol';
-import type { PluginReviewTarget, PluginReviewTargetRequest } from '../../../shared/pluginMarket';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Switch } from '@/components/ui/switch';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
-import { pluginReviewKey, usePluginReviews } from './lib/usePluginReviews';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { usePluginReviews } from './lib/usePluginReviews';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 
-export function PluginReviewStar({ filled, compact = false }: { filled: boolean; compact?: boolean }) {
-  return <Star size={23} className={compact ? 'plugin-review-star-icon [@container(max-width:249px)]:size-5' : 'plugin-review-star-icon'}
+function PluginReviewStar({ filled }: { filled: boolean }) {
+  return <Star size={23} className="plugin-review-star-icon [@container(max-width:249px)]:size-5"
     fill={filled ? 'currentColor' : 'transparent'} strokeWidth={1.7} />;
 }
 
@@ -31,29 +29,13 @@ interface PluginReviewEditorFormProps {
   name: string;
   disabled?: boolean;
   onSaved?: () => void;
-  onRatingRow?: (row: HTMLDivElement | null) => void;
+  detail: {
+    start?: (from: 'rating' | 'text') => void;
+    focusText: boolean;
+  };
 }
 
-interface PluginReviewEditorProps extends Omit<PluginReviewEditorFormProps, 'state'> {
-  request: PluginReviewTargetRequest | PluginReviewTarget;
-  installedVersion?: string;
-}
-
-export function PluginReviewEditor(props: PluginReviewEditorProps) {
-  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const targetKey = 'ownerKey' in props.request ? pluginReviewKey(props.request) : null;
-  const binding = useRef({ targetKey, owner });
-  if (binding.current.targetKey !== targetKey) binding.current = { targetKey, owner };
-  if (targetKey && !isDataOwnerGenerationCurrent(binding.current.owner)) return null;
-  return <PluginReviewEditorWithTarget key={JSON.stringify([owner.dataOwnerId, owner.generation])} {...props} />;
-}
-
-function PluginReviewEditorWithTarget({ request, installedVersion, ...formProps }: PluginReviewEditorProps) {
-  const state = usePluginReviews(request, { installedVersion });
-  return <PluginReviewEditorForm {...formProps} state={state} />;
-}
-
-export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatingRow }: PluginReviewEditorFormProps) {
+export function PluginReviewEditorForm({ state, name, disabled, onSaved, detail }: PluginReviewEditorFormProps) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
   const [stars, setStars] = useState<PluginReviewStars | 0>(0);
@@ -89,6 +71,12 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatin
   useEffect(() => {
     if (reducedMotion) setFiveEntered(false);
   }, [reducedMotion]);
+  const version = state.target?.installedVersion;
+  const versionLabel = version ? <span className="truncate tabular-nums text-11 text-[var(--text-tertiary)]" title={`v${version}`}>v{version}</span> : null;
+  const comment = <Textarea aria-label={textLabel} placeholder={t('settings.ghosts.reviews.experiencePrompt')}
+    rows={2} maxLength={500} value={text} disabled={!editable} autoFocus={detail.focusText}
+    onChange={value => { dirty.current = true; setText(value); }}
+    className="block w-full resize-none [@container(max-width:359px)]:min-h-24" />;
   return <form className="relative flex min-w-0 flex-col gap-3 text-[var(--text-primary)] [container-type:inline-size]" aria-label={t('settings.ghosts.reviews.reviewPlugin', { name })}
     aria-busy={state.loading || state.busy}
     onKeyDown={event => {
@@ -111,8 +99,8 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatin
       {!state.loading && state.target && !state.canWrite ? <p className="text-12 text-[var(--text-secondary)]">
         {t(state.target.installedVersion ? 'settings.ghosts.reviews.signIn' : 'settings.ghosts.reviews.notInstalled')}
       </p> : null}
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
-        <div ref={onRatingRow} role="radiogroup" aria-label={t('settings.ghosts.reviews.rating')} className="relative flex shrink-0"
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div role="radiogroup" aria-required={true} aria-label={t('settings.ghosts.reviews.rating')} className="relative flex shrink-0"
           data-reduced={reducedMotion || undefined}
           data-five-stars={stars === 5 || undefined}
           data-five-entered={fiveEntered && !reducedMotion || undefined}
@@ -128,6 +116,7 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatin
               }}
               onFocus={() => { setPulsing(false); setPreviewStars(value); }} onBlur={() => setPreviewStars(null)}
               onClick={() => {
+                detail.start?.('rating');
                 dirty.current = true;
                 setPreviewStars(null);
                 if (value === stars) return;
@@ -141,7 +130,7 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatin
                   data-preview={previewStars !== null && value <= previewStars && value > stars || undefined}
                   data-pop={pulsing && value <= stars || undefined}
                   data-halo={pulsing && value === stars || undefined}>
-                  <PluginReviewStar compact filled={value <= displayedStars} />
+                  <PluginReviewStar filled={value <= displayedStars} />
                 </span></span>
                 {value === 5 && fiveEntered && !reducedMotion ? <svg className="plugin-review-five-echo" viewBox="0 0 30 32" fill="none"
                   onAnimationEnd={() => setFiveEntered(false)}>
@@ -150,20 +139,18 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatin
               </span>
             </Button>)}
         </div>
-        <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-0.5 text-11 text-[var(--text-secondary)]">
-          {state.target?.installedVersion ? <>
-            <span className="truncate tabular-nums text-[var(--text-tertiary)]" title={`v${state.target.installedVersion}`}>v{state.target.installedVersion}</span>
-            <span aria-hidden="true" className="text-[var(--text-tertiary)]">·</span>
-          </> : null}
+        {!detail.start ? <>{versionLabel}{comment}</> : null}
+        {detail.start ? <Button type="button" variant="secondary" size="sm" disabled={!editable}
+          onClick={() => detail.start?.('text')}>{t('settings.ghosts.reviews.action')}</Button> :
+        <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-2 text-11 text-[var(--text-secondary)] [&>button]:ml-auto">
           <Tip text={publicName ?? t('settings.ghosts.reviews.anonymousToggle')}>
             <label className="inline-flex shrink-0 items-center gap-1" htmlFor={`${id}-anonymous`}>
               <Switch id={`${id}-anonymous`} checked={anonymous} disabled={!editable}
                 aria-describedby={publicName ? `${id}-public` : undefined}
                 onCheckedChange={value => { dirty.current = true; setAnonymous(value); }} />
-              <span className="[@container(max-width:232px)]:sr-only">{t('settings.ghosts.reviews.anonymousToggle')}</span>
+              <span>{t('settings.ghosts.reviews.anonymousToggle')}</span>
             </label>
           </Tip>
-          {publicName ? <span id={`${id}-public`} className="sr-only">{publicName}</span> : null}
           <Button type="submit" size="sm" className={canSubmit
             ? [
               'ml-1 whitespace-nowrap px-2.5 [--button-face-bg:var(--send-btn-bg)] [--button-face-border:transparent] text-[var(--send-btn-icon)]',
@@ -174,10 +161,9 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatin
             loading={state.busy} disabled={!canSubmit}>
             {submitLabel}
           </Button>
-        </div>
+        </div>}
       </div>
-      <Textarea aria-label={textLabel} placeholder={textLabel} rows={2} maxLength={500} value={text} disabled={!editable}
-        onChange={value => { dirty.current = true; setText(value); }} className="block w-full resize-none" />
+      {!detail.start && publicName ? <p id={`${id}-public`} className="text-right text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">{publicName}</p> : null}
     </div>
     {state.loading && showLoading ? <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-12 text-[var(--text-tertiary)]">
       <Spinner size={16} />{t('settings.ghosts.reviews.loading')}

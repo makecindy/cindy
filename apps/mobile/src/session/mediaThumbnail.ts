@@ -22,6 +22,7 @@ export type MediaThumbnailPhase =
 
 export type MediaThumbnailResolveState =
   | { status: 'idle' }
+  | { status: 'retry'; source: string }
   | { status: 'loading' }
   | { status: 'ready'; media: MobileResolvedRemoteMedia }
   | { status: 'error'; error?: unknown };

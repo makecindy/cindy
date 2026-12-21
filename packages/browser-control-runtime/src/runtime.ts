@@ -1,8 +1,11 @@
-import { dispatchBrowserControlRequest } from './_generated/extension/src/browser/local-dispatch.runtime.js';
-import { setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
+import type { BrowserDispatchRequest } from './_generated/extension/src/browser/routes/dispatcher.js';
+import { assertManagedChromeProfileOwnership, captureRecipeOwnership } from './shim/windows-chrome-handoff.js';
+import { ManagedChromeOwnershipError } from './shim/managed-chrome-ownership.js';
+import { getRuntimeConfig, setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
 import { sanitizeNaming, sanitizeNamingString } from './shim/sanitize-naming.js';
 import type { OpenClawConfig } from './shim/config-contracts.js';
+import type { WindowsChromeProcessControl } from './shim/chrome-startup.js';
 import type {
   BrowserControlAction,
   BrowserControlCallOptions,
@@ -12,6 +15,7 @@ import type {
 } from './types.js';
 import { parseBrowserProxyServer, redactBrowserProxyText } from './proxy.js';
 import { RecipeBrowserSessions } from './recipe-sessions.js';
+import { buildScrollFnSource, resolveScrollDelta } from './scroll.js';
 import { openRecipeSocket } from './recipe-socket.js';
 import {
   consumeManagedLaunchRefusal,
@@ -19,6 +23,16 @@ import {
   runWithManagedLaunchGuard,
 } from './shim/managed-launch-guard.js';
 import { resolveTargetIdFromTabs } from './_generated/extension/src/browser/target-id.js';
+
+const loadDispatch = () => import('./_generated/extension/src/browser/local-dispatch.runtime.js');
+let dispatchModule: ReturnType<typeof loadDispatch> | undefined;
+async function dispatchBrowserControlRequest(request: BrowserDispatchRequest) {
+  const dispatch = await (dispatchModule ??= loadDispatch().catch(error => {
+    dispatchModule = undefined;
+    throw error;
+  }));
+  return dispatch.dispatchBrowserControlRequest(request);
+}
 
 type Method = 'GET' | 'POST' | 'DELETE';
 interface DispatchPlan {
@@ -172,6 +186,21 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
         },
       };
     case 'act':
+      if (req.request?.kind === 'scroll') {
+        const { deltaX, deltaY } = resolveScrollDelta(req.request);
+        return {
+          method: 'POST',
+          path: '/act',
+          query: withProfile(),
+          body: {
+            kind: 'evaluate',
+            fn: buildScrollFnSource({ selector: req.request.ref ? undefined : req.request.selector, deltaX, deltaY }),
+            ...(req.request.ref ? { ref: req.request.ref } : {}),
+            targetId: req.request.targetId ?? req.targetId,
+            timeoutMs: req.request.timeoutMs ?? req.timeoutMs,
+          },
+        };
+      }
       return {
         method: 'POST',
         path: '/act',
@@ -210,6 +239,72 @@ export function planDispatch(req: BrowserControlRequest): DispatchPlan {
 export interface CreateBrowserControlRuntimeOptions {
   config?: OpenClawConfig;
   logSink?: LogSink;
+  windowsChromeProcessControl?: WindowsChromeProcessControl;
+}
+
+function parseRecipeScope(scope: string): [string, string] | null {
+  try {
+    const parsed = JSON.parse(scope);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === 'string' &&
+      typeof parsed[1] === 'string'
+    ) {
+      return [parsed[0], parsed[1]];
+    }
+  } catch {
+  }
+  return null;
+}
+
+function normalizeNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function extractBodyString(body: unknown, key: string): string | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  return normalizeNonEmptyString((body as Record<string, unknown>)[key]);
+}
+
+function isBlockedByDialog(body: unknown): boolean {
+  return Boolean(
+    body
+    && typeof body === 'object'
+    && !Array.isArray(body)
+    && (body as { blockedByDialog?: unknown }).blockedByDialog === true,
+  );
+}
+
+function isCloseActRequest(act: unknown): boolean {
+  if (!act || typeof act !== 'object') return false;
+  const record = act as { kind?: unknown; actions?: unknown };
+  if (record.kind === 'close') return true;
+  if (record.kind === 'batch' && Array.isArray(record.actions)) {
+    return record.actions.some((item) => isCloseActRequest(item));
+  }
+  return false;
+}
+
+function recipeProfileMatches(
+  sessionProfile: string,
+  requestedProfile: string | undefined,
+  responseProfile: string | undefined,
+  defaultProfile: string | undefined,
+): boolean {
+  const reqProfile = normalizeNonEmptyString(requestedProfile);
+  const resProfile = normalizeNonEmptyString(responseProfile);
+  const defProfile = normalizeNonEmptyString(defaultProfile);
+  if (reqProfile !== undefined) {
+    if (sessionProfile === reqProfile) return true;
+    return sessionProfile === '' && defProfile !== undefined && reqProfile === defProfile;
+  }
+  if (sessionProfile === '') return true;
+  if (defProfile !== undefined && sessionProfile === defProfile) return true;
+  if (resProfile !== undefined && sessionProfile === resProfile) return true;
+  return false;
 }
 
 export function createBrowserControlRuntime(
@@ -218,8 +313,30 @@ export function createBrowserControlRuntime(
   if (options.config) setBrowserRuntimeConfig(options.config);
   if (options.logSink) setBrowserRuntimeLogSink(options.logSink);
   const recipeSessions = new RecipeBrowserSessions();
+  const chromeProcessControl = options.windowsChromeProcessControl;
+  const resolveDefaultProfile = (): string | undefined =>
+    normalizeNonEmptyString(options.config?.browser?.defaultProfile)
+    ?? normalizeNonEmptyString(getRuntimeConfig()?.browser?.defaultProfile);
+
+  const ownershipFailure = (action: BrowserControlAction, error: ManagedChromeOwnershipError): BrowserControlResult => {
+    const defaultProfile = resolveDefaultProfile();
+    recipeSessions.endMatching((scope) => {
+      const parsed = parseRecipeScope(scope);
+      return parsed !== null && recipeProfileMatches(parsed[0], error.profile, undefined, defaultProfile);
+    });
+    return {
+      ok: false,
+      action,
+      status: 409,
+      errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+      message: sanitizeNamingString(error.message),
+    };
+  };
 
   return {
+    dispose(): void {
+      recipeSessions.dispose();
+    },
     async call(
       request: BrowserControlRequest,
       options?: BrowserControlCallOptions,
@@ -229,23 +346,29 @@ export function createBrowserControlRuntime(
           const command = request.recipeCommand;
           if (!command || !request.targetId) throw new Error('recipeCommand requires an explicit targetId and command');
           const scope = JSON.stringify([request.profile ?? '', request.targetId]);
+          const profile = request.profile?.trim() || undefined;
           if (command.method !== 'Cindy.begin') {
+            await assertManagedChromeProfileOwnership(profile);
             const data = await recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params);
             return { ok: true, action: request.action, data };
           }
-          const listed = await dispatchBrowserControlRequest({ method: 'GET', path: '/tabs', query: request.profile ? { profile: request.profile } : undefined });
+          const capturedOwnership = captureRecipeOwnership(profile);
+          const listed = await dispatchBrowserControlRequest({ method: 'GET', path: '/tabs', query: profile ? { profile } : undefined });
           if (listed.status >= 400) throw new Error('Cannot resolve browser recipe target');
           const tabs = (listed.body as { tabs?: Array<{ targetId: string; wsUrl?: string }> }).tabs ?? [];
           const resolved = resolveTargetIdFromTabs(request.targetId, tabs);
           if (!resolved.ok) throw new Error(`Selected browser recipe target is ${resolved.reason}`);
           const tab = tabs.find(item => item.targetId === resolved.targetId);
           if (!tab?.wsUrl) throw new Error('Selected browser recipe target is unavailable');
+          const guard = capturedOwnership();
+          const transport = guard ? await openRecipeSocket(tab.wsUrl, guard) : await openRecipeSocket(tab.wsUrl);
           const data = {
             targetId: tab.targetId,
-            sessionId: recipeSessions.begin(JSON.stringify([request.profile ?? '', tab.targetId]), await openRecipeSocket(tab.wsUrl)),
+            sessionId: recipeSessions.begin(JSON.stringify([request.profile ?? '', tab.targetId]), transport),
           };
           return { ok: true, action: request.action, data };
         } catch (error) {
+          if (error instanceof ManagedChromeOwnershipError) return ownershipFailure(request.action, error);
           return { ok: false, action: request.action, message: error instanceof Error ? error.message : String(error) };
         }
       }
@@ -271,15 +394,100 @@ export function createBrowserControlRuntime(
           });
           refused = consumeManagedLaunchRefusal();
           return response;
-        });
+        }, chromeProcessControl);
         if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
+        if (ok && request.action === 'stop' && recipeSessions.size > 0) {
+          const responseProfile = extractBodyString(res.body, 'profile');
+          const defaultProfile = resolveDefaultProfile();
+          recipeSessions.endMatching((scope) => {
+            const parsed = parseRecipeScope(scope);
+            return (
+              parsed !== null
+              && recipeProfileMatches(parsed[0], request.profile, responseProfile, defaultProfile)
+            );
+          });
+        }
+        if (
+          ok
+          && recipeSessions.size > 0
+          && (request.action === 'close' || (request.action === 'act' && isCloseActRequest(request.request)))
+          && !isBlockedByDialog(res.body)
+        ) {
+          const responseProfile = extractBodyString(res.body, 'profile');
+          const defaultProfile = resolveDefaultProfile();
+          const matchingTargetIds = new Set<string>();
+          for (const scope of recipeSessions.scopes()) {
+            const parsed = parseRecipeScope(scope);
+            if (!parsed) continue;
+            const [sessionProfile, sessionTargetId] = parsed;
+            if (!recipeProfileMatches(sessionProfile, request.profile, responseProfile, defaultProfile)) continue;
+            matchingTargetIds.add(sessionTargetId);
+          }
+          if (matchingTargetIds.size > 0) {
+            const targetsToEnd = new Set<string>();
+            try {
+              const listed = await dispatchBrowserControlRequest({
+                method: 'GET',
+                path: '/tabs',
+                query: request.profile ? { profile: request.profile } : undefined,
+              });
+              const listedBody = listed.body as { running?: unknown; tabs?: unknown } | undefined;
+              if (
+                listed.status < 400
+                && listedBody
+                && listedBody.running !== false
+                && Array.isArray(listedBody.tabs)
+              ) {
+                const liveTargetIds = new Set<string>();
+                let validList = true;
+                for (const item of listedBody.tabs) {
+                  const id =
+                    item && typeof item === 'object'
+                      ? normalizeNonEmptyString((item as { targetId?: unknown }).targetId)
+                      : undefined;
+                  if (!id) {
+                    validList = false;
+                    break;
+                  }
+                  liveTargetIds.add(id);
+                }
+                if (validList) {
+                  for (const sessionTargetId of matchingTargetIds) {
+                    if (!liveTargetIds.has(sessionTargetId)) {
+                      targetsToEnd.add(sessionTargetId);
+                    }
+                  }
+                }
+              }
+            } catch (err) {
+              if (err instanceof ManagedChromeOwnershipError) throw err;
+            }
+            if (targetsToEnd.size > 0) {
+              recipeSessions.endMatching((scope) => {
+                const parsed = parseRecipeScope(scope);
+                if (!parsed) return false;
+                const [sessionProfile, sessionTargetId] = parsed;
+                return (
+                  recipeProfileMatches(sessionProfile, request.profile, responseProfile, defaultProfile)
+                  && targetsToEnd.has(sessionTargetId)
+                );
+              });
+            }
+          }
+        }
+        let body = res.body;
+        if (ok && request.action === 'act' && request.request?.kind === 'scroll'
+          && body && typeof body === 'object' && 'result' in body) {
+          const { result, ...routeData } = body;
+          if (result && typeof result === 'object' && !Array.isArray(result)) body = { ...result, ...routeData };
+        }
         return {
           ok,
           action: request.action,
           status: res.status,
           data:
-            ok && !DIAGNOSTIC_ACTIONS.has(request.action) ? res.body : sanitizeNaming(res.body),
+            ok && !DIAGNOSTIC_ACTIONS.has(request.action) ? body : sanitizeNaming(body),
           ...(ok
             ? {}
             : {
@@ -293,6 +501,7 @@ export function createBrowserControlRuntime(
         };
       } catch (err) {
         if (err instanceof ManagedLaunchRefusedError) throw err.cause ?? err;
+        if (err instanceof ManagedChromeOwnershipError) return ownershipFailure(request.action, err);
         const message = redactBrowserProxyText(err);
         const disabled = /browser control disabled/i.test(message);
         return {

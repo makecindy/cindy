@@ -6,6 +6,7 @@ export interface FilePreviewChromeProps {
   bottom: number;
   left: number;
   right: number;
+  bottomRight?: number;
   standalone?: boolean;
   source?: boolean;
   busy: boolean;

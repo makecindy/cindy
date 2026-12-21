@@ -1,6 +1,12 @@
+import { chatWorkdirKey, MissingChatWorkdirs, type ChatFileStatResult } from '../../shared/chatFileStat';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { createFileTransferToast } from './fileTransferProgress';
 import { toast } from './toast';
@@ -55,10 +61,11 @@ export async function fetchChatFileWithToasts(
   workdir: string,
   absPath: string,
 ): Promise<string | null> {
+  const owner = getDataOwnerGeneration();
   const progress = createFileTransferToast(absPath);
   try {
     const res = await fetchChatFileToCache(origin, workdir, absPath, progress.requestId);
-    if (progress.cancelled) return null;
+    if (progress.cancelled || !isDataOwnerGenerationCurrent(owner)) return null;
     if (!res.ok) {
       toast.error(chatFileErrorText(res.code));
       return null;
@@ -129,15 +136,51 @@ export async function downloadRemoteChatEntry(
   }
 }
 
-export type RemotePathVerdict = 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown';
+export type RemotePathVerdict = ChatFileStatResult['verdict'];
 export type RemoteModifiedWindow = { startMs: number; endMs: number | null };
 
 const VERDICT_CACHE_CAP = 1000;
 const UNKNOWN_TTL_MS = 30_000;
 const UNKNOWN_CACHE_CAP = 1000;
+export const MAX_CONCURRENT_REMOTE_STATS = 4;
 const verdictCache = new Map<string, RemotePathVerdict>();
 const verdictInflight = new Map<string, Promise<RemotePathVerdict>>();
+const missingWorkdirs = new MissingChatWorkdirs();
 const unknownUntil = new Map<string, number>();
+const statQueues = new Map<string, { active: number; waiting: Array<() => void> }>();
+
+function statQueueKey(origin: RemoteFileOrigin): string {
+  return origin.kind === 'device' ? `device:${origin.deviceId}` : `ssh:${origin.remoteHostId}`;
+}
+
+function enqueueStat<T>(queueKey: string, run: () => Promise<T>): Promise<T> {
+  let state = statQueues.get(queueKey);
+  if (!state) {
+    state = { active: 0, waiting: [] };
+    statQueues.set(queueKey, state);
+  }
+  const start = (): Promise<T> => {
+    state.active += 1;
+    let result: Promise<T>;
+    try {
+      result = run();
+    } catch (error) {
+      result = Promise.reject(error);
+    }
+    return result.finally(() => {
+      state.active -= 1;
+      const next = state.waiting.shift();
+      if (next) next();
+      else if (state.active === 0 && statQueues.get(queueKey) === state) statQueues.delete(queueKey);
+    });
+  };
+  if (state.active < MAX_CONCURRENT_REMOTE_STATS) return start();
+  return new Promise<T>((resolve, reject) => {
+    state.waiting.push(() => {
+      void start().then(resolve, reject);
+    });
+  });
+}
 
 function capMapSize(map: Map<string, unknown>, cap: number): void {
   if (map.size < cap) return;
@@ -219,6 +262,8 @@ export function peekRemotePathVerdictForRender(
   const key = verdictKey(origin, workdir, absPath);
   const definitive = verdictCache.get(key);
   if (definitive) return definitive;
+  const missing = missingWorkdirs.peek(origin, workdir, absPath);
+  if (missing) return missing;
   const until = unknownUntil.get(key);
   return until !== undefined && until > Date.now() ? 'unknown' : undefined;
 }
@@ -234,22 +279,38 @@ export function verifyRemotePathCached(
   if (hit) return Promise.resolve(hit);
   const pending = verdictInflight.get(key);
   if (pending) return pending;
+  const root = chatWorkdirKey(origin, workdir, absPath);
+  const cached = missingWorkdirs.get(root);
+  if (cached) return Promise.resolve(cached.verdict);
   const negativeUntil = unknownUntil.get(key);
   if (negativeUntil !== undefined) {
     if (negativeUntil > Date.now()) return Promise.resolve('unknown');
     unknownUntil.delete(key);
   }
-  const wireOrigin = toWireOrigin(origin);
-  const p = window.electronAPI.fileBrowser
-    .chatStat({
-      origin: wireOrigin,
+  const owner = getDataOwnerGeneration();
+  const run = async (): Promise<ChatFileStatResult> => {
+    if (owner !== getDataOwnerGeneration()) return { verdict: 'unknown' };
+    const missing = missingWorkdirs.get(root);
+    if (missing) return missing;
+    const result = await window.electronAPI.fileBrowser.chatStat({
+      origin: toWireOrigin(origin),
       workdir,
       absPath,
       ...(modifiedWindow ? { modifiedWindow } : {}),
-    })
-    .then((res) => res.verdict)
-    .catch(() => 'unknown' as const)
-    .then((verdict) => {
+    });
+    if (owner === getDataOwnerGeneration() && root && result.workdirMissingUntil !== undefined) {
+      missingWorkdirs.remember(root, result);
+    }
+    return result;
+  };
+  const p = enqueueStat(statQueueKey(origin), run)
+    .catch((): ChatFileStatResult => ({ verdict: 'unknown' }))
+    .then(({ verdict, workdirMissingUntil }) => {
+      if (owner !== getDataOwnerGeneration()) return 'unknown' as const;
+      if (workdirMissingUntil !== undefined) {
+        notifyVerdictChange(key);
+        return verdict;
+      }
       if (verdict === 'unknown') {
         capMapSize(unknownUntil, UNKNOWN_CACHE_CAP);
         unknownUntil.set(key, Date.now() + UNKNOWN_TTL_MS);
@@ -261,19 +322,29 @@ export function verifyRemotePathCached(
       notifyVerdictChange(key);
       return verdict;
     })
-    .finally(() => verdictInflight.delete(key));
+    .finally(() => {
+      if (verdictInflight.get(key) === p) verdictInflight.delete(key);
+    });
   verdictInflight.set(key, p);
   return p;
 }
 
-export function _clearRemotePathVerdictCache(): void {
+function clearRemotePathVerdicts(): void {
   verdictCache.clear();
   verdictInflight.clear();
   unknownUntil.clear();
+  missingWorkdirs.clear();
+  statQueues.clear();
   if (staleTimer !== null) {
     clearTimeout(staleTimer);
     staleTimer = null;
   }
+}
+
+subscribeDataOwnerGeneration(clearRemotePathVerdicts);
+
+export function _clearRemotePathVerdictCache(): void {
+  clearRemotePathVerdicts();
   changeListeners.clear();
 }
 

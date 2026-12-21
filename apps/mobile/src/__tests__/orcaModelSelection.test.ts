@@ -50,6 +50,7 @@ function setup(orcaRole: 'lead' | 'worker' | null, supported = true, agentDevice
     agentSwitchIntent: { targetAgentKind: 'codex', ...selection },
     modelSheetSelection: selection, modelSheetCapabilities: { supportsModelWindowSwitchGuard: windowState.hostGuard !== false },
     sessionMirrorAccessors: {}, composerDeviceProviders: { providers: [] },
+    lastKnownCatalogProvidersRef: { current: { deviceId: 'host', byCatalogKey: new Map() } },
     resolveRowSelection: () => selection, reconcileRuntimeDraftWithCapabilities: () => selection,
     resolveAgentCapability: () => ({ supportsFastMode: true, contextWindow: windowState.target ?? 200000 }),
     normalizeMobileAgentCapabilities: (value: unknown) => value ?? ({ hasFastMode: true, supportsModelWindowSwitchGuard: windowState.hostGuard !== false }),
@@ -65,6 +66,9 @@ function setup(orcaRole: 'lead' | 'worker' | null, supported = true, agentDevice
     modelSelectionUsesWindowIntent: windowState.ownerRebuild === true,
     showTransientNotice: vi.fn(), t: (key: string) => key,
     writeSessionAgentSwitchIntent: write, setComposerModel: setModel, runControlAction,
+    noteSafetyRefusalModelSwitched: vi.fn(),
+    safetySwitchInFlightCountRef: { current: 0 },
+    setSafetySwitchSettledSeq: vi.fn(),
     setModelSheetOpen: vi.fn(), setModelSheetAgentKind: vi.fn(),
   };
   const names = ['selectComposerModelRow', 'selectUnifiedComposerModel', 'selectComposerFlatModel',

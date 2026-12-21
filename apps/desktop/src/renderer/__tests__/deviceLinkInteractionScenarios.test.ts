@@ -428,9 +428,10 @@ describe('device-link Desktop-only 确认 — 控制端只读投影', () => {
       resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSessionView.tsx'),
       'utf8',
     );
-    const branchStart = src.indexOf(
-      "{!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||",
-    );
+    const blocked = src.match(/const composerBlocked = ([^;]+);/)?.[1];
+    expect(blocked).toContain("!isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||");
+    expect(blocked).not.toContain('pendingRemoteDesktopConfirmation');
+    const branchStart = src.indexOf('{composerBlocked ? null :');
     const chatInput = src.indexOf('<ChatInput', branchStart);
     expect(branchStart).toBeGreaterThan(-1);
     expect(chatInput).toBeGreaterThan(branchStart);
@@ -1639,7 +1640,7 @@ describe('远程交互接线不变式', () => {
   it('跨窗口 worktree 写穿只合并目标字段，main 镜像读取共享持久快照', () => {
     const src = read('App.tsx');
     expect(src).toContain('const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);');
-    expect(src).toContain('setWorktreePreference(worktreeEnabled === true);');
+    expect(src).toContain('setWorktreePreference(worktreeEnabled === true, worktreeMode);');
     expect(src).not.toContain('patchDraft({ worktreeEnabled: worktreeEnabled === true });');
   });
 

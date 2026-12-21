@@ -19,6 +19,7 @@
   "serverId": "MCP 伺服器 ID：{{id}}",
   "exitFullscreen": "離開全螢幕",
   "mobileUpdateRequired": "請更新手機上的 Cindy 後再開啟此卡片。",
+  "webViewUpdateRequired": "目前系統的 WebView 版本過舊。請在應用程式商店更新 Android System WebView 後再開啟此頁面。",
   "openOnPluginComputer": "請在執行這個插件的電腦上開啟此頁面。",
   "filesOnExecutionComputer": "檔案內容請在執行電腦查看",
   "source": {

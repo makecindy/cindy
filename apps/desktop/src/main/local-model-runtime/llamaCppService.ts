@@ -211,10 +211,13 @@ export function createLlamaCppService(
     kind: NonNullable<LlamaCppSnapshot['operation']>['kind'],
     fn: (signal: AbortSignal) => Promise<T>,
     writer: Writer = direct,
+    lifetime?: AbortSignal,
   ): Promise<T> {
+    lifetime?.throwIfAborted();
     if (operation || disposing || stopping) throw new Error('BUSY');
     const current = new AbortController();
     controller = current;
+    lifetime?.addEventListener('abort', cancel, { once: true });
     operation = { kind, completed: 0, total: 0 };
     const owned = operation;
     progress =
@@ -234,6 +237,7 @@ export function createLlamaCppService(
       if (kind === 'start') return await writer(() => fn(current.signal));
       return await mutateConfiguration(current.signal, () => fn(current.signal));
     } finally {
+      lifetime?.removeEventListener('abort', cancel);
       controller = undefined;
       operation = undefined;
       progress = undefined;
@@ -305,7 +309,11 @@ export function createLlamaCppService(
       } else previous.kill('SIGTERM');
     });
   }
-  async function install(ports: LlamaCppDownloadPorts): Promise<void> {
+  function commitTransfer(signal: AbortSignal, check?: () => void) {
+    signal.throwIfAborted();
+    check?.();
+  }
+  async function install(ports: LlamaCppDownloadPorts, check?: () => void, lifetime?: AbortSignal): Promise<void> {
     return exclusive('install', async (signal) => {
       if (await installed()) return;
       const asset = await resolveLlamaCppRelease(signal, ports);
@@ -313,35 +321,56 @@ export function createLlamaCppService(
       const staging = await mkdtemp(path.join(root, 'install-'));
       let unpublished: string | undefined;
       try {
-        const archive = path.join(staging, asset.name);
-        operation!.total = asset.size;
+        const archives = [asset, ...(asset.companions ?? [])];
+        const totalSize = archives.reduce((sum, item) => sum + item.size, 0);
+        operation!.total = totalSize;
         const reporter = progress!;
-        reporter.reset('downloading', asset.size);
-        await downloadLlamaCppAsset(
-          asset,
-          archive,
-          'github',
-          signal,
-          (n, event) => {
-            operation!.completed = n;
-            operation!.bytesPerSecond = event?.speedBps ?? 0;
-            reporter.setBytes(n, asset.size, event?.speedBps);
-          },
-          false,
-          { onRetry: reporter.callbacks.onRetry, onVerifying: reporter.callbacks.onVerifying },
-          ports,
-        );
+        reporter.reset('downloading', totalSize);
+        let completedBytes = 0;
+        const archivePaths: string[] = [];
+        for (const item of archives) {
+          const archive = path.join(staging, path.basename(item.name));
+          await downloadLlamaCppAsset(
+            item,
+            archive,
+            'github',
+            signal,
+            (n, event) => {
+              operation!.completed = completedBytes + n;
+              operation!.bytesPerSecond = event?.speedBps ?? 0;
+              reporter.setBytes(completedBytes + n, totalSize, event?.speedBps);
+            },
+            false,
+            { onRetry: reporter.callbacks.onRetry, onVerifying: reporter.callbacks.onVerifying },
+            ports,
+          );
+          completedBytes += item.size;
+          archivePaths.push(archive);
+        }
         reporter.setPhase('installing');
         const unpacked = path.join(staging, 'unpacked');
         await mkdir(unpacked);
         const tar = process.platform === 'win32' ? windowsTarBin() : '/usr/bin/tar';
-        await exec(tar, ['-xf', archive, '-C', unpacked], { signal, timeout: 120_000 });
+        const extractTimeoutMs = process.platform === 'win32' ? 300_000 : 120_000;
+        await exec(tar, ['-xf', archivePaths[0]!, '-C', unpacked], {
+          signal,
+          timeout: extractTimeoutMs,
+          windowsHide: true,
+        });
         const executable = await findLlamaServer(unpacked);
         if (!executable) throw new Error('INSTALL_FAILED');
+        const companionDir = path.dirname(executable);
+        for (const companionArchive of archivePaths.slice(1)) {
+          await exec(tar, ['-xf', companionArchive, '-C', companionDir], {
+            signal,
+            timeout: extractTimeoutMs,
+            windowsHide: true,
+          });
+        }
         if (process.platform !== 'win32') await chmod(executable, 0o755);
         const relative = path.relative(unpacked, executable);
         const destination = path.join(root, `${asset.version}-${path.basename(staging)}`);
-        signal.throwIfAborted();
+        commitTransfer(signal, check);
         await rename(unpacked, destination);
         unpublished = destination;
         const manifest = path.join(root, 'current.json');
@@ -350,9 +379,12 @@ export function createLlamaCppService(
           JSON.stringify({
             version: asset.version,
             binary: path.relative(root, path.join(destination, relative)),
+            ...(asset.backend ? { backend: asset.backend } : {}),
           }),
         );
+        commitTransfer(signal, check);
         await rm(manifest, { force: true });
+        commitTransfer(signal, check);
         await rename(path.join(staging, 'current.json'), manifest);
         unpublished = undefined;
       } finally {
@@ -362,9 +394,9 @@ export function createLlamaCppService(
           await rm(staging, { recursive: true, force: true });
         }
       }
-    });
+    }, direct, lifetime);
   }
-  async function download(input: LlamaCppDownloadInput, ports: LlamaCppDownloadPorts): Promise<void> {
+  async function download(input: LlamaCppDownloadInput, ports: LlamaCppDownloadPorts, check?: () => void, lifetime?: AbortSignal): Promise<void> {
     return exclusive('download', async (signal) => {
       operation!.model = input;
       const repository = await resolveHfRepository(input.repo, signal, ports);
@@ -428,6 +460,7 @@ export function createLlamaCppService(
         signal.throwIfAborted();
         const model: LlamaCppModel = { id, repo: input.repo, file: shards[0]!.name, size: total };
         await writeFile(path.join(staging, 'model.json'), JSON.stringify(model));
+        commitTransfer(signal, check);
         try {
           await rename(staging, path.join(modelsRoot, id));
         } catch (error) {
@@ -442,7 +475,7 @@ export function createLlamaCppService(
       } finally {
         await rm(staging, { recursive: true, force: true });
       }
-    });
+    }, direct, lifetime);
   }
   async function currentPreset(signal: AbortSignal): Promise<string> {
     const installedModels = await models();
@@ -487,7 +520,7 @@ export function createLlamaCppService(
     if (!health.ok) throw new Error('BUSY');
     return true;
   }
-  async function start(reload = false, assertWritable: () => void = () => {}, writer: Writer = direct): Promise<void> {
+  async function start(reload = false, assertWritable: () => void = () => {}, writer: Writer = direct, lifetime?: AbortSignal): Promise<void> {
     if (disposing || stopping) throw new Error('BUSY');
     if (operation?.kind === 'download' && child && controller) {
       const signal = controller.signal;
@@ -497,7 +530,7 @@ export function createLlamaCppService(
     }
     if (starting) {
       await starting;
-      return start(reload, assertWritable, writer);
+      return start(reload, assertWritable, writer, lifetime);
     }
     starting = exclusive('start', async (signal) => {
       signal.throwIfAborted();
@@ -650,7 +683,7 @@ export function createLlamaCppService(
         },
         signal,
       );
-    }, writer);
+    }, writer, lifetime);
     try {
       await starting;
     } finally {

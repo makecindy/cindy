@@ -27,7 +27,7 @@ import { execServerActions, execServerCommand } from '../controller/execServerRe
 import { collectProjectInstructionFiles } from '../controller/projectFiles';
 import { approvalActionsFor, createRemoteAgentHandle, innerShellScript, parseStartedInfo } from '../controller/proxyHandle';
 import type { RemoteAgentRunClient } from '../controller/runClient';
-import { credentialConfirmation, takeGroupSwitchState } from '../controller/startRemote';
+import { approvalConfirmation, catastrophicDeleteConfirmation, credentialConfirmation, takeGroupSwitchState } from '../controller/startRemote';
 import { EventLog, LineSplitter } from '../eventLog';
 import { ExecutorGate } from '../executor/gate';
 import { RemoteExecutor, type ExecutorConfirmation } from '../executor/executor';
@@ -45,6 +45,12 @@ import { hostedContextWindowBudget } from '../host/hostedStartOptions';
 
 let root: string;
 
+it('requires a literal hosted ACP Skill grant from the controller', () => {
+  for (const value of [undefined, false, 'true', 1, {}]) {
+    expect(decodeStartOptions({ model: 'm', acpSkillsAllowed: value }).acpSkillsAllowed).toBeUndefined();
+  }
+});
+
 it('roundtrips the project memory locator without requiring it from older senders', () => {
   const input = { model: 'm', workingDir: '/project', makerMemoryEnabled: true,
     makerMemoryProjectDir: '/project/.cindy/memory', makerMemoryIndexSnapshot: '' };
@@ -53,6 +59,19 @@ it('roundtrips the project memory locator without requiring it from older sender
   });
   expect(decodeStartOptions({ model: 'm' }).makerMemoryProjectDir).toBeUndefined();
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
+});
+
+it('only enables strict native resume for an explicit request with an original session', () => {
+  const base = { model: 'm', workingDir: '/repo', resumeSessionId: 'native-1' };
+  const vendorOptions = { _cindyRequireNativeResume: true, unrelated: 'private' };
+  const encoded = encodeStartOptions({ ...base, vendorOptions }, 'pi');
+  expect(decodeStartOptions(JSON.parse(JSON.stringify(encoded)))).toEqual({
+    model: 'm', resumeSessionId: 'native-1', requireNativeResume: true,
+  });
+  expect(encodeStartOptions(base, 'codex')).not.toHaveProperty('requireNativeResume');
+  expect(encodeStartOptions({ ...base, resumeSessionId: undefined, vendorOptions }, 'codex')).not.toHaveProperty('requireNativeResume');
+  expect(decodeStartOptions({ model: 'm', requireNativeResume: true })).not.toHaveProperty('requireNativeResume');
+  expect(decodeStartOptions({ ...base, requireNativeResume: 'true' })).not.toHaveProperty('requireNativeResume');
 });
 
 it('roundtrips the task context budget and drops an invalid or missing one', () => {
@@ -97,6 +116,15 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('round-trips a validated optional reserve in hosted start options', () => {
+  const wire = encodeStartOptions({ workingDir: '/repo', model: 'claude-opus', subscriptionReservePercent: 10 });
+  expect(decodeStartOptions(wire).subscriptionReservePercent).toBe(10);
+  for (const invalid of [0, '10', 5.5, 100]) {
+    expect(decodeStartOptions({ ...wire, subscriptionReservePercent: invalid }).subscriptionReservePercent).toBeUndefined();
+  }
+  expect(decodeStartOptions({ model: 'claude-opus' }).subscriptionReservePercent).toBeUndefined();
 });
 
 describe('event log', () => {
@@ -643,6 +671,17 @@ describe('confirmations raised on this computer', () => {
     expect(credentialConfirmation({ kind: 'exec', command: 'cat .env', cwd: root }, 'x')).toMatchObject({
       toolName: 'Bash',
       input: { command: 'cat .env', cwd: root },
+    });
+    expect(catastrophicDeleteConfirmation({ kind: 'exec', command: 'rm -rf ~', cwd: root }, 'dangerous')).toEqual({
+      toolName: 'Bash',
+      input: { command: 'rm -rf ~', cwd: root },
+      description: 'dangerous',
+      metadata: { permissionScope: 'once', hostOwnedConfirmation: 'catastrophic_delete' },
+    });
+    expect(approvalConfirmation({ kind: 'exec', command: 'echo ok', cwd: root })).toEqual({
+      toolName: 'Bash',
+      input: { command: 'echo ok', cwd: root },
+      metadata: { permissionScope: 'once' },
     });
   });
 

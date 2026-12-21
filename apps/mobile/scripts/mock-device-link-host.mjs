@@ -40,6 +40,25 @@ const state = realDbPath
   ? createRealDbState({ dbPath: realDbPath, sessionId, deviceId, deviceName, startedAt, limit: realDbLimit })
   : createMockState({ deviceId, sessionId, deviceName, scenario, startedAt });
 const mockWorktree = createMockWorktreeState(state);
+const byokFixture = scenario === 'mobile-bound-byok' || scenario === 'mobile-bound-byok-legacy'
+  || scenario === 'acp-action-required';
+const byokCapability = 'mobile-bound-byok-picker-v1';
+const byokProviderId = 'byok-e2e';
+const byokRouteProviderId = 'acp-plugin:fixture-droid:droid@byok-e2e';
+const byokLoginRouteProviderId = 'acp-plugin:fixture-login:droid@byok-e2e';
+if (scenario === 'acp-action-required' && !realDbPath) {
+  const initialSession = state.sessions[0];
+  Object.assign(initialSession, {
+    title: 'Plugin Action Required',
+    agentKind: 'acp',
+    providerId: byokLoginRouteProviderId,
+    model: 'fixture-login',
+    effort: 'high',
+  });
+  state.messages.set(initialSession.id, []);
+}
+const controllerCapabilities = new Map();
+let byokRevoked = false;
 const controllerTopics = new Map();
 const revokedControllers = new Set();
 const visualTransitionKeys = new Set();
@@ -176,7 +195,10 @@ async function handleFrame(raw) {
   }
   if (env.kind === 'link-open') {
     const controllerId = env.src;
-    if (controllerId) controllerTopics.set(controllerId, new Set());
+    if (controllerId) {
+      controllerTopics.set(controllerId, new Set());
+      controllerCapabilities.set(controllerId, new Set(env.payload?.capabilities ?? []));
+    }
     if (revokedControllers.has(controllerId)) {
       send({
         v: PROTOCOL_VERSION,
@@ -200,7 +222,10 @@ async function handleFrame(raw) {
     return;
   }
   if (env.kind === 'link-close') {
-    if (env.src) controllerTopics.delete(env.src);
+    if (env.src) {
+      controllerTopics.delete(env.src);
+      controllerCapabilities.delete(env.src);
+    }
     return;
   }
   if (env.kind !== 'invoke') return;
@@ -211,6 +236,9 @@ async function handleFrame(raw) {
   const args = Array.isArray(payload.args) ? payload.args : [];
   if (debug) {
     console.error(`[mock-device-link-host] invoke channel=${channel} arg0=${JSON.stringify(args[0])}`);
+    if (byokFixture && (channel === 'maker:set-model' || channel === 'maker:switch-session-agent')) {
+      console.error(`[mock-device-link-host] BYOK fixture selection ${JSON.stringify(args.slice(1))}`);
+    }
   }
   try {
     const result = await handleInvoke(controllerId, channel, args);
@@ -235,6 +263,9 @@ async function handleInvoke(controllerId, channel, args) {
   }
   switch (channel) {
     case 'device-link:subscribe':
+      if (controllerId && Array.isArray(args[0]?.capabilities)) {
+        controllerCapabilities.set(controllerId, new Set(args[0].capabilities));
+      }
       trackTopics(controllerId, args[0]?.topics);
       return { ok: true };
     case 'device-link:unsubscribe':
@@ -295,14 +326,47 @@ async function handleInvoke(controllerId, channel, args) {
     case 'maker:input:steer':
       await enqueueMessage(controllerId, String(args[0] ?? sessionId), args[1]);
       return true;
+    case 'maker:session:create-and-enqueue': {
+      if (!byokFixture) throw mockIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'Atomic create is unavailable');
+      const request = args[0];
+      checkBoundByokFixtureSelection(controllerId, request);
+      if (request.firstMessage?.text === 'Fixture unavailable') {
+        byokRevoked = true;
+        push(controllerId, 'maker:provider:changed', {});
+        throw mockIpcError('MODEL_SELECTION_UNAVAILABLE', 'Fixture selection expired');
+      }
+      const created = createSession(request);
+      const projection = await enqueueMessage(controllerId, created.sessionId, request.firstMessage);
+      return { status: 'accepted', sessionId: created.sessionId, session: getSession(created.sessionId), projection };
+    }
     case 'maker:create-session':
+      if (byokFixture) checkBoundByokFixtureSelection(controllerId, args[0]);
       return createSession(args[0]);
     case 'maker:get-capabilities':
       return agentCapabilities(String(args[0] ?? 'claude-code'));
-    case 'maker:provider:list':
-      return mockProviders();
+    case 'maker:provider:list': {
+      const result = mockProviders();
+      if (!byokFixture) return result;
+      for (const provider of result.providers) {
+        provider.source = 'user';
+        provider.auth = { method: 'apiKey' };
+        provider.routing = Object.fromEntries(provider.agents.map(agent => [agent, {}]));
+      }
+      result.providers.push({
+        id: byokProviderId, name: 'Enterprise Fixture', source: 'organization',
+        agents: ['claude-code'], auth: { method: 'apiKey' }, connected: true,
+        routing: { 'claude-code': { upstream: 'anthropic', authStrategy: 'byok' } },
+        models: { 'claude-code': [{ id: 'fixture-mixed', name: 'Fixture Mixed', efforts: ['medium', 'high'], defaultEffort: 'medium' }] },
+      });
+      if (scenario === 'mobile-bound-byok-legacy' || !supportsBoundByok(controllerId)
+        || !args[0]?.capabilities?.includes(byokCapability)) return result;
+      return { ...result, mobileBoundByok: { version: 1, routes: byokRevoked ? [] : boundByokFixtureRoutes() } };
+    }
     case 'maker:get-new-maker-defaults':
-      return { worktreeEnabled: mockWorktree.enabled };
+      return {
+        worktreeEnabled: mockWorktree.enabled,
+        ...(mockWorktree.onDemand ? { worktreeMode: 'on-demand' } : {}),
+      };
     case 'maker:apply-new-maker-worktree-pref':
       return applyMockWorktreePreference(args[0]);
     case 'maker:get-new-maker-worktree-branch-pref':
@@ -310,6 +374,9 @@ async function handleInvoke(controllerId, channel, args) {
     case 'maker:apply-new-maker-worktree-branch-pref':
       return applyMockWorktreeBranchPreference(args[0]);
     case 'maker:switch-session-agent':
+      if (byokFixture) checkBoundByokFixtureSelection(controllerId, {
+        model: args[2], providerId: args[3], effort: args[4], agentDeviceId: args[6]?.agentDeviceId,
+      });
       return registerAgentSwitchIntent(
         String(args[0] ?? sessionId),
         String(args[1] ?? ''),
@@ -320,8 +387,13 @@ async function handleInvoke(controllerId, channel, args) {
       );
     case 'maker:get-session-agent-switch-intent':
       return agentSwitchIntents().get(String(args[0] ?? sessionId)) ?? null;
-    case 'maker:set-model':
-      return setSessionModel(String(args[0] ?? sessionId), String(args[1] ?? ''), args[2]);
+    case 'maker:set-model': {
+      const id = String(args[0] ?? sessionId);
+      const model = String(args[1] ?? '');
+      const effort = args[4]?.effort;
+      if (byokFixture) checkBoundByokFixtureSelection(controllerId, { model, providerId: getSession(id)?.providerId, effort });
+      return setSessionModel(id, model, args[2], byokFixture ? effort : undefined);
+    }
     case 'maker:set-effort':
       return patchAndBroadcast(String(args[0] ?? sessionId), { effort: String(args[1] ?? '') });
     case 'maker:set-permission-mode':
@@ -1303,6 +1375,7 @@ function createMockWorktreeState(mockState) {
     branches: [...MOCK_WORKTREE_BRANCHES],
     currentBranch: MOCK_WORKTREE_BRANCHES[0],
     enabled: false,
+    onDemand: false,
     nameSequence: 0,
     branchPreferenceRevision: new Map(),
     branchPreferences: new Map(),
@@ -1336,6 +1409,7 @@ function applyMockWorktreePreference(raw) {
     throw mockIpcError('INVALID_PARAMS', 'worktreeEnabled must be boolean');
   }
   mockWorktree.enabled = pref.worktreeEnabled;
+  mockWorktree.onDemand = pref.worktreeEnabled && pref.worktreeMode === 'on-demand';
   return undefined;
 }
 
@@ -1402,6 +1476,8 @@ function detectMockWorktreeCwd(raw) {
     isInsideWorktree: path.normalize(cwd).includes(`${path.sep}.cindy-worktrees${path.sep}`),
     gitInstalled: true,
     currentBranch: mockWorktree.currentBranch,
+    supportsOnDemand: true,
+    recommendOnDemand: true,
     repoRoot,
     supportsRecoveryKeyDiscard: true,
   };
@@ -1506,11 +1582,33 @@ function discardMockPrecreatedWorktree(raw) {
   return { discarded: true, branchDeleted: true };
 }
 
+function byokFixturePromptError(scenario) {
+  if (scenario === 'acp-action-required') {
+    return {
+      reason: 'acp-action-required',
+      message: 'Link this workspace to your organization in the plugin settings.',
+      providerId: byokLoginRouteProviderId,
+      actionRequired: {
+        action: 'open-plugin-settings',
+        userMessages: { zh: '请在插件设置中关联此工作区所属的组织。' },
+      },
+    };
+  }
+  return {
+    reason: 'acp-auth-required', message: 'Fixture plugin diagnostic should be hidden', providerId: byokLoginRouteProviderId,
+  };
+}
+
 async function enqueueMessage(controllerId, id, queued) {
   applyPendingAgentSwitchIntent(id);
   const text = typeof queued?.text === 'string' ? queued.text : 'mobile message';
-  const userMessage = message(id, `mock-user-${Date.now()}`, 'user', text, 0);
-  const assistantMessage = message(id, `mock-assistant-${Date.now()}`, 'assistant', `Mock desktop received: ${text}`, 300);
+  const userMessageId = byokFixture && typeof queued?.clientId === 'string' ? queued.clientId : `mock-user-${Date.now()}`;
+  const userMessage = message(id, userMessageId, 'user', text, 0);
+  const loginRequired = byokFixture && getSession(id)?.providerId === byokLoginRouteProviderId;
+  const error = loginRequired ? byokFixturePromptError(scenario) : null;
+  const assistantMessage = error
+    ? message(id, `mock-error-${Date.now()}`, 'error', JSON.stringify(error), 300)
+    : message(id, `mock-assistant-${Date.now()}`, 'assistant', `Mock desktop received: ${text}`, 300);
   state.messages.set(id, [...(state.messages.get(id) ?? []), userMessage, assistantMessage]);
   patchAndBroadcast(id, { userSendAt: userMessage.createdAt, updatedAt: assistantMessage.createdAt });
   const projection = updateProjection(id, { pendingQueue: [], queuePaused: false, queueAbortPending: false });
@@ -1537,6 +1635,7 @@ function createSession(opts = {}) {
     workingDir,
     worktreePath: claimedWorktree?.meta.path ?? null,
     workspaceKind: opts?.workspaceKind === 'dialogue' ? 'dialogue' : 'project',
+    ...(byokFixture ? { agentKind: opts.agentKind ?? 'claude-code', providerId: opts.providerId ?? null } : {}),
     model: typeof opts?.model === 'string' ? opts.model : state.sessions[0].model,
     effort: typeof opts?.effort === 'string' ? opts.effort : state.sessions[0].effort,
     permissionMode: typeof opts?.permissionMode === 'string' ? opts.permissionMode : state.sessions[0].permissionMode,
@@ -1642,6 +1741,30 @@ function agentCapabilities(agentKind) {
   };
 }
 
+function supportsBoundByok(controllerId) {
+  return controllerCapabilities.get(controllerId)?.has(byokCapability) === true;
+}
+
+function boundByokFixtureRoutes() {
+  return [
+    ['fixture-plugin-only', 'Fixture Plugin Only', byokRouteProviderId, 'Fixture Droid'],
+    ['fixture-mixed', 'Fixture Mixed', byokRouteProviderId, 'Fixture Droid'],
+    ['fixture-login', 'Fixture Login', byokLoginRouteProviderId, 'Fixture Login Engine'],
+  ].map(([modelId, modelName, routeProviderId, engineName]) => ({
+    providerId: byokProviderId, modelId, modelName, routeProviderId, engineName,
+    efforts: ['low', 'high', 'max'], defaultEffort: 'high',
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask', pluginOwnLogin: true,
+  }));
+}
+
+function checkBoundByokFixtureSelection(controllerId, { providerId, model, effort, agentDeviceId }) {
+  if (providerId !== byokRouteProviderId && providerId !== byokLoginRouteProviderId) return;
+  const row = boundByokFixtureRoutes().find(candidate => candidate.routeProviderId === providerId && candidate.modelId === model);
+  if (!supportsBoundByok(controllerId) || byokRevoked || !row || agentDeviceId || (effort && !row.efforts.includes(effort))) {
+    throw mockIpcError('MODEL_SELECTION_UNAVAILABLE', 'Fixture selection unavailable');
+  }
+}
+
 function mockProviders() {
   return {
     providers: [
@@ -1705,7 +1828,12 @@ function agentSwitchIntents() {
 function registerAgentSwitchIntent(id, targetAgentKind, model, providerId, effort, fastMode) {
   const current = getSession(id);
   if (!current) throw new Error(`session ${id} not found`);
-  const currentAgentKind = current.agentKind === 'codex' ? 'codex' : 'claude-code';
+  const currentAgentKind = current.agentKind === 'acp' ? 'acp' : current.agentKind === 'codex' ? 'codex' : 'claude-code';
+  if (byokFixture && targetAgentKind === 'acp' && (providerId === byokRouteProviderId || providerId === byokLoginRouteProviderId)) {
+    patchAndBroadcast(id, { agentKind: 'acp', providerId, model, effort, fastMode: false, agentSwitchIntent: null,
+      pluginEngineSwitchIntent: null });
+    return { switched: true, agentKind: 'acp', model, engineReady: true };
+  }
   if (targetAgentKind !== 'claude-code' && targetAgentKind !== 'codex') {
     throw new Error('targetAgentKind must be claude-code | codex');
   }
@@ -1727,11 +1855,12 @@ function registerAgentSwitchIntent(id, targetAgentKind, model, providerId, effor
   return { switched: false, agentKind: targetAgentKind, model, engineReady: true, deferred: true };
 }
 
-function setSessionModel(id, model, providerId) {
+function setSessionModel(id, model, providerId, effort) {
   agentSwitchIntents().delete(id);
   return patchAndBroadcast(id, {
     model,
     ...(typeof providerId === 'string' ? { providerId } : {}),
+    ...(typeof effort === 'string' ? { effort } : {}),
     agentSwitchIntent: null,
   });
 }

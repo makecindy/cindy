@@ -230,6 +230,22 @@ const GENERATED_DEFAULTS = {
     "light": "#7C5CFF",
     "dark": "#A993FF"
   },
+  "companion-black-cat-body": {
+    "light": "#111114",
+    "dark": "#1d1e23"
+  },
+  "companion-black-cat-collar": {
+    "light": "#f4132d",
+    "dark": "#f4132d"
+  },
+  "companion-black-cat-eyes": {
+    "light": "#ffffff",
+    "dark": "#ffffff"
+  },
+  "companion-black-cat-outline": {
+    "light": "#ebe1d4",
+    "dark": "#ebe1d4"
+  },
   "usage-heatmap-high": {
     "light": "var(--process-agent-task-icon)",
     "dark": "var(--process-agent-task-icon)"
@@ -845,6 +861,18 @@ const GENERATED_DEFAULTS = {
   "bot-unread-fg": {
     "light": "#FFFFFF",
     "dark": "#FFFFFF"
+  },
+  "bot-group-mention-self-bg": {
+    "light": "#3463B1",
+    "dark": "#3463B1"
+  },
+  "bot-group-mention-self-fg": {
+    "light": "#FFFFFF",
+    "dark": "#FFFFFF"
+  },
+  "bot-group-mention-all-fg": {
+    "light": "#1D4ED8",
+    "dark": "#93C5FD"
   },
   "chat-input-chip-bg": {
     "light": "var(--surface-chip)",
@@ -2692,6 +2720,9 @@ registerColor('bot-avatar-pink-bg', GENERATED_DEFAULTS["bot-avatar-pink-bg"], 'B
 registerColor('bot-avatar-graphite-bg', GENERATED_DEFAULTS["bot-avatar-graphite-bg"], 'Bot 头像底色 — graphite 中性档(旧 graphite 数据映射到这里)');
 registerColor('bot-unread-bg', GENERATED_DEFAULTS["bot-unread-bg"], '伙伴列表未读徽标底色 — IM 未读语义(登记例外,theme-invariant;× bot-unread-fg = 4.53:1)');
 registerColor('bot-unread-fg', GENERATED_DEFAULTS["bot-unread-fg"], '伙伴列表未读徽标前景 — 恒白(不能借 accent-pure-cta-fg:那个会在 Dark 翻成黑)');
+registerColor('bot-group-mention-self-bg', GENERATED_DEFAULTS["bot-group-mention-self-bg"], '伙伴群正文个人提及底色');
+registerColor('bot-group-mention-self-fg', GENERATED_DEFAULTS["bot-group-mention-self-fg"], '伙伴群正文个人提及文字');
+registerColor('bot-group-mention-all-fg', GENERATED_DEFAULTS["bot-group-mention-all-fg"], '伙伴群正文全员提及文字');
 registerColor('chat-input-chip-bg', GENERATED_DEFAULTS["chat-input-chip-bg"], 'Light Gray — docs/design-rules/cindy-design-system.md Chip');
 registerColor('chat-input-chip-border', GENERATED_DEFAULTS["chat-input-chip-border"], 'Board — 1px outline');
 registerColor('chat-input-chip-text', GENERATED_DEFAULTS["chat-input-chip-text"], 'Near Black');
@@ -3229,3 +3260,8 @@ registerColor('plugin-identity-team-bg', GENERATED_DEFAULTS["plugin-identity-tea
 registerColor('plugin-identity-custom-text', GENERATED_DEFAULTS["plugin-identity-custom-text"], 'Plugin provenance identity; owner-approved 2026-11-09');
 registerColor('plugin-identity-custom-bg', GENERATED_DEFAULTS["plugin-identity-custom-bg"], 'Plugin provenance identity; owner-approved 2026-11-09');
 registerColor('remote-agent-net-accent', GENERATED_DEFAULTS["remote-agent-net-accent"], '远程连接拓扑：Agent-Net 协议标识(图标与文字); owner-approved 2026-11-13');
+
+registerColor('companion-black-cat-body', GENERATED_DEFAULTS["companion-black-cat-body"], 'Black cat avatar illustration: body and paws');
+registerColor('companion-black-cat-collar', GENERATED_DEFAULTS["companion-black-cat-collar"], 'Black cat avatar illustration: collar');
+registerColor('companion-black-cat-eyes', GENERATED_DEFAULTS["companion-black-cat-eyes"], 'Black cat avatar illustration: eyes');
+registerColor('companion-black-cat-outline', GENERATED_DEFAULTS["companion-black-cat-outline"], 'Black cat avatar illustration: contrast outline');

@@ -6,7 +6,7 @@ import { CindyFileError } from '../../shared/cindyFile';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
 import { manageAppPreferences } from '../app-settings/preferences';
 import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant';
-import { inspectCindyFile } from '../cindy-files/reader';
+import { inspectCindyFile } from '../cindy-files/cindyFilesCore';
 import { getLocalThemesDir, loadLocalThemesSync } from './loader';
 import { installThemePackage } from './packages';
 import { broadcastLocalThemes } from './register';

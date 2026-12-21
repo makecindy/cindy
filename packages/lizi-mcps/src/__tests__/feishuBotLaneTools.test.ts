@@ -53,11 +53,12 @@ function scopeOf(im: FeishuBotLaneTransport, overrides: Partial<FeishuBotLaneSco
   };
 }
 
-async function harness(getLaneScope?: () => FeishuBotLaneScope | null, getReplyFileScope?: () => { sendFile(path: string, name?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }> } | null) {
+async function harness(getLaneScope?: () => FeishuBotLaneScope | null, getReplyFileScope?: () => { sendFile(path: string, name?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }> } | null, hasScheduledCardDelivery?: () => boolean) {
   const server = createFeishuBotMcpServer({
     getChatId: () => 'oc_here',
     sendFile: vi.fn(async () => ({ ok: true })),
     sendMessage: vi.fn(async () => ({ ok: true, messageId: 'om_x' })),
+    hasScheduledCardDelivery,
     ...(getLaneScope ? { getLaneScope } : {}),
     ...(getReplyFileScope ? { getReplyFileScope } : {}),
   });
@@ -75,6 +76,22 @@ async function harness(getLaneScope?: () => FeishuBotLaneScope | null, getReplyF
 }
 
 describe('cindy_feishu_bot 轮次内直通工具', () => {
+  it('directs only call_api to interactive_card while scheduled delivery is registered', async () => {
+    let registered = true;
+    const h = await harness(() => null, undefined, () => registered);
+    const args = { method: 'GET', path: '/open-apis/im/v1/messages' };
+    try {
+      const hint = (await h.call('call_api', args)).payload;
+      expect(hint).toMatchObject({
+        errorCode: 'NO_ACTIVE_FEISHU_SCOPE',
+        error: expect.stringContaining('如需在本次定时计划里发交互卡片，请用 interactive_card（op=create）；发文字直接写在回复里。'),
+      });
+      const ordinary = (await h.call('send_text', { text: 'hello' })).payload;
+      expect(ordinary.error).not.toContain('interactive_card');
+      registered = false;
+      expect((await h.call('call_api', args)).payload).toEqual(ordinary);
+    } finally { await h.close(); }
+  });
   it('background reply sends only files and requires a confirmed receipt', async () => {
     const sendFile = vi.fn(async (): Promise<{ ok: boolean; messageId?: string }> => ({ ok: true, messageId: 'om_background' }));
     let active = true;
@@ -273,6 +290,23 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('lists Open API permission subjects without preselecting an ambiguous combination', async () => {
+    const refusal = Object.assign(new FakeFeishuApiError(99991672, 403, 'https://untrusted.example'), {
+      missingPermissions: ['im:message.group_msg', 'im:message:readonly'],
+      permissionApp: { service: 'lark', appId: 'cli_0123456789abcdef' },
+    });
+    const im = fakeTransport({ callApi: vi.fn().mockRejectedValue(refusal) });
+    const h = await harness(() => scopeOf(im));
+    try {
+      const api = await h.call('call_api', { method: 'GET', path: '/open-apis/im/v1/chats/oc_here' });
+      expect(api.payload).toMatchObject({ code: 99991672, errorCode: 'FEISHU_API_ERROR' });
+      expect(api.payload.msg).toContain('[权限管理](https://open.larksuite.com/app/cli_0123456789abcdef/auth)');
+      expect(api.payload.msg).toContain('im:message.group_msg、im:message:readonly');
+      expect(api.payload.msg).not.toContain('?q=');
+      expect(api.payload.msg).not.toContain('untrusted.example');
+    } finally { await h.close(); }
   });
 
   it('Open API 失败以业务码 + msg 回给模型; 其它异常不泄内部细节', async () => {

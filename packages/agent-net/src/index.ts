@@ -9,13 +9,15 @@ export {
   type DirectConnectBlocker, type NatMappingKind, type PeerRelayDiagnostics, type TransportDiagnostics,
   type PortMapController, type PortMappingEntry, type PortMapProtocol,
 } from './types.js';
-export type { TransportOptions, PeerChannel, RelayRoute, PathPreference, PeerPathMetrics, UdpRebindReason } from './types.js';
+export type { NetworkChangedOptions, TransportOptions, PeerChannel, RelayRoute, PathPreference, PeerPathMetrics, UdpRebindReason } from './types.js';
 export { SessionError, SessionPeer, newSessionRequestId, type SessionConfig, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionRequestOptions,
   type SessionResult } from './session/peer.js';
 export type { SessionLane } from './session/lanes.js';
 export { AgentNetSharingClient, AgentNetSharingError, type SharingClientOptions, type SharingRequestOptions } from './sharingClient.js';
 export { AgentNetSharingTransport, type SharingTransportScope, type SharingTransportOptions } from './sharingTransport.js';
 export { syncAgentNetSharingOrigins } from './sharingOrigins.js';
+export { createProviderShareMembershipReader, PROVIDER_SHARE_MEMBERSHIPS_PATH, type ProviderShareMembershipReader,
+  type ProviderShareMembershipReaderOptions } from './sharingMemberships.js';
 export { grantAgentNetSharingExecutor, revokeAgentNetSharingExecutor, checkAgentNetSharingExecutor, type SharingExecutorInput } from './sharingExecutors.js';
 export { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, buildAgentNetSharingInvitation, parseAgentNetSharingInvitation,
   type AgentNetSharingInvitation, type AgentNetSharingInvitationIntent } from './sharingInvitation.js';

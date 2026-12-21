@@ -2,14 +2,33 @@ import sharp from 'sharp';
 import { setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { parseGatewayMediaBillingHeader } from '../../usage/gatewayMediaBillingHeader.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { OwnDecisionModel } from '../ownModels.js';
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(), pricing: vi.fn(), billing: vi.fn(), refresh: vi.fn(),
   models: [{ id: 'example-decision', mode: 'evaluation', availability: 'available' }, { id: 'example-rerank', mode: 'rerank', availability: 'available' }],
   access: { disabledModels: {} as Record<string, boolean>, disabledProviders: {} as Record<string, boolean> },
   gateway: true, generation: 1, utility: vi.fn(),
-  own: [] as Array<{ id: string; provider_id: string; name: string; source: 'own'; subscription: boolean; agentKind: string }>,
+  own: [] as OwnDecisionModel[],
+  recordUsage: vi.fn(), useKey: vi.fn(), routeHeaders: vi.fn(), acquire: vi.fn(), oauth: vi.fn(),
+  remoteList: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  remoteCall: vi.fn(async () => ({ ok: true, model: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', source: 'remote', answers: { ask: { type: 'noul', noul: 0.8 } }, usage: null, estimated_cost: null })),
 }));
-vi.mock('../ownModels.js', () => ({ listOwnDecisionModels: () => mocks.own }));
+vi.mock('../ownModels.js', () => ({
+  listOwnDecisionModels: () => mocks.own,
+  readOwnDecisionRouteHeaders: mocks.routeHeaders,
+  resolveOwnDecisionModel: (id: string, provider?: string) => mocks.own.find(
+    item => item.id === id.replace(/^chatgpt\//, '') && (!provider || item.provider_id === provider),
+  ),
+}));
+vi.mock('../../usage/auxiliaryUsage.js', () => ({
+  withAuxiliaryUsage: (attribution: object, run: (record: typeof mocks.recordUsage) => unknown) => run(
+    vi.fn(tokens => mocks.recordUsage(attribution, tokens)),
+  ),
+}));
+vi.mock('../../maker-host/anthropic-responses-bridge-host.js', () => ({ getChatgptBridgeAuthForDispatch: mocks.oauth }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomProviderKey: mocks.useKey }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: mocks.acquire }));
+vi.mock('../remoteDecisions.js', () => ({ listRemoteDecisionModels: mocks.remoteList, callRemoteDecisions: mocks.remoteCall }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: mocks.utility }));
 vi.mock('../../maker-host/index.js', () => ({ getMaker: () => ({}) }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: mocks.gateway }) }));
@@ -35,6 +54,7 @@ import * as evaluationService from '../service.js';
 import { listEvaluationModels } from '../models.js';
 import { callEvaluate, installEvaluationRuntime } from '../runtime.js';
 import { EvaluationError } from '../errors.js';
+import { OPENAI_DECISION_EXECUTION, SIMULATED_DECISION_EXECUTION } from '../decisionModelExecution.js';
 const context = { assertCurrent: () => {}, readImage: vi.fn() };
 beforeEach(() => {
   setModelVisibilityMirror({});
@@ -44,8 +64,12 @@ beforeEach(() => {
   mocks.models[0].id = 'example-decision';
   mocks.models.forEach(model => { model.availability = 'available'; });
   mocks.own = []; mocks.utility.mockReset();
+  mocks.useKey.mockReset(); mocks.acquire.mockReset(); mocks.oauth.mockReset(); mocks.recordUsage.mockReset();
+  mocks.routeHeaders.mockReset();
+  mocks.remoteList.mockReset().mockResolvedValue([]);
+  mocks.remoteCall.mockReset().mockResolvedValue({ ok: true, model: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', source: 'remote', answers: { ask: { type: 'noul', noul: 0.8 } }, usage: null, estimated_cost: null });
 });
-const subscription = { id: 'example-chat', provider_id: 'example-subscription', name: 'Example Chat · Example Plan', source: 'own' as const, subscription: true, agentKind: 'codex' };
+const subscription: OwnDecisionModel = { id: 'example-chat', provider_id: 'example-subscription', name: 'Example Chat · Example Plan', source: 'own', subscription: true, agentKind: 'codex', ...SIMULATED_DECISION_EXECUTION };
 const replyWith = (text: string) => mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, opts: { validateResponse(text: string): boolean }) =>
   opts.validateResponse(text)
     ? { ok: true, text, providerId: subscription.provider_id, model: subscription.id, transport: 'codex-responses' }
@@ -65,6 +89,23 @@ describe('decisions with the user\'s own models', () => {
     ] });
     expect((listed.models as object[])[1]).not.toHaveProperty('agentKind');
     expect(await callEvaluate({ action: 'list_models', api: 'rerank' }, context)).toEqual({ ok: true, models: [{ id: 'example-rerank', provider_id: 'xd', name: 'example-rerank' }], guide: expect.any(Array) });
+  });
+  it('puts every native model before simulated models and publishes gateway capabilities', async () => {
+    mocks.models[0].id = 'typesafe/jev-1.14';
+    mocks.own = [subscription, native];
+    const remoteFields = { agent_device_id: 'test-device', source: 'remote' };
+    mocks.remoteList.mockResolvedValue([
+      { id: 'remote-sim', ...remoteFields, ...SIMULATED_DECISION_EXECUTION },
+      { id: 'remote-native', ...remoteFields, ...OPENAI_DECISION_EXECUTION },
+    ]);
+    expect(await callEvaluate({ action: 'list_models', api: 'decisions', include_remote: true }, context))
+      .toMatchObject({ models: [
+        { id: 'typesafe/jev-1.14', execution_mode: 'native', capabilities: { images: true, box: true } },
+        { id: 'gpt-6-luna', ...OPENAI_DECISION_EXECUTION },
+        { id: 'remote-native', ...OPENAI_DECISION_EXECUTION },
+        { id: subscription.id, ...SIMULATED_DECISION_EXECUTION },
+        { id: 'remote-sim', ...SIMULATED_DECISION_EXECUTION },
+      ] });
   });
   it('answers through the selected own route without touching Cindy AI billing', async () => {
     mocks.own = [subscription];
@@ -140,7 +181,173 @@ describe('decisions with the user\'s own models', () => {
       expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', retryable: false, outcomeKnown: false });
     }
   });
+  it('lists remote decision models only when include_remote is true and routes agent_device_id requests remotely', async () => {
+    const remoteEntry = {
+      id: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', device_name: 'XDMacS',
+      name: 'Remote Chat · OpenAI', source: 'remote', subscription: true, shared: false,
+    };
+    mocks.remoteList.mockResolvedValue([remoteEntry]);
+    const localOnly = await callEvaluate({ action: 'list_models', api: 'decisions' }, context);
+    expect(mocks.remoteList).not.toHaveBeenCalled();
+    expect(localOnly).toMatchObject({ ok: true, models: [{ id: 'example-decision', source: 'cindy' }] });
+    const withRemote = await callEvaluate({ action: 'list_models', api: 'decisions', include_remote: true }, context);
+    expect(mocks.remoteList).toHaveBeenCalledOnce();
+    expect(withRemote).toMatchObject({ ok: true, models: [{ id: 'example-decision', source: 'cindy' }, remoteEntry] });
+    const answered = await callEvaluate({
+      action: 'decisions', agent_device_id: 'dev-mac', provider_id: 'openai', model_id: 'remote-chat',
+      questions: { ask: questions.ask }, state: 'hello',
+    }, context);
+    expect(answered).toMatchObject({ ok: true, agent_device_id: 'dev-mac', source: 'remote', answers: { ask: { noul: 0.8 } } });
+    expect(mocks.remoteCall).toHaveBeenCalledOnce();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(await callEvaluate({ action: 'rerank', agent_device_id: 'dev-mac', query: 'q', documents: ['d'] }, context))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_INPUT', outcomeKnown: true });
+  });
 });
+
+const native: OwnDecisionModel = {
+  ...subscription, id: 'gpt-6-luna', provider_id: 'test-openai',
+  nativeAuth: 'subscription_pool', ...OPENAI_DECISION_EXECUTION,
+};
+const nativeRequest = {
+  action: 'decisions' as const, provider_id: native.provider_id, model_id: 'chatgpt/gpt-6-luna',
+  questions: { ask: { type: 'noul', instructions: 'Is it a request?' } }, state: 'Please send the report',
+};
+const nativeResponse = () => Response.json({
+  model: 'gpt-6-luna', answers: [{ name: 'q0', type: 'predicate', probability: 0.9 }],
+  usage: { input_tokens: 125, output_tokens: 0, input_tokens_details: { cached_tokens: 20, cache_write_tokens: 5 } },
+});
+
+it('dispatches native OAuth decisions using a lease and maps image, choice, score and real usage', async () => {
+  mocks.own = [native];
+  const lease = { account: {}, assertDispatchable: vi.fn(), running: vi.fn(), observeFailure: vi.fn(), release: vi.fn() };
+  mocks.acquire.mockResolvedValue(lease);
+  mocks.oauth.mockResolvedValue({ accessToken: 'fixture-oauth', canDispatch: () => true });
+  const photo = await sharp({ create: { width: 1600, height: 256, channels: 3, background: 'red' } }).png().toBuffer();
+  const readImage = vi.fn(async () => photo);
+  mocks.fetch.mockImplementation(async (_url, _init, beforeDispatch) => {
+    beforeDispatch();
+    return Response.json({
+      answers: [
+        { name: 'q2', type: 'score', score: 1.25, confidence: 0.97, probabilities: [
+          { value: 0, probability: 0 }, { value: 1, probability: 0.75 }, { value: 2, probability: 0.25 },
+        ] },
+        { name: 'q0', type: 'predicate', probability: 0.92 },
+        { name: 'q1', type: 'choice', choice: 'task', confidence: 0.7, probabilities: [
+          { value: 'task', probability: 0.85 }, { value: 'chat', probability: 0.15 },
+        ] },
+      ],
+      usage: { input_tokens: 125, output_tokens: 0, input_tokens_details: { cached_tokens: 20, cache_write_tokens: 5 } },
+    });
+  });
+  const result = await callEvaluate({
+    ...nativeRequest,
+    questions: {
+      ask: { type: 'noul', instructions: 'Request?', criteria: { true: 'asks for action', false: 'just chat' } },
+      kind: { type: 'choice', instructions: 'Choose', criteria: { task: 'Work', chat: 'Conversation' } },
+      severity: { type: 'score', instructions: 'Severity?', criteria: ['low', 'normal', 'high'] },
+    },
+    state: [{ type: 'text', text: 'Review the image' }, { type: 'image_url', image_url: { url: '/photo.png' } }],
+  }, { ...context, sessionId: 'test-task', readImage });
+  expect(result).toEqual({
+    ok: true, model: 'gpt-6-luna', provider_id: native.provider_id, source: 'own', estimated_cost: null,
+    usage: { input_tokens: 125, output_tokens: 0, cached_tokens: 20, cache_write_tokens: 5 },
+    answers: {
+      ask: { type: 'noul', noul: 0.92 },
+      kind: { type: 'choice', choice: 'task', confidence: 0.7, probabilities: { task: 0.85, chat: 0.15 } },
+      severity: { type: 'score', score: 1.25, confidence: 0.97, probabilities: { 0: 0, 1: 0.75, 2: 0.25 }, legend: { 0: 'low', 1: 'normal', 2: 'high' } },
+    },
+  });
+  expect(mocks.oauth).toHaveBeenCalledExactlyOnceWith('openai', lease.account);
+  expect(lease.running).toHaveBeenCalledExactlyOnceWith(true);
+  expect(lease.release).toHaveBeenCalledOnce();
+  expect(readImage).toHaveBeenCalledExactlyOnceWith('/photo.png');
+  const [url, init] = mocks.fetch.mock.calls[0];
+  expect(url).toBe('https://api.openai.com/v1/decisions');
+  expect(init).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal), headers: { Authorization: 'Bearer fixture-oauth' } });
+  const request = JSON.parse(init.body);
+  expect(request).toEqual({
+    model: 'gpt-6-luna',
+    input: [{ role: 'user', content: [
+      { type: 'input_text', text: 'Review the image' },
+      { type: 'input_image', image_url: expect.stringMatching(/^data:image\/jpeg;base64,/) },
+    ] }],
+    questions: [
+      { type: 'predicate', name: 'q0', instructions: 'Request?\nThe condition is true when: asks for action\nThe condition is false when: just chat' },
+      { type: 'choice', name: 'q1', instructions: 'Choose', choices: [{ value: 'task', description: 'Work' }, { value: 'chat', description: 'Conversation' }] },
+      { type: 'score', name: 'q2', instructions: 'Severity?', levels: [{ label: '0', description: 'low' }, { label: '1', description: 'normal' }, { label: '2', description: 'high' }] },
+    ],
+  });
+  const sentImage = Buffer.from(request.input[0].content[1].image_url.split(',')[1], 'base64');
+  expect((await sharp(sentImage).metadata()).width).toBe(1568);
+  expect(mocks.recordUsage).toHaveBeenCalledExactlyOnceWith(
+    { source: 'decisions', sessionId: 'test-task', providerId: native.provider_id, model: native.id, transport: 'openai-decisions' },
+    { inputTokens: 100, outputTokens: 0, cacheReadTokens: 20, cacheCreateTokens: 5 },
+  );
+  expect(mocks.utility).not.toHaveBeenCalled();
+});
+
+it('dispatches native decisions using the selected agent API key and rejects box before reading it', async () => {
+  mocks.own = [{ ...native, nativeAuth: 'api_key', agentKind: 'pi', subscription: false }];
+  mocks.useKey.mockReturnValue('fixture-api-key');
+  expect(await callEvaluate({ ...nativeRequest, questions: { box: { type: 'box', instructions: 'Find it' } } }, context))
+    .toMatchObject({ ok: false, errorCode: 'INVALID_INPUT', outcomeKnown: true, message: expect.stringContaining('Cindy AI') });
+  expect(mocks.useKey).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  mocks.fetch.mockImplementation(async (_url, _init, beforeDispatch) => { beforeDispatch(); return nativeResponse(); });
+  expect(await callEvaluate(nativeRequest, context)).toMatchObject({ ok: true, answers: { ask: { noul: 0.9 } } });
+  expect(mocks.useKey).toHaveBeenNthCalledWith(1, native.provider_id, 'pi');
+  expect(mocks.useKey).toHaveBeenNthCalledWith(2, native.provider_id, 'pi');
+  expect(mocks.acquire).not.toHaveBeenCalled();
+});
+
+it.each(['stable', 'changed', 'stored key'])('uses the official connection authorization and billing headers (%s)', async variant => {
+  mocks.own = [{ ...native, nativeAuth: 'api_key' }];
+  const configured = {
+    authorization: 'Bearer legacy-fixture', 'OPENAI-PROJECT': 'fixture-project',
+    'openai-organization': 'fixture-org', host: 'ignored.invalid',
+  };
+  mocks.routeHeaders.mockReturnValue(configured);
+  if (variant === 'stored key') mocks.useKey.mockReturnValue('stored-fixture');
+  mocks.fetch.mockImplementation(async (_url, init, beforeDispatch) => {
+    expect(init.headers).toEqual({
+      Authorization: variant === 'stored key' ? 'Bearer stored-fixture' : 'Bearer legacy-fixture',
+      'OpenAI-Project': 'fixture-project', 'OpenAI-Organization': 'fixture-org', 'Content-Type': 'application/json',
+    });
+    if (variant === 'changed') mocks.routeHeaders.mockReturnValue({ ...configured, 'OPENAI-PROJECT': 'other-project' });
+    beforeDispatch();
+    return nativeResponse();
+  });
+  const result = await callEvaluate(nativeRequest, context);
+  expect(result).toMatchObject(variant === 'changed'
+    ? { ok: false, errorCode: 'CONNECTION_UNAVAILABLE', outcomeKnown: true }
+    : { ok: true });
+});
+
+it.each(['revoked credential', 'provider changed', 'failure before send', 'failure after send', 'HTTP 503'])(
+  'preserves native submission outcome when %s', async failure => {
+    mocks.own = [native];
+    const lease = { account: {}, assertDispatchable: vi.fn(), running: vi.fn(), observeFailure: vi.fn(), release: vi.fn() };
+    mocks.acquire.mockResolvedValue(lease);
+    mocks.oauth.mockResolvedValue({ accessToken: 'fixture-oauth', canDispatch: () => failure !== 'revoked credential' });
+    mocks.fetch.mockImplementation(async (_url, _init, beforeDispatch) => {
+      if (failure === 'failure before send') throw new Error('fixture-oauth');
+      if (failure === 'provider changed') mocks.own = [{ ...subscription, id: native.id, provider_id: native.provider_id }];
+      beforeDispatch();
+      if (failure === 'failure after send') throw new Error('fixture-oauth');
+      return Response.json({ error: { message: 'fixture-oauth' } }, { status: 503 });
+    });
+    const unknown = failure === 'failure after send' || failure === 'HTTP 503';
+    const result = await callEvaluate(nativeRequest, context);
+    expect(result).toMatchObject({
+      ok: false, outcomeKnown: !unknown, retryable: false,
+      errorCode: unknown ? 'SUBMISSION_OUTCOME_UNKNOWN' : failure === 'provider changed' ? 'MODEL_NOT_AUTHORIZED' : 'CONNECTION_UNAVAILABLE',
+    });
+    expect(JSON.stringify(result)).not.toContain('fixture-oauth');
+    expect(lease.release).toHaveBeenCalledOnce();
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  },
+);
 describe('evaluate', () => {
   it('lists local enabled models without any network call', async () => {
     expect(await callEvaluate({ action: 'list_models', api: 'rerank' }, context)).toEqual({ ok: true, models: [{ id: 'example-rerank', provider_id: 'xd', name: 'example-rerank' }], guide: expect.any(Array) });

@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => createElement("span", { "data-testid": "loading" }),
   View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   Pressable: ({ children, onPress }: { children?: ReactNode; onPress: () => void }) =>
     createElement("button", { onClick: onPress }, children),
@@ -40,8 +41,12 @@ vi.mock("react-native-webview", () => ({
     return createElement("div", { "data-testid": "drawio" });
   },
 }));
-vi.mock("@/session/documentPreviewAssets.generated", () => ({
-  get MOBILE_DRAWIO_JS() {
+vi.mock("@/session/webviewRuntimeAssets", () => ({
+  getCachedDrawioRuntime: () => {
+    state.readDrawio();
+    return "var GraphViewer = { createViewerForElement: function(el) { el.textContent = JSON.parse(el.getAttribute('data-mxgraph')).xml; } };";
+  },
+  loadDrawioRuntime: async () => {
     state.readDrawio();
     return "var GraphViewer = { createViewerForElement: function(el) { el.textContent = JSON.parse(el.getAttribute('data-mxgraph')).xml; } };";
   },
@@ -119,6 +124,18 @@ describe("DiagramDocumentPreview", () => {
     expect(host.querySelector("pre")?.textContent).toBe(next);
     expect(host.querySelector('[data-testid="drawio"]')).toBeNull();
     expect(state.readDrawio).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("disposes draw.io until retry and ignores stale errors (didCrash=%s)", didCrash => {
+    render("flow.drawio", "<mxGraphModel />");
+    const first = state.webview.mock.lastCall![0];
+    const node = host.querySelector('[data-testid="drawio"]');
+    act(() => first.onRenderProcessGone({ nativeEvent: { didCrash } }));
+    expect(host.querySelector('[data-testid="drawio"]')).toBeNull();
+    act(() => host.querySelector("button")!.click());
+    act(() => { first.onError(); first.onRenderProcessGone(); });
+    expect(host.querySelector('[data-testid="drawio"]')).not.toBe(node);
+    expect(host.querySelector('[data-testid="drawio"]')).not.toBeNull();
   });
 
   it("retains draw.io failure/retry and rejects external navigation", () => {

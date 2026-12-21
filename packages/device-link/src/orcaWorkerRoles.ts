@@ -1,3 +1,11 @@
+export const ORCA_MEMBER_WRITE_V1 = 'orca-member-write-v1';
+export const ORCA_MEMBER_DAEMON_ROUTE = 'orca-member-daemon-route';
+export function supportsOrcaMemberWrites(capabilities?: readonly string[]) {
+  return Array.isArray(capabilities) && capabilities.some(cap => cap === ORCA_MEMBER_WRITE_V1 || cap === ORCA_MEMBER_DAEMON_ROUTE);
+}
+export function isOrcaMemberWrite(channel: string) {
+  return channel === 'maker:mark-orca-role' || channel === 'maker:worker:switch-focus' || channel === 'maker:worker:update';
+}
 export const ORCA_WORKER_ROLES_GET = "maker:worker-roles:get";
 export const ORCA_WORKER_ROLES_APPLY = "maker:worker-roles:apply";
 export const ORCA_WORKER_PERMISSION_PREFERENCE = "maker:worker-permission-preference";
@@ -42,6 +50,7 @@ export interface OrcaWorkerRoleModel {
   fast: boolean | "ultrafast";
   providerId: string | null;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }
 
 export interface OrcaWorkerRolePluginEngine {
@@ -50,6 +59,7 @@ export interface OrcaWorkerRolePluginEngine {
   effort?: string;
   agentDeviceId: string | null;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }
 
 export interface OrcaWorkerRoleEntry {
@@ -59,6 +69,7 @@ export interface OrcaWorkerRoleEntry {
   model?: OrcaWorkerRoleModel;
   pluginEngine?: OrcaWorkerRolePluginEngine;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }
 
 export type OrcaWorkerRoleAgent = OrcaWorkerRoleModel["agent"];
@@ -77,6 +88,7 @@ export interface OrcaWorkerDefaults {
   model?: OrcaWorkerRoleModel;
   pluginEngine?: OrcaWorkerRolePluginEngine;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }
 
 export interface OrcaWorkerRoles {
@@ -90,6 +102,7 @@ export interface OrcaWorkerChoice {
   route?: OrcaWorkerRoleModel | null;
   pluginEngine?: OrcaWorkerRolePluginEngine | null;
   modelGroup?: string | null;
+  routeTaskEffort?: string | null;
 }
 
 export type OrcaWorkerRolesMutation =
@@ -135,6 +148,12 @@ function parseAgentModel(value: unknown): OrcaWorkerAgentModel {
   };
 }
 
+function routeTaskEffortFields(raw: Record<string, unknown>): { routeTaskEffort?: string | null } {
+  const effort = raw.routeTaskEffort;
+  return typeof raw.modelGroup === "string" && (effort === null || typeof effort === "string" && effort.length <= 32)
+    ? { routeTaskEffort: effort } : {};
+}
+
 function parseModel(value: unknown): OrcaWorkerRoleModel {
   const raw = record(value);
   return {
@@ -142,6 +161,7 @@ function parseModel(value: unknown): OrcaWorkerRoleModel {
     agentDeviceId: raw.agentDeviceId === null ? null : id(raw.agentDeviceId),
     ...parseAgentModel(raw),
     ...(raw.modelGroup === undefined || raw.modelGroup === null ? {} : { modelGroup: id(raw.modelGroup) }),
+    ...routeTaskEffortFields(raw),
   };
 }
 
@@ -156,6 +176,7 @@ function parsePluginEngine(value: unknown): OrcaWorkerRolePluginEngine {
     agentDeviceId: raw.agentDeviceId === null ? null : id(raw.agentDeviceId),
     ...(effort ? { effort } : {}),
     ...(raw.modelGroup === undefined || raw.modelGroup === null ? {} : { modelGroup: id(raw.modelGroup) }),
+    ...routeTaskEffortFields(raw),
   };
 }
 
@@ -192,6 +213,7 @@ function parseDefaults(value: unknown): OrcaWorkerDefaults {
     ...(model ? { model } : {}),
     ...(pluginEngine ? { pluginEngine } : {}),
     ...(modelGroup ? { modelGroup } : {}),
+    ...routeTaskEffortFields(raw),
   };
 }
 
@@ -215,6 +237,7 @@ function parseChoice(value: unknown): OrcaWorkerChoice {
     ...(route === undefined ? {} : { route }),
     ...(pluginEngine === undefined ? {} : { pluginEngine }),
     ...(modelGroup === undefined ? {} : { modelGroup }),
+    ...routeTaskEffortFields(raw),
   };
 }
 
@@ -243,6 +266,7 @@ function parseEntry(value: unknown): OrcaWorkerRoleEntry {
     ...(model ? { model } : {}),
     ...(pluginEngine ? { pluginEngine } : {}),
     ...(modelGroup ? { modelGroup } : {}),
+    ...routeTaskEffortFields(raw),
   };
 }
 

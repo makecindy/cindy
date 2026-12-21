@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
+import { MemoryRouter, useLocation, useSearchParams } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ImBotSection } from '../ImBotSection';
@@ -8,7 +9,15 @@ import { SettingsEscapeHarness } from './SettingsEscapeHarness';
 import { SettingsSearchNavigationContext } from '../SettingsSearchNavigation';
 import imBotSearch from '../ImBotSection.settings-search';
 
-const authState = vi.hoisted(() => ({ mode: 'cloud' as 'signed-out' | 'local' | 'cloud' }));
+const authState = vi.hoisted(() => ({
+  mode: 'cloud' as 'signed-out' | 'local' | 'cloud',
+  dataOwnerId: 'owner-1' as string | null,
+  isInitializing: false,
+  ownerBoundaryPending: false,
+}));
+const officialFeishuVisible = vi.hoisted(() => ({ value: true }));
+const officialWecomVisible = vi.hoisted(() => ({ value: false }));
+const officialDingtalkVisible = vi.hoisted(() => ({ value: false }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
@@ -23,7 +32,13 @@ const registrationBegin = vi.hoisted(() =>
 );
 
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ mode: authState.mode, dataOwnerId: 'owner-1', user: null }),
+  useAuth: () => ({
+    mode: authState.mode,
+    dataOwnerId: authState.dataOwnerId,
+    isInitializing: authState.isInitializing,
+    ownerBoundaryPending: authState.ownerBoundaryPending,
+    user: null,
+  }),
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -42,7 +57,10 @@ vi.mock('../HookConnectionsSection', () => ({
     officialShows.push(show);
     useEffect(() => {
       const visible = { visible: true, enabled: false, linked: false, tone: 'attention', label: 'off' };
-      onSummary?.({ slack: visible, telegram: visible, feishu: visible, discord: visible, x: visible });
+      const feishu = { ...visible, visible: officialFeishuVisible.value };
+      const wecom = { ...visible, visible: officialWecomVisible.value };
+      const dingtalk = { ...visible, visible: officialDingtalkVisible.value };
+      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, wecom, dingtalk, x: visible });
     }, [onSummary]);
     return show && show !== 'list' ? <div data-testid={`official-${show}`} /> : null;
   },
@@ -108,6 +126,12 @@ describe('ImBotSection', () => {
       },
     });
     authState.mode = 'cloud';
+    authState.dataOwnerId = 'owner-1';
+    authState.isInitializing = false;
+    authState.ownerBoundaryPending = false;
+    officialFeishuVisible.value = true;
+    officialWecomVisible.value = false;
+    officialDingtalkVisible.value = false;
     officialShows.length = 0;
     telegramState.configured = true;
     wechatState.configured = false;
@@ -214,6 +238,58 @@ describe('ImBotSection', () => {
     expect(screen.getByTestId('official-projects')).toBeTruthy();
   });
 
+  it('keeps the WeCom page to the personal bot while the organization bot endpoint is not published', () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wecom"]')!);
+
+    expect(screen.queryByText('settings.imBot.ways.official')).toBeNull();
+    expect(screen.getByText('settings.imBot.ways.personalSetupTitle')).toBeTruthy();
+    expect(screen.queryByTestId('official-wecom')).toBeNull();
+  });
+
+  it('offers the official WeCom (organization) bot beside the personal bot once published', () => {
+    officialWecomVisible.value = true;
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wecom"]')!);
+
+    expect(screen.getByText('settings.imBot.ways.personalSetupTitle')).toBeTruthy();
+    fireEvent.click(screen.getByText('settings.imBot.ways.official'));
+    expect(screen.getByTestId('official-wecom')).toBeTruthy();
+    expect(officialShows).toContain('wecom');
+  });
+
+  it('keeps the DingTalk page to the personal bot while the organization bot endpoint is not published', () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="dingtalk"]')!);
+
+    expect(screen.queryByText('settings.imBot.ways.official')).toBeNull();
+    expect(screen.queryByTestId('official-dingtalk')).toBeNull();
+  });
+
+  it('offers the official DingTalk (organization) bot beside the personal bot once published', () => {
+    officialDingtalkVisible.value = true;
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="dingtalk"]')!);
+
+    fireEvent.click(screen.getByText('settings.imBot.ways.official'));
+    expect(screen.getByTestId('official-dingtalk')).toBeTruthy();
+    expect(officialShows).toContain('dingtalk');
+  });
+
+  it('opens the official DingTalk (organization) page from its search result', () => {
+    officialDingtalkVisible.value = true;
+    renderWithSearch('imBot.cindy.dingtalk');
+
+    expect(screen.getByTestId('official-dingtalk')).toBeTruthy();
+  });
+
+  it('opens the official WeCom (organization) page from its search result', () => {
+    officialWecomVisible.value = true;
+    renderWithSearch('imBot.cindy.wecom');
+
+    expect(screen.getByTestId('official-wecom')).toBeTruthy();
+  });
+
   it('opens the deeper page a search result points at', () => {
     renderWithSearch('imBot.discord.channels');
 
@@ -278,5 +354,146 @@ describe('ImBotSection', () => {
     expect(screen.getByAltText('settings.feishuBot.qr.qrAlt')).toBeTruthy();
     expect(screen.getByText('TEST-ONLY')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toBe('settings.feishuBot.qr.expiresIn');
+  });
+
+  it('opens the official Feishu bot page directly from the deep-link target and consumes the one-shot target', async () => {
+    const onConsumeTarget = vi.fn();
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" onConsumeTarget={onConsumeTarget} />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId('official-feishu')).toBeTruthy();
+    expect(onConsumeTarget).toHaveBeenCalledTimes(1);
+    fireEvent.click(backButton());
+    expect(screen.queryByTestId('official-feishu')).toBeNull();
+    expect(screen.getByText('settings.imBot.bots.emptyTitle')).toBeTruthy();
+  });
+
+  it('keeps a deep-link target until the account boundary is ready', async () => {
+    const onConsumeTarget = vi.fn();
+    authState.dataOwnerId = null;
+    authState.isInitializing = true;
+    const view = render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" onConsumeTarget={onConsumeTarget} />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+
+    expect(screen.getByTestId('official-feishu')).toBeTruthy();
+    expect(onConsumeTarget).not.toHaveBeenCalled();
+
+    authState.dataOwnerId = 'owner-1';
+    authState.isInitializing = false;
+    view.rerender(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" onConsumeTarget={onConsumeTarget} />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    await act(async () => {});
+
+    expect(screen.getByTestId('official-feishu')).toBeTruthy();
+    expect(onConsumeTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('consumes the one-shot deep-link target when the settings route first mounts', async () => {
+    function UrlProbe() {
+      const location = useLocation();
+      return <span data-testid="settings-url">{location.search}</span>;
+    }
+
+    function DeepLinkHost() {
+      const [searchParams, setSearchParams] = useSearchParams();
+      const consumeTarget = useCallback(() => {
+        const next = new URLSearchParams(searchParams);
+        next.delete('imApp');
+        next.delete('imGroup');
+        setSearchParams(next, { replace: true });
+      }, [searchParams, setSearchParams]);
+      const targetApp = searchParams.get('imApp') === 'feishu' ? 'feishu' as const : null;
+      const targetGroup = searchParams.get('imGroup') === 'cindy' ? 'cindy' as const : null;
+      return (
+        <>
+          <UrlProbe />
+          <ImBotSection targetGroup={targetGroup} targetApp={targetApp} onConsumeTarget={consumeTarget} />
+        </>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=im-bot&imGroup=cindy&imApp=feishu']}>
+        <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+          <DeepLinkHost />
+        </SettingsSearchNavigationContext.Provider>
+      </MemoryRouter>,
+    );
+    await act(async () => {});
+
+    expect(screen.getByTestId('official-feishu')).toBeTruthy();
+    expect(screen.getByTestId('settings-url').textContent).toBe('?tab=im-bot');
+  });
+
+  it('falls back to the Feishu platform page when official Feishu is unavailable for the deep-link target', async () => {
+    officialFeishuVisible.value = false;
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId('official-feishu')).toBeNull();
+    expect(screen.getByText('settings.imBot.bots.emptyTitle')).toBeTruthy();
+
+    authState.mode = 'local';
+    officialFeishuVisible.value = true;
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId('official-feishu')).toBeNull();
+  });
+
+  it('auto-opens the companion connection dialog in Settings when targeted by imConn, preserving Telegram groups and removal', async () => {
+    const remove = vi.fn(async () => ({ connections: [], archivedSessionIds: [] }));
+    const listGroups = vi.fn(async () => ({
+      connectionId: 'tg-1',
+      groups: [{ chatId: '-1001', chatName: 'Release Room', activation: 'mention' }],
+    }));
+    Object.assign(window, {
+      electronAPI: {
+        botImConnection: {
+          list: vi.fn(async () => ({
+            connections: [
+              {
+                id: 'tg-1',
+                botId: 'bot-1',
+                channel: 'telegram',
+                createdAt: 1,
+                botContextId: '111',
+                status: { kind: 'connected', appId: '111' },
+                identity: { username: 'mia_bot', ownerUserId: '42' },
+              },
+            ],
+          })),
+          listGroups,
+          setGroupActivation: vi.fn(async () => ({ connectionId: 'tg-1', groups: [] })),
+          remove,
+          onChanged: () => () => undefined,
+        },
+      },
+    });
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup={null} targetApp="telegram" targetConnectionId="tg-1" />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('@mia_bot');
+    expect(await screen.findByText('Release Room')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.channels.removeAria' })).toBeTruthy();
   });
 });

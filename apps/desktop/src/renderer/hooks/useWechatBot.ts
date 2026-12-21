@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 
@@ -15,7 +20,12 @@ const EMPTY_STATE: WechatBotState = {
 
 let cachedState: WechatBotState | null = null;
 let cachedChannelSettings: WechatChannelSettingsState | null = null;
-let cacheOwnerId = getDataOwnerGeneration().dataOwnerId;
+let cacheOwner = getDataOwnerGeneration();
+subscribeDataOwnerGeneration(() => {
+  cacheOwner = getDataOwnerGeneration();
+  cachedState = null;
+  cachedChannelSettings = null;
+});
 
 export interface UseWechatBotReturn {
   state: WechatBotState;
@@ -38,8 +48,8 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const { t } = useTranslation();
   const api = () => override ?? window.electronAPI.wechatBot;
   const [owner] = useState(getDataOwnerGeneration);
-  if (cacheOwnerId !== getDataOwnerGeneration().dataOwnerId) {
-    cacheOwnerId = getDataOwnerGeneration().dataOwnerId;
+  if (cacheOwner !== getDataOwnerGeneration()) {
+    cacheOwner = getDataOwnerGeneration();
     cachedState = null;
     cachedChannelSettings = null;
   }
@@ -217,7 +227,7 @@ export const __testing = {
   resetCache(): void {
     cachedState = null;
     cachedChannelSettings = null;
-    cacheOwnerId = getDataOwnerGeneration().dataOwnerId;
+    cacheOwner = getDataOwnerGeneration();
   },
   getCache(): {
     state: WechatBotState | null;

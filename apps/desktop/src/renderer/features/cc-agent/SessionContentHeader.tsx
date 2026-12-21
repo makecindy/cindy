@@ -18,6 +18,7 @@ import * as sessionService from '@/lib/sessionService';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import {
+  archivesWithoutWorktreeNotice,
   deleteWorktreeWarningKey,
   prefetchDirtyWorktreeForRemoval,
   resolveWorktreeRemovalPreflight,
@@ -40,7 +41,7 @@ import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { useRegisterContentHeader } from '../feature-context';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
-import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import {
   getSessionDisplayTitle,
   isEmptyDraftSession,
@@ -151,7 +152,7 @@ export function SessionContentHeader({
   );
   const session = routeSessionById.get(sessionProp.id) ?? sessionProp;
   const sharedGuest = isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
-  const { runningSessionIds } = useSessionRunningStatus(session.id);
+  const { runningSessionIds } = useSessionRunningStatus(session.id, { registerViewed: false });
   const { confirm: confirmDialog, confirmThree } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions();
@@ -429,8 +430,10 @@ export function SessionContentHeader({
     if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
       if (await blockedByAttachment()) return;
       const read = await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false });
-      if (read) {
+      if (read && await markCompletedTaskHandled(session.id, session)) {
         toast.info(t('shortcuts.toast.taskMarkedDone'));
+      } else {
+        toast.error(t('ccAgent.sidebar.inbox.completeFailed'));
       }
       return;
     }
@@ -449,9 +452,9 @@ export function SessionContentHeader({
         if (isAttached) return false;
         const preflight = await resolveWorktreeRemovalPreflight(session.id, session.deviceLinkDeviceId);
         if (!isCurrent()) return false;
-        return preflight === 'clean' && boundSchedules.length === 0
+        return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
           ? true
-          : confirmTaskArchive(preflight, boundSchedules);
+          : confirmTaskArchive(preflight, boundSchedules, { session });
       },
     });
   }, [

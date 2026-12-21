@@ -605,3 +605,63 @@ function rawMessage(
     ...patch,
   };
 }
+
+export const GROUP_MENTION_GEOMETRY_STAGES = 18;
+export const GROUP_MENTION_QA_IDS = ['qa-mention-room', 'qa-mention-single', 'qa-mention-geometry'] as const;
+export type GroupMentionQaId = typeof GROUP_MENTION_QA_IDS[number];
+
+export function groupMentionQaFixture(id: GroupMentionQaId, stage: number): {
+  group: import('./botGroupChat').BotGroupRemoteChatData;
+  mentions: import('./botGroupChat').ChatMaskMention[];
+} {
+  const at = Date.parse('2026-12-10T09:00:00Z');
+  const messages: import('./botGroupChat').BotGroupMessageView[] = [];
+  const mentions: import('./botGroupChat').ChatMaskMention[] = [];
+  const append = (messageId: string, author: 'Alex' | 'Nana' | 'Lin', text: string, mentioned = false) => {
+    const sequence = messages.length + 1;
+    const authorBotId = author === 'Alex' ? 'qa-self' : author === 'Nana' ? 'qa-nana' : 'qa-lin';
+    messages.push({
+      id: messageId, sequence, kind: 'message', authorKind: 'user', authorBotId,
+      authorName: author, isSelf: author === 'Alex', content: text, mentions: { all: false, botIds: mentioned ? ['qa-self'] : [] },
+      noticeCode: null, planId: null, files: [], attachments: [], createdAt: at + sequence * 1000,
+    });
+    if (mentioned) mentions.unshift({ messageId, sequence: String(sequence), authorName: author, text });
+  };
+  if (id === 'qa-mention-geometry') {
+    for (let index = 1; index <= GROUP_MENTION_GEOMETRY_STAGES; index++) {
+      const text = index === 10
+        ? Array.from({ length: 11 }, (_, line) => `超高原文 · 段落 ${line + 1}：${'这是合成消息，用来验证原文比可见区更高时不会来回移动。原有文字、头像和消息间距都应保持稳定。'.repeat(4)}`).join('\n\n')
+        : '这是一条固定位置的合成消息，用来核对定位前后原文与可见区边缘。';
+      append(`qa-geometry-${index}`, index % 3 === 1 ? 'Lin' : 'Nana', `@Alex 定位样例 ${index}：${text}`, true);
+    }
+    const selected = mentions.find(entry => entry.messageId === `qa-geometry-${stage}`);
+    mentions.splice(0, mentions.length, ...(selected ? [selected] : []));
+  } else if (id === 'qa-mention-single') {
+    append('qa-single-at', 'Nana', '@Alex 这条是群里的第一条与唯一一条消息。请确认周五的更新。', true);
+  } else {
+    append('qa-opening', 'Lin', '验收群 · 合成数据，不发送真实消息。');
+    append('qa-self-message', 'Alex', '我先整理本轮反馈。');
+    if (stage >= 1) append('qa-first-at', 'Nana', '@Alex 第一条：你正在输入时请继续，稍后再确认这条。', true);
+    if (stage >= 2) {
+      for (let index = 0; index < 32; index++) {
+        append(`qa-nana-filler-${index + 1}`, 'Nana', `说明 ${index + 1}：这条历史消息用来分隔两条提及。`);
+      }
+      append('qa-second-at', 'Nana', '@Alex 第二条：连续同作者的气泡，窄屏可以换行输入并保留草稿。', true);
+    }
+    if (stage >= 3) append('qa-third-at', 'Lin', '@Alex 新的提及：上一批已收起后，只提醒这一条。', true);
+  }
+  const group: import('./botGroupChat').BotGroupRemoteChatData = {
+    id, name: id === 'qa-mention-geometry' ? '边缘定位 · @ 验收合成群' : id === 'qa-mention-single' ? '单条 @ 验收 · 合成群' : '设计交流 · @ 验收合成群',
+    conversationKind: 'group', serverBacked: true, supportsPersonalMask: true, supportsPersonalMentionHistory: true,
+    selfActorId: 'qa-self', replyMode: 'mentioned', speakingMode: 'auto', organizerBotId: null,
+    projectDir: null, projectDirName: null, members: [
+      { botId: 'qa-self', actorId: 'qa-self', actorKind: 'human', name: 'Alex', avatar: '🙂', avatarColor: 'gray', isSelf: true, role: 'member', status: 'active' },
+      { botId: 'qa-nana', actorId: 'qa-nana', actorKind: 'human', name: 'Nana', avatar: '👩', avatarColor: 'violet', status: 'active', isSelf: false },
+      { botId: 'qa-lin', actorId: 'qa-lin', actorKind: 'human', name: 'Lin', avatar: '🧑', avatarColor: 'blue', status: 'active', isSelf: false },
+    ],
+    lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: at,
+    updatedAt: messages.at(-1)?.createdAt ?? at, messages, plans: [], hasMoreBefore: false,
+    round: { status: 'idle', speakers: [], canContinue: false, canStop: false },
+  };
+  return { group, mentions };
+}

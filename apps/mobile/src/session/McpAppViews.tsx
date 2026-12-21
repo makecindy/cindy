@@ -5,7 +5,7 @@ import { mcpAppFrameUrlAllowed } from '@cindy/maker-shared/mcp-apps';
 import { navigateRemoteSettings, parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { router } from 'expo-router';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useTheme } from '@/theme';
 import { NativeMcpAppHost, NativeMcpAppSlot, mcpAppSurfaceAvailable } from './NativeMcpAppSurface';
@@ -23,7 +23,7 @@ export const useMcpAppViews = () => useContext(Context);
 export { NativeMcpAppSlot, mcpAppSurfaceAvailable };
 
 export function McpAppViewsProvider({ children }: { children: ReactNode }) {
-  const { invoke, readDeviceList, getUserCloseEpoch, onUserClose } = useDeviceLink();
+  const { invoke, readDeviceList, getUserCloseEpoch, onUserClose, prepareViewPackageLink } = useDeviceLinkActions();
   const views = useRef(new Set<McpAppView>());
   const mounted = useRef(true);
   const [, refresh] = useState(0);
@@ -75,12 +75,12 @@ export function McpAppViewsProvider({ children }: { children: ReactNode }) {
         if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password)
           throw new Error('MCP_APP_INVALID_LINK');
         await Linking.openURL(parsed.href);
-      }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession);
+      }, getMobileAuthOwner().generation, placeholder, isPlugin, getUserCloseEpoch, onUserClose, isPageSession, prepareViewPackageLink);
     views.current.add(view);
     changed();
     void view.open(context, () => mounted.current && AppState.currentState !== 'background' && quotaVisible());
     return view;
-  }, [invoke, readDeviceList, changed, getUserCloseEpoch, onUserClose]);
+  }, [invoke, readDeviceList, changed, getUserCloseEpoch, onUserClose, prepareViewPackageLink]);
   useEffect(() => {
     mounted.current = true;
     const subscription = AppState.addEventListener('change', (state) => {

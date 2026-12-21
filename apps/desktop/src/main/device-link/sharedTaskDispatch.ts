@@ -66,6 +66,7 @@ const sessionReads = new Set([
   'local-db:sessions:get', 'local-db:messages:list', 'local-db:messages:view',
   'local-db:messages:view-intent', 'local-db:messages:work-details',
   'local-db:messages:around', 'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue', 'maker:input:get-projection',
   'maker:session-in-turn', 'maker:session-background-activity',
   'maker:session-background-tasks:list', 'maker:background-task:output-tail', 'maker:get-context-usage',
@@ -250,8 +251,10 @@ export function assertSharedTaskInvoke(
   if (channel === 'device-link:media:fetch') {
     const request = record(args[0]);
     if (args.length !== 1 || !request || typeof request.url !== 'string' ||
-          Object.keys(request).some((key) => !['url', 'skipCache', 'thumbnail', 'prepareOnly', 'metadataOnly'].includes(key)) ||
+          Object.keys(request).some((key) => !['url', 'skipCache', 'thumbnail', 'prepareOnly', 'metadataOnly', 'videoCompat', 'reusable'].includes(key)) ||
         (request.metadataOnly !== undefined && typeof request.metadataOnly !== 'boolean') ||
+        (request.videoCompat !== undefined && request.videoCompat !== 'mp4') ||
+        (request.reusable !== undefined && typeof request.reusable !== 'boolean') ||
         !capture.authorize('attachment.read')) deny();
     return;
   }

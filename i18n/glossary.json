@@ -344,12 +344,92 @@
             "text": "任務",
             "whenEn": "agent session"
           }
+        ],
+        "zh-Hant-x-lzh": [
+          {
+            "text": "差事",
+            "whenEn": "agent session"
+          }
+        ],
+        "zh-Hans-x-lzh": [
+          {
+            "text": "差事",
+            "whenEn": "agent session"
+          }
+        ],
+        "ja": [
+          {
+            "text": "タスク",
+            "whenEn": "agent session"
+          }
+        ],
+        "ko": [
+          {
+            "text": "작업",
+            "whenEn": "agent session"
+          }
+        ],
+        "es": [
+          {
+            "text": "Tarea",
+            "whenEn": "agent session"
+          },
+          {
+            "text": "tarea",
+            "whenEn": "agent session"
+          }
+        ],
+        "fr": [
+          {
+            "text": "Tâche",
+            "whenEn": "agent session"
+          },
+          {
+            "text": "tâche",
+            "whenEn": "agent session"
+          }
+        ],
+        "de": [
+          {
+            "text": "Aufgabe",
+            "whenEn": "agent session"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "Tarefa",
+            "whenEn": "agent session"
+          },
+          {
+            "text": "tarefa",
+            "whenEn": "agent session"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "Tarefa",
+            "whenEn": "agent session"
+          },
+          {
+            "text": "tarefa",
+            "whenEn": "agent session"
+          }
+        ],
+        "id": [
+          {
+            "text": "Tugas",
+            "whenEn": "agent session"
+          },
+          {
+            "text": "tugas",
+            "whenEn": "agent session"
+          }
         ]
       },
       "exempt": [
         "desktop:chat.userMessage.forkErrors.unsupportedHistory"
       ],
-      "note": "Agent / 引擎的**运行时**会话（SDK Query 的生命周期），不是 session 条目说的那个产品条目。中文必须叫「Agent 会话」而不是「任务」——两者的区别是用户会不会因此做一个多余的动作：记忆、MCP、内置工具、LSP、权限开关这类设置都在「下一个 Agent 会话」生效，而同一条任务里 /clear、rewind、重启都会开新的 Agent 会话，说「新建任务才生效」会让用户白开一条任务、还割裂上下文。forbidden 规则只覆盖英文源字面写了 agent session 的 key（精确、无误报）；英文只写 session 的那批（`The Codex session state` / `Session is inactive` / `in-flight sessions`）**机器判不出来**——英语本身不区分这两个意思，同一句里两个所指并存也是合法的（`The historical agent session ... so a new session can't be started`：前半指运行时、后半指条目，已登记 exempt）。所以这批只能靠人读英文源判断，判据与全部踩坑记录见 docs/product-rules/task-and-conversation-naming.md §6.0.2。session 条目的 exempt 里另有三类同样叫 session 的东西：登录/绑定校验会话、SSH 远程与传输会话、操作系统桌面会话，以及 mobile 的语音连接会话——它们各自稳定、极少改动，故未单独立条目。",
+      "note": "Agent / 引擎的**运行时**会话（SDK Query 的生命周期），不是 session 条目说的产品条目。2026-12 全非英语种将产品 Session 统一译为各自的任务词后，本条同步保护全部 12 个非英语种：英文源字面写 agent session 时必须保持 Agent 会话 / Agent セッション / Agent 세션 / Sesión de Agent / session Agent / Agent-Sitzung / Sessão do Agent / Sesi Agent，禁止译成任务词——否则用户会误以为必须新建任务才能生效（同一任务内 /clear、rewind、重启都会开启新的 Agent 会话）。同句前半指运行时、后半指产品条目的文案（如 forkErrors.unsupportedHistory）登记在 exempt。",
       "alsoAllowed": {
         "es": [
           {
@@ -453,7 +533,7 @@
     },
     {
       "id": "archive-task",
-      "status": "proposed",
+      "status": "decided",
       "en": "Archive",
       "translations": {
         "zh-CN": "归档",
@@ -466,11 +546,214 @@
         "de": "Archivieren",
         "pt-PT": "Arquivar",
         "pt-BR": "Arquivar",
-        "zh-Hant-x-lzh": "歸檔",
-        "zh-Hans-x-lzh": "归档"
+        "zh-Hant-x-lzh": "封存",
+        "zh-Hans-x-lzh": "封存"
       },
       "checkCase": false,
-      "note": "任务归档动作。灵动岛完成卡按钮沿用既有任务归档确认框的译法，避免同一操作链路混用存档／归档或封存／歸檔；不在此条目裁决或批量修改其它语境。"
+      "note": "任务归档动作（2026-12 裁决）：简中用「归档」，繁中统一用「歸檔」（不再混用「封存」）。",
+      "alsoAllowed": {
+        "es": [
+          {
+            "text": "archivar",
+            "when": "动词小写。"
+          },
+          {
+            "text": "archivada",
+            "when": "已归档（阴性）。"
+          },
+          {
+            "text": "archivadas",
+            "when": "已归档复数。"
+          },
+          {
+            "text": "archivado",
+            "when": "已归档（阳性）。"
+          },
+          {
+            "text": "Archivada",
+            "when": "已归档句首。"
+          },
+          {
+            "text": "Archivadas",
+            "when": "已归档复数句首。"
+          },
+          {
+            "text": "Archivado",
+            "when": "已归档句首。"
+          }
+        ],
+        "fr": [
+          {
+            "text": "archiver",
+            "when": "动词小写。"
+          },
+          {
+            "text": "archivée",
+            "when": "已归档（阴性）。"
+          },
+          {
+            "text": "archivées",
+            "when": "已归档复数。"
+          },
+          {
+            "text": "archivé",
+            "when": "已归档（阳性）。"
+          },
+          {
+            "text": "Archivée",
+            "when": "已归档句首。"
+          },
+          {
+            "text": "Archivées",
+            "when": "已归档复数句首。"
+          },
+          {
+            "text": "Archivé",
+            "when": "已归档句首。"
+          },
+          {
+            "text": "archive",
+            "when": "名词/变位小写。"
+          }
+        ],
+        "de": [
+          {
+            "text": "archivieren",
+            "when": "动词小写。"
+          },
+          {
+            "text": "archiviert",
+            "when": "过去分词。"
+          },
+          {
+            "text": "Archiviert",
+            "when": "已归档句首。"
+          },
+          {
+            "text": "archivierte",
+            "when": "定语形容词。"
+          },
+          {
+            "text": "Archivierte",
+            "when": "定语形容词句首。"
+          },
+          {
+            "text": "Archiv",
+            "when": "名词。"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "arquivar",
+            "when": "动词小写。"
+          },
+          {
+            "text": "arquivada",
+            "when": "已归档（阴性）。"
+          },
+          {
+            "text": "arquivadas",
+            "when": "已归档复数。"
+          },
+          {
+            "text": "arquivado",
+            "when": "已归档（阳性）。"
+          },
+          {
+            "text": "Arquivada",
+            "when": "已归档句首。"
+          },
+          {
+            "text": "Arquivadas",
+            "when": "已归档复数句首。"
+          },
+          {
+            "text": "Arquivado",
+            "when": "已归档句首。"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "arquivar",
+            "when": "动词小写。"
+          },
+          {
+            "text": "arquivada",
+            "when": "已归档（阴性）。"
+          },
+          {
+            "text": "arquivadas",
+            "when": "已归档复数。"
+          },
+          {
+            "text": "arquivado",
+            "when": "已归档（阳性）。"
+          },
+          {
+            "text": "Arquivada",
+            "when": "已归档句首。"
+          },
+          {
+            "text": "Arquivadas",
+            "when": "已归档复数句首。"
+          },
+          {
+            "text": "Arquivado",
+            "when": "已归档句首。"
+          }
+        ],
+        "id": [
+          {
+            "text": "arsipkan",
+            "when": "句中小写。"
+          },
+          {
+            "text": "diarsipkan",
+            "when": "被动式（已归档）。"
+          },
+          {
+            "text": "Diarsipkan",
+            "when": "已归档句首。"
+          },
+          {
+            "text": "arsip",
+            "when": "名词小写。"
+          },
+          {
+            "text": "Arsip",
+            "when": "名词句首。"
+          }
+        ],
+        "ko": [
+          {
+            "text": "보관",
+            "when": "动词词干/已归档（보관됨/보관함）。"
+          }
+        ],
+        "ja": [
+          {
+            "text": "アーカイブ",
+            "when": "片假名词干。"
+          }
+        ],
+        "zh-Hant-x-lzh": [
+          {
+            "text": "歸檔",
+            "when": "部分条目沿用归档译法。"
+          }
+        ],
+        "zh-Hans-x-lzh": [
+          {
+            "text": "归档",
+            "when": "部分条目沿用归档译法。"
+          }
+        ]
+      },
+      "forbidden": {
+        "zh-TW": [
+          "封存"
+        ]
+      }
     },
     {
       "id": "auth-region-global",
@@ -1813,7 +2096,15 @@
           "思考深度",
           "推理深度",
           "努力程度",
-          "推理力度"
+          "推理力度",
+          {
+            "text": "effort",
+            "whenEn": "effort"
+          },
+          {
+            "text": "Effort",
+            "whenEn": "Effort"
+          }
         ],
         "zh-TW": [
           "思考強度",
@@ -1853,7 +2144,10 @@
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
         ]
-      }
+      },
+      "exempt": [
+        "desktop:settings.providers.import.formatEffort"
+      ]
     },
     {
       "id": "embedding",
@@ -3405,9 +3699,15 @@
             "text": "隱私協議",
             "whenEn": "Privacy Policy"
           }
+        ],
+        "zh-CN": [
+          {
+            "text": "隐私协议",
+            "whenEn": "Privacy Policy"
+          }
         ]
       },
-      "note": "Privacy Policy 是同一份法律文件。繁中设置页与日志上传提示已统一使用「隱私政策」，登录文案曾漂移为「隱私協議」，因此在 zh-TW 中统一为「隱私政策」。禁用项按英文源限定，避免误伤真正指 Agreement 的文案；本次只锁定新增繁中 catalog，不借此改写既有简中口径。"
+      "note": "Privacy Policy 是同一份法律文件。简中统一使用「隐私政策」，繁中统一使用「隱私政策」（此前简中桌面设置页与登录弹窗曾混用「隐私协议」）。禁用项按英文源限定，避免误伤真正指 Agreement 的文案。"
     },
     {
       "id": "privacy-screen",
@@ -4336,19 +4636,23 @@
       "translations": {
         "zh-CN": "任务",
         "zh-TW": "任務",
-        "ja": "セッション",
-        "ko": "세션",
-        "es": "Sesión",
-        "fr": "session",
-        "de": "Sitzung",
-        "pt-PT": "Sessão",
-        "pt-BR": "Sessão",
+        "ja": "タスク",
+        "ko": "작업",
+        "es": "Tarea",
+        "fr": "tâche",
+        "de": "Aufgabe",
+        "pt-PT": "Tarefa",
+        "pt-BR": "Tarefa",
         "zh-Hant-x-lzh": "差事",
         "zh-Hans-x-lzh": "差事",
-        "id": "Sesi"
+        "id": "Tugas"
       },
       "checkCase": false,
       "forbidden": {
+        "en": [
+          "task",
+          "Task"
+        ],
         "zh-CN": [
           "会话"
         ],
@@ -4360,9 +4664,105 @@
         ],
         "zh-Hans-x-lzh": [
           "会话"
+        ],
+        "ja": [
+          "セッション"
+        ],
+        "ko": [
+          "세션"
+        ],
+        "de": [
+          "Sitzung",
+          "Sitzungen"
+        ],
+        "fr": [
+          {
+            "text": "session",
+            "whenEn": "session"
+          },
+          {
+            "text": "Session",
+            "whenEn": "session"
+          }
+        ],
+        "es": [
+          {
+            "text": "Sesión",
+            "whenEn": "session"
+          },
+          {
+            "text": "sesión",
+            "whenEn": "session"
+          },
+          {
+            "text": "Sesiones",
+            "whenEn": "session"
+          },
+          {
+            "text": "sesiones",
+            "whenEn": "session"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "Sessão",
+            "whenEn": "session"
+          },
+          {
+            "text": "sessão",
+            "whenEn": "session"
+          },
+          {
+            "text": "Sessões",
+            "whenEn": "session"
+          },
+          {
+            "text": "sessões",
+            "whenEn": "session"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "Sessão",
+            "whenEn": "session"
+          },
+          {
+            "text": "sessão",
+            "whenEn": "session"
+          },
+          {
+            "text": "Sessões",
+            "whenEn": "session"
+          },
+          {
+            "text": "sessões",
+            "whenEn": "session"
+          }
+        ],
+        "id": [
+          {
+            "text": "Sesi",
+            "whenEn": "session"
+          },
+          {
+            "text": "sesi",
+            "whenEn": "session"
+          },
+          {
+            "text": "sesinya",
+            "whenEn": "session"
+          },
+          {
+            "text": "sesimu",
+            "whenEn": "session"
+          },
+          {
+            "text": "Sesimu",
+            "whenEn": "session"
+          }
         ]
       },
-      "note": "面向用户叫「任务」——它是左侧列表里可单独打开/删除/分享的条目，有自己的独立空间、可以同时跑多个；「对话」表达不出这个并行性（2026-07-31 裁决，替代此前的「对话」）。任务内人与 AI 交流的过程与内容仍叫「对话」，见 alsoAllowed 与 chat 条目。「会话」继续禁用于产品概念。但英文的 session 在本仓实际承载**五个**不同概念，其中最容易译错、也最影响用户行为的是 Agent 运行时会话——已单独立为 agent-session 条目，中文叫「Agent 会话」，务必先读它再改这类文案；余下三类（登录/绑定校验、SSH 远程与传输、操作系统桌面）与 mobile 语音连接会话都与产品无关，存量译法不在本条约束内，见本条 exempt。代码与内部标识仍用 Session，本条只约束 UI 文案。ja / ko 用音译 `セッション` / `세션`，本次一并收敛：改名前这两种语言就在混用（音译 271 / 277 处 vs `会話`・`대화` 16 / 11 处），改完英文后不一致放大到 133 处，2026-07-31 逐条判断后统一到音译（详见 docs/product-rules/task-and-conversation-naming.md §5.1）。日韩不存在中文那种一词多义问题，所以 `タスク` / `작업`（task）无需像中文那样改写成「自动化」。交流过程仍用 `会話` / `대화`，chat history 仍用 `チャット履歴` / `채팅 기록`。概念分层与判定规则见 docs/product-rules/task-and-conversation-naming.md。",
+      "note": "2026-12 裁决：**英文统一用 Session，其余 12 种语言统一用各自的任务词**（zh-CN 任务 / zh-TW 任務 / 文言 差事 / ja タスク / ko 작업 / es Tarea / fr tâche / de Aufgabe / pt-PT & pt-BR Tarefa / id Tugas）。它是左侧列表里可单独打开/删除/归档/分享的条目，有独立空间、可并行推进；代码与内部标识仍用 Session，本条只约束 UI 文案。英文侧禁用 task / Task 防止再与 Session 分裂；其余 12 语禁用各自的会话词（es / fr / pt-PT / pt-BR / id 带 whenEn: session 以免误伤 iniciar sesión / iniciar sessão / ouvrir une session / sesi masuk 等登录习惯用法）。豁免分三类：① 技术/运行时会话（Agent 运行时会话见 agent-session 条目、SSH 远程与传输会话、登录/绑定校验会话、操作系统/远程桌面/浏览器/应用会话、mobile 语音连接会话）；② 同一句里同时含产品 Session 与登录习语（如 es iniciar sesión / pt-PT iniciar sessão）的少量文案；③ 英文侧确非产品条目的合法 task（定时任务 scheduled task、后台任务 background task、Orca Worker/Subagent 委派任务、通用工作描述、外部/系统工具名如 Task View）。任务内人与 AI 交流的过程与内容仍叫「对话」（见 alsoAllowed 与 chat 条目）。",
       "exempt": [
         "desktop:settings.providers.custom.fields.modelSupportsReasoningHelp",
         "desktop:chat.backgroundActivity.stopBashTitle",
@@ -4412,7 +4812,198 @@
         "mobile/composer:voice.missingRefinerTargetProvider",
         "mobile/composer:voice.sessionExpiredOrForbidden",
         "mobile/composer:voice.sessionNotConnected",
-        "desktop:settings.remoteControl.sshAccess."
+        "desktop:settings.remoteControl.sshAccess.",
+        "desktop:providerAccountUsage.bailianCodingNote",
+        "desktop:providerAccountUsage.bailian.note",
+        "desktop:providerAccountUsage.bailian.error.auth",
+        "desktop:remoteDesktop.disconnectChoiceDetail",
+        "desktop:settings.windowBehavior.awayGuard.hint",
+        "desktop:settings.windowBehavior.awayGuard.hintWindows",
+        "desktop:settings.windowBehavior.awayGuard.hintLinux",
+        "desktop:settings.computerUse.browser.openForLoginHint",
+        "desktop:settings.devices.toast.remoteSessionEnded",
+        "desktop:settings.ghosts.contribution.errors.ACCOUNT_REAUTH_REQUIRED",
+        "desktop:settings.mcp.duplicates.scope",
+        "desktop:scheduler.remotePiNotFoundHint",
+        "mobile/composer:upload.sessionExpiredImage",
+        "mobile/composer:upload.sessionExpiredFile",
+        "mobile/session:remoteError.REMOTE_LOCAL_ONLY_PROVIDER",
+        "mobile/session:collab.stopConfirmDesc",
+        "mobile/session:collab.archiveConfirmDesc",
+        "mobile/loginMessages:restoringSession",
+        "mobile/loginMessages:accountDeletionAcknowledgeCopy",
+        "mobile/loginMessages:accountDeletionImpactCurrentClient",
+        "mobile/authErrorMessages:SESSION_EXPIRED",
+        "mobile/systemPermissions:NSCameraUsageDescription",
+        "desktop/cloud:cloudSettings.instance.sleepBody",
+        "desktop:settings.providers.custom.fields.xaiVideosHint",
+        "desktop:settings.providers.custom.fields.minimaxVideosHint",
+        "desktop:settings.providers.custom.fields.openaiVideosHint",
+        "desktop:settings.wechatBot.unbind.description",
+        "desktop:settings.telegramBot.commandMenu.stop",
+        "desktop:settings.telegramBot.behavior.emojiHint.expressive",
+        "desktop:settings.memory.maker.toast.deferredSuffix",
+        "desktop:settings.subagentModels.smartRouting.enabledHint",
+        "desktop:settings.subagentModels.toast.deferredSuffix",
+        "desktop:settings.auxiliaryModels.customHint",
+        "desktop:settings.auxiliaryModels.health.configDescription",
+        "desktop:settings.auxiliaryModels.health.fallback",
+        "desktop:settings.auxiliaryModels.health.toast.config",
+        "desktop:settings.auxiliaryModels.health.toast.runtime",
+        "desktop:settings.computerUse.directControl.permissionIntro.description",
+        "desktop:settings.computerUse.directControl.permissionIntro.macosDescription",
+        "desktop:settings.computerUse.directControl.permissions.runtimeConfirmations",
+        "desktop:settings.builtinTools.plugins.scheduler.description",
+        "desktop:settings.devices.keepAwakeHint",
+        "desktop:settings.ghosts.perm.agentDelegation",
+        "desktop:settings.ghosts.perm.agentDelegationDetail",
+        "desktop:settings.ghosts.perm.hostTools_schedulerDetail",
+        "desktop:settings.ghosts.detail.automationHostSelect",
+        "desktop:settings.ghosts.detail.automationHostClear",
+        "desktop:remoteDevice.schedules.title",
+        "desktop:remoteDevice.schedules.description",
+        "desktop:remoteDevice.schedules.empty",
+        "desktop:remoteDevice.schedules.loadFailedTitle",
+        "desktop:rightSidebar.tabs.kinds.backgroundTasks",
+        "desktop:rightSidebar.backgroundTasks.empty",
+        "desktop:update.banner.activity.scheduledTask",
+        "desktop:bots.historySearch.description",
+        "desktop:bots.lifecycle.activeDescription",
+        "desktop:bots.lifecycle.deleteDescription",
+        "desktop:bots.collab.backgroundTask",
+        "desktop:bots.collab.stopTask",
+        "desktop:bots.collab.messageSent",
+        "desktop:bots.collab.watchWork",
+        "desktop:bots.collab.status.unknown",
+        "desktop:bots.collab.messageSentWithText",
+        "desktop:bots.import.takeoverNote",
+        "desktop:bots.import.sourceChanged",
+        "desktop:imBot.text.telegram.slash.companionDmNew",
+        "desktop:imBot.text.wecom.agent.completedNoText",
+        "desktop:imBot.text.wechat.reply.overloaded",
+        "desktop:newChat.pendingQueue.schedulerRowAria",
+        "desktop:newChat.pendingQueue.heldHint",
+        "desktop:newChat.collaboration.assignmentFailed",
+        "desktop:newChat.pluginSuggestions.usePlugin",
+        "desktop:chat.agentTask.emptyTitle",
+        "desktop:chat.agentTask.stop",
+        "desktop:chat.agentTask.openInPanel",
+        "desktop:chat.backgroundActivity.remoteStopUnsupported",
+        "desktop:chat.backgroundActivity.remoteStopUnreachable",
+        "desktop:chat.userMessage.automationViewTask",
+        "desktop:chat.remoteError.MCP_APPROVAL_AUTO_BLOCKED_DELEGATION_MISSING",
+        "desktop:scheduler.list.resizeAria",
+        "desktop:scheduler.runs.automationHost.targetInvalid",
+        "desktop:scheduler.runs.preRun.decision.run",
+        "desktop:scheduler.runs.preRun.decision.skip",
+        "desktop:scheduler.editor.executionMode.agent",
+        "desktop:scheduler.editor.fields.silentRunTooltip",
+        "desktop:scheduler.editor.preRunHook.tooltip",
+        "desktop:scheduler.editor.preRunHook.protocol",
+        "desktop:scheduler.editor.preRunHook.aiPlaceholder",
+        "desktop:scheduler.editor.validation.scriptWorkspaceRequired",
+        "desktop:scheduler.editor.webhook.repositoriesHint",
+        "desktop:scheduler.editor.webhook.githubAppHint",
+        "desktop:scheduler.editor.webhook.githubAppPaused",
+        "desktop:scheduler.editor.webhook.gitlabMrPollConnectionHint",
+        "desktop:scheduler.editor.webhook.gitlabSetupHint",
+        "desktop:scheduler.editor.webhook.gitlabItem.mrHint",
+        "desktop:scheduler.deleteDialog.option.keep.description",
+        "desktop:scheduler.deleteDialog.option.archive.description",
+        "desktop:scheduler.deleteDialog.option.delete.description",
+        "desktop:scheduler.webhook.quotaExhausted",
+        "desktop:scheduler.webhook.rotateFailed",
+        "desktop:scheduler.webhook.secretSaveFailed",
+        "desktop:scheduler.webhook.unsignedNotice",
+        "desktop:skillhub.detail.usageVersionComparableTooltip",
+        "desktop:logic.errors.scheduleRemoteAgentLocationUnsupported",
+        "desktop:logic.errors.scheduleBoundModelSelectionUnsupported",
+        "desktop:logic.errors.turnFailed",
+        "desktop:logic.errors.steerNoActiveTurn",
+        "desktop:logic.errors.permissionTightenInterruptFailed",
+        "desktop:orca.createWorker.initialTaskLabel",
+        "desktop:review.inputSummary.task",
+        "desktop:learn.toast.busy",
+        "desktop:learn.toast.failed",
+        "desktop:learn.ipcError.LEARN_BUSY",
+        "desktop:learn.ipcError.NOT_FOUND",
+        "desktop:modelDescriptions.quickCoding",
+        "desktop:modelDescriptions.sustainedWork",
+        "desktop:modelDescriptions.quickAnswers",
+        "desktop:modelDescriptions.shortTasks",
+        "desktop:setupMigration.failure.SKILL_BUSY",
+        "desktop:cloudComputer.banner.stopped",
+        "desktop:cloudComputer.confirm.stopDescription",
+        "desktop:cloudComputer.reconnect.readyIntro",
+        "desktop:cloudComputer.reconnect.doneIntro",
+        "desktop:cloudComputer.reconnect.steps.restoreTitle",
+        "mobile/automations:empty.noneCopy",
+        "mobile/devices:companions.messageSent",
+        "mobile/devices:companions.backgroundTask",
+        "mobile/devices:companions.openTask",
+        "mobile/devices:companions.taskResult",
+        "mobile/devices:companionImport.takeoverNote",
+        "mobile/devices:companionImport.sourceChanged",
+        "mobile/message:piSubagentControl.stop",
+        "mobile/message:piSubagentControl.remoteStopUnsupported",
+        "mobile/message:piSubagentControl.remoteStopUnreachable",
+        "mobile/message:renderer.automationOriginNamed",
+        "mobile/message:renderer.automationOrigin",
+        "mobile/message:renderer.subagentTaskTitle",
+        "mobile/plugins:automationRemoteAgentLocationUnsupported",
+        "mobile/plugins:automationBoundModelSelectionUnsupported",
+        "mobile/remoteDesktop:keyTaskView",
+        "mobile/session:remoteError.MCP_APPROVAL_AUTO_BLOCKED_DELEGATION_MISSING",
+        "mobile/session:collab.initialTaskLabel",
+        "mobile/session:collab.initialTaskPlaceholder",
+        "mobile/session:collab.errors.dispatchFailed",
+        "mobile/session:collab.dispatchAction",
+        "mobile/session:collab.dispatchTitle",
+        "mobile/session:collab.dispatchTaskLabel",
+        "mobile/session:collab.dispatchTaskPlaceholder",
+        "mobile/session:collab.dispatchSubmit",
+        "desktop:chat.errorBanner.codexAuthMissingLocal",
+        "desktop:chat.errorBanner.codexSharedAuthLinkUnavailable",
+        "desktop:chat.errorBanner.codexTaskLoginDisconnected",
+        "desktop:chat.remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE",
+        "desktop:chat.subscriptionAccountError.legacy",
+        "desktop:chat.subscriptionAccountError.licenseRequired",
+        "desktop:chat.subscriptionAccountError.loginRequired",
+        "desktop:chat.subscriptionAccountError.poolOtherSignedOut",
+        "desktop:chat.subscriptionAccountError.signingIn",
+        "desktop:chat.subscriptionAccountError.verificationRequired",
+        "desktop:cloudComputer.banner.likelyLostAuth",
+        "desktop:firstRunGuide.legacy.body",
+        "desktop:logic.confirm.remoteCodexNoSourceDescription",
+        "desktop:openAiAccountGroup.mergeDescription",
+        "desktop:providerShare.received.detailNote",
+        "desktop:settings.ghosts.detail.engineRemoteUse.description",
+        "desktop:settings.ghosts.detail.engineRemoteUse.descriptionShareable",
+        "desktop:settings.ghosts.perm.hostTools_usageDetail",
+        "desktop:settings.providers.detail.runLocation.local",
+        "desktop:settings.providers.detail.runLocation.pinned",
+        "desktop:settings.providers.plugin.note",
+        "desktop:settings.providers.plugin.noteAccounts",
+        "desktop:settings.providers.remote.detailNote",
+        "desktop:settings.remote.startSession.unsupportedCodexSource",
+        "desktop:sharedTask.login",
+        "desktop:subscriptionAccounts.longLivedToken.confirmDescription",
+        "desktop:subscriptionAccounts.longLivedToken.detailLoginEnded",
+        "desktop:subscriptionAccounts.longLivedToken.detailSettingsOnly",
+        "desktop:subscriptionAccounts.placement.moveDescription",
+        "desktop:subscriptionAccounts.removeDescription",
+        "desktop/cloud:settings.devices.deleteCloudMessage",
+        "mobile/chat:subscriptionAccountError.legacy",
+        "mobile/chat:subscriptionAccountError.licenseRequired",
+        "mobile/chat:subscriptionAccountError.loginRequired",
+        "mobile/chat:subscriptionAccountError.poolOtherSignedOut",
+        "mobile/chat:subscriptionAccountError.signingIn",
+        "mobile/chat:subscriptionAccountError.verificationRequired",
+        "mobile/relay:join.body",
+        "mobile/relay:settings.selfHostedHint",
+        "mobile/relay:settings.sharedHint",
+        "mobile/session:remoteError.REMOTE_NATIVE_OAUTH_UNAVAILABLE",
+        "mobile/sharedTask:login"
       ],
       "alsoAllowed": {
         "zh-CN": [
@@ -4429,25 +5020,31 @@
         ],
         "es": [
           {
-            "text": "sesión",
+            "text": "tarea",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          }
+        ],
+        "fr": [
+          {
+            "text": "Tâche",
+            "when": "句首或标题使用大写首字母。"
           }
         ],
         "pt-PT": [
           {
-            "text": "sessão",
+            "text": "tarefa",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
           }
         ],
         "pt-BR": [
           {
-            "text": "sessão",
+            "text": "tarefa",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
           }
         ],
         "id": [
           {
-            "text": "sesi",
+            "text": "tugas",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
         ]
@@ -4558,13 +5155,13 @@
     },
     {
       "id": "sign-in",
-      "status": "proposed",
+      "status": "decided",
       "en": "Sign-in",
       "translations": {
         "zh-CN": "登录",
         "zh-TW": "登入",
         "en": "Sign-in",
-        "ja": "サインイン",
+        "ja": "ログイン",
         "ko": "로그인",
         "es": "Inicio de sesión",
         "fr": "Connexion",
@@ -4575,7 +5172,121 @@
         "zh-Hant-x-lzh": "登入",
         "zh-Hans-x-lzh": "登录"
       },
-      "note": "家族合并条目：涵盖 sign-in（名词形）/ signed-in（状态形）/ Sign-ins（复数形）。一致性核对：en 语料 142 键，非英语种均已自然翻译。id 用 Masuk / 已登录。"
+      "note": "2026-12 统一登录/退出动词：英文统一使用 Sign in / Sign out（不再混用 Log in / Log out；SSH 命令行 shell 登录语境单键豁免）；简中统一使用「登录 / 退出登录」（不再混用「登出」；账号永久注销仍用「注销」）。",
+      "alsoAllowed": {
+        "en": [
+          {
+            "text": "Sign in",
+            "when": "动词短语（句首/按钮）。"
+          },
+          {
+            "text": "sign in",
+            "when": "动词短语（句中）。"
+          },
+          {
+            "text": "signed in",
+            "when": "状态形容词。"
+          },
+          {
+            "text": "Sign out",
+            "when": "退出登录动词短语（句首/按钮）。"
+          },
+          {
+            "text": "sign out",
+            "when": "退出登录动词短语（句中）。"
+          },
+          {
+            "text": "signed out",
+            "when": "已退出登录状态。"
+          }
+        ],
+        "ja": [
+          {
+            "text": "サインイン",
+            "when": "部分账号/OAuth 语境下使用。"
+          }
+        ],
+        "fr": [
+          {
+            "text": "connexion",
+            "when": "句中使用小写首字母。"
+          },
+          {
+            "text": "connecter",
+            "when": "动词形式（se connecter）。"
+          },
+          {
+            "text": "connecté",
+            "when": "已登录状态（connecté / connectée）。"
+          }
+        ],
+        "es": [
+          {
+            "text": "inicio de sesión",
+            "when": "句中小写名词形式。"
+          },
+          {
+            "text": "iniciar sesión",
+            "when": "动词不定式。"
+          },
+          {
+            "text": "sesión iniciada",
+            "when": "已登录状态。"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "início de sessão",
+            "when": "句中小写名词形式。"
+          },
+          {
+            "text": "iniciar sessão",
+            "when": "动词不定式。"
+          },
+          {
+            "text": "sessão iniciada",
+            "when": "已登录状态。"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "login",
+            "when": "句中小写名词形式。"
+          },
+          {
+            "text": "Entrar",
+            "when": "动词按钮（句首大写）。"
+          },
+          {
+            "text": "entrar",
+            "when": "动词句中形式。"
+          }
+        ],
+        "id": [
+          {
+            "text": "masuk",
+            "when": "印尼语 sentence case：句中小写。"
+          },
+          {
+            "text": "login",
+            "when": "部分技术/OAuth 语境下使用。"
+          }
+        ]
+      },
+      "forbidden": {
+        "en": [
+          "Log in",
+          "log in",
+          "Log out",
+          "log out"
+        ],
+        "zh-CN": [
+          "登出"
+        ]
+      },
+      "exempt": [
+        "desktop:settings.remoteControl.relay.errors.SHELL_UNAVAILABLE"
+      ]
     },
     {
       "id": "skill",
@@ -4621,6 +5332,36 @@
         ],
         "ko": [
           "기술"
+        ],
+        "fr": [
+          {
+            "text": "compétence",
+            "whenEn": "skill"
+          },
+          {
+            "text": "compétences",
+            "whenEn": "skill"
+          }
+        ],
+        "pt-BR": [
+          {
+            "text": "habilidade",
+            "whenEn": "skill"
+          },
+          {
+            "text": "habilidades",
+            "whenEn": "skill"
+          }
+        ],
+        "pt-PT": [
+          {
+            "text": "habilidade",
+            "whenEn": "skill"
+          },
+          {
+            "text": "habilidades",
+            "whenEn": "skill"
+          }
         ]
       },
       "note": "中文用「技能」（现状 32:26 领先），偶尔保留英文 Skill 也允许，故 zh-CN 不设 forbidden——硬性禁用会逼出别扭的中文。ja / ko 则禁用 技能 / 기술：那是与 スキル / 스킬 并存的同义漂移，且只出现在 skillhub 内部（3 / 3 处）。ko 的 기술 是多义词（技术 / 记述 / 技能），两处非 Skill 义已按 key 豁免。SkillHub 作为产品名单独登记在 skillhub 条目。(2026-07 补充:alsoAllowed 允许保留英文,那就必须是规范形态 Skill——caseStandardFor 会把这类条目一并纳入大小写检查,skillhub 里原有 10 处小写 skill 已统一。) 葡萄牙葡语和巴西葡语沿用现有界面技术名 Skill（含复数 Skills），与文件、SkillHub 和引擎资源名称一致；不另造 Competência / Habilidade 作为资源名称。",
@@ -4936,7 +5677,7 @@
         "id": "Tugas"
       },
       "checkCase": false,
-      "note": "指 Agent 正在执行的一件活，与 Session（也叫「任务」）同名。**同一句里同时出现两者时必须消解歧义**：task 一侧优先动词化（\"当前任务正在运行\" / \"执行完成\"），确需名词时用「执行」或「作业」——\"当前任务正在执行任务\" 这类写法一律不可接受。不同句、语境清晰时沿用「任务」（现状 104 处）。定时任务（Schedule）与后台作业各有限定词，不歧义。判定规则见 docs/product-rules/task-and-conversation-naming.md §3。",
+      "note": "指非产品条目的具体工作或作业（定时任务 scheduled task、后台任务 background task、Worker/Subagent 委派任务、通用工作描述等）。2026-12 裁决：产品侧栏条目在英文中统一称 Session（见 session 条目），不再称 Task；在其余 12 种语言中产品条目与本条目同名（均用各自的任务词）。同一句里同时出现产品 Session 与具体 task 时，非英语种须按语境消解歧义（优先动词化或用「执行」「作业」等区分，不可写出「当前任务正在执行任务」）。",
       "alsoAllowed": {
         "es": [
           {
@@ -5129,15 +5870,24 @@
           "teammate",
           "teammates",
           "Teammate",
-          "Teammates"
+          "Teammates",
+          "companion",
+          "companions",
+          "Companion",
+          "Companions"
         ],
         "ja": [
           "チームメイト",
-          "パートナー"
+          "パートナー",
+          "バディ",
+          "コンパニオン"
         ],
         "ko": [
           "동료",
-          "파트너"
+          "파트너",
+          "버디",
+          "컴패니언",
+          "팀원"
         ],
         "es": [
           "compañero",
@@ -5151,7 +5901,11 @@
           "amigo de equipo",
           "amigos de equipo",
           "Amigo de equipo",
-          "Amigos de equipo"
+          "Amigos de equipo",
+          "Buddy",
+          "buddy",
+          "Buddies",
+          "buddies"
         ],
         "fr": [
           "coéquipier",
@@ -5161,31 +5915,79 @@
           "Coéquipier",
           "Coéquipière",
           "Coéquipiers",
-          "Coéquipières"
+          "Coéquipières",
+          "compagnon",
+          "compagnons",
+          "Compagnon",
+          "Compagnons",
+          "Buddy",
+          "buddy",
+          "Buddies",
+          "buddies"
         ],
         "de": [
           "Teammitglied",
           "Teammitglieds",
           "Teammitglieder",
-          "Teammitgliedern"
+          "Teammitgliedern",
+          "Buddy",
+          "buddy",
+          "Buddies",
+          "buddies",
+          "Buddys",
+          "buddys"
         ],
         "pt-PT": [
           "colega",
           "colegas",
           "Colega",
-          "Colegas"
+          "Colegas",
+          "parceiro",
+          "parceiros",
+          "Parceiro",
+          "Parceiros",
+          "companheiro",
+          "companheiros",
+          "Companheiro",
+          "Companheiros",
+          "Buddy",
+          "buddy",
+          "Buddies",
+          "buddies"
         ],
         "pt-BR": [
           "colega",
           "colegas",
           "Colega",
-          "Colegas"
+          "Colegas",
+          "parceiro",
+          "parceiros",
+          "Parceiro",
+          "Parceiros",
+          "companheiro",
+          "companheiros",
+          "Companheiro",
+          "Companheiros",
+          "Buddy",
+          "buddy",
+          "Buddies",
+          "buddies"
         ],
         "zh-Hant-x-lzh": [
-          "同僚"
+          "同僚",
+          "夥伴",
+          "伙伴"
         ],
         "zh-Hans-x-lzh": [
-          "同僚"
+          "同僚",
+          "伙伴",
+          "夥伴"
+        ],
+        "id": [
+          "Buddy",
+          "buddy",
+          "Buddies",
+          "buddies"
         ]
       },
       "note": "Cindy 的持久 AI 伙伴。英文单数 Buddy、复数 Buddies，句中小写；V2 默认项目名为 Buddy <名字>。其它语言按本表自然变格。内部 teammate/bot 标识保持兼容。Telegram Bot、Discord Bot 等平台机器人不使用本术语。豁免理由（同形异义，逐组）：① desktop:sharedTask. 与 mobile/sharedTask 四键——邀请对象是用自己的 Cindy 账号加入的真人协作者（docs/product-rules/shared-task-mode.md）；② desktop:imBot.conflictDialog. 与 desktop:logic.toasts.feishuBotConflict——共用同一个 App ID 的真人同事；③ desktop:issueTracker.——仓库/组织里的真人成员；④ desktop:settings.agentIsland.skins.boli/muffin.description——桌宠角色的修辞用法。",
@@ -5242,7 +6044,9 @@
         "mobile/sharedTask:invitationCopied",
         "mobile/sharedTask:inviteBoxHint",
         "mobile/sharedTask:joinedEmptyHint",
-        "mobile/sharedTask:startIntro"
+        "mobile/sharedTask:startIntro",
+        "desktop:settings.appearance.wallpaper.options.cindy-window",
+        "desktop:skillhub.publishDialog.publisherTeamDesc"
       ]
     },
     {
@@ -5657,6 +6461,11 @@
         ],
         "ko": [
           "주인"
+        ],
+        "de": [
+          "Nutzer",
+          "Nutzers",
+          "Nutzern"
         ]
       },
       "minorityByDesign": {

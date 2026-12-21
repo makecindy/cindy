@@ -24,15 +24,20 @@ const source = ts.createSourceFile('sidebar.tsx', readFileSync(resolve(
 const expanded = source.statements.find((statement): statement is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'ExpandedView',
 )!;
+const notifications = ts.createSourceFile('notifications.tsx', readFileSync(resolve(
+  process.cwd(), 'src/renderer/features/cc-agent/SessionNotificationProvider.tsx',
+), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const provider = notifications.statements.find((statement): statement is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(statement) && statement.name?.text === 'SessionNotificationProvider',
+)!;
 const declarationNames = new Set([
-  'sessions', 'visibleRemoteSessionsForNotification', 'sessionsRef',
   'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef',
   'unnamedLabelRef', 'fireSessionNotification',
 ]);
 const refNames = new Set([
   'sessionsRef', 'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef', 'unnamedLabelRef',
 ]);
-const statements = expanded.body!.statements.filter(statement => {
+const statements = provider.body!.statements.filter(statement => {
   if (ts.isVariableStatement(statement)) {
     return statement.declarationList.declarations.some(declaration =>
       ts.isIdentifier(declaration.name) && declarationNames.has(declaration.name.text),
@@ -44,7 +49,7 @@ const statements = expanded.body!.statements.filter(statement => {
     && refNames.has(target.expression.text);
 });
 const emitted = ts.transpileModule(
-  statements.map(statement => statement.getText(source)).join('\n') + '\nreturn fireSessionNotification;',
+  statements.map(statement => statement.getText(notifications)).join('\n') + '\nreturn fireSessionNotification;',
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
@@ -104,7 +109,11 @@ function attentionSidebar() {
     runningSessionIdsRef: { current: new Set() }, sidebarNotificationsRef: { current: new Set() },
     remoteWaitingRowsRef: { current: new Set<string>() },
     holdSidebarViewedPriority: vi.fn(), sidebarPriorityContext: (context: unknown) => context,
+    releaseManualUnreadHold: vi.fn(),
     clearNotification: vi.fn(), activeSessionIdRef: { current: 'shown' },
+    viewedSessionDeviceId: undefined,
+    viewedSessionDeviceIdRef: { current: undefined },
+    remoteProjectsStore: { pinSessionOrigin: vi.fn() },
     navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
     importMeta: { env: { DEV: false } }, perfLog: { debug: vi.fn() },
   };
@@ -145,7 +154,7 @@ function dispatcher(local: NotificationSession[], remote: NotificationSession[] 
     useRef: (current: unknown) => ({ current }),
     useCallback: (callback: unknown) => callback,
     useStableCallback: (callback: unknown) => callback,
-    sessionsHook: { sessions: local.filter(session => session.status !== 'archived') },
+    sessionsRef: { current: local.filter(session => session.status !== 'archived' && !isCindyMakeSource(session.source)) },
     allSessionsForAttention: local.filter(session => !isCindyMakeSource(session.source)),
     allSessionsForNotification: local,
     remoteSessionsForNotification: remote,

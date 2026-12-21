@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../shared/layoutTree';
-import { RSB_COLLAPSED_KEY_PREFIX } from '@/lib/sessionLayoutPrefs';
+import { PARTNER_RSB_COLLAPSED_KEY, RSB_COLLAPSED_KEY_PREFIX } from '@/lib/sessionLayoutPrefs';
 import { __resetBuiltinPanelsForTest } from '../../panels/builtinPanels';
 import { __resetPanelRegistryForTest } from '../../panels/registry';
 import {
@@ -152,6 +152,19 @@ describe('per-session 作用域(right-tabs → 会话桶)', () => {
     writePanelCollapsed('right-tabs', { sessionId: 'b' }, true);
     expect(readPanelCollapsed('right-tabs', { sessionId: 'a' }, true)).toBe(false);
     expect(readPanelCollapsed('right-tabs', { sessionId: 'b' }, true)).toBe(true);
+  });
+
+  it('partnerScope 共享全局伙伴开合态，默认收起且不串扰普通会话', () => {
+    expect(readPanelCollapsed('right-tabs', { sessionId: 'partner-a', partnerScope: true }, true)).toBe(true);
+    expect(readPanelCollapsedRecord('right-tabs', { sessionId: 'partner-a', partnerScope: true })).toBeNull();
+
+    writePanelCollapsed('right-tabs', { sessionId: 'partner-a', partnerScope: true }, false);
+    expect(localStorage.getItem(PARTNER_RSB_COLLAPSED_KEY)).toBe('false');
+    expect(readPanelCollapsed('right-tabs', { sessionId: 'partner-b', partnerScope: true }, true)).toBe(false);
+    expect(readPanelCollapsed('right-tabs', { sessionId: 'regular-task' }, true)).toBe(true);
+
+    writePanelCollapsed('right-tabs', { sessionId: 'partner-b', partnerScope: true }, true);
+    expect(readPanelCollapsed('right-tabs', { sessionId: 'partner-a', partnerScope: true }, true)).toBe(true);
   });
 });
 

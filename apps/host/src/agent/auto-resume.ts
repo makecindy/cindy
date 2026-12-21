@@ -1,3 +1,4 @@
+import { OFF_SLEEP_WORK_GATE } from '../../../desktop/src/main/sleepAware.js';
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createAutoResumeRuntime, type AutoResumeRuntimePorts } from '../../../desktop/src/main/maker-ipc/autoResumeRuntime.ts';
@@ -48,6 +49,7 @@ export interface HostAutoResumePorts {
   workerInputs?: { has(createOpts: object): boolean };
   maybeApplySessionRuntimeFallback?: InterruptedTurnAutoResumeHookPorts<Session>['maybeApplySessionRuntimeFallback'];
   pendingSessionRuntimeFallbackRebuilds?: InterruptedTurnAutoResumeHookPorts<Session>['pendingSessionRuntimeFallbackRebuilds'];
+  rearmScheduledModelPreparation: InterruptedTurnAutoResumeHookPorts<Session>['rearmScheduledModelPreparation'];
   readModelGroupInputMode?: (createOpts: object) => 'enabled' | 'disabled' | undefined;
   onTakeoverReleased?(sessionId: string, reason?: 'error-surfaced' | 'abandoned'): void;
   onSuppressedErrorSurfaced?(sessionId: string, detail?: unknown): void;
@@ -125,7 +127,10 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     resumeNetworkWait: undefined,
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: undefined,
+    rearmScheduledModelPreparation: ports.rearmScheduledModelPreparation,
     observeSleepDecision: undefined,
+    sleepGate: OFF_SLEEP_WORK_GATE,
+    isLocalSleepExecution: undefined,
     canSwitchAccountNow: undefined,
     saveTurnStartedAtForDeferred: sessionId => ports.history(sessionId).saveTurnStartedAtForDeferred(sessionId),
     beginSchedulerAutoResume: () => {},

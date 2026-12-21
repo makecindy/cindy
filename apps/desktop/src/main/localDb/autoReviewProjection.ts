@@ -21,7 +21,7 @@ export function readAutoReviewProjection(
     throw new Error('Invalid authorization projection identity');
   }
   const { sessionId, leadId } = input;
-  const projectionVersion = 4;
+  const projectionVersion = 5;
   const installed = db
     .prepare(
       `SELECT count(*) AS count FROM sqlite_master WHERE type='trigger'
@@ -92,7 +92,8 @@ export function readAutoReviewProjection(
         }
         const review = projector.reviewState([row]);
         if (review.unverified) state.reviewUnverified = true;
-        if (!review.unverified || review.intent !== '')
+        if (projector.isSharedGuest(row)) state.reviewIntent = '';
+        else if (!review.unverified || review.intent !== '')
           state.reviewIntent = projector.append(
             reset ? '' : state.reviewIntent,
             review.intent as string,

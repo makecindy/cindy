@@ -26,6 +26,7 @@ export interface SessionNativeShellLayout {
   keyboardVerticalOffset: number;
   landscape: boolean;
   paletteMaxHeight: number;
+  pendingAskHalfMaxHeight: number;
   pendingSurfaceExpandedHeight: number;
   pendingSurfaceMaxHeight: number;
   sheetMaxHeight: number;
@@ -86,6 +87,17 @@ export function buildSessionNativeShellLayout(
     : sheetMaxHeight;
   const pendingSurfaceMaxHeight = pendingContentMaxHeight + safeAreaBottomInset;
   const pendingSurfaceExpandedHeight = sheetMaxHeight + safeAreaBottomInset;
+  const pendingAskHalfContentMaxHeight = compactByKeyboard
+    ? pendingContentMaxHeight
+    : clamp(
+      Math.round(screenHeight * 0.46),
+      shortViewport ? 220 : 280,
+      shortViewport ? 320 : 410,
+    );
+  const pendingAskHalfMaxHeight = Math.min(
+    pendingSurfaceExpandedHeight,
+    pendingAskHalfContentMaxHeight + safeAreaBottomInset,
+  );
   const paletteMaxHeight = clamp(
     Math.round(dynamicHeight * (compactByKeyboard ? 0.28 : 0.32)),
     compactByKeyboard ? shortViewport ? 96 : 112 : shortViewport ? 118 : 160,
@@ -102,6 +114,7 @@ export function buildSessionNativeShellLayout(
     keyboardVerticalOffset: 0,
     landscape,
     paletteMaxHeight,
+    pendingAskHalfMaxHeight,
     pendingSurfaceExpandedHeight,
     pendingSurfaceMaxHeight,
     sheetMaxHeight,

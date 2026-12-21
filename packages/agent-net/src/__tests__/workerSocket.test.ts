@@ -768,3 +768,62 @@ it('forwards SharedArrayBuffer wireGuard across AgentNetWorkerSocket worker boun
   expect(received[0]).toBe(replacementFrame);
   expect(received[1]).toContain('"reason":"disabled"');
 });
+
+it.each([
+  { code: 'PROOF_INVALID', expectedClose: 1006 },
+  { code: 'CERTIFICATE_INVALID', expectedClose: 1006 },
+  { code: 'DEVICE_UNKNOWN', expectedClose: 1006 },
+  { code: 'PAYLOAD_TOO_LARGE', expectedClose: 1006 },
+  { code: 'DEVICE_REVOKED', expectedClose: 4410 },
+  { code: 'AGENT_NET_CLOSED_4410', expectedClose: 4410 },
+] as const)(
+  'disposes post-ready worker failed($code) with close code $expectedClose',
+  async ({ code, expectedClose }) => {
+    const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', message => {
+  if (message?.type === 'init') {
+    parentPort.postMessage({ type: 'ready' });
+  } else if (message?.type === 'frame') {
+    parentPort.postMessage({ type: 'failed', code: ${JSON.stringify(code)} });
+  }
+});
+`));
+    const client = {
+      base: 'http://relay.invalid',
+      path: (value: string) => value,
+      delegation: undefined,
+      rootPublicKey: 'root',
+      identity: { deviceId: 'host-ws' },
+      certificate: { subject: 'u1' },
+      transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+    } as unknown as AgentNetClient;
+
+    const socket = await AgentNetWorkerSocket.open({
+      workerFile,
+      client,
+      userId: 'u1',
+      uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+    });
+    cleanup.push(() => socket.terminate());
+
+    const closed = new Promise<number>((resolve) => socket.once('close', (closeCode: number) => resolve(closeCode)));
+    socket.send(JSON.stringify({ v: 1, kind: 'ping' }));
+    expect(await closed).toBe(expectedClose);
+  },
+);
+
+it.each(['DEVICE_REVOKED', 'PROOF_INVALID', 'CERTIFICATE_INVALID', 'DEVICE_UNKNOWN'] as const)(
+  'preserves structured error code %s when worker open fails',
+  async (code) => {
+    const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.once('message', () => parentPort.postMessage({ type: 'failed', code: ${JSON.stringify(code)} }));
+`));
+    const client = { identity: { deviceId: 'unit-device' }, transport: {} } as unknown as AgentNetClient;
+    await expect(AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user' })).rejects.toMatchObject({
+      message: code,
+      code,
+    });
+  },
+);

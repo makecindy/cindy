@@ -1,5 +1,6 @@
-import { promises as fs } from "node:fs";
+import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import type {
   SessionStore,
   SessionKey,
@@ -38,14 +39,28 @@ export async function claudeProfileSessionStore(
   };
   return {
     async load(key) {
+      const file = filename(key);
       try {
-        return (await fs.readFile(filename(key), "utf8"))
-          .split("\n")
-          .filter((line) => line.trim())
-          .map((line) => JSON.parse(line) as SessionStoreEntry);
+        await fs.access(file);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw error;
+      }
+      const entries: SessionStoreEntry[] = [];
+      const stream = createReadStream(file, { encoding: "utf8" });
+      const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      try {
+        for await (const line of lines) {
+          if (!line.trim()) continue;
+          entries.push(JSON.parse(line) as SessionStoreEntry);
+        }
+        return entries;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      } finally {
+        lines.close();
+        stream.destroy();
       }
     },
     async append(key, entries) {

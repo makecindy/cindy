@@ -1,10 +1,17 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { deleteCustomMcpServer, listCustomMcpServers } from '@/lib/customMcpServers';
 import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
@@ -124,21 +131,36 @@ export function McpAddRow({ onClick }: { onClick: () => void }) {
   );
 }
 
+const mcpServersCache = createOwnerScopedLruCache<string, CustomMcpConfig[]>(4);
+const MCP_SERVERS_CACHE_KEY = 'local';
+
 export function McpServersSection() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const [servers, setServers] = useState<CustomMcpConfig[]>([]);
-  const [loading, setLoading] = useState(true);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const [state, setState] = useState<{ owner: DataOwnerGeneration; servers: CustomMcpConfig[] | null }>(() => ({
+    owner,
+    servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? null,
+  }));
   const [dialog, setDialog] = useState<DialogState>(null);
+  const ownerState = state.owner === owner ? state.servers : null;
+  const servers = ownerState ?? mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? [];
+  const loading = ownerState === null && mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) === undefined;
 
   const refetch = useCallback(async () => {
+    const reqOwner = getDataOwnerGeneration();
     try {
       const list = await listCustomMcpServers();
-      setServers(list);
+      if (!isDataOwnerGenerationCurrent(reqOwner)) return;
+      mcpServersCache.set(MCP_SERVERS_CACHE_KEY, list, reqOwner);
+      setState({ owner: reqOwner, servers: list });
     } catch {
-      setServers([]);
-    } finally {
-      setLoading(false);
+      if (!isDataOwnerGenerationCurrent(reqOwner)) return;
+      setState((prev) => (
+        prev.owner === reqOwner && prev.servers !== null
+          ? prev
+          : { owner: reqOwner, servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, reqOwner) ?? [] }
+      ));
     }
   }, []);
 
@@ -146,7 +168,7 @@ export function McpServersSection() {
     void refetch();
     const off = window.electronAPI.maker.onMcpChanged(() => void refetch());
     return off;
-  }, [refetch]);
+  }, [refetch, owner]);
 
   const handleDelete = useCallback(
     async (config: CustomMcpConfig) => {

@@ -21,7 +21,7 @@ import { findRepositoryFolders } from '../../../desktop/src/main/maker-ipc/group
 import { prepareHandoffWorktree, type HandoffWorktreeDeps } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { SessionModelUnavailableError } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { listVisibleRegisteredProjectPaths, projectForNewTask, registeredTaskProject, validateGroupProjectDir } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
-import { resolveFreshSourceBranch } from '../../../desktop/src/main/worktree/freshBase.js';
+import { hostHandoffSourceResolvers } from './handoff-source-resolvers.js';
 import { gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
 import { runGit } from '../../../desktop/src/main/git-review/gitRunner.js';
 import { getForSession, listAll, revParseCommit } from '../../../desktop/src/main/worktree/WorktreeManager.js';
@@ -74,7 +74,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   const worktree: HandoffWorktreeDeps = {
     getForSession, listAll, detectCwd: ports.worktree.detect, listBranches: ports.worktree.listBranches,
     suggestName: ports.worktree.suggestName, resolveCommit: revParseCommit,
-    resolveFreshSource: resolveFreshSourceBranch, createId: randomUUID,
+    ...hostHandoffSourceResolvers, createId: randomUUID,
     createWorktree: (request, options) => ports.worktree.createWorktree(request, {
       ...options, awaitFullCheckout: true, assertWriteAllowed: assertCurrent,
     }),

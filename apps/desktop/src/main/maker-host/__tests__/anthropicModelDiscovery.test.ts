@@ -1173,7 +1173,7 @@ describe('noteAnthropicSdkSupportedModels(登录态门控 + 合并纪律)', () =
 });
 
 describe('Claude 5.5 目录基线', () => {
-  it('Haiku 5.5 / Sonnet 5.5 能力缺席时取目录五档(默认 medium)', () => {
+  it('Haiku 5.5 / Sonnet 5.5 能力缺席时取目录五档(默认 high)', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const out = mapAnthropicSdkModels([
       { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
@@ -1182,7 +1182,7 @@ describe('Claude 5.5 目录基线', () => {
     for (const entry of out) {
       expect(entry.model).toMatchObject({
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
         contextWindow: 1_000_000,
       });
     }

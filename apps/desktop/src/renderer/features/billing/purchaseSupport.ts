@@ -1,12 +1,12 @@
 import type { BillingCatalogProduct, BillingPurchaseOption } from '../../../shared/billing';
 
-export type SupportedBillingProvider = 'alipay' | 'stripe';
+export type SupportedBillingProvider = 'alipay' | 'stripe' | 'wechat_pay';
 
 export type SupportedPurchaseOption = BillingPurchaseOption & {
   provider: SupportedBillingProvider;
 };
 
-export const SUPPORTED_BILLING_PROVIDERS = new Set<SupportedBillingProvider>(['alipay', 'stripe']);
+export const SUPPORTED_BILLING_PROVIDERS = new Set<SupportedBillingProvider>(['alipay', 'stripe', 'wechat_pay']);
 
 const SUPPORTED_PAYMENT_ACTIONS = new Set<BillingPurchaseOption['paymentAction']>([
   'QR_CODE',

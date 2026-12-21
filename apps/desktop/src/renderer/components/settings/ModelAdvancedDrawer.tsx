@@ -1,3 +1,14 @@
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { usePluginEngines } from '@/hooks/usePluginEngines';
+import { matchingHostRoutedPluginHarnesses } from '@/lib/pluginEngineSelection';
+import {
+  boundByokEngineMessage,
+  boundByokUnavailableKey,
+  BoundByokPluginSettingsButton,
+  findUnavailableBoundByokEngine,
+} from '@/components/BoundByokEngineDetails';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { canSetReasoning, isReasoningOverride, reasoningCapability, supportsReasoningOverride } from '../../../shared/modelReasoningOverride';
 import { modelImageInputDefault } from '../../../shared/modelImageInputOverride';
 import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/displayPricingFormat';
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
@@ -32,7 +43,7 @@ import { buildContextWindowBudgetOptions } from '../../../shared/sessionContextW
 import { ModelCompactionSettings } from './ModelCompactionSettings';
 import { providersSettings } from './ProvidersSection.settings-search';
 import {
-  modelAdvancedLayoutClasses, ModelAdvancedContent, ModelAdvancedFooter,
+  modelAdvancedLayoutClasses, ModelAdvancedColumns, ModelAdvancedContent, ModelAdvancedFooter,
   ModelAdvancedRow as Row, ModelAdvancedSection as Section,
 } from './ModelAdvancedLayout';
 import { modelPriceDetailRows, type ModelPricePresentation } from '@/lib/modelPriceFormat';
@@ -75,7 +86,7 @@ import type {
 
 import { isLocalRuntimeBetaProviderId, isManagedSidecarProviderId, MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { MANAGED_LLAMACPP_PROVIDER_ID, supportsLlamaCppMillionContext, llamaCppMaxContextSize } from '../../../shared/llamaCpp';
-import { modelBrand } from './modelManagementPresentation';
+import { modelBrand, modelEffortSelection, primaryModelAgent, rememberedModelEffort } from './modelManagementPresentation';
 import { ModelPriceOverrideDialog } from './ModelPriceOverrideDialog';
 import { subscriptionPlanModelDetails } from './subscriptionPlanModelDetails';
 import type { UnionModelRow } from './UnifiedModelList';
@@ -143,12 +154,41 @@ interface Props {
   row: UnionModelRow | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  pricePresentationOf: (agent: AgentKind, model: CatalogModel) => ModelPricePresentation | null;
+  pricePresentationOf: (agent: AgentKind | null, model: CatalogModel) => ModelPricePresentation | null;
   onDisable: (row: UnionModelRow) => void;
   onDeleteLocal?: (row: UnionModelRow) => void;
   disabled: boolean;
   canEnable?: boolean;
   paymentRequired: boolean;
+}
+
+function BoundByokEngineSupport({ provider, modelId }: { provider: ProviderView; modelId: string }) {
+  const { t } = useTranslation();
+  const engines = usePluginEngines();
+  const ready = provider.connected && !provider.suspended &&
+    provider.byokPluginInstallState !== 'confirmation-required'
+    ? matchingHostRoutedPluginHarnesses(engines, { providerId: provider.id, modelId, capabilities: {} }, null, provider)
+      .find(engine => engine.boundByokModels !== undefined)
+    : undefined;
+  const unavailable = ready ? undefined : findUnavailableBoundByokEngine(engines, provider, modelId);
+  const engine = ready ?? unavailable;
+  const name = engine?.name || provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName');
+  const reason = ready ? null : (unavailable && boundByokEngineMessage(unavailable)) || t(boundByokUnavailableKey(provider));
+  return (
+    <div role="group" aria-label={name} className="border-b border-[var(--settings-theme-card-border)] py-2 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-2">
+        <PluginEngineIcon iconDataUrl={engine?.iconDataUrl} size={14} className="text-[var(--text-secondary)]" />
+        <span className="min-w-0 break-words text-13 text-[var(--text-primary)]">{name}</span>
+        <Badge>{t('newChat.pluginEngines.byokEnterpriseManaged')}</Badge>
+      </div>
+      {reason && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <p className="min-w-0 grow basis-44 text-12 leading-[1.33333] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{reason}</p>
+          {unavailable && <BoundByokPluginSettingsButton instanceId={unavailable.ghostId} />}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ModelAdvancedDrawer({
@@ -177,6 +217,7 @@ export function ModelAdvancedDrawer({
   const canEnable = canEnableProp ?? selectionAvailable;
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
   const pricePendingRef = useRef(false);
+  const [reasoningSaving, setReasoningSaving] = useState(false);
   const [protocolSaving, setProtocolSaving] = useState(false);
   const [imageCapabilitySaving, setImageCapabilitySaving] = useState(false);
   useModelVisibilityVersion();
@@ -223,15 +264,7 @@ export function ModelAdvancedDrawer({
     ...row, avail: chatAgents,
     byAgent: Object.fromEntries(chatAgents.map(agent => [agent, row.byAgent[agent]])),
   } : null, [row, chatAgents]);
-  const primaryCandidates = chatAgents?.length ? chatAgents : row?.avail;
-  const primaryAgent =
-    primaryCandidates?.find((agent) =>
-      provider.id === 'openai'
-        ? agent === 'codex'
-        : provider.id === 'anthropic'
-          ? agent === 'claude-code'
-          : agent === 'pi',
-    ) ?? primaryCandidates?.[0] ?? null;
+  const primaryAgent = primaryModelAgent(provider.id, chatAgents.length ? chatAgents : row?.avail ?? []);
   const primaryModel = row && primaryAgent ? (row.byAgent[primaryAgent] ?? null) : null;
   const planDetails = primaryAgent && primaryModel
     ? subscriptionPlanModelDetails(provider, primaryAgent, primaryModel)
@@ -370,162 +403,19 @@ export function ModelAdvancedDrawer({
     void ctx.reset();
   }, [ctx, defaultWindow, localConfigurationBlocked]);
 
-  if (!row || !primaryAgent || !primaryModel) {
-    return (
-      <Dialog.Root open={false} onOpenChange={onOpenChange}>
-        <Dialog.Portal />
-      </Dialog.Root>
-    );
-  }
+  const boundModelId = !source && open && row && provider.source === 'organization' && provider.byokPluginEngine
+    ? provider.byokPluginModels?.find(model => model.id === row.id ||
+      row.avail.some(agent => row.byAgent[agent]?.id === model.id))?.id
+    : undefined;
 
-  const capabilityModel = primaryModel.mode === 'video_generation' ? videoModel ?? primaryModel : imageModel ?? videoModel ?? primaryModel;
-  const displayModalities = planDetails ? planDetails.modalities : capabilityModel.modalities;
-  const planImageInput = planDetails?.imageInput ?? planDetails?.modalities?.input.includes('image');
-  const vision = planDetails
-    ? planImageInput === true ? 'vision' : planImageInput === false ? 'no-vision' : 'unknown'
-    : imageModel?.modalities
-    ? imageModel.modalities.input.includes('image') ? 'vision' : 'no-vision'
-    : primaryModel.supportsImageInput !== undefined
-      ? primaryModel.supportsImageInput
-        ? 'vision'
-        : 'no-vision'
-      : primaryModel.modalities
-        ? primaryModel.modalities.input.includes('image')
-          ? 'vision'
-          : 'no-vision'
-        : classifyVisionCapability(primaryModel.id);
-  const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
-    const details = subscriptionPlanModelDetails(provider, agent, candidate);
-    if (details) return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
-    return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
-  };
-  const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);
-  const imageInputValue = imageInputOverride.value ?? (imageInputOverride.error || imageInputOverride.mixed
-    ? imageDefaultFor(primaryModel, primaryAgent, true)
-    : imageInputDefault);
-  const imageInputTargets = contextTarget ? [contextTarget, ...contextTarget.relatedTargets] : [];
-  const imageInputTargetDefaults = imageInputTargets.map(({ agent }) => {
-    const candidate = row.byAgent[agent];
-    return candidate ? imageDefaultFor(candidate, agent) : null;
-  });
-  const imageDefaultsMatch = (value: boolean) => imageInputTargetDefaults.length > 0 &&
-    imageInputTargetDefaults.every(defaultValue => defaultValue === value);
-  const imageInputMixed = imageInputOverride.mixed
-    ? new Set(imageInputTargets.map(({ agent }) => {
-        const candidate = row.byAgent[agent];
-        return candidate ? imageDefaultFor(candidate, agent, true) : null;
-      })).size > 1
-    : !imageInputOverride.error && imageInputOverride.value === null && new Set(imageInputTargetDefaults).size > 1;
-
-  const conversational = isAgentSelectableModel(primaryModel, {
-    userProvider: provider.source === 'user',
-  });
-  const recommendedAgent =
-    conversational && !disabled && !paymentRequired
-      ? pickRecommendedAgent(
-          provider,
-          row.id,
-          row.avail.filter((agent) => {
-            const model = row.byAgent[agent];
-            return (
-              model &&
-              isAgentSelectableModel(model, { userProvider: provider.source === 'user' }) &&
-              !model.disabled &&
-              model.status !== 'retired' &&
-              model.availability !== 'requires_payment'
-            );
-          }),
-        )
-      : null;
-  const visibilityTargets = row.avail.flatMap((agent) => {
-    const model = row.byAgent[agent];
-    return model && isAgentSelectableModel(model, { userProvider: provider.source === 'user' }) ? [{ agent, modelId: model.id }] : [];
-  });
-  if (groupRow?.aliasRows) visibilityTargets.splice(0, visibilityTargets.length, ...memberTargets.map(({ agent, modelId }) => ({ agent, modelId })));
-  const visibilityCustomized = visibilityTargets.some(({ agent, modelId }) =>
-    isModelVisibilityCustomized(agent, provider.id, modelId),
-  );
-  const description = localizedModelDescription(primaryModel, t);
-  const protocols = modelProtocolComparison(provider, row.byAgent);
-  const protocolLabel = (api: PiModelApi | null) =>
-    api ? MODEL_PROTOCOL_LABEL[api] ?? null : t('settings.providers.models.advanced.undeclared');
-  const displayedLimit = ctxDirtyRef.current
-    ? ctxDraft.trim() === ''
-      ? defaultWindow
-      : parsedTokens
-    : effectiveLimit;
-  const editRouteWindow = routeWindow;
-  const overRouteWindow =
-    editRouteWindow > 0 &&
-    displayedLimit !== null &&
-    Number.isFinite(displayedLimit) &&
-    displayedLimit > editRouteWindow;
-
-  const efforts = EFFORT_ORDER.filter((effort) =>
-    chatAgents.some((a) => row.byAgent[a]?.efforts.includes(effort)),
-  );
-  const rememberedEffort = (agent: AgentKind, modelId: string) => {
-    const ids = groupRow?.aliasRows
-      ? memberTargets.filter((target) => target.agent === agent).map((target) => target.modelId)
-      : [modelId];
-    const values = [...new Set(ids.map((id) => getProviderModelEffort(agent, provider.id, id))
-      .filter((value) => value !== undefined))];
-    return values.length === 1 ? values[0] : undefined;
-  };
-  const commonEfforts = efforts.filter((intent) => chatAgents.every((agent) => {
-    const model = row.byAgent[agent];
-    return !model?.efforts.length ||
-      clampEffortToSupported(intent, model.efforts) ===
-        (rememberedEffort(agent, model.id) ?? model.defaultEffort);
-  }));
-  const preferredEffort = conversational
-    ? rememberedEffort(primaryAgent, primaryModel.id) ?? primaryModel.defaultEffort
-    : null;
-  const effortMixed = efforts.length > 0 && commonEfforts.length === 0;
-  const currentEffort = preferredEffort ?? commonEfforts[0] ?? null;
-  const shownEfforts = EFFORT_ORDER.filter((effort) =>
-    chatAgents.some((agent) => {
-      const model = row.byAgent[agent];
-      return model?.efforts.includes(effort) || model?.displayEfforts?.includes(effort);
-    }),
-  );
-  const fastSupport = planDetails ? planDetails.fast : primaryModel.supportsFastMode;
-  const engineFastSupport = chatAgents.map(agent => {
-    const model = row.byAgent[agent]!;
-    const details = subscriptionPlanModelDetails(provider, agent, model);
-    return { agent, state: details ? details.fast : model.supportsFastMode };
-  });
-  const fastMixed = engineFastSupport.some(({ state }) => state !== fastSupport);
-  const codexModel = chatAgents.includes('codex') ? row.byAgent.codex : undefined;
-  const ultrafastSupport = planDetails ? planDetails.ultrafast : codexModel
-    ? codexModel.supportsUltrafastMode
-    : false;
-  const ultrafastDeclaredUnavailable = !planDetails && provider.source === 'user' &&
-    provider.routing?.codex?.authStrategy === 'api-key-header' &&
-    codexModel?.userModelConfig?.supportsUltrafastMode === true && ultrafastSupport !== true;
-  const applyEffort = (effort: Effort) => {
-    if (!efforts.includes(effort)) return;
-    if (groupRow?.aliasRows) {
-      const ok = editProviderModelMemoryBatch(memberTargets.filter((target) => target.model.efforts.length).map((target) => ({
-        kind: 'set-effort' as const, agent: target.agent, providerId: provider.id, model: target.modelId,
-        effort: clampEffortToSupported(effort, target.model.efforts) as Effort,
-      })));
-      if (!ok) toast.error(t('settings.providers.models.visibilityWriteFailed'));
-      return;
-    }
-    for (const agent of chatAgents) {
-      const model = row.byAgent[agent];
-      if (!model) continue;
-      if (!model.efforts.length) continue;
-      setProviderModelEffort(agent, provider.id, model.id,
-        clampEffortToSupported(effort, model.efforts) as Effort);
-    }
-  };
-
-  const isLocalOllama = provider.id === MANAGED_OLLAMA_PROVIDER_ID;
-
-  const referencePricing = (model: CatalogModel, agent: AgentKind) => {
-    if (subscriptionPlanModelDetails(provider, agent, model)) {
+  const referencePricing = (model: CatalogModel, agent: AgentKind | null) => {
+    const isPlanModel = Boolean(agent && subscriptionPlanModelDetails(provider, agent, model));
+    const price = pricePresentationOf(agent, model);
+    const isSubscription =
+      isPlanModel ||
+      provider.access?.kind === 'subscription' ||
+      (price?.kind === 'priced' && price.current.source === 'subscription-reference');
+    if (isPlanModel && price === null) {
       return (
         <Section title={t('settings.providers.models.advanced.pricing')}>
           <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
@@ -534,12 +424,16 @@ export function ModelAdvancedDrawer({
         </Section>
       );
     }
-    const price = pricePresentationOf(agent, model);
     const discount =
       (!model.displayPricing && price?.kind === 'priced' ? price.discount : undefined) ??
       model.costDiscount;
     return (
       <Section title={t('settings.providers.models.advanced.pricing')}>
+        {isSubscription && price?.kind === 'priced' && (
+          <p className="mb-2 text-12 text-[var(--text-secondary)]">
+            {t('settings.providers.models.priceOverride.subscriptionEstimateHint')}
+          </p>
+        )}
         {model.displayPricing && model.currency ? (
           <>
             {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((role) => {
@@ -624,6 +518,238 @@ export function ModelAdvancedDrawer({
     );
   };
 
+  const enableDisableButton = (modelRow: UnionModelRow) => (
+    <Button
+      variant="secondary"
+      size="md"
+      compact
+      type="button"
+      disabled={disabled && !canEnable}
+      data-settings-search-action="Enable or disable the displayed model group"
+      onClick={() => { if (!pricePendingRef.current) onDisable(modelRow); }}
+    >
+      {disabled
+        ? t('settings.providers.models.enableModel')
+        : t('settings.providers.models.disableModel')}
+    </Button>
+  );
+
+  if (row?.byokOnlyModel && boundModelId) {
+    const model = row.byokOnlyModel;
+    const brand = modelBrand(model);
+    const imageInput = model.supportsImageInput ?? model.modalities?.input.includes('image');
+    return (
+      <Dialog.Root open={open} onOpenChange={onOpenChange}>
+        <Dialog.Portal>
+          <ModelAdvancedContent title={localizedModelName(row.name, t)} providerName={providerDisplayName(provider, t)}>
+            <ModelAdvancedColumns
+              left={(
+                <Section id={providersSettings.modelEngines.targetId} title={t(providersSettings.modelEngines.titleKey)}
+                  hint={t(providersSettings.modelEngines.descriptionKey)}>
+                  <BoundByokEngineSupport provider={provider} modelId={boundModelId} />
+                </Section>
+              )}
+              right={(
+                <>
+                  <Section title={t('settings.providers.models.advanced.capability')}
+                    hint={t('settings.providers.models.advanced.capabilityHint')}>
+                    <Row label={t('settings.providers.models.advanced.imageInput')}>
+                      <CapabilityValue state={imageInput} label={t(
+                        `settings.providers.models.advanced.vision.${imageInput === undefined ? 'unknown' : imageInput ? 'vision' : 'no-vision'}`,
+                      )} />
+                    </Row>
+                    {model.modalities && (['input', 'output'] as const).map(direction => (
+                      <Row key={direction} label={t(`settings.providers.models.advanced.${direction}Modalities`)}>
+                        {model.modalities?.[direction].map(modality =>
+                          ['text', 'image', 'audio', 'video', 'file'].includes(modality)
+                            ? t(`settings.providers.models.advanced.modalities.${modality}`)
+                            : modality,
+                        ).join(' · ') || t('settings.providers.models.advanced.undeclared')}
+                      </Row>
+                    ))}
+                  </Section>
+                  {referencePricing(model, null)}
+                  <Section title={t('settings.providers.models.advanced.identity')}>
+                    <Row label={t('settings.providers.models.advanced.modelId')}>
+                      <code className="select-text break-all text-12">{model.id}</code>
+                    </Row>
+                    {brand && (
+                      <Row label={t('settings.providers.models.management.brand')} muted>
+                        {localizedBrandName(brand, t)}
+                      </Row>
+                    )}
+                  </Section>
+                </>
+              )}
+            />
+            {!paymentRequired && <ModelAdvancedFooter>{enableDisableButton(row)}</ModelAdvancedFooter>}
+          </ModelAdvancedContent>
+        </Dialog.Portal>
+      </Dialog.Root>
+    );
+  }
+
+  if (!row || !primaryAgent || !primaryModel) {
+    return (
+      <Dialog.Root open={false} onOpenChange={onOpenChange}>
+        <Dialog.Portal />
+      </Dialog.Root>
+    );
+  }
+
+  const capabilityModel = primaryModel.mode === 'video_generation' ? videoModel ?? primaryModel : imageModel ?? videoModel ?? primaryModel;
+  const displayModalities = planDetails ? planDetails.modalities : capabilityModel.modalities;
+  const planImageInput = planDetails?.imageInput ?? planDetails?.modalities?.input.includes('image');
+  const vision = planDetails
+    ? planImageInput === true ? 'vision' : planImageInput === false ? 'no-vision' : 'unknown'
+    : imageModel?.modalities
+    ? imageModel.modalities.input.includes('image') ? 'vision' : 'no-vision'
+    : primaryModel.supportsImageInput !== undefined
+      ? primaryModel.supportsImageInput
+        ? 'vision'
+        : 'no-vision'
+      : primaryModel.modalities
+        ? primaryModel.modalities.input.includes('image')
+          ? 'vision'
+          : 'no-vision'
+        : classifyVisionCapability(primaryModel.id);
+  const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
+    const details = subscriptionPlanModelDetails(provider, agent, candidate);
+    if (details) return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
+  };
+  const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);
+  const imageInputValue = imageInputOverride.value ?? (imageInputOverride.error || imageInputOverride.mixed
+    ? imageDefaultFor(primaryModel, primaryAgent, true)
+    : imageInputDefault);
+  const imageInputTargets = contextTarget ? [contextTarget, ...contextTarget.relatedTargets] : [];
+  const imageInputTargetDefaults = imageInputTargets.map(({ agent }) => {
+    const candidate = row.byAgent[agent];
+    return candidate ? imageDefaultFor(candidate, agent) : null;
+  });
+  const imageDefaultsMatch = (value: boolean) => imageInputTargetDefaults.length > 0 &&
+    imageInputTargetDefaults.every(defaultValue => defaultValue === value);
+  const imageInputMixed = imageInputOverride.mixed
+    ? new Set(imageInputTargets.map(({ agent }) => {
+        const candidate = row.byAgent[agent];
+        return candidate ? imageDefaultFor(candidate, agent, true) : null;
+      })).size > 1
+    : !imageInputOverride.error && imageInputOverride.value === null && new Set(imageInputTargetDefaults).size > 1;
+
+  const conversational = isAgentSelectableModel(primaryModel, {
+    userProvider: provider.source === 'user',
+  });
+  const reasoningModels = chatAgents.map(agent => row.byAgent[agent]!);
+  const showReasoning = conversational && !source && contextTarget && supportsReasoningOverride(provider) &&
+    reasoningModels.every(model => model.userModelConfig);
+  const reasoningMixed = reasoningModels.some(model => model.reasoningOverride !== primaryModel.reasoningOverride);
+  const reasoningMode = primaryModel.reasoningOverride ?? 'auto';
+  const reasoningToggle = reasoningModels.some(model => reasoningCapability(model) === 'toggle');
+  const canSpecify = reasoningModels.every(model => canSetReasoning(model, 'low-high'));
+  const canOmit = reasoningModels.every(model => canSetReasoning(model, 'omit'));
+  const saveReasoning = async (value: string) => {
+    if (!contextTarget || (value !== 'auto' && !isReasoningOverride(value))) return;
+    const owner = getDataOwnerGeneration();
+    setReasoningSaving(true);
+    try {
+      await window.electronAPI.maker.setModelReasoningOverride(contextTarget, value === 'auto' ? null : value, {
+        dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
+      });
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.providers.custom.toast.saveFailed'));
+    } finally {
+      setReasoningSaving(false);
+    }
+  };
+  const recommendedAgent =
+    conversational && !disabled && !paymentRequired
+      ? pickRecommendedAgent(
+          provider,
+          row.id,
+          row.avail.filter((agent) => {
+            const model = row.byAgent[agent];
+            return (
+              model &&
+              isAgentSelectableModel(model, { userProvider: provider.source === 'user' }) &&
+              !model.disabled &&
+              model.status !== 'retired' &&
+              model.availability !== 'requires_payment'
+            );
+          }),
+        )
+      : null;
+  const visibilityTargets = row.avail.flatMap((agent) => {
+    const model = row.byAgent[agent];
+    return model && isAgentSelectableModel(model, { userProvider: provider.source === 'user' }) ? [{ agent, modelId: model.id }] : [];
+  });
+  if (groupRow?.aliasRows) visibilityTargets.splice(0, visibilityTargets.length, ...memberTargets.map(({ agent, modelId }) => ({ agent, modelId })));
+  const visibilityCustomized = visibilityTargets.some(({ agent, modelId }) =>
+    isModelVisibilityCustomized(agent, provider.id, modelId),
+  );
+  const description = localizedModelDescription(primaryModel, t);
+  const protocols = modelProtocolComparison(provider, row.byAgent);
+  const protocolLabel = (api: PiModelApi | null) =>
+    api ? MODEL_PROTOCOL_LABEL[api] ?? null : t('settings.providers.models.advanced.undeclared');
+  const displayedLimit = ctxDirtyRef.current
+    ? ctxDraft.trim() === ''
+      ? defaultWindow
+      : parsedTokens
+    : effectiveLimit;
+  const editRouteWindow = routeWindow;
+  const overRouteWindow =
+    editRouteWindow > 0 &&
+    displayedLimit !== null &&
+    Number.isFinite(displayedLimit) &&
+    displayedLimit > editRouteWindow;
+
+  const rememberedEffort = (agent: AgentKind, modelId: string) =>
+    rememberedModelEffort(groupRow?.aliasRows, agent, modelId,
+      (engine, aliasId) => getProviderModelEffort(engine, provider.id, aliasId));
+  const { efforts, currentEffort, mixedEfforts } = modelEffortSelection(provider.id, chatAgents.map(agent => {
+    const model = row.byAgent[agent]!;
+    return { agent, model, saved: rememberedEffort(agent, model.id) };
+  }));
+  const shownEfforts = EFFORT_ORDER.filter((effort) =>
+    chatAgents.some((agent) => {
+      const model = row.byAgent[agent];
+      return model?.efforts.includes(effort) || model?.displayEfforts?.includes(effort);
+    }),
+  );
+  const fastSupport = planDetails ? planDetails.fast : primaryModel.supportsFastMode;
+  const engineFastSupport = chatAgents.map(agent => {
+    const model = row.byAgent[agent]!;
+    const details = subscriptionPlanModelDetails(provider, agent, model);
+    return { agent, state: details ? details.fast : model.supportsFastMode };
+  });
+  const fastMixed = engineFastSupport.some(({ state }) => state !== fastSupport);
+  const codexModel = chatAgents.includes('codex') ? row.byAgent.codex : undefined;
+  const ultrafastSupport = planDetails ? planDetails.ultrafast : codexModel
+    ? codexModel.supportsUltrafastMode
+    : false;
+  const ultrafastDeclaredUnavailable = !planDetails && provider.source === 'user' &&
+    provider.routing?.codex?.authStrategy === 'api-key-header' &&
+    codexModel?.userModelConfig?.supportsUltrafastMode === true && ultrafastSupport !== true;
+  const applyEffort = (effort: Effort) => {
+    if (!efforts.includes(effort)) return;
+    if (groupRow?.aliasRows) {
+      const ok = editProviderModelMemoryBatch(memberTargets.filter((target) => target.model.efforts.length).map((target) => ({
+        kind: 'set-effort' as const, agent: target.agent, providerId: provider.id, model: target.modelId,
+        effort: clampEffortToSupported(effort, target.model.efforts) as Effort,
+      })));
+      if (!ok) toast.error(t('settings.providers.models.visibilityWriteFailed'));
+      return;
+    }
+    for (const agent of chatAgents) {
+      const model = row.byAgent[agent];
+      if (!model) continue;
+      if (!model.efforts.length) continue;
+      setProviderModelEffort(agent, provider.id, model.id,
+        clampEffortToSupported(effort, model.efforts) as Effort);
+    }
+  };
+
+  const isLocalOllama = provider.id === MANAGED_OLLAMA_PROVIDER_ID;
+
   return (
     <>
       <Dialog.Root open={open} onOpenChange={(next) => {
@@ -663,7 +789,7 @@ export function ModelAdvancedDrawer({
             >
               <div className={modelAdvancedLayoutClasses.grid}>
                 <div className="min-w-0">
-                  {conversational && (
+                  {(conversational || boundModelId) && (
                     <Section
                       id={providersSettings.modelEngines.targetId}
                       title={t(providersSettings.modelEngines.titleKey)}
@@ -820,6 +946,7 @@ export function ModelAdvancedDrawer({
                           </div>
                         );
                       })}
+                      {boundModelId && <BoundByokEngineSupport provider={provider} modelId={boundModelId} />}
                       {visibilityCustomized && !paymentRequired && selectionAvailable && (
                         <ResetGroupButton
                           onClick={async () => {
@@ -833,7 +960,7 @@ export function ModelAdvancedDrawer({
                     </Section>
                   )}
 
-                  {conversational && shownEfforts.length > 0 && (
+                  {conversational && shownEfforts.length > 0 && !(showReasoning && reasoningToggle) && (
                     <Section
                       title={t('settings.providers.models.advanced.defaultEffort')}
                       hint={t('settings.providers.models.advanced.defaultEffortHint')}
@@ -858,7 +985,7 @@ export function ModelAdvancedDrawer({
                           disabled: !efforts.includes(effort),
                         }))}
                       />
-                      {effortMixed && (
+                      {mixedEfforts.length > 0 && (
                         <p className="mt-1.5 text-12 text-[var(--text-tertiary)]">
                           {t('settings.providers.models.advanced.effortMixed')}
                         </p>
@@ -1174,6 +1301,44 @@ export function ModelAdvancedDrawer({
                         {t('settings.providers.custom.toast.saveFailed')}
                       </p>
                     )}
+                    {showReasoning && (() => {
+                      const label = t('newChat.modelSelector.effortLabel');
+                      const field = withCurrentOption(reasoningMixed ? null : reasoningMode, [
+                        { value: 'auto', label: reasoningToggle
+                          ? t('settings.providers.models.advanced.reasoningToggle')
+                          : t('settings.providers.connection.modelTypeAutomatic') },
+                        ...(canSpecify ? ['low-medium-high', 'low-high'].map(value => ({
+                          value,
+                          label: t('settings.providers.models.advanced.reasoningManual', {
+                            levels: value.split('-').map(level => t(`effortLevels.${level}`)).join(' / '),
+                          }),
+                        })) : []),
+                        ...(canOmit ? [{ value: 'omit', label: t('settings.providers.models.advanced.reasoningOmit') }] : []),
+                      ], t('settings.providers.models.advanced.imageInputMixed'));
+                      const hint = reasoningMixed ? null : reasoningMode === 'omit'
+                        ? t('settings.providers.models.advanced.reasoningOmitHint')
+                        : reasoningMode !== 'auto' ? t('settings.providers.models.advanced.reasoningManualHint')
+                        : canSpecify
+                          ? t('settings.providers.models.advanced.reasoningUnknownHint') : null;
+                      return (
+                        <>
+                          <Row label={label}>
+                            {canOmit || reasoningMixed || reasoningMode !== 'auto' ? (
+                              <Select data-settings-search-action="Set supported reasoning levels for this custom model"
+                                label={label}
+                                size="compact"
+                                width="sm"
+                                value={field.value}
+                                options={field.options}
+                                disabled={reasoningSaving || localConfigurationBlocked || paymentRequired}
+                                onValueChange={(value) => void saveReasoning(value)}
+                              />
+                            ) : <CapabilityValue state={false} label={t('settings.providers.models.advanced.unsupported')} />}
+                          </Row>
+                          {hint && <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{hint}</p>}
+                        </>
+                      );
+                    })()}
                     {(planDetails || displayModalities) &&
                       (['input', 'output'] as const).map((direction) => (
                         <Row
@@ -1217,7 +1382,7 @@ export function ModelAdvancedDrawer({
 
                   {provider.id !== 'xd' && !isOrganizationManagedProvider(provider) && !paymentRequired && priceRow ? (
                     <ModelPriceOverrideDialog provider={provider} row={priceRow} open={open} onOpenChange={onOpenChange}
-                      presentation="inline" manualPriceOnly={(agent) => {
+                      presentation="inline" subscriptionPricing={(agent) => {
                         const model = priceRow.byAgent[agent];
                         return model ? !!subscriptionPlanModelDetails(provider, agent, model) : false;
                       }} referenceDetails={(agent) => {
@@ -1256,19 +1421,7 @@ export function ModelAdvancedDrawer({
 
             {!paymentRequired && (
               <ModelAdvancedFooter>
-                <Button
-                  variant="secondary"
-                  size="md"
-                  compact
-                  type="button"
-                  disabled={disabled && !canEnable}
-                  data-settings-search-action="Enable or disable the displayed model group"
-                  onClick={() => { if (!pricePendingRef.current) onDisable(groupRow ?? row); }}
-                >
-                  {disabled
-                    ? t('settings.providers.models.enableModel')
-                    : t('settings.providers.models.disableModel')}
-                </Button>
+                {enableDisableButton(groupRow ?? row)}
                 {isLocalOllama && onDeleteLocal && (
                   <Button
                     variant="secondary"

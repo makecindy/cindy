@@ -248,10 +248,19 @@ export class GhostLibrarySlot {
     libraryIdentity: string;
   }>();
   private readonly stagingStores = new Map<string, LibraryStagingStore>();
+  private readonly pendingStrictDisposals = new Map<string, Set<(signal?: AbortSignal) => Promise<void>>>();
   private readonly stagingReleaseInflight = new Map<string, { count: number; drain: Promise<void> | null; resolveDrain: (() => void) | null }>();
   private readonly ghostExclusive = new Map<string, Promise<unknown>>();
+  private inFlightRequests = 0;
 
   constructor(private readonly deps: GhostLibrarySlotDeps) {}
+
+  maintenanceActiveCount(): number | null {
+    if (this.pendingStrictDisposals.size > 0) return null;
+    let count = this.inFlightRequests + this.writeEpochByStream.size + this.sessionTeardowns.size + this.relocating.size;
+    for (const state of this.stagingReleaseInflight.values()) count += state.count;
+    return count;
+  }
 
   setRelocating(ghostId: string, on: boolean): void {
     if (on) {
@@ -303,7 +312,8 @@ export class GhostLibrarySlot {
     session?: GhostLibrarySession,
     checkedGhostTarget?: GhostLibraryPluginTarget | null,
   ): void {
-    if (!this.isRequestCurrent(ghostId, target, checkedGhostTarget) || (session && this.sessions.get(ghostId) !== session)) {
+    if (this.pendingStrictDisposals.has(ghostId) || !this.isRequestCurrent(ghostId, target, checkedGhostTarget) ||
+      (session && this.sessions.get(ghostId) !== session)) {
       throw new GhostLibraryRequestCancelled('Library 请求目标已变化,操作已取消');
     }
   }
@@ -383,6 +393,7 @@ export class GhostLibrarySlot {
   }
 
   async handleLibraryRequest(ghostId: string, payload: unknown, window?: AuthorizedLibraryWindow): Promise<GhostPipeLibraryResult> {
+    this.inFlightRequests += 1;
     try {
       return await this.dispatch(ghostId, payload, window);
     } catch (err) {
@@ -394,6 +405,8 @@ export class GhostLibrarySlot {
         error: err instanceof Error ? err.message : String(err),
       });
       return fail('INTERNAL', 'Library 操作失败(主机内部错误)');
+    } finally {
+      this.inFlightRequests -= 1;
     }
   }
 
@@ -539,6 +552,7 @@ export class GhostLibrarySlot {
   }
 
   async resolvePanelFilePath(ghostId: string, relPath: string): Promise<string | null> {
+    this.inFlightRequests += 1;
     try {
       if (!this.checkEligibility(this.deps.getGhost(ghostId))) return null;
       const preparing = this.deps.prepareRequest?.(ghostId);
@@ -552,6 +566,8 @@ export class GhostLibrarySlot {
       return resolved;
     } catch {
       return null;
+    } finally {
+      this.inFlightRequests -= 1;
     }
   }
 
@@ -562,31 +578,36 @@ export class GhostLibrarySlot {
     assertCurrent(): void;
     onProgress?(bytes: number, total?: number): void;
   }) {
-    if (!this.checkEligibility(this.deps.getGhost(ghostId))) {
-      return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: '插件未声明或未获准使用 Library' };
-    }
-    const target = this.captureRequestTarget(ghostId);
-    const preparing = this.deps.prepareRequest?.(ghostId);
-    if (preparing) await preparing;
-    return this.runGhostExclusive(ghostId, async () => {
-      input.assertCurrent();
-      const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target);
-      const assertCurrent = () => {
-        input.assertCurrent();
-        this.assertRequestCurrent(ghostId, target, session);
-      };
-      assertCurrent();
-      if (this.deps.routedWindows) {
-        const failure = await this.probeSessionRoot(session);
-        assertCurrent();
-        if (failure) return failure;
+    this.inFlightRequests += 1;
+    try {
+      if (!this.checkEligibility(this.deps.getGhost(ghostId))) {
+        return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: '插件未声明或未获准使用 Library' };
       }
-      const result = await this.observeVaultOperation(session, () => session.vault.importStream({ ...input, assertCurrent }));
-      assertCurrent();
-      if (!result.ok) return result;
-      return { ...result, ref: `library:${result.path}`,
-        libraryGeneration: session.generation, libraryIdentity: session.identity };
-    });
+      const target = this.captureRequestTarget(ghostId);
+      const preparing = this.deps.prepareRequest?.(ghostId);
+      if (preparing) await preparing;
+      return await this.runGhostExclusive(ghostId, async () => {
+        input.assertCurrent();
+        const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target);
+        const assertCurrent = () => {
+          input.assertCurrent();
+          this.assertRequestCurrent(ghostId, target, session);
+        };
+        assertCurrent();
+        if (this.deps.routedWindows) {
+          const failure = await this.probeSessionRoot(session);
+          assertCurrent();
+          if (failure) return failure;
+        }
+        const result = await this.observeVaultOperation(session, () => session.vault.importStream({ ...input, assertCurrent }));
+        assertCurrent();
+        if (!result.ok) return result;
+        return { ...result, ref: `library:${result.path}`,
+          libraryGeneration: session.generation, libraryIdentity: session.identity };
+      });
+    } finally {
+      this.inFlightRequests -= 1;
+    }
   }
 
   private async confirmLiveCustomRoot(
@@ -812,7 +833,9 @@ export class GhostLibrarySlot {
     }
   }
 
-  private async syncAgentReadonlyExtraDir(ghostId: string, root: string | null): Promise<void> {
+  private async syncAgentReadonlyExtraDir(
+    ghostId: string, root: string | null, expectedGrant?: { ghostId: string; root: string },
+  ): Promise<void> {
     if (!this.deps.syncAgentReadonlyExtraDir) {
       if (root === null) this.clearExtraDirGrant(ghostId);
       else this.rememberExtraDirGrant(ghostId, root);
@@ -821,7 +844,11 @@ export class GhostLibrarySlot {
     try {
       const granted = await this.deps.syncAgentReadonlyExtraDir(ghostId, root);
       if (root === null) {
-        if (granted === 'superseded') return;
+        if (expectedGrant && this.extraDirGrant !== expectedGrant) return;
+        if (granted === 'superseded') {
+          if (expectedGrant) throw new Error('Library extra-dir revocation was superseded');
+          return;
+        }
         this.clearExtraDirGrant(ghostId);
         return;
       }
@@ -839,6 +866,7 @@ export class GhostLibrarySlot {
       }
       this.rememberExtraDirGrant(ghostId, root);
     } catch (error) {
+      if (expectedGrant) throw error;
       this.clearExtraDirGrant(ghostId);
       this.deps.log?.warn('library extraDirs sync failed', {
         ghostId,
@@ -853,6 +881,7 @@ export class GhostLibrarySlot {
 
   private getOrCreateStagingStore(ghostId: string, ownerScopeKey: string): LibraryStagingStore {
     this.deps.assertAdmitted?.(ghostId);
+    if (this.pendingStrictDisposals.has(ghostId)) throw new GhostLibraryRequestCancelled('Library 严格关闭尚未完成');
     const key = this.stagingStoreKey(ownerScopeKey, ghostId);
     const existing = this.stagingStores.get(key);
     if (existing) return existing;
@@ -1097,27 +1126,82 @@ export class GhostLibrarySlot {
     }
   }
 
-  private async closeSessionStrict(id: string, session: GhostLibrarySession, signal?: AbortSignal) {
-    this.invalidateRoutedReadonly(session, true);
-    await session.sql.disposeStrict(signal);
-    await session.vault.invalidateStrict();
-    if (this.extraDirGrant?.ghostId === id) await this.syncAgentReadonlyExtraDir(id, null);
-    if (this.extraDirOpenerGhostId === id) this.extraDirOpenerGhostId = null;
-    for (const [stream, epoch] of this.writeEpochByStream) {
-      if (epoch.ghostId === id) this.writeEpochByStream.delete(stream);
+  private async disposeStrictly(id: string, dispose: (signal?: AbortSignal) => Promise<void>, signal?: AbortSignal) {
+    try {
+      await dispose(signal);
+    } catch (error) {
+      const retries = this.pendingStrictDisposals.get(id) ?? new Set();
+      retries.add(dispose);
+      this.pendingStrictDisposals.set(id,retries);
+      throw error;
     }
-    this.sessions.delete(id);
   }
 
-  async closeForMaintenance(id: string, signal?: AbortSignal) {
-    await this.sessionTeardowns.get(id);
-    const session = this.sessions.get(id);
-    if (session) await this.closeSessionStrict(id, session, signal);
-    for (const [key, store] of this.stagingStores) {
-      if (key.split('\0')[1] !== id) continue;
-      await store.disposeStrict();
-      this.stagingStores.delete(key);
+  private async retryStrictDisposals(id: string, signal?: AbortSignal) {
+    const pending = this.pendingStrictDisposals.get(id);
+    if (!pending?.size) return;
+    for (const retry of pending) {
+      await retry(signal);
+      pending.delete(retry);
     }
+    this.pendingStrictDisposals.delete(id);
+  }
+
+  private async closeSessionStrict(id: string, session: GhostLibrarySession, signal?: AbortSignal, assertCurrent?: () => void) {
+    const assertSession = () => {
+      assertCurrent?.();
+      if (this.sessions.get(id) !== session) throw new Error('Library session changed during close');
+    };
+    assertSession();
+    this.invalidateRoutedReadonly(session, true);
+    try {
+      await this.disposeStrictly(id,async closeSignal => {
+        await session.sql.disposeStrict(closeSignal);
+        await session.vault.invalidateStrict();
+      },signal);
+      assertSession();
+      if (this.extraDirGrant?.ghostId === id) {
+        await this.syncAgentReadonlyExtraDir(id, null, this.extraDirGrant);
+        assertSession();
+      }
+    } finally {
+      if (this.sessions.get(id) === session) {
+        if (this.extraDirOpenerGhostId === id) this.extraDirOpenerGhostId = null;
+        for (const [stream, epoch] of this.writeEpochByStream) {
+          if (epoch.ghostId === id) this.writeEpochByStream.delete(stream);
+        }
+        this.sessions.delete(id);
+      }
+    }
+  }
+
+  async closeForMaintenance(id: string, signal?: AbortSignal, assertHeld?: () => void) {
+    const generation = this.relocationGenerations.get(id) ?? 0;
+    const assertCurrent = () => {
+      assertHeld?.();
+      if ((this.relocationGenerations.get(id) ?? 0) !== generation) throw new Error('Library generation changed during close');
+    };
+    const stores = [...this.stagingStores].filter(([key]) => key.split('\0')[1] === id);
+    await this.sessionTeardowns.get(id);
+    assertCurrent();
+    await this.retryStrictDisposals(id,signal);
+    assertCurrent();
+    const session = this.sessions.get(id);
+    if (session) await this.closeSessionStrict(id, session, signal, assertCurrent);
+    if (this.extraDirGrant?.ghostId === id) {
+      await this.syncAgentReadonlyExtraDir(id, null, this.extraDirGrant);
+      assertCurrent();
+    }
+    for (const [key, store] of stores) {
+      assertCurrent();
+      try {
+        await this.disposeStrictly(id,() => store.disposeStrict(),signal);
+        assertCurrent();
+      } finally {
+        if (this.stagingStores.get(key) === store) this.stagingStores.delete(key);
+      }
+    }
+    assertCurrent();
     this.advanceRelocationGeneration(id);
   }
 

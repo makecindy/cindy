@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 
 const source = readFileSync(new URL('../mcp-providers.ts', import.meta.url), 'utf8');
-const start = source.indexOf('      sendToSession: async ({');
+const start = source.indexOf('      sendToSession: guardSharedTaskDispatch(');
 const callback = source.slice(start, source.indexOf('      botMessaging:', start));
 const wired = ts.transpileModule(`return {${callback}}.sendToSession;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -23,6 +23,7 @@ function fixture() {
   const noteRemote = vi.fn(async (_child: string) => {});
   const captureRemote = vi.fn((_caller: string) => noteRemote);
   const dependencies = {
+    guardSharedTaskDispatch: (_dispatcherOf: unknown, sendToSession: unknown) => sendToSession,
     tryGetOrcaCollabService: () => ({ sendToSession: send }),
     captureBotCreatedTaskResponsibility: capture,
     beginTeammateTaskCreation: begin,

@@ -13,6 +13,8 @@ const EMAIL_TOKEN = new RegExp(`[A-Za-z0-9._%+-]+@${TOKEN_TAIL}`, 'g');
 
 const FILENAME_TOKEN = /\b[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*\.[a-z]+\b/g;
 
+const SLASH_COMMAND_TOKEN = /(?:^|(?<=[\s(,，、`'"]))\/[a-z][a-z0-9-]*(?![A-Za-z0-9_/-])/g;
+
 export function stripNonProse(text) {
   return text
     .replace(/\{\{[^}]*\}\}/g, ' ')
@@ -20,7 +22,8 @@ export function stripNonProse(text) {
     .replace(/\$t\([^)]*\)/g, ' ')
     .replace(URL_TOKEN, ' ')
     .replace(EMAIL_TOKEN, ' ')
-    .replace(FILENAME_TOKEN, ' ');
+    .replace(FILENAME_TOKEN, ' ')
+    .replace(SLASH_COMMAND_TOKEN, ' ');
 }
 
 export function occursIn(text, term) {

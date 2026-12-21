@@ -182,6 +182,7 @@ describe('isTransientRemoteError', () => {
     expect(isTransientRemoteError('[NOT_CONNECTED] not connected to relay')).toBe(true);
     expect(isTransientRemoteError('DEVICE_OFFLINE target device offline')).toBe(true);
     expect(isTransientRemoteError('[DEVICE_LINK_TIMEOUT] no result within 30000ms')).toBe(true);
+    expect(isTransientRemoteError('[DEVICE_LINK_BUSY] local remote invoke queue is full')).toBe(true);
   });
   it('永久标记 → false(即便含其它字样也不重试)', () => {
     expect(isTransientRemoteError('[REMOTE_DISABLED] remote control disabled')).toBe(false);
@@ -1230,7 +1231,7 @@ describe('remote schedule mirror', () => {
     }
     expect(remoteProjectsStore.getSessionScheduleInfo('schedule-session')?.hasUnreadFailedRun).toBe(false);
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenCalledWith(device, 'maker:schedule:list-sidebar-index-runs', []);
+    expect(invoke).toHaveBeenCalledWith(device, 'maker:schedule:list-sidebar-index-runs', [], { background: false });
 
     const pending = deferred<unknown>();
     invoke.mockReturnValueOnce(pending.promise);
@@ -1238,6 +1239,211 @@ describe('remote schedule mirror', () => {
     remoteProjectsStore.markDeviceDisconnected(device);
     pending.resolve(snapshot(30));
     expect(await midDisconnect).toEqual({ status: 'superseded' });
+  });
+
+  it('retries fast DEVICE_LINK_BUSY on foreground schedule reads without retrying slow timeouts or expirations', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = did();
+      remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+      invoke
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'))
+        .mockResolvedValueOnce(snapshot(20));
+
+      const recovered = readAndSyncRemoteScheduleIndex(device);
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(recovered).resolves.toMatchObject({ status: 'ok' });
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenNthCalledWith(1, device, 'maker:schedule:list-sidebar-index-runs', [], { background: false });
+      expect(invoke).toHaveBeenNthCalledWith(2, device, 'maker:schedule:list-sidebar-index-runs', [], { background: false });
+
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] remote invoke expired before dispatch'));
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('expired before dispatch');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] invoke expired before session dispatch'));
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('expired before session dispatch');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] relay authentication timed out before socket write'));
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('timed out before socket write');
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms'));
+      await expect(readAndSyncRemoteScheduleIndex(device)).rejects.toThrow('DEVICE_LINK_TIMEOUT');
+      expect(invoke).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the foreground timeout cap when it joins an existing schedule refresh', async () => {
+    const device = did();
+    invoke.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms'));
+
+    const backgroundRefresh = refreshRemoteDeviceSessions(device, undefined, {
+      scope: 'schedule',
+      background: true,
+      maxAttempts: 1,
+      sleep: noSleep,
+    });
+    const foregroundRead = readAndSyncRemoteScheduleIndex(device);
+
+    await expect(backgroundRefresh).resolves.toBe('gave-up');
+    await expect(foregroundRead).rejects.toThrow('DEVICE_LINK_TIMEOUT');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list-sidebar-index-runs')).toHaveLength(2);
+  });
+
+  it('keeps an ordinary schedule refresh on its lane when a background poll joins', async () => {
+    const device = did();
+    remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+    const sleepStarted = deferred<void>();
+    const sleepGate = deferred<void>();
+    let indexCalls = 0;
+    invoke.mockImplementation((_deviceId, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        indexCalls++;
+        return indexCalls === 1
+          ? Promise.reject(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'))
+          : Promise.resolve(snapshot(20));
+      }
+      return Promise.resolve([]);
+    });
+    const sleep = async () => {
+      sleepStarted.resolve();
+      await sleepGate.promise;
+    };
+
+    const ordinary = refreshRemoteDeviceSessions(device, undefined, {
+      scope: 'schedule',
+      maxAttempts: 6,
+      sleep,
+    });
+    await sleepStarted.promise;
+    const background = refreshRemoteDeviceSessions(device, undefined, {
+      scope: 'schedule',
+      background: true,
+      maxAttempts: 1,
+      sleep,
+    });
+    sleepGate.resolve();
+
+    await expect(ordinary).resolves.toBe('ok');
+    await expect(background).resolves.toBe('ok');
+    const indexReads = invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list-sidebar-index-runs');
+    expect(indexReads.length).toBeGreaterThan(1);
+    expect(indexReads.every((call) => call[3] === undefined)).toBe(true);
+  });
+
+  it('keeps the foreground retry budget while preserving bindings when it joins an existing refresh', async () => {
+    const device = did();
+    const binding = { id: 'binding', name: 'Daily', targetSessionId: 'schedule-session', status: 'active', cronExpr: '* * * * *' };
+    remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+    invoke.mockRejectedValue(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'));
+
+    const backgroundRefresh = refreshRemoteDeviceSessions(device, undefined, {
+      scope: 'schedule',
+      background: true,
+      maxAttempts: 6,
+      sleep: noSleep,
+    });
+    const foregroundRead = readAndSyncRemoteScheduleIndex(device);
+
+    await expect(backgroundRefresh).resolves.toBe('gave-up');
+    await expect(foregroundRead).rejects.toThrow('DEVICE_LINK_BUSY');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list-sidebar-index-runs')).toHaveLength(4);
+    expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:schedule:list')).toBe(true);
+  });
+
+  it('fetches bindings in a follow-up refresh when a notification joins a foreground index read', async () => {
+    const device = did();
+    remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+    const indexPending = deferred<unknown>();
+    const bindingPending = deferred<unknown>();
+    const binding = { id: 'binding', name: 'Daily', targetSessionId: 'schedule-session', status: 'active', cronExpr: '* * * * *' };
+    let indexCalls = 0;
+    invoke.mockImplementation((_deviceId, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        indexCalls++;
+        return indexCalls === 1 ? indexPending.promise : Promise.resolve(snapshot(20));
+      }
+      if (channel === 'maker:schedule:list') return bindingPending.promise;
+      return Promise.resolve([]);
+    });
+
+    const foregroundRead = readAndSyncRemoteScheduleIndex(device);
+    let notificationSettled = false;
+    const notification = refreshRemoteDeviceSessions(device, undefined, { scope: 'schedule' })
+      .then((result) => {
+        notificationSettled = true;
+        return result;
+      });
+
+    indexPending.resolve(snapshot(10));
+    await expect(foregroundRead).resolves.toMatchObject({ status: 'ok' });
+    await vi.waitFor(() => {
+      expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:schedule:list')).toBe(true);
+    });
+    expect(notificationSettled).toBe(false);
+
+    bindingPending.resolve([binding]);
+    await expect(notification).resolves.toBe('ok');
+    expect(remoteProjectsStore.getSessionScheduleBindings(device, 'schedule-session')).toEqual([
+      expect.objectContaining(binding),
+    ]);
+  });
+
+  it('keeps bindings when a foreground index read joins a retrying schedule refresh', async () => {
+    const device = did();
+    remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+    const sleepStarted = deferred<void>();
+    const sleepGate = deferred<void>();
+    const binding = { id: 'binding', name: 'Daily', targetSessionId: 'schedule-session', status: 'active', cronExpr: '* * * * *' };
+    let indexCalls = 0;
+    invoke.mockImplementation((_deviceId, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        indexCalls++;
+        return indexCalls === 1
+          ? Promise.reject(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'))
+          : Promise.resolve(snapshot(20));
+      }
+      if (channel === 'maker:schedule:list') return Promise.resolve([binding]);
+      return Promise.resolve([]);
+    });
+    const sleep = async () => {
+      sleepStarted.resolve();
+      await sleepGate.promise;
+    };
+
+    const scheduleRefresh = refreshRemoteDeviceSessions(device, undefined, { scope: 'schedule', sleep });
+    await sleepStarted.promise;
+    const foregroundRead = readAndSyncRemoteScheduleIndex(device);
+    sleepGate.resolve();
+
+    await expect(scheduleRefresh).resolves.toBe('ok');
+    await expect(foregroundRead).resolves.toMatchObject({ status: 'ok' });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list')).toHaveLength(2);
+    expect(remoteProjectsStore.getSessionScheduleBindings(device, 'schedule-session')).toEqual([
+      expect.objectContaining(binding),
+    ]);
+  });
+
+  it('retries DEVICE_LINK_BUSY during session refresh while capping slow queue expirations', async () => {
+    const device = did();
+    invoke
+      .mockRejectedValueOnce(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'))
+      .mockResolvedValueOnce([session('recovered')]);
+    expect(await refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep })).toBe('ok');
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    invoke.mockClear();
+    invoke.mockRejectedValue(new Error('[DEVICE_LINK_BUSY] remote invoke expired before dispatch'));
+    expect(await refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep })).toBe('gave-up');
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])('weak reconcile still refreshes schedule bindings (sessions already in flight: %s)', async (joinSessions) => {

@@ -241,7 +241,7 @@ export function toolBundle(dest) {
     check(fs.lstatSync(path.join(here, name)).isFile(), 'Unexpected tool bundle entry');
     fs.copyFileSync(path.join(here, name), path.join(dest, 'personal-build', name));
   }
-  const guards=['restart-desktop-remote.mjs','desktop-whoami.mjs','desktop-dev-verdict.mjs','shared/cli-proxy-bridge-env.mjs','shared/desktop-dev-region.mjs','shared/desktop-handoff-test.mjs','macos-macho-uuid.mjs'];
+  const guards=['restart-desktop-remote.mjs','desktop-whoami.mjs','desktop-dev-verdict.mjs','shared/cli-proxy-bridge-env.mjs','shared/desktop-dev-region.mjs','shared/desktop-handoff-test.mjs','shared/pnpm-invocation.mjs','macos-macho-uuid.mjs'];
   for(const file of guards) {
     const target=path.join(dest,file);fs.mkdirSync(path.dirname(target),{recursive:true});
     fs.copyFileSync(path.join(path.dirname(cli),file),target);

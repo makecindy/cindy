@@ -39,7 +39,7 @@ import {
   __ingestGhostBadgeForTest,
   __resetGhostUnreadForTest,
 } from '@/cindy-brain/ghostUnreadStore';
-import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { toGhostPluginListItem, type GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import {
   __resetPluginInstallProgressForTest,
   beginPluginInstallProgress,
@@ -145,6 +145,26 @@ const marketPlugin: PluginMarketItem = {
 describe('GhostPluginCard', () => {
   afterEach(() => __resetGhostUnreadForTest());
 
+  it('distinguishes managed engine-only plugins from team plugins with model tools', () => {
+    const manifest = {
+      schemaVersion: 3 as const, id: 'fixture-engine', name: 'BYOK engine', version: '1.0.2', entry: 'main.js',
+      kind: 'chip' as const, harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp' as const, entry: 'engine.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' as const } }],
+    };
+    const ghost = { manifest, dir: 'fixture-engine', namespace: 'acme', namespaceState: 'confirmed' as const,
+      enabled: true, approval: { state: 'approved' as const, revision: 'fixture' } };
+    const card = (item: GhostPluginListItem) => <GhostPluginCard item={item} onPrimary={vi.fn()} onManage={vi.fn()} />;
+    const view = render(card(toGhostPluginListItem({ ...ghost, byokManagedBy: [] })));
+    expect(screen.getByText('newChat.pluginEngines.byokEnterpriseManaged').closest('.sr-only')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.page.origin.organization')).toBeNull();
+
+    view.rerender(card(toGhostPluginListItem({ ...ghost, manifest: { ...manifest,
+      tools: [{ name: 'lookup', description: 'Look up a record.' }],
+    } })));
+    expect(screen.queryByText('newChat.pluginEngines.byokEnterpriseManaged')).toBeNull();
+    expect(screen.getByText('settings.ghosts.page.origin.organization')).toBeTruthy();
+  });
+
   it('opens plugin details from the whole card for a command plugin', () => {
     const onPrimary = vi.fn();
     const onManage = vi.fn();
@@ -235,7 +255,7 @@ describe('GhostPluginCard', () => {
       />,
     );
 
-    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.page.openAria' })).toBeNull();
   });
 
@@ -429,23 +449,16 @@ describe('GhostPluginCard', () => {
     act(() => __resetPluginInstallProgressForTest());
   });
 
-  it('sends a tool-only plugin to manage and renders no primary button', () => {
+  it('sends a tool-only plugin to manage without an agent-invoked label or primary button', () => {
     const onPrimary = vi.fn();
     const onManage = vi.fn();
-    render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
+    const { container } = render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
 
-    expect(screen.getByText('settings.ghosts.page.agentInvoked')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.page.agentInvoked')).toBeNull();
+    expect(screen.queryByRole('button', { name: /chatAria|useAria/ })).toBeNull();
+    expect(container.querySelector('.plugin-installed-name-group')?.className).not.toContain('flex-wrap');
+    expect(container.querySelector('.plugin-installed-row-badges')?.className).toContain('shrink-0');
     fireEvent.click(screen.getByRole('button', { name: 'Pure Tool' }));
-    expect(onManage).toHaveBeenCalledTimes(1);
-    expect(onPrimary).not.toHaveBeenCalled();
-  });
-
-  it('opens details from the non-interactive agent-invoked hint', () => {
-    const onPrimary = vi.fn();
-    const onManage = vi.fn();
-    render(<GhostPluginCard item={toolPlugin} onPrimary={onPrimary} onManage={onManage} />);
-
-    fireEvent.click(screen.getByText('settings.ghosts.page.agentInvoked'));
     expect(onManage).toHaveBeenCalledTimes(1);
     expect(onPrimary).not.toHaveBeenCalled();
   });
@@ -514,6 +527,41 @@ describe('GhostPluginCard', () => {
 
     expect(container.querySelector('.lucide-image')).toBeTruthy();
     expect(screen.queryByText('M')).toBeNull();
+  });
+
+  it('clears the retained local icon when an installed plugin updates to a version without an icon', () => {
+    const localDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    const { container, rerender } = render(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.0.0',
+          iconDataUrl: localDataUrl,
+          localIconDataUrl: localDataUrl,
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(localDataUrl);
+
+    rerender(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.1.0',
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('svg')).not.toBeNull();
   });
 
   it('renders the Mermaid fallback symbol on the theme elevated surface', () => {

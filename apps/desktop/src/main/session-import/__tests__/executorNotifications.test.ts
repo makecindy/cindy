@@ -1,6 +1,10 @@
 import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { installImportRuntime } from '../sessionImportOwnership';
+import * as desktopRuntime from '../sessionImportRuntime.desktop';
+
+installImportRuntime(desktopRuntime);
 
 import type { ImportJobView, NormalizedMessage, SourceSession } from '../types';
 import { cancelImport, onImportProgress, pickPluginEngineRoute, startImport } from '../executor';
@@ -13,16 +17,24 @@ const h = vi.hoisted(() => ({
   sources: new Map<string, SourceSession>(),
   visible: new Set<string>(),
   visibleAtNotification: [] as Array<{ sessionId: string; visible: string[] }>,
+  checkDirectory: vi.fn<() => Promise<boolean | null>>(),
   send: vi.fn(),
   tap: vi.fn(),
   read: vi.fn<(source: SourceSession) => AsyncIterable<NormalizedMessage>>(),
+  nativeAdapter: null as null | { native: 'codex'; materialize: () => Promise<{ sdkSessionId: string }>; verify: () => Promise<{ ok: true }> },
+  commits: [] as Array<{ mode?: string; sessionPatch?: { sdkSessionId: string | null } }>,
   settled: () => {},
 }));
 
-vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
-vi.mock('node:fs', () => ({ default: { mkdirSync: vi.fn() }, promises: { stat: async () => null } }));
+vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
+vi.mock('../checkImportDirectory.js', () => ({ checkImportDirectory: h.checkDirectory }));
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, default: { ...fs, mkdirSync: vi.fn() }, promises: { ...fs.promises, stat: async () => null } };
+});
 vi.mock('../../utils/atomicWriteFile.js', () => ({ atomicWriteFileSync: vi.fn(), readAtomicFileSync: vi.fn() }));
-vi.mock('../../appSessionState.js', () => ({
+vi.mock('../../appSessionState.js', async original => ({
+  ...await original<typeof import('../../appSessionState.js')>(),
   activeOwnerScopeKey: () => h.owner,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: h.owner, ownerGeneration: h.epoch }),
   ownerScopedUserDataPath: () => 'unused-memory-receipts',
@@ -37,7 +49,7 @@ vi.mock('../../git-context/prRefsStore.js', () => ({ recordPrRefsForImportedMess
 vi.mock('../../logger.js', () => ({ createLogger: () => ({
   warn: vi.fn(),
   info: (message: string) => {
-    if (message === 'session import job finished' || message === 'session import paused by account change') h.settled();
+    if (message === 'session import job finished' || message === 'session import paused by admission change') h.settled();
   },
 }) }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({
@@ -67,10 +79,11 @@ vi.mock('../scan.js', () => ({
     scannedAt: 1,
   }),
 }));
-vi.mock('../sources/index.js', () => ({ adapterFor: () => ({ label: 'Example', read: h.read }) }));
+vi.mock('../sources/index.js', () => ({ adapterFor: () => ({ label: 'Example', read: h.read, ...h.nativeAdapter }) }));
 vi.mock('../handoff.js', () => ({ buildImportHandoffMarker: async () => undefined }));
 vi.mock('../writer.js', () => ({
-  runImportTx: async (args: { action: string; sessionId?: string; unhide?: boolean }) => {
+  runImportTx: async (args: { action: string; sessionId?: string; unhide?: boolean; mode?: string; sessionPatch?: { sdkSessionId: string | null } }) => {
+    if (args.action === 'commit') h.commits.push({ mode: args.mode, sessionPatch: args.sessionPatch });
     if (args.action === 'commit' && args.unhide && args.sessionId) h.visible.add(args.sessionId);
   },
   writeImportCards: async () => {},
@@ -99,7 +112,9 @@ function source(id: string, project = false, archived = false): string {
 beforeEach(() => {
   h.owner = 'owner-a'; h.epoch++;
   h.sources.clear(); h.visible.clear();
+  h.nativeAdapter = null; h.commits.length = 0;
   h.visibleAtNotification.length = 0;
+  h.checkDirectory.mockReset().mockResolvedValue(false);
   h.send.mockReset(); h.tap.mockReset();
   h.read.mockReset().mockImplementation(async function* () {
     yield { key: 'one', role: 'user', content: 'hello', createdAt: 1 };
@@ -119,11 +134,21 @@ describe('import completion notifications without an import page', () => {
     const job = await startImport([source('ready'), source('needs-folder', true)]);
     await done.promise;
     expect(job.items.map((item) => item.status)).toEqual(['ready', 'action']);
+    expect(job.items[1]?.issue).toBe('missing-dir');
     expect(h.visible.size).toBe(2);
     expect(notifications()).toHaveLength(1);
     expect(h.visibleAtNotification).toEqual([{ sessionId: notifications()[0]![1].sessionId, visible: [...h.visible] }]);
     expect(h.visible.has(h.visibleAtNotification[0]!.sessionId)).toBe(true);
     expect(h.tap.mock.calls).toEqual(notifications());
+  });
+
+  it('keeps manually imported history accessible when its directory cannot be confirmed', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    h.checkDirectory.mockResolvedValue(null);
+    const job = await startImport([source('unreachable', true)]);
+    await done.promise;
+    expect(job.items[0]).toMatchObject({ status: 'action', issue: 'directory-unconfirmed', messagesWritten: 1 });
+    expect(h.visible.size).toBe(1);
   });
 
   it('still notifies for successful tasks when the rest of the batch is cancelled', async () => {
@@ -184,6 +209,22 @@ describe('import completion notifications without an import page', () => {
       includeArchived: true,
     });
     expect(h.tap.mock.calls).toEqual(notifications());
+  });
+
+  it('imports the conversation alone when the native record stays with the task that already owns it', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    h.nativeAdapter = { native: 'codex', materialize: vi.fn(async () => ({ sdkSessionId: 'shared-thread' })), verify: vi.fn(async () => ({ ok: true as const })) };
+    const key = source('held-by-another-task');
+    h.sources.set(key, { ...h.sources.get(key)!, conversationOnly: true });
+    const job = await startImport([key, source('free-to-continue')]);
+    await done.promise;
+    expect(job.items.map((item) => [item.status, item.mode])).toEqual([['ready', 'handoff'], ['ready', 'native']]);
+    expect(h.nativeAdapter.materialize).toHaveBeenCalledOnce();
+    expect(h.nativeAdapter.verify).toHaveBeenCalledOnce();
+    expect(h.commits).toEqual([
+      { mode: 'handoff', sessionPatch: { sdkSessionId: null } },
+      { mode: 'native', sessionPatch: { sdkSessionId: 'shared-thread' } },
+    ]);
   });
 
   it('routes preferred ACP plugin engines for Antigravity, DeepSeek, and selected local plugin engine', () => {

@@ -24,7 +24,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { usePluginEngineRemoteUseSwitch } from '@/features/plugin/PluginEngineRemoteUse';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { requestPluginEnginesRefresh } from '@/hooks/usePluginEngines';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -270,7 +270,12 @@ function RemoteAccessRow({
 
 export function PluginEngineUsage({ deviceId, engineKey }: { deviceId: string | null; engineKey: string }) {
   const { t, i18n } = useTranslation();
-  const [reading, setReading] = useState<{ usage: GhostHarnessUsage; now: number } | null>(null);
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${deviceId ?? ''}:${engineKey}`;
+  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage; now: number } | null>(() => {
+    const cached = peekPluginEngineUsage(ownerForPeek, deviceId, engineKey);
+    return cached ? { targetKey, usage: cached, now: Date.now() } : null;
+  });
   useEffect(() => {
     const owner = getDataOwnerGeneration();
     let active = true;
@@ -278,7 +283,7 @@ export function PluginEngineUsage({ deviceId, engineKey }: { deviceId: string | 
       if (document.hidden) return;
       void readPluginEngineUsage(owner, deviceId, engineKey).result.then((usage) => {
         if (!active || !isDataOwnerGenerationCurrent(owner)) return;
-        setReading(usage ? { usage, now: Date.now() } : null);
+        setReading(usage ? { targetKey, usage, now: Date.now() } : null);
       });
     };
     read();
@@ -287,15 +292,21 @@ export function PluginEngineUsage({ deviceId, engineKey }: { deviceId: string | 
       active = false;
       window.removeEventListener('focus', read);
     };
-  }, [deviceId, engineKey]);
-  if (!reading) return null;
+  }, [deviceId, engineKey, targetKey]);
+  const activeReading = reading?.targetKey === targetKey
+    ? reading
+    : (() => {
+        const cached = peekPluginEngineUsage(ownerForPeek, deviceId, engineKey);
+        return cached ? { targetKey, usage: cached, now: Date.now() } : null;
+      })();
+  if (!activeReading) return null;
   return (
     <div data-testid="provider-usage-module" className="shrink-0 border-t px-1 py-2" style={DIVIDER_STYLE}>
       <QuotaHoverCard
         variant="embedded"
-        nowMs={reading.now}
-        account={pluginEngineUsageAccount(reading.usage, {
-          title: t('quotaCard.usageTitle'), now: reading.now, language: i18n.language, t,
+        nowMs={activeReading.now}
+        account={pluginEngineUsageAccount(activeReading.usage, {
+          title: t('quotaCard.usageTitle'), now: activeReading.now, language: i18n.language, t,
         })}
       />
     </div>
@@ -523,7 +534,7 @@ export function PluginEngineProviderDetail({
       : engine.hidden
         ? 'settings.providers.pill.hidden'
         : engineReady(engine) ? 'settings.providers.remote.statusReady' : 'settings.providers.wizard.engineState.unknown';
-  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name, pluginModels: engine.models.map(model => ({ id: model.id, name: model.displayName || model.id })) });
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name });
   return (
     <div ref={taskHeader.rootRef} data-testid="plugin-engine-provider-detail" className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader icon={<PluginEngineIcon size={18} iconDataUrl={engine.iconDataUrl} className=""/>} title={engine.name} titleMuted={engine.suspended} subtitle={engine.declaredName ? t('settings.providers.plugin.declaredName', { name: engine.declaredName }) : engine.description || t('settings.providers.plugin.source')} badges={<><PluginTag size="detail"/><PluginHarnessTag engine={engine}/></>}

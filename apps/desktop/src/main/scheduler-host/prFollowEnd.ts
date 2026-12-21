@@ -1,5 +1,9 @@
 import type { Schedule } from '@cindy/maker-scheduler';
 import { schedulePrTriggers } from '@cindy/maker-scheduler/pr-trigger';
+import {
+  ALL_PRS_MERGED_FOLLOW_END_PREFIX,
+  PR_MERGED_FOLLOW_END_PREFIX,
+} from '@cindy/maker-shared/schedule-model';
 
 export const PR_FOLLOW_END_GRACE_MS = 2 * 60 * 60_000;
 
@@ -35,6 +39,6 @@ export async function endMergedPrFollow(schedule: Schedule, deps: PrFollowEndDep
     if (!await deps.expire(schedule.id, now, current)) return null;
   }
   return urls.length === 1
-    ? `PR merged; follow-up ended: ${urls[0]}`
-    : `All followed PRs merged; follow-up ended: ${urls.join(' ')}`;
+    ? `${PR_MERGED_FOLLOW_END_PREFIX}${urls[0]}`
+    : `${ALL_PRS_MERGED_FOLLOW_END_PREFIX}${urls.join(' ')}`;
 }

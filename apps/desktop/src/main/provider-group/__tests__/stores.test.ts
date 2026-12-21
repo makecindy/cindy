@@ -9,6 +9,9 @@ const scope = vi.hoisted(() => ({ boundaryPending: false }));
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-group-store-test-'));
 let activeOwner = 'owner-test';
+for (const owner of ['new-owner', 'owner-remote-unreadable', 'owner-local-damaged']) {
+  fs.mkdirSync(path.join(tmpDir, owner));
+}
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpDir } }));
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({ disableShareAvailability: vi.fn() }));
@@ -17,6 +20,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (name: string) => activeOwner === 'owner-test' ? path.join(tmpDir, name) : path.join(tmpDir, activeOwner, name),
+  getActiveAppSession: () => ({ dataOwnerId: activeOwner }),
   activeOwnerScopeKey: () => activeOwner,
   isAppSessionBoundaryPending: () => scope.boundaryPending,
 }));
@@ -132,6 +136,34 @@ describe('provider group store', () => {
       expect(restarted.isProviderGroupReleased(sessionId, { providerId })).toBe(false);
     },
   );
+
+  it('keeps a plugin task bound to its removed member until it can switch before sending', async () => {
+    const providerId = 'acp-plugin:removal-fixture:engine';
+    const sessionId = 'removed-plugin-member-task';
+    const initial = (await store.writeProviderGroup(providerId, {
+      autoSwitch: false,
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId }],
+    }))!;
+    const [local, remote] = initial.members;
+    const binding = { providerId, memberKey: remote.key };
+    await bindings.writeProviderGroupBinding(sessionId, binding, 1);
+
+    await store.writeProviderGroup(providerId, { ...initial, members: [local] });
+    expect(bindings.readProviderGroupBinding(sessionId)).toMatchObject(binding);
+    expect(bindings.isProviderGroupReleased(sessionId, { providerId })).toBe(false);
+
+    await bindings.pruneProviderGroupBindings(providerId, new Set([local.key]), 2);
+    const { createProviderGroupBindings } = await import('../bindings.js');
+    const reopened = createProviderGroupBindings(store);
+    expect(reopened.readProviderGroupBinding(sessionId)).toMatchObject(binding);
+    expect(reopened.listProviderGroupBindings()[sessionId]).toMatchObject(binding);
+    expect(reopened.isProviderGroupReleased(sessionId, { providerId })).toBe(false);
+
+    await store.writeProviderGroup(providerId, null);
+    await reopened.pruneProviderGroupBindings(providerId, null, 3);
+    expect(reopened.readProviderGroupBinding(sessionId)).toBeNull();
+    expect(reopened.isProviderGroupReleased(sessionId, { providerId })).toBe(true);
+  });
 
   it('drops invalid groups and empty groups when reading', () => {
     expect(store.__testing.normalize({

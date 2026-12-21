@@ -13,13 +13,25 @@ import {
 } from "../remoteDesktop";
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
 import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
+import type { DeviceView } from "../protocol";
+
+it("validates physical display switches and keeps window moves out of raw input", () => {
+  const request = { op: "switchDisplay", lease: "lease", displayId: "2", serial: 42 };
+  expect(parseRemoteDesktopRequest(request)).toEqual(request);
+  expect(isRemoteDesktopChannelRequest(parseRemoteDesktopRequest(request))).toBe(false);
+  for (const serial of [-1, 0.5, "42", Number.MAX_SAFE_INTEGER + 1])
+    expect(() => parseRemoteDesktopRequest({ ...request, serial })).toThrow("INVALID_REQUEST");
+  expect(() => parseRemoteDesktopRequest({ ...request, displayId: "" })).toThrow("INVALID_REQUEST");
+  expect(isDesktopInput({ kind: "moveWindowHere", displayId: "2" })).toBe(false);
+  expect(parseRemoteDesktopRequest({ op: "moveWindowHere", lease: "lease", displayId: "2" }))
+    .toEqual({ op: "moveWindowHere", lease: "lease" });
+});
 
 it('normalizes Agent-Net hello names to the relay metadata contract', () => {
   expect(normalizeAgentNetReportedName('x'.repeat(100))).toHaveLength(64);
   expect(normalizeAgentNetReportedName(' \u0000\u001f ')).toBe('Cindy Host');
   expect(normalizeAgentNetReportedName('👩‍💻'.repeat(40))).toBe('👩‍💻'.repeat(12));
 });
-import type { DeviceView } from "../protocol";
 describe("remote desktop wire boundary", () => {
   it.each([
     { op: "start", displayId: "1" },

@@ -24,7 +24,7 @@ export function HomeNewTaskButton({ onPress, bottomInset, disabled = false, morp
   const { t } = useTranslation();
   const paneLayout = useSessionPaneLayout();
   const glass = useLiquidGlassAvailable();
-  return <ComposerMorphSource disabled={disabled || !morph || paneLayout.persistent} onAction={handlePress} style={{
+  return <ComposerMorphSource disabled={disabled || !morph || paneLayout.persistent} reportGeometry={morph && !paneLayout.persistent} onAction={handlePress} style={{
     position: 'absolute', right: composerGeometry.horizontalInset, bottom: bottomInset + composerGeometry.restingGap,
     width: HOME_NEW_TASK_SIZE, height: HOME_NEW_TASK_SIZE,
   }}>

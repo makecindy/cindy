@@ -186,6 +186,11 @@ import {
   type DeviceLinkIpcDeps,
 } from '../device-link/ipc';
 import { DeviceLinkError, PLUGIN_OAUTH_CHANNEL, PLUGIN_SECRET_LOCAL_CHANNEL } from '@cindy/device-link';
+import {
+  PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
+  isTransientRemoteError,
+  withTransientRemoteRetry,
+} from '@cindy/maker-shared/device-link-contract';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
 import { invokeWithClosedLinkRecovery } from '../device-link/linkRecovery';
 import { ServerApiError } from '../serverApiClient.desktop';
@@ -1691,6 +1696,8 @@ describe('device-link controller handlers', () => {
     const args = [200, 'active'];
     await handleInvoke(deps, 'dev-2', 'local-db:sessions:list', args, { background: true });
     expect(deps.invoke).toHaveBeenCalledWith('dev-2', 'local-db:sessions:list', args, { background: true });
+    await handleInvoke(deps, 'dev-2', 'maker:schedule:list-sidebar-index-runs', [], { background: false });
+    expect(deps.invoke).toHaveBeenLastCalledWith('dev-2', 'maker:schedule:list-sidebar-index-runs', [], { background: false });
     await handleInvoke(deps, 'dev-2', 'local-db:sessions:list', args, { background: 'true' });
     expect(deps.invoke).toHaveBeenLastCalledWith('dev-2', 'local-db:sessions:list', args);
   });
@@ -1746,6 +1753,25 @@ describe('device-link controller handlers', () => {
     await expect(handleInvoke(deps, 'dev-2', 'local-db:task-tags:execute', []))
       .rejects.toMatchObject({ code: 'DEVICE_LINK_BUSY' });
   });
+
+  it.each(PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS)(
+    'invoke: keepalive refusal %s while the peer app is away is retried as transient',
+    async (marker) => {
+      const invoke = vi.fn()
+        .mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: marker } })
+        .mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: marker } })
+        .mockResolvedValueOnce({ ok: true, result: ['s1'] });
+      const deps = makeDeps({ invoke });
+      const refusal = await handleInvoke(deps, 'dev-2', 'maker:list-active', []).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(Error);
+      expect(isTransientRemoteError(refusal)).toBe(true);
+      await expect(withTransientRemoteRetry(
+        () => handleInvoke(deps, 'dev-2', 'maker:list-active', []),
+        { sleep: async () => {} },
+      )).resolves.toEqual(['s1']);
+      expect(invoke).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('invoke: a second peer reset stops retrying and becomes a disconnected IPC error', async () => {
     const reset = new DeviceLinkError('PEER_RESET', 'peer reset during read');

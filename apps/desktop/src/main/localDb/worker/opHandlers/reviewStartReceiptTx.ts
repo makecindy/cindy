@@ -3,10 +3,14 @@ import type { ReviewRunMeta, ReviewRunOwner, ReviewTargetKind } from '../../../.
 import type { MessageLeaseMutateArgs } from '../../client/tx/types.js';
 import type { ReviewSourceLease } from '../../../reviewer/reviewSourceLease.js';
 
+import { transitionReviewRun, type ReviewRunStep } from './reviewRunTransition.js';
+
 type Key = { sourceSessionId: string; operationId: string; ownerScope: string };
 export type ReviewStartTransaction = Key & (
   | { action: 'read' }
+  | { action: 'transition'; token: string; revision: number; command: ReviewRunStep }
   | { action: 'reserve'; childId: string; owner: ReviewRunOwner; createdAt: number; messageId: string }
+  | { action: 'reserveNew'; childId: string; owner: ReviewRunOwner; createdAt: number; messageId: string }
   | { action: 'createCard'; token: string; revision: number; messageId: string; targetKind: ReviewTargetKind;
       workspace?: ReviewRunMeta['workspace']; agentKind: string }
   | { action: 'abandonReservation'; token: string; revision: number }
@@ -23,6 +27,7 @@ export interface ReviewStartReceipt {
   createdAt: number;
   phase: string;
   revision: number;
+  ownerJson: string | null;
 }
 
 export function runReviewStartTransaction(
@@ -40,13 +45,13 @@ export function runReviewStartTransaction(
   }
   const read = db.prepare(`SELECT source_session_id AS sourceSessionId, operation_id AS operationId,
     child_id AS childId, card_id AS cardId, owner_scope AS ownerScope, original_token AS originalToken,
-    holder_token AS holderToken, created_at AS createdAt, phase, revision FROM review_start_receipts
+    holder_token AS holderToken, created_at AS createdAt, phase, revision, json_extract(outcome,'$.owner') AS ownerJson FROM review_start_receipts
     WHERE source_session_id = ? AND operation_id = ? AND owner_scope = ?`);
   const key = [sourceSessionId, operationId, ownerScope];
   if (args.action === 'read') return (read.get(...key) as ReviewStartReceipt | undefined) ?? null;
   return db.transaction(() => {
     const receipt = read.get(...key) as ReviewStartReceipt | undefined;
-    if (args.action === 'reserve') {
+    if (args.action === 'reserve' || args.action === 'reserveNew') {
       const owner = readOwner(args.owner);
       if (!owner || (!args.childId || args.childId === sourceSessionId) || !args.messageId || !Number.isSafeInteger(args.createdAt)) {
         throw new Error('Invalid review reservation');
@@ -56,10 +61,11 @@ export function runReviewStartTransaction(
         ...(owner.liveness ? { liveness: { version: 1, port: owner.liveness.port, token: owner.liveness.token } } : {}),
       } };
       const token = leaseToken(lease);
-      if (receipt) return receipt.childId === args.childId && receipt.originalToken === token ? receipt : null;
+      if (receipt) return args.action === 'reserve' && receipt.childId === args.childId && receipt.originalToken === token ? receipt : null;
       const source = db.prepare(`SELECT 1 FROM sessions WHERE id = ? AND status = 'active'
         AND (cleared_at IS NULL OR cleared_at < ?)`).get(sourceSessionId, args.createdAt);
       if (!source) return null;
+      if (args.action === 'reserveNew' && db.prepare('SELECT 1 FROM sessions WHERE id=?').get(args.childId)) return null;
       const acquired = mutateLease(db, { op: 'insert', sessionId: sourceSessionId, clientId: leaseKey,
         id: args.messageId, content: token, agentMeta: JSON.stringify({ reviewSourceLease: lease }), createdAt: args.createdAt });
       if (acquired.changes !== 1) return null;
@@ -67,6 +73,11 @@ export function runReviewStartTransaction(
         (source_session_id, operation_id, owner_scope, child_id, card_id, original_token, holder_token, phase, revision, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', 0, ?)`)
         .run(...key, args.childId, 'host-review-card:' + operationId, token, token, args.createdAt);
+      if (args.action === 'reserveNew') db.prepare('UPDATE review_start_receipts SET outcome=? WHERE source_session_id=? AND operation_id=?')
+        .run(JSON.stringify({ version: 1, owner: lease.owner }), sourceSessionId, operationId);
+    } else if (args.action === 'transition') {
+      if (!receipt || receipt.originalToken !== args.token || receipt.revision !== args.revision ||
+          !transitionReviewRun(db, receipt, args.command, leaseKey)) return null;
     } else {
       if (!receipt || receipt.phase !== 'reserved' || receipt.holderToken !== args.token ||
           receipt.revision !== args.revision || receipt.originalToken !== args.token) return null;

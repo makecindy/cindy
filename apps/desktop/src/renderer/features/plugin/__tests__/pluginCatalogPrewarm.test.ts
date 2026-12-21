@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, readPluginRecommendations, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
-import { forgetFailedMarketIcon, mergePluginItems, readReusedMarketIcon } from '../lib/pluginBrowserCache';
+import { forgetFailedMarketIcon, mergePluginItems, readReusedMarketIcon, samePluginValue } from '../lib/pluginBrowserCache';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 import { schedulePluginCatalogPrewarm } from '../lib/prewarmPluginCatalog';
 
@@ -168,4 +168,37 @@ it('publishes a completed snapshot with its freshness before a warm reader can r
   const updated = await readLocalPluginSnapshot(memory, true);
   expect(await readLocalPluginSnapshot(memory)).toBe(updated);
   expect(snapshot).toHaveBeenCalledOnce();
+});
+
+it('compares plugin values structurally while ignoring volatile icon signatures and usage timestamps', () => {
+  const base = {
+    pluginId: 'alpha',
+    icon: {
+      sha256: 'a'.repeat(64),
+      mimeType: 'image/png',
+      sizeBytes: 100,
+      url: 'https://icons.invalid/a?sig=1',
+      thumbnailUrl: 'https://icons.invalid/thumb-a?sig=1',
+      expiresAt: '2026-12-10T00:00:00Z',
+    },
+    usageStatistics: { activeUsers: 10, asOf: '2026-12-10T00:00:00Z' },
+  };
+  expect(samePluginValue(base, {
+    ...base,
+    icon: {
+      ...base.icon,
+      url: 'https://icons.invalid/a?sig=2',
+      thumbnailUrl: 'https://icons.invalid/thumb-a?sig=2',
+      expiresAt: '2026-12-11T00:00:00Z',
+    },
+    usageStatistics: { activeUsers: 10, asOf: '2026-12-10T01:00:00Z' },
+  })).toBe(true);
+  expect(samePluginValue(base, {
+    ...base,
+    icon: { ...base.icon, thumbnailUrl: undefined },
+  })).toBe(false);
+  expect(samePluginValue(base, {
+    ...base,
+    usageStatistics: { activeUsers: 11, asOf: '2026-12-10T00:00:00Z' },
+  })).toBe(false);
 });

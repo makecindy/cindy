@@ -39,9 +39,11 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { makerChatStore, getRemoteHistoryView, type HistoryChatMessage } from '@/lib/makerChatStore';
 import { projectHistoryView, HistoryViewHandoff } from '@cindy/maker-shared/message-window';
 import { getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, setRemoteReseedImpl } from '@/features/device-link/remoteProjectsStore';
+import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { readCachedMessages, clearCachedMessages } from '@/features/device-link/mirrorCacheClient';
 import { clearSystemSessionAttention, setRemoteReceiptDisplayReady } from '@/lib/sessionAttentionStore';
+import { createRemoteContentRecovery } from '@/features/cc-agent/hooks/remoteContentRecovery';
 
 const TEST_OWNER_STAMP = { dataOwnerId: 'test-owner', ownerGeneration: 0 } as const;
 type RemotePush = {
@@ -69,6 +71,7 @@ function makeFakeHost(deviceId: string, deviceName: string) {
   let pushCb: ((p: RemotePush) => void) | null = null;
   let historyViewEnabled = false;
   let historyViewStreaming = false;
+  let activeListIds: ReadonlySet<string> | null = null;
 
   function meta(sid: string): Record<string, unknown> {
     return {
@@ -105,7 +108,8 @@ function makeFakeHost(deviceId: string, deviceName: string) {
       case 'local-db:sessions:get':
         return meta(args[0] as string);
       case 'local-db:sessions:list':
-        return [...sessionsMeta.keys()].map((id) => ({ id, ...meta(id) }) as unknown as Session);
+        return [...sessionsMeta.keys()].filter(id => !activeListIds || activeListIds.has(id))
+          .map((id) => ({ id, ...meta(id) }) as unknown as Session);
       case 'maker:create-session': {
         const opts = (args[0] ?? {}) as Record<string, unknown>;
         const id = `remote-sess-${sessionsMeta.size + 1}`;
@@ -123,6 +127,7 @@ function makeFakeHost(deviceId: string, deviceName: string) {
   return {
     deviceId,
     deviceName,
+    setActiveList: (ids: string[]) => { activeListIds = new Set(ids); },
     enableHistoryView: (streaming = false) => { historyViewEnabled = true; historyViewStreaming = streaming; },
     disableHistoryView: () => { historyViewEnabled = false; },
     invoke,
@@ -170,6 +175,7 @@ function stubElectronApi(host: FakeHost): void {
   const fanOut = () => () => () => {};
   (globalThis as { window?: unknown }).window = {
     electronAPI: {
+      remoteOutbox: { list: async () => [], upsert: async () => {}, remove: async () => {}, removeSession: async () => {} },
       maker: {
         onEvent: fanOut(),
         onStatusChanged: fanOut(),
@@ -207,6 +213,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setRemoteReseedImpl(null);
   makerChatStore.__teardownGlobalListeners();
   remoteProjectsStore.clear();
   delete (globalThis as { window?: unknown }).window;
@@ -215,6 +222,43 @@ afterEach(() => {
 });
 
 describe('device-link controller mirror — end-to-end scenarios', () => {
+  it('consumes identity-free list invalidation without overriding a verified home or deleting old companion history', async () => {
+    const canonical = sid();
+    const ordinary = sid();
+    const row = { title: 'Fixture', model: 'fixture', workingDir: null, status: 'active',
+      createdAt: '2026-12-11T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z' };
+    host.seedSession(canonical, { ...row, id: canonical, source: 'bot' });
+    host.seedSession(ordinary, { ...row, id: ordinary, source: 'desktop' });
+    const original = await host.invoke(DEVICE_ID, 'local-db:sessions:list', []) as Session[];
+    remoteProjectsStore.setDeviceSessions('new-home', 'New home', [original[0]]);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, original);
+    expect(remoteProjectsStore.getSessionDeviceId(canonical)).toBe(DEVICE_ID);
+    remoteProjectsStore.pinSessionOrigin('new-home', canonical);
+    host.setActiveList([ordinary]);
+    let pending: Promise<unknown> | undefined;
+    setRemoteReseedImpl((deviceId, status) => {
+      pending = refreshRemoteDeviceSessions(deviceId, host.deviceName, { status });
+    });
+    host.push('local-db:sessions:created', {});
+    expect(pending).toBeDefined();
+    expect(await pending).toBe('ok');
+    expect(remoteProjectsStore.getSessionDeviceId(canonical)).toBe('new-home');
+    expect(remoteProjectsStore.getDeviceSessions(DEVICE_ID).map(session => session.id)).toEqual([ordinary, canonical]);
+    expect(await host.invoke(DEVICE_ID, 'local-db:sessions:get', [canonical])).toMatchObject({ id: canonical, status: 'active' });
+    host.setActiveList([canonical, ordinary]);
+    host.push('local-db:sessions:created', {});
+    await pending;
+    expect(remoteProjectsStore.getDeviceSessions(DEVICE_ID).map(session => session.id)).toEqual([canonical, ordinary]);
+    expect(remoteProjectsStore.getSessionDeviceId(canonical)).toBe('new-home');
+    remoteProjectsStore.clear();
+    remoteProjectsStore.__resetPinnedOriginsForTest();
+    host.setActiveList([ordinary]);
+    remoteProjectsStore.setDeviceSessions('new-home', 'New home', [original[0]]);
+    expect(await refreshRemoteDeviceSessions(DEVICE_ID, host.deviceName)).toBe('ok');
+    expect(remoteProjectsStore.getSessionDeviceId(canonical)).toBe('new-home');
+    expect(remoteProjectsStore.getDeviceSessions(DEVICE_ID).map(session => session.id)).toEqual([ordinary]);
+  });
+
   it.each(['success', 'force', 'hidden', 'page-failed', 'interaction-failed', 'replaced'])(
     'releases history-view read receipts only after visible successful reconciliation: %s',
     async (scenario) => {
@@ -1322,9 +1366,54 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
       expect(snapshot.items).toHaveLength(fails ? 20 : 40);
       expect(snapshot.hasMore).toBe(true);
       expect(snapshot.error ? String(snapshot.error) : null).toBe(fails ? 'Error: timeout' : null);
+      host.invoke.mockImplementation(invoke);
+      for (let visit = 0; visit < 3; visit++) {
+        leave();
+        leave = makerChatStore.enterView(s);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(getRemoteHistoryView(s)!.getSnapshot().items).toHaveLength(40);
+      }
+      const olderCalls = () => host.invoke.mock.calls.filter(([, channel, args]) =>
+        channel === 'local-db:messages:view' && (args[1] as { before?: string })?.before);
+      expect(olderCalls()).toHaveLength(fails ? 2 : 1);
+      await expect(makerChatStore.loadOlderMessages(s)).resolves.toBe(true);
+      expect(getRemoteHistoryView(s)!.getSnapshot().items).toHaveLength(60);
+      expect(olderCalls()).toHaveLength(fails ? 3 : 2);
     } finally {
       leave?.();
       makerChatStore.purgeSession(s);
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows one more idle lookup when the latest message changes across visits', async () => {
+    vi.useFakeTimers();
+    const sessionId = sid();
+    const row = (index: number) => dbMessage(sessionId, String(index), 'hello',
+      new Date(1_750_000_000_000 + index * 1000).toISOString(), 'user');
+    host.enableHistoryView();
+    host.seedSession(sessionId, {}, Array.from({ length: 100 }, (_, index) => row(index)));
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: sessionId } as Session]);
+    async function visit() {
+      const leave = makerChatStore.enterView(sessionId);
+      try {
+        makerChatStore.ensureInitialMessages(sessionId);
+        await vi.advanceTimersByTimeAsync(300);
+        return getRemoteHistoryView(sessionId)!.getSnapshot().items.length;
+      } finally {
+        leave();
+      }
+    }
+    try {
+      expect(await visit()).toBe(40);
+      expect(await visit()).toBe(40);
+      host.hostMessage(sessionId, row(100), { lossy: true });
+      expect(await visit()).toBe(61);
+      expect(await visit()).toBe(61);
+      makerChatStore.purgeSession(sessionId);
+      expect(await visit()).toBe(40);
+    } finally {
+      makerChatStore.purgeSession(sessionId);
       vi.useRealTimers();
     }
   });
@@ -1948,3 +2037,93 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
   });
 });
 
+describe('remote history reads against a busy peer', () => {
+  const busyPeer = () => new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_BUSY] request expired before socket write within 10000ms");
+  const historyReads = () => host.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view').length;
+
+  async function openHistoryThenFailReads(): Promise<{ s: string; restore: () => void }> {
+    const s = sid();
+    host.enableHistoryView();
+    host.seedSession(s, {}, Array.from({ length: 30 }, (_, index) => dbMessage(s, String(index), 'visible',
+      new Date(1_750_000_000_000 + index * 1000).toISOString(), 'user')));
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+    makerChatStore.ensureInitialMessages(s);
+    await flush(); await flush();
+    const snapshot = getRemoteHistoryView(s)!.getSnapshot();
+    expect(snapshot.ready).toBe(true);
+    expect(snapshot.hasMore).toBe(true);
+    const healthy = host.invoke.getMockImplementation()!;
+    host.invoke.mockImplementation(async (device, channel, args) => {
+      if (channel === 'local-db:messages:view') throw busyPeer();
+      return healthy(device, channel, args);
+    });
+    return { s, restore: () => host.invoke.mockImplementation(healthy) };
+  }
+
+  it.each(['reconcile', 'older'] as const)('keeps an unawaited %s read from leaking a rejection while awaiting callers still see the failure', async (read) => {
+    const { s, restore } = await openHistoryThenFailReads();
+    const unhandled: unknown[] = [];
+    const track = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', track);
+    try {
+      const start = () => read === 'reconcile'
+        ? makerChatStore.reconcileRemoteMessages(s)
+        : makerChatStore.loadOlderMessages(s);
+      const readsBefore = historyReads();
+      void start();
+      await flush(); await flush();
+      expect(historyReads()).toBe(readsBefore + 1);
+      expect(unhandled).toEqual([]);
+      await expect(start()).rejects.toThrow('[DEVICE_LINK_BUSY]');
+      expect(makerChatStore.getSnapshot(s).isLoadingMore).toBe(false);
+    } finally {
+      process.off('unhandledRejection', track);
+      restore();
+      makerChatStore.purgeSession(s);
+    }
+  });
+
+  it('lets content recovery back off after a busy history read and recover once the peer answers', async () => {
+    vi.useFakeTimers();
+    const s = sid();
+    const healthy = host.invoke.getMockImplementation()!;
+    let recovery: ReturnType<typeof createRemoteContentRecovery> | undefined;
+    try {
+      host.enableHistoryView();
+      host.seedSession(s, {}, [dbMessage(s, 'answer', 'answer', '2026-06-15T00:00:00Z')]);
+      remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getRemoteHistoryView(s)!.getSnapshot().ready).toBe(true);
+      host.invoke.mockImplementation(async (device, channel, args) => {
+        if (channel === 'local-db:messages:view') throw busyPeer();
+        return healthy(device, channel, args);
+      });
+      const changed = vi.fn();
+      recovery = createRemoteContentRecovery({
+        subscribe: async () => undefined,
+        reconcile: () => makerChatStore.reconcileRemoteMessages(s, { freshHistory: true }),
+        changed,
+        completed: vi.fn(),
+        retryMs: 1_000,
+      });
+      const readsBefore = historyReads();
+      recovery.request(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(historyReads()).toBe(readsBefore + 1);
+      expect(recovery.isReady()).toBe(false);
+      host.invoke.mockImplementation(healthy);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(historyReads()).toBe(readsBefore + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(historyReads()).toBe(readsBefore + 2);
+      expect(recovery.isReady()).toBe(true);
+      expect(changed).toHaveBeenLastCalledWith('ready');
+    } finally {
+      recovery?.dispose();
+      host.invoke.mockImplementation(healthy);
+      makerChatStore.purgeSession(s);
+      vi.useRealTimers();
+    }
+  });
+});

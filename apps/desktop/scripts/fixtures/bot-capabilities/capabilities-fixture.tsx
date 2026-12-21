@@ -39,7 +39,7 @@ function Page({ initial, payload }: { initial: BotCapabilities; payload: boolean
 mountPage({
   host: (ctx) => {
     const learned = ctx.case === 'empty' || ctx.case === 'official' ? [] : LEARNED;
-    let payloadPluginEnabled = false;
+    const payloadPluginEnabled = { main: false, delegations: false };
     let mcpUnavailable = ctx.case === 'mcp-retry' || ctx.case === 'mcp-unavailable';
     return {
       ghosts: {
@@ -47,9 +47,9 @@ mountPage({
           ...Array.from({ length: 5 }, (_, i) => ({ pluginId: `example-${i}`, name: `Example plugin ${i}` })),
           { pluginId: 'folder', name: 'Context Folder' },
         ],
-        companionPayloadPlugins: async (_botId: string, _pluginId?: string, enabled?: boolean) => {
-          if (enabled !== undefined) payloadPluginEnabled = enabled;
-          return payloadPluginEnabled ? ['folder'] : [];
+        companionPayloadPlugins: async (_botId: string, _pluginId?: string, enabled?: boolean, scope: keyof typeof payloadPluginEnabled = 'main') => {
+          if (enabled !== undefined) payloadPluginEnabled[scope] = enabled;
+          return payloadPluginEnabled[scope] ? ['folder'] : [];
         },
       },
       localDb: {

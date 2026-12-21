@@ -14,7 +14,7 @@ export function usePluginPickerEngines(options: {
 }) {
   const { maker, deviceId, pickerOpen, activePlugin, activeDeviceId, allowRemote, pushRefreshActive, remoteCatalogs } = options;
   const { invoke, connectionEpoch } = useDeviceLink();
-  const local = usePluginEngines(maker, deviceId, pickerOpen || activePlugin, pushRefreshActive);
+  const local = usePluginEngines(maker, deviceId, pickerOpen || activePlugin, pushRefreshActive, connectionEpoch);
   const remote = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: allowRemote && (pickerOpen || !!activeDeviceId),

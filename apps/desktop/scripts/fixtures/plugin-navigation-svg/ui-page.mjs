@@ -6,8 +6,9 @@ export default {
     default: { about: 'Expanded and collapsed entries, selected backgrounds, More and Customize' },
     custom: { about: 'Selected background opposite to the sidebar theme, with reversed system appearance' },
     tabs: { about: 'Add Tab menu with a plugin navigation image' },
-    motion: { about: 'Five animated plugin icons paused by reduced motion' },
-    'motion-static': { about: 'Five static-only navigation icons for the performance baseline' },
+    motion: { about: 'Static by default, single hover playback, replay, and reduced motion' },
+    'motion-menu': { about: 'A plugin image plays when a More menu item receives keyboard focus' },
+    'motion-static': { about: 'Ordinary navigation images stay static when hovered' },
   },
   viewport: { width: 420, height: 420 },
   real: 'SidebarTopNav, GhostMainViewNavEntries, SidebarNavigationCustomize and AddTabDropdown',
@@ -26,40 +27,53 @@ export default {
   },
   async check(page, ui) {
     const image = page.locator('img[src^="data:image/svg+xml"]');
+    if (ui.case === 'motion-menu') {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const more = page.getByRole('button', { name: await ui.t('sidebar.navigation.more'), exact: false });
+      await more.focus();
+      await page.keyboard.press('Enter');
+      const item = page.getByRole('menuitem', { name: 'Motion 0', exact: false });
+      await item.waitFor();
+      await page.getByRole('menuitem').first().focus();
+      await page.keyboard.press('ArrowDown');
+      await item.locator('img[src^="data:image/svg+xml,"]').waitFor({ state: 'attached', timeout: 2500 });
+      assert.ok(await item.evaluate(el => el === document.activeElement));
+      await ui.capture('motion-keyboard');
+      await page.keyboard.press('ArrowDown');
+      await item.locator('img[src^="data:image/svg+xml;base64,"]').waitFor({ state: 'attached' });
+      return;
+    }
     await image.first().waitFor();
     if (ui.case.startsWith('motion')) {
-      await page.bringToFront();
       await page.emulateMedia({ reducedMotion: 'no-preference' });
-      const count = await image.count();
-      assert.equal(count, 5);
-      const staticCount = () => image.evaluateAll(images => images.filter(img => atob(img.getAttribute('src').split(',')[1]).includes('animation:none!important')).length);
-      await page.waitForFunction(expected => [...document.querySelectorAll('img[src^="data:image/svg+xml"]')].filter(img => atob(img.getAttribute('src').split(',')[1]).includes('animation:none!important')).length === expected, ui.case === 'motion-static' ? 5 : 0);
-      const measure = async (label) => {
-        if (!process.env.CINDY_NAV_MOTION_BENCH) return;
-        await page.waitForTimeout(1500);
-        const cdp = await page.context().newCDPSession(page);
-        try {
-          await cdp.send('Performance.enable');
-          const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(x => [x.name, x.value]));
-          const start = performance.now();
-          const before = await metrics();
-          await page.waitForTimeout(10000);
-          const after = await metrics();
-          process.stdout.write('NAV_MOTION ' + JSON.stringify({ label, msPerSecond: (after.TaskDuration - before.TaskDuration) * 1e6 / (performance.now() - start) }) + '\n');
-        } finally { await cdp.detach(); }
-      };
-      await measure(ui.case);
-      if (ui.case === 'motion') {
-        await page.emulateMedia({ reducedMotion: 'reduce' });
-        await page.waitForFunction(() => [...document.querySelectorAll('img[src^="data:image/svg+xml"]')].every(img => atob(img.getAttribute('src').split(',')[1]).includes('animation:none!important')));
-        assert.equal(await staticCount(), 5);
-        await measure('motion-paused');
-        await ui.capture('paused');
-        await page.emulateMedia({ reducedMotion: 'no-preference' });
-        await page.waitForFunction(() => [...document.querySelectorAll('img[src^="data:image/svg+xml"]')].every(img => !atob(img.getAttribute('src').split(',')[1]).includes('animation:none!important')));
-        assert.equal(await staticCount(), 0);
-      }
+      assert.equal(await image.count(), 5);
+      const first = image.first();
+      const row = page.getByRole('button', { name: 'Motion 0', exact: true });
+      const src = await first.getAttribute('src');
+      assert.ok(src.startsWith('data:image/svg+xml;base64,'));
       await ui.capture('navigation');
+      if (ui.case === 'motion') {
+        await row.hover();
+        const playback = await first.getAttribute('src');
+        assert.ok(playback.startsWith('data:image/svg+xml,'));
+        assert.match(decodeURIComponent(playback), /linear 1}/);
+        await ui.capture('motion-hover');
+        await page.mouse.move(400, 400);
+        assert.equal(await first.getAttribute('src'), src);
+        await row.hover();
+        const replay = await first.getAttribute('src');
+        assert.ok(replay.startsWith('data:image/svg+xml,'));
+        assert.notEqual(replay, playback);
+        await page.waitForFunction(expected => document.querySelector('img').getAttribute('src') === expected, src);
+        await page.mouse.move(400, 400);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await row.hover();
+        assert.equal(await first.getAttribute('src'), src);
+        await ui.capture('motion-reduced');
+      } else {
+        await row.hover();
+        assert.equal(await first.getAttribute('src'), src);
+      }
       return;
     }
     await page.emulateMedia({ colorScheme: ui.theme === 'dark' ? 'light' : 'dark' });
@@ -73,7 +87,11 @@ export default {
       return;
     }
     if (ui.case === 'tabs') {
-      await page.getByRole('menuitem', { name: '工作台' }).locator('img').waitFor();
+      const option = page.getByRole('menuitem', { name: '工作台' });
+      const builtInStatic = option.locator('img');
+      await builtInStatic.waitFor();
+      await option.hover();
+      assert.ok((await builtInStatic.getAttribute('src')).startsWith('data:image/svg+xml;base64,'));
       await ui.capture('tab-menu');
       return;
     }

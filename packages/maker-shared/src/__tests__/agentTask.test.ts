@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyAgentTaskUpdateEvent,
+  backgroundBashResultIndicatesRunning,
   buildAgentTaskCardModel,
   buildSubagentRunStatusIndex,
   deriveAgentTaskStatus,
@@ -11,6 +12,7 @@ import {
   isSubagentResultError,
   isSubagentSpawnToolName,
   lookupSubagentRunStatus,
+  MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS,
   mergeAgentTaskUpdate,
   PI_SUBAGENT_TOOL_NAME,
   normalizeAgentTaskUpdate,
@@ -41,6 +43,11 @@ describe('remote Pi Subagent control compatibility', () => {
     expect(remoteSubagentStopFailureKind({ code: 'CHANNEL_NOT_ALLOWED' })).toBe('unsupported');
     expect(remoteSubagentStopFailureKind({ code: 'DEVICE_OFFLINE', message: 'offline' })).toBe('unreachable');
     expect(remoteSubagentStopFailureKind(new Error('[DEVICE_LINK_BUSY] queue full'))).toBe('unreachable');
+    expect(MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS).toContain('DEVICE_LINK_BUSY');
+    expect(remoteSubagentStopFailureKind(
+      new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING"),
+    )).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind(new Error('CINDY_UPSTREAM_DISCONNECTED'))).toBe('unreachable');
     expect(remoteSubagentStopFailureKind({ code: 'UNSUPPORTED_CAPABILITY' })).toBeNull();
   });
 
@@ -292,6 +299,31 @@ describe('deriveAgentTaskStatus', () => {
       persistedStatus: 'completed',
       durableStatus: 'running',
     })).toBe('completed');
+  });
+});
+
+describe('backgroundBashResultIndicatesRunning', () => {
+  it('recognizes only the run_in_background launch receipt', () => {
+    expect(backgroundBashResultIndicatesRunning(
+      'Bash',
+      { command: 'sleep 300', run_in_background: true },
+      'Command running in background with ID: job-1.',
+    )).toBe(true);
+    expect(backgroundBashResultIndicatesRunning(
+      'Bash',
+      { command: 'echo done', run_in_background: true },
+      'done',
+    )).toBe(false);
+    expect(backgroundBashResultIndicatesRunning(
+      'Bash',
+      { command: 'sleep 300' },
+      'Command running in background with ID: job-1.',
+    )).toBe(false);
+    expect(backgroundBashResultIndicatesRunning(
+      'Task',
+      { run_in_background: true },
+      'Command running in background with ID: job-1.',
+    )).toBe(false);
   });
 });
 
@@ -549,6 +581,14 @@ describe('findAgentTaskUpdate', () => {
 });
 
 describe('buildAgentTaskCardModel', () => {
+  it.each(['<tool_use_error>example</tool_use_error>', 'Async agent launched successfully.'])(
+    'preserves literal ACP results that match Claude protocol text: %s', (result) => {
+      const update = { provider: 'acp', taskId: 'child', status: 'running' } as const;
+      expect(buildAgentTaskCardModel({ toolName: 'Task', update, result }))
+        .toMatchObject({ provider: 'acp', status: 'completed', summary: result });
+    },
+  );
+
   it('does not project a PI subagent protocol-marker work product as failed', () => {
     const model = buildAgentTaskCardModel({
       toolName: 'subagent',

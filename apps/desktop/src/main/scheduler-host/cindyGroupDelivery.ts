@@ -248,14 +248,16 @@ export async function authorizeSavedCindyGroupSchedule(
   actor: CindyGroupPlanActor,
   getService: GroupServiceGetter,
   assertWritable?: () => void,
-): Promise<void> {
-  if (!actor || (actor !== 'desktop' && !actor.check())) return;
+): Promise<'authorized' | 'confirm' | undefined> {
+  if (!actor || (actor !== 'desktop' && !actor.check())) return schedule.groupDelivery ? 'confirm' : undefined;
+  let groupTargetKnown = Boolean(schedule.groupDelivery);
   try {
     const account = currentAccount();
     const route = await resolveScheduledCindyGroupRoute(schedule, getService);
     account.check();
-    if (actor !== 'desktop' && !actor.check()) return;
     if (!route) return;
+    groupTargetKnown = true;
+    if (actor !== 'desktop' && !actor.check()) return 'confirm';
     const canonicalRoute = toCanonicalRoute(route);
     const fingerprint = groupDeliveryFingerprint(schedule, canonicalRoute);
     await writeGroupScheduleGrant(
@@ -268,8 +270,10 @@ export async function authorizeSavedCindyGroupSchedule(
       canonicalRoute,
       { assertWritable },
     );
+    return 'authorized';
   } catch {
     log.warn('Scheduled Cindy group delivery could not be authorized; confirmation remains available in plan details.');
+    return groupTargetKnown ? 'confirm' : undefined;
   }
 }
 
@@ -297,7 +301,7 @@ export interface CindyGroupOwnerCaptureDeps {
 export function captureCindyGroupPlanOwner(
   context: { sessionId?: string; sessionInstanceId?: string },
   deps: CindyGroupOwnerCaptureDeps,
-): ((plan: Schedule) => Promise<void>) | undefined {
+): ((plan: Schedule) => ReturnType<typeof authorizeSavedCindyGroupSchedule>) | undefined {
   const { sessionId, sessionInstanceId } = context;
   const isCurrent = deps.isCurrent ?? (() => true);
   if (!isCurrent() || !sessionId) return undefined;
@@ -444,7 +448,7 @@ export async function beginScheduledCindyGroupDelivery(
         persistedTarget = next.targetSessionId;
       }
     },
-    async finish(text: string, silent = false): Promise<string | undefined> {
+    async finish(text: string, silent = false): Promise<string | { needsConfirmation: true } | undefined> {
       if (!route && !prepareError) return undefined;
       if (silent || isBotGroupNoReplyText(text)) {
         report.text = 'SILENT';
@@ -490,6 +494,9 @@ export async function beginScheduledCindyGroupDelivery(
       }
       if (!report.text) return undefined;
       await record();
+      if (report.text === 'CONFIRM' && snapshot && snapshot === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending()) {
+        return { needsConfirmation: true };
+      }
       if (approved && report.text !== 'sent') return groupDeliverySummary(report);
       return undefined;
     },

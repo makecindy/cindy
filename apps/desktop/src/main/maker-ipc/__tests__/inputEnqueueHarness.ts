@@ -1,3 +1,4 @@
+import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
@@ -41,6 +42,40 @@ const compiledGroupFallback = transpileModule(
   `${source.slice(groupFallbackStart, groupFallbackEnd)}\nreturn waitForUsageLimitAfterGroup;`,
   { compilerOptions: { target: ScriptTarget.ES2022 } },
 ).outputText;
+
+export function createSchedulerDispatchRecoveryHarness() {
+  const segment = (start: string, end: string) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from + start.length);
+    if (from < 0 || to < 0) throw new Error('Missing scheduler dispatch wiring: ' + start);
+    return source.slice(from, to);
+  };
+  const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
+  const bindings = {
+    pendingSchedulerAutoResumeRunBySession: pending,
+    schedulerFailureDetail: (message: string) => message,
+    settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
+    autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
+  };
+  const body = [
+    segment('function beginSchedulerAutoResume(', 'function notifySchedulerAutoResumeFailed('),
+    segment('function isSchedulerAutoResumePending(', 'export function isSchedulerSharedReconnectPending('),
+    'return {beginSchedulerAutoResume, isSchedulerAutoResumePending, bindSchedulerRetryDispatch,',
+    segment('    onDispatchedUserTurn: async', '    noteSessionClearBoundary,'),
+    segment('    onSchedulerQueueHeadRetryClaim:', '    onUiRetry:'),
+    '};',
+  ].join('\n');
+  type Ports = ConstructorParameters<typeof AgentInputCoordinator>[0];
+  const compiled = transpileModule(body, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+  const wired = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings)) as {
+    beginSchedulerAutoResume(id: string, runId: string, token: number, error?: string): void;
+    bindSchedulerRetryDispatch: NonNullable<Ports['bindSchedulerRetryDispatch']>;
+    isSchedulerAutoResumePending(id: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }): boolean;
+    onDispatchedUserTurn: NonNullable<Ports['onDispatchedUserTurn']>;
+    onSchedulerQueueHeadRetryClaim: NonNullable<Ports['onSchedulerQueueHeadRetryClaim']>;
+  };
+  return { ...wired, pending };
+}
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
   const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
@@ -204,6 +239,7 @@ export function createRemoteCompactHarness(
     assertExpectedRemoteInputClearBoundary: () => {},
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
     pluginEngineHostProviderIdFromProviderId,
+    compactInputOptions,
     inputCoordinator,
   };
   new Function(...Object.keys(bindings), compiledCompact)(...Object.values(bindings));
@@ -216,6 +252,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   controllerDeviceId?: string;
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
+  assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
+  prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
@@ -255,6 +293,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
         ? stampSharedTaskInput(item, options.sharedTask.capture, options.sharedTask.task)
         : item,
     getCurrentDbClientSnapshot: () => owner,
+    assertBotDmThreadInputAllowed: (sid: string) => options.assertBotDmThreadInputAllowed?.(sid),
     isDeviceLinkInvoke: () => remote,
     getDeviceLinkInvokeContext: () => remote ? {
       controllerDeviceId: options.controllerDeviceId ?? 'lead-computer',
@@ -283,7 +322,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
-    prepareDeviceLinkAutoTitle: async () => noop,
+    prepareDeviceLinkAutoTitle: options.prepareAutoTitle ?? (async () => noop),
     queuedAttachmentOwnership: { activateCurrentOwner: noop },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
     ...Object.fromEntries([

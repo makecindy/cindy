@@ -1,4 +1,14 @@
+import type {
+  ListSparseProfilesResp,
+  WorktreeSparseProfileOption,
+} from '../../shared/worktreeSparseProfile.js';
+
+export type { ListSparseProfilesResp, WorktreeSparseProfileOption };
+
 export interface WorktreeMeta {
+  pendingCommit?: string;
+  activatingBranch?: boolean;
+  creationMs?: number;
   pendingSessionTransfer?: { sessionId: string; delegationId: string; requestingBotId: string };
   generation?: string;
   sessionId: string;
@@ -12,6 +22,7 @@ export interface WorktreeMeta {
   quarantinePath?: string;
   backgroundCheckoutPending?: boolean;
   ephemeral?: boolean;
+  sparseProfile?: string;
   multibox?: boolean;
   multiboxEnv?: Record<string, string>;
   multiboxWarnings?: string[];
@@ -36,12 +47,15 @@ export interface WorktreeError {
 }
 
 export interface CreateWorktreeReq {
+  onDemand?: boolean;
+  agentKind?: string;
   sessionId: string;
   baseRepo: string;
   name: string;
   sourceBranch: string;
   recoveryKey?: string;
   ephemeral?: boolean;
+  sparseProfile?: string;
 }
 
 export type CreateWorktreeResp =
@@ -57,6 +71,8 @@ export interface DetectCwdReq {
 }
 
 export interface DetectCwdResp {
+  supportsOnDemand?: boolean;
+  recommendOnDemand?: boolean;
   isGitRepo: boolean;
   isInsideWorktree: boolean;
   gitInstalled: boolean;
@@ -67,6 +83,10 @@ export interface DetectCwdResp {
 }
 
 export interface ListBranchesReq {
+  baseRepo: string;
+}
+
+export interface ListSparseProfilesReq {
   baseRepo: string;
 }
 

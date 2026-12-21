@@ -7,8 +7,16 @@ const ATTEMPT_TIMEOUT_MS = 2_600;
 const MAX_WAITING_DEVICES = 16;
 const MAX_TRANSFER_BLOCKS = 64;
 
+export function viewPackageAbortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DeviceLinkError('NOT_CONNECTED', 'view package transfer cancelled');
+}
+
+export function assertViewPackageActive(signal?: AbortSignal): void {
+  if (signal?.aborted) throw viewPackageAbortReason(signal);
+}
+
 export function waitForViewPackageTransfer(delayMs: number, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
+  assertViewPackageActive(signal);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', abort);
@@ -16,19 +24,19 @@ export function waitForViewPackageTransfer(delayMs: number, signal: AbortSignal)
     }, delayMs);
     const abort = () => {
       clearTimeout(timer);
-      reject(signal.reason);
+      reject(viewPackageAbortReason(signal));
     };
     signal.addEventListener('abort', abort, { once: true });
   });
 }
 
 function runUntilAborted<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted();
+  assertViewPackageActive(signal);
   return new Promise((resolve, reject) => {
-    const aborted = () => reject(signal.reason);
+    const aborted = () => reject(viewPackageAbortReason(signal));
     signal.addEventListener('abort', aborted, { once: true });
     void Promise.resolve().then(() => {
-      signal.throwIfAborted();
+      assertViewPackageActive(signal);
       return run();
     }).then(resolve, reject).finally(() => signal.removeEventListener('abort', aborted));
   });
@@ -52,7 +60,7 @@ export async function waitForViewPackagePressure(
     if (remaining <= 0) throw busy();
     await waitForViewPackageTransfer(Math.min(remaining, backoffMs(attempt)), signal);
   }
-  signal.throwIfAborted();
+  assertViewPackageActive(signal);
   if (remainingMs() <= 0) throw busy();
 }
 
@@ -140,7 +148,7 @@ export async function readViewPackageBlocks<T>(options: {
       !Number.isSafeInteger(options.blockSize) || options.blockSize <= 0 ||
       options.size > MAX_TRANSFER_BLOCKS * options.blockSize)
     throw new DeviceLinkError('BAD_REQUEST', 'invalid view package size');
-  options.signal?.throwIfAborted();
+  assertViewPackageActive(options.signal);
   const timeout = new AbortController();
   const abort = () => timeout.abort(options.signal?.reason);
   options.signal?.addEventListener('abort', abort, { once: true });
@@ -160,13 +168,13 @@ export async function readViewPackageBlocks<T>(options: {
         blocks.push(await read(offset));
       } catch (error) {
         const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-        signal.throwIfAborted();
+        assertViewPackageActive(signal);
         if (error === expired || (code !== 'BACKPRESSURE' && code !== 'INVOKE_TIMEOUT')) throw error;
         await waitForViewPackageTransfer(backoffMs(1), signal);
         blocks.push(await read(offset));
       }
     }
-    signal.throwIfAborted();
+    assertViewPackageActive(signal);
     return blocks;
   } finally {
     clearTimeout(timer);

@@ -367,6 +367,7 @@ export async function findMoveRepository(
 const networkOpts = (timeoutMs: number): GitExecOpts => ({
   timeoutMs,
   idleTimeoutMs: NETWORK_IDLE_MS,
+  disableAutoMaintenance: true,
   extraEnv: NETWORK_ENV,
 });
 
@@ -411,11 +412,13 @@ async function fetchBundle(repo: string, directory: string, ref: string) {
       `${ref}:${ref}`,
     ],
     repo,
+    { disableAutoMaintenance: true },
   );
 }
 
-async function includeParent(checkout: string, parts: readonly string[]): Promise<string | null> {
+async function includeParent(checkout: string, parts: readonly string[], root: string): Promise<string | null> {
   let directory = checkout;
+  let physical = root;
   for (const part of parts) {
     directory = path.join(directory, part);
     await fs.mkdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -423,19 +426,25 @@ async function includeParent(checkout: string, parts: readonly string[]): Promis
     });
     const stat = await fs.lstat(directory, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
-    const resolved = await fs.realpath(directory);
-    if (resolved === checkout || !isRealPathWithinRoot(resolved, checkout)) return null;
+    const resolved = await fs.realpath(path.join(physical, part));
+    if (resolved === root || !isRealPathWithinRoot(resolved, root)) return null;
     const resolvedStat = await fs.stat(resolved, { bigint: true });
     if (stat.ino === 0n || stat.dev === 0n || stat.dev !== resolvedStat.dev || stat.ino !== resolvedStat.ino) return null;
-    directory = resolved;
+    physical = resolved;
+    if (checkout === root) directory = resolved;
   }
   return directory;
 }
 
-async function restoreIncludedFiles(snapshot: ChangesOnlySnapshot, staging: string, checkout: string) {
+async function restoreIncludedFiles(snapshot: ChangesOnlySnapshot, staging: string, checkout: string, projectDirectory?: string) {
   const entries = Object.entries(snapshot.archive.files).filter(([, entry]) => entry.kind !== 'directory');
   if (!entries.length) return;
-  checkout = await fs.realpath(checkout);
+  const root = await fs.realpath(projectDirectory ?? checkout);
+  if (projectDirectory) {
+    const anchor = await fs.stat(checkout, { bigint: true });
+    const actual = await fs.stat(root, { bigint: true });
+    if (!anchor.ino || anchor.dev !== actual.dev || anchor.ino !== actual.ino) throw new Error('MIGRATION_TARGET_UNKNOWN');
+  } else checkout = root;
   const trees = await Promise.all([
     snapshotTreePaths(checkout, snapshot.git.indexTree),
     snapshotTreePaths(checkout, snapshot.gitMove.tree),
@@ -461,7 +470,7 @@ async function restoreIncludedFiles(snapshot: ChangesOnlySnapshot, staging: stri
     if (end > 0) continue;
 
     const parts = name.split('/');
-    const parent = await includeParent(checkout, parts.slice(0, -1));
+    const parent = await includeParent(checkout, parts.slice(0, -1), root);
     if (parent === null) continue;
     const destination = path.join(parent, parts[parts.length - 1]);
     try {
@@ -477,6 +486,7 @@ async function overlay(
   snapshot: ChangesOnlySnapshot,
   directory: string,
   checkout: string,
+  projectDirectory?: string,
 ) {
   await gitExec(['read-tree', '-u', '--reset', snapshot.gitMove.tree], checkout);
   await gitExec(['read-tree', snapshot.git.indexTree], checkout);
@@ -489,7 +499,7 @@ async function overlay(
       staging,
       snapshot.unpackedBytes,
     );
-    await restoreIncludedFiles(snapshot, staging, checkout);
+    await restoreIncludedFiles(snapshot, staging, checkout, projectDirectory);
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
   }
@@ -549,14 +559,15 @@ export async function restoreByCloning(
   snapshot: PortableWorkspace,
   directory: string,
   target: string,
+  options?: { projectDirectory: string },
 ): Promise<void> {
   assertGitMove(snapshot);
   const git = snapshot.git;
   if ((await fs.readdir(target)).length) throw new Error('MIGRATION_TARGET_NOT_EMPTY');
   try {
     await gitExec(
-      ['-c', 'core.hooksPath=', 'clone', '--progress', '--no-checkout', '--', snapshot.gitMove.url, target],
-      path.dirname(target),
+      ['-c', 'core.hooksPath=', 'clone', '--progress', '--no-checkout', '--', snapshot.gitMove.url, options?.projectDirectory ? '.' : target],
+      options?.projectDirectory ? target : path.dirname(target),
       networkOpts(CLONE_TIMEOUT_MS),
     ).catch(() => {
       throw new Error('MIGRATION_REPOSITORY_UNAVAILABLE');
@@ -568,11 +579,12 @@ export async function restoreByCloning(
       await gitExec(['update-ref', git.headRef, git.head], target);
       await gitExec(['symbolic-ref', 'HEAD', git.headRef], target);
     } else await gitExec(['update-ref', '--no-deref', 'HEAD', git.head], target);
-    await overlay(snapshot, directory, target);
+    await overlay(snapshot, directory, target, options?.projectDirectory);
     if (git.headRef)
       await trackUpstream(target, git.headRef.slice('refs/heads/'.length), 'origin', snapshot.gitMove.upstream);
     await gitExec(['update-ref', '-d', git.ref], target).catch(() => undefined);
   } catch (error) {
+    if (options?.projectDirectory) throw error;
     for (const entry of await fs.readdir(target).catch(() => []))
       await fs.rm(path.join(target, entry), { recursive: true, force: true });
     throw error;

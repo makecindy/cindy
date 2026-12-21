@@ -10,6 +10,8 @@ export default {
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
   },
   cases: {
+    'group-quote': { about: 'Quote a consecutive reply and redirect it to another member' },
+    'group-quote-topic': { about: 'Quote a consecutive reply in topic mode' },
     'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
     'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
@@ -46,6 +48,34 @@ export default {
       return;
     }
     const panel = page.locator('aside');
+    if (ui.case.startsWith('group-quote')) {
+      const quote = async id => {
+        const row = panel.locator(`[data-bot-group-message-id="${id}"]`);
+        await row.hover();
+        await row.getByRole('button', { name: await ui.t('bots.groupChat.server.quoteReply'), exact: true }).click();
+      };
+      await quote('second');
+      const input = panel.locator('textarea');
+      assert.equal(await input.inputValue(), '@Aster ');
+      const preview = panel.getByTestId('bot-group-quote-preview');
+      assert.match(await preview.innerText(), /手机版/);
+      await input.pressSequentially('OK');
+      await ui.capture('quoted-reply');
+      await panel.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
+      await page.getByRole('button', { name: 'Reopen thread', exact: true }).click();
+      await quote('root');
+      assert.equal(await input.inputValue(), '@林安 OK');
+      await quote('second');
+      assert.equal(await input.inputValue(), '@Aster OK');
+      await input.fill('@林安 请确认时间');
+      await panel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
+      await preview.waitFor({ state: 'detached' });
+      const [sent] = await page.evaluate(() => window.__threadSends);
+      assert.equal(sent.rootId, 'root');
+      assert.deepEqual(sent.quote, { messageId: 'second' });
+      assert.deepEqual(sent.mentions.botIds, ['peer-1']);
+      return;
+    }
     if (ui.case === 'group-member-mention') {
       const textarea = panel.locator('textarea');
       const avatars = panel.getByTestId('bot-group-author-avatar-mention');

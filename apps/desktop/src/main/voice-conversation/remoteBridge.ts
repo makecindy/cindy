@@ -125,7 +125,7 @@ export type RemoteVoiceCallBridgeDeps = {
   service: VoiceConversationService;
   supportsReplyPlayback?: boolean;
   assertCompanion(botId: string, sessionId: string): Promise<void>;
-  assertSession?(sessionId: string): Promise<void>;
+  assertSession?(sessionId: string, allowProviderShare?: boolean): Promise<void>;
   assertCompanionBot?(botId: string): Promise<void>;
   isChangingAccount(): boolean;
   readPreference(botId: string): VoiceConversationPreference;
@@ -768,9 +768,12 @@ export class RemoteVoiceCallBridge {
     const flush = (done: boolean) => {
       if (pump.cancelled || this.active !== call) return;
       const merged = pending.length ? Buffer.concat(pending, pendingBytes) : Buffer.alloc(0);
+      const trailingBytes = merged.length % 2;
+      const alignedLength = merged.length - trailingBytes;
       pending.length = 0;
-      pendingBytes = 0;
-      if (!merged.length && !done) return;
+      pendingBytes = done ? 0 : trailingBytes;
+      if (pendingBytes) pending.push(Buffer.from(merged.subarray(alignedLength)));
+      if (!alignedLength && !done) return;
       try {
         call.sendPush(DL_VOICE_CALL_EVENT_CHANNEL, {
           callId,
@@ -778,7 +781,7 @@ export class RemoteVoiceCallBridge {
             type: 'realtime-audio-chunk',
             itemId,
             seq: seq++,
-            pcmBase64: merged.toString('base64'),
+            pcmBase64: merged.toString('base64', 0, alignedLength),
             sampleRate,
             done,
           },
@@ -815,7 +818,11 @@ export class RemoteVoiceCallBridge {
     }
   }
 
-  private async assertTarget(botId: string | undefined, sessionId: string): Promise<'invalid_companion' | 'invalid_session' | null> {
+  private async assertTarget(
+    botId: string | undefined,
+    sessionId: string,
+    allowProviderShare?: boolean,
+  ): Promise<'invalid_companion' | 'invalid_session' | null> {
     if (botId) {
       try {
         await this.deps.assertCompanion(botId, sessionId);
@@ -826,7 +833,7 @@ export class RemoteVoiceCallBridge {
     }
     if (!this.deps.assertSession) return 'invalid_session';
     try {
-      await this.deps.assertSession(sessionId);
+      await this.deps.assertSession(sessionId, allowProviderShare);
       return null;
     } catch {
       return 'invalid_session';
@@ -837,6 +844,7 @@ export class RemoteVoiceCallBridge {
     controllerDeviceId: string,
     rawRequest: unknown,
     sendPush: RemoteVoiceCallPushSender,
+    isVerifiedController?: () => boolean,
   ): Promise<unknown> {
     const req = parseRemoteVoiceCallRequest(rawRequest);
     if (!req) throw new Error('invalid_request');
@@ -1000,11 +1008,15 @@ export class RemoteVoiceCallBridge {
           return { available: false, reason: 'changing_account' } satisfies RemoteVoiceCallProbeResult;
         }
         const targetError = await this.assertTarget(req.botId, req.sessionId);
-        if (targetError) {
+        const resolved = this.resolveCallConfig(req.botId);
+        if (targetError && (
+          targetError !== 'invalid_session' || resolved.selection?.mode !== 'realtime' ||
+          !isVerifiedController?.() || await this.assertTarget(req.botId, req.sessionId, true) || !isVerifiedController()
+        )) {
           return { available: false, reason: targetError } satisfies RemoteVoiceCallProbeResult;
         }
-        const resolved = this.resolveCallConfig(req.botId);
-        const playback = this.deps.supportsReplyPlayback && resolved.speechSelection ? { readAloud: true } : {};
+        const playback = !targetError && this.deps.supportsReplyPlayback && resolved.speechSelection
+          ? { readAloud: true } : {};
         if (this.deps.service.isBusy()) {
           return { available: false, reason: 'busy', ...playback } satisfies RemoteVoiceCallProbeResult;
         }
@@ -1087,7 +1099,11 @@ export class RemoteVoiceCallBridge {
               ...(req.botId ? { botId: req.botId } : {}),
               sessionId: req.sessionId,
             },
-            { skipLocalAudioGate: true, locale: req.locale },
+            {
+              skipLocalAudioGate: true,
+              locale: req.locale,
+              ...(selection.mode === 'realtime' && isVerifiedController?.() ? { allowProviderShare: true } : {}),
+            },
           );
           if (this.active !== call) throw new Error('call_ended');
           this.armWatchdog(call);

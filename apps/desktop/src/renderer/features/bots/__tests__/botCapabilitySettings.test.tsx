@@ -269,15 +269,47 @@ it('offers no capability selection for a V2 teammate', async () => {
       listAgentSkills: async () => ({ success: true, skills: [{ name: 'agent-ops', enabled: true }] }),
       plugins: { list: async () => [{ id: 'browser', name: 'Browser', available: true }] } },
   } });
-  const view = render(<BotCapabilitySettings expanded
+  const editor = (projectMode?: boolean) => <BotCapabilitySettings expanded
     bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
-    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [], projectMode: true } as unknown as BotProfile['capabilities']}
-    skills={[]} onChange={vi.fn()} />);
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [], projectMode } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={vi.fn()} />;
+  const view = render(editor());
+  expect(view.getByText('bots.capabilities.intro')).toBeTruthy();
+  view.rerender(editor(true));
+  expect(view.getByText('bots.capabilities.projectIntro')).toBeTruthy();
+  expect(view.queryByText('bots.capabilities.intro')).toBeNull();
   expect(await view.findByRole('switch', { name: 'hand-off' })).toBeTruthy();
   await waitFor(() => expect(h.list).toHaveBeenCalled());
   expect(view.queryByRole('switch', { name: 'Browser' })).toBeNull();
   expect(view.queryByRole('switch', { name: 'agent-ops' })).toBeNull();
   expect(view.queryByText('bots.capabilities.core.name')).toBeNull();
+  view.rerender(editor(false));
+  expect(view.getByText('bots.capabilities.intro')).toBeTruthy();
+  expect(view.queryByText('bots.capabilities.projectIntro')).toBeNull();
+});
+
+it('loads learned and local skills for ACP while omitting an unavailable default model chain', async () => {
+  h.session.mockResolvedValue({ agentKind: 'acp' });
+  const list = vi.fn(async () => ({ agentKind: 'pi', engineKind: 'acp', servers: [] }));
+  const listAgentSkills = vi.fn(async (kind: string) => ({ success: true, skills: [{ name: `local-${kind}`, enabled: true }] }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [
+      { slug: 'weekly', name: 'Weekly notes', enabled: true },
+    ] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: list,
+      listAgentSkills, plugins: { list: async () => [] } },
+  } });
+  const view = render(<BotCapabilitySettings expanded
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={vi.fn()} />);
+
+  await waitFor(() => expect(list).toHaveBeenCalledWith({ agentKind: 'acp', botSessionId: 's1' }));
+  expect(await view.findByRole('switch', { name: 'local-acp' })).toBeTruthy();
+  expect(view.getByRole('switch', { name: 'local-pi' })).toBeTruthy();
+  expect(view.queryByRole('alert')).toBeNull();
+  expect(view.queryByRole('button', { name: 'bots.retry' })).toBeNull();
+  expect(view.getByRole('switch', { name: 'Weekly notes' }).getAttribute('aria-checked')).toBe('true');
 });
 
 it('keeps learned skills searchable through a rejected ACP catalog and its retry in project mode', async () => {

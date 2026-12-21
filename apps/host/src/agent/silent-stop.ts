@@ -72,6 +72,7 @@ export function createHostSilentStop<Turn>(ports: HostSilentStopPorts<Turn>) {
 
   function turnEndPorts(sessionId: string, turn: Turn, guard: SilentStopAutoResumeGuard): SilentStopTurnEndPorts {
     return explicitPorts<SilentStopTurnEndPorts>({
+      sleepInterrupted: false,
       silentStopTurnLeaseGate: gate,
       agentInputCoordinatorHolder: {
         hasPendingQueuedWork: id => ports.isProfileHeld() || ports.isStopping() || ports.coordinator.hasPendingQueuedWork(id),

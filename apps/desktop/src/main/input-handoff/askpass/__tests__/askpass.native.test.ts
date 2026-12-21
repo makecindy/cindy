@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, realpath } from 'node:fs/promises';
+import { access, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalPromptRequest } from '../../service.js';
 import { AskpassHost, INPUT_HANDOFF_ROUTE_ENV, type AskpassHostDeps } from '../host.js';
 
@@ -134,5 +135,39 @@ describe.runIf(runnable)('代输入 askpass with real programs', () => {
     });
     expect(result.stdout).toBe('');
     expect(prompts).toHaveLength(0);
+  });
+
+  it('cleans up its temp directory when socket listen fails and removes exit listener on close', async () => {
+    const scratch = await mkdtemp(path.join(os.tmpdir(), 'cindy-ih-fail-'));
+    try {
+      const listenSpy = vi.spyOn(http.Server.prototype, 'listen').mockImplementationOnce(function (this: http.Server) {
+        queueMicrotask(() => this.emit('error', Object.assign(new Error('EACCES'), { code: 'EACCES' })));
+        return this;
+      });
+      const failingHost = new AskpassHost({
+        isDisabledForSession: async () => false,
+        startTerminalPrompt: () => ({ ok: false }),
+        tmpRoot: scratch,
+      });
+      try {
+        await expect(failingHost.prepare()).rejects.toThrow('EACCES');
+      } finally {
+        listenSpy.mockRestore();
+      }
+      expect(await readdir(scratch)).toEqual([]);
+
+      const beforeListeners = process.listenerCount('exit');
+      const okHost = new AskpassHost({
+        isDisabledForSession: async () => false,
+        startTerminalPrompt: () => ({ ok: false }),
+        tmpRoot: scratch,
+      });
+      await okHost.prepare();
+      expect(process.listenerCount('exit')).toBe(beforeListeners + 1);
+      await okHost.close();
+      expect(process.listenerCount('exit')).toBe(beforeListeners);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 });

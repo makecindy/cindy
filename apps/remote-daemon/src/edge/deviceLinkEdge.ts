@@ -7,6 +7,9 @@ import {
 } from '@cindy/agent-net';
 import {
   computeAllowlistHash,
+  isScopedPeer,
+  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  projectDaemonWorkerCatalog,
   DeviceLinkClient,
   DeviceLinkError,
   REMOTE_INVOKE_ALLOWLIST,
@@ -462,9 +465,18 @@ export class DeviceLinkEdge {
     return this.activeAgentNetSocket.pathTo(deviceId) ?? null;
   }
 
+  hasDirectDesktopFilePath(deviceId: string): boolean {
+    if (this.inboundLinks.get(deviceId)?.carrier !== 'primary' ||
+        (this.routedClient && this.routedClient.connectionFor(deviceId) !== this.routedClient) ||
+        this.getPeerPath(deviceId) !== 'direct') return false;
+    const route = this.activeAgentNetSocket?.peerSnapshot?.(deviceId);
+    return route?.pathPreference !== 'relay' && !route?.usesSharedRelay;
+  }
+
   notifyNetworkChanged(): void {
     this.activeAgentNetSocket?.networkChanged?.();
-    this.routedClient?.legacyConnection()?.notifyNetworkChanged?.();
+    if (this.routedClient) this.routedClient.legacyConnection()?.notifyNetworkChanged?.();
+    else this.client.notifyNetworkChanged?.();
   }
 
   sendPresence(): void {
@@ -483,7 +495,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'link-open' && env.id) {
       const settings = this.daemon.getSettings();
       const revoked = settings.revokedControllers.includes(src);
-      const allowed = settings.remoteControlEnabled && !revoked;
+      const allowed = settings.remoteControlEnabled && !revoked && !isScopedPeer(src);
       const openPayload = env.payload as LinkOpenPayload | undefined;
       if (!allowed) {
         this.dropInboundLink(src, revoked ? 'revoked' : 'toggle-off');
@@ -577,12 +589,15 @@ export class DeviceLinkEdge {
 
       let reply: InvokeResultPayload;
       try {
+        const catalog = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
+        const request = payload.args?.[0];
+        if (catalog) projectDaemonWorkerCatalog(request);
         const result = await this.daemon.routeInboundInvoke(
           src,
           payload.channel,
           Array.isArray(payload.args) ? payload.args : [],
         );
-        reply = { ok: true, result };
+        reply = { ok: true, result: catalog ? projectDaemonWorkerCatalog(request, result) : result };
       } catch (err) {
         const code = err instanceof DeviceLinkError ? err.code : 'IPC_ERROR';
         reply = {

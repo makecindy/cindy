@@ -4,6 +4,7 @@ import {
   botRouteForOwnedSession,
   createSessionEntryNavigator,
   findBotProfileForSession,
+  pickRemoteBotForSession,
   remoteBotRouteForSession,
   resolveBotRouteForSessionEntry,
   type BotSessionEntryTarget,
@@ -512,5 +513,21 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       loadProfiles: vi.fn(async () => { throw new Error('not ready'); }),
     };
     await expect(resolveBotRouteForSessionEntry('s-main', d)).resolves.toBeNull();
+  });
+
+  it('prefers the online or fresher migrated remote companion sharing a canonical sessionId', () => {
+    const bots = [
+      { id: 'tap', deviceId: 'old-mac', sessionId: 'sess-shared', online: false, connectionKnown: true, activityAt: 100 },
+      { id: 'tap', deviceId: 'new-mini', sessionId: 'sess-shared', online: true, connectionKnown: true, activityAt: 200 },
+    ];
+    expect(remoteBotRouteForSession(bots, 'sess-shared')).toEqual({
+      route: '/bots/remote/new-mini/tap/session/sess-shared',
+      consumesAlert: false,
+    });
+    expect(pickRemoteBotForSession(bots, 'sess-shared', 'old-mac')?.deviceId).toBe('old-mac');
+    expect(pickRemoteBotForSession([
+      { id: 'tap', deviceId: 'old-mac', sessionId: 'sess-shared', online: false, activityAt: 100 },
+      { id: 'tap', deviceId: 'new-mini', sessionId: 'sess-shared', online: false, activityAt: 300 },
+    ], 'sess-shared')?.deviceId).toBe('new-mini');
   });
 });

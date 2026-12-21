@@ -331,14 +331,16 @@ describe('exportGhostPackage', () => {
     const spy = vi.spyOn(fs.promises, 'open').mockImplementation(async (p: any, flags: any) => {
       const fileHandle = await realOpen(p, flags);
       if (String(p).endsWith('main.js') && !staleServed) {
-        const realHandleReadFile = fileHandle.readFile.bind(fileHandle);
-        fileHandle.readFile = vi.fn(async (...args: any[]) => {
+        const realHandleRead = fileHandle.read.bind(fileHandle);
+        fileHandle.read = vi.fn(async (buffer: any, offset: any, length: any, position: any) => {
           if (!staleServed) {
             staleServed = true;
-            return Buffer.from('stale-bytes');
+            const stale = Buffer.from('stale-bytes-12345');
+            const copied = stale.copy(buffer, offset ?? 0, 0, Math.min(length ?? stale.length, stale.length));
+            return { bytesRead: copied, buffer };
           }
-          return realHandleReadFile(...args);
-        }) as unknown as typeof fileHandle.readFile;
+          return realHandleRead(buffer, offset, length, position);
+        }) as unknown as typeof fileHandle.read;
       }
       return fileHandle;
     });
@@ -356,9 +358,11 @@ describe('exportGhostPackage', () => {
 
   it('遍历期间目录被改写时整体重读,导出与最终状态一致的包', async () => {
     const realOpendir = fs.promises.opendir;
+    const root = fs.statSync(ghostDir, { bigint: true });
     let rootReads = 0;
     const spy = vi.spyOn(fs.promises, 'opendir').mockImplementation(async (p: any) => {
-      if (String(p) === ghostDir) {
+      const opened = fs.statSync(p, { bigint: true });
+      if (opened.dev === root.dev && opened.ino === root.ino) {
         rootReads += 1;
         if (rootReads === 2) {
           await fs.promises.writeFile(

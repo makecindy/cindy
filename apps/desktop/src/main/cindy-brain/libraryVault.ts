@@ -160,6 +160,7 @@ const WINDOWS_RESERVED_BASENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)
 const META_DIR = '.cindy-library';
 const META_FILE = 'meta.json';
 const USAGE_FILE = 'usage.json';
+const BACKUPS_DIR = 'backups';
 const USAGE_BATCH_SIZE = 32;
 
 export async function readLibraryUsageSnapshot(root: string): Promise<UsageCheckpoint | null> {
@@ -499,6 +500,10 @@ export async function readLibraryOverviewCold(
   return { state, reason, orphaned, usedBytes, fileCount };
 }
 const TMP_DIR = 'tmp';
+
+export const LIBRARY_VAULT_LAYOUT = {
+  metadata: META_DIR, meta: META_FILE, usage: USAGE_FILE, tmp: TMP_DIR, backups: BACKUPS_DIR,
+} as const;
 
 export function isLibraryPublishTempName(name: string): boolean {
   return /^\.cindy-library-publish-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/.test(name);
@@ -979,7 +984,7 @@ export class LibraryVault {
         } else {
           this.createdAncestorDirs = await this.mkdirRecordingCreated(this.root);
           await fs.promises.mkdir(this.tmpDir, { recursive: true });
-          await fs.promises.mkdir(path.join(this.metaDir, 'backups'), { recursive: true });
+          await fs.promises.mkdir(path.join(this.metaDir, BACKUPS_DIR), { recursive: true });
         }
       } catch (err) {
         if ((this.deps.locationKind ?? 'default') === 'custom' && (err as NodeJS.ErrnoException).code === 'ENOENT') {

@@ -27,9 +27,11 @@ export interface AttachmentNormalizerIO {
   imageCacheStore: Pick<ReturnType<typeof import('../imageCacheStore.js').createImageCacheStore>,
     'resolveSafe' | 'copyFromPath' | 'removeFile'>;
   cindyMediaBlobStore: Pick<ReturnType<typeof import('../cindy-media/blobStore.js').createBlobStore>,
-    'resolveSafe' | 'deleteBlobFile' | 'mimeForExt' | 'supportedMime'>;
-  cindyMediaLedger: Pick<typeof import('../cindy-media/ledger.js'), 'removeRefById' | 'deleteZeroRefBlobRecord'>;
-  ingestMedia: ReturnType<typeof import('../cindy-media/ingestCore.js').createMediaIngest>['ingestMedia'];
+    'resolveSafe' | 'mimeForExt' | 'supportedMime'>;
+  cindyMediaLedger: Pick<typeof import('../cindy-media/ledger.js'), 'removeRefById'>;
+  ingestMedia(params: import('../cindy-media/ingestCore.js').IngestMediaParams): Promise<
+    import('../cindy-media/ingestCore.js').IngestedMedia & { releaseStagedRef?(refId: string): Promise<void> }
+  >;
   materializeRemoteAttachment: typeof import('../device-link/remoteAttachment.js').materializeRemoteAttachment;
   removeRemote: ReturnType<typeof import('../device-link/mediaTransfer.js').createMediaTransfer>['removeRemote'];
 }
@@ -359,6 +361,7 @@ async function normalizeUserMessage(
   sessionId: string,
   msg: UserMessageShape,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
+  peerDeviceId?: string,
 ): Promise<UserMessageShape> {
   if (typeof msg === 'string') return msg;
   if (typeof msg.content === 'string') return msg;
@@ -404,7 +407,7 @@ async function normalizeUserMessage(
         const dest = await ensureTempPath(sessionId, ref.mimeType ?? block.mimeType);
         try {
           const integrity = integrityForRef(ref);
-          await materializeRemoteAttachment(ref, dest, integrity);
+          await materializeRemoteAttachment(ref, dest, integrity, peerDeviceId);
           tempFiles.push(dest);
           block.path = dest;
           if (!block.mimeType && ref.mimeType) block.mimeType = ref.mimeType;
@@ -522,20 +525,20 @@ function queuedFileMaterializeRef(file: SerializedFileLike): string | null {
   return null;
 }
 
-function persistedContentNeedsMaterialize(json: string): boolean {
+function persistedContentNeedsMaterialize(json: string, deferRemoteOss = false): boolean {
   try {
     const p = JSON.parse(json) as { images?: unknown; files?: unknown };
     const imgs = Array.isArray(p?.images) ? p.images : [];
     const fls = Array.isArray(p?.files) ? p.files : [];
     return (
-      imgs.some((im) =>
-        needsImageMaterialize(
-          im && typeof im === 'object' ? (im as { url?: unknown }).url : undefined,
-        ),
-      ) ||
-      fls.some((fl) =>
-        isOssRefField(fl && typeof fl === 'object' ? (fl as { path?: unknown }).path : undefined),
-      )
+      imgs.some((im) => {
+        const url = im && typeof im === 'object' ? (im as { url?: unknown }).url : undefined;
+        return deferRemoteOss ? isLocalImagePathField(url) : needsImageMaterialize(url);
+      }) ||
+      (!deferRemoteOss &&
+        fls.some((fl) =>
+          isOssRefField(fl && typeof fl === 'object' ? (fl as { path?: unknown }).path : undefined),
+        ))
     );
   } catch {
     return false;
@@ -597,6 +600,7 @@ async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
@@ -639,14 +643,15 @@ async function materializeQueuedOssAttachmentsInternal(
       }
     }
   }
+  const deferRemoteOss = options?.deferRemoteOssMaterialization === true;
+  const peerDeviceId = options?.peerDeviceId;
   const filesNeedMaterialize =
-    files?.some(
-      (f) =>
-        !!f &&
-        typeof f === 'object' &&
-        queuedFileMaterializeRef(f as SerializedFileLike) !== null,
-    ) ?? false;
-  if (!filesNeedMaterialize && !(pcStr && persistedContentNeedsMaterialize(pcStr))) return { item };
+    files?.some((f) => {
+      if (!f || typeof f !== 'object') return false;
+      const ref = queuedFileMaterializeRef(f as SerializedFileLike);
+      return ref !== null && (!deferRemoteOss || !isOssRefField(ref));
+    }) ?? false;
+  if (!filesNeedMaterialize && !(pcStr && persistedContentNeedsMaterialize(pcStr, deferRemoteOss))) return { item };
   const { imageCacheStore, cindyMediaBlobStore, cindyMediaLedger, ingestMedia,
     materializeRemoteAttachment, removeRemote } = ports.captureIO?.(sessionId) ?? legacyIO;
 
@@ -705,12 +710,8 @@ async function materializeQueuedOssAttachmentsInternal(
     const refId = written.refIds[0];
     if (refId) {
       addLocalPart(refs, { kind: 'media', url: written.url, refId }, async () => {
-        await cindyMediaLedger.removeRefById(refId);
-        const removed = await cindyMediaLedger.deleteZeroRefBlobRecord(
-          written.hash,
-          Date.now() + 1,
-        );
-        if (removed) await cindyMediaBlobStore.deleteBlobFile(written.hash, written.ext);
+        if (written.releaseStagedRef) await written.releaseStagedRef(refId);
+        else await cindyMediaLedger.removeRefById(refId);
       });
     }
     const absPath = cindyMediaBlobStore.resolveSafe(written.url).absPath;
@@ -721,6 +722,7 @@ async function materializeQueuedOssAttachmentsInternal(
     refStr: string,
     mimeHint?: string,
   ): Promise<MaterializedRef | null> => {
+    if (deferRemoteOss && isOssRefField(refStr)) return null;
     const cached = byRef.get(refStr);
     if (cached) return cached;
     if (isLocalImagePathField(refStr)) {
@@ -755,7 +757,7 @@ async function materializeQueuedOssAttachmentsInternal(
     try {
       tmp = await ensureTempPath(sessionId, ref.mimeType ?? mimeHint);
       try {
-        await materializeRemoteAttachment(ref, tmp, integrityForRef(ref));
+        await materializeRemoteAttachment(ref, tmp, integrityForRef(ref), peerDeviceId);
       } catch (error) {
         if (!isLegacyUncheckedFile(refStr, ref, mimeHint) || isIntegrityMismatch(error)) throw error;
         log.warn('legacy attachment download failed, leaving ref', { error: String(error) });
@@ -867,6 +869,7 @@ async function materializeQueuedOssAttachmentsInternal(
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
@@ -874,13 +877,14 @@ async function materializeQueuedOssAttachmentsDeferred(
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
 }> {
-  return materializeQueuedOssAttachmentsInternal(sessionId, item);
+  return materializeQueuedOssAttachmentsInternal(sessionId, item, undefined, options);
 }
 
 async function materializeDirectSendOssAttachments(
   sessionId: string,
   message: unknown,
   sendOpts: unknown,
+  peerDeviceId?: string,
 ): Promise<{
   message: unknown;
   sendOpts: unknown;
@@ -939,6 +943,7 @@ async function materializeDirectSendOssAttachments(
       ...(typeof persistedContent === 'string' ? { persistedContent } : {}),
     },
     acceptedAttachmentReplay(sendOpts),
+    { peerDeviceId },
   );
   const projected = materialized.item as { files?: unknown; persistedContent?: unknown };
   const materializedFiles = Array.isArray(projected.files) ? projected.files : projectedFiles;

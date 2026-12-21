@@ -1,3 +1,5 @@
+import { invokeWebviewAsync } from '@/lib/webviewCall';
+
 const GHOST_THEME_TOKENS = [
   '--panel-bg',
   '--surface',
@@ -118,28 +120,37 @@ export function createGhostThemeInjector(
   buildCss: () => string = buildGhostThemeCss,
 ): { inject(): void; onDomReady(): void; dispose(): void } {
   let disposed = false;
-  let cssKey: string | null = null;
-  let lastCss = '';
+  const createDocumentState = () => ({ cssKey: null as string | null, lastCss: '', requestId: 0 });
+  let documentState = createDocumentState();
+  const removeCss = (key: string) => {
+    void invokeWebviewAsync(() => webview.removeInsertedCSS(key)).catch(() => {});
+  };
   const inject = () => {
     if (disposed) return;
     const css = buildCss();
-    if (css === lastCss) return;
-    lastCss = css;
-    void webview
-      .insertCSS(css)
+    const state = documentState;
+    if (css === state.lastCss) return;
+    state.lastCss = css;
+    const requestId = ++state.requestId;
+    void invokeWebviewAsync(() => webview.insertCSS(css))
       .then((key) => {
-        if (disposed) return;
-        const prev = cssKey;
-        cssKey = key;
-        if (prev) void webview.removeInsertedCSS(prev).catch(() => {});
+        if (disposed || documentState !== state) return;
+        if (requestId !== state.requestId) {
+          if (key !== state.cssKey) removeCss(key);
+          return;
+        }
+        const previousKey = state.cssKey;
+        state.cssKey = key;
+        if (previousKey && previousKey !== key) removeCss(previousKey);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!disposed && documentState === state && requestId === state.requestId) state.lastCss = '';
+      });
   };
   return {
     inject,
     onDomReady: () => {
-      lastCss = '';
-      cssKey = null;
+      documentState = createDocumentState();
       inject();
     },
     dispose: () => {

@@ -25,6 +25,11 @@ export const REMOTE_AGENT_INVOKE_TIMEOUT_MS = 30_000;
 export const REMOTE_AGENT_MAX_RUNS_PER_CONTROLLER = 16;
 export const REMOTE_AGENT_IDLE_RECLAIM_MAX_MINUTES = 1440;
 export const REMOTE_AGENT_MAX_PUSH_FRAMES = 64;
+export const REMOTE_DECISION_MAX_QUESTIONS = 400;
+export const REMOTE_TEXT_DECISION_MAX_QUESTIONS = 40;
+export const REMOTE_DECISION_MAX_QUESTION_CHARS = 65_536;
+export const REMOTE_DECISION_MAX_STATE_CHARS = 98_304;
+export const REMOTE_NATIVE_DECISION_MAX_STATE_BYTES = 768 * 1024;
 
 export const REMOTE_AGENT_METHODS = [
   'send',
@@ -73,10 +78,16 @@ export type RemoteAgentPayload =
   | { json: unknown }
   | { uploadId: string; chunks: number; bytes: number };
 
+export interface RemoteAgentGroupCooling {
+  model: string;
+  resetAtMs: number;
+}
+
 export interface RemoteAgentErrorInfo {
   code: string;
   message: string;
   name?: string;
+  providerGroupCooling?: RemoteAgentGroupCooling;
 }
 
 export type RemoteAgentReverseRequest =
@@ -149,6 +160,11 @@ export type RemoteAgentRequest =
       relay?: string; reshareKey?: string }
   | { op: 'shared-image'; action: 'read'; requestId: string; offset: number }
   | { op: 'shared-image'; action: 'release'; requestId: string }
+  | { op: 'decisions'; action: 'list'; relay?: string; reshareKey?: string }
+  | { op: 'decisions'; action: 'start'; requestId: string; providerId: string; model: string;
+      questions: Record<string, unknown>; state: unknown; executionMode?: 'native'; relay?: string; reshareKey?: string }
+  | { op: 'decisions'; action: 'read'; requestId: string; relay?: string }
+  | { op: 'decisions'; action: 'release'; requestId: string; relay?: string }
   | { op: 'images'; sessionId: string; relay?: string; action: 'list'; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'read'; imageId: string; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'release'; imageId: string }
@@ -234,6 +250,7 @@ export interface RemoteAgentCaps {
   localApplication?: boolean;
   nativeHistoryTransfer?: boolean;
   nativeHistoryBackup?: boolean;
+  nativeHistoryClaudeAccountCheck?: true;
   directGuestExecution?: boolean;
   directGuestStandby?: true;
   linkedShareExecutor?: true;
@@ -245,9 +262,11 @@ export interface RemoteAgentCaps {
   imageRecoveryRelay?: boolean;
   sharedImageGeneration?: boolean;
   sharedBuiltinOpenAiImage?: true;
+  decisions?: boolean;
   pluginEngines?: true;
   pluginEngineLocalApplication?: true;
   pluginEngineHostedSkills?: true;
+  pluginEngineSkillPolicy?: true;
   pluginEngineGroupAssigned?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
@@ -629,6 +648,59 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (result.reshareKey && !result.relay) invalid();
       return result;
     }
+    case 'decisions': {
+      const action = oneOf(v.action, ['list', 'start', 'read', 'release'] as const);
+      if (action === 'list') {
+        const result: Extract<RemoteAgentRequest, { op: 'decisions'; action: 'list' }> = { op: 'decisions', action };
+        for (const field of ['relay', 'reshareKey'] as const) {
+          if (v[field] === undefined) continue;
+          const key = text(v[field], 64);
+          if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+          result[field] = key;
+        }
+        if (result.reshareKey && !result.relay) invalid();
+        return result;
+      }
+      const requestId = id(v.requestId);
+      if (action === 'read' || action === 'release') {
+        const result: Extract<RemoteAgentRequest, { op: 'decisions'; action: 'read' | 'release' }> = { op: 'decisions', action, requestId };
+        if (v.relay !== undefined) {
+          const key = text(v.relay, 64);
+          if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+          result.relay = key;
+        }
+        return result;
+      }
+      const questions = record(v.questions);
+      const questionKeys = Object.keys(questions);
+      const executionMode = v.executionMode === undefined ? undefined : oneOf(v.executionMode, ['native'] as const);
+      const maxQuestions = executionMode === 'native' ? REMOTE_DECISION_MAX_QUESTIONS : REMOTE_TEXT_DECISION_MAX_QUESTIONS;
+      if (!questionKeys.length || questionKeys.length > maxQuestions) invalid();
+      if (JSON.stringify(questions).length > REMOTE_DECISION_MAX_QUESTION_CHARS) invalid();
+      if (v.state === null || (typeof v.state !== 'string' && typeof v.state !== 'object')) invalid();
+      let state: string;
+      try {
+        state = typeof v.state === 'string' ? v.state : JSON.stringify(v.state);
+      } catch {
+        invalid();
+      }
+      if (executionMode === 'native'
+        ? new TextEncoder().encode(state).length > REMOTE_NATIVE_DECISION_MAX_STATE_BYTES
+        : state.length > REMOTE_DECISION_MAX_STATE_CHARS) invalid();
+      const result: Extract<RemoteAgentRequest, { op: 'decisions'; action: 'start' }> = {
+        op: 'decisions', action, requestId, providerId: text(v.providerId, 512),
+        model: text(v.model, 512), questions, state: v.state,
+        ...(executionMode ? { executionMode } : {}),
+      };
+      for (const field of ['relay', 'reshareKey'] as const) {
+        if (v[field] === undefined) continue;
+        const key = text(v[field], 64);
+        if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+        result[field] = key;
+      }
+      if (result.reshareKey && !result.relay) invalid();
+      return result;
+    }
     case 'images': {
       const sessionId = v.sessionId;
       if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) invalid();
@@ -828,13 +900,16 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.nativeFork === true ? { nativeFork: true } : {}),
     ...(v.nativeHistoryTransfer === true ? { nativeHistoryTransfer: true } : {}),
     ...(v.nativeHistoryBackup === true ? { nativeHistoryBackup: true } : {}),
+    ...(v.nativeHistoryClaudeAccountCheck === true ? { nativeHistoryClaudeAccountCheck: true as const } : {}),
     ...(v.imageRecovery === true ? { imageRecovery: true } : {}),
     ...(v.imageRecoveryRelay === true ? { imageRecoveryRelay: true } : {}),
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
+    ...(v.decisions === true ? { decisions: true } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
     ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.pluginEngineHostedSkills === true ? { pluginEngineHostedSkills: true as const } : {}),
+    ...(v.pluginEngineSkillPolicy === true ? { pluginEngineSkillPolicy: true as const } : {}),
     ...(v.pluginEngineGroupAssigned === true ? { pluginEngineGroupAssigned: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
@@ -885,11 +960,23 @@ export function parseRemoteAgentPollResult(value: unknown): RemoteAgentPollResul
   };
 }
 
+export function parseRemoteAgentGroupCooling(value: unknown): RemoteAgentGroupCooling | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { model, resetAtMs } = value as Record<string, unknown>;
+  if (typeof model !== 'string' || !model.trim() || model.length > 512 || /[\p{C}\p{Zl}\p{Zp}]/u.test(model)) return undefined;
+  if (typeof resetAtMs !== 'number' || !Number.isSafeInteger(resetAtMs) || resetAtMs <= 0 || resetAtMs > 8.64e15) return undefined;
+  return { model: model.trim(), resetAtMs };
+}
+
 function errorInfo(value: unknown): RemoteAgentErrorInfo {
   const v = record(value);
+  const providerGroupCooling = v.code === 'REMOTE_AGENT_MODEL_UNAVAILABLE'
+    ? parseRemoteAgentGroupCooling(v.providerGroupCooling)
+    : undefined;
   return {
     code: typeof v.code === 'string' ? v.code.slice(0, 128) : 'INTERNAL',
     message: typeof v.message === 'string' ? v.message.slice(0, MAX_MESSAGE) : '',
+    ...(providerGroupCooling && { providerGroupCooling }),
     ...(typeof v.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v.name) ? { name: v.name } : {}),
   };
 }

@@ -1,4 +1,4 @@
-import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, type RemoteActionDescriptor, type RemoteResource, type RemoteResourceRef, type RemoteText } from '@cindy/device-link';
+import { COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, type RemoteActionDescriptor, type RemoteResource, type RemoteResourceRef, type RemoteText } from '@cindy/device-link';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { normalizeRemoteCollectionItems } from '@/device-link/remoteResources';
 import { isBotDeliverableFile } from '@cindy/maker-shared/bot-deliverable';
@@ -25,26 +25,18 @@ export interface ProfilePanel {
   placeholder?: RemoteText;
 }
 export interface CompanionProfileData { resource: RemoteResource; panels: ProfilePanel[] }
-export interface CompanionModelGroupCandidateEffort {
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  agentDeviceId?: string;
-  effort: string;
-  mergedId?: string;
-  mergedModel?: string;
-}
-
-export interface CompanionModelGroup {
-  id: string; name: string; note?: string; sources: number; effort?: string;
-  mixedEffort?: boolean;
-  routeEffort?: string;
-  candidateEfforts?: CompanionModelGroupCandidateEffort[];
-  strategy?: CompanionModelGroupStrategy;
-  fallback?: { harness: 'claude' | 'codex' | 'pi'; model: string; providerId: string; agentDeviceId?: string };
-}
-const GROUP_STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'] as const;
-export type CompanionModelGroupStrategy = (typeof GROUP_STRATEGIES)[number];
+import {
+  COMPANION_MODEL_GROUP_STRATEGIES,
+  type CompanionModelGroup,
+  type CompanionModelGroupCandidateEffort,
+  type CompanionModelGroupStrategy,
+} from './coldStartProjectionTypes';
+export type {
+  CompanionModelGroup,
+  CompanionModelGroupCandidateEffort,
+  CompanionModelGroupStrategy,
+} from './coldStartProjectionTypes';
+const GROUP_STRATEGIES = COMPANION_MODEL_GROUP_STRATEGIES;
 function sanitizeGroupNote(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const cleaned = value
@@ -63,7 +55,7 @@ function sanitizeGroupEffort(value: unknown): string | undefined {
   if (!trimmed) return undefined;
   if (MODEL_GROUP_EFFORTS.some(effort => effort === trimmed)) return trimmed;
   if (trimmed === 'minimal') return 'low';
-  if (trimmed === 'ultra') return 'max';
+  if (trimmed === 'ultra' || trimmed === 'persistent') return 'max';
   return undefined;
 }
 export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[] | undefined {
@@ -206,7 +198,7 @@ export function parseCompanionProfileData(raw: unknown, ref: RemoteResourceRef):
   }
   return { resource, panels };
 }
-export const COMPANION_PROFILE_PRIMITIVES = ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search'] as const;
+export const COMPANION_PROFILE_PRIMITIVES = ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search', COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE] as const;
 export async function loadCompanionProfile(invoke: RemoteInvoke, deviceId: string, ref: RemoteResourceRef, locale: string, options: { query?: string } = {}): Promise<CompanionProfileData> {
   const query = options.query?.trim();
   const raw = await invoke<unknown>(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [...COMPANION_PROFILE_PRIMITIVES], locale }, ref, ...(query ? { query } : {}) }]);

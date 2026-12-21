@@ -32,6 +32,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
   const overrides = {
     authorizeCall: undefined,
     logger: undefined,
+    withInputAttempt: run => run(),
     sessionControl: {
       updateQueuedMessage: reject, cancelQueuedMessage: reject, steerQueuedMessage: reject,
       moveQueuedMessage: reject, holdQueuedMessage: reject, releaseQueueHold: reject,
@@ -41,7 +42,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
     terminal: { call: success },
     files: { call: success },
     storage: { call: success },
-    hostServices: { list: success },
+    hostServices: { list: success, listDevices: async () => ({ devices: [], crossDeviceAvailable: true }) },
     subscriptionUsage: { read: success, readSession: success },
     providerReads: { call: success },
     providerSharing: { call: success },

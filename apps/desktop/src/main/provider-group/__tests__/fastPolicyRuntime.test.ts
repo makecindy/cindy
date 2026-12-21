@@ -180,6 +180,10 @@ vi.mock('../../remote-agent/host/limitsStore.js', () => ({
 vi.mock('../../remote-agent/host/providerAccess', () => ({ createGuestProviderRouteBinder: () => vi.fn() }));
 vi.mock('../../remote-agent/host/transcripts', () => ({}));
 vi.mock('../../cindy-media/generatedImageStorage', () => ({}));
+vi.mock('../../cindy-evaluate/remoteDecisionHost.js', () => ({
+  listHostedDecisionModels: () => [],
+  runHostedDecision: vi.fn(),
+}));
 vi.mock('../../goal-host/usageLimit.js', () => ({}));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({}));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
@@ -1275,10 +1279,14 @@ describe('direct commit admission races', () => {
       await commit(input);
     });
     const request = allocate('commit-race');
-    await ready;
-    state.delegatedAllowed = false;
-    state.modelChanged!();
-    release();
+    try {
+      const reachedCommit = await Promise.race([ready.then(() => true), request.then(() => false)]);
+      expect(reachedCommit, `Expected ${stage} allocation to reach its commit gate`).toBe(true);
+      state.delegatedAllowed = false;
+      state.modelChanged!();
+    } finally {
+      release();
+    }
     expect(await request).toBeNull();
     expect(delegation.delegatedProviderShareTaskAccess(guestPeer, 'commit-race')).toBeNull();
     await vi.waitFor(() => expect(state.usage!.listActiveDirectReceiptRoutes(state.owner)).toEqual([]));

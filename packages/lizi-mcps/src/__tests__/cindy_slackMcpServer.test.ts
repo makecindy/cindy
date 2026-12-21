@@ -464,7 +464,7 @@ describe('Slack personal file delivery', () => {
     const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
     setSessionPathAuthorizer(async () => {
       renameSync(approved, path.join(outside, 'approved-old'));
-      symlinkSync(other, approved);
+      symlinkSync(other, approved, process.platform === 'win32' ? 'junction' : 'dir');
       return { allowed: true, isCurrent: () => true };
     });
     const upstream: string[] = [];
@@ -497,6 +497,67 @@ describe('Slack personal file delivery', () => {
     } finally {
       setSessionPathAuthorizer(undefined);
       post.mockRestore();
+      await client.close();
+    }
+  });
+
+  it('forwards optional initial_comment in cindy_send_file and rejects blank or unsupported schema', async () => {
+    const workdir = tmpWorkdir();
+    const bytes = Buffer.from('video-bytes');
+    writeFileSync(path.join(workdir, 'demo.mp4'), bytes);
+    const signedUrl = 'https://files.slack.com/upload/v1/comment-test-token';
+    const outboundFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    const completed: unknown[] = [];
+    let supportsComment = true;
+    const { bridge } = makeBridge();
+    bridge.callTool = async (tool, args) => {
+      if (tool === 'status') return { ok: true, result: { teamId: 'T1', slackUserId: 'U1', communicationsEnabled: true, scopes: ['files:write'] } };
+      if (tool === 'listTools') return { ok: true, result: { tools: [
+        { name: 'slack_get_file_upload_url', inputSchema: { type: 'object', properties: { filename: { type: 'string' }, content_length: { type: 'integer' } }, required: ['filename', 'content_length'] } },
+        { name: 'slack_complete_file_upload', inputSchema: { type: 'object', properties: { file_id: { type: 'string' }, channel_id: { type: 'string' }, ...(supportsComment ? { initial_comment: { type: 'string' } } : {}) }, required: ['file_id'] } },
+      ] } };
+      if (args?.name === 'slack_complete_file_upload') completed.push(args.arguments);
+      const result = args?.name === 'slack_get_file_upload_url'
+        ? `Upload URL generated successfully!\n\nFile ID: F9\nUpload URL: ${signedUrl}\n`
+        : 'File upload completed successfully!\n\nFile ID: F9\nTitle: demo.mp4\n';
+      return { ok: true, result: { content: [{ type: 'text', text: JSON.stringify({ result }) }] } };
+    };
+    const journalMap = new Map<string, string>();
+    const journal = {
+      lookup: async (k: string) => journalMap.get(k) ?? null,
+      claim: async (k: string) => { if (journalMap.has(k)) return false; journalMap.set(k, 'unknown'); return true; },
+      confirm: async (k: string, fileId: string) => { journalMap.set(k, fileId); },
+    };
+    const client = await connectServer({ getBridge: () => bridge, outboundFetch,
+      captureFileAction: () => ({ key: 'turn', current: () => true, journal }),
+      getSessionContext: () => ({ sessionId: 'session', agentKind: 'codex', workingDir: workdir }),
+    });
+    try {
+      const listed = firstText(await client.callTool({ name: 'slack_list_tools', arguments: { team_id: 'T1' } })) as { data: { tools: Array<{ name: string; inputSchema?: { properties?: Record<string, unknown> } }> } };
+      const sendTool = listed.data.tools.find((t) => t.name === 'cindy_send_file');
+      expect(sendTool?.inputSchema?.properties?.initial_comment).toMatchObject({ type: 'string', minLength: 1 });
+
+      const blank = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1', initial_comment: '   \n\t ' } } }));
+      expect(blank).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+      supportsComment = false;
+      const unsupported = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1', initial_comment: 'hello' } } }));
+      expect(unsupported).toMatchObject({ ok: false, errorCode: 'UPLOAD_SCHEMA_UNSUPPORTED' });
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      supportsComment = true;
+      const sent = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1', initial_comment: 'New featured game!' } } }));
+      expect(sent).toMatchObject({ ok: true, data: { status: 'shared', file_id: 'F9', channel_id: 'C1', initial_comment: 'New featured game!' } });
+      expect(completed).toEqual([{ file_id: 'F9', channel_id: 'C1', initial_comment: 'New featured game!' }]);
+
+      const replayed = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'demo.mp4', channel_id: 'C1', initial_comment: 'New featured game!' } } }));
+      expect(replayed).toEqual(sent);
+      expect(completed).toHaveLength(1);
+    } finally {
       await client.close();
     }
   });

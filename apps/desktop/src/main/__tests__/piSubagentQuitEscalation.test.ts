@@ -172,10 +172,12 @@ describe('PI Subagent quit sweep', () => {
     const reset = teardown.indexOf('resetGoalController();');
     const firstAwait = teardown.indexOf('await ');
     const acquire = teardown.indexOf('acquirePiSubagentLaunchFence(');
+    const revoke = teardown.indexOf('await desktopTurn?.revoke();');
     expect(reset).toBeGreaterThan(-1);
     expect(firstAwait).toBeGreaterThan(reset);
     expect(acquire).toBeGreaterThan(firstAwait);
     expect(teardown.slice(firstAwait, acquire)).toBe('await ');
+    expect(revoke).toBeGreaterThan(acquire);
   });
 
   it('restores the outgoing account goals when launch-fence acquisition aborts', () => {

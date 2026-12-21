@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { BUNDLED_CATALOG } from '../builtin.js';
 import { sourceProviderForPreset } from '../providerPresetIdentity.js';
 import { describe, expect, it } from 'vitest';
 import { appendPiProviderPresets } from '../piProviderPresets.js';
@@ -36,8 +38,9 @@ describe('Pi supplier connection import', () => {
         const kimiCode = preset.id === 'moonshot-kimi-code';
         const codingWindow = kimiCode && ['k3', 'k3-256k'].includes(row.id);
         const kimiPlatformK3 = preset.id.startsWith('moonshot-kimi-') && !kimiCode && agent === 'codex' && /^kimi-k3/.test(row.id);
+        const bailianDeepSeekCc = preset.id === 'aliyun-bailian-token-plan-cn' && agent === 'claude-code' && row.id === 'deepseek-v4.1-flash';
         expect(provider.models[agent]![index], `${preset.id}/${agent}/${row.id}`).toMatchObject({
-          id: row.id, api: kimiPlatformK3 ? 'openai-responses' : nativeApis[preset.id]?.[agent] ?? row.execution.pi.api,
+          id: row.id, api: kimiPlatformK3 ? 'openai-responses' : bailianDeepSeekCc ? 'openai-completions' : nativeApis[preset.id]?.[agent] ?? row.execution.pi.api,
           ...(agent === 'pi' ? { piApi: row.execution.pi.api } : {}),
           ...(row.contextWindow === undefined ? {} : { contextWindow: codingWindow ? 262144 : row.contextWindow }),
           ...(row.maxOutput === undefined ? {} : { maxOutput: codingWindow ? 262144 : row.maxOutput }),
@@ -90,4 +93,72 @@ it('selects a direct Messages endpoint for a Messages model and carries its cont
     outbound: 'openai-responses', mode: 'matching', localConversion: false,
   });
   expect(provider.models.pi![0].defaultEnabled).toBe(true);
+});
+
+it('preserves the serialized bundled preset projection', () => {
+  expect(createHash('sha256').update(JSON.stringify(BUNDLED_CATALOG.presets)).digest('hex'))
+    .toBe('a777bb290a27b9c894cda0279ce05aeacc96a766ff7611b8cdaa0bc55abd1fd5');
+});
+
+const baseUrl = 'https://example.org/v1';
+const model = { id: 'duplicate', name: 'Original', api: 'openai-completions' } as const;
+
+it.each([
+  [baseUrl, 'https://example.org/v2', 'same', 'openai-responses'],
+  [baseUrl, baseUrl, 'different', 'openai-completions'],
+  [baseUrl, 'https://other.example/v1', 'same', 'openai-completions'],
+  ['invalid', 'invalid', 'same', 'openai-completions'],
+  ['invalid', 'bad', 'same', 'openai-completions'],
+])('selects the first sibling only for compatible origins and headers (%s, %s, %s)', (url, siblingUrl, key, expected) => {
+  const [preset] = appendPiProviderPresets([{
+    id: 'fixture', name: 'Fixture', runtimes: {
+      codex: { baseUrl: url, headers: { key: 'same' }, models: [model] },
+      pi: { baseUrl: siblingUrl, headers: { key }, models: [{ ...model, api: 'openai-responses' }, model] },
+    },
+  }]);
+  expect(preset.runtimes.codex?.models[0].api).toBe(expected);
+});
+
+it.each(['opencode', 'opencode-go', 'google'])('updates only unique same-origin rows for %s', source => {
+  const providers = PROVIDER_MODEL_CATALOG.providers;
+  const previous = providers[source];
+  const row = { ...model, upstream: baseUrl, execution: { pi: { api: 'openai-responses' } } };
+  try {
+    providers[source] = [row, row, { ...row, id: 'unique', upstream: 'bad' },
+      { ...row, id: 'unique', upstream: 'https://example.org/v2' }, { ...row, id: 'invalid', upstream: 'bad' }];
+    const [preset] = appendPiProviderPresets([{
+      id: source === 'google' ? 'google-gemini-api' : source, name: source,
+      runtimes: { pi: { baseUrl, models: [model, { ...model, id: 'unique' }] } },
+    }]);
+    expect(preset.runtimes.pi?.models).toMatchObject([
+      { id: 'duplicate', api: 'openai-completions' },
+      { id: 'unique', piApi: 'openai-responses', route: { baseUrl: 'https://example.org/v2' } },
+    ]);
+  } finally {
+    providers[source] = previous;
+  }
+});
+
+it('indexes unrelated routes once and observes in-place changes on the next preset expansion', () => {
+  const registry = BUNDLED_CATALOG.modelRegistry!;
+  const original = registry.models;
+  const profile = registry.interfaceProfiles![0];
+  const routes = [{ providerId: profile.providerId, modelId: 'fixture-model', agents: [], interfaces: [] }];
+  let reads = 0;
+  const unrelated = { id: 'other', name: 'Other', get routes() { reads += 1; return []; } };
+  const expand = () => appendPiProviderPresets([{
+    id: profile.providerId, name: 'Fixture', runtimes: {
+      pi: { baseUrl: profile.baseUrl, models: [{ id: 'fixture-model', name: 'Fixture' }] },
+    },
+  }])[0].runtimes.pi!.models[0];
+  try {
+    registry.models = [unrelated, { id: 'fixture', name: 'Fixture', routes }];
+    expect(expand().interfaceUnavailable).toBe(true);
+    expect(reads).toBe(1);
+    routes.pop();
+    expect(expand().interfaceUnavailable).toBeUndefined();
+    expect(reads).toBe(2);
+  } finally {
+    registry.models = original;
+  }
 });

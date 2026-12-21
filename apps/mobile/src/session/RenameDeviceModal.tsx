@@ -1,4 +1,4 @@
-import { Modal, StyleSheet, View } from 'react-native';
+import { Modal, Platform, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
@@ -12,6 +12,7 @@ import {
   spacing,
   typeScale,
 } from '@/theme/tokens';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 
 export function RenameDeviceModal({
   draft,
@@ -33,6 +34,12 @@ export function RenameDeviceModal({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const presentation = useNativeSheetPresentation({
+    kind: 'sheet-modal',
+    name: 'rename-device',
+    visible,
+    awaitDismiss: Platform.OS === 'ios',
+  });
   const canSave = draft.trim().length > 0 && !saving;
   return (
     <Modal
@@ -40,6 +47,8 @@ export function RenameDeviceModal({
       animationType="fade"
       transparent
       visible={visible}
+      onShow={presentation.markShown}
+      onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}
       onRequestClose={() => {
         if (!saving) onCancel();
       }}

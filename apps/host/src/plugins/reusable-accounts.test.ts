@@ -78,6 +78,7 @@ test('account reuse list reads approved installations without changes and revali
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     requestFileConfirmation: async () => ({ confirmed: false, reason: 'session_closed' }),
+    invalidateFileConfirmations: () => {},
     publish: () => { effects.notifications++; },
   });
   try {

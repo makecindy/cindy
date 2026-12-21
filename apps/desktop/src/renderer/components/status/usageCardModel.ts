@@ -1,3 +1,4 @@
+import type { MiniMaxPlanUsageSnapshot, MiniMaxPlanWindow } from '../../../shared/minimaxPlanUsage';
 import { currentCopilotUsage, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
@@ -150,33 +151,34 @@ export function buildClaudeUsageCard(
   };
 }
 
+export function formatDeepSeekBalanceAmount(value: string, currency: string, locale?: string): string {
+  try {
+    const fractionLength = value.split('.')[1]?.replace(/0+$/, '').length ?? 0;
+    const defaultDigits =
+      new Intl.NumberFormat(locale, { style: 'currency', currency }).resolvedOptions()
+        .minimumFractionDigits ?? 0;
+    const formatter = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: Math.max(defaultDigits, fractionLength),
+    });
+    return (formatter.format as unknown as (input: string) => string)(value);
+  } catch {
+    return `${value} ${currency}`;
+  }
+}
+
 export function buildDeepSeekUsageCard(
   snapshot: DeepSeekAccountUsageSnapshot | null,
   t: TFunction,
   locale?: string,
 ): UsageCardAccount {
   if (!snapshot) return { title: 'DeepSeek', windows: [], emptyText: t('quotaCard.waiting') };
-  const format = (value: string, currency: string): string => {
-    try {
-      const fractionLength = value.split('.')[1]?.replace(/0+$/, '').length ?? 0;
-      const defaultDigits =
-        new Intl.NumberFormat(locale, { style: 'currency', currency }).resolvedOptions()
-          .minimumFractionDigits ?? 0;
-      const formatter = new Intl.NumberFormat(locale, {
-        style: 'currency',
-        currency,
-        maximumFractionDigits: Math.max(defaultDigits, fractionLength),
-      });
-      return (formatter.format as unknown as (input: string) => string)(value);
-    } catch {
-      return `${value} ${currency}`;
-    }
-  };
   const details = snapshot.balances.map((balance) =>
     t('providerAccountUsage.deepSeek.balanceLine', {
-      total: format(balance.totalBalance, balance.currency),
-      granted: format(balance.grantedBalance, balance.currency),
-      toppedUp: format(balance.toppedUpBalance, balance.currency),
+      total: formatDeepSeekBalanceAmount(balance.totalBalance, balance.currency, locale),
+      granted: formatDeepSeekBalanceAmount(balance.grantedBalance, balance.currency, locale),
+      toppedUp: formatDeepSeekBalanceAmount(balance.toppedUpBalance, balance.currency, locale),
     }),
   );
   if (!snapshot.isAvailable || snapshot.balances.length === 0) {
@@ -408,6 +410,27 @@ export function buildXaiUsageCard(
     details,
     updatedAt: usage?.updatedAt,
     emptyText: windows.length ? undefined : t('todaySpend.xai.noQuotaDetail'),
+  };
+}
+
+export function miniMaxPlanWindowTitle(window: MiniMaxPlanWindow, t: TFunction): string {
+  return t(window.id === 'weekly' ? 'providerAccountUsage.kimi.limit_7d'
+    : window.durationMs === 5 * 60 * 60_000 ? 'providerAccountUsage.kimi.limit_5h'
+    : 'providerAccountUsage.minimax.currentWindow');
+}
+
+export function buildMiniMaxPlanUsageCard(snapshot: MiniMaxPlanUsageSnapshot | null, t: TFunction, nowMs: number): UsageCardAccount {
+  const windows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  return {
+    title: t('providerAccountUsage.minimax.title'),
+    windows: windows.map(window => ({
+      key: `minimax-${window.id}`,
+      title: miniMaxPlanWindowTitle(window, t),
+      showRemaining: true,
+      window: { utilization: 100 - window.remainingPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }
 

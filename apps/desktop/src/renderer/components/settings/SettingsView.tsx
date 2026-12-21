@@ -20,12 +20,21 @@ import { helpSettings } from './HelpSection.settings-search';
 import { aboutSettings } from './AboutSection.settings-search';
 import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
 import { Activity, lazy, Suspense, useTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useNavigationType, useOutletContext, useSearchParams } from 'react-router-dom';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAppShortcutLinuxX11 } from '@/lib/appShortcutStore';
+import {
+  getAppShortcutLinuxX11,
+  getWaylandGlobalShortcutsStatus,
+  subscribeAppShortcuts,
+} from '@/lib/appShortcutStore';
+import {
+  EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  type WaylandGlobalShortcutsStatus,
+} from '../../../shared/waylandGlobalShortcuts';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
 import { SettingsSidebar } from './SettingsSidebar';
@@ -42,6 +51,9 @@ import {
   readMemoryEntriesTask,
 } from './memoryEntriesRoute';
 import type { SettingsSearchContext } from './settingsSearchTypes';
+import { useSettingsTarget } from './settingsTarget';
+import { isProviderCardVisible } from './imBotVisibility';
+import type { SlackHookView } from '../../../shared/hookControlIpc';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { SettingsSubpageBackContext, useSettingsEscape } from './useSettingsEscape';
 import { UserProfileCard } from './UserProfileCard';
@@ -52,7 +64,7 @@ import { ComposerSendShortcutSection } from './ComposerSendShortcutSection';
 import { DefaultNewTaskWorkingDirSection } from './DefaultNewTaskWorkingDirSection';
 import { LanguageSection } from './LanguageSection';
 import { LogoutSection } from './LogoutSection';
-import { ImBotSection, isImBotSettingsGroup, type ImBotSettingsGroup } from './ImBotSection';
+import { ImBotSection, isImBotSettingsApp, isImBotSettingsGroup, type ImBotSettingsApp, type ImBotSettingsGroup } from './ImBotSection';
 import { TerminalShellSection } from './TerminalShellSection';
 import { LinkOpenSection } from './LinkOpenSection';
 import { TipsSection } from './TipsSection';
@@ -125,9 +137,48 @@ interface SettingsOutletContext {
 }
 const NO_PLUGIN_SETTINGS: readonly InstalledGhost[] = [];
 
+function safeSettingsReturnPath(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')
+    || value.includes('\\') || /[\t\n\r]/.test(value)) return undefined;
+  try {
+    const path = decodeURI(new URL(value, 'https://settings.invalid').pathname);
+    return path.toLowerCase().startsWith('/settings') ? undefined : value;
+  } catch {
+    return undefined;
+  }
+}
+
 export function SettingsView() {
   const { mode, dataOwnerId } = useAuth();
   return <SettingsViewContent key={`${mode}:${dataOwnerId ?? 'none'}`} />;
+}
+
+const HIDDEN_ORG_IM_CARDS = { wecom: false, dingtalk: false } as const;
+
+function orgImCardsVisible(hook: SlackHookView | undefined): { wecom: boolean; dingtalk: boolean } {
+  return { wecom: isProviderCardVisible(hook?.wecom), dingtalk: isProviderCardVisible(hook?.dingtalk) };
+}
+
+function useOfficialOrgImVisible(mode: SettingsSearchContext['mode']) {
+  const { api } = useSettingsTarget();
+  const [visible, setVisible] = useState<{ wecom: boolean; dingtalk: boolean }>(HIDDEN_ORG_IM_CARDS);
+  useEffect(() => {
+    const { hookControl } = api;
+    if (mode !== 'cloud' || !hookControl) return;
+    let acceptSnapshot = true;
+    const unsubscribe = hookControl.onStatusChanged((hook) => {
+      acceptSnapshot = false;
+      setVisible(orgImCardsVisible(hook));
+    });
+    void hookControl.get().catch(() => null).then((snapshot) => {
+      if (acceptSnapshot) setVisible(orgImCardsVisible(snapshot?.hook));
+    });
+    return () => {
+      acceptSnapshot = false;
+      unsubscribe();
+    };
+  }, [api, mode]);
+  return visible;
 }
 
 function SettingsViewContent() {
@@ -158,10 +209,36 @@ function SettingsViewContent() {
   const navigate = useNavigate();
   const outletContext = useOutletContext<SettingsOutletContext | null>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const readReturn = () => ({
+    key: location.key,
+    to: safeSettingsReturnPath(location.state?.returnTo),
+    state: location.state?.returnState as unknown,
+    owner: (location.state?.returnOwner as DataOwnerGeneration | undefined) ?? getDataOwnerGeneration(),
+  });
+  const [openedReturn, setOpenedReturn] = useState(readReturn);
+  const sameEntry = openedReturn.key === location.key || (navigationType === 'REPLACE'
+    && location.state?.settingsReturnKey === openedReturn.key);
+  const savedReturn = sameEntry ? openedReturn : readReturn();
+  if (!sameEntry) setOpenedReturn(savedReturn);
+  const latestReturn = useRef<typeof savedReturn | null>(null);
+  useLayoutEffect(() => {
+    latestReturn.current = savedReturn;
+    return () => { latestReturn.current = null; };
+  }, [savedReturn]);
+  const replaceSettingsSearch = useCallback((next: URLSearchParams) => {
+    setSearchParams(next, savedReturn.to ? {
+      replace: true, state: { ...location.state, settingsReturnKey: savedReturn.key },
+    } : { replace: true });
+  }, [location.state, savedReturn, setSearchParams]);
   const [isTabPending, startTransition] = useTransition();
   const { t } = useTranslation();
   const [searchActivation, setSearchActivation] = useState(0);
   const { mode, dataOwnerId, user } = useAuth();
+  const officialOrgImVisible = useOfficialOrgImVisible(mode);
+  const officialWecomVisible = officialOrgImVisible.wecom;
+  const officialDingtalkVisible = officialOrgImVisible.dingtalk;
   const canAccessCloudInstances = useCloudInstanceAccess() === 'allowed';
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
@@ -208,8 +285,8 @@ function SettingsViewContent() {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'storage');
     if (!next.has('section')) next.set('section', 'task-management');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [rawTab, searchParams, replaceSettingsSearch]);
   const refreshVoiceModelSelection = voiceModelSelection.refresh;
   useEffect(() => {
     if (previousTabRef.current !== activeTab && activeTab === 'voice-input') {
@@ -238,24 +315,37 @@ function SettingsViewContent() {
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
     next.delete('intent');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [canAccessBilling, rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [canAccessBilling, rawTab, searchParams, replaceSettingsSearch]);
 
   useEffect(() => {
     if (rawTab !== 'cindy-make') return;
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [rawTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [rawTab, searchParams, replaceSettingsSearch]);
 
   const activeImGroupRaw = activeTab === 'im-bot' ? searchParams.get('imGroup') : null;
   const activeImBotGroup: ImBotSettingsGroup | null = isImBotSettingsGroup(activeImGroupRaw)
     ? activeImGroupRaw
     : null;
+  const activeImAppRaw = activeTab === 'im-bot' ? searchParams.get('imApp') : null;
+  const imBotTargetApp: ImBotSettingsApp | null = isImBotSettingsApp(activeImAppRaw)
+    ? activeImAppRaw
+    : null;
+  const imBotTargetConnectionId: string | null = activeTab === 'im-bot' ? searchParams.get('imConn') : null;
   const imBotTargetGroup: ImBotSettingsGroup | null =
     activeTab === 'im-bot'
       ? (activeImBotGroup ?? (searchParams.get('tab') === 'feishu-bot' ? 'personal' : null))
       : null;
+  const consumeImBotTarget = useCallback(() => {
+    if (!searchParams.has('imApp') && !searchParams.has('imGroup') && !searchParams.has('imConn')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('imApp');
+    next.delete('imGroup');
+    next.delete('imConn');
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
@@ -277,6 +367,8 @@ function SettingsViewContent() {
         next.delete('ghost');
         next.delete('panel');
         next.delete('imGroup');
+        next.delete('imApp');
+        next.delete('imConn');
         next.delete('section');
         next.delete('plugin');
         next.delete('pluginView');
@@ -292,9 +384,9 @@ function SettingsViewContent() {
         }
       }
       pendingTabRef.current = tab;
-      startTransition(() => setSearchParams(next, { replace: true }));
+      startTransition(() => replaceSettingsSearch(next));
     }),
-    [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, setSearchParams],
+    [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, replaceSettingsSearch],
   );
 
   const handleSelectSidebarTab = useCallback(
@@ -320,8 +412,8 @@ function SettingsViewContent() {
     next.set('tab', 'ghosts'); next.set('plugin', page.instanceId);
     if (page.contributionId) next.set('pluginView', page.contributionId);
     if (sectionId) next.set('section', sectionId);
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [replaceSettingsSearch]);
 
   const handleSelectSearchResult = useCallback(
     ({ tab, sectionId }: { tab: SettingsTab; sectionId: string }) => afterMemoryPanelLeave(() => {
@@ -329,15 +421,15 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'imApp', 'imConn', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
       else next.set('tab', tab);
       next.set('section', sectionId);
-      startTransition(() => setSearchParams(next, { replace: true }));
+      startTransition(() => replaceSettingsSearch(next));
     }),
-    [afterMemoryPanelLeave, searchParams, setSearchParams, pluginSearchDocuments, selectPluginPage],
+    [afterMemoryPanelLeave, searchParams, replaceSettingsSearch, pluginSearchDocuments, selectPluginPage],
   );
 
   const handleOpenPiExtensions = useCallback(() => {
@@ -345,27 +437,34 @@ function SettingsViewContent() {
     next.delete('tab');
     next.delete('section');
     next.set('openPanel', 'pi-extensions');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
 
   const handleClosePiExtensions = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.delete('tab');
     next.delete('openPanel');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
 
   const handleMemoryPanelBack = useCallback(async () => {
     if (await memoryBackRef.current?.()) return;
     const next = new URLSearchParams(searchParams);
     next.delete('openPanel');
     for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [searchParams, replaceSettingsSearch]);
 
   const exitSettings = useCallback(
-    () => afterMemoryPanelLeave(() => navigate('/')),
-    [afterMemoryPanelLeave, navigate],
+    () => afterMemoryPanelLeave(() => {
+      if (latestReturn.current !== savedReturn) return;
+      if (savedReturn.to && isDataOwnerGenerationCurrent(savedReturn.owner)) {
+        navigate(savedReturn.to, { replace: true, state: savedReturn.state });
+      } else {
+        navigate('/');
+      }
+    }),
+    [afterMemoryPanelLeave, navigate, savedReturn],
   );
   const settingsRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -385,8 +484,8 @@ function SettingsViewContent() {
     setHelpAssistantOpen(true);
     const next = new URLSearchParams(searchParams);
     next.delete('openPanel');
-    startTransition(() => setSearchParams(next, { replace: true }));
-  }, [activeTab, searchParams, setSearchParams]);
+    startTransition(() => replaceSettingsSearch(next));
+  }, [activeTab, searchParams, replaceSettingsSearch]);
 
   const visibleTabIds = useMemo(
     () =>
@@ -397,6 +496,17 @@ function SettingsViewContent() {
           (canAccessUsage || tabId !== 'usage'),
       ),
     [canAccessBilling, canAccessUsage, isMac],
+  );
+  const waylandGlobalShortcutsJson = useSyncExternalStore(subscribeAppShortcuts, () =>
+    JSON.stringify(
+      typeof getWaylandGlobalShortcutsStatus === 'function'
+        ? getWaylandGlobalShortcutsStatus()
+        : EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+    ),
+  );
+  const waylandGlobalShortcuts = useMemo(
+    () => JSON.parse(waylandGlobalShortcutsJson) as WaylandGlobalShortcutsStatus,
+    [waylandGlobalShortcutsJson],
   );
   const searchContext = useMemo<SettingsSearchContext>(() => ({
     locale,
@@ -409,9 +519,23 @@ function SettingsViewContent() {
     osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
+    unattendedService: window.electronAPI?.unattendedService
+      ? (window.electronAPI.unattendedService.active ? 'active' : 'available') : undefined,
     linuxTrayCardAvailable: linuxTrayCard.available,
+    officialWecomVisible,
+    officialDingtalkVisible,
     voiceRefinementEnabled,
     voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
+    waylandGlobalShortcuts: {
+      isWayland: waylandGlobalShortcuts.isWayland,
+      portalAvailable: waylandGlobalShortcuts.portalAvailable,
+      ...(waylandGlobalShortcuts.unavailableReason
+        ? { unavailableReason: waylandGlobalShortcuts.unavailableReason }
+        : {}),
+      ...(waylandGlobalShortcuts.isHyprland !== undefined
+        ? { isHyprland: waylandGlobalShortcuts.isHyprland }
+        : {}),
+    },
     speakerFilter: speakerFilterStatus ? {
       supported: speakerFilterStatus.supported, enrolled: speakerFilterStatus.enrolled,
     } : undefined,
@@ -428,7 +552,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, officialDingtalkVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
@@ -824,7 +948,12 @@ function SettingsViewContent() {
             {activeTab === 'im-bot' && (
               <div role="tabpanel" id={imBotSettings.imBot.targetId} aria-labelledby="settings-tab-im-bot">
                 <section aria-label={t(imBotSettings.imBot.sectionKey)}>
-                  <ImBotSection targetGroup={imBotTargetGroup} />
+                  <ImBotSection
+                    targetGroup={imBotTargetGroup}
+                    targetApp={imBotTargetApp}
+                    targetConnectionId={imBotTargetConnectionId}
+                    onConsumeTarget={consumeImBotTarget}
+                  />
                 </section>
               </div>
             )}

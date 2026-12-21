@@ -250,6 +250,15 @@ export class SessionActivityRelay {
 }
 
 function toSessionActivityPayload(activity: AgentIslandSessionActivity): SessionActivityPayload {
+  const lastActivityAtMs =
+    activity.phase === 'error' && activity.attention && activity.errorOccurredAtMs !== undefined
+      ? activity.errorOccurredAtMs
+      : activity.phase === 'running' &&
+          typeof activity.lastActivityAtMs === 'number' &&
+          Number.isFinite(activity.lastActivityAtMs) &&
+          activity.lastActivityAtMs > 0
+        ? activity.lastActivityAtMs
+        : undefined;
   return {
     ...(activity.completionToken ? { completionToken: activity.completionToken } : {}),
     ...(activity.completionNotification ? { completionNotification: activity.completionNotification } : {}),
@@ -261,6 +270,7 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     ...(activity.summaryFormat ? { summaryFormat: activity.summaryFormat } : {}),
     interactionKind: activity.interactionKind,
     attention: activity.attention,
+    ...(lastActivityAtMs !== undefined ? { lastActivityAtMs } : {}),
   };
 }
 
@@ -292,5 +302,6 @@ function activitySignature(payload: SessionActivityPayload): string {
     payload.workingPhase,
     payload.interactionKind ?? '',
     payload.attention === true ? '1' : '0',
+    payload.lastActivityAtMs ?? '',
   ].join('\u0000');
 }

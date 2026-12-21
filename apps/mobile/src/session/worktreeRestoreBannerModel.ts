@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export type WorktreeRestoreBannerVariant = 'missing' | 'pending';
-export type WorktreeRestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' | 'references-unverified' | 'unknown';
+export type WorktreeAutoRestoreFailureReason = 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
+export type WorktreeRestoreFailureReason = 'gone' | 'no-worktree' | WorktreeAutoRestoreFailureReason | 'unknown';
 
 export type MobileWorktreeRestoreStatus =
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
@@ -11,14 +12,14 @@ export type MobileWorktreeRestoreStatus =
       worktreePath: string;
       hasSnapshot: boolean;
       autoRestoreFailed?: boolean;
-      autoRestoreFailureReason?: 'git-error' | 'references-unverified';
+      autoRestoreFailureReason?: WorktreeAutoRestoreFailureReason;
     }
   | { state: 'gone'; worktreePath: string };
 
 export interface MobileWorktreeRestoreResult {
   ok: boolean;
   snapshotApplied?: boolean;
-  reason?: 'gone' | 'no-worktree' | 'git-error' | 'references-unverified';
+  reason?: 'gone' | 'no-worktree' | WorktreeAutoRestoreFailureReason;
   detail?: string;
 }
 
@@ -59,13 +60,20 @@ export function resolveWorktreeRestoreBannerVariant(
   return null;
 }
 
-export function worktreeRestoreErrorReason(error: unknown): 'references-unverified' | 'unknown' {
+const RESTORE_FAILURE_BY_ERROR_CODE: ReadonlyMap<string, WorktreeAutoRestoreFailureReason> = new Map([
+  ['WORKTREE_REFERENCES_UNVERIFIED', 'references-unverified'],
+  ['WORKTREE_IN_USE', 'in-use'],
+  ['WORKTREE_STATE_CHANGED', 'state-changed'],
+]);
+
+export function worktreeRestoreErrorReason(error: unknown): WorktreeAutoRestoreFailureReason | 'unknown' {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
   if (typeof code === 'string' && code !== 'IPC_ERROR') {
-    return code === 'WORKTREE_REFERENCES_UNVERIFIED' ? 'references-unverified' : 'unknown';
+    return RESTORE_FAILURE_BY_ERROR_CODE.get(code) ?? 'unknown';
   }
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  return /(?:^|: Error: )\[WORKTREE_REFERENCES_UNVERIFIED\]/.test(message) ? 'references-unverified' : 'unknown';
+  const tagged = /(?:^|: Error: )\[(WORKTREE_[A-Z_]+)\]/.exec(message)?.[1];
+  return (tagged ? RESTORE_FAILURE_BY_ERROR_CODE.get(tagged) : undefined) ?? 'unknown';
 }
 
 export function worktreeRestoreFailureI18nKey(reason: string | undefined): string {
@@ -76,6 +84,10 @@ export function worktreeRestoreFailureI18nKey(reason: string | undefined): strin
       return 'session.worktreeRestore.failures.noWorktree';
     case 'references-unverified':
       return 'session.worktreeRestore.failures.referencesUnverified';
+    case 'in-use':
+      return 'session.worktreeRestore.failures.inUse';
+    case 'state-changed':
+      return 'session.worktreeRestore.failures.stateChanged';
     case 'git-error':
       return 'session.worktreeRestore.failures.gitError';
     default:

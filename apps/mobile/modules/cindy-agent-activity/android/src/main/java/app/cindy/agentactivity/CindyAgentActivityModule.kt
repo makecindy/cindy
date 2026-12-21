@@ -87,8 +87,7 @@ class CindyAgentActivityModule : Module() {
     }
 
     Function("markStale") {
-      val context = appContext.reactContext ?: return@Function
-      AgentActivityDelivery.markStale(context)
+      appContext.reactContext?.let { AgentActivityDelivery.markStale(it) }
     }
   }
 }

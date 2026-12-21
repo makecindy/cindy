@@ -71,7 +71,7 @@ const SUBJECTS: Partial<Record<WorkingPhase, RegExp>> = {
   'reviewing-checks': /test|check|测试|測試|检查|檢查|テスト|チェック|테스트|검사/iu,
 };
 
-type Generate = (phase: WorkingPhase, previous: string | null, signal: AbortSignal) => Promise<string | null>;
+type Generate = (phase: WorkingPhase, previous: string | null, signal: AbortSignal, forgetUndispatched: () => void) => Promise<string | null>;
 
 export class WorkingStatusCopy {
   private phase: WorkingPhase | null = null;
@@ -97,7 +97,9 @@ export class WorkingStatusCopy {
       const controller = new AbortController();
       this.controller = controller;
       promise = Promise.resolve().then(() => controller.signal.aborted ? null
-        : this.generate(phase, this.previous, controller.signal))
+        : this.generate(phase, this.previous, controller.signal, () => {
+          if (this.cache.get(phase) === promise) this.cache.delete(phase);
+        }))
         .then((text) => controller.signal.aborted ? null : text)
         .catch(() => null);
       this.cache.set(phase, promise);

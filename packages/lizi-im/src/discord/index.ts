@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { DISCORD_CREATE_MESSAGE_MAX_BYTES } from '../outboundLimits.js';
 import { BaseIM } from '../BaseIM.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 import { processingReaction } from '../processingReactions.js';
@@ -56,8 +57,6 @@ const TOKEN_SECRET_KEY = 'discord-bot-token';
 const OWNER_USER_ID_SECRET_KEY = 'discord-owner-user-id';
 const RUNTIME_ACTIVE_SECRET_KEY = 'discord-bot-runtime-active';
 const LIFECYCLE_ANNOUNCEMENT_SECRET_KEY = 'discord-bot-lifecycle-announcement';
-const MAX_OUTBOUND_FILE_BYTES = 8 * 1024 * 1024;
-const DISCORD_CREATE_MESSAGE_MAX_BYTES = 25 * 1024 * 1024;
 const DISCORD_UPLOAD_BATCH_BYTES = DISCORD_CREATE_MESSAGE_MAX_BYTES - 1024 * 1024;
 const DISCORD_MAX_FILES_PER_MESSAGE = 10;
 const DISCORD_ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 30_000;
@@ -107,7 +106,8 @@ export interface DiscordIMOptions {
   requestAttachment?(url: string, signal: AbortSignal): Promise<{ response: Response; release(): Promise<void> }>;
   expiredCardNotice?: string | (() => string);
   ownerNoticeText?: Partial<Record<OwnerNoticePhase, string>> | ((phase: OwnerNoticePhase) => string);
-  lifecycleAnnouncement?: boolean;
+  lifecycleAnnouncementDefault?: boolean;
+  automaticLifecycleNotices?: boolean;
   channelAccess?: DiscordChannelAccessStore;
   ownerOnlyCardNotice?: string | (() => string);
   admitMember?: (lane: DiscordLane) => boolean;
@@ -131,6 +131,10 @@ export interface DiscordConfigState {
   saveErrorStatus?: IMStatus;
 }
 
+export interface DiscordLifecycleSource {
+  announce?: boolean;
+}
+
 export class DiscordIM extends BaseIM implements ChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly cardActionHandlers = new Set<CardActionHandler>();
@@ -150,7 +154,12 @@ export class DiscordIM extends BaseIM implements ChannelIM {
   private pendingOfflineNotice = false;
   private runtimeOnlineAnnounced = false;
   private runtimeOnlineNotice: Promise<void> | null = null;
+  private readonly runtimeOnlineNotices = new Set<Promise<void>>();
   private lifecycleAnnouncementEnabled = true;
+  private lifecycleNoticesAllowed = true;
+  private manualLifecycleNotice = false;
+  private manualLifecycleNoticeSpent = false;
+  private lifecycleSourceGeneration = 0;
   private lifecycleNoticeVersion = 0;
   private disposing = false;
   private readonly connectionRetry = new ConnectionRetry();
@@ -184,19 +193,24 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.gateway = opts.gatewayFactory?.(events) ?? createDiscordGateway(events, opts.gatewayOptions);
   }
 
-  async init(): Promise<void> {
+  init(source?: boolean | DiscordLifecycleSource): Promise<void> {
+    return this.initChecked(undefined, source);
+  }
+
+  async initChecked(check?: () => void, source?: boolean | DiscordLifecycleSource): Promise<void> {
     this.disposing = false;
     this.finalTextOutbox.start();
     this.suppressNextOnlineNotice = false;
     this.runtimeOnlineNotice = null;
     this.runtimeOnlineAnnounced = false;
     this.lifecycleNoticeVersion += 1;
-    this.lifecycleAnnouncementEnabled = this.opts.lifecycleAnnouncement ?? this.readLifecycleAnnouncement();
+    this.lifecycleNoticesAllowed = this.acceptLifecycleSource(source);
+    this.lifecycleAnnouncementEnabled = this.readLifecycleAnnouncement();
     const binding = this.readSavedBinding();
     const token = binding.token?.trim() ?? '';
     this.ownerUserId = binding.ownerUserId?.trim() ?? '';
     void this.finalTextOutbox.drain();
-    if (!this.lifecycleAnnouncementEnabled) {
+    if (!this.lifecycleNoticesActive) {
       this.clearRuntimeActiveMarker();
     }
     if (!token) {
@@ -204,15 +218,16 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       return;
     }
 
-    this.pendingOfflineNotice = this.lifecycleAnnouncementEnabled && Boolean(
+    this.pendingOfflineNotice = this.lifecycleNoticesActive && Boolean(
       this.ownerUserId && this.host.secrets.read(this.key(RUNTIME_ACTIVE_SECRET_KEY)),
     );
 
-    await this.reconnectPreviousGateway(token);
+    await this.reconnectPreviousGateway(token, check);
   }
 
-  async dispose(): Promise<void> {
+  async dispose(source?: boolean | DiscordLifecycleSource): Promise<void> {
     this.disposing = true;
+    this.allowLifecycleNotices(this.acceptLifecycleSource(source));
     this.finalTextOutbox.stop();
     this.connectionRetry.reset();
     const noticeDeadline = Date.now() + RUNTIME_NOTICE_SHUTDOWN_BUDGET_MS;
@@ -311,7 +326,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  async setConfig(payload: unknown, assertCommit?: () => void): Promise<DiscordConfigState> {
+  async setConfig(payload: unknown, assertCommit?: () => void, assertSavedBindingWritable?: () => void): Promise<DiscordConfigState> {
     const scope = this.host.secrets.prepareDiscordBinding && this.host.accountScope;
     const account = scope?.capture();
     const check = scope ? () => {
@@ -323,7 +338,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.configUpdate = update.promise;
     try {
       await this.finalTextOutbox.drain();
-      return await this.applyConfig(payload, check);
+      return await this.applyConfig(payload, check, assertSavedBindingWritable ?? check);
     } finally {
       this.configUpdate = null;
       update.resolve();
@@ -331,7 +346,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private async applyConfig(payload: unknown, assertCommit?: () => void): Promise<DiscordConfigState> {
+  private async applyConfig(payload: unknown, assertCommit?: () => void, assertSavedBindingWritable?: () => void): Promise<DiscordConfigState> {
     assertCommit?.();
     const configResult = (saveErrorStatus?: IMStatus) => this.getConfigState(saveErrorStatus);
     this.applyLifecycleAnnouncement(this.readLifecycleAnnouncement());
@@ -401,24 +416,25 @@ export class DiscordIM extends BaseIM implements ChannelIM {
           await this.gateway.connect(token, () => {
             if (!persistConfig()) throw new Error(secretWriteFailedReason());
             this.ownerUserId = nextOwnerUserId;
-          });
+          }, assertCommit);
         } else {
           await this.gateway.connect(token);
           store?.assertCurrent();
         }
       } catch (err) {
         this.suppressNextOnlineNotice = false;
-        try { assertCommit?.(); }
-        catch (refusal) {
-          await this.reconnectPreviousGateway(previousToken);
-          throw refusal;
-        }
-        const msg = err instanceof Error ? err.message : String(err);
-        this.log.warn(`discord gateway connect failed from set-config: ${msg}`);
         const failedStatus = mapDiscordLoginErrorToStatus(err);
-        this.setStatus(failedStatus);
-        if (!deferred) rollback();
-        await this.reconnectPreviousGateway(previousToken);
+        try {
+          assertCommit?.();
+          const msg = err instanceof Error ? err.message : String(err);
+          this.log.warn(`discord gateway connect failed from set-config: ${msg}`);
+          this.setStatus(failedStatus);
+          if (!deferred) rollback();
+        } finally {
+          if (previousToken && this.host.secrets.isAvailable()) {
+            await this.reconnectPreviousGateway(previousToken, assertSavedBindingWritable);
+          }
+        }
         assertCommit?.();
         return configResult(failedStatus);
       }
@@ -438,26 +454,35 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       const linkedNoticeConfigVersion = this.configVersion;
       await this.sendOwnerNoticeWithTimeout(
         nextOwnerUserId, 'linked', OWNER_NOTICE_TIMEOUT_MS,
-        () => this.isOwnerNoticeCurrent(linkedNoticeConfigVersion, nextOwnerUserId),
+        () => { assertCommit?.(); return this.isOwnerNoticeCurrent(linkedNoticeConfigVersion, nextOwnerUserId); },
       );
       if (wasConnectedBeforeReconnect && this.status.kind === 'connected') this.suppressNextOnlineNotice = false;
     }
     return configResult();
   }
 
-  async reconnect(): Promise<DiscordConfigState> {
+  async reconnect(check?: () => void, source?: DiscordLifecycleSource): Promise<DiscordConfigState> {
+    check?.();
     this.connectionRetry.reset();
     const version = ++this.configVersion;
     await this.destroyGateway();
+    check?.();
     if (this.disposing || version !== this.configVersion) return this.getConfigState();
+    this.allowLifecycleNotices(this.acceptLifecycleSource(source));
+    if (source?.announce === true) {
+      this.runtimeOnlineNotice = null;
+      this.runtimeOnlineAnnounced = false;
+      this.suppressNextOnlineNotice = false;
+    }
     const binding = this.readSavedBinding();
     this.ownerUserId = binding.ownerUserId?.trim() ?? '';
-    if (binding.token) await this.reconnectPreviousGateway(binding.token);
+    if (binding.token) await this.reconnectPreviousGateway(binding.token, check);
     else this.setStatus({ kind: 'idle' });
     return this.getConfigState();
   }
 
-  async disconnect(): Promise<{ status: IMStatus }> {
+  async disconnect(check?: () => void): Promise<{ status: IMStatus }> {
+    check?.();
     try { this.finalTextOutbox.invalidate(); } catch { this.log.warn('DISCORD_OUTBOX_INVALIDATION_FAILED'); }
     this.deliveryBindingGeneration++;
     this.connectionRetry.reset();
@@ -468,12 +493,14 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.ownerUserId = '';
     const noticeDeadline = Date.now() + OWNER_NOTICE_TIMEOUT_MS;
     await this.waitForRuntimeOnlineNotice(noticeDeadline, OWNER_NOTICE_TIMEOUT_MS);
+    check?.();
     await this.sendOwnerNoticeWithTimeout(
       disconnectedOwnerUserId,
       'disconnected',
       Math.max(0, noticeDeadline - Date.now()),
-      () => this.configVersion === disconnectedNoticeConfigVersion && !this.ownerUserId,
+      () => { check?.(); return this.configVersion === disconnectedNoticeConfigVersion && !this.ownerUserId; },
     );
+    check?.();
     this.host.secrets.remove(this.key(TOKEN_SECRET_KEY));
     this.host.secrets.remove(this.key(OWNER_USER_ID_SECRET_KEY));
     this.clearRuntimeActiveMarker();
@@ -501,13 +528,12 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         return this.host.ipc.throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
       }
       const enabled = payload.enabled;
-      if (!this.writeLifecycleAnnouncement(enabled)) {
+      if (!this.setLifecycleAnnouncement(enabled)) {
         return {
           ok: false,
           lifecycleAnnouncement: this.readLifecycleAnnouncement(),
         };
       }
-      this.applyLifecycleAnnouncement(enabled);
       return { ok: true, lifecycleAnnouncement: enabled };
     });
 
@@ -708,7 +734,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       return { ok: false, reason: 'NOT_FOUND' };
     }
     if (stat.size === 0) return { ok: false, reason: 'EMPTY' };
-    if (stat.size > MAX_OUTBOUND_FILE_BYTES) return { ok: false, reason: 'TOO_LARGE' };
+    if (stat.size >= DISCORD_CREATE_MESSAGE_MAX_BYTES) return { ok: false, reason: 'TOO_LARGE' };
 
     try {
       const channel = await this.requireTargetChannel(userId);
@@ -758,8 +784,57 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     return this.host.secrets.write(key, previousValue) && this.host.secrets.read(key) === previousValue;
   }
 
+  getLifecycleAnnouncement(): boolean {
+    return this.readLifecycleAnnouncement();
+  }
+
+  setLifecycleAnnouncement(enabled: boolean): boolean {
+    if (!this.writeLifecycleAnnouncement(enabled)) return false;
+    this.applyLifecycleAnnouncement(enabled);
+    return true;
+  }
+
   private readLifecycleAnnouncement(): boolean {
-    return this.host.secrets.read(this.key(LIFECYCLE_ANNOUNCEMENT_SECRET_KEY)) !== 'false';
+    const stored = this.host.secrets.read(this.key(LIFECYCLE_ANNOUNCEMENT_SECRET_KEY));
+    return stored == null ? this.opts.lifecycleAnnouncementDefault ?? true : stored !== 'false';
+  }
+
+  private acceptLifecycleSource(source?: boolean | DiscordLifecycleSource): boolean {
+    const announce = source && typeof source === 'object' ? source.announce : undefined;
+    const automatic = this.opts.automaticLifecycleNotices ?? true;
+    this.lifecycleSourceGeneration += 1;
+    this.manualLifecycleNoticeSpent = false;
+    this.manualLifecycleNotice = announce === true && !automatic;
+    return announce ?? automatic;
+  }
+
+  private finishManualLifecycleNotice(): void {
+    this.manualLifecycleNotice = false;
+    const automatic = this.opts.automaticLifecycleNotices ?? true;
+    if (this.lifecycleNoticesAllowed === automatic) return;
+    this.manualLifecycleNoticeSpent = true;
+    const generation = this.lifecycleSourceGeneration;
+    const revert = (): void => {
+      if (generation !== this.lifecycleSourceGeneration) return;
+      if (this.runtimeOnlineNotices.size > 0) {
+        void Promise.all(this.runtimeOnlineNotices).then(revert);
+        return;
+      }
+      this.allowLifecycleNotices(automatic);
+    };
+    revert();
+  }
+
+  private get lifecycleNoticesActive(): boolean {
+    return this.lifecycleAnnouncementEnabled && this.lifecycleNoticesAllowed;
+  }
+
+  private allowLifecycleNotices(allowed: boolean): void {
+    if (this.lifecycleNoticesAllowed === allowed) return;
+    this.lifecycleNoticesAllowed = allowed;
+    this.lifecycleNoticeVersion += 1;
+    this.pendingOfflineNotice = false;
+    if (!allowed) this.clearRuntimeActiveMarker();
   }
 
   private writeLifecycleAnnouncement(enabled: boolean): boolean {
@@ -810,14 +885,17 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private async reconnectPreviousGateway(previousToken: string | null): Promise<void> {
+  private async reconnectPreviousGateway(previousToken: string | null, check?: () => void): Promise<void> {
+    check?.();
     const token = previousToken?.trim() ?? '';
     if (!token || !this.host.secrets.isAvailable()) return;
     const version = this.configVersion;
     try {
-      await this.gateway.connect(token);
+      if (check) await this.gateway.connect(token, check, check);
+      else await this.gateway.connect(token);
       if (version === this.configVersion) this.connectionRetry.reset();
     } catch (err) {
+      check?.();
       if (this.disposing || version !== this.configVersion) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`discord gateway reconnect to previous config failed: ${msg}`);
@@ -826,7 +904,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       if (['TokenInvalid', 'DisallowedIntents', 'InvalidIntents', 4004, 4010, 4011, 4012, 4013, 4014].includes(code as string | number)) return;
       this.connectionRetry.schedule(() => {
         if (this.disposing || version !== this.configVersion) return;
-        void this.reconnectPreviousGateway(token);
+        void this.reconnectPreviousGateway(token, check).catch(() => {});
       });
     }
   }
@@ -855,10 +933,11 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     ) {
       this.queueRuntimeOnlineNotice();
     }
+    if (this.manualLifecycleNotice && s.kind !== 'connecting') this.finishManualLifecycleNotice();
   }
 
   private shouldQueueRuntimeOnlineNotice(): boolean {
-    if (!this.lifecycleAnnouncementEnabled) return false;
+    if (!this.lifecycleNoticesActive || this.manualLifecycleNoticeSpent) return false;
     if (this.runtimeOnlineNotice) return false;
     return this.suppressNextOnlineNotice || this.pendingOfflineNotice || !this.runtimeOnlineAnnounced;
   }
@@ -876,7 +955,9 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.log.warn(`discord runtime online notice failed: ${msg}`);
     });
     this.runtimeOnlineNotice = notice;
+    this.runtimeOnlineNotices.add(notice);
     void notice.finally(() => {
+      this.runtimeOnlineNotices.delete(notice);
       if (this.runtimeOnlineNotice === notice) {
         this.runtimeOnlineNotice = null;
       }
@@ -887,8 +968,8 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     deadlineMs: number,
     maxWaitMs = RUNTIME_ONLINE_NOTICE_WAIT_TIMEOUT_MS,
   ): Promise<void> {
-    const notice = this.runtimeOnlineNotice;
-    if (!notice) return;
+    if (this.runtimeOnlineNotices.size === 0) return;
+    const notice = Promise.all(this.runtimeOnlineNotices);
     const remainingBudgetMs = Math.max(0, deadlineMs - Date.now());
     const timeoutMs = Math.min(maxWaitMs, remainingBudgetMs);
     if (timeoutMs <= 0) {
@@ -1008,14 +1089,14 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     expectedLifecycleNoticeVersion: number,
   ): boolean {
     return Boolean(
-      this.lifecycleAnnouncementEnabled &&
+      this.lifecycleNoticesActive &&
       this.lifecycleNoticeVersion === expectedLifecycleNoticeVersion &&
       this.isOwnerNoticeCurrent(expectedConfigVersion, expectedOwnerUserId),
     );
   }
 
   private async announceRuntimeOffline(deadlineMs?: number): Promise<void> {
-    if (!this.lifecycleAnnouncementEnabled) {
+    if (!this.lifecycleNoticesActive) {
       this.pendingOfflineNotice = false;
       this.clearRuntimeActiveMarker();
       return;
@@ -1056,7 +1137,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
 
   private markRuntimeActive(): void {
     try {
-      if (!this.lifecycleAnnouncementEnabled) return;
+      if (!this.lifecycleNoticesActive) return;
       if (!this.host.secrets.isAvailable()) return;
       const ok = this.host.secrets.write(this.key(RUNTIME_ACTIVE_SECRET_KEY), String(Date.now()));
       if (!ok) this.log.warn('discord runtime active marker write failed');
@@ -1256,7 +1337,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;
       }
-      this.emitInbound(event);
+      this.emitInbound({ ...event, verifiedOwnerRespondentId: acceptedContext.ownerUserId });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`discord inbound message failed: ${msg}`);
@@ -1348,6 +1429,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
 
     event.actorId = i.user.id;
+    event.actorIsOwner = i.user.id === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);
@@ -1657,7 +1739,7 @@ function batchDiscordUploadFiles(files: DiscordFilePayload[]): DiscordFilePayloa
 
   for (const file of files) {
     const fileBytes = getUploadFileSize(file);
-    if (fileBytes > DISCORD_UPLOAD_BATCH_BYTES) {
+    if (fileBytes >= DISCORD_CREATE_MESSAGE_MAX_BYTES) {
       throw new Error(`discord upload file too large for a single request: ${file.name}`);
     }
 
@@ -1691,7 +1773,7 @@ function isPayloadTooLarge(error: unknown): boolean {
   if (typeof error === 'object' && error !== null) {
     const status = (error as { status?: unknown; code?: unknown }).status;
     const code = (error as { status?: unknown; code?: unknown }).code;
-    if (status === 413 || code === 413 || code === 'RequestEntityTooLarge') return true;
+    if (status === 413 || code === 413 || code === 40005 || code === 'RequestEntityTooLarge') return true;
   }
   return error instanceof Error && /413|payload too large/i.test(error.message);
 }

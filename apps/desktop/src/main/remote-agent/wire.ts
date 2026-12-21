@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   ASYNC_QUESTION_ANSWER,
   LOCAL_AGENT_CLIENT,
+  isolatedBotProfile,
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
   AUTO_REVIEW_USER_INTENT,
@@ -18,7 +19,7 @@ import {
   projectAutoReviewUserReferences,
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
-import { REMOTE_AGENT_RELAY_KEY_PATTERN, type RemoteAgentKind } from '@cindy/device-link';
+import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_RELAY_KEY_PATTERN, type RemoteAgentEngineKind, type RemoteAgentKind } from '@cindy/device-link';
 
 import {
   channelForceConfirmMutatingToolCall,
@@ -27,6 +28,7 @@ import {
   channelGuestForceConfirmToolCall,
   sharedTaskGuestForceConfirmToolCall,
 } from '../im/shared/channelToolPolicy';
+import { sanitizeModelGroupReservePercent } from '../../shared/modelGroups.js';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
 export const REMOTE_AGENT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -89,6 +91,7 @@ export interface RemoteAgentWireFile {
 }
 
 export interface RemoteAgentWireStartOptions {
+  acpSkillsAllowed?: true;
   localApplication?: { mcpName: string; hostToolsOnly: boolean; storageKey: string };
   model: string;
   providerId?: string | null;
@@ -109,10 +112,12 @@ export interface RemoteAgentWireStartOptions {
   planMode?: boolean;
   displayReasoning?: string;
   resumeSessionId?: string;
+  requireNativeResume?: true;
   codexHistoryHasProductPrompt?: boolean;
   vendorOptions?: Record<string, unknown>;
   invalidResumeCallback?: boolean;
   contextWindowBudget?: number;
+  subscriptionReservePercent?: number;
 }
 
 export interface RemoteAgentWireAncestorFile {
@@ -253,9 +258,12 @@ const START_BOOL_FIELDS = [
 
 const VENDOR_OPTION_KEYS = new Set(['source', 'resumeSessionAt', 'forkSession']);
 
-export function encodeStartOptions(opts: StartSessionOptions): RemoteAgentWireStartOptions {
+export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgentEngineKind): RemoteAgentWireStartOptions {
   const record = opts as unknown as Record<string, unknown>;
   const wire: RemoteAgentWireStartOptions = { model: opts.model };
+  if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && !isolatedBotProfile(opts.botRuntimeProfile) && !opts.reviewMode && !opts[LOCAL_AGENT_CLIENT]) {
+    wire.acpSkillsAllowed = true;
+  }
   const client = opts[LOCAL_AGENT_CLIENT];
   if (client) wire.localApplication = {
     mcpName: client.mcpName ?? 'client', hostToolsOnly: client.hostToolsOnly,
@@ -277,7 +285,12 @@ export function encodeStartOptions(opts: StartSessionOptions): RemoteAgentWireSt
     }
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
+  if (wire.resumeSessionId && kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND && opts.vendorOptions?._cindyRequireNativeResume === true) {
+    wire.requireNativeResume = true;
+  }
   if (opts.onInvalidResumeSession) wire.invalidResumeCallback = true;
+  const reservePercent = sanitizeModelGroupReservePercent(opts.subscriptionReservePercent);
+  if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
   return wire;
@@ -288,6 +301,7 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     throw new Error('REMOTE_AGENT_INVALID');
   }
   const wire: RemoteAgentWireStartOptions = { model: value.model };
+  if (value.acpSkillsAllowed === true) wire.acpSkillsAllowed = true;
   if (value.localApplication !== undefined) {
     const client = value.localApplication;
     if (!isRecord(client) || typeof client.mcpName !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(client.mcpName)
@@ -311,7 +325,10 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     }
     if (Object.keys(vendor).length) wire.vendorOptions = vendor;
   }
+  if (wire.resumeSessionId && value.requireNativeResume === true) wire.requireNativeResume = true;
   if (value.invalidResumeCallback === true) wire.invalidResumeCallback = true;
+  const reservePercent = sanitizeModelGroupReservePercent(value.subscriptionReservePercent);
+  if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(value.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
   return wire;
@@ -490,7 +507,7 @@ export interface RemoteAgentWireAttachment {
 type WireBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; attachment: number; mimeType?: string; managedUrl?: string }
-  | { type: 'file'; path: string; mimeType?: string }
+  | { type: 'file'; path: string; mimeType?: string; manualMergeAttachment?: true }
   | { type: 'mention'; name: string; path: string; kind?: 'file' | 'dir' | 'agent' };
 
 export interface RemoteAgentWireMessage {
@@ -574,7 +591,12 @@ export async function decodeUserMessage(
         break;
       }
       case 'file':
-        if (typeof raw.path === 'string') blocks.push(prune({ type: 'file' as const, path: raw.path, mimeType: optString(raw.mimeType, 128) }));
+        if (typeof raw.path === 'string') blocks.push(prune({
+          type: 'file' as const,
+          path: raw.path,
+          mimeType: optString(raw.mimeType, 128),
+          ...(raw.manualMergeAttachment === true ? { manualMergeAttachment: true as const } : {}),
+        }));
         break;
       case 'mention':
         if (typeof raw.path === 'string' && typeof raw.name === 'string') {

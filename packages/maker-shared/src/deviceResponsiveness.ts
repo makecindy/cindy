@@ -34,6 +34,11 @@ export interface DeviceResponsivenessBreakerOptions {
   onOpenChanged?: (deviceId: string, open: boolean) => void;
 }
 
+export interface ExpediteProbeOptions {
+  preserveBackoff?: boolean;
+  minIntervalMs?: number;
+}
+
 export interface DeviceResponsivenessBreaker {
   createCohort(deviceId: string): number;
   acquire(deviceId: string, cohort?: number, options?: { allowProbe?: boolean }): BreakerSendSlot;
@@ -41,6 +46,7 @@ export interface DeviceResponsivenessBreaker {
   isOpen(deviceId: string): boolean;
   clear(deviceId: string): void;
   probeDue(deviceId: string): boolean;
+  expediteProbe(deviceId: string, options?: ExpediteProbeOptions): boolean;
   resetAll(): void;
 }
 
@@ -50,6 +56,9 @@ interface DeviceBreakerState {
   openedAt: number;
   probeBackoffMs: number;
   probeInFlight: boolean;
+  pendingExpedite: boolean;
+  pendingExpeditePreserveBackoff: boolean;
+  lastProbeFailedAt: number;
 }
 
 export function createDeviceResponsivenessBreaker(
@@ -107,11 +116,30 @@ export function createDeviceResponsivenessBreaker(
       if (wasOpen) options.onOpenChanged?.(deviceId, false);
       return;
     }
-    if (outcome !== 'timeout') return;
+    if (outcome !== 'timeout') {
+      if (wasProbe && state?.open && state.pendingExpedite) {
+        const preserve = state.pendingExpeditePreserveBackoff;
+        state.pendingExpedite = false;
+        state.pendingExpeditePreserveBackoff = false;
+        if (!preserve) state.probeBackoffMs = probeBackoffBaseMs;
+        state.openedAt = now() - state.probeBackoffMs;
+      }
+      return;
+    }
     if (state?.open) {
       if (wasProbe) {
-        state.openedAt = now();
-        state.probeBackoffMs = Math.min(state.probeBackoffMs * 2, probeBackoffMaxMs);
+        state.lastProbeFailedAt = now();
+        if (state.pendingExpedite) {
+          const preserve = state.pendingExpeditePreserveBackoff;
+          state.pendingExpedite = false;
+          state.pendingExpeditePreserveBackoff = false;
+          if (!preserve) state.probeBackoffMs = probeBackoffBaseMs;
+          else state.probeBackoffMs = Math.min(state.probeBackoffMs * 2, probeBackoffMaxMs);
+          state.openedAt = now() - state.probeBackoffMs;
+        } else {
+          state.openedAt = now();
+          state.probeBackoffMs = Math.min(state.probeBackoffMs * 2, probeBackoffMaxMs);
+        }
       }
       return;
     }
@@ -125,6 +153,9 @@ export function createDeviceResponsivenessBreaker(
       openedAt: 0,
       probeBackoffMs: probeBackoffBaseMs,
       probeInFlight: false,
+      pendingExpedite: false,
+      pendingExpeditePreserveBackoff: false,
+      lastProbeFailedAt: 0,
     };
     states.set(deviceId, next);
     next.consecutiveTimeouts += 1;
@@ -152,6 +183,25 @@ export function createDeviceResponsivenessBreaker(
       const state = states.get(deviceId);
       if (!state?.open || state.probeInFlight) return false;
       return now() - state.openedAt >= state.probeBackoffMs;
+    },
+    expediteProbe: (deviceId, expediteOptions) => {
+      const state = states.get(deviceId);
+      if (!state?.open) return false;
+      const minIntervalMs = expediteOptions?.minIntervalMs ?? 0;
+      if (minIntervalMs > 0 && state.lastProbeFailedAt > 0 && now() - state.lastProbeFailedAt < minIntervalMs) {
+        return false;
+      }
+      const preserveBackoff = expediteOptions?.preserveBackoff === true;
+      if (state.probeInFlight) {
+        state.pendingExpedite = true;
+        state.pendingExpeditePreserveBackoff = state.pendingExpeditePreserveBackoff || preserveBackoff;
+        return false;
+      }
+      state.pendingExpedite = false;
+      state.pendingExpeditePreserveBackoff = false;
+      if (!preserveBackoff) state.probeBackoffMs = probeBackoffBaseMs;
+      state.openedAt = now() - state.probeBackoffMs;
+      return true;
     },
     resetAll: () => {
       for (const deviceId of new Set([...states.keys(), ...generations.keys()])) {

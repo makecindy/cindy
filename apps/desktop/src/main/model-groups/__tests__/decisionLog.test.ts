@@ -72,4 +72,22 @@ describe('model group decision log', () => {
     recordModelGroupDecision({ type: 'route', id: 'r1' }, remote, 1);
     expect(readModelGroupDecisions()[0]).toMatchObject({ providerId: 'chatgpt-work', agentDeviceId: 'dev-2' });
   });
+
+  it('keeps a pick that went on to credits with when its quota returns, and shows a reason it does not know as no reason', () => {
+    const credits = routed(1);
+    if (credits.outcome === 'routed') {
+      credits.why = 'creditsFallback';
+      credits.trace = [{
+        agentKind: 'codex', providerId: 'chatgpt-work', model: 'gpt-5.6', modelName: 'GPT-5.6', sourceName: 'ChatGPT Plus',
+        state: 'picked', why: 'creditsFallback', quota: null, limitedUntilMs: 9_000,
+      }];
+    }
+    recordModelGroupDecision({ type: 'route', id: 'r1' }, credits, 1);
+    expect(readModelGroupDecisions()[0]).toMatchObject({ why: 'creditsFallback', limitedUntilMs: 9_000 });
+
+    fs.writeFileSync(paths.file, JSON.stringify({ decisions: [{ ...readModelGroupDecisions()[0], why: 'fromNextVersion' }] }));
+    const [unknown] = readModelGroupDecisions();
+    expect(unknown).toMatchObject({ outcome: 'routed', sourceName: 'ChatGPT Plus' });
+    expect('why' in unknown).toBe(false);
+  });
 });

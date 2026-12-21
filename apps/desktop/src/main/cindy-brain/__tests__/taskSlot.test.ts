@@ -9,6 +9,47 @@ import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { ensurePluginTaskApproval } from '../taskCapability.js';
 
 describe('plugin task pipe', () => {
+  it('routes binding discovery and candidate reports by caller identity and rejects injected grants', async () => {
+    const handler = vi.fn(async () => []);
+    const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),
+      send: payload => handlePluginTaskRequest('p', payload, { getGhost: () => ghost, handler, isCurrent: () => true }) });
+    const tasks = bridge.api.tasks;
+    await expect(tasks.capabilities!()).resolves.toMatchObject({ companionImLanes: true, companionImGroupPluginTools: false,
+      operations: expect.arrayContaining(['listBindings', 'setPairingCandidates']) });
+    await expect(tasks.listBindings!()).resolves.toEqual([]);
+    expect(handler).toHaveBeenLastCalledWith('p', { type: 'tasks-request', kind: 'listBindings' });
+    const candidate = { senderId: 'account', routeKey: 'chat', label: 'Contact' };
+    await tasks.setPairingCandidates!({ candidates: Array(10).fill(candidate) });
+    await tasks.ensureLane!({ botId: 'bot', routeKey: 'chat', chatType: 'direct', senderId: 'account' });
+    for (const request of [{ pluginId: 'neighbor' }, { botId: 'bot' }, { allowGroupPluginTools: true }]) {
+      await expect(tasks.listBindings!(request)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    for (const candidates of [null, {}, Array(11).fill(candidate), [{ ...candidate, senderId: ' ' }],
+      [{ ...candidate, routeKey: '' }], [{ ...candidate, label: 'x'.repeat(81) }], [{ ...candidate, ownerPaired: true }]]) {
+      await expect(tasks.setPairingCandidates!({ candidates })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    await expect(tasks.ensureLane!({ botId: 'bot', routeKey: 'chat', chatType: 'direct', senderId: ' ' }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(handler).toHaveBeenCalledTimes(3);
+  });
+  it('advertises companion lanes and forwards the lane only on supported task operations', async () => {
+    const handler = vi.fn(async () => ({ accepted: true }));
+    const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),
+      send: payload => handlePluginTaskRequest('p', payload, { getGhost: () => ghost, handler, isCurrent: () => true }) });
+    await expect(page.api.tasks.capabilities!({})).resolves.toMatchObject({ companionImLanes: true });
+    const lane = { botId: 'bot', routeKey: 'chat' };
+    await expect(page.api.tasks.ensureLane!({ ...lane, chatType: 'direct', target: 'canonical' }))
+      .resolves.toEqual({ accepted: true });
+    await expect(page.api.tasks.getRun!({ runId: 'run', lane })).resolves.toEqual({ accepted: true });
+    expect(handler).toHaveBeenLastCalledWith('p', { type: 'tasks-request', kind: 'getRun', runId: 'run', lane });
+    await expect(page.api.tasks.ensureLane!({ ...lane, chatType: 'group', target: 'canonical' }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(page.api.tasks.getRun!({ runId: 'run', lane: { ...lane, isOwner: true } }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(page.api.tasks.get!({ taskId: 'task', lane })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['allow', 'deny', 'owner-change'] as const)('requests first-use project consent and handles %s', async decision => {
     const pending = { ...ghost, manifest: { ...ghost.manifest, agent: { tasks: true, targets: true } }, targetCapabilityApproved: undefined } as InstalledGhost;
     let active = true;
@@ -240,6 +281,21 @@ it('collaboration accepts only a team Worker permission on startTeam',()=>{
   expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',workerPermissionMode:mode})).toBe(false);
  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',workerPermissionMode:'auto'})).toBe(false);
  expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',permissionMode:'bypassPermissions'})).toBe(false);
+ for(const includeArchived of [true,false])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',includeArchived})).toBe(true);
+ for(const includeArchived of ['true',1,null,{}])
+  expect(validPluginTaskRequest({type:'tasks-request',kind:'getTeam',taskId:'own',includeArchived})).toBe(false);
+});
+
+it('advertises teamArchivedWorkers capability on capabilities requests', async () => {
+ const ghost = { enabled: true, taskCapabilityApproved: true, approval: { state: 'approved', revision: 'r' },
+  manifest: { agent: { tasks: true } } } as InstalledGhost;
+ const caps = await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, {
+  getGhost: () => ghost,
+  handler: vi.fn(),
+  isCurrent: () => true,
+ });
+ expect(caps).toMatchObject({ ok: true, data: { teamArchivedWorkers: true } });
 });
 
 it('allows Auto and Full access requests, never plan or ask', () => {
@@ -293,6 +349,26 @@ describe('background tasks (agent.hiddenTasks)', () => {
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'setHidden', hidden: true })).toBe(false);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'setHidden', taskId: 'own', hidden: true, sessionId: 'other' })).toBe(false);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'get', taskId: 'own', hidden: true })).toBe(false);
+  });
+
+  it('validates the open operation shape, exposes it on the bridge, and advertises it to every tasks plugin', async () => {
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own' })).toBe(true);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own', mobilePageId: '00000000-0000-0000-0000-000000000001' })).toBe(true);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open' })).toBe(false);
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'open', taskId: 'own', hidden: false })).toBe(false);
+    const handler = vi.fn(async () => ({ opened: true, taskId: 'own' }));
+    const deps = { getGhost: () => undeclared, handler, isCurrent: () => true };
+    expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'open', taskId: 'own' }, deps))
+      .toEqual({ ok: true, data: { opened: true, taskId: 'own' } });
+    const caps = await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps);
+    expect((caps as { data: { operations: string[] } }).data.operations).toContain('open');
+    const sent: unknown[] = [];
+    const page = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'p' }),
+      send: async (msg) => { sent.push(msg); return { ok: true, data: { opened: true, taskId: 'own' } }; },
+    });
+    expect(await page.api.tasks.open!({ taskId: 'own' })).toEqual({ opened: true, taskId: 'own' });
+    expect(sent).toEqual([{ type: 'tasks-request', kind: 'open', taskId: 'own' }]);
   });
 
   it('validates the archive operation shape and advertises it to every tasks plugin', async () => {

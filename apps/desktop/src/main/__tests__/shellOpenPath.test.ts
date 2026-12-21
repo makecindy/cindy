@@ -5,7 +5,12 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/cindy-shell-open-test' },
 }));
 
-const { isLocalOriginalForPluginOpen, resolveLocalOriginalForPluginOpen, resolveShellOpenPathTarget } = await import('../shellOpenPath.js');
+const {
+  isLocalOriginalForPluginOpen,
+  resolveLocalCindyPackageForOpen,
+  resolveLocalOriginalForPluginOpen,
+  resolveShellOpenPathTarget,
+} = await import('../shellOpenPath.js');
 
 describe('resolveShellOpenPathTarget', () => {
   it('keeps absolute file paths unchanged', () => {
@@ -81,4 +86,56 @@ it('rejects a file whose resolved target is inside a relocated cache root', asyn
     stat,
   })).resolves.toBeNull();
   expect(stat).not.toHaveBeenCalled();
+});
+
+describe('resolveLocalCindyPackageForOpen', () => {
+  it('resolves allowed .cindy files, falls through on directories/dotfiles/hash filenames, and blocks escaping symlinks', async () => {
+    const pkg = path.resolve('workspace', 'eval-lab-1.0.0.cindy');
+    const linked = path.resolve('workspace', 'real-eval-lab.cindy');
+    const linkedZip = path.resolve('workspace', 'real-eval-lab.zip');
+    const escaped = path.resolve('forbidden', 'secret.cindy');
+
+    await expect(
+      resolveLocalCindyPackageForOpen(pkg, () => true, {
+        realpath: async () => linked,
+        stat: async () => ({ isFile: () => true }),
+      }),
+    ).resolves.toEqual({ kind: 'package', targetPath: linked });
+
+    await expect(
+      resolveLocalCindyPackageForOpen(pkg, () => true, {
+        realpath: async () => linkedZip,
+        stat: async () => ({ isFile: () => true }),
+      }),
+    ).resolves.toEqual({ kind: 'package', targetPath: pkg });
+
+    await expect(
+      resolveLocalCindyPackageForOpen(pkg, (entry) => entry !== escaped, {
+        realpath: async () => escaped,
+        stat: async () => ({ isFile: () => true }),
+      }),
+    ).resolves.toEqual({ kind: 'blocked' });
+
+    await expect(
+      resolveLocalCindyPackageForOpen(pkg, () => true, {
+        realpath: async () => linked,
+        stat: async () => ({ isFile: () => false }),
+      }),
+    ).resolves.toEqual({ kind: 'not-package' });
+
+    const realpath = vi.fn();
+    for (const nonPackage of [
+      path.resolve('workspace', '.cindy'),
+      path.resolve('cache', '0123456789abcdef0123-v2-0123456789abcdef0123-.cindy'),
+      path.resolve('workspace', 'eval-lab.cindy#bak'),
+    ]) {
+      await expect(
+        resolveLocalCindyPackageForOpen(nonPackage, () => true, {
+          realpath,
+          stat: async () => ({ isFile: () => true }),
+        }),
+      ).resolves.toEqual({ kind: 'not-package' });
+    }
+    expect(realpath).not.toHaveBeenCalled();
+  });
 });

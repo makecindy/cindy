@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { throwIpcError } from '../../utils/ipcValidate';
+import { measureTraceOperation } from '../../performance-trace/measure';
 import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
   HISTORY_VIEW_PAGE_BYTES, HISTORY_VIEW_PAGE_ITEMS, HISTORY_DETAIL_PAGE_BYTES,
-  HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyWorkSummaries,
+  HISTORY_WORK_LINE_LIMIT, completesHistoryTurn, projectHistoryView, projectHistoryWorkLines, historySubagentScopes, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries,
   type HistoryMessageSource, type HistoryWorkLine, type HistoryViewItem, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkReference,
 } from '@cindy/maker-shared/message-window';
 
@@ -64,6 +65,7 @@ function hasVolatileItem<T extends HistoryMessageSource>(
       || item.messages.some((message) => volatileId(message.id))
       || item.deferred?.liveMessageIds?.some((id) => volatileId(id)) === true
     : item.summary.isStreaming
+      || item.summary.hasRunningTools === true
       || item.summary.liveMessageIds?.some((id) => volatileId(id)) === true
       || item.summary.preview?.liveMessageIds?.some((id) => volatileId(id)) === true
       || (item.children ? hasVolatileItem(item.children, isVolatile, liveIds) : false));
@@ -210,7 +212,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         raw = chunks.slice().reverse().flat();
         live = liveRows(raw);
         options.onLiveRows?.(live.map((row) => row.id));
-        items = project(live);
+        items = measureTraceOperation('local-db:messages:project', () => project(live));
         stale = false;
       };
       for (let scan = 0; ; scan++) {
@@ -265,7 +267,9 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           ids.push(...rows.filter((row) => !row.id.startsWith('history-live:')).map((row) => row.id));
           return rows;
         });
-        const hydrated = new Map((await deps.hydrate!(sessionId, [...new Set(ids)])).map((row) => [row.id, row]));
+        const bodies = await measureTraceOperation('local-db:messages:hydrate', () =>
+          deps.hydrate!(sessionId, [...new Set(ids)]));
+        const hydrated = new Map(bodies.map((row) => [row.id, row]));
         items.splice(items.length - candidate.length, candidate.length,
           ...mapHistoryViewMessages(candidate, (rows) => rows.map((row) => hydrated.get(row.id) ?? row)));
       }
@@ -300,6 +304,45 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             item.summary.lines = lines;
           } catch {
             item.summary.lines = [];
+          }
+        }
+        const foldedRunningLeaves = historyViewLeaves(items).filter(
+          (item): item is Extract<HistoryViewItem<T>, { type: 'work' }> =>
+            item.type === 'work' && !item.children && !item.summary.isStreaming && item.summary.hasRunningTools === true,
+        );
+        if (foldedRunningLeaves.length > 0) {
+          const allSettled = new Set<string>();
+          for (const row of rows) {
+            if (row.role === 'tool_result' && row.toolUseId) allSettled.add(row.toolUseId);
+          }
+          for (const item of foldedRunningLeaves) {
+            const start = rows.findIndex((row) => row.id === item.summary.firstMessageId);
+            const end = rows.findIndex((row) => row.id === item.summary.lastMessageId);
+            if (start < 0 || end < start) continue;
+            try {
+              const unsettled: T[] = [];
+              for (let index = start; index <= end; index += 1) {
+                const row = rows[index];
+                if (row.role !== 'tool_use' || (row.agentMeta as { parentUuid?: unknown } | null | undefined)?.parentUuid) continue;
+                const toolId = row.toolUseId ?? parseMessageToolUse(row).toolUseId;
+                const settled = toolId
+                  ? allSettled.has(toolId)
+                  : rows[index + 1]?.role === 'tool_result';
+                if (!settled) unsettled.push(row);
+              }
+              const tail = unsettled.slice(-HISTORY_WORK_LINE_LIMIT);
+              const missing = outlined ? tail.filter((row) => !row.id.startsWith('history-live:')) : [];
+              const hydrated = missing.length > 0
+                ? new Map((await deps.hydrate!(sessionId, missing.map((row) => row.id))).map((row) => [row.id, row]))
+                : null;
+              const lines = projectHistoryWorkLines(
+                tail.map((row) => hydrated?.get(row.id) ?? row),
+                true,
+              );
+              if (lines.length > 0) item.summary.lines = lines;
+            } catch {
+              delete item.summary.lines;
+            }
           }
         }
       }
@@ -400,8 +443,19 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         const candidates = scoped.filter((row) => !cursorAnchor || compareRows(row, cursorAnchor) > 0);
         const collected: T[] = [];
         let bytes = 1024;
-        for (let offset = 0; offset < candidates.length; offset += 100) {
-          const batch = candidates.slice(offset, offset + 100);
+        const hintedLength = (offset: number) => Number.parseInt(
+          candidates[offset]?.historyContentStamp ?? candidates[offset + 1]?.historyContentStamp ?? '', 10);
+        const contentLength = hintedLength(0);
+        const short = contentLength > 0 && contentLength <= (HISTORY_DETAIL_PAGE_BYTES - bytes) / 100;
+        let batchSize = !outlined || short ? 100 : contentLength > 0
+          ? Math.max(1, Math.min(100, Math.ceil((HISTORY_DETAIL_PAGE_BYTES - bytes) / contentLength))) : 1;
+        for (let offset = 0; offset < candidates.length;) {
+          if (bytes >= HISTORY_DETAIL_PAGE_BYTES) {
+            return finalize({ version: 1, messages: collected, hasMore: true, nextCursor: collected.at(-1)!.id });
+          }
+          const bytesBeforeBatch = bytes;
+          const batch = candidates.slice(offset, offset + batchSize);
+          offset += batch.length;
           const stored = batch.filter((row) => !row.id.startsWith('history-live:'));
           const full = new Map((outlined ? await deps.hydrate!(sessionId, stored.map((row) => row.id)) : stored).map((row) => [row.id, row]));
           for (const header of batch) {
@@ -411,6 +465,11 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
               return finalize({ version: 1, messages: collected, hasMore: true, nextCursor: collected.at(-1)!.id });
             }
             collected.push(row); bytes += size;
+          }
+          if (outlined && !short) {
+            const nextLength = hintedLength(offset);
+            const estimatedSize = nextLength > 0 ? nextLength : Math.max(1, (bytes - bytesBeforeBatch) / batch.length);
+            batchSize = Math.max(1, Math.min(100, 1 + Math.floor((HISTORY_DETAIL_PAGE_BYTES - bytes) / estimatedSize)));
           }
         }
         return finalize({ version: 1, messages: collected, hasMore: false, nextCursor: null });

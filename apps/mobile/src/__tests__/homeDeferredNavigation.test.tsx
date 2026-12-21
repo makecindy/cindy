@@ -1,4 +1,4 @@
-import { taskListScreenAnimation, inheritTaskListEntry } from '@/session/taskListNavigationPolicy';
+import { taskListScreenAnimation, inheritSessionEntry } from '@/session/taskListNavigationPolicy';
 import { SessionDrawerNavigationContext, TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 // @vitest-environment jsdom
 import { act, useContext, useEffect } from 'react';
@@ -182,7 +182,7 @@ it.each(destinations)('keeps sidebar entry motion after early state completion: 
     expect(transition!.instant).toBe(false);
     const dispatched = state.push.mock.calls[0][0];
     expect(taskListScreenAnimation(dispatched.params, transition!.instant)).toBe('none');
-    const resolved = inheritTaskListEntry({ pathname: '/sessions/[sessionId]', params: { sessionId: 'resolved', deviceId: 'mac' } }, dispatched.params) as { params: object };
+    const resolved = inheritSessionEntry({ pathname: '/sessions/[sessionId]', params: { sessionId: 'resolved', deviceId: 'mac' } }, dispatched.params) as { params: object };
     expect(resolved.params).toEqual({ sessionId: 'resolved', deviceId: 'mac', taskListEntry: 'sidebar' });
     expect(taskListScreenAnimation(resolved.params)).toBe('none');
     expect(taskListScreenAnimation({ sessionId: 'ordinary-message-link' })).toBe('default');
@@ -209,4 +209,37 @@ it('waits for drawer exit, then dispatches once using the live route owner', () 
   show(false);
   act(() => { queued[0](); queued[0](); });
   expect(state.push).toHaveBeenCalledExactlyOnceWith({ ...href, params: { ...href.params, taskListEntry: 'sidebar' } });
+});
+
+it('does not acknowledge rejected task-creation navigation and acknowledges an accepted deferred dispatch once', () => {
+  let creating = true;
+  const queued: Array<() => void> = [];
+  const accepted = vi.fn();
+  function List() {
+    push = useTaskListNavigation({ sidebar: true, runNavigation: action => { if (!creating) queued.push(action); } });
+    return null;
+  }
+  act(() => root.render(<NavigationContext.Provider value={navigation}><List /></NavigationContext.Provider>));
+  const href = { pathname: '/resources/[collectionId]/[resourceId]' as const, params: { collectionId: 'teammates', resourceId: 'bot' } };
+  act(() => push(href, accepted));
+  expect(queued).toHaveLength(0);
+  expect(accepted).not.toHaveBeenCalled();
+  creating = false;
+  act(() => push(href, accepted));
+  expect(accepted).not.toHaveBeenCalled();
+  act(() => { queued[0](); queued[0](); });
+  expect(state.push).toHaveBeenCalledTimes(1);
+  expect(accepted).toHaveBeenCalledTimes(1);
+});
+
+it('does not acknowledge a deferred navigation after its real route owner loses focus', () => {
+  let dispatch: (() => void) | undefined;
+  const accepted = vi.fn();
+  function List() { push = useTaskListNavigation({ sidebar: true, runNavigation: action => { dispatch = action; } }); return null; }
+  act(() => root.render(<NavigationContext.Provider value={navigation}><List /></NavigationContext.Provider>));
+  act(() => push('/resources/teammates/bot' as never, accepted));
+  state.focused = false;
+  act(() => dispatch!());
+  expect(state.push).not.toHaveBeenCalled();
+  expect(accepted).not.toHaveBeenCalled();
 });

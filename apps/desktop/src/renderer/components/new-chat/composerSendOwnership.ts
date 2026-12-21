@@ -196,3 +196,32 @@ export function settleArmedDetachedVoiceDraft(nextVoiceText: string): void {
 export function clearArmedDetachedVoiceDraft(): void {
   armedDetachedVoiceDraft = null;
 }
+
+const pendingComposerSends = new Map<string, Set<Promise<void>>>();
+
+export function registerPendingComposerSend(storageKey: string, promise: Promise<void>): void {
+  let active = pendingComposerSends.get(storageKey);
+  if (!active) {
+    active = new Set();
+    pendingComposerSends.set(storageKey, active);
+  }
+  const tracked = promise.then(() => {}, () => {}).finally(() => {
+    const set = pendingComposerSends.get(storageKey);
+    if (!set) return;
+    set.delete(tracked);
+    if (set.size === 0) pendingComposerSends.delete(storageKey);
+  });
+  active.add(tracked);
+}
+
+export function hasPendingComposerSend(storageKey: string): boolean {
+  return (pendingComposerSends.get(storageKey)?.size ?? 0) > 0;
+}
+
+export async function waitForPendingComposerSend(storageKey: string): Promise<void> {
+  while (true) {
+    const active = pendingComposerSends.get(storageKey);
+    if (!active || active.size === 0) return;
+    await Promise.all([...active]);
+  }
+}

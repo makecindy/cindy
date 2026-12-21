@@ -1,5 +1,5 @@
 import { mountPage } from '../../ui-page/harness';
-import { ModelGroupsOverview } from '../../../src/renderer/components/settings/ModelGroupsOverview';
+import { ModelGroupsOverview, useModelGroupsOverviewData } from '../../../src/renderer/components/settings/ModelGroupsOverview';
 import { ProviderOpenerContext } from '../../../src/renderer/components/settings/ProviderLink';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupCandidate, ModelGroupsConfig, ModelGroupSelection } from '../../../src/shared/modelGroups';
@@ -44,6 +44,17 @@ const config: ModelGroupsConfig = {
 };
 const USED: Record<string, number | undefined> = { 'mbp:agy': 69, ':openai': 90, 'mini:openai-z': 66, [`${DASH}:anthropic`]: 96 };
 
+function OverviewPage() {
+  const data = useModelGroupsOverviewData(config);
+  return (
+    <main className="mx-auto w-full max-w-[920px] p-6">
+      <ProviderOpenerContext.Provider value={() => () => {}}>
+        <ModelGroupsOverview config={config} data={data} onOpenRoute={() => {}} onOpenSourceRoute={() => {}} />
+      </ProviderOpenerContext.Provider>
+    </main>
+  );
+}
+
 void mountPage({
   host: (ctx) => {
     const accounts = ctx.data.accounts === true;
@@ -85,11 +96,5 @@ void mountPage({
       },
     };
   },
-  render: () => (
-    <main className="mx-auto w-full max-w-[920px] p-6">
-      <ProviderOpenerContext.Provider value={() => () => {}}>
-        <ModelGroupsOverview config={config} onOpenRoute={() => {}} onOpenSourceRoute={() => {}} />
-      </ProviderOpenerContext.Provider>
-    </main>
-  ),
+  render: () => <OverviewPage />,
 });

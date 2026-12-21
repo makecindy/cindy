@@ -54,7 +54,7 @@ export async function openForkFixture(root: string, atSharedAuthorization?: () =
   const { client, owner, raw, db } = database;
   const isolation = new HistoryWriteIsolation(path.join(root, 'targets.db'));
   const target = physicalHistoryDirectory(root);
-  const scope = { owner, ownerDirectory, isolation, assertOwner() {}, assertEmbeddedWriterQuiesced() {} };
+  const scope = { owner, profileRoot: root, ownerDirectory, isolation, assertOwner() {}, assertEmbeddedWriterQuiesced() {} };
   const requests = await openHostForkRequests(scope);
   const calls = path.join(root, 'native-calls');
   const unsupported = async (): Promise<never> => { throw new Error('unexpected shared fork'); };

@@ -55,6 +55,19 @@ function cursorRejected(error: unknown): boolean {
   return code === 'PLUGIN_LIST_CHANGED' || code === 'INVALID_PARAMS';
 }
 
+function scheduleCatalogWork(run: () => void, query: string, visible: boolean, prewarm: boolean): () => void {
+  if (!visible && prewarm && !query.trim()) {
+    if (typeof requestIdleCallback === 'function') {
+      const idle = requestIdleCallback(run, { timeout: 500 });
+      return () => { cancelIdleCallback(idle); };
+    }
+    const timer = setTimeout(run, 300);
+    return () => { clearTimeout(timer); };
+  }
+  const timer = setTimeout(run, query.trim() ? 250 : 0);
+  return () => { clearTimeout(timer); };
+}
+
 const retriedSortedPage = new WeakMap<PluginBrowserCache['cursors'], number>();
 
 export type PluginMarketRowMetric = PluginMarketMetric & { icon?: 'download' };
@@ -100,19 +113,23 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   const [selectedCategory, setCategory] = useState<PluginMarketCategory>(() => cacheRef.current.gridCategory ?? 'all');
   const showCategories = scope === 'all' || scope === 'public';
   const category = showCategories ? selectedCategory : 'all';
-  const pageLimit = pluginCatalogPageLimit(scope, query);
-  const excludeInstalled = Boolean(query.trim());
-  const countsKey = JSON.stringify([ownerKey, catalogKey, query.trim()]);
-  const [requestedSort, setRequestedSort] = useState(() => cacheRef.current.metadata?.sort ?? DEFAULT_PLUGIN_MARKET_SORT);
-  const sort = scope === 'custom' ? undefined : requestedSort;
-  const keyFor = useCallback((source: string, order?: string, search = query) =>
-    pluginBrowserKey(ownerKey, catalogKey, search, order && order !== DEFAULT_PLUGIN_MARKET_SORT ? JSON.stringify([source, order]) : source),
-  [ownerKey, catalogKey, query]);
-  const key = keyFor(scope, sort);
+  const searching = Boolean(query.trim());
+  const search = query.trim().slice(0, 100).trimEnd();
+  const pageLimit = pluginCatalogPageLimit(scope, search);
+  const excludeInstalled = Boolean(search);
+  const countsKey = JSON.stringify([ownerKey, catalogKey, search]);
   const partitionKey = JSON.stringify([ownerKey, catalogKey]);
   const previousCache = cacheRef.current;
+  const samePartition = previousCache.partitionKey === partitionKey;
+  const sortSelection = (samePartition ? previousCache.sortSelection : undefined) ?? { sort: null };
+  const userSelectedSort = sortSelection.sort;
+  const firstPageSort = searching || scope === 'custom' ? undefined : userSelectedSort ?? DEFAULT_PLUGIN_MARKET_SORT;
+  const searchWithServer = searching && scope !== 'custom';
+  const keyFor = useCallback((source: string, order = userSelectedSort, term = search) =>
+    pluginBrowserKey(ownerKey, catalogKey, term, source, order), [ownerKey, catalogKey, search, userSelectedSort]);
+  const key = keyFor(scope);
   const displayed = useRef(previousCache);
-  const variants = previousCache.partitionKey === partitionKey
+  const variants = samePartition
     ? previousCache.variants ?? new Map<string, PluginBrowserCache>() : new Map<string, PluginBrowserCache>();
   const sameCountsKey = previousCache.countsKey === countsKey;
   const cache = previousCache.key === key ? previousCache : variants.get(key) ?? {
@@ -121,7 +138,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     countsAt: sameCountsKey ? previousCache.countsAt : 0,
     countsFlight: sameCountsKey ? previousCache.countsFlight : undefined,
   };
-  cache.partitionKey = partitionKey; cache.variants = variants;
+  cache.partitionKey = partitionKey; cache.sortSelection = sortSelection; cache.variants = variants;
   if (cache.gridPublisher !== publisher || (cache.gridCategory ?? 'all') !== category) {
     delete cache.grid.restore;
     delete cache.grid.offset;
@@ -141,6 +158,9 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     variants.delete(oldest);
   }
   cacheRef.current = cache;
+  const activeCache = useRef({ cache });
+  if (activeCache.current.cache !== cache) activeCache.current = { cache };
+  const cacheSelection = activeCache.current;
   if (cache.metadata || displayed.current.partitionKey !== partitionKey) displayed.current = cache;
   if (!displayed.current.metadata) {
     displayed.current = [...variants.values()].reverse().find(candidate => candidate.metadata) ?? cache;
@@ -188,7 +208,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     return state === 'installed' || state === 'update-available';
   };
   const anchor = useRef<PluginCatalogAnchor | null>(null);
-  const restartCursors = useRef(false);
+  const restartCursors = useRef(new WeakSet<PluginBrowserCache>());
   const visiblePages = useRef({ first: 0, last: 0 });
   const prefetchedRange = useRef({ cache, offset: 0 });
   useLayoutEffect(() => {
@@ -218,7 +238,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
       rerender();
     }
   }, [cache, display, excludeInstalled, searchFallback, installedItems, installedGhosts, scrollRef]);
-  const inFlight = useRef(new Map<string, { cache: PluginBrowserCache; promise: Promise<void>; sortedCursors?: PluginBrowserCache['cursors'] }>());
+  const inFlight = useRef(new Map<string, { selection: typeof cacheSelection; promise: Promise<void>; cursors: PluginBrowserCache['cursors'] }>());
   const readQueue = useRef<Promise<void>>(Promise.resolve());
   const alive = useRef(true);
   const loader = useRef(loadPage);
@@ -231,41 +251,51 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   const countListener = useRef(onCounts);
   countListener.current = onCounts;
   const settleSort = useCallback((entry: PluginBrowserCache, page: PluginMarketPage) => {
-    if (!sort || !onlineRef.current || page.unavailableReason) return;
-    const effective = page.sort ?? DEFAULT_PLUGIN_MARKET_SORT;
-    if (effective === sort) return;
+    if (!firstPageSort || userSelectedSort === null || !onlineRef.current || page.unavailableReason || !page.sort ||
+        page.sort === userSelectedSort || page.sorts?.some(option => option.key === userSelectedSort)) return;
+    const effective = page.sort;
     if (variants.get(entry.key) === entry) variants.delete(entry.key);
     entry.key = keyFor(scope, effective);
     variants.set(entry.key, entry);
-    setRequestedSort(effective);
-  }, [keyFor, scope, sort, variants]);
-  const queryPage = useCallback((cursor: string | null | undefined, order = sort) => loader.current({
-    query: query.trim().slice(0, 100), scope, cursor, limit: pageLimit, excludeInstalled,
-    counts: false, ...(order ? { sort: order } : {}),
-  }), [query, scope, pageLimit, sort, excludeInstalled]);
+    sortSelection.sort = effective;
+    rerender();
+  }, [firstPageSort, keyFor, scope, sortSelection, userSelectedSort, variants]);
+  const queryPage = useCallback((cursor: string | null | undefined, cursorSort = cache.cursorSort) => {
+    const order = firstPageSort && (cursor ? cursorSort : firstPageSort);
+    return loader.current({ query: search, scope, cursor, limit: pageLimit, excludeInstalled,
+      counts: false, ...(order ? { sort: order } : {}) });
+  }, [cache, search, scope, pageLimit, firstPageSort, excludeInstalled]);
   const read = useCallback((index: number): Promise<void> => {
-    const current = cacheRef.current;
-    const sortedCursors = sort && activeCatalogSort(current.metadata, onlineRef.current) ? current.cursors : undefined;
+    const current = cache;
+    if (activeCache.current !== cacheSelection || cacheRef.current !== current) return Promise.resolve();
+    const cursors = current.cursors;
+    const currentRead = () => alive.current && activeCache.current === cacheSelection && cacheRef.current === current &&
+      sortSelection.sort === userSelectedSort && cursors === current.cursors && (current.restartAt === undefined || current.error === null);
     const flightKey = `${current.key}:${index}`;
     const existing = inFlight.current.get(flightKey);
-    if (existing?.cache === current && (!sortedCursors || existing.sortedCursors === sortedCursors)) return existing.promise;
-    if (!current.cursors.has(index)) return Promise.resolve();
+    if (existing?.selection === cacheSelection && existing.cursors === cursors) return existing.promise;
+    if (!cursors.has(index)) return Promise.resolve();
     const previous = readQueue.current;
     let requestedRevision: string | undefined;
     const request: Promise<void> = (async () => {
       try {
         await previous;
-        if (!alive.current || cacheRef.current !== current) return;
-        if (sortedCursors && (sortedCursors !== current.cursors || (current.restartAt !== undefined && current.error !== null))) return;
+        if (!currentRead()) return;
         requestedRevision = latestRevision.current;
-        const cursor = current.cursors.get(index);
+        if (index > current.last && (current.restartAt !== undefined || (onlineRef.current && current.refreshedRevision !== requestedRevision &&
+            (searchWithServer || (firstPageSort && activeCatalogSort(current.metadata, true)))))) return;
+        const cursor = cursors.get(index);
         const response = await (index === 0 && current.firstPageFlight ? current.firstPageFlight
-          : queryPage(cursor, cursor ? current.metadata?.sort ?? sort : sort));
+          : queryPage(cursor));
         if (index === 0) current.firstPageFlight = undefined;
-        if (!alive.current || cacheRef.current !== current || requestedRevision !== latestRevision.current) return;
-        if (sortedCursors && (sortedCursors !== current.cursors || (current.restartAt !== undefined && current.error !== null))) return;
+        if (!currentRead() || requestedRevision !== latestRevision.current) return;
+        if (cursor && searchWithServer && response.unavailableReason) {
+          current.restartAt = index;
+          current.error = index;
+          return;
+        }
         const initial = current.metadata === null;
-        const changedSort = index === 0 && !initial && !response.unavailableReason && onlineRef.current
+        const changedSort = firstPageSort && index === 0 && !initial && !response.unavailableReason && onlineRef.current
           && response.sort !== current.metadata?.sort;
         if (changedSort) {
           current.pages.clear(); current.sizes.clear(); current.cursors = new Map([[0, null]]);
@@ -275,7 +305,8 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
         const prior = current.pages.get(index);
         const page = { ...response, items: mergePluginSnapshot(prior && current.metadata ? { ...current.metadata, items: prior } : null,
           response, Boolean(iconCache)).items.filter(item => !isInstalled.current(item)) };
-        const sortedPage = sort && activeCatalogSort(page, onlineRef.current);
+        const sortedPage = onlineRef.current && !page.unavailableReason &&
+          (searchWithServer || (firstPageSort && activeCatalogSort(page, true)));
         const advanceCursor = !sortedPage || !current.sizes.has(index) || current.error === index;
         if (sortedPage) {
           const owners = current.pageByPlugin ??= new Map([...current.pages].flatMap(([page, items]) =>
@@ -311,6 +342,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           else if (sortedPage) current.cursors.delete(index + 1);
         }
         if (page.counts) { current.counts = page.counts; countListener.current?.(page.counts); }
+        if (index === 0) current.cursorSort = firstPageSort && (page.sort ?? firstPageSort);
         const sortMetadata = index > 0 && !page.sort && !page.unavailableReason && current.metadata?.sort &&
           scope === 'all' && page.items.every(item => item.sourceType !== 'server') ? {
             sort: current.metadata.sort, sorts: current.metadata.sorts,
@@ -319,52 +351,45 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           ? [...new Set([...(current.metadata?.unavailableCustomSourceNames ?? []), ...page.unavailableCustomSourceNames])]
           : page.unavailableCustomSourceNames };
         current.error = page.unavailableReason && page.items.length === 0 ? index : null;
-        if (sortedCursors && !page.unavailableReason && retriedSortedPage.get(sortedCursors) === index) {
-          retriedSortedPage.delete(sortedCursors);
+        if (!page.unavailableReason && retriedSortedPage.get(cursors) === index) {
+          retriedSortedPage.delete(cursors);
         }
         if (!sortedPage) dedupeCachedPages(current);
         if (initial || changedSort) { current.refreshedRevision = requestedRevision; current.refreshedAt = Date.now(); }
         if (index === 0) settleSort(current, page);
       } catch (error) {
         if (index === 0) current.firstPageFlight = undefined;
-        if (!alive.current || cacheRef.current !== current || requestedRevision !== latestRevision.current) return;
-        if (sortedCursors && (sortedCursors !== current.cursors || (current.restartAt !== undefined && current.error !== null))) return;
-        if (index > 0 && (sortedCursors ? cursorRejected(error) : extractIpcError(error)?.code === 'PLUGIN_LIST_CHANGED')) {
+        if (!currentRead() || requestedRevision !== latestRevision.current) return;
+        const canRestartSorted = onlineRef.current && (searchWithServer || Boolean(firstPageSort));
+        if (index > 0 && (canRestartSorted ? cursorRejected(error) : extractIpcError(error)?.code === 'PLUGIN_LIST_CHANGED')) {
           current.refreshedRevision = undefined;
-          if (sortedCursors) {
+          if (canRestartSorted) {
             current.restartAt = index;
-            if (retriedSortedPage.get(sortedCursors) === index) {
+            if (retriedSortedPage.get(cursors) === index) {
               current.error = index;
               return;
             }
-          } else restartCursors.current = true;
+          } else restartCursors.current.add(current);
           void current.refresh?.({ force: true });
         } else current.error = index;
       }
     })().finally(() => {
       if (inFlight.current.get(flightKey)?.promise === request) inFlight.current.delete(flightKey);
       if (alive.current) rerender();
-      if (alive.current && cacheRef.current === current && requestedRevision !== undefined && requestedRevision !== latestRevision.current) {
+      if (currentRead() && requestedRevision !== undefined && requestedRevision !== latestRevision.current) {
         void current.refresh?.({ force: true });
       }
     });
     readQueue.current = request;
-    inFlight.current.set(flightKey, { cache: current, promise: request, sortedCursors });
+    inFlight.current.set(flightKey, { selection: cacheSelection, promise: request, cursors });
     return request;
-  }, [cacheRef, scope, partitionKey, queryPage, settleSort, sort, iconCache]);
+  }, [cache, cacheRef, cacheSelection, scope, partitionKey, queryPage, settleSort, firstPageSort, searchWithServer, sortSelection, userSelectedSort, iconCache]);
   useEffect(() => {
     alive.current = true;
     if (!visible && !prewarm) return () => { alive.current = false; };
-    if (!cacheRef.current.metadata) {
-      countListener.current?.(cacheRef.current.counts);
-      const timer = setTimeout(() => {
-        if (!cacheRef.current.metadata) { void read(0); rerender(); }
-      }, query.trim() ? 250 : 0);
-      return () => { clearTimeout(timer); alive.current = false; };
-    }
     countListener.current?.(cacheRef.current.counts);
     return () => { alive.current = false; };
-  }, [key, cacheRef, read, visible, prewarm]);
+  }, [key, cacheRef, visible, prewarm]);
   const countQueue = useRef(Promise.resolve());
   const count = useCallback(async () => {
     const previous = countQueue.current;
@@ -375,7 +400,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
       const requestedRevision = latestRevision.current;
       cache.countsAt = Date.now();
       try {
-        const page = await (cache.countsFlight ??= loader.current({ query: query.trim().slice(0, 100), scope: 'all', limit: 1,
+        const page = await (cache.countsFlight ??= loader.current({ query: search, scope: 'all', limit: 1,
           excludeInstalled, counts: true }));
         if (!alive.current || cacheRef.current !== cache || requestedRevision !== latestRevision.current) return;
         cache.countsKey = countsKey; cache.countsAt = Date.now(); cache.countsFlight = undefined;
@@ -386,11 +411,12 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     })();
     countQueue.current = flight;
     await flight;
-  }, [cache, cacheRef, countsKey, query, excludeInstalled]);
+  }, [cache, cacheRef, countsKey, search, excludeInstalled]);
   useEffect(() => {
     if (!visible && !prewarm) return;
     let active = true;
-    const current = () => active && alive.current && cacheRef.current === cache;
+    const current = () => active && alive.current && activeCache.current === cacheSelection && cacheRef.current === cache &&
+      sortSelection.sort === userSelectedSort;
     const refresh = async (options?: Parameters<NonNullable<PluginBrowserCache['refresh']>>[0]) => {
       if (!current()) return;
       const pending = refreshFlight.current;
@@ -412,14 +438,18 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
         if (!cache.metadata) { if (cache.error === null || options?.force) await read(0); return; }
         const coversRevision = () => current() && requestedRevision === latestRevision.current;
         const retainLimit = visible ? PLUGIN_VISIBLE_CACHED_PAGES : PLUGIN_CACHED_PAGES;
-        if (sort && activeCatalogSort(cache.metadata, onlineRef.current)) {
+        if (cache.restartAt !== undefined && !onlineRef.current) return;
+        if (onlineRef.current && (searchWithServer || (firstPageSort && activeCatalogSort(cache.metadata, true)) || cache.restartAt !== undefined)) {
           if (cache.restartAt !== undefined && cache.error !== null && !options?.retry) return;
-          const rebuilding = cache.restartAt !== undefined;
+          const rebuilding = cache.restartAt !== undefined || cache.refreshedRevision !== requestedRevision;
+          const revisionChanged = cache.refreshedRevision !== undefined && cache.refreshedRevision !== requestedRevision;
+          const rebuildPageCount = () => Math.min(Math.max(cache.last, cache.restartAt ?? 0) + 1, revisionChanged
+            ? Math.max(PLUGIN_CACHED_PAGES, Math.min(cache.last, visiblePages.current.last) + 1)
+            : PLUGIN_CACHED_PAGES);
           const refreshWindow = new Map(cache.pages);
           trimPluginPages(refreshWindow, PLUGIN_CACHED_PAGES, visiblePages.current);
-          const indices = rebuilding
-            ? Array.from({ length: Math.min(PLUGIN_CACHED_PAGES, Math.max(cache.last, cache.restartAt ?? 0) + 1) }, (_, index) => index)
-            : [...refreshWindow.keys()].filter(index => cache.cursors.has(index)).sort((a, b) => a - b);
+          const refreshIndices = [...refreshWindow.keys()].filter(index => cache.cursors.has(index)).sort((a, b) => a - b);
+          let pageCount = rebuilding ? rebuildPageCount() : refreshIndices.length;
           const pages: PluginBrowserCache['pages'] = new Map();
           const sizes: PluginBrowserCache['sizes'] = new Map();
           const cursors: PluginBrowserCache['cursors'] = rebuilding ? new Map([[0, null]]) : new Map(cache.cursors);
@@ -427,47 +457,54 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           const root = visible ? scrollRef.current : null;
           const unavailableSources = new Set<string>();
           let metadata = cache.metadata;
-          const effectiveSort = metadata.sort;
+          let cursorSort = cache.cursorSort;
+          let headPage: PluginMarketPage | undefined;
           let truncateAfter: number | undefined;
           let previousIndex: number | undefined;
           let index = 0;
           try {
-            for (const pageIndex of indices) {
-              index = pageIndex;
+            for (let offset = 0; offset < pageCount; offset++) {
+              index = rebuilding ? offset : refreshIndices[offset];
               if (!coversRevision() || !onlineRef.current) return;
               const cursor = cursors.get(index);
               if (cursor === undefined || (truncateAfter !== undefined && index !== truncateAfter + 1)) break;
-              const page = await queryPage(cursor, cursor ? metadata.sort ?? DEFAULT_PLUGIN_MARKET_SORT : sort);
-              if (!coversRevision() || !onlineRef.current) return;
+              const page = await queryPage(cursor, cursorSort);
+              if (!coversRevision()) return;
               if (page.unavailableReason) {
                 cache.metadata = { ...cache.metadata, sort: undefined, sorts: undefined, unavailableReason: page.unavailableReason };
-                if (cache.restartAt !== undefined) cache.error = cache.restartAt;
-                delete cache.restartAt;
+                if (rebuilding) {
+                  cache.restartAt ??= index;
+                  cache.error = index;
+                }
                 rerender();
                 return;
               }
+              if (!onlineRef.current) return;
               const customTail = index > 0 && !page.sort && scope === 'all'
                 && page.items.every(item => item.sourceType !== 'server');
-              if (index > 0 && !customTail && page.sort !== metadata.sort) {
+              if (firstPageSort && index > 0 && !customTail && page.sort !== metadata.sort) {
                 throw new Error('[PLUGIN_LIST_CHANGED] Plugin sort cursor changed');
               }
+              if (index === 0) { headPage = page; cursorSort = firstPageSort && (page.sort ?? firstPageSort); }
               metadata = { ...page, ...(customTail ? { sort: metadata.sort, sorts: metadata.sorts } : {}), items: [] };
               for (const name of page.unavailableCustomSourceNames) unavailableSources.add(name);
               const previous = cache.pages.get(index) ?? [];
               const renewIcons = refreshFlight.current?.cache === cache && refreshFlight.current.renewIcons;
               const merged = mergePluginSnapshot({ ...cache.metadata, items: previous }, page, renewIcons || Boolean(iconCache));
-              pages.set(index, mergePluginItems(previous, merged.items.filter(item => !isInstalled.current(item)), renewIcons, iconCache));
+              const items = mergePluginItems(previous, merged.items.filter(item => !isInstalled.current(item)), renewIcons, iconCache);
+              if (rebuilding) {
+                const unique = uniquePageItems(pageByPlugin, index, items);
+                pages.set(index, unique.length === items.length ? items : unique);
+                sizes.set(index, pluginPageSize(unique));
+                trimPluginPages(pages, retainLimit, visiblePages.current);
+              } else pages.set(index, items);
               previousIndex = index;
-              if (!page.nextCursor || (index === 0 && metadata.sort !== effectiveSort)) {
-                truncateAfter = index;
-              } else if (page.nextCursor !== cache.cursors.get(index + 1)) {
-                truncateAfter = index;
-              } else {
-                truncateAfter = undefined;
-              }
+              const changedSort = index === 0 && cursorSort !== cache.cursorSort;
+              truncateAfter = !page.nextCursor || changedSort || page.nextCursor !== cache.cursors.get(index + 1) ? index : undefined;
               if (page.nextCursor) cursors.set(index + 1, page.nextCursor);
               else cursors.delete(index + 1);
-              if (!page.nextCursor || (index === 0 && metadata.sort !== effectiveSort)) break;
+              if (!page.nextCursor || (changedSort && !rebuilding)) break;
+              if (revisionChanged && offset + 1 === pageCount) pageCount = Math.max(pageCount, rebuildPageCount());
             }
           } catch (error) {
             if (coversRevision() && (rebuilding || cursorRejected(error))) {
@@ -491,11 +528,11 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
             for (const [page, size] of cache.sizes) {
               if (page <= last && !pages.has(page)) sizes.set(page, size);
             }
-          }
-          for (const [page, items] of pages) {
-            const unique = uniquePageItems(pageByPlugin, page, items);
-            pages.set(page, unique.length === items.length ? items : unique);
-            sizes.set(page, pluginPageSize(unique));
+            for (const [page, items] of pages) {
+              const unique = uniquePageItems(pageByPlugin, page, items);
+              pages.set(page, unique.length === items.length ? items : unique);
+              sizes.set(page, pluginPageSize(unique));
+            }
           }
           const publishedPages = rebuilding ? pages : new Map(cache.pages);
           if (!rebuilding) {
@@ -517,19 +554,18 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
             const withinPage = visibleItems?.findIndex(item => item.pluginId === anchorId) ?? 0;
             restore = { anchor: saved, index: offset + Math.max(0, withinPage) };
           }
-          cache.pages = publishedPages; cache.sizes = sizes; cache.cursors = cursors;
+          const retryIndex = cache.restartAt ?? retriedSortedPage.get(cache.cursors);
+          cache.pages = publishedPages; cache.sizes = sizes; cache.cursors = cursors; cache.cursorSort = cursorSort;
           cache.pageByPlugin = pageByPlugin;
           cache.last = last; cache.hasNext = hasNext;
           cache.metadata = { ...metadata, unavailableCustomSourceNames: [...unavailableSources] };
           cache.grid = { ...cache.grid, restore };
-          if (cache.restartAt !== undefined && cache.restartAt > last && hasNext && metadata.sort === effectiveSort) {
-            retriedSortedPage.set(cursors, cache.restartAt);
-          }
+          if (retryIndex !== undefined && retryIndex > last && hasNext) retriedSortedPage.set(cursors, retryIndex);
           delete cache.restartAt;
           cache.error = null;
           cache.refreshedRevision = requestedRevision;
           cache.refreshedAt = Date.now();
-          settleSort(cache, metadata);
+          if (headPage) settleSort(cache, headPage);
           rerender();
           return;
         }
@@ -543,7 +579,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
         let rebuiltHasNext = false;
         let headPage: PluginMarketPage | undefined;
         try {
-          if (restartCursors.current) throw new Error('[PLUGIN_LIST_CHANGED] Plugin cursor changed');
+          if (restartCursors.current.has(cache)) throw new Error('[PLUGIN_LIST_CHANGED] Plugin cursor changed');
           const refreshWindow = new Map(previousPages);
           trimPluginPages(refreshWindow, PLUGIN_CACHED_PAGES, visiblePages.current);
           for (const index of [...refreshWindow.keys()].sort((a, b) => a - b)) {
@@ -551,12 +587,12 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
             const page = await queryPage(cache.cursors.get(index));
             if (!coversRevision()) return;
             if (index === 0) headPage = page;
-            if (sort && activeCatalogSort(page, onlineRef.current))
+            if (firstPageSort && activeCatalogSort(page, onlineRef.current))
               throw new Error('[PLUGIN_LIST_CHANGED] Catalog now supports sorting');
             pages.set(index, page);
           }
         } catch (error) {
-          if (!coversRevision() || extractIpcError(error)?.code !== 'PLUGIN_LIST_CHANGED') return;
+          if (!coversRevision() || (firstPageSort ? !cursorRejected(error) : extractIpcError(error)?.code !== 'PLUGIN_LIST_CHANGED')) return;
           pages.clear(); rebuilt = true;
           anchor.current = scrollRef.current ? readPluginCatalogAnchor(scrollRef.current) : null;
           const viewport = visiblePages.current;
@@ -568,7 +604,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
             trimPluginPages(pages, retainLimit, { first, last });
           };
           let cursor: string | null = null;
-          let order = sort;
+          let order = firstPageSort;
           for (let index = 0; index <= cache.last + 1; index++) {
             if (index >= PLUGIN_CACHED_PAGES && activeCatalogSort(headPage ?? null, onlineRef.current)) break;
             if (!coversRevision()) return;
@@ -603,7 +639,9 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
           cache.pageByPlugin = undefined;
           cache.last = rebuiltSizes.size - 1;
           cache.hasNext = rebuiltHasNext;
-          cache.pages.clear(); restartCursors.current = false; changed = true;
+          cache.pages.clear();
+          restartCursors.current.delete(cache);
+          changed = true;
         }
         const renewIcons = refreshFlight.current?.cache === cache && refreshFlight.current.renewIcons;
         for (const [index, page] of pages) {
@@ -647,7 +685,10 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
         cache.error = null;
         cache.refreshedRevision = requestedRevision;
         cache.refreshedAt = Date.now();
-        if (headPage) settleSort(cache, headPage);
+        if (headPage) {
+          if (rebuilt || !headPage.unavailableReason) cache.cursorSort = firstPageSort && (headPage.sort ?? firstPageSort);
+          settleSort(cache, headPage);
+        }
         if (changed) {
           anchor.current ??= scrollRef.current ? readPluginCatalogAnchor(scrollRef.current) : null;
           if (anchor.current) {
@@ -672,28 +713,32 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
       const refreshCounts = !options?.renewIcons && Date.now() - cache.countsAt >= PLUGIN_CATALOG_REFRESH_MS;
       await Promise.all([refresh(options), refreshCounts ? count() : Promise.resolve()]);
     };
-    const timer = setTimeout(() => {
+    const cancelScheduled = scheduleCatalogWork(() => {
+      if (!cache.metadata) { void read(0); rerender(); }
       if (cache.countsFlight || cache.countsKey !== countsKey || Date.now() - cache.countsAt >= PLUGIN_CATALOG_REFRESH_MS) void count();
       void refresh();
-    }, query.trim() ? 250 : 0);
+    }, query, visible, prewarm);
     return () => {
       active = false;
-      clearTimeout(timer); cache.refresh = undefined;
+      cancelScheduled(); cache.refresh = undefined;
       if (refreshFlight.current?.cache === cache) refreshFlight.current = null;
     };
-  }, [cache, countsKey, query, scope, sort, visible, prewarm, count, scrollRef, read, queryPage, settleSort, iconCache]);
+  }, [cache, cacheRef, cacheSelection, countsKey, query, scope, firstPageSort, searchWithServer, sortSelection, userSelectedSort, visible, prewarm, count, scrollRef, read, queryPage, settleSort, iconCache]);
   const previousRevision = useRef({ cache, revision });
   useEffect(() => {
     const previous = previousRevision.current;
     previousRevision.current = { cache, revision };
     if (previous.cache !== cache || previous.revision === revision) return;
     cache.countsAt = 0; cache.countsFlight = undefined;
-    if (visible || prewarm) void cache.refresh?.({ force: true });
-  }, [revision, cache, visible, prewarm]);
+    if (visible) void cache.refresh?.({ force: true });
+    else if (prewarm && cache.metadata) {
+      return scheduleCatalogWork(() => { void cache.refresh?.({ force: true }); }, query, visible, prewarm);
+    }
+  }, [revision, cache, visible, prewarm, query]);
   const sentinel = useRef<HTMLDivElement>(null);
   const publicTotal = cache.counts?.public;
   const hasPublisherCounts = cache.counts?.official !== undefined && cache.counts?.community !== undefined;
-  const restartingSort = Boolean(sort && cache.restartAt !== undefined && activeCatalogSort(cache.metadata, online));
+  const restartingSort = cache.restartAt !== undefined;
   useEffect(() => {
     if (!visible || !cache.hasNext || cache.error !== null || restartingSort || !sentinel.current || !scrollRef.current) return;
     const nextPage = cache.last + 1;
@@ -707,7 +752,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     }, { root: scrollRef.current, rootMargin: `${scrollRef.current.clientHeight}px 0px` });
     observer.observe(sentinel.current);
     return () => observer.disconnect();
-  }, [visible, scope, query, publicTotal, hasPublisherCounts, pageLimit, cache, cacheRef, cache.hasNext, cache.last, cache.error, restartingSort, cache.metadata?.unavailableReason, scrollRef, read]);
+  }, [visible, scope, query, publicTotal, hasPublisherCounts, pageLimit, cache, cacheRef, cache.cursors, cache.hasNext, cache.last, cache.error, restartingSort, cache.metadata?.unavailableReason, scrollRef, read]);
   const offsets = [0];
   const filteredPreview = searchFallback ? new Map<number, PluginMarketItem[]>() : undefined;
   for (let page = 0; page <= display.last; page++) {
@@ -733,7 +778,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   const filters: PluginCatalogFilter[] = ['all', 'official', 'community'];
   if (showOrganization || filter === 'organization') filters.push('organization');
   if (filter === 'custom' || (cache.metadata ?? display.metadata)?.customSourceNames.length) filters.push('custom');
-  const complete = ['public', 'all'].map(source => variants.get(keyFor(source, sort)))
+  const complete = ['public', 'all'].map(source => variants.get(keyFor(source)))
     .find(entry => entry?.metadata && !entry.hasNext && entry.error === null && !entry.metadata.unavailableReason && entry.refreshedRevision === revision);
   function filterCount(value: PluginCatalogFilter) {
     const count = cache.counts?.[value];
@@ -745,14 +790,13 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   const filterLabel = (value: PluginCatalogFilter) => value === 'all'
     ? t('settings.ghosts.page.filterAll') : value === 'official' || value === 'community'
       ? t(`settings.ghosts.market.publisherKind.${value}`) : t(`settings.ghosts.page.origin.${value}`);
-  const activeSort = sort && !cache.metadata?.unavailableReason ? activeCatalogSort(display.metadata, online) : undefined;
+  const activeSort = firstPageSort && !cache.metadata?.unavailableReason ? activeCatalogSort(display.metadata, online) : undefined;
   const sortOptions = activeSort ? display.metadata?.sorts : undefined;
   const selectedMetric = activeSort ? sortOptions?.find(option => option.key === activeSort)?.metric ?? null : undefined;
   const rowMetric: PluginMarketRowMetric | null | undefined = activeSort === 'downloads' && selectedMetric?.kind === 'count'
     ? { ...selectedMetric, icon: 'download' }
     : selectedMetric;
   const filterMenuClass = 'w-max min-w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-content-available-width)] [&_[role=option]]:justify-between';
-  const searching = Boolean(query.trim());
   const sourceTabs = (
     <CatalogSourceTabs label={t('settings.ghosts.page.filtersAria')} value={filter} compact={searching}
       options={filters.map(value => ({ value, label: filterLabel(value), count: filterCount(value) }))}
@@ -769,10 +813,11 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
         contentClassName={filterMenuClass}
         options={sortOptions.map(({ key, label }) => ({ value: key, label }))}
         onValueChange={value => {
-          if (value === requestedSort) return;
+          if (value === userSelectedSort) return;
           variants.delete(keyFor(scope, value));
           if (scrollRef.current) scrollRef.current.scrollTop = 0;
-          setRequestedSort(value);
+          sortSelection.sort = value;
+          rerender();
         }}
       />
     ) : null}
@@ -841,7 +886,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     </div>
   </section>;
   return <>
-    {renderPublicPreview?.(variants.get(keyFor('public', requestedSort, ''))?.pages.get(0) ?? [])}
+    {renderPublicPreview?.(variants.get(keyFor('public', userSelectedSort, ''))?.pages.get(0) ?? [])}
     {catalogView}
   </>;
 }

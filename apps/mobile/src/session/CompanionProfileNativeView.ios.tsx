@@ -99,9 +99,22 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
     {p.conflict ? <>{note(tr('changed'), true)}<Section>{action(tr('discardAndReload'), () => p.onDiscard(true), false, true)}</Section></> : null}
     {p.receipt ? note(p.receipt) : null}
     {p.deleted ? <Section>{action(t('shared.closePanel'), p.onClose)}</Section> : p.confirmation?.action?.confirmation ? <>
-      {note(label(p.confirmation.action.confirmation.body ?? p.confirmation.action.label))}
-      {p.confirmation.action.fields?.map(field => <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} />)}
-      <Section>{action(label(p.confirmation.action.confirmation.confirmLabel ?? p.confirmation.action.label), () => p.onSubmit(p.confirmation!, true), !p.online || p.confirmation.id === 'delete' && p.values.confirmName !== p.name, p.confirmation.action.tone === 'destructive')}
+      {note(
+        p.confirmation.id === 'delete'
+          ? t(
+              p.values.keepLocalProject === true && p.confirmation.action.fields?.some(field => field.id === 'keepLocalProject')
+                ? 'devices.companionProfile.deleteDescriptionKeepProject'
+                : 'devices.companionProfile.deleteDescriptionPurge',
+              { name: p.name },
+            )
+          : label(p.confirmation.action.confirmation.body ?? p.confirmation.action.label),
+      )}
+      {p.confirmation.action.fields?.filter(field => field.id !== 'confirmName').map(field => (
+        field.kind === 'toggle'
+          ? <Section key={field.id}><Field field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} /></Section>
+          : <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} />
+      ))}
+      <Section>{action(label(p.confirmation.action.confirmation.confirmLabel ?? p.confirmation.action.label), () => p.onSubmit(p.confirmation!, true), !p.online, p.confirmation.action.tone === 'destructive')}
         {action(t('devices.common.cancel'), () => p.onConfirm(null))}</Section>
       {p.busy ? <Section><ProgressView /></Section> : null}
     </> : p.page === 'home' ? home : p.loading ? <Section><ProgressView /></Section> : p.page === 'editor' ? p.panel?.id === 'automations' ? automationsView ?? <Section><ProgressView /></Section> : p.panel ? <>{panel(p.panel)}{p.editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <Section key={item.id}>{action(label(item.action!.label), () => p.onConfirm(item), !p.online, true)}</Section>)}</> : <>{companionEditorSections(p.editor?.panels ?? []).map(section => <Section key={section.key} title={section.title ? label(section.title) : undefined}>{section.panels.flatMap(item => item.entries?.length ? item.entries.map(entry => <Fragment key={`${item.id}:${entry.resourceId}`}>{entry.subtitle ? detailRow(label(entry.title), label(entry.subtitle), () => p.onEditor(entry.resourceId)) : action(label(entry.title), () => p.onEditor(entry.resourceId))}</Fragment>) : [item.action ? <Fragment key={item.id}>{action(label(item.title ?? item.action.label), () => p.onEditorPanel(item))}</Fragment> : <Text key={item.id}>{item.text || tr('emptyEditor')}</Text>])}</Section>)}</>

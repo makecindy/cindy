@@ -4,7 +4,7 @@ import { sidebarModeKey } from '@/hooks/sidebarModeKey';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { useStableCallback } from '@/hooks/useStableCallback';
 
-import { parsePluginSessionFilter, type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import type { TaskBotIdentity } from '@/features/bots/botFollowScopes';
@@ -26,6 +26,11 @@ import {
   persistHideIm,
   loadHideTaskCreated,
   persistHideTaskCreated,
+  loadPluginSources,
+  persistPluginSources,
+  pluginSourcesStorageKey,
+  loadHideEmptyProjects,
+  persistHideEmptyProjects,
   persistCreators,
   nextCreatorsAfterToggle,
   normalizeTaskCreators,
@@ -48,6 +53,7 @@ import {
   HIDE_AUTOMATIONS_KEYS,
   HIDE_IM_KEYS,
   HIDE_TASK_CREATED_KEYS,
+  HIDE_EMPTY_PROJECTS_KEY,
   STATUS_KEY,
   GROUP_BY_KEY,
   GROUP_DIALOGUE_KEY,
@@ -128,6 +134,8 @@ export interface UseSidebarFilterReturn {
   setHideIm?: (hide: boolean) => void;
   hideTaskCreated: boolean;
   setHideTaskCreated: (hide: boolean) => void;
+  hideEmptyProjects?: boolean;
+  setHideEmptyProjects?: (hide: boolean) => void;
   creatorOptions: readonly TaskBotIdentity[];
   pluginSources?: PluginSessionFilter;
   pluginSourceOptions?: readonly PluginSessionSource[];
@@ -249,23 +257,16 @@ export function useSidebarFilterGc(
   }, [mode, activeProjectKeys, gc, loadedRemoteCatalogs]);
 }
 
-function loadPluginSources(key: string): PluginSessionFilter {
-  try {
-    return parsePluginSessionFilter(JSON.parse(localStorage.getItem(key) ?? 'null'));
-  } catch { return 'all'; }
-}
-
 export function useSidebarPluginSources(ownerId: string | null) {
   const { mode } = useTaskListMode();
-  const pluginSourceKey = JSON.stringify(['cc-agent.sidebar.filter.pluginSources', ownerId, mode]);
+  const pluginSourceKey = pluginSourcesStorageKey(ownerId, mode);
   const [pluginFilterState, setPluginFilterState] = useState<{ key: string; value: PluginSessionFilter }>();
   const pluginSources = useMemo(() => pluginFilterState?.key === pluginSourceKey
-    ? pluginFilterState.value : loadPluginSources(pluginSourceKey), [pluginSourceKey, pluginFilterState]);
-  useStorageReload(pluginSourceKey, () => setPluginFilterState({ key: pluginSourceKey, value: loadPluginSources(pluginSourceKey) }));
+    ? pluginFilterState.value : loadPluginSources(ownerId, mode), [pluginSourceKey, pluginFilterState, ownerId, mode]);
+  useStorageReload(pluginSourceKey, () => setPluginFilterState({ key: pluginSourceKey, value: loadPluginSources(ownerId, mode) }));
   const setPluginSources = useStableCallback((value: PluginSessionFilter) => {
     setPluginFilterState({ key: pluginSourceKey, value });
-    try { localStorage.setItem(pluginSourceKey, JSON.stringify(value)); }
-    catch { }
+    persistPluginSources(ownerId, mode, value);
   });
   return useMemo(() => ({ pluginSources, setPluginSources }), [pluginSources, setPluginSources]);
 }
@@ -294,6 +295,13 @@ export function useSidebarFilter(
   const setHideTaskCreated = useStableCallback((hide: boolean) => {
     setHideTaskCreatedState(hide);
     persistHideTaskCreated(hide, mode);
+  });
+  const [hideEmptyProjects, setHideEmptyProjectsState] = useModeFilterState(
+    mode, loadHideEmptyProjects, scope => sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, scope),
+  );
+  const setHideEmptyProjects = useStableCallback((hide: boolean) => {
+    setHideEmptyProjectsState(hide);
+    persistHideEmptyProjects(hide, mode);
   });
   const ownerId = initialSnapshot.dataOwnerId;
   const pluginSources = pluginSourceControls?.pluginSources ?? 'all';
@@ -747,9 +755,9 @@ export function useSidebarFilter(
   });
 
   const isSessionContentFiltered =
-    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideIm || hideTaskCreated || pluginSources !== 'all';
+    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || Array.isArray(creators) || hideAutomations || hideIm || hideTaskCreated || pluginSources !== 'all';
 
-  const isFilterActive = isSessionContentFiltered || groupBy !== 'project' || sortBy !== 'recency';
+  const isFilterActive = isSessionContentFiltered || (groupBy === 'project' && hideEmptyProjects) || groupBy !== 'project' || sortBy !== 'recency';
 
   const inbox = useMemo(() => {
     const visibleProjects = removeProjectsFromFilter(inboxProjects, hiddenProjectKeys, projectKeyScope);
@@ -773,6 +781,8 @@ export function useSidebarFilter(
     setHideIm,
     hideTaskCreated,
     setHideTaskCreated,
+    hideEmptyProjects,
+    setHideEmptyProjects,
     creators,
     creatorOptions,
     pluginSources,

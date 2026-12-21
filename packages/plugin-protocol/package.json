@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./audience-draft": "./src/audienceDraft.ts",
     "./manifest": "./src/manifest.ts",
     "./nav-icon": "./src/navIcon.ts",
     "./appearance": "./src/appearance.ts",
@@ -28,8 +29,8 @@
   },
   "dependencies": {
     "@csstools/css-tokenizer": "4.0.0",
-    "@xmldom/xmldom": "0.9.10",
+    "@xmldom/xmldom": "0.9.12",
     "d3-color": "3.1.0",
-    "postcss": "8.5.19"
+    "postcss": "8.5.28"
   }
 }

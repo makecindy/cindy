@@ -1,7 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { remoteAgentErrorInfo } from '../remoteError.js';
 
 import { parseProviderSharePeer, REMOTE_AGENT_GROUP_SWITCH_STATE_KEY, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core';
+
+export function isUnexpectedRelayClose(reason: string): boolean {
+  return reason !== 'superseded' && reason !== 'controller-disconnected';
+}
 
 export function relayKeyFor(guestController: string): string {
   return createHash('sha256').update(`provider-group-relay\0${guestController}`).digest('hex').slice(0, 32);
@@ -24,6 +29,11 @@ export function relaySessionIdFor(guestController: string, sessionId: string): s
   return `g${createHash('sha256').update(`${guestController}\0${sessionId}`).digest('hex').slice(0, 40)}`;
 }
 
+export function relayDecisionRequestIdFor(guestController: string, requestId: string): string {
+  const hex = createHash('sha256').update(`provider-group-decision\0${guestController}\0${requestId}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 const LOCATION_CODES = /^REMOTE_AGENT_(?:SHARE_PAUSED|SHARE_REMOVED|SHARE_UNAVAILABLE|PROVIDER_NOT_ALLOWED|RESHARE_NOT_ALLOWED|ACCOUNT_CHANGED|PEER_TOO_OLD|DEVICE_UNREACHABLE|BUSY|UNAVAILABLE)$|^(?:ACCESS_REVOKED|REMOTE_DISABLED|CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|DEVICE_OFFLINE|PEER_RESET|TIMEOUT|INVOKE_TIMEOUT|LINK_CLOSED|LINK_NOT_OPEN|NOT_CONNECTED)$/;
 
 export const RELAY_UNAVAILABLE_ERROR: RemoteAgentErrorInfo = {
@@ -38,11 +48,7 @@ export function relayErrorForGuest(info: RemoteAgentErrorInfo | undefined): Remo
 }
 
 export function relayErrorInfoFrom(error: unknown): RemoteAgentErrorInfo {
-  const err = error instanceof Error ? error : new Error(String(error));
-  const rawCode = (err as unknown as { code?: unknown }).code;
-  const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(err.message)?.[1]
-    ?? (typeof rawCode === 'string' && rawCode ? rawCode : 'AGENT_ERROR');
-  const info: RemoteAgentErrorInfo = { code: code.slice(0, 128), message: err.message.slice(0, 2048), name: err.name };
+  const info = remoteAgentErrorInfo(error);
   return relayErrorForGuest(info) ?? info;
 }
 

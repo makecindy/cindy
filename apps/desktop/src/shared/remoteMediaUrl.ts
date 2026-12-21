@@ -167,3 +167,117 @@ export function rewriteToRemoteMediaOrigin(
 export function rewriteToRemoteMedia(url: string, deviceId: string | undefined): string {
   return rewriteToRemoteMediaOrigin(url, deviceId ? { kind: 'device', deviceId } : undefined);
 }
+
+export const REMOTE_MEDIA_PREVIEW_QUERY = 'preview';
+export const REMOTE_MEDIA_PREVIEW_DEFAULT_WIDTH = 1024;
+const REMOTE_MEDIA_PREVIEW_MIN_WIDTH = 128;
+const REMOTE_MEDIA_PREVIEW_MAX_WIDTH = 1600;
+const PREVIEWABLE_IMAGE_SCHEMES = ['xdt-image://', 'cindy-media://', 'xdt-file://'] as const;
+const NON_PREVIEWABLE_MEDIA_EXT_RE =
+  /\.(?:mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac|aac|gif|svg|glb|gltf)(?:[?#]|$)/i;
+
+function clampPreviewWidth(maxWidth: number): number {
+  return Math.min(
+    REMOTE_MEDIA_PREVIEW_MAX_WIDTH,
+    Math.max(REMOTE_MEDIA_PREVIEW_MIN_WIDTH, Math.round(maxWidth)),
+  );
+}
+
+export function parseRemoteMediaPreview(
+  url: string,
+): { maxWidth: number; format: 'webp' } | undefined {
+  if (!isRemoteMediaUrl(url)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const raw = parsed.searchParams.get(REMOTE_MEDIA_PREVIEW_QUERY);
+  if (raw === null || !/^\d+$/.test(raw)) return undefined;
+  const width = Number(raw);
+  if (!Number.isSafeInteger(width) || width <= 0) return undefined;
+  return { maxWidth: clampPreviewWidth(width), format: 'webp' };
+}
+
+export function toRemoteMediaPreviewUrl(
+  url: string,
+  maxWidth = REMOTE_MEDIA_PREVIEW_DEFAULT_WIDTH,
+): string {
+  const parsed = parseRemoteMediaUrl(url);
+  if (!parsed || parsed.origin.kind !== 'device') return url;
+  if (!PREVIEWABLE_IMAGE_SCHEMES.some((scheme) => parsed.origUrl.startsWith(scheme))) {
+    return url;
+  }
+  const pathTarget = extractMediaPathQuery(parsed.origUrl) ?? parsed.origUrl;
+  if (NON_PREVIEWABLE_MEDIA_EXT_RE.test(pathTarget)) return url;
+  try {
+    const u = new URL(url);
+    u.searchParams.set(REMOTE_MEDIA_PREVIEW_QUERY, String(clampPreviewWidth(maxWidth)));
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+export function stripRemoteMediaPreview(url: string): string {
+  if (!isRemoteMediaUrl(url)) return url;
+  try {
+    const u = new URL(url);
+    if (!u.searchParams.has(REMOTE_MEDIA_PREVIEW_QUERY)) return url;
+    u.searchParams.delete(REMOTE_MEDIA_PREVIEW_QUERY);
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+export const REMOTE_MEDIA_RETRY_QUERY = 'retry';
+const REMOTE_MEDIA_RETRY_TOKEN_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+const manualRetryPrefix =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().slice(0, 8)
+    : Math.random().toString(36).slice(2, 10) || 'r';
+let nextManualRetrySeq = 0;
+
+export function nextRemoteMediaManualRetryToken(): string {
+  nextManualRetrySeq += 1;
+  return `${manualRetryPrefix}-${nextManualRetrySeq}`;
+}
+
+export function parseRemoteMediaManualRetry(url: string): string | undefined {
+  if (!isRemoteMediaUrl(url)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const raw = parsed.searchParams.get(REMOTE_MEDIA_RETRY_QUERY);
+  if (raw === null || !REMOTE_MEDIA_RETRY_TOKEN_RE.test(raw)) return undefined;
+  return raw;
+}
+
+export function toRemoteMediaManualRetryUrl(url: string, token: string): string {
+  if (!isRemoteMediaUrl(url) || !REMOTE_MEDIA_RETRY_TOKEN_RE.test(token)) return url;
+  try {
+    const u = new URL(url);
+    u.searchParams.set(REMOTE_MEDIA_RETRY_QUERY, token);
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+export function stripRemoteMediaRetry(url: string): string {
+  if (!isRemoteMediaUrl(url)) return url;
+  try {
+    const u = new URL(url);
+    if (!u.searchParams.has(REMOTE_MEDIA_RETRY_QUERY)) return url;
+    u.searchParams.delete(REMOTE_MEDIA_RETRY_QUERY);
+    return u.toString();
+  } catch {
+    return url;
+  }
+}

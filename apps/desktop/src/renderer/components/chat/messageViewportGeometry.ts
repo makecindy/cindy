@@ -1,24 +1,3 @@
-function stripWordFadeStyleProps(raw: string | null): string {
-  if (!raw) return '';
-  return raw.replace(/--wf-[a-z-]+:\s*[^;]+;?/gi, '').replace(/\s+/g, '');
-}
-
-function isCompletedFade(record: MutationRecord): boolean {
-  if (record.type !== 'attributes' || !(record.target instanceof HTMLElement)
-    || !record.target.hasAttribute('data-wf-key')) return false;
-  const element = record.target;
-  if (record.attributeName === 'style') {
-    return stripWordFadeStyleProps(record.oldValue) === stripWordFadeStyleProps(element.getAttribute('style'));
-  }
-  if (record.attributeName === 'data-stream-marker') {
-    return element.tagName === 'LI' && record.oldValue !== null && !element.hasAttribute('data-stream-marker');
-  }
-  if (record.attributeName !== 'class' || element.tagName !== 'SPAN' || record.oldValue === null) return false;
-  const before = record.oldValue.split(/\s+/).filter(Boolean);
-  return before.includes('stream-word') &&
-    before.filter(name => name !== 'stream-word').join(' ') === Array.from(element.classList).join(' ');
-}
-
 export function findViewportRange(tops: readonly number[], bottoms: readonly number[], top: number, bottom: number) {
   let lo = 0, hi = bottoms.length;
   while (lo < hi) {
@@ -41,6 +20,7 @@ export class MessageViewportGeometry {
   bottoms: number[] = [];
   origin = 0;
   private sizes: number[] = [];
+  private rowIndices = new Map<HTMLElement, number>();
   private gaps: number[] = [];
   private dirty = new Set<HTMLElement>();
   private structure = true;
@@ -52,19 +32,20 @@ export class MessageViewportGeometry {
 
   get invalid() { return this.full || this.structure || this.dirty.size > 0; }
 
+  markStructurePending() { this.structure = true; }
+
   observe(observer: ResizeObserver | null) {
     this.observer = observer;
     if (observer) for (const row of this.rows) observer.observe(row);
   }
 
   resize(row: HTMLElement, height?: number) {
-    const index = this.rows.indexOf(row);
-    if (index >= 0 && (height == null || Math.abs(height - this.sizes[index]) > 0.01)) this.dirty.add(row);
+    const index = this.rowIndices.get(row);
+    if (index !== undefined && (height == null || Math.abs(height - this.sizes[index]) > 0.01)) this.dirty.add(row);
   }
 
   mutations(records: MutationRecord[], items: HTMLElement) {
     for (const record of records) {
-      if (isCompletedFade(record)) continue;
       if (record.target === items) {
         if (record.type === 'childList') this.structure = true;
         else this.full = true;
@@ -81,9 +62,11 @@ export class MessageViewportGeometry {
       const rows = Array.from(items.children) as HTMLElement[];
       const keys = rows.map(row => row.dataset.renderItemKey ?? '');
       if (keys.length !== this.keys.length || keys.some((key, i) => key !== this.keys[i])) this.full = true;
-      const old = new Set(this.rows), next = new Set(rows);
-      for (const row of old) if (!next.has(row)) { this.observer?.unobserve(row); this.dirty.delete(row); }
-      for (const row of rows) if (!old.has(row)) { this.dirty.add(row); this.observer?.observe(row); }
+      const next = new Map<HTMLElement, number>();
+      for (let i = 0; i < rows.length; i++) next.set(rows[i], i);
+      for (const row of this.rowIndices.keys()) if (!next.has(row)) { this.observer?.unobserve(row); this.dirty.delete(row); }
+      for (const row of rows) if (!this.rowIndices.has(row)) { this.dirty.add(row); this.observer?.observe(row); }
+      this.rowIndices = next;
       this.rows = rows; this.keys = keys; this.structure = false;
     }
     const width = root.clientWidth, itemsWidth = items.clientWidth, itemsHeight = items.clientHeight;

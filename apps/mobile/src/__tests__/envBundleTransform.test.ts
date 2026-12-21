@@ -217,3 +217,65 @@ describe('mobile endpoint overrides after Expo bundle transform', () => {
     ).toThrow(/endpoint\.dev\.json/);
   });
 });
+
+describe('mobile visualMock production stub resolution', () => {
+  const realVisualMockPath = resolve(process.cwd(), 'src/debug/visualMock.ts');
+  const stubVisualMockPath = resolve(process.cwd(), 'src/debug/visualMock.production-stub.ts');
+
+  function visualMockContext(isProd: boolean, originModulePath: string): CustomResolutionContext {
+    return {
+      ...endpointResolutionContext(isProd, false),
+      originModulePath,
+      sourceExts: ['ts', 'tsx', 'js', 'json'],
+      fileSystemLookup: (filePath: string) => existsSync(filePath)
+        ? { exists: true as const, type: 'f' as const, realPath: filePath }
+        : { exists: false as const },
+      doesFileExist: existsSync,
+    };
+  }
+
+  it.each(['ios', 'android'])('redirects @/debug/visualMock and relative imports to the production stub on %s', (platform) => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('EXPO_PUBLIC_CINDY_MOBILE_VISUAL_MOCK', '');
+    const context = visualMockContext(true, resolve(process.cwd(), 'src/auth/AuthContext.tsx'));
+    expect(resolveMobileModule(context, '@/debug/visualMock', platform)).toEqual({
+      type: 'sourceFile',
+      filePath: stubVisualMockPath,
+    });
+    expect(resolveMobileModule(context, '../debug/visualMock', platform)).toEqual({
+      type: 'sourceFile',
+      filePath: stubVisualMockPath,
+    });
+  });
+
+  it('keeps the full visualMock module in development or when visual mock is explicitly enabled', () => {
+    const devContext = visualMockContext(false, resolve(process.cwd(), 'src/auth/AuthContext.tsx'));
+    vi.stubEnv('NODE_ENV', 'development');
+    expect(resolveMobileModule(devContext, '../debug/visualMock', 'ios')).toEqual({
+      type: 'sourceFile',
+      filePath: realVisualMockPath,
+    });
+
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('EXPO_PUBLIC_CINDY_MOBILE_VISUAL_MOCK', '1');
+    const mockProdContext = visualMockContext(true, resolve(process.cwd(), 'src/auth/AuthContext.tsx'));
+    expect(resolveMobileModule(mockProdContext, '../debug/visualMock', 'ios')).toEqual({
+      type: 'sourceFile',
+      filePath: realVisualMockPath,
+    });
+  });
+
+  it('provides a lightweight production stub surface without loading fixtures', async () => {
+    const stub = await import('@/debug/visualMock.production-stub');
+    expect(stub.getVisualMockAgentNetPreferences()).toEqual({ enabled: false, onlyEncrypted: false });
+    const unsubscribe = stub.subscribeVisualMockAgentNetPreferences(() => {});
+    expect(() => unsubscribe()).not.toThrow();
+    expect(() => stub.setVisualMockAgentNetPreferences({ enabled: true })).not.toThrow();
+    expect(stub.visualMockSharedTaskTransportBlocker('shared-1')).toBeNull();
+    expect(() => stub.visualMockDevices()).toThrow(/excluded from production builds/);
+    expect(() => stub.prepareVisualMockDeviceLinkContext()).toThrow(/excluded from production builds/);
+    await expect(stub.visualMockApiFetch('/api/device-link/devices')).rejects.toThrow(
+      /excluded from production builds/,
+    );
+  });
+});

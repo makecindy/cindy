@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as skillAdmission from '../botSkillMigrationAdmission';
 
 import {
   BOT_PROFILE_TEXT_MAX_BYTES,
@@ -172,7 +173,13 @@ describe('搬家', () => {
       'utf8',
     );
 
-    expect(await migrateLegacyBotProfileFolder(ownerRoot, legacyRoot, 'bot-a')).toBe(true);
+    await expect(migrateLegacyBotProfileFolder(ownerRoot, legacyRoot, 'bot-a')).rejects.toThrow('MIGRATION_OWNER_CHANGED');
+    const admission = vi.spyOn(skillAdmission, 'captureBotSkillMigrationAdmission').mockReturnValue({
+      ownerId: 'owner-a', assertWritable() {}, verifyBot: async () => {}, readProjectMode: async () => false,
+    });
+    try {
+      expect(await migrateLegacyBotProfileFolder(ownerRoot, legacyRoot, 'bot-a')).toBe(true);
+    } finally { admission.mockRestore(); }
     expect((await readBotProfileFolder(ownerRoot, 'bot-a')).identitySource).toBe('旧身份');
     expect((await readBotProfileFolder(legacyRoot, 'bot-a')).identitySource).toBe('旧身份');
     expect(

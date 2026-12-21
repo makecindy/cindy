@@ -1,5 +1,6 @@
 import { resolveSystemLocale, type SupportedLocale } from "@/i18n/locale";
 import { getLocales } from "expo-localization";
+import { addLocaleListener } from "expo-localization/build/ExpoLocalization";
 
 import { getManualLocaleOverride } from "@/i18n/appLanguage";
 
@@ -481,10 +482,10 @@ const messages = {
     ssoRequired: "该组织要求使用企业 SSO 登录。",
     ssoEntry: "使用企业 SSO 登录",
     consentStatement:
-      "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私协议</privacy>",
-    consentDialogTitle: "服务条款和隐私协议",
+      "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私政策</privacy>",
+    consentDialogTitle: "服务条款和隐私政策",
     consentDialogBody:
-      "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私协议</privacy>",
+      "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私政策</privacy>",
     consentAgree: "同意",
     consentDisagree: "暂不同意",
     ssoOrgTitle: "企业 SSO 登录",
@@ -1865,11 +1866,23 @@ export function resolveLoginLocale(
   return resolveSystemLocale(languageTag);
 }
 
+let cachedSystemLoginLocale: LoginLocale | null = null;
+let localeInvalidationArmed = false;
+
 export function getLoginLanguage(): LoginLocale {
-  return (
-    getManualLocaleOverride() ??
-    resolveLoginLocale(getLocales()[0]?.languageTag)
-  );
+  const manualLocale = getManualLocaleOverride();
+  if (manualLocale) return manualLocale;
+  if (cachedSystemLoginLocale !== null) return cachedSystemLoginLocale;
+  cachedSystemLoginLocale = resolveLoginLocale(getLocales()[0]?.languageTag);
+  if (!localeInvalidationArmed) {
+    localeInvalidationArmed = true;
+    if (typeof addLocaleListener === "function") {
+      addLocaleListener(() => {
+        cachedSystemLoginLocale = null;
+      });
+    }
+  }
+  return cachedSystemLoginLocale;
 }
 
 export function getAuthLocale(): "zh-CN" | "en" {

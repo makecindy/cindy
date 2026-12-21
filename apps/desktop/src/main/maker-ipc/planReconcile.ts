@@ -9,6 +9,7 @@ export interface PlanReconcileCandidateRow {
   content: unknown;
   createdAt: number;
   agentMeta?: Record<string, unknown> | null;
+  toolUseId?: string | null;
 }
 
 function toRenderSourceMessage(row: PlanReconcileCandidateRow): MessageRenderSourceMessageLike {
@@ -18,14 +19,31 @@ function toRenderSourceMessage(row: PlanReconcileCandidateRow): MessageRenderSou
       : null;
   const toolName = typeof content?.toolName === 'string' ? content.toolName : undefined;
   const toolInput = content?.input;
-  const toolUseId = typeof content?.toolUseId === 'string' ? content.toolUseId : undefined;
+  const toolUseId =
+    typeof row.toolUseId === 'string' && row.toolUseId.length > 0
+      ? row.toolUseId
+      : typeof content?.toolUseId === 'string' && content.toolUseId.length > 0
+        ? content.toolUseId
+        : typeof content?.id === 'string' && content.id.length > 0
+          ? content.id
+        : undefined;
   const meta = row.agentMeta ?? null;
   const parentToolUseId =
     typeof content?.parentToolUseId === 'string' ? content.parentToolUseId : undefined;
+  const hasToolResultText =
+    typeof content?.content === 'string' ||
+    typeof content?.result === 'string' ||
+    typeof content?.text === 'string';
+  const normalizedContent =
+    row.role === 'tool_result' &&
+    content !== null &&
+    !hasToolResultText
+      ? JSON.stringify(row.content)
+      : row.content;
   return {
     clientId: row.clientId,
     role: row.role,
-    content: row.content,
+    content: normalizedContent,
     createdAt: new Date(row.createdAt).toISOString(),
     ...(meta ? { agentMeta: meta } : {}),
     ...(toolName ? { toolName } : {}),
@@ -42,10 +60,16 @@ export interface OpenPlanSummary {
   totalSteps: number;
 }
 
+export function toPlanSourceMessages(
+  rows: readonly PlanReconcileCandidateRow[],
+): MessageRenderSourceMessageLike[] {
+  return rows.map(toRenderSourceMessage);
+}
+
 export function summarizeOpenPlan(
   rows: readonly PlanReconcileCandidateRow[],
 ): OpenPlanSummary | null {
-  const insertion = findLatestMessageTodoInsertion(rows.map(toRenderSourceMessage));
+  const insertion = findLatestMessageTodoInsertion(toPlanSourceMessages(rows));
   if (!insertion) return null;
   if (insertion.sealed === true) return null;
   const openSteps = insertion.todos

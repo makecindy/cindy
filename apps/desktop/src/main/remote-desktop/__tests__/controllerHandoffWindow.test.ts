@@ -89,6 +89,8 @@ describe('代输入 live view leases', () => {
       { op: 'displayModes', lease },
       { op: 'privacyScreen', lease, enabled: true },
       { op: 'windowAction', lease, action: 'desktop' },
+      { op: 'switchDisplay', lease, displayId: '2' },
+      { op: 'moveWindowHere', lease },
       { op: 'viewerDisplay', lease, width: 1280, height: 720 },
     ])
       await expect(h.controller.request('phone', request)).rejects.toThrow(
@@ -116,6 +118,8 @@ describe('代输入 live view leases', () => {
       transient: true,
     });
     for (const request of [
+      { op: 'desktopFiles', lease, action: 'offer', drag: false },
+      { op: 'desktopFiles', lease, action: 'begin', entries: [{ path: 'item', size: 0 }] },
       { op: 'clipboardContent', lease, action: 'copy' },
       { op: 'clipboardContent', lease, action: 'begin', length: 20 },
       { op: 'clipboardContent', lease, action: 'begin', length: 20, sync: true, version: '1' },

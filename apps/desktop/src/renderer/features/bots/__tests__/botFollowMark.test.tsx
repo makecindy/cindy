@@ -34,6 +34,7 @@ vi.mock('../botGroupStore', async (importOriginal) => ({
 }));
 
 import { BotFollowMark, useSessionFollowers } from '../BotFollowMark';
+import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
 import { useTaskCreatorIndexWithGroupTasks } from '../useBotWorkspaceData';
 import {
   __testing,
@@ -45,6 +46,7 @@ import {
   useTaskCreatorOptions,
 } from '../botFollowScopes';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
+import { taskCreatorFilterKey } from '../cindyDeviceRoster';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 function Row({ session: value }: { session: Session }) {
@@ -131,6 +133,22 @@ describe('BotFollowMark', () => {
     await act(async () => { changed?.(); });
     expect(screen.getByTestId('bot-follow-mark').getAttribute('aria-label'))
       .toBe('bots.workbench.followingMark:Dash and Lizi');
+  });
+
+  it('renders a static minimalist cat paw mark (never a live cat head or canvas) for live-black-cat companions in the sidebar task list', async () => {
+    h.profiles = [bot('bot-1', '能工智人', { avatar: LIVE_BLACK_CAT_AVATAR })];
+    const { container } = await act(async () => render(<Row session={session()} />));
+    const mark = screen.getByTestId('bot-follow-mark');
+    expect(mark.getAttribute('aria-label')).toBe('bots.workbench.followingMark:能工智人');
+    expect(screen.getByTestId('cindy-cat-paw-mark')).toBeTruthy();
+    expect(container.querySelector('canvas')).toBeNull();
+    expect(container.querySelector('[data-companion-live-cat]')).toBeNull();
+
+    cleanup();
+    h.profiles = [bot('bot-1', 'Dash', { avatar: '🦊' })];
+    await act(async () => { render(<Row session={session()} />); });
+    expect(screen.queryByTestId('cindy-cat-paw-mark')).toBeNull();
+    expect(screen.getByTestId('bot-follow-mark').textContent).toBe('🦊');
   });
 });
 
@@ -284,6 +302,26 @@ it('offers one Cindy across computers without merging a custom namesake or unrel
   expect(matchesTaskCreators(session({ id: 'new-child', deviceLinkDeviceId: 'new-host' }), selected, result.current.index)).toBe(true);
 });
 
+it('keeps detached histories visible through restore while hiding tasks still owned by a teammate', async () => {
+  const { result } = renderHook(useTaskCreatorIndex);
+  await act(async () => {});
+  const retained = session({
+    id: 'retained-after-deletion',
+    status: 'archived',
+    projectDir: '/Users/me/Cindy/owners/ab12/bots/deleted-bot/workspace',
+  });
+  const owned = session({
+    id: 'archived-partner-task',
+    status: 'archived',
+    projectDir: '/Users/me/Cindy/owners/ab12/bots/bot-1/workspace',
+  });
+  expect(matchesTaskCreators(retained, 'none', result.current)).toBe(true);
+  expect(matchesTaskCreators({ ...retained, status: 'active' }, 'none', result.current)).toBe(true);
+  expect(matchesTaskCreators(owned, 'none', result.current)).toBe(false);
+  expect(matchesTaskCreators({ ...owned, status: 'active' }, 'none', result.current)).toBe(false);
+  expect(matchesTaskCreators({ ...owned, status: 'active', deviceLinkDeviceId: 'other-device' }, 'none', result.current)).toBe(true);
+});
+
 it('hides retired copies and filters one cloud companion across its old and current computers', async () => {
   h.profiles = [bot('cindy-default', 'Cindy'), bot('cloud-bot', 'Cindy')];
   h.remote = [{ ...bot('cloud-bot', 'Cindy'), deviceId: 'laptop', delegatedSessionIds: ['remote-child'] }];
@@ -425,4 +463,56 @@ it('hides group assistant tasks and group-spawned children under creators=none w
   }, { dataOwnerId: 'test-owner', ownerGeneration: 1 });
   expect(visibility.knownSessionIds).toContain(ownTask.id);
   expect(visibility.hiddenSessionIds).toEqual([groupMain.id, groupGrandchild.id]);
+});
+
+it('resolves originating partner badge from createdBySession.botId and teammate workspace folder even without followScopes', async () => {
+  h.profiles = [
+    { id: 'bot-a', name: 'Alpha', avatar: '', avatarColor: 'blue', enabled: true, status: 'active' },
+    { id: 'bot-b', name: 'Beta', avatar: '', avatarColor: 'green', enabled: true, status: 'active' },
+  ];
+  const createdInProject = session({
+    id: 'proj-task-1',
+    workingDir: '/tmp/user-repo',
+    createdBySession: { kind: 'session', sessionId: 'bot-a-chat', botId: 'bot-a', botName: 'Alpha' },
+  });
+  const folderTask = session({
+    id: 'folder-task-1',
+    workingDir: '/tmp/cindy-home/owners/u1/bots/bot-b/workspace',
+  });
+  const { result: createdResult } = renderHook(() => useSessionFollowers(createdInProject));
+  const { result: folderResult } = renderHook(() => useSessionFollowers(folderTask));
+  await act(async () => {});
+  expect(createdResult.current).toEqual([
+    expect.objectContaining({ id: 'bot-a', name: 'Alpha', taskRelation: 'created' }),
+  ]);
+  expect(folderResult.current).toEqual([
+    expect.objectContaining({ id: 'bot-b', name: 'Beta', taskRelation: 'created' }),
+  ]);
+});
+
+it('uses only the specified origin for a device-qualified partner badge and creator filter', async () => {
+  h.profiles = [bot('cindy-default', 'Local Cindy')];
+  const task = session({
+    deviceLinkDeviceId: 'task-host',
+    createdBySession: { kind: 'session', sessionId: 'remote-chat', botId: 'cindy-default', deviceId: 'creator-host' },
+  });
+  const { result, rerender } = renderHook(() => ({
+    followers: useSessionFollowers(task),
+    index: useTaskCreatorIndex(),
+  }));
+  await act(async () => {});
+  expect(result.current.followers).toEqual([]);
+  const cindyKey = taskCreatorFilterKey({ id: 'cindy-default' });
+  expect(matchesTaskCreators(task, [cindyKey], result.current.index)).toBe(false);
+
+  h.remote = [{ ...bot('cindy-default', 'Task host Cindy'), deviceId: 'task-host' }];
+  rerender();
+  expect(result.current.followers).toEqual([]);
+
+  h.remote = [...h.remote, { ...bot('cindy-default', 'Creator Cindy'), deviceId: 'creator-host' }];
+  rerender();
+  expect(result.current.followers).toEqual([
+    expect.objectContaining({ name: 'Creator Cindy', deviceId: 'creator-host', taskRelation: 'created' }),
+  ]);
+  expect(matchesTaskCreators(task, [cindyKey], result.current.index)).toBe(true);
 });

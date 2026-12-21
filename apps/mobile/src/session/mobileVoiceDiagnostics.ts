@@ -1,10 +1,26 @@
 import type { VoiceTimelineEvent } from '@cindy/voice-input-core';
 import { mobileDebugLog, type MobileDebugLevel } from '@/debug/mobileDebugLog';
 
+export type MobileVoiceDiagnosticPort = {
+  portType: string;
+  hasHardwareVoiceCallProcessing?: boolean;
+  isSpatialAudioEnabled?: boolean;
+  channelCount?: number;
+};
+
 export type MobileVoiceDiagnosticFields = Record<
   string,
-  string | number | boolean | undefined | readonly string[]
+  string | number | boolean | undefined | readonly string[] | readonly MobileVoiceDiagnosticPort[]
 >;
+
+export function tryMobileVoiceDiagnostics(record: () => void): boolean {
+  try {
+    record();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function logMobileVoice(
   level: MobileDebugLevel,
@@ -36,6 +52,8 @@ const FAILURE_PATTERNS: Array<[RegExp, string]> = [
   [/^Realtime voice input was interrupted by the system\.$/, 'system_interruption'],
   [/^Failed to resume realtime voice input after interruption:/, 'system_resume_failed'],
   [/^empty_transcript$/, 'empty_transcript'],
+  [/^Refinement deadline exceeded$/, 'refine_deadline_exceeded'],
+  [/^Refinement stopped producing text$/, 'refine_idle_timeout'],
   [/不可优化|次数已用完/, 'refine_quota_exhausted'],
   [/rate.?limit|too many|频繁|\b429\b/i, 'rate_limited'],
   [/timed? ?out|timeout|超时/i, 'timeout'],

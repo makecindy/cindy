@@ -50,8 +50,13 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
   const cwd = resolve(dirname(runner), '..');
   const inventory = { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` };
   const full = selected(cwd, inventory, '--test', '--test-reporter=tap', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
-  const shards = ['1/2', '2/2'].flatMap(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
-  assert.ok(full.length);
+  const groups = ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8'].map(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
+  assert.ok(groups.every(files => files.length > 0));
+  for (const files of groups) {
+    const heavyReviews = files.filter(file => /\/private-review-(cards|run|settlement)\.test\.ts$/.test(file));
+    assert.ok(heavyReviews.length <= 1, heavyReviews.join(', '));
+  }
+  const shards = groups.flat();
   assert.equal(new Set(shards).size, shards.length);
   assert.deepEqual(shards.sort(), full);
 });
@@ -61,17 +66,42 @@ test('Host shards use measured weights and assign new files deterministically', 
   const entry = join(cwd, 'test-regressions.mts');
   copyFileSync(runner, entry);
   writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\nsrc/c.test.ts\t9000\n');
-  for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts']) {
+  for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts', 'e.test.ts', 'f.test.mjs', 'g.test.ts']) {
     writeFileSync(join(cwd, 'src', file), `console.log('FILE src/${file}')`);
   }
   mkdirSync(join(cwd, 'src/node_modules'));
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
-  for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]]) {
+  for (const [shard, files] of [['1/6', ['src/c.test.ts']], ['2/6', ['src/b.test.mjs']], ['3/6', ['src/a.test.mjs', 'src/g.test.ts']], ['4/6', ['src/d.test.ts']], ['5/6', ['src/e.test.ts']], ['6/6', ['src/f.test.mjs']]]) {
     const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap').sort();
     assert.deepEqual(plan(), files);
     assert.deepEqual(plan(), files);
   }
 });
+test('Windows isolates both live termination suites and preserves failures from every batch', t => {
+  const cwd = fixture(t);
+  const windows = join(cwd, 'windows.mjs');
+  writeFileSync(windows, "Object.defineProperty(process, 'platform', { value: 'win32' });");
+  mkdirSync(join(cwd, 'src/assembly'));
+  const suites = ['ordinary', 'agent-termination-executor', 'wave4-worker-lifecycle'];
+  for (const name of suites) {
+    writeFileSync(join(cwd, 'src/assembly', name + '.test.ts'), `
+      console.log('BATCH', '${name}', process.ppid);
+      if (process.env.FAIL_BATCH === '${name}') process.exitCode = 1;
+    `);
+  }
+  for (const failure of ['', ...suites]) {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
+      runner, '--test-shard', '1/1', '--test-reporter=tap'], {
+      cwd, encoding: 'utf8', env: { ...env, FAIL_BATCH: failure },
+    });
+    assert.equal(result.status, failure ? 1 : 0, result.stderr);
+    const batches = [...result.stdout.matchAll(/^# BATCH (\S+) (\d+)$/gm)];
+    assert.equal(batches[0]?.[1], 'ordinary');
+    assert.deepEqual(batches.map(match => match[1]).sort(), [...suites].sort());
+    assert.equal(new Set(batches.map(match => match[2])).size, suites.length);
+  }
+});
+
 test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
   skip: process.platform === 'win32', timeout: 10_000,
 }, async t => {
@@ -104,6 +134,49 @@ test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
       assert.deepEqual(await exited, [null, signal], destination);
       assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
     }
+  }
+});
+test('duration refresh reads CI logs with GitHub CLIs that do and do not know --allow-escape-sequences', {
+  skip: process.platform === 'win32',
+}, t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'host-durations-gh-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const gh = join(cwd, 'gh');
+  writeFileSync(gh, `#!${process.execPath}
+    const args = process.argv.slice(2);
+    const modern = process.env.FAKE_GH_MODERN === '1';
+    const allow = args.includes('--allow-escape-sequences');
+    if (allow && !modern) { process.stderr.write('unknown flag: --allow-escape-sequences\\n'); process.exit(1); }
+    if (args[1] === '--help') {
+      process.stdout.write('Usage: gh api <endpoint> [flags]\\n' + (modern ? '      --allow-escape-sequences   Allow printing terminal escape sequences\\n' : ''));
+      process.exit(0);
+    }
+    const endpoint = args.find(arg => arg.startsWith('repos/'));
+    if (endpoint.endsWith('/runs/7')) process.stdout.write('abc123\\n');
+    else if (endpoint.includes('/runs/7/jobs')) process.stdout.write('11\\tHost regressions (windows-latest, 1/2)\\tsuccess\\n12\\tlint\\tsuccess\\n');
+    else if (modern && !allow) { process.stderr.write('the response contains terminal escape sequences\\n'); process.exit(1); }
+    else process.stdout.write([
+      '2026-12-20T03:00:00.0000000Z \\x1b[36;1mpnpm test\\x1b[0m',
+      '2026-12-20T03:00:01.0000000Z ok 1 - has \\\\# hash # SKIP',
+      '2026-12-20T03:00:01.0000000Z   duration_ms: 1500.5',
+      '2026-12-20T03:00:02.0000000Z     ok 1 - nested',
+      '2026-12-20T03:00:02.0000000Z       duration_ms: 99',
+      '2026-12-20T03:00:02.0000000Z not ok 2 - second',
+      '2026-12-20T03:00:02.0000000Z   duration_ms: 250',
+      '2026-12-20T03:00:03.0000000Z # duration_ms 1800',
+    ].join('\\n'));
+  `, { mode: 0o755 });
+  const script = fileURLToPath(new URL('../../apps/host/scripts/regression-durations.ts', import.meta.url));
+  for (const modern of ['0', '1']) {
+    const out = join(cwd, `ci-${modern}.json`);
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', script, 'ci', '7', out, 'owner/repo'], {
+      cwd, encoding: 'utf8', env: { ...env, FAKE_GH_MODERN: modern, PATH: `${cwd}:${env.PATH}` },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), {
+      run: '7', sha: 'abc123',
+      jobs: [{ os: 'windows', shard: 1, count: 2, tests: [{ name: 'has # hash', ms: 1500.5 }, { name: 'second', ms: 250 }], batchMs: [1800] }],
+    });
   }
 });
 test('slow Host shards annotate CI without failing the test job', t => {

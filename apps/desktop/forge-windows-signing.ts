@@ -7,21 +7,22 @@ const SIGNABLE_PE_EXTENSIONS = new Set(['.exe', '.dll', '.node']);
 
 const EXCLUDED_TOP_LEVEL_RESOURCE_DIRS = new Set([
   WINDOWS_UPDATER_RUNTIME_DIRECTORY.toLowerCase(),
-  'remote-daemon',
+  'cindy-host',
 ]);
 
 const EXCLUDED_BUILD_DIR_NAMES = new Set(['obj', 'obj.target']);
 
-function collectPeFilesInResources(dir: string, out: string[], depth: number): void {
+function collectPeFilesInResources(dir: string, out: string[], relativeDir: string): void {
   if (!fs.existsSync(dir)) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const nameLower = entry.name.toLowerCase();
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (depth === 0 && EXCLUDED_TOP_LEVEL_RESOURCE_DIRS.has(nameLower)) continue;
+      if (!relativeDir && EXCLUDED_TOP_LEVEL_RESOURCE_DIRS.has(nameLower)) continue;
       if (EXCLUDED_BUILD_DIR_NAMES.has(nameLower)) continue;
-      collectPeFilesInResources(full, out, depth + 1);
+      collectPeFilesInResources(full, out, path.posix.join(relativeDir, nameLower));
     } else if (entry.isFile() && SIGNABLE_PE_EXTENSIONS.has(path.extname(nameLower))) {
+      if (relativeDir === 'remote-daemon/release/native' && nameLower === 'node.exe') continue;
       out.push(full);
     }
   }
@@ -50,7 +51,7 @@ export function collectPackagedWindowsPeFiles(
 
   const resourcesDir = path.join(buildPath, 'resources');
   const resourceFiles: string[] = [];
-  collectPeFilesInResources(resourcesDir, resourceFiles, 0);
+  collectPeFilesInResources(resourcesDir, resourceFiles, '');
   resourceFiles.sort();
   for (const filePath of resourceFiles) {
     addUnique(filePath);

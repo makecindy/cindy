@@ -38,6 +38,13 @@ afterEach(() => {
   mock.preset = false;
 });
 
+const CINDY_3D_INTRO_ACTIONS = [
+  'firstRunGuide.cindy3d.next',
+  'firstRunGuide.cindy3d.next',
+  'firstRunGuide.cindy3d.next',
+  'firstRunGuide.cindy3d.start',
+] as const;
+
 async function showModels() {
   Object.assign(window, { electronAPI: {
     localDb: { sessionImport: { scan: async () => ({ candidates: [], sources: [] }) } },
@@ -47,7 +54,9 @@ async function showModels() {
   openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false });
   const view = render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
   await act(async () => {});
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.intro.start' })); });
+  for (const label of CINDY_3D_INTRO_ACTIONS) {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: label })); });
+  }
   return view;
 }
 
@@ -279,13 +288,13 @@ function LocationProbe() {
   return <div data-testid="location-probe">{`${location.pathname}${location.search}`}</div>;
 }
 
-it('shows scrollable recent active tasks default unchecked, opens ready imported task on finish, and deep-links companion rows', async () => {
+it.each(['reply', 'progress-first'])('opens the ready imported task and deep-links companion rows (%s)', async (order) => {
   mock.balance.mockResolvedValue(null);
   let progressListener: ((view: unknown) => void) | undefined;
   let candidatesExhausted = false;
-  const startMock = vi.fn(async (keys: string[]) => ({
+  const completed = (keys: string[]) => ({
     requestId: 'req-1',
-    status: 'completed' as const,
+    status: 'done' as const,
     startedAt: Date.now(),
     finishedAt: Date.now(),
     items: keys.map((key, idx) => ({
@@ -300,7 +309,13 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
       issue: null,
       sessionId: `sess-${idx + 1}`,
     })),
-  }));
+  });
+  const startMock = vi.fn(async (keys: string[]) => {
+    const done = completed(keys);
+    if (order === 'reply') return done;
+    progressListener?.(done);
+    return { ...done, status: 'running', finishedAt: null, items: [] };
+  });
   const candidates = Array.from({ length: 12 }, (_, idx) => ({
     key: `claude:task-${idx + 1}`,
     source: 'claude' as const,
@@ -323,7 +338,11 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
       localDb: {
         sessionImport: {
           scan: async () => ({
-            candidates: candidatesExhausted ? [] : candidates,
+            candidates: candidatesExhausted ? [] : [
+              { ...candidates[0], key: 'claude:offline', title: 'Offline', missingDir: null },
+              { ...candidates[0], key: 'claude:gone', title: 'Gone', missingDir: true },
+              ...candidates,
+            ],
             hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
             sources: [{ id: 'claude', label: 'Claude Code', count: 12 }],
             sourceErrors: [],
@@ -345,7 +364,9 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
   openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false });
   render(<MemoryRouter><FirstRunGuide /><LocationProbe /></MemoryRouter>);
   await act(async () => {});
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.intro.start' })); });
+  for (const label of CINDY_3D_INTRO_ACTIONS) {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: label })); });
+  }
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' })); });
 
   const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
@@ -368,6 +389,9 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
   });
   expect(startMock).toHaveBeenCalledWith(['claude:task-1']);
   expect(progressListener).toBeTypeOf('function');
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
+  act(() => progressListener?.({ ...completed([]), status: 'running', finishedAt: null }));
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
 
   act(() => parkFirstRunGuide());
   candidatesExhausted = true;

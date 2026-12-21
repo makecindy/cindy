@@ -53,6 +53,7 @@ interface ChatMessageActionProps {
   members?: readonly BotGroupMemberView[]; reactionRevision?: string | number;
   onQuote?: () => void;
   onReply?: () => void;
+  onEdit?: () => void;
   replyCountShown?: boolean;
   copyText?: string;
   menuActions?: Parameters<typeof MessageActionBar>[0]['menuActions'];
@@ -109,7 +110,7 @@ function ReactionDetailsPopover({ children, align, label, renderBadges }: {
   const [open, setOpen] = useReactionPopover();
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>{children}</PopoverTrigger>
-    {open && <PopoverContent side="top" align={align === 'right' ? 'start' : 'end'} collisionPadding={12}
+    {open && <PopoverContent {...{ [SHARE_EXCLUDE_ATTR]: '' }} side="top" align={align === 'right' ? 'start' : 'end'} collisionPadding={12}
       aria-label={label} onCloseAutoFocus={preserveNextReactionFocus}
       className="flex max-h-52 w-max max-w-[min(256px,90vw)] flex-wrap gap-1 overflow-y-auto p-2">
       {renderBadges(() => setOpen(false))}
@@ -148,14 +149,16 @@ function ReactionPicker({ controls, onChoose }: { controls: ReturnType<typeof us
   </>;
 }
 
-export function ChatMessageHoverActions({ groupId, shareScope, message, align = 'left', toolbarPlacement = 'side', onQuote, onReply, replyCountShown, copyText, menuActions, controls, pluginUi }: ChatMessageActionProps) {
+export function ChatMessageHoverActions({ groupId, shareScope, message, align = 'left', toolbarPlacement = 'side', onQuote, onReply, onEdit, replyCountShown, copyText, menuActions, controls, pluginUi }: ChatMessageActionProps) {
   const { t } = useTranslation();
   const [picker, setPicker] = useReactionPopover();
   return (
     <BubbleHoverToolbar marker="data-bot-group-message-actions" side={align === 'right' ? 'left' : 'right'} placement={toolbarPlacement} open={picker}>
       <MessageActionBar pluginUi={pluginUi} copyText={copyText ?? message.content} menuActions={menuActions} createdAt={message.createdAt ? new Date(message.createdAt).toISOString() : undefined}
         align={align} messageRole={message.authorKind === 'user' && message.isSelf !== false ? 'user' : 'assistant'}
-        hovered simplifiedBotConversation compact
+        simplifiedBotConversation compact
+        onEdit={onEdit}
+        editInMenu={Boolean(onEdit)}
         onShareAsImage={() => shareSelectionStore.enter(shareScope, message.id)}
         quoteAction={onQuote ? { onClick: onQuote, label: t(key('quoteReply')) } : undefined}
         replyAction={onReply ? { onClick: onReply, count: replyCountShown ? undefined : message.replyCount,

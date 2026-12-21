@@ -3,9 +3,9 @@ export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
 function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknown } {
-  return opts && typeof opts === 'object' && Object.hasOwn(opts, 'expectedTailRecoveryId')
-    ? { expectedTailRecoveryId: (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId }
-    : {};
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return {};
+  const expectedTailRecoveryId = (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId;
+  return expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId };
 }
 
 export interface HostChannelDef {
@@ -114,7 +114,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'notification:clear-session-attention',
     webPath: 'notification.clearSessionAttention',
     hostPath: '/api/notifications/clear-session-attention',
-    body: ([sessionId, intent]) => ({ sessionId, intent }),
+    body: ([sessionId, intent, expectedCompletionToken]) => ({
+      sessionId,
+      intent,
+      ...(typeof expectedCompletionToken === 'string' && expectedCompletionToken
+        ? { expectedCompletionToken }
+        : {}),
+    }),
+  },
+  {
+    desktopChannel: 'notification:mark-session-unread',
+    webPath: 'notification.markSessionUnread',
+    hostPath: '/api/notifications/mark-session-unread',
+    body: ([sessionId]) => ({ sessionId }),
+  },
+  {
+    desktopChannel: 'notification:list-manual-unread',
+    webPath: 'notification.listManualUnread',
+    hostPath: '/api/notifications/list-manual-unread',
+    body: () => null,
   },
   {
     desktopChannel: 'maker:discard-provisional-session',
@@ -717,6 +735,39 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 
   {
+    desktopChannel: 'model-groups:alignment-plan',
+    webPath: 'modelGroups.alignmentPlan',
+    hostPath: '/api/model-groups/alignment-plan',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-apply',
+    webPath: 'modelGroups.alignmentApply',
+    hostPath: '/api/model-groups/alignment-apply',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-undo',
+    webPath: 'modelGroups.alignmentUndo',
+    hostPath: '/api/model-groups/alignment-undo',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+  {
+    desktopChannel: 'model-groups:alignment-pending',
+    webPath: 'modelGroups.alignmentPending',
+    hostPath: '/api/model-groups/alignment-pending',
+    body: ([request]) => request ?? {},
+    trustedRenderer: true,
+    ownerBound: true,
+  },
+
+  {
     desktopChannel: 'plugin-market:list-installed',
     webPath: 'pluginMarket.listInstalled',
     hostPath: '/api/plugins/list',
@@ -827,4 +878,12 @@ export const HOST_MIGRATION_PROGRESS = {
   bind: '/control/startup/migration/bind',
   header: 'x-cindy-migration-binding',
   challenge: 'x-cindy-migration-document',
+} as const;
+
+export const HOST_WORKSPACE_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:bots:workspace-migration:startup-progress',
+  path: '/control/startup/workspace-migration',
+  bind: '/control/startup/workspace-migration/bind',
+  header: 'x-cindy-workspace-migration-binding',
+  challenge: 'x-cindy-workspace-migration-document',
 } as const;

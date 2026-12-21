@@ -138,11 +138,27 @@ it('routes remote reads and the no-op refresh to the owning device only', async 
     expect(markRunRead).not.toHaveBeenCalled();
     expect(invoke.mock.calls).toEqual([
       ['remote-device', 'maker:schedule:mark-run-read', ['remote-run']],
-      ['remote-device', 'maker:schedule:list-sidebar-index-runs', []],
-      ['remote-device', 'maker:schedule:list', [null, { sessionBindings: true }]],
+      ['remote-device', 'maker:schedule:list-sidebar-index-runs', [], { background: false }],
     ]);
     expect(listener).not.toHaveBeenCalled();
   } finally { off(); }
+});
+
+it('passes the foreground retry and binding policy to the mark-read mirror refresh', async () => {
+  stubScheduleApi({});
+  Object.assign(window.electronAPI, { deviceLink: { invoke: vi.fn().mockResolvedValue(undefined) } });
+  vi.mocked(refreshRemoteScheduleMirror).mockClear();
+  vi.mocked(refreshRemoteScheduleMirror).mockResolvedValueOnce({ result: 'ok' });
+
+  await expect(markScheduleRunsReadAndSync(['remote-run'], 'remote-device')).resolves.toEqual({
+    processed: ['remote-run'], failed: [],
+  });
+  expect(refreshRemoteScheduleMirror).toHaveBeenCalledExactlyOnceWith('remote-device', {
+    background: false,
+    includeBindings: false,
+    maxAttempts: 3,
+    maxTimeoutAttempts: 1,
+  });
 });
 
 it.each(['gave-up', 'revoked', 'superseded'] as const)(
@@ -185,6 +201,25 @@ it('maps internal remote schedule refresh results to localized reasons', () => {
   expect(formatScheduleReadSyncError(t, { failed: [], firstError: '[DEVICE_LINK_ACCESS_REVOKED]' })).toBe(
     'ccAgent.layout.markAllReadRefreshReason.revoked',
   );
+  expect(formatScheduleReadSyncError(t, { failed: [], firstError: 'ACCESS_REVOKED' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.revoked',
+  );
+  for (const error of [
+    '[DEVICE_LINK_TIMEOUT] Invoke timed out',
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_OFFLINE] Device offline",
+    '[DEVICE_LINK_NOT_CONNECTED] Not connected',
+    '[DEVICE_LINK_DEVICE_UNRESPONSIVE] Device unresponsive',
+    '[DEVICE_LINK_BUSY] Device busy',
+    'INVOKE_TIMEOUT',
+    'DEVICE_OFFLINE',
+    'LINK_NOT_OPEN',
+    'PEER_RESET',
+    'BACKPRESSURE',
+  ]) {
+    expect(formatScheduleReadSyncError(t, { failed: ['run-1'], firstError: error })).toBe(
+      'ccAgent.layout.markAllReadRefreshReason.gaveUp',
+    );
+  }
   expect(formatScheduleReadSyncError(t, { failed: ['run-1'], firstError: 'db locked' })).toBe('db locked');
 });
 

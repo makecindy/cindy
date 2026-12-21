@@ -174,10 +174,11 @@ export function SessionStatusIcon({
       : null;
   const isOrcaLead = isOrcaLeadSession(session);
   const isArchived = session.status === 'archived';
-  const ownAttentionKind = useSessionAttentionKind(session.id);
+  const ownAttentionKind = useSessionAttentionKind(session.id, session.deviceLinkDeviceId);
   const orcaWorkerAttentionKind = useOrcaLeadWorkerAttentionKind(session.id);
   const attentionKind = mergeOrcaLeadAttentionKind(ownAttentionKind, orcaWorkerAttentionKind);
-  const hasAttentionDot = hasAttentionNotification || orcaWorkerAttentionKind !== undefined;
+  const hasAttentionDot =
+    hasAttentionNotification || ownAttentionKind !== undefined || orcaWorkerAttentionKind !== undefined;
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
   const attentionTone =
     attentionToneOverride ??

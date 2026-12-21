@@ -106,6 +106,12 @@ export function createInteractionBroker(deps) {
       if (binding?.isCurrent()) allowHostPagePermission(binding.session, requestId);
     },
 
+    pendingCount() {
+      let count = 0;
+      for (const entry of pending.values()) if (isCurrent(entry)) count++;
+      return count;
+    },
+
     hasPending(sessionId) {
       for (const { binding } of pending.values()) {
         if (binding.sessionId === sessionId && binding.isCurrent()) return true;
@@ -117,6 +123,23 @@ export function createInteractionBroker(deps) {
       return [...pending.values()].filter(entry => entry.binding.sessionId === sessionId && entry.binding.isCurrent())
         .map(({ request, boundaryRequest, persistId }) => ({ requestId: request.requestId,
           request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } }));
+    },
+    getPending(requestId) {
+      const entry = pending.get(String(requestId ?? ''));
+      if (!entry || !isCurrent(entry)) return undefined;
+      return { sessionId: entry.binding.sessionId, request: entry.request };
+    },
+    findPending(requestId) {
+      const entry = pending.get(String(requestId ?? ''));
+      if (!entry || !isCurrent(entry)) return undefined;
+      const { request } = entry;
+      return {
+        sessionId: entry.binding.sessionId,
+        kind: request.kind,
+        ...(typeof request.toolName === 'string' ? { toolName: request.toolName } : {}),
+        ...(Array.isArray(request.suggestions) ? { suggestions: structuredClone(request.suggestions) } : {}),
+        ...(request.hostOwnedConfirmation === true || Boolean(request.metadata?.hostOwnedConfirmation) ? { hostOwnedConfirmation: true } : {}),
+      };
     },
     takeForChannel(sessionId) {
       const entries = [];

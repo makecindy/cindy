@@ -1,3 +1,4 @@
+import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
@@ -29,6 +30,7 @@ interface BotProfileProjectionPorts {
   readModelChain(config: Record<string, unknown>): Promise<BotModelRoute[]>;
 }
 
+const CANONICAL_PREVIEW_FIRST_PAGE = 4;
 const CANONICAL_PREVIEW_SCAN = 100;
 
 type BotModelOverrideProjection = { model: string; providerId: string | null; effort: string; fastMode: boolean | 'ultrafast' };
@@ -86,9 +88,11 @@ export async function readBotDirectoryChatPreview(
   clearedAt: number | null,
   running: boolean,
   repliesOnly = false,
+  assertCurrent?: () => void,
 ): Promise<{ preview: string | null; createdAt: number | null; role: BotChatRole | null }> {
   if (!canonicalSessionId) return { preview: null, createdAt: null, role: null };
   let offset = 0;
+  let limit = CANONICAL_PREVIEW_FIRST_PAGE;
   for (;;) {
     const rows = await db
       .select({
@@ -112,7 +116,8 @@ export async function readBotDirectoryChatPreview(
         ),
       )
       .orderBy(desc(messages.createdAt))
-      .limit(CANONICAL_PREVIEW_SCAN).offset(offset);
+      .limit(limit).offset(offset);
+    assertCurrent?.();
     for (const row of rows) {
       if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) continue;
       const preview = extractMessagePreview(row.content, row.role);
@@ -124,8 +129,9 @@ export async function readBotDirectoryChatPreview(
         };
       }
     }
-    if (rows.length < CANONICAL_PREVIEW_SCAN) break;
+    if (rows.length < limit) break;
     offset += rows.length;
+    limit = offset < CANONICAL_PREVIEW_SCAN ? CANONICAL_PREVIEW_SCAN - offset : CANONICAL_PREVIEW_SCAN;
   }
   return { preview: null, createdAt: null, role: null };
 }
@@ -246,6 +252,8 @@ export async function readBotProfileProjection(
     profile.attentionAt !== null &&
     failureReason !== null &&
     isBotFailureAttentionWorthy(failureReason);
+  const activeTopics = new Set(links.some(link => link.role === 'thread' && byId.get(link.sessionId)?.status === 'active')
+    ? (await owner.client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId])).map(topic => topic.sessionId) : []);
   owner.assertCurrent();
   return {
     id: profile.id,
@@ -321,7 +329,7 @@ export async function readBotProfileProjection(
     },
     sessions: links.flatMap((link) => {
       const row = byId.get(link.sessionId);
-      if (!row) return [];
+      if (!row || (link.role === 'thread' && row.status === 'active' && !activeTopics.has(row.id))) return [];
       const groupId = link.role === 'group' ? parseBotGroupIdFromRouteKey(link.routeKey) : null;
       const threadRoot = link.role === 'thread' ? parseBotDmThreadRouteKey(link.routeKey) : null;
       return [
@@ -347,6 +355,7 @@ export async function readBotProfileProjection(
           role: link.role,
           ...(groupId ? { groupId } : {}),
           ...(threadRoot ? { threadRoot } : {}),
+          ...(threadRoot && link.archivedAt !== null ? { threadLinkArchived: true } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)
             ? (() => {

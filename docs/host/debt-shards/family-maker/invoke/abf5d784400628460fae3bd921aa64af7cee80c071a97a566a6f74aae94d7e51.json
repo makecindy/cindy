@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:redeem-composer-attachment-drag",
+  "row": "| `maker:redeem-composer-attachment-drag` | invoke | C-两段式（窗口做界面动作，数据调 Host）（与 maker:mcp-apps:v1 同属 registerMcpAppsIpc；发起窗凭 renderer:event.sender.id 兑换进程内 ComposerDragTickets 临时票据并经 rendererAction 与 webContents 推回输入框，数据半段校验会话并写临时缓存与图片媒体库，拒绝跨设备调用。 见 apps/desktop/src/main/mcp-apps/ipc.ts:134-176、210-224、apps/desktop/src/main/mcp-apps/host.ts:1436-1446、apps/desktop/src/main/mcp-apps/composerDrag.ts:11-46、apps/desktop/src/main/mcp-apps/hostUi.ts:80-83。） | — | 0 | `mcp-apps/ipc.ts` |",
+  "retiredDebt": false
+}

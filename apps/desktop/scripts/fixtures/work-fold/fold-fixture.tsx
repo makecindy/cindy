@@ -43,6 +43,18 @@ const generatedImage: ChatMessage[] = [
 ];
 
 function rowsFor(scenario: string): ChatMessage[] {
+  if (scenario === 'automation-repeat') {
+    return ['PR #18522', 'PR #18523', '构建检查与自动化回归测试结果汇总及异常提醒'].flatMap((scheduleName, i) => [
+      say('request-' + i, i * 20, '检查构建日志。', { role: 'user', automationOrigin: { kind: 'scheduler', scheduleName } }),
+      call('check-' + i, i * 20 + 1, 'Bash', { command: 'pnpm build' }),
+      result('check-' + i, i * 20 + 12, 'Done'),
+    ]);
+  }
+  if (scenario === 'automation' || scenario === 'automation-live' || scenario === 'automation-long') {
+    const rows = rowsFor(scenario === 'automation-live' ? 'default' : 'completed');
+    const scheduleName = scenario === 'automation-long' ? 'Daily build verification and failure report' : 'PR #18522';
+    return [{ ...rows[0], automationOrigin: { kind: 'scheduler', scheduleName, scheduleId: 'pr' } }, ...rows.slice(1)];
+  }
   if (scenario === 'generated-image') return generatedImage;
   if (scenario === 'single') return phases.slice(0, 7).filter((row) => row.clientId !== 'note-1');
   if (scenario === 'completed') return [...phases, result('test', 90, 'Tests: 214 passed'), answer];
@@ -60,7 +72,7 @@ function WorkFoldFixture({ scenario }: { scenario: string }) {
         </button>
       ) : null}
       <MessageStream workingDir="/repo" historyLoaded sessionId="work-fold-fixture" messages={rowsFor(scenario)}
-        isSessionStreaming={scenario === 'default' || scenario === 'single' || scenario === 'focus'}
+        isSessionStreaming={scenario === 'automation-live' || scenario === 'default' || scenario === 'single' || scenario === 'focus'}
         focusMessageClientId={focus?.clientId} focusMessageRequestId={focus?.requestId ?? 0}
         onJumpToMessage={locate} contentWidth={720} />
     </div>

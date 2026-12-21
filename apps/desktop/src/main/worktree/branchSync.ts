@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { access, realpath } from 'node:fs/promises';
-import { gitExec, GitExecError, type GitExecOpts, type GitExecResult } from './gitExec';
+import { gitExec, GitExecError, readCommittedGitResult, type GitExecOpts, type GitExecResult } from './gitExec';
 import {
   assertMergeTreeRunsNoProgram,
   assertReadOnlyGitReady,
@@ -413,6 +413,7 @@ async function fetchTrackingRef(
 }
 
 async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult> {
+  const committedStatus = () => readCommittedGitResult(readOnly => readBranchSyncStatus(req, { readOnly }));
   let status = await readBranchSyncStatus(req);
   if (status.blocked && !canRebaseDivergedStatus(req, status)) return { status, updated: 0 };
   const { remote, remoteBranch, remoteRef } = status;
@@ -421,7 +422,7 @@ async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult>
   if (fetched === 'missing-remote') {
     return { status: { ...status, blocked: 'missing-remote' }, updated: 0 };
   }
-  status = await readBranchSyncStatus(req);
+  status = await committedStatus();
   if (status.blocked) {
     if (!canRebaseDivergedStatus(req, status)) return { status, updated: 0 };
     const checkoutPath = status.checkoutPath!;
@@ -441,7 +442,7 @@ async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult>
       if (refreshed.blocked) return { status: refreshed, updated: 0 };
       throw error;
     }
-    return { status: await readBranchSyncStatus(req), updated, syncedMode: 'rebase' };
+    return { status: await committedStatus(), updated, syncedMode: 'rebase' };
   }
   if (status.remoteOnly) {
     const updated = Number(
@@ -490,7 +491,7 @@ async function syncBranchOnce(req: BranchSyncRequest): Promise<BranchSyncResult>
       throw error;
     }
   }
-  return { status: await readBranchSyncStatus(req), updated, syncedMode: 'ff-only' };
+  return { status: await committedStatus(), updated, syncedMode: 'ff-only' };
 }
 
 export type AutoFastForwardResult =

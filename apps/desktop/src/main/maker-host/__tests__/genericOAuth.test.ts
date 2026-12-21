@@ -183,21 +183,25 @@ describe('manual model refresh for saved OAuth providers', () => {
           requests.push(String(url));
           expect(init?.headers).toEqual({ authorization: 'Bearer fake-oauth-access' });
           expect(init?.redirect).toBe('error');
-          if (new URL(String(url)).searchParams.get('output_modalities') === 'speech') {
+          const modality = new URL(String(url)).searchParams.get('output_modalities');
+          if (modality === 'speech') {
             return new Response(JSON.stringify({ data: [{
               id: 'minimax/speech-2.8-turbo', architecture: { output_modalities: ['speech'] },
             }] }));
           }
+          if (modality === 'image') return new Response(JSON.stringify({ data: [{
+            id: 'test-image', architecture: { input_modalities: ['text'], output_modalities: ['image'] },
+          }] }));
           return new Response(JSON.stringify({ data: [{ id: 'new-model', context_length: 123456 }] }));
         });
       const modelsUrl = provider.auth.oauth!.modelsDiscoveryUrl!;
       expect(requests).toEqual(presetId === 'openrouter'
-        ? [modelsUrl, `${modelsUrl}?output_modalities=speech`] : [modelsUrl]);
+        ? [modelsUrl, `${modelsUrl}?output_modalities=speech`, `${modelsUrl}?output_modalities=image`] : [modelsUrl]);
       expect(result).toMatchObject({ ok: true, models: [
         { id: 'new-model', contextWindow: 123456 },
         ...(presetId === 'openrouter' ? [{
           id: 'minimax/speech-2.8-turbo', discoveredMetadata: { mode: 'audio_speech' },
-        }] : []),
+        }, { id: 'test-image', discoveredMetadata: { mode: 'image_generation' } }] : []),
       ] });
       expect(JSON.stringify(result)).not.toContain('fake-oauth-access');
     });
@@ -242,18 +246,53 @@ describe('manual model refresh for saved OAuth providers', () => {
     expect(requests).toBe(0);
   });
 
-  it.each(['before-request', 'during-request', 'during-speech-request'])('discards a refresh after account/config changes %s', async phase => {
+  it.each(['automatic', 'saved'] as const)('rejects the in-flight %s catalog on provider logout', async entry => {
+    const provider = savedProvider();
+    const oauth = provider.auth.oauth!;
+    const base = oauth.modelsDiscoveryUrl!;
+    const speech = base + '?output_modalities=speech';
     seedBlob('scoped-account', { access_token: 'fake-access' });
+    fetchResponder = async (url) => {
+      if (url === speech) {
+        await Promise.resolve();
+        logoutGenericOAuth('scoped-account');
+      }
+      return new Response('{"data":["model"]}');
+    };
+    if (entry === 'automatic') {
+      expect(await discoverGenericOAuthModels('scoped-account', oauth)).toBeNull();
+    } else {
+      const fetcher: typeof fetch = async (url, init) => {
+        fetchCalls.push({ url: String(url), headers: init?.headers as Record<string, string> });
+        return fetchResponder(String(url));
+      };
+      expect(await fetchSavedOAuthProviderModels(provider, 'pi', 'scoped-account', () => true, fetcher))
+        .toEqual({ ok: false, code: 'AUTH_INVALID' });
+    }
+    expect(fetchCalls.map(call => call.url)).toEqual([base, speech]);
+    for (const call of fetchCalls) expect(call.headers).toEqual({ authorization: 'Bearer fake-access' });
+  });
+
+  it.each(['before-request', 'during-request', 'during-speech-request', 'during-image-request'] as const)('discards a refresh after account/config changes %s', async phase => {
+    seedBlob('scoped-account', { access_token: 'fake-access' });
+    const provider = savedProvider();
+    const base = provider.auth.oauth!.modelsDiscoveryUrl!;
+    const urls = [base, base + '?output_modalities=speech', base + '?output_modalities=image'];
+    const count = { 'before-request': 0, 'during-request': 1, 'during-speech-request': 2, 'during-image-request': 3 }[phase];
     let current = phase !== 'before-request';
-    let requests = 0;
-    const result = await fetchSavedOAuthProviderModels(savedProvider(), 'pi', 'scoped-account', () => current,
-      async () => {
-        requests++;
-        if (phase === 'during-request' || requests === 2) current = false;
+    const requests: string[] = [];
+    const result = await fetchSavedOAuthProviderModels(provider, 'pi', 'scoped-account', () => current,
+      async (url, init) => {
+        requests.push(String(url));
+        expect(init?.headers).toEqual({ authorization: 'Bearer fake-access' });
+        if (String(url) === urls[count - 1]) {
+          await Promise.resolve();
+          current = false;
+        }
         return new Response('{"data":["model"]}');
       });
     expect(result).toEqual({ ok: false, code: 'AUTH_INVALID' });
-    expect(requests).toBe(phase === 'before-request' ? 0 : phase === 'during-request' ? 1 : 2);
+    expect(requests).toEqual(urls.slice(0, count));
   });
 });
 
@@ -784,41 +823,42 @@ describe('登录流与凭证落盘失败', () => {
 });
 
 describe('discoverGenericOAuthModels', () => {
-  it.each(['before-request', 'first-page', 'next-page', 'speech-page', 'active'] as const)(
-    'checks login ownership before every catalog request: %s', async (phase) => {
+  it.each([
+    ['before-request', 0], ['first-page', 1], ['next-page', 2], ['speech-page', 3],
+    ['next-speech-page', 4], ['image-page', 5], ['next-image-page', 6], ['active', 6],
+  ] as const)(
+    'checks login ownership before every catalog request: %s', async (phase, count) => {
       seedBlob('router', { access_token: 'fake-login-key' });
       const oauth = providerPresetOAuth('openrouter')!;
       const endpoint = oauth.modelsDiscoveryUrl!;
       let current = phase !== 'before-request';
-      let release!: (value: unknown) => void;
-      const waiting = new Promise<unknown>(resolve => { release = resolve; });
-      const pausedUrl = phase === 'next-page' ? `${endpoint}?cursor=next`
-        : phase === 'speech-page' ? `${endpoint}?output_modalities=speech` : endpoint;
+      const speech = endpoint + '?output_modalities=speech';
+      const image = endpoint + '?output_modalities=image';
+      const urls = [endpoint, endpoint + '?cursor=next', speech, speech + '&cursor=voice', image, image + '&cursor=art'];
+      const waiting = Promise.withResolvers<void>();
+      const pausedUrl = urls[count - 1];
       fetchResponder = (url) => {
-        const payload = url.includes('output_modalities=speech')
-          ? { data: [{ id: 'tts', architecture: { output_modalities: ['speech'] } }] }
-          : { data: ['chat'], ...(url === endpoint ? { next_cursor: 'next' } : {}) };
-        const response = new Response(JSON.stringify(payload));
-        if (url === pausedUrl && current && phase !== 'active') {
-          response.json = () => waiting.then(() => payload);
-        }
+        const modality = new URL(url).searchParams.get('output_modalities');
+        const data = modality ? [{ id: modality === 'speech' ? 'tts' : 'art',
+          architecture: { input_modalities: ['text'], output_modalities: [modality] } }] : ['chat'];
+        const next = new Map([[endpoint, 'next'], [speech, 'voice'], [image, 'art']]).get(url);
+        const response = new Response();
+        response.json = async () => {
+          if (url === pausedUrl && phase !== 'active') await waiting.promise;
+          return { data, next_cursor: next };
+        };
         return response;
       };
       const pending = discoverGenericOAuthModels('router', oauth, undefined, 'claude-code', () => current);
       if (phase !== 'before-request' && phase !== 'active') {
-        await vi.waitFor(() => expect(fetchCalls.at(-1)?.url).toBe(pausedUrl));
+        await vi.waitFor(() => expect(fetchCalls.some(call => call.url === pausedUrl)).toBe(true));
         current = false;
-        release(undefined);
+        waiting.resolve();
       }
       const result = await pending;
-      expect(fetchCalls.map(({ url }) => url)).toEqual(
-        phase === 'before-request' ? [] : [endpoint,
-          ...(['next-page', 'speech-page', 'active'].includes(phase) ? [`${endpoint}?cursor=next`] : []),
-          ...(['speech-page', 'active'].includes(phase) ? [`${endpoint}?output_modalities=speech`] : []),
-        ],
-      );
+      expect(fetchCalls.map(({ url }) => url)).toEqual(urls.slice(0, count));
       for (const request of fetchCalls) expect(request.headers).toEqual({ authorization: 'Bearer fake-login-key' });
-      if (phase === 'active') expect(result?.map(model => model.id)).toEqual(['chat', 'tts']);
+      if (phase === 'active') expect(result?.map(model => model.id)).toEqual(['chat', 'tts', 'art']);
       else expect(result).toBeNull();
     },
   );
@@ -1142,6 +1182,7 @@ describe('explicit provider metadata fields', () => {
           defaultEffort: null,
           supportsFastMode: false,
           supportsImageInput: false,
+          supportsAudioInput: true,
         },
       },
     ]);

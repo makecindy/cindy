@@ -7,19 +7,26 @@ import { COMPANION_HISTORY_CLIENT_PREFIX } from './mirror.js';
 import { parseCompanionCapabilities, type CompanionArrivalNotice, type CompanionCapabilitiesValue } from './capabilities.js';
 import { directRoomSourceId } from './directRoom.js';
 import { isCindyCompanion } from './merge.js';
-import { readAllRoomMessages } from './room.js';
+import { readAllRoomMessages, readRecentRoomMessages } from './room.js';
 import type { BotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import { companionSkillFileFetch, parseCompanionSkillFiles } from './skillFiles.js';
 import type { CompanionBotState, CompanionCloudState } from './state.js';
-import { readCompanionRows, storedValueHash, type CompanionStore } from './store.js';
-import { errorCode, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreResult, type CompanionLog } from './types.js';
+import { readCompanionRowsWithVersions, storedValueHash, type CompanionCloudKeyVersion, type CompanionStore } from './store.js';
+import { errorCode, isOversizedMemoryRestoreError, isTransientAttachmentFailure, type CompanionApi, type CompanionAutomationRestoreResult, type CompanionLog, structuredErrorCode } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_CAPABILITIES_KEY, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_CARRYOVER_KEY,
-  COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_TODO_PREFIX,
-  COMPANION_WORKBENCH_KEY, TOMBSTONE_HASH, isCompanionProfileSnapshot, valueHash,
+  COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX, COMPANION_SESSION_CLEAR_KEY, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX,
+  COMPANION_TODO_PREFIX, COMPANION_WORKBENCH_KEY, TOMBSTONE_HASH, isCompanionProfileSnapshot, parseCompanionSessionClear, valueHash,
 } from './uploader.js';
 
 export interface CompanionLocalProfile { status: string; displayName: string; description: string }
+
+export class CompanionRestoreBlockedError extends Error {
+  override readonly name = 'CompanionRestoreBlockedError';
+  constructor(readonly versions: ReadonlyMap<string, CompanionCloudKeyVersion>) {
+    super('RESTORE_BLOCKED_OVERSIZED_MEMORY');
+  }
+}
 
 export interface CompanionWriteFence {
   assertCurrent: () => void;
@@ -66,9 +73,13 @@ export interface CompanionMaterializeHost {
     options?: { allowMissingModel?: boolean },
   ) => Promise<string | { sessionId: string; missingModel?: boolean }>;
   localMessageTimes: (sessionId: string, fromMs: number) => Promise<Array<{ role: string; createdAt: number; clientId: string; removed?: boolean }>>;
+  sessionClearedAt?: (sessionId: string) => Promise<number | null>;
+  applySessionClearedAt?: (sessionId: string, clearedAtMs: number, fence: CompanionWriteFence) => Promise<boolean>;
+  latestContextRebuildAt?: (sessionId: string) => Promise<number | null>;
   insertHistory: (sessionId: string, row: {
     clientId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
     attachments?: CompanionHistoryAttachment[];
+    expectedClearBoundaryMs?: number | null;
   }, fence: CompanionWriteFence) => Promise<void>;
   rebuildContext: (sessionId: string, fence: CompanionWriteFence) => Promise<'rebuilt' | 'busy'>;
   latestRows: (sessionId: string, limit: number, options?: { excludeClientIdPrefix?: string }) => Promise<CompanionMirrorRow[]>;
@@ -133,7 +144,7 @@ export async function materializeCompanion(input: {
     return value;
   };
   const botId = actor.externalId;
-  const rows = await step(() => readCompanionRows(api, input.store, actor.id));
+  const { rows, versions: snapshotVersions } = await step(() => readCompanionRowsWithVersions(api, input.store, actor.id));
   const prefs = new Map(rows.map(row => [row.key, row]));
   const profileValue = prefs.get(COMPANION_PROFILE_KEY)?.value;
   const profileRowForRepair = prefs.get(COMPANION_PROFILE_KEY);
@@ -180,7 +191,7 @@ export async function materializeCompanion(input: {
   }
   const name = text(profile?.name)?.trim() || actor.name || local?.displayName || '伙伴';
   const fallbackOnTransient = input.resilient === true;
-  const restoredAvatar = actor.avatar ?? (inferredCindy ? BOT_TEMPLATE_PRESET_AVATARS.cindy : null);
+  const restoredAvatar = actor.avatar ?? (isCindyCompanion(botId, profile) ? BOT_TEMPLATE_PRESET_AVATARS.cindy : null);
   if (!local) {
     await step(() => host.createProfile({ id: botId, name, description: text(profile?.description) ?? '',
       identitySource: profile ? (text(profile.soul) ?? '') : (inferredCindy ? CINDY_DEFAULT_IDENTITY : ''),
@@ -200,15 +211,21 @@ export async function materializeCompanion(input: {
   const systemPrompt = text(profile?.systemPrompt);
   if (systemPrompt !== undefined) await step(() => host.writeSystemPrompt(botId, systemPrompt, fence));
 
-  const applied = new Map<string, { hash: string; revision: number }>();
+  const applied = new Map<string, { hash: string; revision: number; clearedAtMs?: number }>();
   const profileRow = prefs.get(COMPANION_PROFILE_KEY);
   if (profileRow && profile) applied.set(COMPANION_PROFILE_KEY, { hash: valueHash(profileRow.value), revision: profileRow.revision });
   const failedKeys = new Set<string>();
+  const permanentBlockedKeys = new Set<string>();
   const skippedAutomationKeys = new Map<string, CompanionAutomationRestoreResult>();
   const apply = async (kind: string, keys: readonly string[], run: () => Promise<void>) => {
     try { await run(); } catch (error) {
       if (errorCode(error) === 'OWNER_CHANGED') throw error;
-      for (const key of keys) failedKeys.add(key);
+      for (const key of keys) {
+        failedKeys.add(key);
+        if (kind === 'memory' && isOversizedMemoryRestoreError(error)) {
+          permanentBlockedKeys.add(key);
+        }
+      }
       log?.warn('Companion content could not be restored', { actorId: actor.id, kind, code: errorCode(error) });
     }
   };
@@ -341,15 +358,48 @@ export async function materializeCompanion(input: {
     });
   }
 
+  const persistRestoredContent = (entry: CompanionBotState, phase: 'checkpoint' | 'restored') => {
+    for (const [key, value] of applied) {
+      if (phase === 'checkpoint' && key === COMPANION_WORKBENCH_KEY && !replaceWorkbench) continue;
+      remember(entry, key, value);
+    }
+    const blocked = new Set(entry.restoreBlockedKeys);
+    for (const key of applied.keys()) blocked.delete(key);
+    for (const key of failedKeys) blocked.add(key);
+    for (const key of skippedAutomationKeys.keys()) blocked.add(key);
+    if (skippedAutomationKeys.size) entry.automationRestoreIssues = Object.fromEntries(skippedAutomationKeys);
+    else delete entry.automationRestoreIssues;
+    if (blocked.size) entry.restoreBlockedKeys = [...blocked]; else delete entry.restoreBlockedKeys;
+    if (notices.length) entry.arrivalNotices = notices; else delete entry.arrivalNotices;
+  };
+
   if (failedKeys.size > 0) {
     if (!input.resilient) {
       state.update(botId, actor.id, entry => {
         for (const [key, value] of applied) remember(entry, key, value);
+        if (permanentBlockedKeys.size > 0) {
+          const blocked = new Set(entry.restoreBlockedKeys);
+          for (const key of applied.keys()) blocked.delete(key);
+          for (const key of permanentBlockedKeys) blocked.add(key);
+          entry.restoreBlockedKeys = [...blocked];
+        }
         if (notices.length) entry.arrivalNotices = notices;
       });
+      if (permanentBlockedKeys.size === failedKeys.size) {
+        const versions = new Map<string, CompanionCloudKeyVersion>();
+        for (const key of permanentBlockedKeys) {
+          versions.set(key, snapshotVersions.get(key) ?? { prefRevision: 0, storeRevision: 0 });
+        }
+        throw new CompanionRestoreBlockedError(versions);
+      }
       throw new Error('RESTORE_INCOMPLETE');
     }
     if (!notices.includes('partial_content')) notices.push('partial_content');
+  }
+
+  if (input.resilient) {
+    fence.assertCurrent();
+    state.update(botId, actor.id, entry => persistRestoredContent(entry, 'checkpoint'));
   }
 
   if (waitingForDefaultModel) {
@@ -362,29 +412,48 @@ export async function materializeCompanion(input: {
   if (typeof ensured === 'object' && ensured.missingModel && !notices.includes('model_setup')) {
     notices.push('model_setup');
   }
+  const clearRow = prefs.get(COMPANION_SESSION_CLEAR_KEY);
+  const cloudClearedAt = clearRow ? parseCompanionSessionClear(clearRow.value) : null;
+  let appliedClear = false;
+  if (cloudClearedAt !== null && host.applySessionClearedAt) {
+    const localClearedAt = host.sessionClearedAt ? await step(() => host.sessionClearedAt!(sessionId)) : null;
+    if (cloudClearedAt > (localClearedAt ?? 0)) {
+      if (cloudClearedAt > Date.now()) throw new Error('COMPANION_STILL_CHANGING');
+      state.update(botId, actor.id, entry => { entry.pendingRebuild = true; }, { required: true });
+      appliedClear = await step(() => host.applySessionClearedAt!(sessionId, cloudClearedAt, fence));
+    }
+    applied.set(COMPANION_SESSION_CLEAR_KEY, { hash: valueHash(clearRow!.value), revision: clearRow!.revision, clearedAtMs: cloudClearedAt });
+  }
   const roomId = await step(() => input.roomId());
-  const inserted = await importCloudHistory({ api, host, sessionId, botActorId: actor.id, roomId, fence,
-    ...(input.download ? { download: input.download } : {}), ...(log ? { log } : {}) });
+  const imported = await importCloudHistoryDetailed({
+    api,
+    host,
+    sessionId,
+    botActorId: actor.id,
+    roomId,
+    fence,
+    mode: 'hot-window',
+    historyState: { state, botId },
+    ...(cloudClearedAt !== null ? { minClearedAtMs: cloudClearedAt } : {}),
+    ...(input.download ? { download: input.download } : {}),
+    ...(log ? { log } : {}),
+  });
+  const inserted = imported.inserted;
   const [latest] = await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
   const cursor: CompanionMirrorCursor = latest ? { createdAt: latest.createdAt, id: latest.id } : { createdAt: 0, id: '' };
   const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId
     && (known.mirror.createdAt > cursor.createdAt || (known.mirror.createdAt === cursor.createdAt && known.mirror.id >= cursor.id));
-  const needsRebuild = inserted > 0 || known?.pendingRebuild === true;
+  const needsRebuild = appliedClear || inserted > 0 || state.bot(botId)?.pendingRebuild === true;
   fence.assertCurrent();
   state.update(botId, actor.id, entry => {
     entry.prefsSeeded = false;
     entry.storeSeeded = false;
-    for (const [key, value] of applied) remember(entry, key, value);
-    const blocked = new Set(entry.restoreBlockedKeys);
-    for (const key of applied.keys()) blocked.delete(key);
-    for (const key of failedKeys) blocked.add(key);
-    for (const key of skippedAutomationKeys.keys()) blocked.add(key);
-    if (skippedAutomationKeys.size) entry.automationRestoreIssues = Object.fromEntries(skippedAutomationKeys);
-    else delete entry.automationRestoreIssues;
-    if (blocked.size) entry.restoreBlockedKeys = [...blocked]; else delete entry.restoreBlockedKeys;
+    persistRestoredContent(entry, 'restored');
     if (!keepCursor) entry.mirror = { sessionId, ...cursor };
     if (needsRebuild) entry.pendingRebuild = true;
-    if (notices.length) entry.arrivalNotices = notices; else delete entry.arrivalNotices;
+    if (!imported.hasMoreOlder || (cloudClearedAt !== null && entry.localPrunedBefore !== undefined && entry.localPrunedBefore <= cloudClearedAt)) {
+      delete entry.localPrunedBefore;
+    }
   });
   const rebuild = needsRebuild ? await rebuildPending({ state, host, botId, actorId: actor.id, sessionId, fence }) : 'skipped';
   if (rebuild === 'busy') throw new Error('CONTEXT_REBUILD_PENDING');
@@ -397,27 +466,156 @@ export async function materializeCompanion(input: {
   return { created: !local, inserted, rebuild, notices, ...(backup !== undefined ? { backup } : {}) };
 }
 
-export async function importCloudHistory(input: {
+export const CLOUD_HISTORY_HOT_WINDOW_MESSAGES = 300;
+export const CLOUD_HISTORY_HOT_WINDOW_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const CLOUD_HISTORY_HOT_WINDOW_MAX_PAGES = 10;
+export const CLOUD_HISTORY_INCREMENTAL_MESSAGES = 200;
+export const CLOUD_HISTORY_INCREMENTAL_MAX_PAGES = 5;
+export const CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS = 10 * 60_000;
+
+export type CloudHistoryImportMode = 'hot-window' | 'incremental' | 'full';
+
+export interface CloudHistoryImportInput {
   api: CompanionApi;
-  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory'>;
+  host: Pick<CompanionMaterializeHost, 'localMessageTimes' | 'insertHistory' | 'sessionClearedAt'>;
   sessionId: string;
   botActorId: string;
   roomId: string;
   fence?: CompanionWriteFence;
   download?: CompanionRoomDownload;
   log?: CompanionLog;
-}): Promise<number> {
-  const fence = input.fence ?? noFence;
-  const messages = await readAllRoomMessages(input.api, input.roomId, input.botActorId, { complete: true });
-  if (!messages.length) return 0;
-  const local = await input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt);
-  const known = new Set(local.flatMap(row => (row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
-    ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) : directRoomSourceId(row.clientId)) ?? []));
-  const present = new Set(local.flatMap(row => row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX) ? []
-    : row.removed ? [`user:${row.createdAt}`, `assistant:${row.createdAt}`] : [`${row.role}:${row.createdAt}`]));
-  let inserted = 0;
+  historyState?: { state: CompanionCloudState; botId: string };
+  mode?: CloudHistoryImportMode;
+  maxMessages?: number;
+  maxAgeMs?: number;
+  maxPages?: number;
+  sinceCreatedAt?: number;
+  minClearedAtMs?: number | null;
+  now?: number;
+}
+
+export interface CloudHistoryImportOutcome {
+  inserted: number;
+  hasMoreOlder: boolean;
+  maxInsertedCreatedAt: number | null;
+}
+
+function historyRoomId(clientId: string): string | null {
+  return clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
+    ? clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) || null
+    : directRoomSourceId(clientId);
+}
+
+export function removedCloudHistoryIds(
+  localRows: Awaited<ReturnType<CompanionMaterializeHost['localMessageTimes']>>,
+  messages: ReadonlyArray<{ id: string; createdAt: number; role: 'user' | 'assistant' }>,
+  incompleteTimes: ReadonlySet<number>,
+): Set<string> {
+  const removedIds = new Set<string>();
+  const legacyRows = localRows.filter(row => {
+    if (!row.removed) return false;
+    const id = historyRoomId(row.clientId);
+    if (id) removedIds.add(id);
+    return !id && !incompleteTimes.has(row.createdAt);
+  });
+  if (legacyRows.length === 0) return removedIds;
+
+  const byTime = new Map<number, typeof messages[number][]>();
   for (const message of messages) {
-    if (known.has(message.id) || present.has(`${message.role}:${message.createdAt}`)) continue;
+    const atTime = byTime.get(message.createdAt);
+    if (atTime) atTime.push(message);
+    else byTime.set(message.createdAt, [message]);
+  }
+
+  for (const row of legacyRows) {
+    const matches = byTime.get(row.createdAt)?.filter(message =>
+      row.role === 'message_tombstone' || row.role === message.role,
+    );
+    if (matches?.length === 1) removedIds.add(matches[0]!.id);
+  }
+  return removedIds;
+}
+
+export async function importCloudHistoryDetailed(input: CloudHistoryImportInput): Promise<CloudHistoryImportOutcome> {
+  const fence = input.fence ?? noFence;
+  const mode = input.mode ?? 'hot-window';
+  let messages;
+  let hasMoreOlder = false;
+  let gapBefore: number | undefined;
+  if (mode === 'full') {
+    messages = await readAllRoomMessages(input.api, input.roomId, input.botActorId, { complete: true });
+  } else if (mode === 'incremental') {
+    const recent = await readRecentRoomMessages(input.api, input.roomId, input.botActorId, {
+      maxMessages: input.maxMessages ?? CLOUD_HISTORY_INCREMENTAL_MESSAGES,
+      maxPages: input.maxPages ?? CLOUD_HISTORY_INCREMENTAL_MAX_PAGES,
+      ...(input.sinceCreatedAt !== undefined ? { sinceCreatedAt: input.sinceCreatedAt } : {}),
+    });
+    messages = recent.messages;
+    hasMoreOlder = recent.hasMoreOlder;
+    if (recent.truncated) gapBefore = messages[0]?.createdAt ?? input.sinceCreatedAt ?? 0;
+  } else {
+    const now = input.now ?? Date.now();
+    const minCreatedAt = now - (input.maxAgeMs ?? CLOUD_HISTORY_HOT_WINDOW_AGE_MS);
+    const recent = await readRecentRoomMessages(input.api, input.roomId, input.botActorId, {
+      maxMessages: input.maxMessages ?? CLOUD_HISTORY_HOT_WINDOW_MESSAGES,
+      minCreatedAt,
+      maxPages: input.maxPages ?? CLOUD_HISTORY_HOT_WINDOW_MAX_PAGES,
+    });
+    messages = recent.messages;
+    hasMoreOlder = recent.hasMoreOlder;
+    if (recent.truncated) gapBefore = messages[0]?.createdAt ?? minCreatedAt;
+  }
+  const readClearBoundary = () => input.host.sessionClearedAt?.(input.sessionId) ?? Promise.resolve(null);
+  const clearFloor = typeof input.minClearedAtMs === 'number' && Number.isSafeInteger(input.minClearedAtMs) && input.minClearedAtMs > 0
+    ? input.minClearedAtMs : null;
+  const mergeClearBoundary = (dbBoundary: number | null): number | null => {
+    if (dbBoundary === null) return clearFloor;
+    return clearFloor === null ? dbBoundary : Math.max(dbBoundary, clearFloor);
+  };
+  if (!messages.length) {
+    const initialClearBoundary = await readClearBoundary();
+    fence.assertCurrent();
+    const effectiveClear = mergeClearBoundary(initialClearBoundary);
+    if (effectiveClear !== null && gapBefore !== undefined && gapBefore <= effectiveClear) {
+      hasMoreOlder = false;
+      gapBefore = undefined;
+    }
+    if (gapBefore !== undefined && input.historyState) {
+      const { state, botId } = input.historyState;
+      const boundary = gapBefore;
+      state.update(botId, input.botActorId, entry => {
+        entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
+      }, { required: true });
+    }
+    return { inserted: 0, hasMoreOlder, maxInsertedCreatedAt: null };
+  }
+  const [local, initialClearBoundary] = await Promise.all([
+    input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt),
+    readClearBoundary(),
+  ]);
+  fence.assertCurrent();
+  let dbClearedAt = initialClearBoundary;
+  let clearedAt = mergeClearBoundary(dbClearedAt);
+  if (clearedAt !== null && messages[0]!.createdAt <= clearedAt) {
+    hasMoreOlder = false;
+    if (gapBefore !== undefined && gapBefore <= clearedAt) gapBefore = undefined;
+  }
+  if (gapBefore !== undefined && input.historyState) {
+    const { state, botId } = input.historyState;
+    const boundary = gapBefore;
+    state.update(botId, input.botActorId, entry => {
+      entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
+    }, { required: true });
+  }
+  const isCleared = (createdAt: number) => clearedAt !== null && createdAt <= clearedAt;
+  const known = new Set(local.flatMap(row => historyRoomId(row.clientId) ?? []));
+  const present = new Set(local.flatMap(row => row.removed || historyRoomId(row.clientId) ? [] : [`${row.role}:${row.createdAt}`]));
+  const removed = removedCloudHistoryIds(local, messages, new Set(hasMoreOlder ? [messages[0]!.createdAt] : []));
+  let inserted = 0;
+  let maxInsertedCreatedAt: number | null = null;
+  for (const message of messages) {
+    if (isCleared(message.createdAt) || removed.has(message.id)
+      || known.has(message.id) || present.has(`${message.role}:${message.createdAt}`)) continue;
     fence.assertCurrent();
     const attachments: CompanionHistoryAttachment[] = [];
     const missing: string[] = [];
@@ -432,13 +630,45 @@ export async function importCloudHistory(input: {
       }
       fence.assertCurrent();
     }
+    if (message.attachments?.length && input.host.sessionClearedAt) {
+      dbClearedAt = await readClearBoundary();
+      clearedAt = mergeClearBoundary(dbClearedAt);
+      fence.assertCurrent();
+      if (isCleared(message.createdAt)) continue;
+    }
     const text = [message.text, ...missing.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
-    await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
-      role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}) }, fence);
+    let skipCleared = false;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await input.host.insertHistory(input.sessionId, { clientId: `${COMPANION_HISTORY_CLIENT_PREFIX}${message.id}`,
+          role: message.role, text, createdAt: message.createdAt, ...(attachments.length ? { attachments } : {}),
+          ...(input.host.sessionClearedAt ? { expectedClearBoundaryMs: dbClearedAt } : {}) }, fence);
+        break;
+      } catch (error) {
+        if (structuredErrorCode(error) !== 'REMOTE_OPTIMISTIC_INPUT_CLEARED') throw error;
+        const previousClearedAt = dbClearedAt;
+        dbClearedAt = await readClearBoundary();
+        clearedAt = mergeClearBoundary(dbClearedAt);
+        fence.assertCurrent();
+        if (isCleared(message.createdAt)) {
+          skipCleared = true;
+          break;
+        }
+        if (attempt >= 2 || dbClearedAt === previousClearedAt) throw error;
+      }
+    }
+    if (skipCleared) continue;
     inserted += 1;
+    maxInsertedCreatedAt = maxInsertedCreatedAt === null
+      ? message.createdAt
+      : Math.max(maxInsertedCreatedAt, message.createdAt);
   }
   fence.assertCurrent();
-  return inserted;
+  return { inserted, hasMoreOlder, maxInsertedCreatedAt };
+}
+
+export async function importCloudHistory(input: CloudHistoryImportInput): Promise<number> {
+  return (await importCloudHistoryDetailed(input)).inserted;
 }
 
 export async function rebuildPending(input: {

@@ -1,8 +1,7 @@
 import { diffWordsWithSpace } from 'diff';
 
-import type { Hunk } from '@/lib/gitReview.types';
+import type { DiffLine, Hunk } from '@/lib/gitReview.types';
 import { HIGHLIGHT_MAX_LINE_LENGTH, highlightLineKey, LruCache } from './highlight';
-import { buildPairedChangedLinesForHunk } from './diffRows';
 
 export type InlineDiffSide = 'add' | 'delete';
 
@@ -117,37 +116,69 @@ export function mergeInlineDiffRanges(
   return merged;
 }
 
+interface InlineDiffCandidate {
+  hunkIndex: number;
+  deleteLine: DiffLine;
+  addLine: DiffLine;
+}
+
+function planInlineDiff(hunks: readonly Hunk[]): InlineDiffCandidate[] | null {
+  const pairs: InlineDiffCandidate[] = [];
+  let totalChars = 0;
+  for (const { index, lines } of hunks) {
+    let start = 0;
+    while (start < lines.length) {
+      if (lines[start].type === 'context') {
+        start += 1;
+        continue;
+      }
+      let deleteIndex = start;
+      let addIndex = start;
+      while (true) {
+        while (lines[deleteIndex]?.type === 'add') deleteIndex += 1;
+        const deleteLine = lines[deleteIndex];
+        if (!deleteLine || deleteLine.type === 'context') {
+          start = deleteIndex + 1;
+          break;
+        }
+        while (lines[addIndex]?.type === 'delete') addIndex += 1;
+        const addLine = lines[addIndex];
+        if (!addLine || addLine.type === 'context') {
+          start = addIndex + 1;
+          break;
+        }
+        totalChars += deleteLine.content.length + addLine.content.length;
+        if (pairs.length >= INLINE_DIFF_MAX_PAIR_COUNT || totalChars > INLINE_DIFF_MAX_TOTAL_CHARS) {
+          return null;
+        }
+        pairs.push({ hunkIndex: index, deleteLine, addLine });
+        deleteIndex += 1;
+        addIndex += 1;
+      }
+    }
+  }
+  return pairs;
+}
+
 export function collectInlineDiffRanges(hunks: readonly Hunk[]): Map<string, InlineDiffRange[]> {
   const out = new Map<string, InlineDiffRange[]>();
-  if (shouldSkipInlineDiffCollection(hunks)) return out;
-  for (const hunk of hunks) {
-    for (const pair of buildPairedChangedLinesForHunk(hunk)) {
-      if (!pair.deleteLine || !pair.addLine) continue;
-      const inlineDiff = computeInlineDiffRanges(pair.deleteLine.content, pair.addLine.content);
-      if (!inlineDiff) continue;
-      if (inlineDiff.deleteRanges.length > 0) {
-        out.set(highlightLineKey(hunk.index, pair.deleteLine.index), inlineDiff.deleteRanges);
-      }
-      if (inlineDiff.addRanges.length > 0) {
-        out.set(highlightLineKey(hunk.index, pair.addLine.index), inlineDiff.addRanges);
-      }
+  const pairs = planInlineDiff(hunks);
+  if (!pairs) return out;
+  for (const { hunkIndex, deleteLine, addLine } of pairs) {
+    const inlineDiff = computeInlineDiffRanges(deleteLine.content, addLine.content);
+    if (!inlineDiff) continue;
+    if (inlineDiff.deleteRanges.length > 0) {
+      out.set(highlightLineKey(hunkIndex, deleteLine.index), inlineDiff.deleteRanges);
+    }
+    if (inlineDiff.addRanges.length > 0) {
+      out.set(highlightLineKey(hunkIndex, addLine.index), inlineDiff.addRanges);
     }
   }
   return out;
 }
 
 export function shouldSkipInlineDiffCollection(hunks: readonly Hunk[]): boolean {
-  let pairCount = 0;
-  let totalChars = 0;
-  for (const hunk of hunks) {
-    for (const pair of buildPairedChangedLinesForHunk(hunk)) {
-      if (!pair.deleteLine || !pair.addLine) continue;
-      pairCount += 1;
-      totalChars += pair.deleteLine.content.length + pair.addLine.content.length;
-      if (pairCount > INLINE_DIFF_MAX_PAIR_COUNT || totalChars > INLINE_DIFF_MAX_TOTAL_CHARS) return true;
-    }
-  }
-  return false;
+  return planInlineDiff(hunks) === null;
 }
 
 export function renderInlineDiffHtml({
