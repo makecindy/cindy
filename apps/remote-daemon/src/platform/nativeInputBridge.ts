@@ -90,6 +90,7 @@ export class NativeInputBridge {
   private activeDisplay: NativeInputDisplayBounds | null = null;
   private readonly displays = new Map<string, NativeInputDisplayBounds>();
   private readonly leaseDisplays = new Map<string, string>();
+  private starting: Promise<void> | null = null;
   private childReady: Promise<void> | null = null;
   private childStarted = false;
   private generation = 0;
@@ -192,6 +193,13 @@ export class NativeInputBridge {
   }
 
   async start(displayId: string, onFailure?: () => void, lease?: string): Promise<void> {
+    if (!this.resolveServeArgs && this.starting) {
+      const pendingStart = this.starting;
+      try {
+        await pendingStart;
+      } catch {
+      }
+    }
     if (!this.resolveServeArgs && this.child && this.child.exitCode === null && this.child.signalCode === null) {
       const display = await this.resolveDisplay(displayId);
       if (!display || display.id !== displayId || !Number.isFinite(display.x) || !Number.isFinite(display.y) ||
@@ -206,137 +214,146 @@ export class NativeInputBridge {
         return;
       }
     }
-    this.stop();
-    const generation = this.generation;
-    await this.stopping;
-    if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-    const bin = this.getBinaryPath();
-    if (!bin) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
-
-    const display = await this.resolveDisplay(displayId);
-    if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-    if (!display || display.id !== displayId || !Number.isFinite(display.x) || !Number.isFinite(display.y) ||
-        !Number.isFinite(display.width) || display.width < 1 || !Number.isFinite(display.height) || display.height < 1) {
-      throw new Error('DESKTOP_INPUT_UNAVAILABLE');
-    }
-    this.activeDisplay = display;
-    this.displays.set(displayId, display);
-    if (lease) this.leaseDisplays.set(lease, displayId);
-    const spawnArgs = this.resolveServeArgs ? this.resolveServeArgs(display) : this.serveArgs;
-    if (!spawnArgs) {
-      this.activeDisplay = null;
-      this.displays.delete(displayId);
-      if (lease) this.leaseDisplays.delete(lease);
-      throw new Error('DESKTOP_INPUT_UNAVAILABLE');
-    }
-    const checkClicks = !spawnArgs.length && this.editableClick.supports(bin);
-    const reportDesktop = this.platform === 'win32' && checkClicks;
-    const child = spawn(bin, reportDesktop ? ['--editable-input'] : spawnArgs, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: this.env,
-      windowsHide: true,
-    });
-    this.child = child;
-    this.childStarted = false;
-    let started = false;
-    const fail = () => {
-      if (this.generation !== generation || this.child !== child) return;
+    const runStart = async (): Promise<void> => {
       this.stop();
-      if (started) onFailure?.();
-    };
-    let buf = '';
-    let seenReady = false;
-    let settleStart: ((err?: Error) => void) | null = null;
-    const ready = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')),
-        this.startTimeoutMs,
-      );
-      timer.unref?.();
-      const finish = (err?: Error) => {
-        if (!settleStart) return;
-        settleStart = null;
-        clearTimeout(timer);
-        if (this.cancelStart === finish) this.cancelStart = null;
-        if (err) reject(err);
-        else resolve();
-      };
-      settleStart = finish;
-      this.cancelStart = finish;
-    });
-    this.childReady = ready;
-    const handleFailure = () => {
-      if (settleStart) settleStart(new Error('DESKTOP_INPUT_UNAVAILABLE'));
-      else fail();
-    };
-    child.stdin.on('error', handleFailure);
+      const generation = this.generation;
+      await this.stopping;
+      if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      const bin = this.getBinaryPath();
+      if (!bin) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
 
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      if (this.generation !== generation || this.child !== child) return;
-      buf += chunk;
-      let nl: number;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!seenReady) {
-          seenReady = true;
-          if (line === 'ready') {
-            settleStart?.();
+      const display = await this.resolveDisplay(displayId);
+      if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (!display || display.id !== displayId || !Number.isFinite(display.x) || !Number.isFinite(display.y) ||
+          !Number.isFinite(display.width) || display.width < 1 || !Number.isFinite(display.height) || display.height < 1) {
+        throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+      }
+      this.activeDisplay = display;
+      this.displays.set(displayId, display);
+      if (lease) this.leaseDisplays.set(lease, displayId);
+      const spawnArgs = this.resolveServeArgs ? this.resolveServeArgs(display) : this.serveArgs;
+      if (!spawnArgs) {
+        this.activeDisplay = null;
+        this.displays.delete(displayId);
+        if (lease) this.leaseDisplays.delete(lease);
+        throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+      }
+      const checkClicks = !spawnArgs.length && this.editableClick.supports(bin);
+      const reportDesktop = this.platform === 'win32' && checkClicks;
+      const child = spawn(bin, reportDesktop ? ['--editable-input'] : spawnArgs, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: this.env,
+        windowsHide: true,
+      });
+      this.child = child;
+      this.childStarted = false;
+      let started = false;
+      const fail = () => {
+        if (this.generation !== generation || this.child !== child) return;
+        this.stop();
+        if (started) onFailure?.();
+      };
+      let buf = '';
+      let seenReady = false;
+      let settleStart: ((err?: Error) => void) | null = null;
+      const ready = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')),
+          this.startTimeoutMs,
+        );
+        timer.unref?.();
+        const finish = (err?: Error) => {
+          if (!settleStart) return;
+          settleStart = null;
+          clearTimeout(timer);
+          if (this.cancelStart === finish) this.cancelStart = null;
+          if (err) reject(err);
+          else resolve();
+        };
+        settleStart = finish;
+        this.cancelStart = finish;
+      });
+      this.childReady = ready;
+      const handleFailure = () => {
+        if (settleStart) settleStart(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+        else fail();
+      };
+      child.stdin.on('error', handleFailure);
+
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        if (this.generation !== generation || this.child !== child) return;
+        buf += chunk;
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!seenReady) {
+            seenReady = true;
+            if (line === 'ready') {
+              settleStart?.();
+              continue;
+            }
+            const permissionError = new Error(
+              this.platform === 'win32'
+                ? 'DESKTOP_INPUT_UNAVAILABLE'
+                : 'DESKTOP_ACCESSIBILITY_REQUIRED',
+            );
+            if (settleStart) settleStart(permissionError);
+            else fail();
+            return;
+          }
+          const ack = this.acknowledge;
+          const normalDesktop = reportDesktop && line === 'ok normal-desktop';
+          if (line === 'ok' || normalDesktop) {
+            if (ack) {
+              this.acknowledge = null;
+              ack(undefined, normalDesktop || (this.platform === 'darwin' && checkClicks));
+            }
             continue;
           }
-          const permissionError = new Error(
-            this.platform === 'win32'
-              ? 'DESKTOP_INPUT_UNAVAILABLE'
-              : 'DESKTOP_ACCESSIBILITY_REQUIRED',
-          );
-          if (settleStart) settleStart(permissionError);
-          else fail();
-          return;
-        }
-        const ack = this.acknowledge;
-        const normalDesktop = reportDesktop && line === 'ok normal-desktop';
-        if (line === 'ok' || normalDesktop) {
           if (ack) {
             this.acknowledge = null;
-            ack(undefined, normalDesktop || (this.platform === 'darwin' && checkClicks));
+            ack(new Error('DESKTOP_INPUT_UNAVAILABLE'));
           }
-          continue;
+          fail();
+          return;
         }
-        if (ack) {
-          this.acknowledge = null;
-          ack(new Error('DESKTOP_INPUT_UNAVAILABLE'));
-        }
-        fail();
-        return;
-      }
-    });
-    child.stderr.resume();
-    child.on('error', handleFailure);
-    child.on('exit', handleFailure);
+      });
+      child.stderr.resume();
+      child.on('error', handleFailure);
+      child.on('exit', handleFailure);
 
+      try {
+        await ready;
+        if (this.generation !== generation || this.child !== child) {
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        }
+      } catch (error) {
+        if (this.generation !== generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+        this.stop();
+        throw error;
+      } finally {
+        if (this.childReady === ready) this.childReady = null;
+      }
+
+      started = true;
+      this.childStarted = true;
+      this.failActive = fail;
+      this.heartbeatTimer = setInterval(() => {
+        if (this.generation !== generation || this.child !== child) return;
+        if (this.queuedBytes > 0) return;
+        void this.inject([]);
+      }, INPUT_HEARTBEAT_MS);
+      this.heartbeatTimer.unref?.();
+    };
+    const startPromise = runStart();
+    this.starting = startPromise;
     try {
-      await ready;
-      if (this.generation !== generation || this.child !== child) {
-        throw new Error('DESKTOP_LEASE_EXPIRED');
-      }
-    } catch (error) {
-      if (this.generation !== generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-      this.stop();
-      throw error;
+      await startPromise;
     } finally {
-      if (this.childReady === ready) this.childReady = null;
+      if (this.starting === startPromise) this.starting = null;
     }
-
-    started = true;
-    this.childStarted = true;
-    this.failActive = fail;
-    this.heartbeatTimer = setInterval(() => {
-      if (this.generation !== generation || this.child !== child) return;
-      if (this.queuedBytes > 0) return;
-      void this.inject([]);
-    }, INPUT_HEARTBEAT_MS);
-    this.heartbeatTimer.unref?.();
   }
 
   async switchDisplay(displayId: string, lease?: string): Promise<boolean> {
@@ -368,7 +385,7 @@ export class NativeInputBridge {
 
   inject(events: DesktopInput[], displayId?: string): Promise<boolean> {
     const child = this.child;
-    const display = (displayId ? this.displays.get(displayId) : undefined) ?? this.activeDisplay;
+    const display = displayId ? this.displays.get(displayId) : this.activeDisplay;
     if (!child || child.stdin.destroyed || !display) return Promise.resolve(false);
 
     const spanX = display.width - 1;
@@ -471,7 +488,7 @@ export class NativeInputBridge {
   }
 
   stop(lease?: string, displayId?: string): void {
-    if (lease && this.leaseDisplays.has(lease)) {
+    if (lease !== undefined) {
       const releasedDisplay = this.leaseDisplays.get(lease);
       this.leaseDisplays.delete(lease);
       if (this.leaseDisplays.size > 0) {
@@ -490,6 +507,7 @@ export class NativeInputBridge {
     this.activeDisplay = null;
     this.displays.clear();
     this.leaseDisplays.clear();
+    this.starting = null;
     this.childReady = null;
     this.childStarted = false;
     this.queuedBytes = 0;

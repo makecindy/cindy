@@ -96,7 +96,7 @@ const ROUTE_LABELS = {
   relay: 'remoteDesktop.viewer.routeRelay',
 } as const satisfies Record<RemoteDesktopConnectionRoute, string>;
 
-type ViewerSelectSlot = 'toolbarDisplay' | 'panelDisplay' | 'panelResolution' | 'panelIdleLock';
+type ViewerSelectSlot = 'panelDisplay' | 'panelResolution' | 'panelIdleLock';
 
 export function RemoteDesktopViewerWindow() {
   const { t } = useTranslation();
@@ -135,9 +135,15 @@ export function RemoteDesktopViewerWindow() {
     y: number;
   } | null>(null);
   const suppressTabClickRef = useRef<string | null>(null);
+  const suppressTabClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeDragCancelRef = useRef<(() => void) | null>(null);
+  const visibleTabDisplaysRef = useRef<Array<{ id: string; label: string }>>([]);
+  const closeGenerationRef = useRef<number | null>(null);
+  const selectDisplayRef = useRef<(value: string) => void>(() => {});
   const generation = useRef(-1);
   const latestState = useRef<ViewerSnapshot | null>(null);
   const activePanel = useRef(settings);
+  closeGenerationRef.current = closeGeneration;
   const safetyNotice = state?.safety.notice;
   const clipboardNotice = safetyNotice?.startsWith('clipboardSync') ? safetyNotice : null;
   const clipboardNoticeVersion = state?.safety.clipboardNoticeVersion;
@@ -188,6 +194,7 @@ export function RemoteDesktopViewerWindow() {
     }
   };
   const requestClose = useCallback(() => {
+    activeDragCancelRef.current?.();
     controller.current?.releaseInput();
     setSettings(null);
     setTabContextMenu(null);
@@ -229,6 +236,7 @@ export function RemoteDesktopViewerWindow() {
     });
     const off = api.onActive((value) => {
       if (value.generation !== generation.current || !value.active) {
+        activeDragCancelRef.current?.();
         setCloseGeneration(null);
         setSettings(null);
         setTabContextMenu(null);
@@ -247,6 +255,7 @@ export function RemoteDesktopViewerWindow() {
     });
     const hidden = api.onHidden?.((value) => controller.current?.setHidden(value));
     const blur = () => {
+      activeDragCancelRef.current?.();
       controller.current?.releaseInput();
       void api.inputFocus(generation.current, false).catch(() => {});
     };
@@ -273,6 +282,11 @@ export function RemoteDesktopViewerWindow() {
       .then(() => api.presentationReady())
       .catch(() => {});
     return () => {
+      activeDragCancelRef.current?.();
+      if (suppressTabClickTimerRef.current !== null) {
+        clearTimeout(suppressTabClickTimerRef.current);
+        suppressTabClickTimerRef.current = null;
+      }
       off();
       locale();
       closeRequested();
@@ -337,6 +351,8 @@ export function RemoteDesktopViewerWindow() {
     setSettings(null);
     controller.current?.selectDisplay(value);
   };
+  visibleTabDisplaysRef.current = visibleTabDisplays;
+  selectDisplayRef.current = selectDisplay;
   const openDisplayWindow = (
     displayId: string,
     position?: { screenX: number; screenY: number },
@@ -380,6 +396,11 @@ export function RemoteDesktopViewerWindow() {
     displayId: string,
     label: string,
   ) => {
+    if (suppressTabClickTimerRef.current !== null) {
+      clearTimeout(suppressTabClickTimerRef.current);
+      suppressTabClickTimerRef.current = null;
+    }
+    suppressTabClickRef.current = null;
     const canDetachHere = visibleTabDisplays.length > 1;
     const canDockHere = isChildWindow;
     if (
@@ -387,13 +408,16 @@ export function RemoteDesktopViewerWindow() {
       !canMultiDisplay ||
       !state?.ready ||
       state.closing ||
+      state.controlPending ||
       (!canDetachHere && !canDockHere)
     )
       return;
     if ((event.target as HTMLElement | null)?.closest('.remote-viewer-tab-action')) return;
+    activeDragCancelRef.current?.();
     setTabContextMenu(null);
     const targetEl = event.currentTarget;
     const pointerId = event.pointerId;
+    const dragGeneration = generation.current;
     const startX = event.clientX;
     const startY = event.clientY;
     const mode: 'detach' | 'dock' = canDetachHere ? 'detach' : 'dock';
@@ -401,8 +425,10 @@ export function RemoteDesktopViewerWindow() {
     let hoveringTarget = false;
     let lastHoverSent = -Infinity;
     let activeDrag = true;
+    const cancelDrag = () => onCancel();
     const cleanup = () => {
       activeDrag = false;
+      if (activeDragCancelRef.current === cancelDrag) activeDragCancelRef.current = null;
       try {
         if (targetEl.hasPointerCapture?.(pointerId)) targetEl.releasePointerCapture(pointerId);
       } catch {
@@ -416,6 +442,7 @@ export function RemoteDesktopViewerWindow() {
       void controller.current?.dragDisplayHover(null);
     };
     const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
       const dx = Math.abs(moveEvent.clientX - startX);
       const dy = Math.abs(moveEvent.clientY - startY);
       if (
@@ -453,47 +480,88 @@ export function RemoteDesktopViewerWindow() {
         });
       }
     };
-    const onCancel = () => {
+    const onCancel = (cancelEvent?: PointerEvent) => {
+      if (cancelEvent && cancelEvent.pointerId !== pointerId) return;
+      const wasTornOff = tornOff;
       cleanup();
-      clearDragHover();
+      if (wasTornOff) clearDragHover();
       setDragGhost(null);
     };
     const onKey = (keyEvent: KeyboardEvent) => {
       if (keyEvent.key === 'Escape') onCancel();
     };
     const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
       cleanup();
-      clearDragHover();
       setDragGhost(null);
       if (!tornOff) return;
+      clearDragHover();
+      if (dragGeneration !== generation.current) return;
       suppressTabClickRef.current = displayId;
-      queueMicrotask(() => {
+      suppressTabClickTimerRef.current = setTimeout(() => {
+        suppressTabClickTimerRef.current = null;
         if (suppressTabClickRef.current === displayId) suppressTabClickRef.current = null;
-      });
+      }, 0);
       openDisplayWindow(displayId, { screenX: upEvent.screenX, screenY: upEvent.screenY });
     };
+    activeDragCancelRef.current = cancelDrag;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onKey);
   };
+  const hasMultipleVisibleTabs = visibleTabDisplays.length > 1;
   useEffect(() => {
-    if (visibleTabDisplays.length <= 1 || !state?.ready || state.closing) return;
+    if (!hasMultipleVisibleTabs || !state?.ready || state.closing) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const modifier = isMac ? event.metaKey && !event.ctrlKey && !event.altKey : event.altKey && !event.metaKey && !event.ctrlKey;
+      if (
+        event.defaultPrevented ||
+        latestState.current?.controlPending ||
+        closeGenerationRef.current !== null
+      )
+        return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.id === 'keyboard-input' ||
+          activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.isContentEditable)
+      )
+        return;
+      const modifier = isMac
+        ? event.metaKey && !event.ctrlKey && !event.altKey
+        : event.altKey && !event.metaKey && !event.ctrlKey;
       if (!modifier || event.shiftKey) return;
       const match = /^Digit([1-9])$/.exec(event.code);
       if (!match) return;
       const index = Number(match[1]) - 1;
-      const target = visibleTabDisplays[index];
+      const target = visibleTabDisplaysRef.current[index];
       if (!target) return;
       event.preventDefault();
-      if (target.id === state.displayId) return;
-      selectDisplay(target.id);
+      if (target.id === latestState.current?.displayId) return;
+      selectDisplayRef.current(target.id);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [visibleTabDisplays, isMac, state?.ready, state?.closing, state?.displayId]);
+  }, [hasMultipleVisibleTabs, isMac, state?.ready, state?.closing]);
+  const hasTabContextMenuActions =
+    canMultiDisplay &&
+    Boolean(state?.ready) &&
+    !state?.closing &&
+    !state?.controlPending &&
+    (visibleTabDisplays.length > 1 ||
+      (isChildWindow && Boolean(api.mergeDisplay)) ||
+      (!isChildWindow && hasSiblingWindows && Boolean(api.mergeAllDisplays)) ||
+      (!isChildWindow && unopenedDisplays.length > 1));
+  const tabContextMenuDisplayMissing =
+    Boolean(tabContextMenu) &&
+    !visibleTabDisplays.some((item) => item.id === tabContextMenu?.displayId);
+  useEffect(() => {
+    if (tabContextMenu && (!hasTabContextMenuActions || tabContextMenuDisplayMissing)) {
+      setTabContextMenu(null);
+    }
+  }, [tabContextMenu, hasTabContextMenuActions, tabContextMenuDisplayMissing]);
   const editing = settings === 'resolution' && windowDisplay && !!state?.ready && !!display;
   const customTrigger = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
@@ -503,6 +571,7 @@ export function RemoteDesktopViewerWindow() {
   }, [editing, settings]);
   useEffect(() => {
     if (stopped) {
+      activeDragCancelRef.current?.();
       setCloseGeneration(null);
       setSettings(null);
       setTabContextMenu(null);
@@ -646,10 +715,11 @@ export function RemoteDesktopViewerWindow() {
     <div
       className={`remote-viewer-window ${isFullscreen ? 'remote-viewer-fullscreen' : ''}`}
       onPointerDownCapture={(event) => {
-        if (settings && root.current?.contains(event.target as Node)) {
+        if ((settings || tabContextMenu) && root.current?.contains(event.target as Node)) {
           event.preventDefault();
           event.stopPropagation();
           setSettings(null);
+          setTabContextMenu(null);
         }
       }}
     >
@@ -660,6 +730,7 @@ export function RemoteDesktopViewerWindow() {
         data-revealed={toolbarRevealed || undefined}
         data-settings-open={!!settings || undefined}
         data-select-open={selectOpen || undefined}
+        data-menu-open={Boolean(tabContextMenu) || undefined}
         style={
           {
             paddingLeft: isMac && !isFullscreen ? 78 : 12,
@@ -695,7 +766,7 @@ export function RemoteDesktopViewerWindow() {
                       state.preferences.lockOnExit &&
                         state.caps?.lockOnExit &&
                         !coversOnExit &&
-                        !hasSiblingWindows
+                        !isChildWindow
                         ? 'remoteDesktop.lockingOnExit'
                         : 'remoteDesktop.disconnecting',
                     )
@@ -736,15 +807,9 @@ export function RemoteDesktopViewerWindow() {
                   canMultiDisplay &&
                   Boolean(state?.ready) &&
                   !state?.closing &&
+                  !state?.controlPending &&
                   (canDetachTab || isChildWindow);
-                const canOpenTabContextMenu =
-                  canMultiDisplay &&
-                  Boolean(state?.ready) &&
-                  !state?.closing &&
-                  (canDetachTab ||
-                    (isChildWindow && Boolean(api.mergeDisplay)) ||
-                    (!isChildWindow && hasSiblingWindows && Boolean(api.mergeAllDisplays)) ||
-                    (!isChildWindow && unopenedDisplays.length > 1));
+                const canOpenTabContextMenu = hasTabContextMenuActions;
                 return (
                   <div
                     key={item.id}
@@ -756,6 +821,7 @@ export function RemoteDesktopViewerWindow() {
                       if (!canOpenTabContextMenu) return;
                       event.preventDefault();
                       event.stopPropagation();
+                      controller.current?.releaseInput();
                       setSettings(null);
                       setTabContextMenu({ displayId: item.id, x: event.clientX, y: event.clientY });
                     }}
@@ -958,7 +1024,7 @@ export function RemoteDesktopViewerWindow() {
                   />
                 ) : (
                   <span className="truncate text-13 font-medium">
-                    {sourceDisplay?.name || t('remoteDesktop.display')}
+                    {currentDisplayLabel || sourceDisplay?.name || t('remoteDesktop.display')}
                   </span>
                 )}
                 {windowDisplay && display && (
@@ -1456,12 +1522,21 @@ export function RemoteDesktopViewerWindow() {
           </ViewerPanel>
         </div>}
         {!isMac && (
-          <WindowControls
-            onClose={requestClose}
-            closeLabel={isChildWindow ? t('remoteDesktop.viewer.returnToMainWindow') : undefined}
-            closeIcon={isChildWindow ? <ArrowDownLeft size={14} /> : undefined}
-            closeHoverClassName={isChildWindow ? 'hover:bg-titlebar-control-hover' : undefined}
-          />
+          <div className="flex gap-0.5">
+            <WindowControls onClose={requestClose} hideClose={isChildWindow} />
+            {isChildWindow && (
+              <Tip text={t('remoteDesktop.viewer.returnToMainWindow')} side="bottom">
+                <button
+                  type="button"
+                  className="w-10 h-8 inline-flex items-center justify-center [-webkit-app-region:no-drag] transition-colors text-titlebar-icon hover:bg-titlebar-control-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  onClick={requestClose}
+                  aria-label={t('remoteDesktop.viewer.returnToMainWindow')}
+                >
+                  <ArrowDownLeft size={14} />
+                </button>
+              </Tip>
+            )}
+          </div>
         )}
       </header>
       <div ref={root} className="remote-viewer-content">
@@ -1634,7 +1709,7 @@ export function RemoteDesktopViewerWindow() {
               dragGhost.hoveringTarget
                 ? 'remoteDesktop.viewer.dragToMergeHint'
                 : dragGhost.mode === 'dock'
-                  ? 'remoteDesktop.viewer.mergeDisplayWindow'
+                  ? 'remoteDesktop.viewer.dragChildToMergeHint'
                   : 'remoteDesktop.viewer.dragToDetachHint',
               { display: dragGhost.label },
             )}
@@ -1647,11 +1722,10 @@ export function RemoteDesktopViewerWindow() {
         </div>
       )}
       <DropdownMenu
-        open={Boolean(tabContextMenu)}
+        open={Boolean(tabContextMenu) && hasTabContextMenuActions && !tabContextMenuDisplayMissing}
         onOpenChange={(open) => {
           if (!open) setTabContextMenu(null);
         }}
-        modal={false}
       >
         <DropdownMenuTrigger asChild>
           <span
@@ -1671,6 +1745,7 @@ export function RemoteDesktopViewerWindow() {
             <>
               {visibleTabDisplays.length > 1 && (
                 <DropdownMenuItem
+                  disabled={!state?.ready || state.closing || state.controlPending}
                   onClick={() => {
                     const targetId = tabContextMenu.displayId;
                     setTabContextMenu(null);
@@ -1683,6 +1758,7 @@ export function RemoteDesktopViewerWindow() {
               )}
               {isChildWindow && Boolean(api.mergeDisplay) && (
                 <DropdownMenuItem
+                  disabled={!state?.ready || state.closing || state.controlPending}
                   onClick={() => {
                     const targetId = tabContextMenu.displayId;
                     setTabContextMenu(null);
@@ -1695,6 +1771,7 @@ export function RemoteDesktopViewerWindow() {
               )}
               {!isChildWindow && hasSiblingWindows && Boolean(api.mergeAllDisplays) && (
                 <DropdownMenuItem
+                  disabled={!state?.ready || state.closing || state.controlPending}
                   onClick={() => {
                     setTabContextMenu(null);
                     mergeAllDisplayWindows();
@@ -1706,6 +1783,7 @@ export function RemoteDesktopViewerWindow() {
               )}
               {!isChildWindow && unopenedDisplays.length > 1 && (
                 <DropdownMenuItem
+                  disabled={!state?.ready || state.closing || state.controlPending}
                   onClick={() => {
                     setTabContextMenu(null);
                     openAllDisplayWindows();

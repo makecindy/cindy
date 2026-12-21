@@ -976,12 +976,22 @@ export class DesktopViewerController {
       return;
     if (displayId === this.state.displayId && fallbackDisplayId && fallbackDisplayId !== displayId) {
       if (this.state.controlling && (this.state.caps.windowDisplay || this.state.caps.multiDisplay)) {
+        const lease = this.session.lease;
         await this.switchDisplay(fallbackDisplayId);
+        if (
+          this.disposed ||
+          !this.scope.active ||
+          this.state.closing ||
+          !lease ||
+          this.session.lease !== lease ||
+          lease.display.id !== fallbackDisplayId
+        )
+          return;
       } else {
+        await this.session.stop(false).catch(() => {});
+        if (this.disposed || !this.scope.active || this.state.closing) return;
         this.reconnectDisplay(fallbackDisplayId);
-        return;
       }
-      if (this.disposed || this.state.displayId === displayId) return;
     }
     await this.openDisplay(displayId, position);
   }
@@ -1048,7 +1058,7 @@ export class DesktopViewerController {
   private async switchDisplay(displayId: string, serial?: number): Promise<void> {
     const lease = this.session.lease;
     if (!lease || this.state.controlPending || this.state.closing || this.displaySwitching) return;
-    const previousDisplayId = this.state.displayId;
+    const previousDisplayId = lease.display.id;
     this.displaySwitching = true;
     this.showWindowHint(null);
     this.runtime.receive({ type: 'releaseInput' });
@@ -1065,7 +1075,8 @@ export class DesktopViewerController {
       this.cancelWindowResize();
       this.lastWindowRequest = null;
       this.media.displayChanged(next.videoKept);
-      const keepActiveId = this.queuedDisplaySwitch ?? displayId;
+      const keepActiveId = next.videoKept ? (this.queuedDisplaySwitch ?? displayId) : displayId;
+      if (!next.videoKept) this.queuedDisplaySwitch = null;
       this.publish({
         displayId: keepActiveId,
         fittedDisplay: null,
@@ -1077,7 +1088,12 @@ export class DesktopViewerController {
     } catch (error) {
       if (this.session.lease !== lease) return;
       if (error instanceof Error && error.message === 'DESKTOP_DISPLAY_BUSY') {
-        if (serial === undefined && previousDisplayId && this.state.displayId === displayId) {
+        if (
+          serial === undefined &&
+          previousDisplayId &&
+          !this.queuedDisplaySwitch &&
+          this.state.displayId === displayId
+        ) {
           this.publish({ displayId: previousDisplayId });
         }
         this.showWindowHint(displayId);
@@ -1101,6 +1117,13 @@ export class DesktopViewerController {
         queued !== this.session.lease.display.id
       ) {
         void this.switchDisplay(queued);
+      } else if (
+        queued &&
+        this.session.lease === lease &&
+        !this.state.closing &&
+        this.state.displayId !== this.session.lease.display.id
+      ) {
+        this.publish({ displayId: this.session.lease.display.id });
       }
     }
   }
@@ -1457,6 +1480,7 @@ export class DesktopViewerController {
       !this.state.fittedDisplay.fixed &&
       this.state.controlling &&
       !this.state.controlPending &&
+      !this.displaySwitching &&
       !this.media.waitingForDisplay &&
       !this.state.closing &&
       !this.hidden
@@ -1507,6 +1531,7 @@ export class DesktopViewerController {
       !this.state.controlling ||
       this.state.closing ||
       this.state.controlPending ||
+      this.displaySwitching ||
       this.media.waitingForDisplay ||
       this.scope.target?.handoff ||
       this.scope.target?.screen ||
@@ -1578,7 +1603,7 @@ export class DesktopViewerController {
       this.runtime.receive({
         type: 'videoSettings',
         ...geometry,
-        audio: this.state.settings.audio && this.state.caps?.systemAudio === true,
+        audio: this.effectiveAudio(),
       });
     }
   }
@@ -1767,7 +1792,7 @@ export class DesktopViewerController {
         break;
       case 'channelClosed': {
         if (!this.media.matches(message.attemptId)) break;
-        if (this.protectedDesktop) {
+        if (this.protectedDesktop && !this.displaySwitching && !this.media.waitingForDisplay) {
           this.handleStop('DESKTOP_STOPPED', this.epoch);
           break;
         }

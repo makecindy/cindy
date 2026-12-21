@@ -4,6 +4,8 @@ import { desktopFileClipboard, fileClipboard, fileClipboardSupported } from '../
 import type { StandbyClipboard } from './platform/windowsClipboard.js';
 import {
   desktopStunServers,
+  isRemoteDesktopChannelRequest,
+  parseRemoteDesktopRequest,
   selectDesktopAnswerIce,
   type DesktopIceServer,
   type DesktopVideoIceConfig,
@@ -492,7 +494,15 @@ export class RemoteDesktopService {
       return;
     }
     try {
-      const result = await this.handleControllerRequest(state.peer, rawRequest, 'media');
+      const request = parseRemoteDesktopRequest(rawRequest);
+      if (
+        !('lease' in request) ||
+        request.lease !== lease ||
+        !isRemoteDesktopChannelRequest(request)
+      ) {
+        throw new Error('INVALID_REQUEST');
+      }
+      const result = await this.handleControllerRequest(state.peer, request, 'media');
       this.media.sendChannelReply(lease, {
         type: 'reply',
         id,

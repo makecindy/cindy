@@ -369,6 +369,7 @@ export class DesktopInputHost {
   private acknowledge: ((error?: Error, applied?: boolean) => void) | null = null;
   private displayId = '';
   private readonly leaseDisplays = new Map<string, string>();
+  private readonly pausedLeaseDisplays = new Map<string, string>();
   private startedReady = false;
   private starting: Promise<void> | null = null;
   private followingDisplay = false;
@@ -376,6 +377,7 @@ export class DesktopInputHost {
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private stopping: Promise<void> = Promise.resolve();
   private privacyPaused = false;
+  private privacyDialogPaused = false;
   private captionArmed = false;
   private x11Geometry: string[] | null = null;
   private x11Layout: string | null = null;
@@ -416,6 +418,13 @@ export class DesktopInputHost {
     lease?: string,
   ): Promise<void> {
     const platform = this.runtime.platform ?? process.platform;
+    if (this.privacyDialogPaused) {
+      if (lease && !window && (platform === 'darwin' || platform === 'win32')) {
+        this.pausedLeaseDisplays.set(lease, displayId);
+        return;
+      }
+      throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+    }
     if (
       lease &&
       !window &&
@@ -427,6 +436,10 @@ export class DesktopInputHost {
           await pendingStart;
         } catch {
         }
+      }
+      if (this.privacyDialogPaused) {
+        this.pausedLeaseDisplays.set(lease, displayId);
+        return;
       }
       if (this.canReuseSharedDesktop(platform, window)) {
         this.leaseDisplays.set(lease, displayId);
@@ -846,16 +859,31 @@ export class DesktopInputHost {
     const window = this.window ?? undefined;
     const savedLeases = new Map(this.leaseDisplays);
     this.stop();
+    for (const [lease, id] of savedLeases) this.pausedLeaseDisplays.set(lease, id);
     this.activity = new HumanDesktopInput();
     this.activity.holdUntilExit();
     this.privacyPaused = true;
+    this.privacyDialogPaused = true;
     const generation = this.generation;
     await this.stopping;
     return async () => {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || !this.privacyDialogPaused) return;
+      const leasesToRestore = new Map(this.pausedLeaseDisplays);
+      this.privacyDialogPaused = false;
+      this.pausedLeaseDisplays.clear();
+      if (savedLeases.size > 0 && leasesToRestore.size === 0) {
+        this.stop();
+        return;
+      }
+      const restoreDisplayId =
+        displayId && [...leasesToRestore.values()].includes(displayId)
+          ? displayId
+          : leasesToRestore.values().next().value ?? displayId;
       try {
-        await this.start(displayId, window);
-        for (const [lease, id] of savedLeases) this.leaseDisplays.set(lease, id);
+        await this.start(restoreDisplayId, window);
+        if (this.startedReady && (this.child || this.windows || this.linuxX11)) {
+          for (const [lease, id] of leasesToRestore) this.leaseDisplays.set(lease, id);
+        }
       } catch (error) {
         if (!(error instanceof Error && error.message === 'DESKTOP_LEASE_EXPIRED'))
           this.onFailure();
@@ -864,15 +892,21 @@ export class DesktopInputHost {
   }
   stop(lease?: string, displayId?: string): void {
     if (lease !== undefined) {
-      this.leaseDisplays.delete(lease);
-      if (this.leaseDisplays.size > 0) {
-        if (displayId && this.displayId === displayId) {
-          this.displayId = this.leaseDisplays.values().next().value ?? this.displayId;
+      if (this.privacyDialogPaused) {
+        this.pausedLeaseDisplays.delete(lease);
+        if (this.pausedLeaseDisplays.size > 0) return;
+      } else {
+        this.leaseDisplays.delete(lease);
+        if (this.leaseDisplays.size > 0) {
+          if (displayId && this.displayId === displayId) {
+            this.displayId = this.leaseDisplays.values().next().value ?? this.displayId;
+          }
+          return;
         }
-        return;
       }
     }
     this.leaseDisplays.clear();
+    this.pausedLeaseDisplays.clear();
     this.startedReady = false;
     this.starting = null;
     this.windowsEditable.reset();
@@ -880,6 +914,7 @@ export class DesktopInputHost {
     this.finishCaptionDrag();
     this.followingDisplay = false;
     this.privacyPaused = false;
+    this.privacyDialogPaused = false;
     this.window = null;
     this.x11Geometry = null;
     this.x11Layout = null;

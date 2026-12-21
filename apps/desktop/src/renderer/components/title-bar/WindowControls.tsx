@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Minus, Square, X } from 'lucide-react';
@@ -23,9 +23,7 @@ interface WindowControlsProps {
   onMinimize?: () => void | Promise<void>;
   showMinimize?: boolean;
   onClose?: () => void | Promise<void>;
-  closeLabel?: string;
-  closeIcon?: ReactNode;
-  closeHoverClassName?: string;
+  hideClose?: boolean;
 }
 
 const DEFAULT_ICON_CLASS = 'text-titlebar-icon';
@@ -61,9 +59,7 @@ export function WindowControls({
   onMinimize,
   showMinimize = true,
   onClose,
-  closeLabel,
-  closeIcon,
-  closeHoverClassName,
+  hideClose = false,
 }: WindowControlsProps = {}) {
   const [showCloseDialog, setShowCloseDialog] = useState(false);
   const [showCloseBehaviorDialog, setShowCloseBehaviorDialog] = useState(false);
@@ -282,7 +278,7 @@ export function WindowControls({
         >
           {isMaximized ? <WindowRestoreIcon size={14} /> : <Square size={14} />}
         </button>
-        {closing ? (
+        {!hideClose && (closing ? (
           <span
             role="button"
             aria-disabled="true"
@@ -301,15 +297,14 @@ export function WindowControls({
           </span>
         ) : (
           <button
-            className={cn(controlBase, closeHoverClassName ?? WINDOWS_CLOSE_HOVER_CLASS)}
+            className={cn(controlBase, WINDOWS_CLOSE_HOVER_CLASS)}
             onClick={() => void handleCloseClick()}
-            aria-label={closeLabel ?? t('titleBar.close')}
-            title={closeLabel}
+            aria-label={t('titleBar.close')}
             data-tooltip-exempt="windows-system-control"
           >
-            {closeIcon ?? <X size={14} />}
+            <X size={14} />
           </button>
-        )}
+        ))}
       </div>
       <ConfirmDialog
         open={showCloseBehaviorDialog}

@@ -159,7 +159,8 @@ type Entry = {
 export class RemoteDesktopViewerWindows {
   private entries = new Set<Entry>();
   private readonly audioOwners = new Map<string, Entry>();
-  private readonly closingEntries = new Set<Entry>();
+  private readonly closingEntries = new Map<Entry, { deviceId: string | null; promise: Promise<void> }>();
+  private readonly displayReleaseWaiters = new Set<() => void>();
   private activateSeq = 0;
   private dropTargetEntry: Entry | null = null;
   private pluginViews: PluginLiveScreenViews | null = null;
@@ -337,6 +338,75 @@ export class RemoteDesktopViewerWindows {
         }
       }
     }
+    for (const waiter of [...this.displayReleaseWaiters]) waiter();
+  }
+  private hasOtherClosingEntry(deviceId: string, exclude?: Entry): boolean {
+    for (const [entry, info] of this.closingEntries) {
+      if (entry !== exclude && info.deviceId === deviceId) return true;
+    }
+    return false;
+  }
+  private async waitForClosingEntries(deviceId: string, exclude?: Entry): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const [entry, info] of this.closingEntries) {
+      if (entry !== exclude && info.deviceId === deviceId) {
+        pending.push(info.promise);
+      }
+    }
+    if (pending.length > 0) await Promise.all(pending);
+  }
+  private closeChildEntry(entry: Entry): Promise<void> {
+    const existing = this.closingEntries.get(entry);
+    if (existing) return existing.promise;
+    const deviceId = entry.connection.target?.deviceId ?? null;
+    if (this.dropTargetEntry === entry) this.dropTargetEntry = null;
+    const closeGen = entry.connection.generation;
+    let promise!: Promise<void>;
+    promise = (async () => {
+      try {
+        try {
+          await entry.connection.closeAndWait(closeGen);
+        } catch {
+          await entry.connection.deactivate();
+        }
+        if (entry.connection.active) return;
+        entry.ownedDisplayIds = null;
+        entry.pendingActivate = null;
+        entry.role = 'primary';
+        if (entry.window && !entry.window.isDestroyed()) {
+          entry.controller.close(entry.window.webContents);
+        }
+      } finally {
+        if (this.closingEntries.get(entry)?.promise === promise) {
+          this.closingEntries.delete(entry);
+        }
+      }
+    })();
+    this.closingEntries.set(entry, { deviceId, promise });
+    return promise;
+  }
+  private waitForDisplayRelease(entry: Entry, displayId: string, timeoutMs = 2000): Promise<void> {
+    if (!entry.connection.active || entry.connection.activeDisplayId !== displayId) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.displayReleaseWaiters.delete(check);
+        resolve();
+      };
+      const check = () => {
+        if (!entry.connection.active || entry.connection.activeDisplayId !== displayId) {
+          done();
+        }
+      };
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
+      this.displayReleaseWaiters.add(check);
+    });
   }
   private findSiblingAtPoint(
     deviceId: string,
@@ -556,22 +626,21 @@ export class RemoteDesktopViewerWindows {
     this.dropTargetEntry = null;
     const group = this.activeDesktopEntries(deviceId);
     const sourceOwned = this.ownedDisplaysFor(sourceEntry, group);
-    const closingSource = sourceOwned.filter((id) => id !== displayId).length === 0;
+    const remainingOwned = sourceOwned.filter((id) => id !== displayId);
+    const closingSource = remainingOwned.length === 0;
     if (closingSource && sourceEntry.role === 'primary') return;
     if (sourceEntry.ownedDisplayIds !== null) sourceEntry.ownedDisplayIds.delete(displayId);
     if (targetEntry.ownedDisplayIds !== null) targetEntry.ownedDisplayIds.add(displayId);
     if (closingSource) {
-      try {
-        await sourceEntry.connection.closeAndWait(sourceEntry.connection.generation);
-      } catch {
-        await sourceEntry.connection.deactivate();
-      }
-      sourceEntry.ownedDisplayIds = null;
-      sourceEntry.pendingActivate = null;
-      sourceEntry.role = 'primary';
-      if (sourceEntry.window && !sourceEntry.window.isDestroyed()) {
-        sourceEntry.controller.close(sourceEntry.window.webContents);
-      }
+      await this.closeChildEntry(sourceEntry);
+    } else if (sourceEntry.connection.activeDisplayId === displayId && remainingOwned[0]) {
+      sourceEntry.pendingActivate = { displayId: remainingOwned[0], seq: ++this.activateSeq };
+      this.syncPeerGroup(deviceId);
+      await this.waitForDisplayRelease(sourceEntry, displayId);
+    }
+    if (!targetEntry.connection.active) {
+      this.syncPeerGroup(deviceId);
+      return;
     }
     if (activate) {
       targetEntry.pendingActivate = { displayId, seq: ++this.activateSeq };
@@ -588,35 +657,19 @@ export class RemoteDesktopViewerWindows {
     const deviceId = childEntry.connection.target?.deviceId;
     if (!deviceId || this.closingEntries.has(childEntry)) return;
     if (this.dropTargetEntry === childEntry) this.dropTargetEntry = null;
-    const closeGen = childEntry.connection.generation;
     const siblings = this.activeDesktopEntries(deviceId, childEntry);
     const primary = siblings.find((item) => item.role === 'primary') ?? siblings[0] ?? null;
     const displayId = activateDisplayId ?? childEntry.connection.activeDisplayId ?? undefined;
-    this.closingEntries.add(childEntry);
-    try {
-      try {
-        await childEntry.connection.closeAndWait(closeGen);
-      } catch {
-        await childEntry.connection.deactivate();
-      }
-      if (childEntry.connection.active) return;
-      childEntry.ownedDisplayIds = null;
-      childEntry.pendingActivate = null;
-      childEntry.role = 'primary';
-      if (childEntry.window && !childEntry.window.isDestroyed()) {
-        childEntry.controller.close(childEntry.window.webContents);
-      }
-      if (focusPrimary && primary) {
-        if (displayId) primary.pendingActivate = { displayId, seq: ++this.activateSeq };
-        this.syncPeerGroup(deviceId);
-        if (sender) primary.controller.open(sender);
-        else if (primary.window && !primary.window.isDestroyed()) primary.window.focus();
-        return;
-      }
+    await this.closeChildEntry(childEntry);
+    if (childEntry.connection.active) return;
+    if (focusPrimary && primary && primary.connection.active) {
+      if (displayId) primary.pendingActivate = { displayId, seq: ++this.activateSeq };
       this.syncPeerGroup(deviceId);
-    } finally {
-      this.closingEntries.delete(childEntry);
+      if (sender) primary.controller.open(sender);
+      else if (primary.window && !primary.window.isDestroyed()) primary.window.focus();
+      return;
     }
+    this.syncPeerGroup(deviceId);
   }
   private handleDragHover(
     event: IpcMainInvokeEvent,
@@ -794,20 +847,8 @@ export class RemoteDesktopViewerWindows {
       return;
     }
     const siblings = this.activeDesktopEntries(sourceTarget.deviceId, sourceEntry);
-    await Promise.all(
-      siblings.map(async (sibling) => {
-        try {
-          await sibling.connection.closeAndWait(sibling.connection.generation);
-        } catch {
-          await sibling.connection.deactivate();
-        }
-        sibling.ownedDisplayIds = null;
-        sibling.pendingActivate = null;
-        if (sibling.window && !sibling.window.isDestroyed()) {
-          sibling.controller.close(sibling.window.webContents);
-        }
-      }),
-    );
+    await Promise.all(siblings.map((sibling) => this.closeChildEntry(sibling)));
+    await this.waitForClosingEntries(sourceTarget.deviceId, sourceEntry);
     sourceEntry.ownedDisplayIds = null;
     this.syncPeerGroup(sourceTarget.deviceId);
   }
@@ -834,6 +875,7 @@ export class RemoteDesktopViewerWindows {
     this.embedded.endAll();
     this.audioOwners.clear();
     this.closingEntries.clear();
+    this.displayReleaseWaiters.clear();
     this.dropTargetEntry = null;
     const entries = [...this.entries];
     this.entries.clear();
@@ -911,6 +953,20 @@ export class RemoteDesktopViewerWindows {
       writeClipboard: (value) => clipboard.writeText(value),
       preferences: readViewerPreferences,
       savePreferences: async (device, patch) => {
+        if (
+          patch.privacyScreen !== undefined &&
+          entry.connection.isWindowsDesktop &&
+          patch.privacyScreen !== entry.connection.privacyScreenPreference
+        ) {
+          const siblings = this.activeDesktopEntries(device, entry);
+          if (siblings.length > 0) {
+            await Promise.all(siblings.map((sibling) => this.closeChildEntry(sibling)));
+          }
+          await this.waitForClosingEntries(device, entry);
+          entry.role = 'primary';
+          entry.ownedDisplayIds = null;
+          this.syncPeerGroup(device);
+        }
         const saved = await writeViewerPreferences(device, patch);
         for (const candidate of this.entries) {
           if (candidate !== entry && candidate.connection.target?.deviceId === device) {
@@ -923,7 +979,11 @@ export class RemoteDesktopViewerWindows {
       saveResolution: writeViewerResolution,
       hasSiblingDesktop: () => {
         const deviceId = entry.connection.target?.deviceId;
-        return Boolean(deviceId && this.activeDesktopEntries(deviceId, entry).length > 0);
+        return Boolean(
+          deviceId &&
+            (this.activeDesktopEntries(deviceId, entry).length > 0 ||
+              this.hasOtherClosingEntry(deviceId, entry)),
+        );
       },
       siblingState: () => this.siblingStateFor(entry),
       onDisplayChanged: () => this.syncPeerGroup(entry.connection.target?.deviceId),
@@ -1079,8 +1139,8 @@ export class RemoteDesktopViewerWindows {
   private readonly endForLocalLock = () => {
     this.pluginViews?.endAll();
     this.embedded.endAll();
-    for (const entry of this.entries) {
-      if (!entry.connection.active) continue;
+    const closeImmediately = (entry: Entry) => {
+      if (!entry.connection.active) return;
       try {
         entry.connection.close(entry.connection.generation);
       } catch {
@@ -1088,6 +1148,33 @@ export class RemoteDesktopViewerWindows {
       }
       const win = entry.window;
       if (win && !win.isDestroyed()) entry.controller.close(win.webContents);
+    };
+    const groups = new Map<string, Entry[]>();
+    for (const entry of this.entries) {
+      if (!entry.connection.active) continue;
+      const target = entry.connection.target;
+      if (!target || target.handoff || target.screen) {
+        closeImmediately(entry);
+        continue;
+      }
+      const list = groups.get(target.deviceId);
+      if (list) list.push(entry);
+      else groups.set(target.deviceId, [entry]);
+    }
+    for (const [deviceId, group] of groups) {
+      const lastEntry = group.find((item) => item.role === 'primary') ?? group[0]!;
+      const others = group.filter((item) => item !== lastEntry);
+      if (others.length === 0 && !this.hasOtherClosingEntry(deviceId, lastEntry)) {
+        closeImmediately(lastEntry);
+        continue;
+      }
+      void (async () => {
+        if (others.length > 0) {
+          await Promise.all(others.map((child) => this.closeChildEntry(child)));
+        }
+        await this.waitForClosingEntries(deviceId, lastEntry);
+        closeImmediately(lastEntry);
+      })();
     }
   };
   register(pluginViews?: PluginLiveScreenViews): void {
@@ -1152,6 +1239,9 @@ export class RemoteDesktopViewerWindows {
           await this.mergeDisplay(event, payload.generation, payload.displayId);
           return;
         }
+        if (payload.action !== undefined) {
+          throwIpcError('INVALID_PARAMS', 'Invalid display action');
+        }
         if (typeof payload.displayId === 'string') {
           const dropPoint =
             typeof payload.screenX === 'number' &&
@@ -1211,22 +1301,11 @@ export class RemoteDesktopViewerWindows {
       if (entry.role === 'primary' && target && !target.handoff && !target.screen) {
         this.dropTargetEntry = null;
         const children = this.activeDesktopEntries(target.deviceId, entry);
-        if (children.length > 0) {
-          await Promise.all(
-            children.map(async (child) => {
-              try {
-                await child.connection.closeAndWait(child.connection.generation);
-              } catch {
-                await child.connection.deactivate();
-              }
-              child.ownedDisplayIds = null;
-              child.pendingActivate = null;
-              child.role = 'primary';
-              if (child.window && !child.window.isDestroyed()) {
-                child.controller.close(child.window.webContents);
-              }
-            }),
-          );
+        if (children.length > 0 || this.hasOtherClosingEntry(target.deviceId, entry)) {
+          if (children.length > 0) {
+            await Promise.all(children.map((child) => this.closeChildEntry(child)));
+          }
+          await this.waitForClosingEntries(target.deviceId, entry);
         }
       }
       if (generation !== entry.connection.generation) return;

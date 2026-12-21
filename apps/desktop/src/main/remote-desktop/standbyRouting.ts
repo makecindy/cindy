@@ -117,7 +117,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     startedAt: number;
   } | null = null;
   let startInFlight = false;
-  let startInFlightPeer: string | null = null;
+  let startQueuePeer: string | null = null;
+  let startQueuePending = 0;
   let startQueue: Promise<void> = Promise.resolve();
 
   function syncEmbeddedKind(): void {
@@ -132,23 +133,33 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     const run = async (): Promise<T> => {
       if (startInFlight) throw new Error('DESKTOP_BUSY');
       startInFlight = true;
-      startInFlightPeer = peer;
       try {
         return await task();
       } finally {
         startInFlight = false;
-        startInFlightPeer = null;
       }
     };
-    if (allowQueue && startInFlight && startInFlightPeer === peer) {
-      const queued = startQueue.then(run, run);
+    if (startQueuePending > 0) {
+      if (!allowQueue || startQueuePeer !== peer) {
+        return run();
+      }
+      startQueuePending += 1;
+      const queued = startQueue.then(run, run).finally(() => {
+        startQueuePending -= 1;
+        if (startQueuePending === 0) startQueuePeer = null;
+      });
       startQueue = queued.then(
         () => {},
         () => {},
       );
       return queued;
     }
-    const pending = run();
+    startQueuePeer = peer;
+    startQueuePending = 1;
+    const pending = run().finally(() => {
+      startQueuePending -= 1;
+      if (startQueuePending === 0) startQueuePeer = null;
+    });
     startQueue = pending.then(
       () => {},
       () => {},
@@ -494,7 +505,12 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
                   service,
                   peer,
                   value,
-                  [pendingDaemonSession?.lease, service.currentRemoteDesktop?.lease],
+                  [
+                    pendingDaemonSession?.lease,
+                    ...(service.currentRemoteDesktop?.leases?.length
+                      ? service.currentRemoteDesktop.leases
+                      : [service.currentRemoteDesktop?.lease]),
+                  ],
                   isResume,
                 );
               }

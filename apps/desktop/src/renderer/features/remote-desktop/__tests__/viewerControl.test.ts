@@ -323,6 +323,100 @@ it('switches displays optimistically without flashing controlPending or losing c
   });
 });
 
+it('keeps displayId synced on queued switch videoKept:false, rolls back busy queued switches, enforces audioOwner, and aborts detach on switch failure', async () => {
+  const threeDisplayCaps = {
+    ...multiDisplayCaps,
+    multiDisplay: true as const,
+    systemAudio: true,
+    displays: [
+      ...multiDisplayCaps.displays,
+      { id: 'three', name: 'Third', width: 1920, height: 1080 },
+    ],
+  };
+  let emitActive!: Parameters<RemoteDesktopViewerApi['onActive']>[0];
+  const openDisplay = vi.fn(async () => {});
+  const current = await fixture(undefined, false, {
+    caps: threeDisplayCaps,
+    api: {
+      onActive: (callback) => {
+        emitActive = callback;
+        return () => {};
+      },
+      openDisplay,
+    },
+  });
+  present();
+  emitActive({
+    target: { deviceId: 'host', name: 'Host' },
+    active: true,
+    generation: 1,
+    audioOwner: false,
+    hasSiblingWindows: true,
+    windowRole: 'child',
+  });
+  controller.settings({ audio: true });
+  await vi.advanceTimersByTimeAsync(0);
+
+  let resolveFirst!: (value: {
+    lease: string;
+    display: (typeof threeDisplayCaps.displays)[number];
+    controlling: boolean;
+    videoKept: boolean;
+  }) => void;
+  current.switchDisplay.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveFirst = resolve;
+      }),
+  );
+  controller.selectDisplay('two');
+  controller.selectDisplay('three');
+  expect(snapshot.displayId).toBe('three');
+  resolveFirst({
+    lease: 'lease',
+    display: threeDisplayCaps.displays[1],
+    controlling: true,
+    videoKept: false,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot.displayId).toBe('two');
+  expect(current.switchDisplay).toHaveBeenCalledTimes(1);
+  expect(runtime.receive).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'videoSettings', width: 1736, height: 1133, audio: false }),
+  );
+
+  runtime.post?.({ type: 'iceConfig', epoch: 'lease', attemptId: 'after-swap' });
+  runtime.post?.({ type: 'streaming', epoch: 'lease', attemptId: 'after-swap' });
+  let resolveSecond!: (value: {
+    lease: string;
+    display: (typeof threeDisplayCaps.displays)[number];
+    controlling: boolean;
+    videoKept: boolean;
+  }) => void;
+  current.switchDisplay.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveSecond = resolve;
+      }),
+  );
+  current.switchDisplay.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_DISPLAY_BUSY'));
+  controller.selectDisplay('one');
+  controller.selectDisplay('three');
+  resolveSecond({
+    lease: 'lease',
+    display: threeDisplayCaps.displays[0],
+    controlling: true,
+    videoKept: true,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(current.switchDisplay).toHaveBeenCalledTimes(3);
+  expect(snapshot.displayId).toBe('one');
+
+  current.switchDisplay.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DESKTOP_DISPLAY_BUSY'));
+  await controller.detachDisplay('one', 'two');
+  expect(openDisplay).not.toHaveBeenCalled();
+});
+
 it('waits for the new video attempt before accepting input on the switched display', async () => {
   const current = await fixture(undefined, false, { caps: multiDisplayCaps });
   const request = vi.spyOn(current.api, 'request');

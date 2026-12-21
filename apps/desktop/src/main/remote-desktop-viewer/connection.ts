@@ -224,6 +224,12 @@ export class RemoteViewerConnection {
   private get windows() {
     return this.windowsDesktop && !this.target?.screen && !this.target?.handoff;
   }
+  get isWindowsDesktop(): boolean {
+    return this.windows;
+  }
+  get privacyScreenPreference(): boolean {
+    return this.preferencesValue.privacyScreen;
+  }
   private retireWindowsLease(): void {
     if (!this.windows || !this.lease) return;
     this.leaseRetired = true;

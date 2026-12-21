@@ -2451,7 +2451,12 @@ export function RemoteDesktopSession({
         }
         break;
       case "channelClosed":
-        if (privacyRequired.current && viewerMedia.matches(message.attemptId))
+        if (
+          privacyRequired.current &&
+          !settingInFlight.current &&
+          !viewerMedia.waitingForDisplay &&
+          viewerMedia.matches(message.attemptId)
+        )
           fail(new Error("DESKTOP_STOPPED"));
         break;
       case "channelRequestState":
@@ -3372,6 +3377,11 @@ export function RemoteDesktopSession({
       if (active.current !== current) return;
       if (remoteDesktopErrorCode(cause) === "DESKTOP_DISPLAY_BUSY")
         setWindowTarget(displayId);
+      else if (
+        serial === undefined &&
+        remoteDesktopErrorCode(cause) === "DESKTOP_INPUT_UNSUPPORTED"
+      )
+        void connect(displayId);
       else fail(cause);
     } finally {
       if (active.current === current) {

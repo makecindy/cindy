@@ -1237,7 +1237,11 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             return false;
           } finally {
             releaseUnused(replacement);
-            if (current === generation) restoringDisplay = false;
+            if (current === generation) {
+              restoringDisplay = false;
+              if (displayRestore) restoreDisplayCapture?.();
+              else if (captureResetPending) recoverCapture?.();
+            }
           }
         };
         if (!gpu)
@@ -1386,10 +1390,10 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
               if (current !== generation) return;
               const active = interactiveBoost || dragBitrateActive;
               clearInteractiveBoost(false);
-              if (active) void tune();
+              if (active) void applyEncoder?.();
             }, DESKTOP_INTERACTIVE_BOOST_MS);
           }
-          void tune();
+          void applyEncoder?.();
         };
         let lastReliableSequence = -1;
         let lastMoveSequence = -1;
@@ -1572,7 +1576,20 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                       error: 'DESKTOP_REQUEST_FAILED',
                     }),
                   )
-                  .then(send)
+                  .then((reply) => {
+                    send(reply);
+                    if (
+                      request.request.op === 'switchDisplay' &&
+                      reply.ok &&
+                      reply.result &&
+                      typeof reply.result === 'object' &&
+                      (reply.result as { videoKept?: unknown }).videoKept === false
+                    ) {
+                      setTimeout(() => {
+                        if (current === generation && activeLease === lease) stop();
+                      }, 250);
+                    }
+                  })
                   .finally(() => {
                     requests--;
                   });

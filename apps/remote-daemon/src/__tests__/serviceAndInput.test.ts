@@ -592,6 +592,42 @@ rl.on('line', (line) => {
       expect(service.getActiveSummary()?.lease).toBe(lease1.lease);
 
       await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(true);
+      await expect(bridge.inject([{ kind: 'move', x: 0.5, y: 0.5 }], 'missing')).resolves.toBe(false);
+
+      bridge.stop('view-only-lease', '2');
+      await expect(bridge.inject([{ kind: 'key', code: 'KeyB', down: true }], '1')).resolves.toBe(true);
+
+      const handleChannel = (
+        service as unknown as {
+          handleMediaChannelRequest(lease: string, id: string, raw: unknown): Promise<void>;
+        }
+      ).handleMediaChannelRequest.bind(service);
+      await handleChannel(lease1.lease, 'req-disallowed', { op: 'stop', lease: lease1.lease });
+      expect(fakeMedia.sendChannelReply).toHaveBeenLastCalledWith(lease1.lease, {
+        type: 'reply',
+        id: 'req-disallowed',
+        ok: false,
+        error: 'INVALID_REQUEST',
+      });
+      await handleChannel(lease1.lease, 'req-wrong-lease', { op: 'heartbeat', lease: lease2.lease });
+      expect(fakeMedia.sendChannelReply).toHaveBeenLastCalledWith(lease1.lease, {
+        type: 'reply',
+        id: 'req-wrong-lease',
+        ok: false,
+        error: 'INVALID_REQUEST',
+      });
+      await handleChannel(lease1.lease, 'req-switch', {
+        op: 'switchDisplay',
+        lease: lease1.lease,
+        displayId: '2',
+      });
+      expect(fakeMedia.sendChannelReply).toHaveBeenLastCalledWith(lease1.lease, {
+        type: 'reply',
+        id: 'req-switch',
+        ok: false,
+        error: 'DESKTOP_CHANNEL_UNSUPPORTED',
+      });
+      expect(stopCalls).toEqual([lease2.lease]);
     } finally {
       service.dispose();
       await bridge.release();

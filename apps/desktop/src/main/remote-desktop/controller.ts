@@ -356,6 +356,8 @@ export class RemoteDesktopController {
   private idleStopped = new Set<string>();
   private starting = false;
   private startQueue: Promise<void> = Promise.resolve();
+  private startQueuePeer: string | null = null;
+  private startQueuePending = 0;
   private viewerDisplay: ViewerDisplayHandle | null = null;
   private displayRestoring: Promise<void> | null = null;
   private originalResolution: {
@@ -694,6 +696,7 @@ export class RemoteDesktopController {
     lockScreen = false,
     reason: DesktopStopReason = 'remote-stop',
   ): Promise<void> {
+    if (this.locking) return this.stopping ?? Promise.resolve();
     if (!this.hasActiveLease(active)) return Promise.resolve();
     if (this.leases.size === 1) {
       return this.stop(active.peer, lockScreen, reason);
@@ -822,7 +825,7 @@ export class RemoteDesktopController {
         .then(() =>
           protect(
             () =>
-              this.hasActiveLease(active) &&
+              allActive.some((item) => this.hasActiveLease(item)) &&
               !cancellation.signal.aborted &&
               this.deps.authorized(active.peer) &&
               this.authenticationCurrent(active.peer, active.authenticationSession),
@@ -836,7 +839,8 @@ export class RemoteDesktopController {
           this.stopping = null;
           this.lockAbort = null;
           this.locking = false;
-          if (this.hasActiveLease(active)) await this.stop(active.peer, false, reason);
+          if (allActive.some((item) => this.hasActiveLease(item)))
+            await this.stop(active.peer, false, reason);
           if (
             covered &&
             RESUMABLE_AFTER_COVER.has(reason) &&
@@ -937,24 +941,32 @@ export class RemoteDesktopController {
     }
     return false;
   }
-  private holdVideo(keepVideo: boolean | undefined, lease?: string): boolean {
+  private holdVideo(keepVideo: boolean | undefined, lease?: string, deferStop = false): boolean {
     const paused = keepVideo
       ? this.deps.multiDisplay
         ? this.deps.pauseVideo?.(lease)
         : this.deps.pauseVideo?.()
       : false;
     if (paused) return true;
-    if (this.deps.multiDisplay) this.deps.stopVideo(lease);
-    else this.deps.stopVideo();
+    if (!deferStop) {
+      if (this.deps.multiDisplay) this.deps.stopVideo(lease);
+      else this.deps.stopVideo();
+    }
     return false;
   }
-  private async resumeVideo(display: RemoteDesktopDisplay, lease?: string): Promise<boolean> {
+  private async resumeVideo(
+    display: RemoteDesktopDisplay,
+    lease?: string,
+    deferStop = false,
+  ): Promise<boolean> {
     const resumed = this.deps.multiDisplay
       ? await this.deps.resumeVideo?.(display, lease).catch(() => false)
       : await this.deps.resumeVideo?.(display).catch(() => false);
     if (resumed) return true;
-    if (this.deps.multiDisplay) this.deps.stopVideo(lease);
-    else this.deps.stopVideo();
+    if (!deferStop) {
+      if (this.deps.multiDisplay) this.deps.stopVideo(lease);
+      else this.deps.stopVideo();
+    }
     return false;
   }
   private async temporaryResolution(
@@ -1265,7 +1277,8 @@ export class RemoteDesktopController {
     try {
       await ending;
     } finally {
-      if (this.hasActiveLease(active)) this.stop(active.peer, undefined, 'user-stop');
+      if (all.some((item) => this.hasActiveLease(item)))
+        this.stop(active.peer, undefined, 'user-stop');
     }
   }
   privacyFailed(terminateOnly = false): Promise<void> {
@@ -1316,8 +1329,11 @@ export class RemoteDesktopController {
     peer: string,
     active: ActiveLease,
     request: Extract<RemoteDesktopRequest, { op: 'switchDisplay' }>,
+    source: 'relay' | 'media' = 'relay',
   ): Promise<RemoteDesktopLease | null> {
     if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
+    if (source === 'media' && (!this.deps.pauseVideo || !this.deps.resumeVideo))
+      throw new Error('DESKTOP_CHANNEL_UNSUPPORTED');
     const adapter = this.deps.windowDisplay;
     const directSwitch = this.deps.switchInput;
     if (request.serial !== undefined ? !adapter : !adapter && !directSwitch)
@@ -1375,7 +1391,10 @@ export class RemoteDesktopController {
       active.display = display;
       active.sourceDisplayId = display.id;
       this.viewerGeometryManaged = false;
-      const videoKept = this.holdVideo(true, active.lease) && await this.resumeVideo(display, active.lease);
+      const deferStop = source === 'media';
+      const videoKept =
+        this.holdVideo(true, active.lease, deferStop) &&
+        (await this.resumeVideo(display, active.lease, deferStop));
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       this.deps.changed();
       return { lease: active.lease, display, controlling: true, videoKept };
@@ -1539,20 +1558,32 @@ export class RemoteDesktopController {
           ? this.withControl(peer, started, lease, source)
           : lease;
       };
-      if (
+      const allowQueue =
         request.multiDisplay === true &&
-        this.deps.multiDisplay &&
-        this.starting &&
-        this.startingPeer === peer
-      ) {
-        const queued = this.startQueue.then(runStart, runStart);
+        this.deps.multiDisplay === true &&
+        request.handoff === undefined &&
+        request.screen === undefined;
+      if (this.startQueuePending > 0) {
+        if (!allowQueue || this.startQueuePeer !== peer) {
+          return runStart();
+        }
+        this.startQueuePending++;
+        const queued = this.startQueue.then(runStart, runStart).finally(() => {
+          this.startQueuePending--;
+          if (this.startQueuePending === 0) this.startQueuePeer = null;
+        });
         this.startQueue = queued.then(
           () => {},
           () => {},
         );
         return queued;
       }
-      const pending = runStart();
+      this.startQueuePeer = peer;
+      this.startQueuePending = 1;
+      const pending = runStart().finally(() => {
+        this.startQueuePending--;
+        if (this.startQueuePending === 0) this.startQueuePeer = null;
+      });
       this.startQueue = pending.then(
         () => {},
         () => {},
@@ -1723,11 +1754,11 @@ export class RemoteDesktopController {
       samePeer &&
       (request.handoff !== undefined
         ? this.leases.size === 1 && this.active?.handoff?.requestId === request.handoff
-        : matchingDisplayLease !== null);
+        : matchingDisplayLease !== null && (allowCoexist || this.leases.size === 1));
+    const hasOtherSamePeerLease = samePeer && this.leases.size > (matchingDisplayLease ? 1 : 0);
     const coexisting =
       allowCoexist &&
-      this.leases.size > 0 &&
-      samePeer &&
+      hasOtherSamePeerLease &&
       !hasSpecialLease &&
       (!matchingDisplayLease || request.resume === true || request.takeover === true);
     if (coexisting) {
@@ -2043,7 +2074,7 @@ export class RemoteDesktopController {
       throw new Error('DESKTOP_DISPLAY_BUSY');
     switch (request.op) {
       case 'switchDisplay':
-        return this.switchDisplay(peer, active, request);
+        return this.switchDisplay(peer, active, request, source);
       case 'moveWindowHere': {
         if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
         if (!this.deps.windowDisplay) throw new Error('DESKTOP_INPUT_UNSUPPORTED');

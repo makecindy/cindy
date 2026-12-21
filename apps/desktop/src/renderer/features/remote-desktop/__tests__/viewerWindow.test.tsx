@@ -1495,31 +1495,6 @@ it('shows one-click multi-display window action only when host supports multiDis
         rendererReady: async () => {},
         presentationReady: async () => {},
         inputFocus: async () => {},
-        request: vi.fn(async (_gen: number, req: { op: string; displayId?: string }) => {
-          if (req.op === 'capabilities') {
-            return {
-              version: 1,
-              enabled: true,
-              canControl: true,
-              autoControl: true,
-              multiDisplay: true,
-              platform: 'win32',
-              displays: [
-                { id: 'd1', name: 'Display 1', width: 1920, height: 1080 },
-                { id: 'd2', name: 'Display 2', width: 1920, height: 1080 },
-              ],
-            };
-          }
-          if (req.op === 'start') {
-            return {
-              lease: 'split-lease-1',
-              display: { id: req.displayId ?? 'd2', name: 'Display 2', width: 1920, height: 1080 },
-              controlling: true,
-            };
-          }
-          return { ok: true };
-        }),
-        ice: vi.fn(async () => ({ kind: 'stun' as const })),
         openDisplay: vi.fn(async () => {}),
         mergeDisplay: vi.fn(async () => {}),
         mergeAllDisplays: vi.fn(async () => {}),
@@ -1592,14 +1567,17 @@ it('shows one-click multi-display window action only when host supports multiDis
       caps: { ...baseSnapshot.caps!, multiDisplay: true },
     }),
   );
-  expect(document.querySelector('.remote-viewer-tab-add')).toBeNull();
-  expect(document.querySelector('.remote-viewer-split-group')).toBeNull();
-  expect(
-    screen.queryByRole('button', {
-      name: i18n.t('remoteDesktop.viewer.splitInWindow'),
-    }),
-  ).toBeNull();
   expect(within(tablist).getAllByRole('tab')).toHaveLength(2);
+
+  const keyboardInput = document.getElementById('keyboard-input') as HTMLElement;
+  keyboardInput.focus();
+  fireEvent.keyDown(window, { code: 'Digit2', metaKey: true });
+  expect(lifecycle.selectDisplay).toHaveBeenCalledTimes(1);
+
+  (document.activeElement as HTMLElement | null)?.blur();
+  fireEvent.keyDown(window, { code: 'Digit2', metaKey: true });
+  expect(lifecycle.selectDisplay).toHaveBeenCalledTimes(2);
+  expect(lifecycle.selectDisplay).toHaveBeenLastCalledWith('d2');
 
   const detachActiveBtn = screen.getByRole('button', {
     name: i18n.t('remoteDesktop.viewer.detachDisplayWindow', { display: 'Display 1' }),
@@ -1621,12 +1599,24 @@ it('shows one-click multi-display window action only when host supports multiDis
   expect(captureSpy).not.toHaveBeenCalled();
   fireEvent.pointerUp(window, { button: 0, pointerId: 7, clientX: 200, clientY: 20 });
   fireEvent.click(tab2Button);
-  expect(lifecycle.selectDisplay).toHaveBeenCalledWith('d2');
+  expect(lifecycle.selectDisplay).toHaveBeenCalledTimes(3);
 
   fireEvent.pointerDown(tab2Button, { button: 0, pointerId: 8, clientX: 200, clientY: 20 });
   fireEvent.pointerMove(window, { pointerId: 8, clientX: 200, clientY: 80, screenX: 400, screenY: 160 });
   expect(captureSpy).toHaveBeenCalledWith(8);
-  fireEvent.pointerCancel(window, { pointerId: 8 });
+  expect(document.querySelector('.remote-viewer-drag-ghost')?.textContent).toContain(
+    i18n.t('remoteDesktop.viewer.dragToDetachHint', { display: 'Display 2' }),
+  );
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(document.querySelector('.remote-viewer-drag-ghost')).toBeNull();
+
+  fireEvent.pointerDown(tab2Button, { button: 0, pointerId: 9, clientX: 200, clientY: 20 });
+  fireEvent.pointerMove(window, { pointerId: 9, clientX: 200, clientY: 90, screenX: 420, screenY: 180 });
+  fireEvent.pointerUp(window, { button: 0, pointerId: 9, clientX: 200, clientY: 90, screenX: 420, screenY: 180 });
+  expect(lifecycle.openDisplay).toHaveBeenLastCalledWith('d2', { screenX: 420, screenY: 180 });
+  await Promise.resolve();
+  fireEvent.click(tab2Button);
+  expect(lifecycle.selectDisplay).toHaveBeenCalledTimes(3);
 
   fireEvent.contextMenu(tab2Button);
   fireEvent.click(
@@ -1634,7 +1624,7 @@ it('shows one-click multi-display window action only when host supports multiDis
       name: i18n.t('remoteDesktop.viewer.detachToNewWindow'),
     }),
   );
-  expect(lifecycle.openDisplay).toHaveBeenCalledTimes(2);
+  expect(lifecycle.openDisplay).toHaveBeenCalledTimes(3);
 
   act(() =>
     lifecycle.update?.({
@@ -1659,7 +1649,6 @@ it('shows one-click multi-display window action only when host supports multiDis
   expect(window1Tabs[0]!.getAttribute('title')).toBe(
     i18n.t('remoteDesktop.displayNamed', { number: 1, name: 'DELL U2719D' }),
   );
-  expect(document.querySelector('.remote-viewer-merge-pill')).toBeNull();
   expect(screen.getByText(i18n.t('remoteDesktop.viewer.dropToMergeSlot'))).toBeTruthy();
 
   act(() =>
@@ -1687,8 +1676,17 @@ it('shows one-click multi-display window action only when host supports multiDis
   expect(window2Tabs[0]!.getAttribute('title')).toBe(
     i18n.t('remoteDesktop.displayNamed', { number: 2, name: 'DELL U2719D' }),
   );
-  expect(document.querySelector('.remote-viewer-merge-pill')).toBeNull();
   expect(window2Tabs[0]!.closest('.remote-viewer-tab')?.getAttribute('data-draggable')).toBe('true');
+
+  fireEvent.pointerDown(window2Tabs[0]!, { button: 0, pointerId: 10, clientX: 200, clientY: 20 });
+  fireEvent.pointerMove(window, { pointerId: 10, clientX: 250, clientY: 20, screenX: 450, screenY: 60 });
+  expect(document.querySelector('.remote-viewer-drag-ghost')?.textContent).toContain(
+    i18n.t('remoteDesktop.viewer.dragChildToMergeHint', {
+      display: i18n.t('remoteDesktop.displayNamed', { number: 2, name: 'DELL U2719D' }),
+    }),
+  );
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(document.querySelector('.remote-viewer-drag-ghost')).toBeNull();
 
   fireEvent.contextMenu(window2Tabs[0]!);
   fireEvent.click(

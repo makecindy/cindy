@@ -31,13 +31,17 @@ export async function gpuCaptureStream(
   let stopped = false;
   let frameCount = 0;
   let heldFrameCount = -1;
+  let swapGeneration = 0;
   let swapWaiter: (() => void) | null = null;
+  const settleSwapWaiter = () => {
+    const resolve = swapWaiter;
+    swapWaiter = null;
+    resolve?.();
+  };
   const onFrame = () => {
     frameCount++;
     if (heldFrameCount >= 0 && frameCount > heldFrameCount && swapWaiter) {
-      const resolve = swapWaiter;
-      swapWaiter = null;
-      resolve();
+      settleSwapWaiter();
     }
   };
   canvas.addEventListener(DESKTOP_GPU_CAPTURE_FRAME, onFrame);
@@ -45,9 +49,8 @@ export async function gpuCaptureStream(
     if (stopped) return;
     stopped = true;
     canvas.removeEventListener(DESKTOP_GPU_CAPTURE_FRAME, onFrame);
-    const resolve = swapWaiter;
-    swapWaiter = null;
-    resolve?.();
+    swapGeneration++;
+    settleSwapWaiter();
     track?.stop();
     canvas.remove();
   };
@@ -80,12 +83,16 @@ export async function gpuCaptureStream(
     track.requestFrame?.();
   };
   const hold = () => {
+    swapGeneration++;
+    settleSwapWaiter();
     heldFrameCount = frameCount;
   };
   const resume = async (timeoutMs = 500): Promise<boolean> => {
     const active = () =>
       !stopped && alive() && canvas.isConnected && Boolean(track) && track.readyState !== 'ended';
     if (!active()) return false;
+    const waitGeneration = ++swapGeneration;
+    settleSwapWaiter();
     if (heldFrameCount >= 0 && frameCount <= heldFrameCount) {
       await new Promise<void>((resolve) => {
         let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -98,7 +105,7 @@ export async function gpuCaptureStream(
         timerId = setTimeout(finish, timeoutMs);
       });
     }
-    heldFrameCount = -1;
+    if (waitGeneration === swapGeneration) heldFrameCount = -1;
     return active();
   };
   return { stream, stop, refresh, hold, resume };
