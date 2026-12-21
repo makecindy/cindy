@@ -11,11 +11,13 @@ import {
   type RemoteDesktopCapabilities,
   type RemoteDesktopCursorFrame,
   type RemoteDesktopDisplay,
+  type RemoteDesktopDisplayMode,
   type RemoteDesktopIceReply,
   type RemoteDesktopIceRequest,
   type RemoteDesktopLease,
   type RemoteDesktopVideoSettings,
 } from '@cindy/device-link';
+import type { ViewerDisplayHandle } from '../../desktop/src/main/remote-desktop/macViewerDisplayCore.js';
 import {
   RemoteDesktopController,
   type DesktopStopReason,
@@ -50,6 +52,7 @@ function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string,
 export interface ResolveVideoSourceContext {
   cursorOverlay?: boolean;
   postUnlockDelayMs?: number;
+  systemAudio?: boolean;
 }
 
 export interface ExternalVideoSink {
@@ -81,6 +84,28 @@ export interface PlatformDesktopAdapter {
   stopInput?(): void;
   releaseInput?(): Promise<void>;
   lockScreen?(isCurrent: () => boolean, signal: AbortSignal): Promise<void>;
+  displayModesAvailable?(): Promise<boolean>;
+  displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
+  displayPresent?(displayId: string): Promise<boolean>;
+  setDisplayMode?(
+    displayId: string,
+    modeId: string,
+    beforeChange: () => void,
+    expected?: { width: number; height: number },
+  ): Promise<void>;
+  restoreDisplayMode?(
+    displayId: string,
+    modeId: string,
+    beforeChange: () => void,
+    expected?: { width: number; height: number },
+  ): Promise<void>;
+  viewerDisplayAvailable?(): Promise<boolean>;
+  createViewerDisplay?(
+    sourceDisplayId: string,
+    isCurrent: () => boolean,
+    onFailure: () => void,
+  ): Promise<ViewerDisplayHandle>;
+  systemAudioAvailable?(): Promise<boolean>;
   resolveVideoSource?(
     lease: RemoteDesktopLease,
     settings?: RemoteDesktopVideoSettings,
@@ -229,10 +254,33 @@ export class RemoteDesktopService {
         const displays = enabled ? await this.adapter.listDisplays() : [];
         const canControl = enabled ? await this.adapter.canControl() : false;
         clipboardAvailable = !!(canControl && await clipboard?.supported());
+        const displayModes = Boolean(
+          enabled &&
+          canControl &&
+          displays.length &&
+          this.adapter.displayModes &&
+          this.adapter.setDisplayMode &&
+          (await this.adapter.displayModesAvailable?.().catch(() => false)),
+        );
+        const viewerDisplay = Boolean(
+          enabled &&
+          canControl &&
+          displays.length &&
+          this.adapter.createViewerDisplay &&
+          (await this.adapter.viewerDisplayAvailable?.().catch(() => false)),
+        );
+        const systemAudio = Boolean(
+          enabled &&
+          displays.length &&
+          (await this.adapter.systemAudioAvailable?.().catch(() => false)),
+        );
         return {
           version: 1,
           enabled,
           canControl,
+          ...(displayModes ? { displayModes: true } : {}),
+          ...(viewerDisplay ? { viewerDisplay: true, viewerDisplayRestore: true } : {}),
+          ...(systemAudio ? { systemAudio: true } : {}),
           ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
           ...(privacy && canControl && displays.length && await privacy.available()
             ? {
@@ -306,6 +354,23 @@ export class RemoteDesktopService {
       lockScreen: this.adapter.lockScreen
         ? (isCurrent, signal) => this.adapter.lockScreen!(isCurrent, signal)
         : undefined,
+      ...(this.adapter.displayModes && this.adapter.setDisplayMode
+        ? {
+            displayModes: (displayId: string) => this.adapter.displayModes!(displayId),
+            displayPresent: this.adapter.displayPresent
+              ? (displayId: string) => this.adapter.displayPresent!(displayId)
+              : undefined,
+            resolution: (displayId: string, modeId: string, beforeChange: () => void, expected?: { width: number; height: number }) =>
+              this.adapter.setDisplayMode!(displayId, modeId, beforeChange, expected),
+            restoreResolution: this.adapter.restoreDisplayMode
+              ? (displayId: string, modeId: string, beforeChange: () => void, expected?: { width: number; height: number }) =>
+                  this.adapter.restoreDisplayMode!(displayId, modeId, beforeChange, expected)
+              : undefined,
+          }
+        : {}),
+      ...(this.adapter.createViewerDisplay
+        ? { createViewerDisplay: this.adapter.createViewerDisplay }
+        : {}),
       offer: async (lease, sdp, settings, cursorOverlay, attemptId, ice) => {
         if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
         const offer: MediaOffer = { lease: lease.lease, attemptId };
@@ -331,9 +396,15 @@ export class RemoteDesktopService {
           const lastUnlockedAt = this.credentialProvider?.getLastUnlockedAt?.() ?? null;
           const recentlyUnlocked =
             lastUnlockedAt !== null && this.now() - lastUnlockedAt <= RECENT_UNLOCK_WINDOW_MS;
+          const systemAudio = Boolean(
+            settings?.audio === true &&
+            (await this.adapter.systemAudioAvailable?.().catch(() => false)),
+          );
+          requireCurrentLease();
           const videoContext: ResolveVideoSourceContext = {
             cursorOverlay: cursorOverlay === true,
             postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
+            ...(systemAudio ? { systemAudio: true } : {}),
           };
           const videoSource = this.adapter.resolveVideoSource
             ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
@@ -359,12 +430,13 @@ export class RemoteDesktopService {
             requireCurrentLease();
             if (this.mediaOffer !== offer) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           };
+          const offerSettings = settings ? { ...settings, audio: systemAudio } : settings;
           const answer = await this.media.offer({
             lease: offer.lease,
             attemptId,
             sdp,
             ...transport,
-            settings,
+            settings: offerSettings,
             cursorOverlay: cursorOverlay === true,
             videoSource,
           }, requireCurrentMedia);
@@ -646,6 +718,12 @@ export class RemoteDesktopService {
     } else if (reason === 'shutdown') {
       void this.credentialProvider?.closeAll().catch(() => {});
     }
+    this.syncTickTimer();
+  }
+
+  async stopAndRestore(): Promise<void> {
+    await this.controller.stopAndRestore();
+    void this.credentialProvider?.closeAll().catch(() => {});
     this.syncTickTimer();
   }
 

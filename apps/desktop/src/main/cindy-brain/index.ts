@@ -1058,7 +1058,6 @@ import {
 import { invalidateXaiBridgeAuth } from '../maker-host/xai-auth-invalidation-host.js';
 import {
   isModelDisabled,
-  isModelDisabledWithUniqueLegacyBasename,
   isProviderDisabled,
   type MediaCapability,
   type ProviderView,
@@ -1164,6 +1163,7 @@ import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { ghostSetupNavigationForAction } from './ghostSetupNavigation.js';
 import { assessPluginSetup, pluginSetupProbes, pluginOauthReauthSuggestion } from './pluginSetupService.js';
 import { resolveGatewayConnection } from '../model-access/gatewayConnection.js';
+import { pluginMediaModelAllowed } from '../model-access/pluginMediaModelPolicy.js';
 import { createPluginMediaRequester } from '../model-access/pluginMediaRequest.js';
 import { getVideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
 import { isModelAccessReady, isModelAccessTransientlyUnavailable } from '../model-access/readiness.js';
@@ -1783,11 +1783,16 @@ function getGhostFileOpenerSlot(): GhostFileOpenerSlot {
   return fileOpenerSlotSingleton;
 }
 
+export function listPluginFileOpeners(filePath: string) {
+  return getGhostFileOpenerSlot().list(filePath);
+}
+
 export function openFileWithPluginFileOpener(
   filePath: string,
   requestIsCurrent: () => boolean,
+  selectedInstanceId?: string,
 ): Promise<GhostFileOpenOutcome> {
-  return getGhostFileOpenerSlot().open(filePath, requestIsCurrent);
+  return getGhostFileOpenerSlot().open(filePath, requestIsCurrent, selectedInstanceId);
 }
 
 export async function listInstalledGhostsAsync(): Promise<InstalledGhost[]> {
@@ -6701,21 +6706,11 @@ export function getGhostCindySlot(): GhostCindySlot {
       dispatchMediaRequest: createPluginMediaRequester({
         getSettlementObserver: getVideoSettlementObserver,
         getConnection: () => resolveGatewayConnection('xd'),
-        allowsModel: (model, operation) => {
-          const models = getXdGatewayModels();
-          const access = readModelDisableOverrides();
-          if (operation === 'audio.speech' || operation === 'audio.transcribe') {
-            const mode = operation === 'audio.speech' ? 'audio_speech' : 'audio_transcription';
-            const audioModels = models.filter(candidate => candidate.mode === mode);
-            return !isProviderDisabled(access, 'xd')
-              && audioModels.some(candidate => candidate.id === model && candidate.availability === 'available')
-              && !isModelDisabledWithUniqueLegacyBasename(access, 'xd', model, audioModels.map(candidate => candidate.id));
-          }
-          const kind = operation === 'image.generate' ? 'image' : 'video';
-          const capability = kind === 'image' ? 'image.generate' : 'video.generate';
-          return filterEnabledGatewayMediaModels(models, capability, access).some(candidate =>
-            candidate.id === model && isCatalogMediaModelVisible('xd', model, candidate.defaultEnabled, undefined, kind));
-        },
+        allowsModel: (model, operation) => pluginMediaModelAllowed({
+          models: getXdGatewayModels(),
+          overrides: readModelDisableOverrides(),
+          isVisible: (id, defaultEnabled, kind) => isCatalogMediaModelVisible('xd', id, defaultEnabled, undefined, kind),
+        }, model, operation),
         getGuide: model => fetchMediaInvocationGuide(model),
         prepareBilling: async input => (await import('../usage/gatewayMediaBilling.js')).prepareGatewayMediaBilling(input),
         send: outboundFetch,

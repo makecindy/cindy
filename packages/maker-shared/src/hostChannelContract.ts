@@ -887,3 +887,12 @@ export const HOST_WORKSPACE_MIGRATION_PROGRESS = {
   header: 'x-cindy-workspace-migration-binding',
   challenge: 'x-cindy-workspace-migration-document',
 } as const;
+
+export const HOST_DB_SLIMMING_STARTUP_PROGRESS = {
+  desktopChannel: 'local-db:maintenance:startup-progress',
+  path: '/control/startup/db-slimming',
+  bind: '/control/startup/db-slimming/bind',
+  cancel: '/control/startup/db-slimming/cancel',
+  header: 'x-cindy-db-slimming-binding',
+  challenge: 'x-cindy-db-slimming-document',
+} as const;

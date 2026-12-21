@@ -264,14 +264,39 @@ export function createProviderGuestCatalog(sources: ProviderGuestCatalogSources)
     return pending;
   }
 
+  const requests: typeof guest.requests = {
+    notifies: () => guest.requests.notifies(),
+    session() { writable(); if (!running) refused(); return guest.requests.session(); },
+    refresh(reason) { return running && valid(writable) ? guest.requests.refresh(reason) : Promise.resolve(); },
+    refreshAfterCurrent(reason) { return running && valid(writable) ? guest.requests.refreshAfterCurrent(reason) : Promise.resolve(); },
+    find(shareId) { deliver(); return running ? guest.requests.find(shareId) : null; },
+    directoryRegion: share => guest.requests.directoryRegion(share),
+  };
+
+  const reads: typeof guest.reads = {
+    changeSequence() { deliver(); return guest.reads.changeSequence(); },
+    resolveWhenReady(agentDeviceId, options) {
+      writable();
+      if (!running) refused();
+      return guest.reads.resolveWhenReady(agentDeviceId, options);
+    },
+  };
+
   return {
     receivedShares: {
       state() { deliver(); return guest.state(); },
+      snapshot(recovery?: Parameters<typeof guest.snapshot>[0]) {
+        deliver();
+        if (!running) refused();
+        return guest.snapshot(recovery);
+      },
+      reads,
       accessEpoch(id: string) { deliver(); return guest.accessEpoch(id); },
       list(options?: { retainUnavailable: true }) {
         deliver();
         return running ? guest.list(options) : [];
       },
+      requests,
     },
     start, close, active: () => guest.snapshot().active,
     refresh() { writable(); if (!running) refused(); return guest.refresh('manual'); },
