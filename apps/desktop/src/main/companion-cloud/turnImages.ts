@@ -1,7 +1,7 @@
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { extractTurnFiles, isDeliveryTool } from '@cindy/maker-shared/payload-summary';
-import { and, asc, like, desc, eq, gt, inArray, isNull, lt, lte } from 'drizzle-orm';
+import { and, asc, like, desc, eq, gt, inArray, isNull, lt, lte, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { messages } from '../localDb/schema.js';
 import type * as schema from '../localDb/schema.js';
@@ -30,7 +30,7 @@ export async function readTurnDeliveries(db: Db, sessionId: string, start: numbe
   const calls: typeof receipts = [];
   for (let page = 0; page < 40; page += 1) {
     const rows = await db.select(columns).from(messages).where(and(scope, eq(messages.role, 'tool_result'),
-      like(messages.content, '%xdt_delivered_files%'))).orderBy(asc(messages.createdAt), asc(messages.id)).limit(50).offset(page * 50);
+      like(messages.content, '%xdt_delivered_files%'))).orderBy(asc(messages.createdAt), sql`rowid`).limit(50).offset(page * 50);
     receipts.push(...rows);
     if (rows.length < 50) break;
   }
