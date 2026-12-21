@@ -167,18 +167,24 @@ describe('随包分发的启动器脚本 resources/cli/cindy', () => {
     expect(script).toContain('arg="$1"');
   });
 
-  it.skipIf(process.platform === 'win32')('把名为 - 的相对目录交给系统打开', () => {
+  it.skipIf(process.platform === 'win32')('从调用目录解析相对路径，不受 OLDPWD 和 CDPATH 影响', () => {
     const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-cli-')));
     try {
-      const directory = path.join(workdir, '-');
-      mkdirSync(directory);
+      const shadow = path.join(workdir, 'shadow');
+      mkdirSync(path.join(workdir, '-'));
+      mkdirSync(path.join(workdir, 'project'));
+      mkdirSync(path.join(shadow, 'project'), { recursive: true });
+      writeFileSync(path.join(workdir, 'project', '-note'), '');
       writeFileSync(path.join(workdir, 'open'), '#!/bin/sh\nprintf "%s\\n" "$4"\n', { mode: 0o755 });
-      const openedPath = execFileSync('/bin/sh', [scriptPath, '-'], {
+      const openedPath = (arg: string) => execFileSync('/bin/sh', [scriptPath, arg], {
         cwd: workdir,
-        env: { ...process.env, PATH: `${workdir}:/usr/bin:/bin`, OLDPWD: workdir },
+        env: { ...process.env, PATH: `${workdir}:/usr/bin:/bin`, OLDPWD: shadow, CDPATH: shadow },
         encoding: 'utf8',
       });
-      expect(openedPath).toBe(`${directory}\n`);
+      for (const arg of ['-', 'project', 'project/-note']) {
+        expect(openedPath(arg)).toBe(`${path.join(workdir, arg)}\n`);
+      }
+      expect(openedPath('missing')).toBe('missing\n');
     } finally {
       rmSync(workdir, { recursive: true });
     }

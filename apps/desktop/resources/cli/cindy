@@ -56,7 +56,7 @@ if [ -d "$arg" ]; then
 elif [ -e "$arg" ]; then
   dir=$(cd "$(dirname "$arg")" >/dev/null 2>&1 && pwd) && abs="$dir/$(basename "$arg")"
 else
-  abs="$arg"
+  abs="$1"
 fi
 
 exec open -a "$APP" -- "$abs"
