@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RelayConfig } from '../selfHostedRelayConfig';
+import { parseRelayConfig, serializeRelayConfig } from '../selfHostedRelayConfigCore';
 import type { SelfHostedRelayCommand, SelfHostedRelayCommandResult } from '../../../shared/selfHostedRelay';
 import { RELAY_VERSION } from '../../../../../../packages/device-link-relay/src/version';
 import { RELAY_DEPLOY_STEPS } from '../../../shared/selfHostedRelay';
@@ -800,6 +801,92 @@ it('applies the configured public media address and restarts when it changes', a
     expect(h.startServer).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledTimes(1);
   } finally { await command({ type: 'disable-host' }); }
+});
+
+const saveLocalRelay = (port: number) => command({ type: 'enable-host', port, listenAll: false, externalUrl: null });
+
+async function runningLocalRelay() {
+  h.config.get(h.owner)!.host.relayId = RELAY_ID;
+  h.startServer.mockImplementation(async ({ port }: { port: number }) => ({ port, close: vi.fn(async () => {}) }));
+  const info = vi.fn(async () => Response.json({ name: 'Home relay' }));
+  vi.stubGlobal('fetch', info);
+  expect((await saveLocalRelay(47820)).error).toBeUndefined();
+  h.write.mockClear();
+  return info;
+}
+
+async function expectLocalRelayAfterRestart(port: number) {
+  expect(h.relayLock.held).toBe(false);
+  const saved = serializeRelayConfig(h.config.get(h.owner)!);
+  h.config.set(h.owner, parseRelayConfig(JSON.parse(saved)));
+  h.startServer.mockClear();
+  disposeRelay = registerSelfHostedRelayIpc();
+  await vi.runAllTimersAsync();
+  expect(getState()).toMatchObject({
+    mode: 'self-hosted', relay: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:' + port },
+    host: { enabled: true, running: true, port, listenAll: false, externalUrl: null },
+  });
+  expect(h.startServer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ port }));
+  await disposeRelay();
+  h.startServer.mockReset();
+}
+
+it('keeps the last complete local relay settings when quit interrupts the final save', async () => {
+  const info = await runningLocalRelay();
+  const entered = deferred<void>();
+  const release = deferred<Response>();
+  info.mockImplementationOnce(() => { entered.resolve(); return release.promise; });
+  const saving = saveLocalRelay(47821);
+  await entered.promise;
+  await disposeRelay();
+  await disposeRelay();
+  release.resolve(Response.json({ name: 'Home relay' }));
+  await expect(saving).rejects.toThrow('PRECONDITION_FAILED');
+  expect(h.write).not.toHaveBeenCalled();
+  await expectLocalRelayAfterRestart(47820);
+});
+
+it.each(['desktop', 'host'])('refuses a late %s local relay save after quit', async source => {
+  await runningLocalRelay();
+  const gate = deferred<void>();
+  const routed = vi.fn();
+  const detach = source === 'host' ? setSelfHostedRelayHostRoute({
+    async command(_raw, _event, local) { routed(); await gate.promise; return local(); },
+    view: () => null,
+    async reclaim() {},
+  }) : null;
+  try {
+    const pending = detach ? saveLocalRelay(47820) : null;
+    await disposeRelay();
+    gate.resolve();
+    if (pending) await expect(pending).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(saveLocalRelay(47820)).rejects.toThrow('PRECONDITION_FAILED');
+    expect(routed).toHaveBeenCalledTimes(detach ? 1 : 0);
+    expect(h.write).not.toHaveBeenCalled();
+  } finally { detach?.(); }
+  await expectLocalRelayAfterRestart(47820);
+});
+
+it('keeps the last complete local relay settings when the final write fails', async () => {
+  await runningLocalRelay();
+  h.write.mockImplementation((_owner: string, next: RelayConfig) => {
+    if (next.active?.origin === 'host') throw new Error('write failed');
+  });
+  try {
+    await expect(saveLocalRelay(47821)).rejects.toThrow('write failed');
+    expect(h.startServer).toHaveBeenLastCalledWith(expect.objectContaining({ port: 47820 }));
+    expect(getState().host.running).toBe(true);
+  } finally { h.write.mockReset(); }
+  await disposeRelay();
+  await expectLocalRelayAfterRestart(47820);
+});
+
+it('keeps completed local relay settings across normal quit', async () => {
+  await runningLocalRelay();
+  expect((await saveLocalRelay(47821)).error).toBeUndefined();
+  expect(h.write).toHaveBeenCalledOnce();
+  await disposeRelay();
+  await expectLocalRelayAfterRestart(47821);
 });
 
 it('waits for the relay to close once on quit without retiring it', async () => {

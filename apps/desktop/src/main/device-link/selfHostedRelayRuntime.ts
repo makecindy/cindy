@@ -1093,31 +1093,46 @@ async function enableHost(command: Extract<SelfHostedRelayCommand, { type: 'enab
     active: null,
     host: { ...previous.host, enabled: true, port: command.port, listenAll: command.listenAll, externalUrl: command.externalUrl },
   };
-  writeRelayConfig(config);
-  if (previous.active) restartDeviceLinkForRelayChange();
+  const editingHost = previous.active?.origin === 'host' && previous.active.relayId === previous.host.relayId;
+  if (!editingHost) {
+    writeRelayConfig(config);
+    if (previous.active) restartDeviceLinkForRelayChange();
+  }
   await startHost(config);
   assertOwner();
   const relayId = readRelayConfig().host.relayId;
   const secrets = relayId ? readRelaySecrets(relayId) : null;
   if (!host || !relayId || !secrets) {
-    writeRelayConfig({ ...readRelayConfig(), host: { ...readRelayConfig().host, enabled: false }, active: null });
+    writeRelayConfig({ ...readRelayConfig(), host: { ...config.host, relayId, enabled: false }, active: null });
     restartDeviceLinkForRelayChange();
     return { state: getState(), error: hostError ?? 'START_FAILED' };
   }
-  const relayInfo = (await fetch(`${localBaseUrl(host.port)}/api/device-link/relay/info`).then((r) => r.json())) as { name: string };
-  assertOwner();
-  writeRelayConfig({
-    ...readRelayConfig(),
-    active: {
-      relayId,
-      name: relayInfo.name,
-      baseUrl: localBaseUrl(host.port),
-      role: 'owner',
-      origin: 'host',
-      deviceId: authManager.getDeviceId(),
-      ownerPublicKey: relayPublicKeyOf(crypto, secrets.seed)!,
-    },
-  });
+  const started = host;
+  const baseUrl = localBaseUrl(started.port);
+  try {
+    const relayInfo = (await fetch(`${baseUrl}/api/device-link/relay/info`).then((r) => r.json())) as { name: string };
+    assertOwner();
+    if (host !== started) throwIpcError('PRECONDITION_FAILED', 'The local relay changed while saving');
+    writeRelayConfig({
+      ...readRelayConfig(),
+      host: { ...config.host, relayId },
+      active: {
+        relayId,
+        name: relayInfo.name,
+        baseUrl,
+        role: 'owner',
+        origin: 'host',
+        deviceId: authManager.getDeviceId(),
+        ownerPublicKey: relayPublicKeyOf(crypto, secrets.seed)!,
+      },
+    });
+  } catch (error) {
+    if (editingHost && host === started && relayId === previous.host.relayId) {
+      assertOwner();
+      await startHost(previous);
+    }
+    throw error;
+  }
   restartDeviceLinkForRelayChange();
   if (!readDeviceLinkSettings().keepAwake) await setKeepAwakeEnabled(true).catch(() => undefined);
   assertOwner();
@@ -2252,6 +2267,9 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
   const stopVaultWatch = onAgentNetSharingVaultUnreadableChange(() => {
     if (relayAlive(life)) emitChanged();
   });
+  const assertOpen = () => {
+    if (!relayAlive(life)) throwIpcError('PRECONDITION_FAILED', 'Relay settings are closed');
+  };
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {
     const scope = activeOwnerScopeKey(), epoch = ownerEpoch;
     const local = () => runRelayCommand(raw, {
@@ -2262,6 +2280,7 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
         return () => {
           assertTrustedAppRendererEvent(event);
           if (frame !== event.senderFrame) throwIpcError('PERMISSION_DENIED', 'Relay settings window changed');
+          assertOpen();
           if (runnerEpoch !== hostRunnerEpoch) throwIpcError('PRECONDITION_FAILED', 'The local relay was handed over');
           if (epoch !== ownerEpoch || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new RelayOperationExpired();
         };
@@ -2272,6 +2291,7 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     try {
       if (!hostRoute || getDeviceLinkInvokeContext()) return await local();
       assertTrustedAppRendererEvent(event);
+      assertOpen();
       return await hostRoute.command(raw, event, local);
     } catch (error) {
       if (error instanceof RelayOperationExpired) throwIpcError('OWNER_CHANGED', 'Relay settings account changed');
