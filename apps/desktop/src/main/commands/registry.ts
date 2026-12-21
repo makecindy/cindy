@@ -6,6 +6,7 @@ export interface DesktopCommandContext extends MakeDoctorCommandContext {
   workingDir?: string;
   args?: string;
   senderWebContentsId?: number;
+  clearHandledBySender?: boolean;
   deviceId?: string;
 }
 

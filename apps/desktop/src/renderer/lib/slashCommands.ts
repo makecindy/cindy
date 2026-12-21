@@ -680,6 +680,7 @@ export async function reconcilePiRuntimeCommandForDispatchWithRetry(params: {
 
 export interface DispatchContext {
   sessionId?: string;
+  clearHandledBySender?: boolean;
   remoteHostId?: string;
   workingDir?: string;
   args?: string;
@@ -696,6 +697,7 @@ export async function dispatchCommand(
     try {
       await window.electronAPI.maker.executeDesktopCommand(cmd.name, {
         ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
+        ...(ctx.clearHandledBySender ? { clearHandledBySender: true } : {}),
         ...(ctx.workingDir ? { workingDir: ctx.workingDir } : {}),
         ...(ctx.args ? { args: ctx.args } : {}),
         ...(ctx.deviceId ? { deviceId: ctx.deviceId } : {}),

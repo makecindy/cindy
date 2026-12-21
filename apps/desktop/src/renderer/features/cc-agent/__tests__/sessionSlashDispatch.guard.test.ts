@@ -103,6 +103,48 @@ it.each(['queue', 'steer'])('waits beyond the retry budget before sending a cold
   expect(h.create.mock.calls[0][1].writableDirs).toBeUndefined();
 });
 
+it.each(['local', 'owner', 'device', 'moving', 'skill', 'edit', 'remote'])(
+  'checks the submitting task after refreshing a Pi /clear command (%s)', async scenario => {
+    const h = harness('pi', scenario === 'remote' ? 'controlled-device' : undefined);
+    const desktop = { kind: 'desktop', name: 'clear', description: 'Clear' } as const;
+    const catalog = Promise.withResolvers<slash.UnifiedCommand[]>();
+    const clearSession = vi.fn();
+    const dispatchCommand = vi.fn();
+    const env = h.environment;
+    let owner = 1;
+    let device = env.remoteDeviceId;
+    let moving = false;
+    Object.assign(env, {
+      confirmedSessionId: env.sessionId, dataOwnerId: 'owner', dataOwnerGeneration: owner,
+      isDataOwnerGenerationCurrent: ({ generation }: { generation: number }) => generation === owner,
+      getStickySessionDeviceId: () => device,
+      sessionsStore: { findById: () => ({ taskMove: moving }) },
+      isSessionReadOnly: (row: { taskMove: boolean }) => row.taskMove,
+      allCommandsRef: { current: [desktop] }, loadAllCommands: () => catalog.promise, clearSession, dispatchCommand,
+    });
+    const pending = env.maybeDispatchDesktopSlashCommand('/clear', [], { allowDesktopDispatch: scenario !== 'edit' });
+    if (scenario === 'owner') owner++;
+    if (scenario === 'device') device = 'new-home';
+    if (scenario === 'moving') moving = true;
+    catalog.resolve(scenario === 'skill'
+      ? [{ kind: 'agent-skill', name: 'clear', source: 'skill', runtimeCommandName: 'skill:clear' }]
+      : [desktop]);
+    const result = await pending;
+    expect(clearSession).toHaveBeenCalledTimes(scenario === 'local' ? 1 : 0);
+    expect(result.accepted).toBe(scenario === 'local' || scenario === 'remote');
+    if (scenario === 'local') {
+      expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(desktop,
+        expect.objectContaining({ sessionId: 'cold', clearHandledBySender: true }));
+    } else if (scenario === 'remote') {
+      expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(desktop,
+        { sessionId: 'cold', deviceId: 'controlled-device', workingDir: '/project' });
+    } else {
+      expect(dispatchCommand).not.toHaveBeenCalled();
+    }
+    if (scenario === 'skill') expect(result).toMatchObject({ handled: false, message: '/skill:clear' });
+  },
+);
+
 it('prepares on the controlled device for callers without a custom preparation callback', async () => {
   const h = harness('pi', 'controlled-device');
   const dispatch = h.environment.maybeDispatchDesktopSlashCommand('/demo', [], {
