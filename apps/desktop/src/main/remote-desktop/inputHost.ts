@@ -629,12 +629,37 @@ export class DesktopInputHost {
       if (this.starting === startPromise) this.starting = null;
     }
   }
-  async switchInput(displayId: string): Promise<boolean> {
+  async switchInput(displayId: string, lease?: string): Promise<boolean> {
     const child = this.child;
     if (!child || this.window || this.privacyPaused || !this.followingDisplay) return false;
     if (!(await this.write([{ kind: 'release' }])) || child !== this.child ||
         !screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
     this.displayId = displayId;
+    if (lease) this.leaseDisplays.set(lease, displayId);
+    return true;
+  }
+  async switchDisplay(displayId: string, lease?: string): Promise<boolean> {
+    if (this.window || this.privacyPaused) return false;
+    const platform = this.runtime.platform ?? process.platform;
+    if (platform === 'linux') {
+      if (!this.linuxX11) return false;
+      if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+      if (!(await this.write([{ kind: 'release' }]))) return false;
+      if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+      this.displayId = displayId;
+      if (lease) this.leaseDisplays.set(lease, displayId);
+      return true;
+    }
+    const child = this.child;
+    const connection = this.windows;
+    if (!child && !connection) return false;
+    if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+    if (!(await this.write([{ kind: 'release' }]))) return false;
+    if (child && child !== this.child) return false;
+    if (connection && connection !== this.windows) return false;
+    if (!screen.getAllDisplays().some((item) => String(item.id) === displayId)) return false;
+    this.displayId = displayId;
+    if (lease) this.leaseDisplays.set(lease, displayId);
     return true;
   }
   moveWindowHere(displayId: string): Promise<boolean> {

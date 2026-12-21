@@ -16,10 +16,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Columns2,
-  ExternalLink,
   Info,
-  Plus,
   Scaling,
   Maximize2,
   Clipboard,
@@ -58,7 +55,6 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tip } from '@/components/ui/tooltip';
 import { toast, ToastContainer } from '@/components/ui/toast';
 import { CustomResolution } from './CustomResolution';
-import { RemoteDesktopSplitPane } from './RemoteDesktopSplitPane';
 import { supportsWindowDisplay } from './displayChoices';
 
 const TOOLBAR_REVEAL_EDGE = 8;
@@ -106,7 +102,7 @@ export function RemoteDesktopViewerWindow() {
   const [state, setState] = useState<ViewerSnapshot | null>(null);
   const [showConnectionInfo, setShowConnectionInfo] = useState(readShowConnectionInfo);
   const [settings, setSettings] = useState<
-    'displays' | 'display' | 'resolution' | 'clipboard' | 'security' | null
+    'display' | 'resolution' | 'clipboard' | 'security' | null
   >(null),
     [openSelects, setOpenSelects] = useState<Partial<Record<ViewerSelectSlot, true>>>({}),
     [notice, setNotice] = useState<string | null>(null),
@@ -119,16 +115,13 @@ export function RemoteDesktopViewerWindow() {
   const [systemInset, setSystemInset] = useState(0);
   const [modes, setModes] = useState<RemoteDesktopDisplayMode[]>([]);
   const [modesStatus, setModesStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
-  const [splitDisplayId, setSplitDisplayId] = useState<string | null>(null);
-  const [splitRatio, setSplitRatio] = useState(50);
-  const [focusedPane, setFocusedPane] = useState<'primary' | 'split'>('primary');
   const [dragGhost, setDragGhost] = useState<{
     displayId: string;
     label: string;
+    mode: 'detach' | 'dock';
     x: number;
     y: number;
   } | null>(null);
-  const workspaceRef = useRef<HTMLDivElement>(null);
   const suppressTabClickRef = useRef<string | null>(null);
   const generation = useRef(-1);
   const latestState = useRef<ViewerSnapshot | null>(null);
@@ -292,7 +285,7 @@ export function RemoteDesktopViewerWindow() {
         ? 'remoteDesktop.reconnecting'
         : 'remoteDesktop.connecting';
   const siblingDisplays = new Set(state?.siblingDisplays ?? []);
-  const hasSiblingWindows = siblingDisplays.size > 0;
+  const hasSiblingWindows = Boolean(state?.hasSiblingWindows || siblingDisplays.size > 0);
   const windowDisplay = desktop && !hasSiblingWindows && supportsWindowDisplay(state?.caps);
   const systemModes =
     desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
@@ -307,14 +300,20 @@ export function RemoteDesktopViewerWindow() {
       id: item.id,
       label: item.name?.trim() || t('remoteDesktop.displayNumber', { number: index + 1 }),
     })) ?? [];
+  const ownedDisplaySet = state?.ownedDisplays ? new Set(state.ownedDisplays) : null;
+  const ownedDisplays = ownedDisplaySet
+    ? namedDisplays.filter((item) => ownedDisplaySet.has(item.id))
+    : namedDisplays.filter((item) => !siblingDisplays.has(item.id));
+  const visibleTabDisplays =
+    ownedDisplays.length > 0
+      ? ownedDisplays
+      : namedDisplays.filter((item) => item.id === state?.displayId);
   const currentDisplayLabel = namedDisplays.find((item) => item.id === state?.displayId)?.label;
   const otherDisplays = namedDisplays.filter((item) => item.id !== state?.displayId);
-  const unopenedDisplays = otherDisplays.filter((item) => !siblingDisplays.has(item.id));
-  const displayOptions = namedDisplays.map((item) => ({
+  const unopenedDisplays = visibleTabDisplays.filter((item) => item.id !== state?.displayId);
+  const displayOptions = visibleTabDisplays.map((item) => ({
     value: item.id,
-    label: siblingDisplays.has(item.id)
-      ? `${item.label} · ${t('remoteDesktop.viewer.displayWindowOpen')}`
-      : item.label,
+    label: item.label,
   }));
   const selectDisplay = (value: string) => {
     if (value === state?.displayId) return;
@@ -328,11 +327,12 @@ export function RemoteDesktopViewerWindow() {
   ) => {
     const owner = generation.current;
     setSettings(null);
-    if (splitDisplayId === displayId) {
-      setSplitDisplayId(null);
-      setFocusedPane('primary');
-    }
-    void controller.current?.openDisplay(displayId, position).catch(() => {
+    const fallback = visibleTabDisplays.find((item) => item.id !== displayId)?.id;
+    const action =
+      displayId === state?.displayId && fallback
+        ? controller.current?.detachDisplay(displayId, fallback, position)
+        : controller.current?.openDisplay(displayId, position);
+    void action?.catch(() => {
       if (owner === generation.current) setNotice(t('remoteDesktop.viewer.openDisplayFailed'));
     });
   };
@@ -353,86 +353,31 @@ export function RemoteDesktopViewerWindow() {
   const openAllDisplayWindows = () => {
     const owner = generation.current;
     setSettings(null);
-    if (splitDisplayId) {
-      setSplitDisplayId(null);
-      setFocusedPane('primary');
-    }
     for (const item of unopenedDisplays) {
       void controller.current?.openDisplay(item.id).catch(() => {
         if (owner === generation.current) setNotice(t('remoteDesktop.viewer.openDisplayFailed'));
       });
     }
   };
-  const splitDisplay =
-    canMultiDisplay &&
-    splitDisplayId &&
-    splitDisplayId !== state?.displayId &&
-    !siblingDisplays.has(splitDisplayId)
-      ? (state?.caps?.displays.find((item) => item.id === splitDisplayId) ?? null)
-      : null;
-  const splitDisplayLabel = splitDisplay
-    ? (namedDisplays.find((item) => item.id === splitDisplay.id)?.label ?? splitDisplay.id)
-    : null;
-  const openSplitFor = async (targetDisplayId: string) => {
-    if (!canMultiDisplay || !state?.ready || state.closing || targetDisplayId === state.displayId)
-      return;
-    setSettings(null);
-    if (siblingDisplays.has(targetDisplayId)) {
-      const owner = generation.current;
-      try {
-        await controller.current?.mergeDisplay(targetDisplayId, false);
-      } catch {
-        if (owner === generation.current) setNotice(t('remoteDesktop.viewer.openDisplayFailed'));
-        return;
-      }
-    }
-    setSplitDisplayId(targetDisplayId);
-    setFocusedPane('split');
-  };
-  const toggleSplitView = () => {
-    if (splitDisplay) {
-      setSplitDisplayId(null);
-      setFocusedPane('primary');
-      return;
-    }
-    const candidate = unopenedDisplays[0] ?? otherDisplays[0];
-    if (!candidate) return;
-    void openSplitFor(candidate.id);
-  };
-  const startSplitResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !workspaceRef.current) return;
-    event.preventDefault();
-    const box = workspaceRef.current.getBoundingClientRect();
-    if (box.width <= 0) return;
-    const onMove = (moveEvent: PointerEvent) => {
-      const pct = ((moveEvent.clientX - box.left) / box.width) * 100;
-      setSplitRatio(Math.max(28, Math.min(72, pct)));
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  };
   const startTabTearOff = (
     event: React.PointerEvent<HTMLElement>,
     displayId: string,
     label: string,
   ) => {
+    const canDetachHere = visibleTabDisplays.length > 1;
+    const canDockHere = visibleTabDisplays.length === 1 && hasSiblingWindows;
     if (
       event.button !== 0 ||
       !canMultiDisplay ||
       !state?.ready ||
       state.closing ||
-      displayId === state.displayId ||
-      siblingDisplays.has(displayId)
+      (!canDetachHere && !canDockHere)
     )
       return;
     if ((event.target as HTMLElement | null)?.closest('.remote-viewer-tab-action')) return;
+    const startX = event.clientX;
     const startY = event.clientY;
+    const mode: 'detach' | 'dock' = canDetachHere ? 'detach' : 'dock';
     let tornOff = false;
     const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
@@ -441,9 +386,12 @@ export function RemoteDesktopViewerWindow() {
       window.removeEventListener('keydown', onKey);
     };
     const onMove = (moveEvent: PointerEvent) => {
+      const dx = Math.abs(moveEvent.clientX - startX);
+      const dy = Math.abs(moveEvent.clientY - startY);
       if (
         !tornOff &&
-        (Math.abs(moveEvent.clientY - startY) > TAB_TEAR_OFF_THRESHOLD_PX ||
+        (dy > TAB_TEAR_OFF_THRESHOLD_PX ||
+          (mode === 'dock' && dx > TAB_TEAR_OFF_THRESHOLD_PX) ||
           moveEvent.clientY > 64 ||
           moveEvent.clientY < -8)
       ) {
@@ -453,6 +401,7 @@ export function RemoteDesktopViewerWindow() {
         setDragGhost({
           displayId,
           label,
+          mode,
           x: moveEvent.clientX,
           y: moveEvent.clientY,
         });
@@ -481,39 +430,22 @@ export function RemoteDesktopViewerWindow() {
     window.addEventListener('keydown', onKey);
   };
   useEffect(() => {
-    if (stopped || !canMultiDisplay) {
-      setSplitDisplayId(null);
-      setFocusedPane('primary');
-    } else if (splitDisplayId && (splitDisplayId === state?.displayId || siblingDisplays.has(splitDisplayId))) {
-      setSplitDisplayId(null);
-      setFocusedPane('primary');
-    }
-  }, [stopped, canMultiDisplay, splitDisplayId, state?.displayId, state?.siblingDisplays]);
-  useEffect(() => {
-    if (!multipleDisplays || !state?.ready || state.closing) return;
+    if (visibleTabDisplays.length <= 1 || !state?.ready || state.closing) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const modifier = isMac ? event.metaKey && !event.ctrlKey && !event.altKey : event.altKey && !event.metaKey && !event.ctrlKey;
       if (!modifier || event.shiftKey) return;
       const match = /^Digit([1-9])$/.exec(event.code);
       if (!match) return;
       const index = Number(match[1]) - 1;
-      const target = namedDisplays[index];
+      const target = visibleTabDisplays[index];
       if (!target) return;
       event.preventDefault();
-      if (target.id === splitDisplayId) {
-        setFocusedPane('split');
-        controller.current?.releaseInput();
-        return;
-      }
-      if (target.id === state.displayId) {
-        setFocusedPane('primary');
-        return;
-      }
+      if (target.id === state.displayId) return;
       selectDisplay(target.id);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [multipleDisplays, isMac, namedDisplays, splitDisplayId, state?.ready, state?.closing, state?.displayId]);
+  }, [visibleTabDisplays, isMac, state?.ready, state?.closing, state?.displayId]);
   const editing = settings === 'resolution' && windowDisplay && !!state?.ready && !!display;
   const customTrigger = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
@@ -559,7 +491,7 @@ export function RemoteDesktopViewerWindow() {
       modeRequest.current++;
     };
   }, [loadModes, settings, systemModes, state?.displayId, state?.ready]);
-  const openPanel = (panel: 'displays' | 'display' | 'clipboard' | 'security', open: boolean) => {
+  const openPanel = (panel: 'display' | 'clipboard' | 'security', open: boolean) => {
     controller.current?.releaseInput();
     setSettings((current) => {
       if (open) return panel;
@@ -665,7 +597,7 @@ export function RemoteDesktopViewerWindow() {
     <div
       className={`remote-viewer-window ${isFullscreen ? 'remote-viewer-fullscreen' : ''}`}
       onPointerDownCapture={(event) => {
-        if (settings && workspaceRef.current?.contains(event.target as Node)) {
+        if (settings && root.current?.contains(event.target as Node)) {
           event.preventDefault();
           event.stopPropagation();
           setSettings(null);
@@ -747,23 +679,24 @@ export function RemoteDesktopViewerWindow() {
               role="tablist"
               aria-label={t('remoteDesktop.display')}
             >
-              {namedDisplays.map((item) => {
+              {visibleTabDisplays.map((item) => {
                 const isPrimary = item.id === state?.displayId;
-                const isSplit = item.id === splitDisplay?.id;
-                const isDetached = !isPrimary && !isSplit && siblingDisplays.has(item.id);
+                const canDetachTab = canMultiDisplay && visibleTabDisplays.length > 1;
+                const canDockTab =
+                  canMultiDisplay &&
+                  visibleTabDisplays.length === 1 &&
+                  hasSiblingWindows &&
+                  Boolean(api.mergeDisplay);
                 const canDragTab =
                   canMultiDisplay &&
                   Boolean(state?.ready) &&
                   !state?.closing &&
-                  !isPrimary &&
-                  !isDetached;
+                  (canDetachTab || canDockTab);
                 return (
                   <div
                     key={item.id}
                     className="remote-viewer-tab"
                     data-active={isPrimary || undefined}
-                    data-split={isSplit || undefined}
-                    data-detached={isDetached || undefined}
                     data-draggable={canDragTab || undefined}
                     onPointerDown={(event) => startTabTearOff(event, item.id, item.label)}
                   >
@@ -771,32 +704,19 @@ export function RemoteDesktopViewerWindow() {
                       type="button"
                       role="tab"
                       className="remote-viewer-tab-main"
-                      aria-selected={isPrimary || isSplit}
+                      aria-selected={isPrimary}
                       disabled={state?.controlPending}
                       title={item.label}
                       onClick={() => {
                         if (suppressTabClickRef.current === item.id) return;
-                        if (isPrimary) {
-                          setFocusedPane('primary');
-                          return;
-                        }
-                        if (isSplit) {
-                          setFocusedPane('split');
-                          controller.current?.releaseInput();
-                          return;
-                        }
+                        if (isPrimary) return;
                         selectDisplay(item.id);
                       }}
                     >
-                      {isDetached ? (
-                        <ExternalLink size={13} className="remote-viewer-tab-icon-detached" aria-hidden="true" />
-                      ) : (
-                        <Monitor size={13} className="remote-viewer-tab-icon" aria-hidden="true" />
-                      )}
+                      <Monitor size={13} className="remote-viewer-tab-icon" aria-hidden="true" />
                       <span className="remote-viewer-tab-label">{item.label}</span>
-                      {isSplit && <span className="remote-viewer-tab-split-dot" aria-hidden="true" />}
                     </button>
-                    {canMultiDisplay && !isPrimary && !isDetached && !isSplit && (
+                    {canDetachTab && (
                       <div className="remote-viewer-tab-actions">
                         <Tip
                           text={t('remoteDesktop.viewer.detachDisplayWindow', { display: item.label })}
@@ -808,7 +728,7 @@ export function RemoteDesktopViewerWindow() {
                             aria-label={t('remoteDesktop.viewer.detachDisplayWindow', {
                               display: item.label,
                             })}
-                            disabled={!state?.ready || state.closing}
+                            disabled={!state?.ready || state.closing || state.controlPending}
                             onClick={(event) => {
                               event.stopPropagation();
                               openDisplayWindow(item.id);
@@ -819,47 +739,8 @@ export function RemoteDesktopViewerWindow() {
                         </Tip>
                       </div>
                     )}
-                    {canMultiDisplay && isSplit && (
-                      <div className="remote-viewer-tab-actions remote-viewer-tab-actions-visible">
-                        <Tip
-                          text={t('remoteDesktop.viewer.detachDisplayWindow', {
-                            display: item.label,
-                          })}
-                          side="bottom"
-                        >
-                          <button
-                            type="button"
-                            className="remote-viewer-tab-action"
-                            aria-label={t('remoteDesktop.viewer.detachDisplayWindow', {
-                              display: item.label,
-                            })}
-                            disabled={!state?.ready || state.closing}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              openDisplayWindow(item.id);
-                            }}
-                          >
-                            <ArrowUpRight size={12} />
-                          </button>
-                        </Tip>
-                        <Tip text={t('remoteDesktop.viewer.exitSplitView')} side="bottom">
-                          <button
-                            type="button"
-                            className="remote-viewer-tab-action"
-                            aria-label={t('remoteDesktop.viewer.exitSplitView')}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setSplitDisplayId(null);
-                              setFocusedPane('primary');
-                            }}
-                          >
-                            <X size={12} />
-                          </button>
-                        </Tip>
-                      </div>
-                    )}
-                    {canMultiDisplay && isDetached && Boolean(api.mergeDisplay) && (
-                      <div className="remote-viewer-tab-actions remote-viewer-tab-actions-visible">
+                    {canDockTab && (
+                      <div className="remote-viewer-tab-actions">
                         <Tip
                           text={t('remoteDesktop.viewer.mergeDisplayWindow', { display: item.label })}
                           side="bottom"
@@ -870,7 +751,7 @@ export function RemoteDesktopViewerWindow() {
                             aria-label={t('remoteDesktop.viewer.mergeDisplayWindow', {
                               display: item.label,
                             })}
-                            disabled={!state?.ready || state.closing}
+                            disabled={!state?.ready || state.closing || state.controlPending}
                             onClick={(event) => {
                               event.stopPropagation();
                               mergeDisplayWindow(item.id, true);
@@ -885,113 +766,6 @@ export function RemoteDesktopViewerWindow() {
                 );
               })}
             </div>
-            {canMultiDisplay && (
-              <div className="remote-viewer-tab-add">
-                <ViewerPanel
-                  label={t('remoteDesktop.viewer.multiDisplayWindows')}
-                  icon={<Plus size={15} />}
-                  className="remote-viewer-displays-popover rounded-xl shadow-none"
-                  open={settings === 'displays'}
-                  pressed={hasSiblingWindows}
-                  disabled={!state?.ready || state.closing}
-                  restoreFocus={() => activePanel.current === null}
-                  onOpenChange={(open) => openPanel('displays', open)}
-                >
-                  <div className="remote-viewer-display-list">
-                    {namedDisplays.map((item) => {
-                      const isCurrent = item.id === state?.displayId;
-                      const isSplit = item.id === splitDisplay?.id;
-                      const isOpen = siblingDisplays.has(item.id);
-                      if (isCurrent) {
-                        return (
-                          <div
-                            key={item.id}
-                            className="remote-viewer-display-row remote-viewer-display-row-current"
-                          >
-                            <span className="remote-viewer-display-row-name">
-                              <Check size={14} />
-                              <span className="truncate">{item.label}</span>
-                            </span>
-                            <span className="remote-viewer-display-row-status">
-                              {t('remoteDesktop.viewer.currentDisplay')}
-                            </span>
-                          </div>
-                        );
-                      }
-                      return (
-                        <div key={item.id} className="remote-viewer-display-entry">
-                          <Button
-                            variant="secondary"
-                            tone="quiet"
-                            className="remote-viewer-display-row flex-1 justify-between px-2 text-13 font-normal"
-                            disabled={!state?.ready || state.closing}
-                            onClick={() => openDisplayWindow(item.id)}
-                          >
-                            <span className="remote-viewer-display-row-name">
-                              <Monitor size={14} />
-                              <span className="truncate">{item.label}</span>
-                            </span>
-                            <span className="remote-viewer-display-row-status">
-                              {t(
-                                isSplit
-                                  ? 'remoteDesktop.viewer.splitPaneActive'
-                                  : isOpen
-                                    ? 'remoteDesktop.viewer.displayWindowOpen'
-                                    : 'remoteDesktop.viewer.openInNewWindow',
-                              )}
-                            </span>
-                          </Button>
-                          {isOpen && Boolean(api.mergeDisplay) && (
-                            <Button
-                              variant="secondary"
-                              tone="quiet"
-                              size="xs"
-                              className="shrink-0 px-2 text-12"
-                              disabled={!state?.ready || state.closing}
-                              onClick={() => mergeDisplayWindow(item.id, true)}
-                            >
-                              {t('remoteDesktop.viewer.mergeIntoWindow')}
-                            </Button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="remote-viewer-display-footer">
-                    <Button
-                      variant="secondary"
-                      disabled={!state?.ready || state.closing}
-                      onClick={toggleSplitView}
-                    >
-                      <Columns2 size={14} />
-                      {t(
-                        splitDisplay
-                          ? 'remoteDesktop.viewer.exitSplitView'
-                          : 'remoteDesktop.viewer.splitInWindow',
-                      )}
-                    </Button>
-                    {unopenedDisplays.length > 0 && (
-                      <Button
-                        variant="secondary"
-                        disabled={!state?.ready || state.closing}
-                        onClick={openAllDisplayWindows}
-                      >
-                        {t('remoteDesktop.viewer.openAllDisplays')}
-                      </Button>
-                    )}
-                    {hasSiblingWindows && Boolean(api.mergeAllDisplays) && (
-                      <Button
-                        variant="secondary"
-                        disabled={!state?.ready || state.closing}
-                        onClick={mergeAllDisplayWindows}
-                      >
-                        {t('remoteDesktop.viewer.mergeAllDisplays')}
-                      </Button>
-                    )}
-                  </div>
-                </ViewerPanel>
-              </div>
-            )}
             <div className="remote-viewer-toolbar-spacer" aria-hidden="true" />
           </>
         )}
@@ -1055,22 +829,6 @@ export function RemoteDesktopViewerWindow() {
                 <OmarchyMenuIcon size={16} />
               </ViewerTool>
             )}
-          </div>
-        )}
-        {!stopped && multipleDisplays && canMultiDisplay && (
-          <div className="remote-viewer-split-group">
-            <ViewerTool
-              label={t(
-                splitDisplay
-                  ? 'remoteDesktop.viewer.exitSplitView'
-                  : 'remoteDesktop.viewer.splitInWindow',
-              )}
-              pressed={Boolean(splitDisplay)}
-              disabled={!state?.ready || state.closing}
-              onClick={toggleSplitView}
-            >
-              <Columns2 size={16} />
-            </ViewerTool>
           </div>
         )}
         {!stopped && <div className="remote-viewer-zoom-group" role="group" aria-label={t('remoteDesktop.fit')}>
@@ -1140,10 +898,10 @@ export function RemoteDesktopViewerWindow() {
                 : undefined
             }
           >
-            {(multipleDisplays || (windowDisplay && display)) && (
+            {(visibleTabDisplays.length > 1 || (windowDisplay && display)) && (
               <div className="flex min-w-0 items-center gap-2">
                 <Monitor className="shrink-0 text-[var(--text-secondary)]" size={16} />
-                {multipleDisplays ? (
+                {visibleTabDisplays.length > 1 ? (
                   <ViewerSelect
                     slot="panelDisplay"
                     label={t('remoteDesktop.display')}
@@ -1250,7 +1008,6 @@ export function RemoteDesktopViewerWindow() {
                 <div className="remote-viewer-display-list">
                   {otherDisplays.map((item) => {
                     const isOpen = siblingDisplays.has(item.id);
-                    const isSplit = item.id === splitDisplay?.id;
                     return (
                       <div key={item.id} className="remote-viewer-display-entry">
                         <Button
@@ -1266,11 +1023,9 @@ export function RemoteDesktopViewerWindow() {
                           </span>
                           <span className="remote-viewer-display-row-status">
                             {t(
-                              isSplit
-                                ? 'remoteDesktop.viewer.splitPaneActive'
-                                : isOpen
-                                  ? 'remoteDesktop.viewer.displayWindowOpen'
-                                  : 'remoteDesktop.viewer.openInNewWindow',
+                              isOpen
+                                ? 'remoteDesktop.viewer.displayWindowOpen'
+                                : 'remoteDesktop.viewer.openInNewWindow',
                             )}
                           </span>
                         </Button>
@@ -1290,38 +1045,28 @@ export function RemoteDesktopViewerWindow() {
                     );
                   })}
                 </div>
-                <div className="remote-viewer-display-footer">
-                  <Button
-                    variant="secondary"
-                    disabled={!state?.ready || state.closing}
-                    onClick={toggleSplitView}
-                  >
-                    <Columns2 size={14} />
-                    {t(
-                      splitDisplay
-                        ? 'remoteDesktop.viewer.exitSplitView'
-                        : 'remoteDesktop.viewer.splitInWindow',
+                {(unopenedDisplays.length > 1 || (hasSiblingWindows && Boolean(api.mergeAllDisplays))) && (
+                  <div className="remote-viewer-display-footer">
+                    {unopenedDisplays.length > 1 && (
+                      <Button
+                        variant="secondary"
+                        disabled={!state?.ready || state.closing}
+                        onClick={openAllDisplayWindows}
+                      >
+                        {t('remoteDesktop.viewer.openAllDisplays')}
+                      </Button>
                     )}
-                  </Button>
-                  {unopenedDisplays.length > 1 && (
-                    <Button
-                      variant="secondary"
-                      disabled={!state?.ready || state.closing}
-                      onClick={openAllDisplayWindows}
-                    >
-                      {t('remoteDesktop.viewer.openAllDisplays')}
-                    </Button>
-                  )}
-                  {hasSiblingWindows && Boolean(api.mergeAllDisplays) && (
-                    <Button
-                      variant="secondary"
-                      disabled={!state?.ready || state.closing}
-                      onClick={mergeAllDisplayWindows}
-                    >
-                      {t('remoteDesktop.viewer.mergeAllDisplays')}
-                    </Button>
-                  )}
-                </div>
+                    {hasSiblingWindows && Boolean(api.mergeAllDisplays) && (
+                      <Button
+                        variant="secondary"
+                        disabled={!state?.ready || state.closing}
+                        onClick={mergeAllDisplayWindows}
+                      >
+                        {t('remoteDesktop.viewer.mergeAllDisplays')}
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             {state?.caps?.windowDisplay && !state.window && !state.screen && !hasSiblingWindows && (
@@ -1651,53 +1396,7 @@ export function RemoteDesktopViewerWindow() {
         </div>}
         {!isMac && <WindowControls onClose={requestClose} />}
       </header>
-      <div
-        ref={workspaceRef}
-        className={`remote-viewer-workspace${splitDisplay ? ' remote-viewer-workspace-split' : ''}`}
-      >
-        <div
-          className={`remote-viewer-primary-pane${splitDisplay && focusedPane === 'primary' ? ' remote-viewer-split-pane-focused' : ''}`}
-          style={splitDisplay ? { flexBasis: `calc(${splitRatio}% - 2.5px)` } : undefined}
-          onPointerDown={() => setFocusedPane('primary')}
-        >
-          {splitDisplay && (
-            <div className="remote-viewer-pane-bar">
-              <div className="remote-viewer-pane-title">
-                <span
-                  className={`remote-viewer-pane-dot${state?.ready ? ' remote-viewer-pane-dot-live' : ''}`}
-                  aria-hidden="true"
-                />
-                <Monitor size={12} aria-hidden="true" />
-                <span className="truncate">{currentDisplayLabel ?? state?.displayId}</span>
-                {display && (
-                  <span className="remote-viewer-pane-meta tabular-nums">
-                    {display.width} × {display.height}
-                  </span>
-                )}
-                {focusedPane === 'primary' && state?.controlling && (
-                  <span className="remote-viewer-pane-badge">{t('remoteDesktop.controlling')}</span>
-                )}
-              </div>
-              <div className="remote-viewer-pane-actions">
-                <Tip text={t('remoteDesktop.viewer.focusSingleDisplay')} side="bottom">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    tone="quiet"
-                    className="remote-viewer-pane-btn"
-                    aria-label={t('remoteDesktop.viewer.focusSingleDisplay')}
-                    onClick={() => {
-                      setSplitDisplayId(null);
-                      setFocusedPane('primary');
-                    }}
-                  >
-                    <Maximize2 size={12} />
-                  </Button>
-                </Tip>
-              </div>
-            </div>
-          )}
-          <div ref={root} className="remote-viewer-content">
+      <div ref={root} className="remote-viewer-content">
         <div id="stage" tabIndex={0} aria-label={t('remoteDesktop.title')}>
           <div id="bg" aria-hidden="true">
             <canvas id="bg-canvas" />
@@ -1855,51 +1554,6 @@ export function RemoteDesktopViewerWindow() {
           </div>
         )}
       </div>
-        </div>
-        {splitDisplay && (
-          <>
-            <div
-              className="remote-viewer-split-divider"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={t('remoteDesktop.viewer.resizeSplitView')}
-              onPointerDown={startSplitResize}
-              onDoubleClick={() => setSplitRatio(50)}
-            />
-            <div className="remote-viewer-secondary-pane">
-              <RemoteDesktopSplitPane
-                api={api}
-                generation={controller.current?.generation ?? Math.max(0, generation.current)}
-                display={splitDisplay}
-                displayLabel={splitDisplayLabel ?? splitDisplay.id}
-                fps={state?.settings.fps ?? 30}
-                quality={state?.settings.quality ?? 'auto'}
-                focused={focusedPane === 'split'}
-                onFocus={() => {
-                  setFocusedPane('split');
-                  controller.current?.releaseInput();
-                }}
-                onPromote={() => {
-                  const target = splitDisplay.id;
-                  setSplitDisplayId(null);
-                  setFocusedPane('primary');
-                  selectDisplay(target);
-                }}
-                onDetach={() => {
-                  const target = splitDisplay.id;
-                  setSplitDisplayId(null);
-                  setFocusedPane('primary');
-                  openDisplayWindow(target);
-                }}
-                onClose={() => {
-                  setSplitDisplayId(null);
-                  setFocusedPane('primary');
-                }}
-              />
-            </div>
-          </>
-        )}
-      </div>
       {dragGhost && (
         <div
           className="remote-viewer-drag-ghost"
@@ -1907,8 +1561,15 @@ export function RemoteDesktopViewerWindow() {
           aria-hidden="true"
         >
           <Monitor size={14} />
-          <span>{t('remoteDesktop.viewer.dragToDetachHint', { display: dragGhost.label })}</span>
-          <ArrowUpRight size={13} />
+          <span>
+            {t(
+              dragGhost.mode === 'dock'
+                ? 'remoteDesktop.viewer.mergeDisplayWindow'
+                : 'remoteDesktop.viewer.dragToDetachHint',
+              { display: dragGhost.label },
+            )}
+          </span>
+          {dragGhost.mode === 'dock' ? <ArrowDownLeft size={13} /> : <ArrowUpRight size={13} />}
         </div>
       )}
       <ToastContainer />

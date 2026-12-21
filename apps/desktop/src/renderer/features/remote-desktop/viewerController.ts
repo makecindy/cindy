@@ -65,6 +65,8 @@ export interface ViewerSnapshot {
   caps: RemoteDesktopCapabilities | null;
   displayId: string;
   siblingDisplays?: string[];
+  ownedDisplays?: string[];
+  hasSiblingWindows?: boolean;
   audioOwner?: boolean;
   followWindow?: boolean;
   windowTarget?: string | null;
@@ -177,6 +179,8 @@ export class DesktopViewerController {
     caps: null,
     displayId: '',
     siblingDisplays: [],
+    ownedDisplays: undefined,
+    hasSiblingWindows: false,
     audioOwner: true,
     transport: '',
     latency: null,
@@ -205,6 +209,7 @@ export class DesktopViewerController {
   private hasPresentedFrame = false;
   private recoveryRelease: { presented: string | null } | null = null;
   private pendingDisplayId: string | null = null;
+  private lastActivateSeq = 0;
   private retryAt = 0;
   private retryDelay = 1000;
   private connectionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -466,14 +471,36 @@ export class DesktopViewerController {
       ) {
         patch.siblingDisplays = nextSiblings;
       }
+      const nextOwned = scope.ownedDisplays;
+      const currentOwned = this.state.ownedDisplays;
+      if (
+        (nextOwned?.length ?? -1) !== (currentOwned?.length ?? -1) ||
+        (nextOwned && currentOwned && nextOwned.some((id, index) => id !== currentOwned[index]))
+      ) {
+        patch.ownedDisplays = nextOwned;
+      }
+      const nextHasSiblings = Boolean(scope.hasSiblingWindows || nextSiblings.length > 0);
+      if (nextHasSiblings !== Boolean(this.state.hasSiblingWindows)) {
+        patch.hasSiblingWindows = nextHasSiblings;
+      }
       const nextAudioOwner = scope.audioOwner ?? true;
       const audioOwnerChanged = nextAudioOwner !== this.state.audioOwner;
       if (audioOwnerChanged) patch.audioOwner = nextAudioOwner;
       if (Object.keys(patch).length > 0) this.publish(patch);
-      if (nextSiblings.length > 0 && this.state.windowTarget) this.showWindowHint(null);
+      if (nextHasSiblings && this.state.windowTarget) this.showWindowHint(null);
       if (audioOwnerChanged && this.state.settings.audio && this.state.caps?.systemAudio === true) {
         this.pendingSettings = true;
         this.applySettings();
+      }
+      if (
+        scope.activateDisplaySeq &&
+        scope.activateDisplaySeq > this.lastActivateSeq &&
+        scope.activateDisplayId
+      ) {
+        this.lastActivateSeq = scope.activateDisplaySeq;
+        if (this.state.ready && !this.state.closing && scope.activateDisplayId !== this.state.displayId) {
+          this.selectDisplay(scope.activateDisplayId, true);
+        }
       }
       return;
     }
@@ -496,12 +523,15 @@ export class DesktopViewerController {
     this.resuming = scope.resume === true;
     this.hasPresentedFrame = false;
     this.pendingDisplayId = null;
+    this.lastActivateSeq = scope.activateDisplaySeq ?? 0;
     this.retryDelay = 1000;
     this.publish({
       target: scope.target,
       followWindow: true,
       displayId: scope.target?.displayId ?? '',
       siblingDisplays: scope.siblingDisplays ?? [],
+      ownedDisplays: scope.ownedDisplays,
+      hasSiblingWindows: Boolean(scope.hasSiblingWindows || scope.siblingDisplays?.length),
       audioOwner: scope.audioOwner ?? true,
       error: null,
       status: 'connecting',
@@ -885,8 +915,8 @@ export class DesktopViewerController {
       void this.openDisplay(displayId).catch(() => {});
       return;
     }
-    if (this.state.caps.windowDisplay) {
-      this.setFollowWindow(false);
+    if (this.state.caps.windowDisplay || this.state.caps.multiDisplay) {
+      if (this.state.caps.windowDisplay) this.setFollowWindow(false);
       if (this.state.controlling) {
         void this.switchDisplay(displayId);
         return;
@@ -909,6 +939,30 @@ export class DesktopViewerController {
     this.releaseInput();
     await this.api.openDisplay(this.scope.generation, displayId, position);
   }
+  async detachDisplay(
+    displayId: string,
+    fallbackDisplayId?: string,
+    position?: { screenX: number; screenY: number },
+  ): Promise<void> {
+    if (
+      !this.api.openDisplay ||
+      !this.scope.active ||
+      this.state.closing ||
+      !this.state.caps?.multiDisplay ||
+      !this.state.caps.displays.some((d) => d.id === displayId)
+    )
+      return;
+    if (displayId === this.state.displayId && fallbackDisplayId && fallbackDisplayId !== displayId) {
+      if (this.state.controlling && (this.state.caps.windowDisplay || this.state.caps.multiDisplay)) {
+        await this.switchDisplay(fallbackDisplayId);
+      } else {
+        this.reconnectDisplay(fallbackDisplayId);
+        return;
+      }
+      if (this.disposed || this.state.displayId === displayId) return;
+    }
+    await this.openDisplay(displayId, position);
+  }
   async mergeDisplay(displayId: string, activate = true): Promise<void> {
     if (
       !this.api.mergeDisplay ||
@@ -920,7 +974,14 @@ export class DesktopViewerController {
       return;
     this.releaseInput();
     await this.api.mergeDisplay(this.scope.generation, displayId);
-    if (activate && !this.disposed && this.state.displayId !== displayId) {
+    if (
+      activate &&
+      !this.disposed &&
+      this.scope.active &&
+      this.state.ready &&
+      !this.state.closing &&
+      this.state.displayId !== displayId
+    ) {
       this.selectDisplay(displayId, true);
     }
   }
@@ -981,6 +1042,12 @@ export class DesktopViewerController {
       if (this.session.lease !== lease) return;
       if (error instanceof Error && error.message === 'DESKTOP_DISPLAY_BUSY')
         this.showWindowHint(displayId);
+      else if (
+        serial === undefined &&
+        error instanceof Error &&
+        error.message === 'DESKTOP_INPUT_UNSUPPORTED'
+      )
+        this.reconnectDisplay(displayId);
       else this.fail(error, 'input');
     } finally {
       if (this.session.lease === lease) {

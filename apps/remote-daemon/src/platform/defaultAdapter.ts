@@ -414,6 +414,11 @@ export function createDefaultPlatformAdapter(
       }
       await nativeInput.start(displayId, onFailure, lease);
     },
+    async switchInput(displayId, lease) {
+      if (options.onInput) return true;
+      if (platform === 'linux') return false;
+      return nativeInput.switchDisplay(displayId, lease);
+    },
     injectInput(events, displayId) {
       if (options.onInput) {
         options.onInput(events);

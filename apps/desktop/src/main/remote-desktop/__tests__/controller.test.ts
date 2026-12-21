@@ -136,6 +136,41 @@ it('follows a remote click on the same lease without dropping privacy or moving 
   expect(adapter.moveHere).toHaveBeenCalledWith('2');
 });
 
+it('switches displays in place via switchInput without windowDisplay on non-mac multi-display hosts', async () => {
+  const context = harness();
+  const { deps } = context;
+  const second = { id: '2', name: 'Right', width: 2560, height: 1440 };
+  const baseCaps = deps.capabilities;
+  deps.capabilities = async () => ({
+    ...(await baseCaps()),
+    displays: [...(await baseCaps()).displays, second],
+  });
+  deps.multiDisplay = true;
+  deps.switchInput = vi.fn(async () => true);
+  deps.pauseVideo = vi.fn(() => true);
+  deps.resumeVideo = vi.fn(async () => true);
+  const { lease } = await context.start();
+  await context.controller.request('phone', { op: 'control', lease, enabled: true });
+  vi.mocked(deps.stopVideo).mockClear();
+
+  await expect(
+    context.controller.request('phone', { op: 'switchDisplay', lease, displayId: '2', serial: 1 }),
+  ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+
+  await expect(
+    context.controller.request('phone', { op: 'switchDisplay', lease, displayId: '2' }),
+  ).resolves.toEqual({
+    lease,
+    display: second,
+    controlling: true,
+    videoKept: true,
+  });
+  expect(deps.switchInput).toHaveBeenCalledWith('2', lease);
+  expect(deps.pauseVideo).toHaveBeenCalledWith(lease);
+  expect(deps.resumeVideo).toHaveBeenCalledWith(second, lease);
+  expect(deps.stopVideo).not.toHaveBeenCalled();
+});
+
 it('keeps the original display and lease when input refuses a switch before changing screens', async () => {
   const { controller, deps, start, adapter, second } = multiDisplayHarness();
   const { lease } = await start();

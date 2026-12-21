@@ -23,6 +23,13 @@ const lifecycle = vi.hoisted(() => ({
   resolution: vi.fn(async () => {}),
   selectDisplay: vi.fn(),
   openDisplay: vi.fn(async (_displayId: string, _pos?: { screenX: number; screenY: number }) => {}),
+  detachDisplay: vi.fn(
+    async (
+      _displayId: string,
+      _fallbackDisplayId?: string,
+      _pos?: { screenX: number; screenY: number },
+    ) => {},
+  ),
   mergeDisplay: vi.fn(async (_displayId: string, _activate?: boolean) => {}),
   mergeAllDisplays: vi.fn(async () => {}),
   settings: vi.fn(),
@@ -57,6 +64,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     resolution = lifecycle.resolution;
     selectDisplay = lifecycle.selectDisplay;
     openDisplay = lifecycle.openDisplay;
+    detachDisplay = lifecycle.detachDisplay;
     mergeDisplay = lifecycle.mergeDisplay;
     mergeAllDisplays = lifecycle.mergeAllDisplays;
     generation = 1;
@@ -1575,46 +1583,63 @@ it('shows one-click multi-display window action only when host supports multiDis
       caps: { ...baseSnapshot.caps!, multiDisplay: true },
     }),
   );
+  expect(document.querySelector('.remote-viewer-tab-add')).toBeNull();
+  expect(document.querySelector('.remote-viewer-split-group')).toBeNull();
+  expect(
+    screen.queryByRole('button', {
+      name: i18n.t('remoteDesktop.viewer.splitInWindow'),
+    }),
+  ).toBeNull();
+  expect(within(tablist).getAllByRole('tab')).toHaveLength(2);
+
+  const detachActiveBtn = screen.getByRole('button', {
+    name: i18n.t('remoteDesktop.viewer.detachDisplayWindow', { display: 'Display 1' }),
+  });
+  fireEvent.click(detachActiveBtn);
+  expect(lifecycle.detachDisplay).toHaveBeenCalledWith('d1', 'd2', undefined);
+
   const detachBtn = screen.getByRole('button', {
     name: i18n.t('remoteDesktop.viewer.detachDisplayWindow', { display: 'Display 2' }),
   });
   fireEvent.click(detachBtn);
   expect(lifecycle.openDisplay).toHaveBeenCalledWith('d2', undefined);
 
-  const splitBtn = screen.getByRole('button', {
-    name: i18n.t('remoteDesktop.viewer.splitInWindow'),
-  });
-  expect(splitBtn.closest('.remote-viewer-split-group')).toBeTruthy();
-  expect(splitBtn.closest('.remote-viewer-tabs')).toBeNull();
-  const addWrap = document.querySelector('.remote-viewer-tab-add') as HTMLElement;
-  expect(addWrap).toBeTruthy();
-  expect(addWrap.closest('.remote-viewer-tabs')).toBeNull();
-  expect(within(addWrap).getAllByRole('button')).toHaveLength(1);
-  expect(splitBtn.getAttribute('aria-pressed')).toBe('false');
-  await act(async () => {
-    fireEvent.click(splitBtn);
-  });
-  expect(
-    screen.getByRole('separator', { name: i18n.t('remoteDesktop.viewer.resizeSplitView') }),
-  ).toBeTruthy();
-  expect(document.querySelector('.remote-viewer-tab-pill')).toBeNull();
-  expect(document.querySelector('.remote-viewer-tab-split-dot')).toBeTruthy();
-
   act(() =>
     lifecycle.update?.({
       ...baseSnapshot,
       caps: { ...baseSnapshot.caps!, multiDisplay: true },
       siblingDisplays: ['d2'],
+      hasSiblingWindows: true,
       audioOwner: false,
     }),
   );
-  expect(
-    screen.queryByRole('separator', { name: i18n.t('remoteDesktop.viewer.resizeSplitView') }),
-  ).toBeNull();
-  const mergeBtn = screen.getByRole('button', {
+  const window1Tabs = within(tablist).getAllByRole('tab');
+  expect(window1Tabs).toHaveLength(1);
+  expect(window1Tabs[0]!.getAttribute('title')).toBe('Display 1');
+  const mergeWindow1Btn = screen.getByRole('button', {
+    name: i18n.t('remoteDesktop.viewer.mergeDisplayWindow', { display: 'Display 1' }),
+  });
+  fireEvent.click(mergeWindow1Btn);
+  expect(lifecycle.mergeDisplay).toHaveBeenCalledWith('d1', true);
+
+  act(() =>
+    lifecycle.update?.({
+      ...baseSnapshot,
+      displayId: 'd2',
+      caps: { ...baseSnapshot.caps!, multiDisplay: true },
+      ownedDisplays: ['d2'],
+      siblingDisplays: ['d1'],
+      hasSiblingWindows: true,
+      audioOwner: false,
+    }),
+  );
+  const window2Tabs = within(tablist).getAllByRole('tab');
+  expect(window2Tabs).toHaveLength(1);
+  expect(window2Tabs[0]!.getAttribute('title')).toBe('Display 2');
+  const mergeWindow2Btn = screen.getByRole('button', {
     name: i18n.t('remoteDesktop.viewer.mergeDisplayWindow', { display: 'Display 2' }),
   });
-  fireEvent.click(mergeBtn);
+  fireEvent.click(mergeWindow2Btn);
   expect(lifecycle.mergeDisplay).toHaveBeenCalledWith('d2', true);
 
   fireEvent.click(

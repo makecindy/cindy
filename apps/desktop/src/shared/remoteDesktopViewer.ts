@@ -100,6 +100,10 @@ export interface RemoteViewerState {
   generation: number;
   resume?: boolean;
   siblingDisplays?: string[];
+  ownedDisplays?: string[];
+  hasSiblingWindows?: boolean;
+  activateDisplayId?: string;
+  activateDisplaySeq?: number;
   audioOwner?: boolean;
 }
 export type RemoteViewerReply = { ok: true; result: unknown } | { ok: false; code: string };

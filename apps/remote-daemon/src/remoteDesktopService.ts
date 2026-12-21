@@ -73,6 +73,7 @@ export interface PlatformDesktopAdapter {
   canControl(): Promise<boolean>;
   readFrame?(displayId: string, cursorOverlay?: boolean, signal?: AbortSignal): Promise<string | RemoteDesktopCursorFrame | null>;
   startInput?(displayId: string, onFailure?: () => void, lease?: string): Promise<void>;
+  switchInput?(displayId: string, lease?: string): Promise<boolean>;
   editableAvailable?(): Promise<boolean>;
   editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   dropFolder?(displayId: string, point: { x: number; y: number }): Promise<string>;
@@ -296,6 +297,11 @@ export class RemoteDesktopService {
           void this.controller.releaseControl();
         }, lease);
       },
+      ...(this.adapter.switchInput
+        ? {
+            switchInput: (displayId, lease) => this.adapter.switchInput!(displayId, lease),
+          }
+        : {}),
       input: (events, _sequence, displayId) => {
         if (!this.adapter.injectInput) return;
         return this.adapter.injectInput(events, displayId);

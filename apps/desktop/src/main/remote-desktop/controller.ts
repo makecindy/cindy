@@ -179,10 +179,11 @@ export interface DesktopControllerDeps {
     lease?: string,
   ): void | Promise<boolean>;
   windowDisplay?: {
-    switchInput(displayId: string): Promise<boolean>;
+    switchInput(displayId: string, lease?: string): Promise<boolean>;
     moveHere(displayId: string): Promise<boolean>;
     notify(lease: string, target: RemoteWindowDisplay): void;
   };
+  switchInput?(displayId: string, lease?: string): Promise<boolean>;
   multiDisplay?: boolean;
   stopInput(lease?: string, displayId?: string): void;
   releaseInput?(): Promise<void>;
@@ -1317,7 +1318,9 @@ export class RemoteDesktopController {
   ): Promise<RemoteDesktopLease | null> {
     if (!active.controlling || active.backgroundViewing) throw new Error('DESKTOP_VIEW_ONLY');
     const adapter = this.deps.windowDisplay;
-    if (!adapter) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+    const directSwitch = this.deps.switchInput;
+    if (request.serial !== undefined ? !adapter : !adapter && !directSwitch)
+      throw new Error('DESKTOP_INPUT_UNSUPPORTED');
     const checkAvailable = () => {
       if (this.displayChanging || this.anyInputStarting() || this.clipboardPending ||
           this.privacyOperation || this.locking || this.starting) throw new Error('DESKTOP_DISPLAY_BUSY');
@@ -1349,7 +1352,16 @@ export class RemoteDesktopController {
     active.windowTarget = undefined;
     let inputSwitched: boolean | undefined;
     try {
-      inputSwitched = await adapter.switchInput(display.id);
+      inputSwitched =
+        request.serial !== undefined
+          ? this.deps.multiDisplay
+            ? await adapter!.switchInput(display.id, active.lease)
+            : await adapter!.switchInput(display.id)
+          : directSwitch
+            ? await directSwitch(display.id, active.lease)
+            : this.deps.multiDisplay
+              ? await adapter!.switchInput(display.id, active.lease)
+              : await adapter!.switchInput(display.id);
       if (!inputSwitched) throw new Error('DESKTOP_DISPLAY_BUSY');
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       active.display = display;

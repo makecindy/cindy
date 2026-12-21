@@ -345,6 +345,7 @@ interface VideoSlot {
   videoPaused: boolean;
   gpuDisplay: string | null;
   gpuOfferId: string | undefined;
+  usingDisplayMedia: boolean;
   captureGrant: CaptureGrant | null;
   hostPeerActive: boolean;
   windowsFrameLockChecked: { lease: string; transition: number } | null;
@@ -379,6 +380,7 @@ function createVideoSlot(isPrimary = false): VideoSlot {
     videoPaused: false,
     gpuDisplay: null,
     gpuOfferId: undefined,
+    usingDisplayMedia: false,
     captureGrant: null,
     hostPeerActive: false,
     windowsFrameLockChecked: null,
@@ -811,14 +813,19 @@ function stopGpuCapture(slot: VideoSlot, fallback: boolean): void {
 }
 function pauseVideo(lease?: string): boolean {
   const slot = lease ? slotsByLease.get(lease) : primarySlot;
-  if (!slot || !slot.videoLease || !slot.nativeDisplay || !slot.host || slot.host.isDestroyed())
-    return false;
+  if (!slot || !slot.videoLease || !slot.host || slot.host.isDestroyed()) return false;
+  const canSwapGpu = Boolean(slot.gpuDisplay && slot.gpuCapture.active);
+  const canSwapNative = Boolean(slot.nativeDisplay);
+  const canSwapDisplayMedia = Boolean(slot.usingDisplayMedia && !portalWayland());
+  if (!canSwapGpu && !canSwapNative && !canSwapDisplayMedia) return false;
   slot.videoPaused = true;
-  slot.host.send(DESKTOP_LOCAL.COMMAND, {
-    id: randomUUID(),
-    op: 'display-hold',
-    lease: slot.videoLease,
-  } satisfies DesktopHostCommand);
+  if (canSwapGpu || canSwapNative) {
+    slot.host.send(DESKTOP_LOCAL.COMMAND, {
+      id: randomUUID(),
+      op: 'display-hold',
+      lease: slot.videoLease,
+    } satisfies DesktopHostCommand);
+  }
   return true;
 }
 async function resumeVideo(display: RemoteDesktopDisplay, leaseArg?: string): Promise<boolean> {
@@ -826,7 +833,78 @@ async function resumeVideo(display: RemoteDesktopDisplay, leaseArg?: string): Pr
   if (!slot || !slot.videoPaused || !slot.videoLease || !slot.host || slot.host.isDestroyed())
     return false;
   const lease = slot.videoLease;
+  const target = slot.host;
   const generation = slot.offerGeneration;
+  const stillValid = () =>
+    slot.videoLease === lease &&
+    generation === slot.offerGeneration &&
+    slot.host === target &&
+    !target.isDestroyed() &&
+    remoteDesktop.hasLease(lease);
+  if (slot.gpuDisplay && slot.gpuCapture.active) {
+    const electronDisplay = screen.getAllDisplays().find((item) => String(item.id) === display.id);
+    if (!electronDisplay) {
+      slot.videoPaused = false;
+      return false;
+    }
+    const center = screen.dipToScreenPoint({
+      x: Math.round(electronDisplay.bounds.x + electronDisplay.bounds.width / 2),
+      y: Math.round(electronDisplay.bounds.y + electronDisplay.bounds.height / 2),
+    });
+    const maxEdge = desktopVideoProfile(slot.nativeSettings).captureMaxEdge;
+    slot.gpuDisplay = display.id;
+    if (slot.nativeDisplay) slot.nativeDisplay = display.id;
+    slot.videoPaused = false;
+    try {
+      await slot.gpuCapture.start(target, center, maxEdge, () => {
+        if (generation !== slot.offerGeneration || target.isDestroyed()) return;
+        target.send(DESKTOP_LOCAL.COMMAND, {
+          id: randomUUID(),
+          op: 'capture-reset',
+          lease,
+          gpuFallback: true,
+        } satisfies DesktopHostCommand);
+      });
+      if (!stillValid()) {
+        slot.gpuCapture.stop();
+        return false;
+      }
+      const kept = await requestHost(
+        slot,
+        { id: randomUUID(), op: 'display-swap', lease, gpuCapture: true },
+        2000,
+      );
+      return kept === true && slot.videoLease === lease;
+    } catch {
+      return false;
+    }
+  }
+  if (slot.usingDisplayMedia && !slot.hostUsingNativeVideo && !portalWayland()) {
+    const available = await sources(false, 1500).catch(() => []);
+    if (!slot.videoPaused || !stillValid()) return false;
+    const source = desktopCaptureSource(available, display.id, screen.getAllDisplays());
+    slot.videoPaused = false;
+    if (!source) return false;
+    if (slot.nativeDisplay) slot.nativeDisplay = display.id;
+    slot.captureGrant = {
+      source,
+      lease,
+      audio: false,
+      used: false,
+      restore: true,
+      remaining: 1,
+    };
+    try {
+      const kept = await requestHost(
+        slot,
+        { id: randomUUID(), op: 'display-swap', lease, sourceId: source.id },
+        4000,
+      );
+      return kept === true && slot.videoLease === lease;
+    } catch {
+      return false;
+    }
+  }
   if (isX11Desktop()) {
     const supported = await x11CursorCapture(display.id);
     if (
@@ -929,6 +1007,7 @@ function stopSlot(slot: VideoSlot): void {
   slot.gpuCapture.stop();
   slot.gpuDisplay = null;
   slot.gpuOfferId = undefined;
+  slot.usingDisplayMedia = false;
   slot.nativeCapture.stop();
   slot.nativeCapture.setWindow(null);
   slot.hyprlandCapture.stop();
@@ -1358,6 +1437,9 @@ async function offer(
     const preferNativeVideo =
       process.platform === 'darwin' && nativeAvailable && hasExcludedWindows();
     slot.hostUsingNativeVideo = slot.nativeOverlay || preferNativeVideo || hyprland || gnome;
+    slot.usingDisplayMedia = Boolean(
+      !slot.hostUsingNativeVideo && !slot.gpuDisplay && !slot.nativeDisplay && source,
+    );
     setSlotLease(slot, lease.lease);
     if (nativeAudio && !hyprland) {
       linuxAudioLock = watchLogindAudioLock(
@@ -2319,7 +2401,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   },
   releaseInput: () => input.release(),
   windowDisplay: process.platform === 'darwin' ? {
-    switchInput: (id) => input.switchInput(id),
+    switchInput: (id, lease) => input.switchInput(id, lease),
     moveHere: (id) => input.moveWindowHere(id),
     notify: (lease, windowDisplay) => {
       const slot = slotsByLease.get(lease);
@@ -2329,6 +2411,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         } satisfies DesktopHostCommand);
     },
   } : undefined,
+  switchInput: (id, lease) => input.switchDisplay(id, lease),
   pauseVideo,
   resumeVideo,
   ...(process.platform === 'darwin' ||
@@ -2718,6 +2801,7 @@ export function registerRemoteDesktopIpc(
       const source = desktopCaptureSource(available, id, screen.getAllDisplays());
       if (!source) return null;
       const audio = slot.nativeSettings?.audio === true;
+      slot.usingDisplayMedia = true;
       slot.captureGrant = {
         source,
         lease,

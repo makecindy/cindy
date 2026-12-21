@@ -976,9 +976,9 @@ it('opens sibling display windows, manages single audio owner, syncs preferences
   await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'capabilities' });
   await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'start', displayId: 'd1', multiDisplay: true });
 
-  expect(() => call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'missing' })).toThrow(
-    'Invalid display target',
-  );
+  await expect(
+    call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'missing' }),
+  ).rejects.toThrow('Invalid display target');
 
   await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
   expect(fixture.windows).toHaveLength(2);
@@ -989,6 +989,8 @@ it('opens sibling display windows, manages single audio owner, syncs preferences
   expect(state2.target).toEqual({ deviceId: 'host-1', name: 'XD-PC', displayId: 'd2' });
   expect(state2.audioOwner).toBe(false);
   expect(state2.siblingDisplays).toEqual(['d1']);
+  expect(state2.ownedDisplays).toEqual(['d2']);
+  expect(state2.hasSiblingWindows).toBe(true);
 
   await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'capabilities' });
   await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
@@ -996,6 +998,8 @@ it('opens sibling display windows, manages single audio owner, syncs preferences
   const state1Updated = call(REMOTE_VIEWER.STATE, win1);
   expect(state1Updated.audioOwner).toBe(true);
   expect(state1Updated.siblingDisplays).toEqual(['d2']);
+  expect(state1Updated.ownedDisplays).toBeUndefined();
+  expect(state1Updated.hasSiblingWindows).toBe(true);
 
   await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
   expect(fixture.windows).toHaveLength(2);
@@ -1008,6 +1012,8 @@ it('opens sibling display windows, manages single audio owner, syncs preferences
 
   const state2AfterFirstClose = call(REMOTE_VIEWER.STATE, win2);
   expect(state2AfterFirstClose.siblingDisplays).toBeUndefined();
+  expect(state2AfterFirstClose.ownedDisplays).toBeUndefined();
+  expect(state2AfterFirstClose.hasSiblingWindows).toBeUndefined();
   expect(state2AfterFirstClose.audioOwner).toBeUndefined();
 
   await call(REMOTE_VIEWER.CLOSE, win2, state2.generation);
@@ -1020,7 +1026,7 @@ it('opens sibling display windows, manages single audio owner, syncs preferences
   ]);
 });
 
-it('supports auxiliary split-pane leases and merging detached sibling windows without lockScreen', async () => {
+it('docks detached windows back via cross-window drop or merge without lockScreen', async () => {
   const sender: any = { id: 101 };
   fixture.lockOnExit = true;
   let leaseCount = 0;
@@ -1054,9 +1060,6 @@ it('supports auxiliary split-pane leases and merging detached sibling windows wi
         },
       };
     }
-    if (req.op === 'offer') {
-      return { ok: true, result: { sdp: 'v=0-answer' } };
-    }
     return { ok: true, result: { ok: true } };
   });
 
@@ -1070,18 +1073,7 @@ it('supports auxiliary split-pane leases and merging detached sibling windows wi
   await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'capabilities' });
   await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'start', displayId: 'd1', multiDisplay: true });
 
-  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
-  await call(REMOTE_VIEWER.ICE, win1, state1.generation, 'split-attempt-1', true);
-  await call(
-    REMOTE_VIEWER.REQUEST,
-    win1,
-    state1.generation,
-    { op: 'offer', lease: 'lease-2', sdp: 'v=0-offer' },
-    'split-attempt-1',
-  );
-  await call(REMOTE_VIEWER.REQUEST, win1, state1.generation, { op: 'stop', lease: 'lease-2' });
-
-  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2', screenX: 400, screenY: 200 });
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2', screenX: 1600, screenY: 200 });
   expect(fixture.windows).toHaveLength(2);
   const win2 = fixture.windows[1];
   call(REMOTE_VIEWER.READY, win2);
@@ -1090,11 +1082,40 @@ it('supports auxiliary split-pane leases and merging detached sibling windows wi
   await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'capabilities' });
   await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
 
-  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, action: 'merge', displayId: 'd2' });
-  const stopsAfterMerge = fixture.calls
+  const win1Bounds = win1.getBounds();
+  await call(REMOTE_VIEWER.OPEN, win2, {
+    generation: state2.generation,
+    displayId: 'd2',
+    screenX: win1Bounds.x + 120,
+    screenY: win1Bounds.y + 24,
+  });
+  const stopsAfterDock = fixture.calls
     .filter(([, , [req]]) => req.op === 'stop')
     .map(([, , [req]]) => req);
-  expect(stopsAfterMerge).toEqual([
+  expect(stopsAfterDock).toEqual([{ op: 'stop', lease: 'lease-2' }]);
+  const dockedState1 = call(REMOTE_VIEWER.STATE, win1);
+  expect(dockedState1.siblingDisplays).toBeUndefined();
+  expect(dockedState1.ownedDisplays).toBeUndefined();
+  expect(dockedState1.activateDisplayId).toBe('d2');
+  expect(dockedState1.activateDisplaySeq).toBeGreaterThan(0);
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2', screenX: 1600, screenY: 200 });
+  const win2Reopened = fixture.windows[1];
+  call(REMOTE_VIEWER.READY, win2Reopened);
+  call(REMOTE_VIEWER.PRESENTED, win2Reopened);
+  const state2Reopened = call(REMOTE_VIEWER.STATE, win2Reopened);
+  await call(REMOTE_VIEWER.REQUEST, win2Reopened, state2Reopened.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win2Reopened, state2Reopened.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
+
+  await call(REMOTE_VIEWER.OPEN, win2Reopened, {
+    generation: state2Reopened.generation,
+    action: 'merge',
+    displayId: 'd2',
+  });
+  const stopsAfterSelfMerge = fixture.calls
+    .filter(([, , [req]]) => req.op === 'stop')
+    .map(([, , [req]]) => req);
+  expect(stopsAfterSelfMerge).toEqual([
     { op: 'stop', lease: 'lease-2' },
     { op: 'stop', lease: 'lease-3' },
   ]);

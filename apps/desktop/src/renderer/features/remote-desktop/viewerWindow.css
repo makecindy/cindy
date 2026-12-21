@@ -117,10 +117,8 @@
 }
 .remote-viewer-tab:hover + .remote-viewer-tab::before,
 .remote-viewer-tab[data-active='true'] + .remote-viewer-tab::before,
-.remote-viewer-tab[data-split='true'] + .remote-viewer-tab::before,
 .remote-viewer-tab:hover::before,
-.remote-viewer-tab[data-active='true']::before,
-.remote-viewer-tab[data-split='true']::before {
+.remote-viewer-tab[data-active='true']::before {
   opacity: 0;
 }
 .remote-viewer-tab:hover {
@@ -134,21 +132,6 @@
   margin-bottom: -1px;
   padding-bottom: 1px;
   z-index: 2;
-}
-.remote-viewer-tab[data-split='true'] {
-  background: var(--surface-elevated);
-  color: var(--text-primary);
-  border-color: var(--focus-ring);
-  margin-bottom: -1px;
-  padding-bottom: 1px;
-}
-.remote-viewer-tab[data-detached='true'] {
-  background: color-mix(in srgb, var(--surface-chip) 45%, transparent);
-  color: var(--text-secondary);
-}
-.remote-viewer-tab[data-detached='true']:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
 }
 .remote-viewer-tab[data-draggable='true'] .remote-viewer-tab-main {
   cursor: grab;
@@ -170,12 +153,6 @@
   font-weight: 500;
   cursor: pointer;
 }
-.remote-viewer-tab[data-detached='true'] .remote-viewer-tab-main {
-  padding-right: 24px;
-}
-.remote-viewer-tab[data-split='true'] .remote-viewer-tab-main {
-  padding-right: 44px;
-}
 .remote-viewer-tab-main:disabled {
   opacity: 0.6;
   cursor: default;
@@ -184,26 +161,14 @@
   flex: none;
   color: var(--text-secondary);
 }
-.remote-viewer-tab[data-active='true'] .remote-viewer-tab-icon,
-.remote-viewer-tab[data-split='true'] .remote-viewer-tab-icon {
+.remote-viewer-tab[data-active='true'] .remote-viewer-tab-icon {
   color: var(--text-primary);
-}
-.remote-viewer-tab-icon-detached {
-  flex: none;
-  color: var(--status-success);
 }
 .remote-viewer-tab-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.remote-viewer-tab-split-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--focus-ring);
 }
 .remote-viewer-tab-actions {
   position: absolute;
@@ -220,26 +185,16 @@
   transition: opacity 100ms ease;
 }
 .remote-viewer-tab:hover .remote-viewer-tab-actions,
-.remote-viewer-tab:focus-within .remote-viewer-tab-actions,
-.remote-viewer-tab-actions-visible {
+.remote-viewer-tab:focus-within .remote-viewer-tab-actions {
   opacity: 1;
   pointer-events: auto;
 }
 .remote-viewer-tab:hover .remote-viewer-tab-actions {
   background: linear-gradient(to right, transparent, var(--surface-hover) 28%);
 }
-.remote-viewer-tab[data-split='true'] .remote-viewer-tab-actions {
+.remote-viewer-tab[data-active='true']:hover .remote-viewer-tab-actions,
+.remote-viewer-tab[data-active='true']:focus-within .remote-viewer-tab-actions {
   background: linear-gradient(to right, transparent, var(--surface-elevated) 28%);
-}
-.remote-viewer-tab[data-detached='true'] .remote-viewer-tab-actions {
-  background: linear-gradient(
-    to right,
-    transparent,
-    color-mix(in srgb, var(--surface-chip) 45%, var(--surface)) 28%
-  );
-}
-.remote-viewer-tab[data-detached='true']:hover .remote-viewer-tab-actions {
-  background: linear-gradient(to right, transparent, var(--surface-hover) 28%);
 }
 .remote-viewer-tab-action {
   display: inline-flex;
@@ -260,158 +215,11 @@
   background: var(--surface-chip);
   color: var(--text-primary);
 }
-.remote-viewer-tab-add {
-  display: flex;
-  align-items: center;
-  align-self: center;
-  flex: none;
-  margin-left: var(--space-2);
-  -webkit-app-region: no-drag;
-}
 .remote-viewer-toolbar-spacer {
   flex: 1;
   min-width: var(--space-2);
   height: 100%;
   -webkit-app-region: drag;
-}
-.remote-viewer-workspace {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-.remote-viewer-primary-pane {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  position: relative;
-}
-.remote-viewer-workspace-split .remote-viewer-primary-pane {
-  flex-grow: 0;
-  flex-shrink: 0;
-  min-width: 240px;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.remote-viewer-secondary-pane {
-  flex: 1 1 0;
-  min-width: 240px;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.remote-viewer-split-pane {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-.remote-viewer-pane-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  height: 28px;
-  padding-inline: var(--space-2_5) var(--space-1_5);
-  gap: var(--space-2);
-  background: var(--surface-elevated);
-  border-bottom: 1px solid var(--border-default);
-  color: var(--text-secondary);
-  font-size: var(--text-12);
-}
-.remote-viewer-split-pane-focused > .remote-viewer-pane-bar {
-  color: var(--text-primary);
-  box-shadow: inset 0 -2px 0 var(--focus-ring);
-}
-.remote-viewer-pane-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-  font-weight: 500;
-}
-.remote-viewer-pane-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-}
-.remote-viewer-pane-dot-live {
-  background: var(--status-success);
-}
-.remote-viewer-pane-meta {
-  flex: none;
-  color: var(--text-tertiary);
-  font-size: var(--text-11);
-}
-.remote-viewer-pane-badge {
-  flex: none;
-  padding: 1px var(--space-1_5);
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--status-success) 14%, transparent);
-  color: var(--status-success);
-  font-size: var(--text-10);
-  font-weight: 600;
-}
-.remote-viewer-pane-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-0_5);
-  flex: none;
-}
-.cindy-button.remote-viewer-pane-btn {
-  width: 22px;
-  height: 22px;
-  padding: 0;
-}
-.remote-viewer-split-divider {
-  width: 5px;
-  flex: none;
-  cursor: col-resize;
-  background: var(--surface);
-  border-inline: 1px solid var(--border-default);
-  transition: background-color 120ms ease;
-}
-.remote-viewer-split-divider:hover {
-  background: color-mix(in srgb, var(--focus-ring) 24%, var(--surface));
-}
-.remote-viewer-split-stage {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  background: var(--surface);
-  outline: none;
-  overflow: hidden;
-  user-select: none;
-}
-.remote-viewer-split-video {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  pointer-events: none;
-}
-.remote-viewer-split-status {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3_5);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-xl);
-  background: var(--surface-elevated);
-  color: var(--text-primary);
-  font-size: var(--text-12);
 }
 .remote-viewer-drag-ghost {
   position: fixed;
@@ -745,22 +553,6 @@
     min-width: 64px;
     padding-inline: var(--space-1_5);
   }
-  .remote-viewer-tab[data-detached='true'] .remote-viewer-tab-main,
-  .remote-viewer-tab[data-split='true'] .remote-viewer-tab-main {
-    padding-right: 0;
-  }
-  .remote-viewer-tab-actions-visible {
-    opacity: 0;
-    pointer-events: none;
-  }
-  .remote-viewer-tab:hover .remote-viewer-tab-actions-visible,
-  .remote-viewer-tab:focus-within .remote-viewer-tab-actions-visible {
-    opacity: 1;
-    pointer-events: auto;
-  }
-  .remote-viewer-tab-add {
-    margin-left: var(--space-1);
-  }
   .remote-viewer-toolbar-spacer {
     min-width: 0;
   }
@@ -804,7 +596,6 @@
 
 .remote-viewer-display-group,
 .remote-viewer-toolgroup,
-.remote-viewer-split-group,
 .remote-viewer-zoom-group,
 .remote-viewer-panels {
   display: flex;

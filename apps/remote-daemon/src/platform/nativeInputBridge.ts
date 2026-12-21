@@ -339,6 +339,33 @@ export class NativeInputBridge {
     this.heartbeatTimer.unref?.();
   }
 
+  async switchDisplay(displayId: string, lease?: string): Promise<boolean> {
+    if (this.resolveServeArgs) return false;
+    const child = this.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null || !this.childStarted) {
+      return false;
+    }
+    const display = await this.resolveDisplay(displayId);
+    if (
+      !display ||
+      display.id !== displayId ||
+      !Number.isFinite(display.x) ||
+      !Number.isFinite(display.y) ||
+      !Number.isFinite(display.width) ||
+      display.width < 1 ||
+      !Number.isFinite(display.height) ||
+      display.height < 1
+    ) {
+      return false;
+    }
+    const released = await this.inject([{ kind: 'release' }]);
+    if (!released || child !== this.child) return false;
+    this.displays.set(displayId, display);
+    this.activeDisplay = display;
+    if (lease) this.leaseDisplays.set(lease, displayId);
+    return true;
+  }
+
   inject(events: DesktopInput[], displayId?: string): Promise<boolean> {
     const child = this.child;
     const display = (displayId ? this.displays.get(displayId) : undefined) ?? this.activeDisplay;

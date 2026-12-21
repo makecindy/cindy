@@ -89,6 +89,23 @@ it("deduplicates channel and heartbeat hints and verifies display changes on the
   expect(lease.display).toEqual(other);
 });
 
+it("allows explicit switchDisplay on multiDisplay hosts without windowDisplay follow hints", async () => {
+  const { request, session } = fixture();
+  const other = { id: "other", name: "Right", width: 2560, height: 1440 };
+  request.mockResolvedValueOnce({ ...caps, multiDisplay: true, displays: [...caps.displays, other] });
+  const { lease } = await session.connect({ isCurrent: () => true });
+  await session.control(true);
+  expect(session.takeWindowDisplay({ id: other.id, serial: 1 })).toBeNull();
+  await expect(session.moveWindowHere()).resolves.toBe(false);
+  await expect(session.switchDisplay(other.id, 1)).resolves.toBeNull();
+  request.mockResolvedValueOnce({ lease: lease.lease, display: other, controlling: true, videoKept: true });
+  await expect(session.switchDisplay(other.id)).resolves.toMatchObject({
+    display: other,
+    videoKept: true,
+  });
+  expect(lease.display).toEqual(other);
+});
+
 it("never submits a new window operation on an older host", async () => {
   const { request, session } = fixture();
   await session.connect({ isCurrent: () => true });
