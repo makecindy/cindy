@@ -4295,6 +4295,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (doneData && (doneData.modelUsage !== undefined || doneData.usageSegments !== undefined)) {
         return doneData;
       }
+      runtimeState.settleMainRequestContext(usageTracker);
       const turnUsageSegments = usageTracker.getTurnUsageSegments();
       if (turnUsageSegments.length === 0) return doneData;
       const turnTotals = usageTracker.getTurnUsage();

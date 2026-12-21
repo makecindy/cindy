@@ -116,6 +116,7 @@ export interface RuntimeState {
   activeUsageSegmentByParent: Map<string, string>;
   usageSegmentIdByRequest: Map<string, { segmentId: string; generation: number }>;
   mainOpenRequest: { requestId?: string; sawAssistant: boolean } | null;
+  settleMainRequestContext(tracker: UsageTracker): boolean;
   activeUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   pendingUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   toolResultBatchSeq: number;
@@ -143,6 +144,16 @@ export function newRuntimeState(): RuntimeState {
     activeUsageSegmentByParent: new Map(),
     usageSegmentIdByRequest: new Map(),
     mainOpenRequest: null,
+    settleMainRequestContext(tracker) {
+      if (!this.mainOpenRequest) return false;
+      const segmentId = this.activeUsageSegmentByParent.get(CLAUDE_MAIN_USAGE_PARENT);
+      this.activeUsageSegmentByParent.delete(CLAUDE_MAIN_USAGE_PARENT);
+      this.mainOpenRequest = null;
+      if (!segmentId) return false;
+      const previousContext = tracker.snapshot().contextTokens;
+      tracker.settleStreamContext(segmentId);
+      return tracker.snapshot().contextTokens !== previousContext;
+    },
     activeUsagePriceVariantByParent: new Map(),
     pendingUsagePriceVariantByParent: new Map(),
     toolResultBatchSeq: 0,
@@ -197,17 +208,10 @@ function mainActiveSegmentHasOutput(ctx: TranslateContext): boolean {
 }
 
 function settleMainRequest(ctx: TranslateContext): boolean {
-  const open = ctx.rt.mainOpenRequest;
-  if (!open) return false;
-  if (open.sawAssistant && !mainActiveSegmentHasOutput(ctx)) {
+  if (ctx.rt.mainOpenRequest?.sawAssistant && !mainActiveSegmentHasOutput(ctx)) {
     noteClaudeParentStreamedOutputIncomplete(ctx.rt.generation);
   }
-  const segmentId = ctx.rt.activeUsageSegmentByParent.get(CLAUDE_MAIN_USAGE_PARENT);
-  const previousContext = ctx.tracker.snapshot().contextTokens;
-  if (segmentId) ctx.tracker.settleStreamContext(segmentId);
-  ctx.rt.activeUsageSegmentByParent.delete(CLAUDE_MAIN_USAGE_PARENT);
-  ctx.rt.mainOpenRequest = null;
-  return ctx.tracker.snapshot().contextTokens !== previousContext;
+  return ctx.rt.settleMainRequestContext(ctx.tracker);
 }
 
 function clearUsageSegmentRequestsForParent(ctx: TranslateContext, parentStreamKey: string): void {

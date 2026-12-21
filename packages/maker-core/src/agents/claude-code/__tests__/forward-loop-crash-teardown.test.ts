@@ -431,6 +431,36 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
     await expect(handle.send({ type: 'user', content: 'follow-up' })).rejects.toThrow(/input queue is closed/i);
   });
 
+  it.each([
+    { reason: 'sdk_stream_crashed', compact: false, expected: 120 },
+    { reason: 'remote_daemon_closed', compact: false, expected: 120 },
+    { reason: 'sdk_stream_crashed', compact: true, expected: 80 },
+  ])('settles the deferred main context on $reason (compact: $compact)', async ({ reason, compact, expected }) => {
+    const { handle, stream, events, collected } = await startCrashableSession();
+    await handle.send({ type: 'user', content: 'hello' });
+    const send = (event: object, parentToolUseId: string | null = null) =>
+      stream.emit({ type: 'stream_event', parent_tool_use_id: parentToolUseId, event });
+    send({ type: 'message_start', message: { id: 'first', usage: { input_tokens: 500, cache_read_input_tokens: 200 } } });
+    send({ type: 'message_stop' });
+    send({ type: 'message_start', message: { id: 'main', usage: { input_tokens: 120 } } });
+    send({ type: 'message_delta', usage: { output_tokens: 2 } });
+    send({ type: 'message_start', message: { id: 'child', usage: { input_tokens: 40 } } }, 'tool-1');
+    if (compact) stream.emit({ type: 'system', subtype: 'compact_boundary', compact_metadata: { post_tokens: 80 } });
+    if (reason === 'sdk_stream_crashed') stream.fail(new Error('SDK stream crashed'));
+    else stream.end();
+    await withTimeout(collected, 'synthetic turn should finish');
+
+    const statuses = events.filter(event => event.type === 'status').map(event => event.data);
+    expect(statuses.findLast(data => (data as { isRunning?: boolean }).isRunning)).toMatchObject({ contextTokens: 700 });
+    if (reason === 'sdk_stream_crashed') {
+      expect(statuses.at(-1)).toMatchObject({ status: 'Done', contextTokens: expected });
+    }
+    expect(handle.getUsageSnapshot().contextTokens).toBe(expected);
+    expect(events.filter(event => event.type === 'done').map(event => event.data)).toMatchObject([
+      { reason, usage: { input_tokens: 660, cache_read_input_tokens: 200, output_tokens: 2 } },
+    ]);
+  });
+
   it.each(['sdk_stream_crashed', 'remote_daemon_closed'] as const)(
     'flushes unsettled usageSegments on mid-turn %s synthetic done without dropping tokens',
     async (mode) => {
