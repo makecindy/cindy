@@ -190,7 +190,7 @@ function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
   return (
     <>
       <WebView
-        injectedJavaScript={navigation && navigation.count > 1 ? MARKDOWN_FILE_PAGER_SCRIPT : undefined}
+        injectedJavaScript={MARKDOWN_FILE_PAGER_SCRIPT}
         ref={web}
         source={{ html }}
         originWhitelist={["about:*"]}
