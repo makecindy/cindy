@@ -219,11 +219,13 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     if (!shareId) {
       await sources.refreshReceivedAfterCurrent('leave-lookup');
       if (!session.current()) accountChanged();
+      guard();
       shareId = session.shareOfMember(memberId);
     }
     if (!shareId) {
       const crossReady = await sources.crossRegion.waitForReceived();
       if (!session.current()) accountChanged();
+      guard();
       shareId = session.shareOfMember(memberId);
       if (!shareId && !crossReady) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
       if (!shareId) throwIpcError('NOT_FOUND', 'Could not verify which provider share to leave');

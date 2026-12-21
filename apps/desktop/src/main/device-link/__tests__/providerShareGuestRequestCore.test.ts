@@ -146,6 +146,14 @@ describe('provider share guest request commands', () => {
     await expect(notReady.requests.leave('member-x')).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
   });
 
+  it('reports a hold instead of a missing membership when the lookup refresh was skipped', async () => {
+    const lookup = harness();
+    let held = false;
+    lookup.sources.refreshReceivedAfterCurrent = async () => { held = true; };
+    const guard = () => { if (held) throw createIpcError('PRECONDITION_FAILED', 'held'); };
+    await expect(lookup.requests.leave('member-x', guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+
   it('saves credential consent under the directory region and reports the stored value', async () => {
     const { requests, log } = harness();
     const guard = vi.fn();

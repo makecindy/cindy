@@ -101,8 +101,6 @@ function persist(file: string | null, update: (shares: Map<string, GuestPrefReco
   const assertCurrent = () => {
     if (generation !== expectedGeneration) throw new Error('Provider share preferences changed during save');
   };
-  // The caller guard only gates entry and the last check before the file is replaced; once the rename has
-  // landed the write is committed, so a late hold must not report it as failed.
   const assertWritable = () => {
     assertCurrent();
     guard?.();
