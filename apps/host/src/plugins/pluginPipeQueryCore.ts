@@ -678,6 +678,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       return !disposed && watchHub.hasPendingSharedGuestWorkFor(id);
     },
     onRuntimeState(id: string, state: GhostRuntimeState) {
+      if (state === 'off' || state === 'crashed' || state === 'fused') watchChecks.delete(id);
       watchHub.onRuntimeState(id, state);
     },
     revalidate() {

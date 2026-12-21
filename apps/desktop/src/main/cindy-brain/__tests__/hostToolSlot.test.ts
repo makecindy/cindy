@@ -3883,6 +3883,21 @@ it('retains guest provenance for forwarded Node notifications, Node status event
     expect(payload(await sendGroup('owner after all unacked guest events cleared'))).toMatchObject({ ok: true, group_id: ROOM_ID });
     expect(posted).toHaveLength(2);
 
+    companionHub.onRuntimeState('dashboard', 'starting');
+    companionHub.onRuntimeState('dashboard', 'running');
+    companionHub.watch('dashboard', true);
+    expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(true);
+    expect(code(await sendGroup('denied while guest companion watcher active before crash'))).toBe('PERMISSION_DENIED');
+    companionHub.onRuntimeState('dashboard', 'crashed');
+    companionHub.onRuntimeState('dashboard', 'starting');
+    companionHub.onRuntimeState('dashboard', 'running');
+    expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    companionHub.watch('dashboard', false);
+    expect(companionHub.hasPendingSharedGuestWorkFor('dashboard')).toBe(false);
+    expect(payload(await sendGroup('owner after companion watcher cleared on runtime crash and restart'))).toMatchObject({ ok: true, group_id: ROOM_ID });
+    expect(posted).toHaveLength(3);
+    companionHub.onRuntimeState('dashboard', 'off');
+
     broker.onRuntimeState('dashboard', 'starting');
     broker.onRuntimeState('dashboard', 'running');
     const disableInbox: Array<{ id: string | number }> = [];

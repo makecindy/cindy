@@ -233,11 +233,13 @@ export function createCompanionWatchHub(deps: {
       logicRuntimeStates.set(ghostId, state);
       if (state === 'off' || state === 'crashed' || state === 'fused') {
         unacknowledgedGuestEvents.delete(ghostId);
+        if (watchers.delete(ghostId)) refresh();
         if (prev !== state) {
           logicRuntimeGenerations.set(ghostId, (logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
         }
       } else if (state === 'starting' && (prev === undefined || prev === 'off' || prev === 'crashed' || prev === 'fused')) {
         unacknowledgedGuestEvents.delete(ghostId);
+        if (watchers.delete(ghostId)) refresh();
         logicRuntimeGenerations.set(ghostId, (logicRuntimeGenerations.get(ghostId) ?? 0) + 1);
       }
     },
