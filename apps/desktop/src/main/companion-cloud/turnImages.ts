@@ -61,7 +61,7 @@ export async function readTurnReplyArtifacts(drizzle: Db, sessionId: string, row
     const rows = await drizzle.select(mirrorColumns).from(messages)
       .where(and(visibleRows(sessionId), lt(messages.createdAt, before)))
       .orderBy(desc(messages.createdAt), desc(messages.id)).limit(50);
-    if (!turnStartAt && rows.length) turnStartAt = rows[0]!.createdAt;
+    if (!turnStartAt) turnStartAt = rows.find(candidate => candidate.role === 'user')?.createdAt ?? 0;
     const found = rows.find(candidate => mirrorMessageText(candidate) !== null);
     if (found) { previousAt = found.createdAt; break; }
     if (rows.length < 50) break;

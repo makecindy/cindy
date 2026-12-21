@@ -52,6 +52,8 @@ describe('readTurnImageUrls', () => {
     add('use-direct', 'tool_use', JSON.stringify({ toolName: 'mcp:cindy:deliver_files' }), 110);
     add('result-direct', 'tool_result', JSON.stringify({ ok: true, xdt_delivered_files: [{ url }] }), 111);
     raw!.prepare('UPDATE messages SET tool_use_id = ? WHERE id IN (?, ?)').run('direct', 'use-direct', 'result-direct');
+    add('note', 'assistant', JSON.stringify({ text: '处理中' }), 115, { assistantPhase: 'commentary' });
+    add('sub', 'assistant', JSON.stringify({ text: '子任务' }), 116, { parentToolUseId: 'toolu_9' });
     add('final', 'assistant', JSON.stringify({ text: '好了' }), 120);
     const turn = await readTurnReplyArtifacts(orm, 's1', { id: 'final', createdAt: 120 });
     expect(turn.files).toEqual([url]);
