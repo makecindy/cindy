@@ -196,16 +196,18 @@ function mainActiveSegmentHasOutput(ctx: TranslateContext): boolean {
   return false;
 }
 
-function settleMainRequest(ctx: TranslateContext): void {
+function settleMainRequest(ctx: TranslateContext): boolean {
   const open = ctx.rt.mainOpenRequest;
-  if (!open) return;
+  if (!open) return false;
   if (open.sawAssistant && !mainActiveSegmentHasOutput(ctx)) {
     noteClaudeParentStreamedOutputIncomplete(ctx.rt.generation);
   }
   const segmentId = ctx.rt.activeUsageSegmentByParent.get(CLAUDE_MAIN_USAGE_PARENT);
+  const previousContext = ctx.tracker.snapshot().contextTokens;
   if (segmentId) ctx.tracker.settleStreamContext(segmentId);
   ctx.rt.activeUsageSegmentByParent.delete(CLAUDE_MAIN_USAGE_PARENT);
   ctx.rt.mainOpenRequest = null;
+  return ctx.tracker.snapshot().contextTokens !== previousContext;
 }
 
 function clearUsageSegmentRequestsForParent(ctx: TranslateContext, parentStreamKey: string): void {
@@ -215,14 +217,15 @@ function clearUsageSegmentRequestsForParent(ctx: TranslateContext, parentStreamK
   }
 }
 
-function observeMainAssistant(ctx: TranslateContext, requestId: string | undefined): void {
+function observeMainAssistant(ctx: TranslateContext, requestId: string | undefined): boolean {
   const open = ctx.rt.mainOpenRequest;
   if (open && (!requestId || !open.requestId || open.requestId === requestId)) {
     open.sawAssistant = true;
-    return;
+    return false;
   }
-  settleMainRequest(ctx);
+  const contextChanged = settleMainRequest(ctx);
   noteClaudeParentStreamedOutputIncomplete(ctx.rt.generation);
+  return contextChanged;
 }
 
 function applySubagentLiveReliability(ctx: TranslateContext): void {
@@ -260,14 +263,10 @@ function shouldUpdateProvisionalContext(
   return !ctx.rt.mainOpenRequest || cacheRead > 0 || cacheCreate > 0 || input >= ctx.tracker.snapshot().contextTokens;
 }
 
-function ccLiveStatus(
-  ctx: TranslateContext,
-  status: string,
-  isRunning: boolean,
-): { status: string; isRunning: boolean } & ReturnType<UsageTracker['snapshot']> {
+function publishLiveStatus(queue: EventQueue, ctx: TranslateContext, notifyUsage: boolean): void {
   applySubagentLiveReliability(ctx);
-  return {
-    status,
+  const data = {
+    status: 'Generating...',
     ...attachLiveGeneration(ctx.tracker.snapshot(), {
       tokenSpeed: ctx.rt.generation.tokenSpeed.snapshot(),
       outputTokens: mainTurnOutputTokens(ctx.tracker),
@@ -276,8 +275,10 @@ function ccLiveStatus(
       reliable: ctx.rt.generation.reliable,
     }),
     requestUsage: ctx.tracker.getRequestMetering(),
-    isRunning,
+    isRunning: true,
   };
+  queue.push({ type: 'status', data, source: 'claude-code' });
+  if (notifyUsage) ctx.onUsageUpdate?.(data.contextTokens, data.contextWindow);
 }
 
 function compatibleReceiptCounts(receipt: UsageSegment, sdk: UsageSegment): boolean {
@@ -1567,7 +1568,7 @@ function handleAssistant(
     ctx.rt.streamRequestIdByParent.delete(parentStreamKey);
   }
   if (parentToolUseId) observeClaudeSubagentStream(ctx, parentToolUseId);
-  else observeMainAssistant(ctx, assistantRequestId);
+  const contextChanged = !parentToolUseId && observeMainAssistant(ctx, assistantRequestId);
   const assistantModel = typeof assistantMeta.model === 'string' && assistantMeta.model
     ? assistantMeta.model
     : undefined;
@@ -1654,6 +1655,7 @@ function handleAssistant(
       );
     }
   }
+  if (contextChanged) publishLiveStatus(queue, ctx, true);
   if (parentToolUseId && assistantModel) {
     ctx.rt.streamModelByParentToolUseId.set(parentToolUseId, assistantModel);
     const actualModel = ctx.rt.resolvedSubagentModelByParentToolUseId.get(parentToolUseId)
@@ -1809,7 +1811,7 @@ function observeClaudeTokenSpeed(
   ctx: TranslateContext,
 ): void {
   if (observeClaudeSpeedEvent(ctx.rt.generation, event)) {
-    queue.push({ type: 'status', data: ccLiveStatus(ctx, 'Generating...', true), source: 'claude-code' });
+    publishLiveStatus(queue, ctx, false);
   }
 }
 
@@ -1996,19 +1998,13 @@ function handleStreamEvent(
         delta: { in: dIn, out: dOut, cacheRead: dCacheRead, cacheCreate: dCacheCreate },
         cumulative: ctx.tracker.snapshot(),
       });
-      const snap = ctx.tracker.snapshot();
-      queue.push({
-        type: 'status',
-        data: ccLiveStatus(ctx, 'Generating...', true),
-        source: 'claude-code',
-      });
-      ctx.onUsageUpdate?.(snap.contextTokens, snap.contextWindow);
+      publishLiveStatus(queue, ctx, true);
     }
     return;
   }
 
   if (event.type === 'message_stop') {
-    if (!parentToolUseId) settleMainRequest(ctx);
+    if (!parentToolUseId && settleMainRequest(ctx)) publishLiveStatus(queue, ctx, true);
     return;
   }
 
@@ -2018,7 +2014,7 @@ function handleStreamEvent(
       model: event.message?.model ?? ctx.getModel(),
     });
     ctx.turn.apiCalls += 1;
-    if (!parentToolUseId) settleMainRequest(ctx);
+    const contextChanged = !parentToolUseId && settleMainRequest(ctx);
     const requestKey = typeof eventRequestId === 'string' && eventRequestId
       ? `${parentStreamKey}:${eventRequestId}`
       : undefined;
@@ -2078,11 +2074,7 @@ function handleStreamEvent(
       ctx.rt.mainRequestToolUseIds.clear();
       beginClaudeGenerationAtRequestStart(ctx.rt.generation);
     }
-    queue.push({
-      type: 'status',
-      data: ccLiveStatus(ctx, 'Generating...', true),
-      source: 'claude-code',
-    });
+    publishLiveStatus(queue, ctx, contextChanged);
     return;
   }
 }

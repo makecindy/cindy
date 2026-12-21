@@ -79,6 +79,7 @@ describe('Claude Code request context at settlement', () => {
     translateSdkMessage({ type: 'assistant', message: { ...message, content: [{ type: 'text', text: 'ok' }] } }, queue, ctx);
     stream({ type: 'message_delta', usage: { output_tokens: 1 } });
     stream({ type: 'message_delta', usage: { input_tokens: input, cache_read_input_tokens: read, output_tokens: 2 } });
+    stream({ type: 'message_stop' });
 
     const events = await collect(queue);
     const statuses = events.filter(event => event.type === 'status').map(event => event.data);
@@ -89,6 +90,35 @@ describe('Claude Code request context at settlement', () => {
     ]);
     expect(ctx.tracker.getTurnUsage()).toEqual({ input, cacheRead: read, cacheCreate: 0, output: 2 });
     expect(ctx.tracker.getTurnUsageSegments()).toHaveLength(1);
+  });
+
+  it.each([
+    { name: 'message_stop', boundary: { type: 'stream_event', event: { type: 'message_stop' } } },
+    { name: 'next start', boundary: { type: 'stream_event', event: { type: 'message_start', message: { id: 'next' } } } },
+    { name: 'next assistant', boundary: { type: 'assistant', message: { id: 'next', content: [{ type: 'text', text: 'ok' }] } } },
+    { name: 'result', boundary: { type: 'result', result: 'ok' } },
+  ])('publishes the deferred context once at $name', async ({ name, boundary }) => {
+    const ctx = { ...createCtx(), onUsageUpdate: vi.fn() };
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (message: object) => translateSdkMessage(message, queue, ctx);
+    ctx.tracker.setContextWindow(1_024);
+    ctx.tracker.ingestApiCallUsage({ inputTokens: 500, cacheReadTokens: 200, outputTokens: 1 });
+    ctx.tracker.endTurn();
+    send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', usage: { input_tokens: 120 } } } });
+    send({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 2 } } });
+    send({ type: 'stream_event', parent_tool_use_id: 'child', event: { type: 'message_stop' } });
+    expect(ctx.tracker.snapshot().contextTokens).toBe(700);
+    send(boundary);
+    if (name === 'message_stop') send(boundary);
+
+    expect(ctx.tracker.snapshot().contextTokens).toBe(120);
+    const events = await collect(queue);
+    expect(events.filter(event => event.type === 'status').map(event => event.data)).toMatchObject([
+      { contextTokens: 700 },
+      { contextTokens: 700 },
+      { contextTokens: 120, isRunning: boundary.type !== 'result' },
+    ]);
+    expect(ctx.onUsageUpdate.mock.calls).toEqual([[700, 1_024], [120, 1_024]]);
   });
 
   it('uses the last main prompt at stream end when only output deltas arrive', async () => {
