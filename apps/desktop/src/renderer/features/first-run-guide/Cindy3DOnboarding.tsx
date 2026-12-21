@@ -7,6 +7,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
+import { WINDOW_DRAG_STYLE } from '@/components/layout/windowDrag';
 
 import type { Cindy3DStage } from './cindy-3d/stage.js';
 import './cindy-3d/Cindy3DOnboarding.css';
@@ -420,6 +421,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
       onPointerCancel={finishDrag}
       onLostPointerCapture={finishDrag}
     >
+      <div className="cindy-3d-window-drag" aria-hidden="true" style={WINDOW_DRAG_STYLE} />
       <header>
         <img
           id="wordmark"
