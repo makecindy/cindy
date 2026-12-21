@@ -610,6 +610,40 @@ it.each(['preflight', 'before write'])('rejects a concurrent effective provider 
 });
 
 it.each([
+  { change: 'permission', deferred: true },
+  { change: 'provider', deferred: true },
+  { change: 'permission', deferred: false },
+])('preserves concurrent $change changes during a combined save (deferred: $deferred)', async ({ change, deferred }) => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  const next = { ...result.current.runtime!, providerId: 'chosen', model: 'new-model' };
+  act(() => {
+    result.current.changeRuntime(next);
+    result.current.changePermission('bypassPermissions');
+  });
+  api.local.setModel.mockImplementation(async () => {
+    if (deferred) api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+      targetAgentKind: next.agentKind, model: next.model, providerId: next.providerId,
+    });
+    api.localSession.mockResolvedValue({
+      ...settings, ...(!deferred && { model: next.model, providerId: next.providerId }),
+      ...(change === 'permission' ? { permissionMode: 'auto' } : { providerId: 'concurrent' }),
+    });
+    return { deferred };
+  });
+  const both = { runtime: true, permission: true };
+  await act(async () => {
+    expect(await result.current.validateSections(both, () => true)).toBe('ready');
+    expect(await result.current.saveSections(both))
+      .toEqual({ runtime: deferred ? 'deferred' : 'effective', permission: 'failed', ok: false });
+  });
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+  expect(result.current.permissionFeedback).toEqual({ error: new Error('[CONFLICT]') });
+  expect(result.current.permissionDirty).toBe(true);
+  expect(result.current.runtimeDirty).toBe(false);
+});
+
+it.each([
   { agentKind: 'codex', agentDeviceId: 'other-computer', providerId: settings.providerId },
   { agentKind: 'acp', agentDeviceId: null, providerId: 'acp-plugin:other' },
 ] as const)('holds permission during a pending $agentKind location change', async pending => {

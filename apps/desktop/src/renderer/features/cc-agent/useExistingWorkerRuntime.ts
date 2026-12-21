@@ -253,6 +253,12 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
       update({ permissionFeedback: { result: 'deferred-engine' } });
       return { runtime, permission: 'deferred-engine', ok: false };
     }
+    if (sections.runtime && baseline && confirmed
+      && (baseline.session.permissionMode !== confirmed.session.permissionMode
+        || runtime === 'deferred' && permissionTargetChanged(baseline.effective, confirmed.effective))) {
+      update({ permissionFeedback: { error: new Error('[CONFLICT]') } });
+      return { runtime, permission: 'failed', ok: false };
+    }
     const permission = await save('permission', group);
     if (permission === 'deferred') return { runtime, permission: 'failed', ok: false };
     return { runtime, permission, ok: permission === 'effective' };
