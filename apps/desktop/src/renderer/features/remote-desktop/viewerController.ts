@@ -631,6 +631,7 @@ export class DesktopViewerController {
         macKeyboard: typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin',
         clipboardModifier: caps.platform === 'darwin' ? 'meta' : 'control',
         pasteOnHost: !!this.scope.target?.handoff,
+        ctrlPasteOnHost: this.ctrlPasteOnHost,
         fileClipboard: this.state.preferences.clipboardSync,
         desktopFiles: caps.desktopFiles === true && !!this.api.files && !lease.screen &&
           !lease.window && !this.scope.target?.handoff && typeof window !== 'undefined' &&
@@ -1725,12 +1726,20 @@ export class DesktopViewerController {
       if (presented !== null) this.present(presented);
     }
   }
+  private get ctrlPasteOnHost(): boolean {
+    const { caps, screen, window: hostWindow } = this.state;
+    return typeof window !== 'undefined' && window.electronAPI?.platform === 'win32' &&
+      caps?.platform === 'darwin' && !!(caps.clipboardContent || caps.clipboardText) &&
+      !screen && !hostWindow && !this.scope.target?.handoff;
+  }
   private async transferFiles(
     action: Parameters<NonNullable<RemoteDesktopViewerApi['files']>>[1],
     pasteId?: number,
   ): Promise<void> {
     const epoch = this.epoch;
-    const current = () => !this.disposed && epoch === this.epoch && this.state.controlling && this.state.ready;
+    const revision = this.clipboardRevision;
+    const current = () => !this.disposed && epoch === this.epoch && revision === this.clipboardRevision &&
+      this.state.controlling && this.state.ready;
     let pasteText = false;
     try {
       if (!current() || !this.api.files || !this.state.caps?.desktopFiles ||
@@ -1738,6 +1747,10 @@ export class DesktopViewerController {
       const transferred = await this.api.files(this.scope.generation, action);
       if (!current() || transferred === 'cancelled' || transferred === 'paused') return;
       if (!transferred && (action === 'copy' || action === 'paste')) {
+        if (action === 'paste' && this.ctrlPasteOnHost) {
+          await this.pasteOnHost();
+          return;
+        }
         if (this.state.caps.clipboardSync) await this.syncClipboard(action);
         pasteText = action === 'paste' && current();
         return;
@@ -1761,22 +1774,29 @@ export class DesktopViewerController {
         this.runtime.receive({ type: 'hostPasteDone', pasteId, pasteText });
     }
   }
+  private async pasteOnHost(): Promise<void> {
+    const epoch = this.epoch;
+    const revision = this.clipboardRevision;
+    const attempt = ++this.pasteAttempt;
+    if (this.state.pasteFailure) this.publish({ pasteFailure: null });
+    try {
+      await this.transferClipboard('paste', false);
+    } catch (error) {
+      if (epoch !== this.epoch || revision !== this.clipboardRevision || this.disposed) return;
+      const code = error instanceof Error ? error.message : '';
+      if (code === 'INVOKE_TIMEOUT') {
+        this.fail(error, 'input');
+        return;
+      }
+      if (code !== 'DESKTOP_STOPPED' && attempt === this.pasteAttempt)
+        this.publish({ pasteFailure: { code, attempt } });
+    }
+  }
   private clipboardIntent(action: 'copy' | 'paste', pasteId?: unknown): void {
-    if (this.scope.target?.handoff) {
+    if (this.scope.target?.handoff || (this.ctrlPasteOnHost && Number.isSafeInteger(pasteId))) {
       if (action !== 'paste' || !Number.isSafeInteger(pasteId)) return;
       const epoch = this.epoch;
-      const attempt = ++this.pasteAttempt;
-      if (this.state.pasteFailure) this.publish({ pasteFailure: null });
-      void this.transferClipboard('paste', false).catch((error: unknown) => {
-        const code = error instanceof Error ? error.message : '';
-        if (epoch !== this.epoch || this.disposed) return;
-        if (code === 'INVOKE_TIMEOUT') {
-          this.fail(error, 'input');
-          return;
-        }
-        if (code !== 'DESKTOP_STOPPED' && attempt === this.pasteAttempt)
-          this.publish({ pasteFailure: { code, attempt } });
-      }).finally(() => {
+      void this.pasteOnHost().finally(() => {
         if (epoch === this.epoch && !this.disposed)
           this.runtime.receive({ type: 'hostPasteDone', pasteId });
       });

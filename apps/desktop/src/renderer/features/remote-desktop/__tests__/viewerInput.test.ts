@@ -416,6 +416,42 @@ it.each(['control', 'meta'])('orders file copy and paste and replays ordinary %s
   expect(messages.some(m => m.type === 'clipboardIntent' && m.action === 'copy')).toBe(true);
 });
 
+it.each([true, false])('queues one Windows Ctrl+V for a Mac with desktopFiles=%s', desktopFiles => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles,
+    fileClipboard: true, clipboardModifier: 'meta', ctrlPasteOnHost: true });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  const key = (code: string, down: boolean, repeat = false) =>
+    input.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      code, ctrlKey: down || code === 'KeyV', bubbles: true, repeat, cancelable: true,
+    }));
+  key('ControlLeft', true);
+  vi.advanceTimersByTime(40);
+  key('KeyV', true);
+  key('KeyV', true, true);
+  key('KeyV', false);
+  key('ControlLeft', false);
+  key('Enter', true);
+  key('Enter', false);
+  vi.advanceTimersByTime(1500);
+  const intents = messages.filter(m => m.type === 'fileIntent' || m.type === 'clipboardIntent');
+  expect(intents).toEqual([expect.objectContaining({
+    type: desktopFiles ? 'fileIntent' : 'clipboardIntent', action: 'paste', pasteId: expect.any(Number),
+  })]);
+  expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
+    ['ControlLeft', true], ['ControlLeft', false],
+  ]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
+  vi.advanceTimersByTime(40);
+  expect(events().filter(e => e.code === 'KeyV')).toEqual([]);
+  expect(events().filter(e => e.kind === 'key').map(e => [e.code, e.down])).toEqual([
+    ['ControlLeft', true], ['ControlLeft', false], ['Enter', true], ['Enter', false],
+  ]);
+});
+
 function macToWindowsKeys() {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
     desktopFiles: true, fileClipboard: true, macKeyboard: true, clipboardModifier: 'control' });

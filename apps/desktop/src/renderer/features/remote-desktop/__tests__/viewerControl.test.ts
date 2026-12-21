@@ -695,6 +695,65 @@ it('tells the picture when the controller keyboard follows macOS Command rules',
   }
 });
 
+it.each([true, false])('waits for the Mac to write and paste once with desktopFiles=%s', async desktopFiles => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    const files = vi.fn(async () => false);
+    const clipboardSync = vi.fn(async () => idle);
+    const ack = deferred<void>();
+    const clipboard = vi.fn(() => ack.promise);
+    await fixture(undefined, false, {
+      caps: { platform: 'darwin', desktopFiles, clipboardSync: true, clipboardContent: true },
+      api: { files, clipboard, clipboardSync },
+    });
+    present();
+    await vi.advanceTimersByTimeAsync(0);
+    runtime.post?.({ type: desktopFiles ? 'fileIntent' : 'clipboardIntent',
+      action: 'paste', pasteId: 7, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(files).toHaveBeenCalledTimes(desktopFiles ? 1 : 0);
+    expect(runtime.receive.mock.calls.filter(([m]) => m.type === 'hostPasteDone')).toEqual([]);
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(1, 'paste');
+    expect(clipboardSync).not.toHaveBeenCalled();
+    ack.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.receive.mock.calls.filter(([m]) => m.type === 'hostPasteDone')).toEqual([
+      [expect.objectContaining({ pasteId: 7 })],
+    ]);
+    expect(runtime.receive).not.toHaveBeenCalledWith(expect.objectContaining({ pasteText: true }));
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      ctrlPasteOnHost: true, clipboardModifier: 'meta', desktopFiles,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('never replays a Mac paste after a failed write or a completed file transfer', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    const files = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const clipboard = vi.fn().mockRejectedValue(new Error('[PRECONDITION_FAILED] DESKTOP_CLIPBOARD_WRITE_FAILED'));
+    const clipboardSync = vi.fn(async () => idle);
+    await fixture(undefined, false, {
+      caps: { platform: 'darwin', desktopFiles: true, clipboardSync: true, clipboardContent: true },
+      api: { files, clipboard, clipboardSync },
+    });
+    present();
+    for (const pasteId of [1, 2]) {
+      runtime.post?.({ type: 'fileIntent', action: 'paste', pasteId, epoch: 'lease' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId, pasteText: false });
+    }
+    expect(snapshot.pasteFailure?.code).toBe('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    expect(snapshot.fileNotice?.key).toBe('filePasted');
+    expect(clipboard).toHaveBeenCalledOnce();
+    expect(clipboardSync).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('uses the file bridge once per gesture and only replays plain paste when no files were offered', async () => {
   vi.stubGlobal('window', { electronAPI: { platform: 'darwin' } });
   try {

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { transferClipboardContent, type DesktopInput } from '@cindy/device-link';
+import { ClipboardTransfer } from '../clipboardTransfer';
 vi.mock('../linuxClipboardNative', () => ({ supportsLinuxClipboard: () => false }));
 
 const mocks = vi.hoisted(() => ({
@@ -245,6 +247,56 @@ describe('selection fallback on manual copy', () => {
     await expect(copy()).rejects.toThrow('CLIPBOARD_TOO_LONG');
     expect(mocks.clipboard.readText).not.toHaveBeenCalled();
   });
+});
+
+it('releases Ctrl, verifies the transferred text and injects only Command+V on Mac', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const host = new ClipboardTransfer();
+  const held = new Set(['ControlLeft']);
+  const pasted: string[] = [];
+  const text = 'Windows → Mac 测试';
+  let board = '';
+  mocks.clipboard.write.mockImplementation(value => {
+    expect(held.size).toBe(0);
+    board = value.text;
+  });
+  mocks.clipboard.readText.mockImplementation(() => board);
+  const input = async (events: DesktopInput[]) => {
+    for (const event of events) {
+      if (event.kind === 'release') held.clear();
+      if (event.kind !== 'key') continue;
+      if (event.code === 'KeyV' && event.down) {
+        expect([...held]).toEqual(['MetaLeft']);
+        expect(mocks.clipboard.readText).toHaveBeenCalled();
+        pasted.push(board);
+      }
+      if (event.down) held.add(event.code);
+      else held.delete(event.code);
+    }
+    return true;
+  };
+  try {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    await transferClipboardContent('paste', 'lease', async message => {
+      if (message.op !== 'clipboardContent') throw new Error('UNEXPECTED_REQUEST');
+      return await host.handle(message, () => true, (action, content, current, options) =>
+        transferDesktopClipboardContent(action, content, current, input, options)) as never;
+    }, () => {}, { read: async () => JSON.stringify({ text }), write: vi.fn() });
+    expect(mocks.clipboard.write).toHaveBeenCalledExactlyOnceWith({ text });
+    expect(pasted).toEqual([text]);
+    expect(held.size).toBe(0);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    host.reset();
+  }
+});
+
+it('does not inject V if clipboard readback still returns the previous text', async () => {
+  const input = vi.fn(async () => true);
+  mocks.clipboard.readText.mockReturnValue('previous');
+  await expect(transferDesktopClipboardContent('paste', { text: 'new' }, () => true, input))
+    .rejects.toThrow('DESKTOP_CLIPBOARD_WRITE_FAILED');
+  expect(input).toHaveBeenCalledExactlyOnceWith([{ kind: 'release' }]);
 });
 
 describe.each(['text', 'content'])('manual %s paste acknowledgements', (kind) => {

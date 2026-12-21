@@ -301,6 +301,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     inputGateUntil = 0,
     clipboardModifier = "control",
     pasteOnHost = false,
+    ctrlPasteOnHost = false,
     desktopFiles = false,
     fileClipboard = false,
     uploadingFiles = false,
@@ -2217,12 +2218,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     commandKeys.clear();
   }
   function queueHostPaste(fileAction) {
-    if ((!pasteOnHost && !fileAction) || !control) return;
+    if ((!pasteOnHost && !ctrlPasteOnHost && !fileAction) || !control) return;
     queue({ kind: "hostPaste", fileAction, id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
     flush();
   }
   function clipboardShortcut(e, code) {
     if (!config.desktop || e.altKey || (e.ctrlKey && e.metaKey)) return false;
+    if (ctrlPasteOnHost && fileClipboard && e.ctrlKey && !e.shiftKey && code === "KeyV") {
+      if (!e.repeat) {
+        if (hardwareKeys.has("ControlLeft")) queue({ kind: "key", code: "ControlLeft", down: false });
+        queueHostPaste(desktopFiles ? "paste" : undefined);
+      }
+      return true;
+    }
     const shiftInsertPaste =
       clipboardModifier === "control" &&
       e.shiftKey &&
@@ -3227,6 +3235,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           const fileAction = hostPaste.fileAction;
           hostPaste = null;
           if (control) {
+            if (ctrlPasteOnHost && modifiers[0] === "ControlLeft" &&
+                pending[0]?.code === "ControlLeft" && pending[0].down === false) {
+              modifiers.shift();
+              pending.shift();
+            }
             pending.unshift(...modifiers.map((code) => ({ kind: "key", code, down: true })));
             if (fileAction === "paste" && message.pasteText === true) {
               const code = clipboardModifier === "meta" ? "MetaLeft" : "ControlLeft";
@@ -3471,6 +3484,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
         pasteOnHost = config.desktop && message.pasteOnHost === true;
+        ctrlPasteOnHost = config.desktop && message.ctrlPasteOnHost === true;
         desktopFiles = config.desktop && !pasteOnHost && message.desktopFiles === true;
         fileClipboard = message.fileClipboard === true;
         uploadingFiles = false;
@@ -3555,7 +3569,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         control = message.enabled;
         if (!control) {
           uploadingFiles = false;
-          if (hostPaste?.fileAction) hostPaste = null;
+          if (hostPaste?.fileAction || ctrlPasteOnHost) hostPaste = null;
           resetKeyboardView();
           showKeyboard(false, releaseHost);
         }
