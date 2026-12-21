@@ -1250,3 +1250,37 @@ describe('enterprise BYOK model choices from the task computer', () => {
     }, null)).toBeNull();
   });
 });
+
+describe('OpenCode 5-pool quota formatting on mobile', () => {
+  it('formats all 5 OpenCode provider pools as distinct groups with accurate labels, percentages, and accessibility readout', () => {
+    const now = new Date('2026-12-21T12:00:00Z').getTime();
+    const openCodeUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'OpenCode Go · 5h', remainingPercent: 82, windowMinutes: 300, resetsAt: now + 3_600_000, models: ['go-fast'] },
+        { label: 'Kimi · 5h', remainingPercent: 60, windowMinutes: 300, resetsAt: now + 4_000_000, models: ['kimi-k2'] },
+        { label: 'Zhipu GLM · 5h', remainingPercent: 35, windowMinutes: 300, resetsAt: now + 5_000_000, models: ['glm-5'] },
+        { label: 'MiniMax · 5h', remainingPercent: 48, windowMinutes: 300, resetsAt: now + 6_000_000, models: ['minimax-m1'] },
+        { label: 'Copilot · premium', remainingPercent: 0, resetsAt: now + 7_200_000, models: ['gpt-5'] },
+      ],
+    };
+    const formatted = formatPluginEnginePickerQuota(openCodeUsage, now, 'en-US', (ms) => `${Math.round(ms / 3_600_000)}h`);
+    expect(formatted).toMatchObject({
+      isMultiGroup: true,
+      remaining: 35,
+      level: 'normal',
+    });
+    expect(formatted?.groups?.map((g) => ({ label: g.label, remaining: g.remaining }))).toEqual([
+      { label: 'OpenCode Go', remaining: 82 },
+      { label: 'Kimi', remaining: 60 },
+      { label: 'Zhipu GLM', remaining: 35 },
+      { label: 'MiniMax', remaining: 48 },
+      { label: 'Copilot', remaining: 0 },
+    ]);
+    expect(formatted?.accessibilityLabel).toContain('OpenCode Go · 82%');
+    expect(formatted?.accessibilityLabel).toContain('Kimi · 60%');
+    expect(formatted?.accessibilityLabel).toContain('Zhipu GLM · 35%');
+    expect(formatted?.accessibilityLabel).toContain('MiniMax · 48%');
+    expect(formatted?.accessibilityLabel).toContain('Copilot · premium · 0%');
+  });
+});
