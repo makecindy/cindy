@@ -360,6 +360,7 @@ import {
 import type {
   SidebarTabReturnedPayload,
   SidebarTabWindowFocusOptions,
+  SidebarTabWindowFocusResult,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowsState,
 } from '../shared/sidebarTabWindow';
@@ -2180,8 +2181,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setDetached: (
       detached: boolean,
       handoff?: RsbWindowTabHandoff,
+      phase?: import('../shared/sidebarTabWindow.js').SidebarReturnPhase,
     ): Promise<{ detached: boolean; lastOpen: boolean; open: boolean }> =>
-      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff),
+      ipcRenderer.invoke('maker:rsb-window:set-detached', detached, handoff, ...(phase ? [phase] : [])),
     getContext: (): Promise<RsbWindowContext | null> =>
       ipcRenderer.invoke('maker:rsb-window:get-context'),
     ready: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:ready'),
@@ -2215,7 +2217,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:sidebar-tab-window:get-state'),
     open: (request: SidebarTabWindowOpenRequest): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:open', request),
-    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<void> =>
+    focus: (tabId: string, options?: SidebarTabWindowFocusOptions): Promise<SidebarTabWindowFocusResult | void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:focus', tabId, options),
     closeForTab: (tabId: string): Promise<void> =>
       ipcRenderer.invoke('maker:sidebar-tab-window:close-for-tab', tabId),
@@ -6286,8 +6288,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
           botId: string,
         ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationStatus> =>
           ipcRenderer.invoke('local-db:bots:workspace-migration:cancel', botId),
-        restart: (botId: string): Promise<{ relaunching: boolean }> =>
+        restart: (
+          botId: string,
+        ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartResult> =>
           ipcRenderer.invoke('local-db:bots:workspace-migration:restart', botId),
+        restartOutcome: (
+          attempt: string,
+        ): Promise<import('../shared/workspaceMigration').WorkspaceMigrationRestartOutcomeResult> =>
+          ipcRenderer.invoke('local-db:bots:workspace-migration:restart-outcome', attempt),
         getStartupProgress: (): Promise<
           import('../shared/workspaceMigration').WorkspaceMigrationStartupProgress | null
         > => ipcRenderer.invoke('local-db:bots:workspace-migration:startup-progress'),

@@ -464,7 +464,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     const { providers } = project({ providers: [{ ...locked, connected: true }, {
       ...open,
       connected: true,
-      byokPluginModels: [{ id: 'byok-b/plugin', availability: 'available', upstreamGuide: { hint: 'Local-only plugin hint' } }],
+      byokPluginModels: [{ id: 'byok-b/plugin', availability: 'available', byokPluginOnly: true, upstreamGuide: { hint: 'Local-only plugin hint' } }],
     }] });
     const models = providers.map((provider) => (provider.models as Record<string, { id: string }[]>).pi);
     expect(models.map((list) => list.map((model) => model.id))).toEqual([[], ['byok-b/chat']]);

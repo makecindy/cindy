@@ -400,7 +400,16 @@ let refusedReason: string | null = null;
 let unreadableIdentitySelection: string | null = null;
 let reenrollmentApprovalSelection: string | null = null;
 const refusalListeners = new Set<() => void>();
-const agentNetRouteScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
+const agentNetRefusalScope = () => {
+  const relay = activeSelfHostedRelay();
+  return JSON.stringify([
+    authManager.getCurrentUserId(),
+    authManager.getDeviceId(),
+    agentNetSelectionKey(),
+    relay ? null : officialAgentNetSlot(),
+  ]);
+};
+const agentNetSessionScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
 function notifyRefusalChanged(): void {
   for (const listener of [...refusalListeners]) {
     try { listener(); } catch (error) { agentNetLog.error('agent-net refusal listener threw', error); }
@@ -410,25 +419,25 @@ export function onAgentNetIdentityRefusedChange(listener: () => void): () => voi
   refusalListeners.add(listener);
   return () => { refusalListeners.delete(listener); };
 }
-export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === agentNetRouteScope(); }
+export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === agentNetRefusalScope(); }
 export function agentNetIdentityRefusalReason(): string | null { return agentNetIdentityRefused() ? refusedReason : null; }
 export function agentNetIdentityUnreadable(): boolean {
-  return unreadableIdentitySelection !== null && unreadableIdentitySelection === agentNetRouteScope();
+  return unreadableIdentitySelection !== null && unreadableIdentitySelection === agentNetRefusalScope();
 }
 export function agentNetReenrollmentApprovalRequired(): boolean {
-  return reenrollmentApprovalSelection !== null && reenrollmentApprovalSelection === agentNetRouteScope();
+  return reenrollmentApprovalSelection !== null && reenrollmentApprovalSelection === agentNetRefusalScope();
 }
 export function isAgentNetIdentityUnreadable(error: unknown): boolean {
   return error instanceof Error && error.message === 'AGENT_NET_IDENTITY_UNREADABLE';
 }
 function markAgentNetIdentityUnreadable(): boolean {
-  const scope = agentNetRouteScope();
+  const scope = agentNetRefusalScope();
   if (unreadableIdentitySelection === scope) return false;
   unreadableIdentitySelection = scope;
   return true;
 }
 function markAgentNetReenrollmentApprovalRequired(): boolean {
-  const scope = agentNetRouteScope();
+  const scope = agentNetRefusalScope();
   if (reenrollmentApprovalSelection === scope) return false;
   reenrollmentApprovalSelection = scope;
   return true;
@@ -455,7 +464,7 @@ export function isAgentNetIdentityRefusal(error: unknown): boolean {
 }
 function recordAgentNetIdentityRefused(reason: string): { refused: boolean; changed: boolean } {
   if (agentNetRequiresEncryption()) return { refused: false, changed: false };
-  const scope = agentNetRouteScope();
+  const scope = agentNetRefusalScope();
   const changed = refusedSelection !== scope || refusedReason !== reason;
   if (changed) agentNetLog.warn(`agent-net refused this device (${reason}); running on Device Link until the account or selection changes`);
   refusedSelection = scope;
@@ -539,11 +548,11 @@ export async function createAgentNetOrLegacySocket<T>(
   onTransport?: (encrypted: boolean) => void,
   identityConflict?: AgentNetIdentityConflictObserver,
 ): Promise<AgentNetAppSocket | T> {
-  const scope = agentNetRouteScope();
+  const scope = agentNetSessionScope();
   let encrypted: AgentNetAppSocket | null;
   try { encrypted = await createAgentNetAppSocket(identityConflict); }
   catch (error) {
-    if (scope !== agentNetRouteScope() || isAppSessionBoundaryPending()) throw error;
+    if (scope !== agentNetSessionScope() || isAppSessionBoundaryPending()) throw error;
     let stateChanged = false;
     if (!activeSelfHostedRelay() && isAgentNetIdentityUnreadable(error)) {
       stateChanged = markAgentNetIdentityUnreadable() || stateChanged;
@@ -627,7 +636,7 @@ export function agentNetClientForMediaSlot(slot: string, networkId: string): Age
   return api?.certificate.networkId === networkId ? api : null;
 }
 export function agentNetTransportCapabilities(): readonly string[] {
-  return current && isAgentNetActive() && currentSocketScope === agentNetRouteScope() ? ['agent-net-node-v2'] : [];
+  return current && isAgentNetActive() && currentSocketScope === agentNetSessionScope() ? ['agent-net-node-v2'] : [];
 }
 export function agentNetTransportAttestation(peer: string, requestId: string): unknown {
   try {
@@ -686,7 +695,7 @@ function notifyDirectoryChanged(): void {
 }
 function reverifyColdStartAttestations(socket: AgentNetAppSocket, directoryConfirmed: boolean): void {
   if (current !== socket || coldStartPendingStatements.size === 0) return;
-  const scope = agentNetRouteScope();
+  const scope = agentNetSessionScope();
   for (const [peer, saved] of [...coldStartPendingStatements.entries()]) {
     if (saved.scope !== scope) {
       coldStartPendingStatements.delete(peer);
@@ -712,7 +721,7 @@ export function verifyAgentNetTransportAttestation(peer: string, requestId: stri
         const oldest = coldStartPendingStatements.keys().next().value;
         if (oldest !== undefined) coldStartPendingStatements.delete(oldest);
       }
-      coldStartPendingStatements.set(peer, { requestId, proof, at: Date.now(), scope: agentNetRouteScope() });
+      coldStartPendingStatements.set(peer, { requestId, proof, at: Date.now(), scope: agentNetSessionScope() });
     }
     lastAttestationRejections.delete(peer);
     return true;
@@ -1022,7 +1031,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   notifyCoverage.set(socket, notifyCovered);
   const previous = current;
   current = socket;
-  currentSocketScope = agentNetRouteScope();
+  currentSocketScope = agentNetSessionScope();
   previous?.close();
   reverifyColdStartAttestations(socket, directoryConfirmed);
   notifyDirectoryChanged();

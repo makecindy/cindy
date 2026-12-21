@@ -1,6 +1,6 @@
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
-import { duplicateSubscriptionProviders, listedSourceFolds } from '@cindy/model-providers';
+import { duplicateSubscriptionProviders, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
@@ -3264,9 +3264,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           }
           refreshedAgents.add(agent);
           if (r.listingReceipt) listingReceipts[agent] = r.listingReceipt;
-          const openRouterCatalog = /^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(rt.baseUrl)
-            ? (rt.modelsUrl ?? 'https://openrouter.ai/api/v1/models')
-            : undefined;
+          const openRouterCatalog = openRouterDiscoveryCatalogUrl(rt.baseUrl, rt.modelsUrl ?? config.auth?.oauth?.modelsDiscoveryUrl);
           const merged = appendDiscoveredCustomProviderModels(
             rt.models,
             r.models,
