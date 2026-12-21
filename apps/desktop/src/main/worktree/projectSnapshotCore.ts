@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { readFileChunk } from '@cindy/file-browser-core';
+import { GHOST_FS_WRITE_MAX_BYTES, isSafeGhostRelativePath } from '../../shared/ghost.js';
 import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
 import { GitExecError, gitExec } from './gitExec.js';
 
@@ -100,6 +104,25 @@ function* readLines(path: string, source: string): Generator<Item> {
     if (end === -1) break;
     start = end + 1;
   }
+}
+
+export async function readPluginResult(root: string, args: Record<string, unknown>): Promise<string> {
+  const file = args.path;
+  if (!isSafeGhostRelativePath(file) || !safePath(file)
+    || Object.keys(args).some(key => !['path', 'source', 'offset', 'limit'].includes(key))) {
+    throw new Error('Invalid plugin result request');
+  }
+  const target = path.join(root, file);
+  const stat = await fs.lstat(target, { bigint: true });
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(GHOST_FS_WRITE_MAX_BYTES)
+    || await fs.realpath(target) !== target) throw new Error('Invalid plugin result file');
+  const offset = pageNumber(args.offset, 0, 0);
+  const limit = Math.min(8192, pageNumber(args.limit, 8192, 1));
+  const chunk = await readFileChunk(root, file, offset, Math.max(4, limit));
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(chunk.data, { stream: !chunk.eof });
+  if (text.includes('\0') || (!text && !chunk.eof)) throw new Error('Invalid plugin result text');
+  const nextOffset = chunk.eof ? null : offset + Buffer.byteLength(text);
+  return JSON.stringify({ source: 'plugin', path: file, text, offset, nextOffset });
 }
 
 export async function readProjectSnapshot(

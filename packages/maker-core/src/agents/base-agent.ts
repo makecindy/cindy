@@ -1334,6 +1334,7 @@ export interface StartSessionOptions {
     snapshot?: {
       commit: string;
       activated?: boolean;
+      pluginResultRoot?(): Promise<string>;
       isOwnerTurn?(): boolean;
       captureFullAccess?(sessionId: string, sessionInstanceId: string): (() => boolean) | undefined;
       read(operation: string, args: Record<string, unknown>): Promise<string>;

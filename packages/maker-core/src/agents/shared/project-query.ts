@@ -258,6 +258,7 @@ export const SNAPSHOT_QUERY_TOOL = {
   ...PROJECT_QUERY_TOOL,
   description: 'Inspect the pinned project commit. Pass arguments_json as a JSON object encoded as text. ' +
     'snapshot_list: optional path. snapshot_read: relative file path in path. snapshot_search: literal query, optional path. ' +
+    'For saved plugin query results use snapshot_read with source "plugin" and the returned relative path. ' +
     'Paginate with offset (nextOffset) and limit. snapshot_document creates a task attachment with explicit approval ' +
     '(format: docx, md or txt, content: plain text or Markdown without links or images, title optional). Return its markdown link. ' +
     businessDescription + ' ' + PROJECT_QUERY_TOOL.description.replace('Read only. ', '').replace('No downloads, writes or sending messages.', 'No repository writes or downloads.'),

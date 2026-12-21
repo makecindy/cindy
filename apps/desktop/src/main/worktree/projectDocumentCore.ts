@@ -35,6 +35,31 @@ async function privateDirectory(directory: string, guard: () => void) {
   return stat;
 }
 
+async function attachmentDirectory(meta: WorktreeMeta, ownerId: string, guard: () => void) {
+  const [profile, repo, reservation] = await Promise.all([
+    fs.realpath(getUserDataDir()), fs.realpath(meta.baseRepo), fs.realpath(meta.path),
+  ]);
+  const cache = chatAttachmentCacheRoot(profile);
+  const directory = chatAttachmentOwnerCacheRoot(profile, ownerId);
+  if ([repo, reservation].some(root => contains(root, cache) || contains(cache, root))) {
+    throw new Error('Attachment directory overlaps the project');
+  }
+  await privateDirectory(cache, guard);
+  const parent = await privateDirectory(directory, guard);
+  return { directory, parent };
+}
+
+export async function projectPluginResultRoot(meta: WorktreeMeta, guard: () => void): Promise<string> {
+  const ownerId = meta.ownerStamp?.dataOwnerId;
+  if (!ownerId || !meta.sessionId || !meta.generation || !meta.pendingCommit) throw new Error('Invalid plugin result scope');
+  const { directory } = await attachmentDirectory(meta, ownerId, guard);
+  const key = createHash('sha256').update(JSON.stringify([meta.sessionId, meta.generation, meta.pendingCommit])).digest('hex');
+  const root = path.join(directory, 'plugin-' + key);
+  await privateDirectory(root, guard);
+  guard();
+  return root;
+}
+
 export async function writeProjectDocument(
   meta: WorktreeMeta, args: Record<string, unknown>, guard: () => void,
 ): Promise<string> {
@@ -51,16 +76,7 @@ export async function writeProjectDocument(
   const data = format === 'docx'
     ? await markdownToDocxBuffer(content, { title })
     : Buffer.from((title ? (format === 'md' ? '# ' : '') + title + '\n\n' : '') + content);
-  const [profile, repo, reservation] = await Promise.all([
-    fs.realpath(getUserDataDir()), fs.realpath(meta.baseRepo), fs.realpath(meta.path),
-  ]);
-  const cache = chatAttachmentCacheRoot(profile);
-  const directory = chatAttachmentOwnerCacheRoot(profile, ownerId);
-  if ([repo, reservation].some(root => contains(root, cache) || contains(cache, root))) {
-    throw new Error('Attachment directory overlaps the project');
-  }
-  await privateDirectory(cache, guard);
-  const parent = await privateDirectory(directory, guard);
+  const { directory, parent } = await attachmentDirectory(meta, ownerId, guard);
   const assertCurrent = async () => {
     const current = await fs.lstat(directory, { bigint: true });
     if (!current.isDirectory() || current.dev !== parent.dev || current.ino !== parent.ino
