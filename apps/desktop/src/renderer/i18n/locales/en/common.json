@@ -3583,6 +3583,7 @@
         "dbSlimmingBackupDirectoryFailed": "Could not choose a backup folder. Try again.",
         "dbSlimmingScanFailed": "Could not scan the database. Try again.",
         "dbSlimmingScheduleFailed": "Could not schedule database cleanup. Scan again and retry.",
+        "dbSlimmingRestartRefused": "Cindy could not restart to clean up the database. Nothing was changed. Try again later",
         "dbSlimmingBackupMissing": "The latest cleanup backup could not be found.",
         "dbSlimmingBackupOpenFailed": "Could not open the cleanup backup location. Try again.",
         "dbSlimmingReportTasks": "Will clean {{deleted}} soft-deleted sessions and {{archived}} archived sessions",

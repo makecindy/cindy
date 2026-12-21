@@ -15,7 +15,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { getAllDraftAttachmentUrls } from '@/lib/composerDraftStore';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
@@ -920,6 +920,13 @@ function DatabaseSlimmingSection({
   const [reportOpen, setReportOpen] = useState(false);
   const [executionLocked, setExecutionLocked] = useState(false);
   const busyRef = useRef(false);
+  const restartWaitAliveRef = useRef(true);
+  useEffect(() => {
+    restartWaitAliveRef.current = true;
+    return () => {
+      restartWaitAliveRef.current = false;
+    };
+  }, []);
   const activeTasksConfirmationPendingRef = useRef(false);
   const interactionLockReleaseRef = useRef<(() => void) | null>(null);
 
@@ -1118,6 +1125,19 @@ function DatabaseSlimmingSection({
     }
   };
 
+  const awaitRestartOutcome = async (attempt: string) => {
+    for (;;) {
+      if (!restartWaitAliveRef.current) return null;
+      try {
+        const reply = await window.electronAPI.localDb.maintenance.restartOutcome(attempt);
+        return reply.outcome;
+      } catch (error) {
+        const code = extractIpcError(error)?.code;
+        if (code !== 'RESULT_UNKNOWN' && code !== 'CONNECTION_TIMEOUT') return null;
+      }
+    }
+  };
+
   const handleSchedule = async () => {
     if (phase.kind !== 'scanned' || busyRef.current || executionLocked) return;
     busyRef.current = true;
@@ -1136,7 +1156,15 @@ function DatabaseSlimmingSection({
         busyRef.current = false;
         setExecutionLocked(false);
         setReportOpen(true);
+        return;
       }
+      if (!result.restartAttempt) return;
+      const outcome = await awaitRestartOutcome(result.restartAttempt);
+      if (outcome !== 'refused' || !restartWaitAliveRef.current) return;
+      busyRef.current = false;
+      setExecutionLocked(false);
+      setReportOpen(true);
+      toast.error(t('settings.about.storage.dbSlimmingRestartRefused'));
     } catch (error) {
       busyRef.current = false;
       setExecutionLocked(false);

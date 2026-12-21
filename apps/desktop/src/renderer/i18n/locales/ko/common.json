@@ -3545,6 +3545,7 @@
         "dbSlimmingBackupDirectoryFailed": "백업 폴더를 선택할 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingScanFailed": "데이터베이스를 검사할 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingScheduleFailed": "데이터베이스 정리를 예약할 수 없습니다. 다시 검사한 후 시도해 주세요.",
+        "dbSlimmingRestartRefused": "데이터베이스 정리를 위한 다시 시작을 하지 못했습니다. 데이터는 바뀌지 않았습니다. 잠시 후 다시 시도하세요",
         "dbSlimmingBackupMissing": "최근 정리 백업을 찾을 수 없습니다.",
         "dbSlimmingBackupOpenFailed": "정리 백업 위치를 열 수 없습니다. 다시 시도해 주세요.",
         "dbSlimmingReportTasks": "소프트 삭제 작업 {{deleted}}개와 보관된 작업 {{archived}}개를 정리합니다",

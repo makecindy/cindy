@@ -3631,6 +3631,7 @@
         "dbSlimmingBackupDirectoryFailed": "Impossible de choisir un dossier de sauvegarde. Réessayez.",
         "dbSlimmingScanFailed": "Impossible d'analyser la base de données. Réessayez.",
         "dbSlimmingScheduleFailed": "Impossible de planifier le nettoyage de la base de données. Relancez l'analyse et réessayez.",
+        "dbSlimmingRestartRefused": "Cindy n’a pas pu redémarrer pour nettoyer la base de données. Rien n’a été modifié. Réessayez plus tard",
         "dbSlimmingBackupMissing": "Dernière sauvegarde de nettoyage introuvable.",
         "dbSlimmingBackupOpenFailed": "Impossible d'ouvrir l'emplacement de la sauvegarde de nettoyage. Réessayez.",
         "dbSlimmingReportTasks": "{{deleted}} tâches supprimées (suppression douce) et {{archived}} tâches archivées seront nettoyées",

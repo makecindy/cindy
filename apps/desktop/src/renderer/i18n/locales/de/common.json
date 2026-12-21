@@ -3583,6 +3583,7 @@
         "dbSlimmingBackupDirectoryFailed": "Ein Sicherungsordner konnte nicht ausgewählt werden. Versuch es erneut.",
         "dbSlimmingScanFailed": "Die Datenbank konnte nicht gescannt werden. Versuch es erneut.",
         "dbSlimmingScheduleFailed": "Die Datenbankbereinigung konnte nicht geplant werden. Scanne erneut und versuch es noch einmal.",
+        "dbSlimmingRestartRefused": "Cindy konnte zum Bereinigen der Datenbank nicht neu starten. Es wurde nichts geändert. Versuche es später erneut",
         "dbSlimmingBackupMissing": "Die letzte Bereinigungssicherung wurde nicht gefunden.",
         "dbSlimmingBackupOpenFailed": "Der Speicherort der Bereinigungssicherung konnte nicht geöffnet werden. Versuch es erneut.",
         "dbSlimmingReportTasks": "{{deleted}} vorläufig gelöschte und {{archived}} archivierte Aufgaben werden bereinigt",
