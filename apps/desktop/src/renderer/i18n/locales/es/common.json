@@ -29677,6 +29677,7 @@
       "request": "Enviar solicitud",
       "requested": "Solicitud enviada. A la espera de que acepte",
       "already": "Ya podéis enviaros mensajes",
+      "incoming": "Ha enviado una solicitud. Acéptala en Mensajes.",
       "self": "Este es tu propio código de tarjeta",
       "notFound": "Nadie tiene este código de tarjeta",
       "hint": "Envía este código a alguien. Cuando envíe la solicitud, acéptala en Mensajes."

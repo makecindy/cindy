@@ -29331,6 +29331,7 @@
       "request": "Anfrage senden",
       "requested": "Anfrage gesendet. Wartet auf Annahme",
       "already": "Ihr könnt euch bereits Nachrichten senden",
+      "incoming": "Die Person hat eine Anfrage gesendet. Nimm sie unter Nachrichten an.",
       "self": "Das ist dein eigener Kartencode",
       "notFound": "Niemand hat diesen Kartencode",
       "hint": "Sende diesen Code an jemanden. Nach der Anfrage nimmst du sie in Nachrichten an."

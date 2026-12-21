@@ -29677,6 +29677,7 @@
       "request": "Envoyer la demande",
       "requested": "Demande envoyée. En attente de son acceptation",
       "already": "Vous pouvez déjà vous envoyer des messages",
+      "incoming": "Cette personne a envoyé une demande. Acceptez-la dans Messages.",
       "self": "C'est votre propre code de carte",
       "notFound": "Personne n'a ce code de carte",
       "hint": "Envoyez ce code à quelqu'un. Après sa demande, acceptez-la dans Messages."

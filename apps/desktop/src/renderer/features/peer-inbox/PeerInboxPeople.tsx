@@ -281,7 +281,9 @@ function AddPerson() {
   const foundNote = found && found.relation !== 'none'
     ? t(found.relation === 'self'
       ? 'peerInbox.add.self'
-      : found.relation === 'outgoing' ? 'peerInbox.add.requested' : 'peerInbox.add.already')
+      : found.relation === 'outgoing'
+        ? 'peerInbox.add.requested'
+        : found.relation === 'incoming' ? 'peerInbox.add.incoming' : 'peerInbox.add.already')
     : null;
 
   return (
