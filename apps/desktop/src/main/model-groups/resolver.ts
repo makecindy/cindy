@@ -49,6 +49,7 @@ import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/sc
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import {
   candidateReservePercent,
+  modelGroupCandidateHasQuota,
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
@@ -738,9 +739,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           if (localIdx === undefined) return false;
           const localFact = facts[localIdx];
           return Boolean(
-            !route.candidates[localIdx].off
-            && localFact?.available === true
-            && !(typeof localFact.coolingUntilMs === 'number' && localFact.coolingUntilMs > now),
+            modelGroupCandidateHasQuota(route.candidates[localIdx], localFact, now, route)
+            && !(typeof localFact?.coolingUntilMs === 'number' && localFact.coolingUntilMs > now),
           );
         });
         if (!anyCoveredHealthy) neededDeferredIndices.push(i);

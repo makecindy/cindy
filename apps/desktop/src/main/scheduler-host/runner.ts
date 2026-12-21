@@ -1244,7 +1244,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
       unavailableDeviceId: isRemoteLocationUnavailableError(signals)
         ? (failed?.agentDeviceId ?? undefined)
         : undefined,
-    }).catch(() => null);
+    }).catch((retryError) => {
+      if (!ctx.signal.aborted) {
+        this.deps.logger.warn?.('[runner] model group startup retry resolution failed', {
+          scheduleId: schedule.id,
+          runId: ctx.runId,
+          stage: 'retryNext',
+          failedProviderId: failed?.providerId ?? null,
+          failedModel: failed?.model ?? null,
+          failedDeviceId: failed?.agentDeviceId ?? null,
+          error: retryError instanceof Error ? retryError.message : String(retryError),
+        });
+      }
+      return null;
+    });
     throwIfFireAborted(ctx.signal, 'session creation');
     if (!next) return null;
     holder.modelGroupRoute = next.route;

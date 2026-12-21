@@ -443,6 +443,44 @@ describe('MakerScheduleRunner model selection', () => {
       });
     });
 
+    it('logs a warning when smart-route startup retryNext throws a non-abort error', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = {
+        prepare: vi.fn(async () => ({
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai',
+            agentDeviceId: null,
+          },
+          token: 'tok-retry-err',
+        })),
+        retryNext: vi.fn(async () => {
+          throw new Error('catalog resolution exploded');
+        }),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+      };
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-6.2-sol', workDir: '/work' }, {
+        modelGroupStart,
+        resolveModelSelection: async (choice) => choice,
+      });
+      harness.createSession.mockRejectedValueOnce(new Error('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] timed out'));
+      await expect(harness.runner.fire(
+        baseSchedule({ agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-6.2-sol', modelGroup: 'sol-group' }),
+        createFireContext(),
+      )).rejects.toThrow('CODEX_ACCOUNT_SERVICE_UNREACHABLE');
+      expect(harness.logger.warn).toHaveBeenCalledWith(
+        '[runner] model group startup retry resolution failed',
+        expect.objectContaining({
+          stage: 'retryNext',
+          failedProviderId: 'openai',
+          failedModel: 'gpt-6.2-sol',
+          error: 'catalog resolution exploded',
+        }),
+      );
+    });
+
     async function fireBound(exists: boolean) {
       const h = createSessionHarness();
       const modelGroupStart = { ...picked(), exists: vi.fn(async () => exists) };

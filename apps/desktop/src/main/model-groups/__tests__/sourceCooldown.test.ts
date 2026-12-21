@@ -5,6 +5,7 @@ import {
   normalizeModelGroupsConfig,
   type ModelGroupCandidate,
   type ModelGroupRoute,
+  type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
@@ -374,5 +375,56 @@ describe('sourceCooldown and same-account remote failover', () => {
     expect(routeSourceCooldownUntil(scope, openAiA2, NOW + 10)).toBeNull();
     expect(routeSourceCooldownUntil(scope, piBroke, NOW + 10)).not.toBeNull();
     expect(routeSourceCooldownUntil(scope, remoteDevice, NOW + 10)).not.toBeNull();
+  });
+
+  it('probes deferred same-account remote failovers when the covered local account is below reserve or limited', async () => {
+    const scope = 'below-reserve-failover';
+    const localView = codexView('openai', 'OpenAI Local', ['acct-a']);
+    const remoteView = { ...codexView('openai', 'OpenAI Studio', ['acct-a', 'acct-b']), remoteInvocationEnabled: true };
+    let remoteReads = 0;
+    const config: ModelGroupsConfig = {
+      routes: [{
+        id: 'manual-reserve',
+        name: 'Manual Reserve',
+        strategy: 'order',
+        reservePercent: 20,
+        candidates: [{ agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6.2-sol' }],
+      }],
+    };
+    const resolver = createModelGroupResolver({
+      config: () => config,
+      views: async () => [localView],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      scope: () => scope,
+      now: () => NOW,
+      localAccount: () => ({ available: true, label: 'A1', accountKey: 'acct-a' }),
+      localSubscriptionQuota: async () => ({
+        windows: [{ usedPercent: 90, resetAtMs: NOW + HOUR_MS, windowMs: WEEK_MS }],
+        credits: false,
+      }),
+      locations: async () => ({ status: 'ok', locations: [{ agentDeviceId: 'studio' }] }),
+      remoteViews: async () => {
+        remoteReads += 1;
+        return { views: [remoteView], stale: false };
+      },
+      quotaWindows: async () => new Map([
+        ['studio\u0000openai', [{ usedPercent: 10, resetAtMs: NOW + HOUR_MS, windowMs: WEEK_MS }]],
+      ]),
+      augmentFailoverRoute: (route) => augmentRouteWithSameAccountRemoteFailovers(route, {
+        views: [localView],
+        agents: ['codex'],
+        available: () => true,
+        localAccounts: new Map([['openai', [{ id: 'a1', label: 'A1', accountKey: 'acct-a', usable: true }]]]),
+        remote: new Map([['studio', [remoteView]]]),
+      }, config),
+    });
+
+    const result = await resolver.resolve({ selection: { type: 'route', id: 'manual-reserve' } });
+    expect(remoteReads).toBeGreaterThan(0);
+    expect(result).toMatchObject({
+      outcome: 'routed',
+      route: { providerId: 'openai', agentDeviceId: 'studio', model: 'gpt-6.2-sol' },
+    });
   });
 });
