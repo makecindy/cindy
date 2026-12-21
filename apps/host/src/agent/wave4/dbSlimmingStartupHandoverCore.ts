@@ -3,6 +3,8 @@ import {
   discardCancelledDbSlimmingMaintenance,
 } from '../../../../desktop/src/main/localDb/dbSlimmingMaintenance.js';
 import {
+  clearDbSlimmingRequest,
+  InvalidDbSlimmingRequestMarkerError,
   readDbSlimmingRequest,
   readDbSlimmingResult,
   type DbSlimmingRequestRecord,
@@ -13,6 +15,7 @@ import type { BoundReceipt } from '../../maintenance-launch.js';
 import { classifyHostDbSlimmingStartupStage } from './databaseSlimmingStartupCore.js';
 import {
   advanceDbSlimmingReceipt,
+  dbSlimmingReceiptProvablyAbsent,
   dbSlimmingRequestDigest,
   isTerminalDbSlimmingReceiptPhase,
   listActiveDbSlimmingReceipts,
@@ -35,6 +38,7 @@ type StartupOutcome =
 export interface DbSlimmingStartupHandoverOptions {
   readonly resolveSuccessor: (ownerId: string, receiptId: string) => Promise<BoundReceipt | undefined>;
   readonly writerCheck: (resolve: (receiptId: string) => BoundReceipt | undefined) => WorkspaceMaintenanceCheck;
+  readonly discardUnclaimedRequests?: boolean;
   readonly run: (
     args: StartupArgs & { readonly beforeDiscardCancelled: (request: DbSlimmingRequestRecord) => void },
   ) => Promise<StartupOutcome>;
@@ -72,6 +76,28 @@ function settleOrphans(profileDir: string, ownerId: string, liveRequestId: strin
     if (result.status === 'completed') advanceDbSlimmingReceipt(profileDir, record, 'completed');
     else advanceDbSlimmingReceipt(profileDir, record, 'failed', result.originalDatabaseRestored);
   }
+}
+
+function readOrDiscardRequest(args: StartupArgs, discard: boolean): DbSlimmingRequestRecord | null | undefined {
+  try {
+    return readDbSlimmingRequest(args.userDataDir, false);
+  } catch (error) {
+    if (!discard || args.leaseKind !== 'writer' || !(error instanceof InvalidDbSlimmingRequestMarkerError)) return undefined;
+    args.assertAdmission?.();
+    return clearDbSlimmingRequest(args.userDataDir) ? null : undefined;
+  }
+}
+
+function discardUnclaimedRequest(args: StartupArgs, request: DbSlimmingRequestRecord): void {
+  if (
+    args.leaseKind !== 'writer' ||
+    !dbSlimmingReceiptProvablyAbsent(args.userDataDir, request.id) ||
+    classifyHostDbSlimmingStartupStage(args.dbFilePath, request) !== 'fresh'
+  ) {
+    return;
+  }
+  args.assertAdmission?.();
+  if (clearDbSlimmingRequest(args.userDataDir)) settleOrphans(args.userDataDir, args.ownerId, undefined);
 }
 
 async function verifyHandover(
@@ -115,13 +141,17 @@ async function verifyHandover(
 export function createDbSlimmingStartupHandoverGate(options: DbSlimmingStartupHandoverOptions): RunStartupSlimming {
   return async (args) => {
     const profileDir = args.userDataDir;
-    const request = readRequestQuietly(profileDir);
+    const discard = options.discardUnclaimedRequests === true;
+    const request = readOrDiscardRequest(args, discard);
     if (!request || request.ownerId !== args.ownerId) {
       if (args.leaseKind === 'writer' && request === null) settleOrphans(profileDir, args.ownerId, undefined);
       return UNHANDLED;
     }
     const journal = readDbSlimmingReceipt(profileDir, request.id);
-    if (journal.state === 'absent') return UNHANDLED;
+    if (journal.state === 'absent') {
+      if (discard) discardUnclaimedRequest(args, request);
+      return UNHANDLED;
+    }
     const fresh = classifyHostDbSlimmingStartupStage(args.dbFilePath, request) === 'fresh';
     if (args.leaseKind !== 'writer') {
       if (fresh) return UNHANDLED;

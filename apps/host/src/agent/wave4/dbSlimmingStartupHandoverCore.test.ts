@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createDbMaintenanceCommands } from '../../../../desktop/src/main/localDb/ipc/maintenance.js';
 import {
+  dbSlimmingRequestPath,
   readDbSlimmingRequest,
   readDbSlimmingResult,
   writeDbSlimmingRequest,
@@ -73,7 +74,7 @@ async function seededProfile(t: ReturnType<typeof lifoCleanup>, ownerId: string)
   return { profile, ownerId, dbPath, beforeBytes: fs.statSync(dbPath).size };
 }
 
-function schedule(f: Awaited<ReturnType<typeof seededProfile>>, overrides: Partial<DbSlimmingRequestRecord> = {}) {
+function writeRequest(f: Awaited<ReturnType<typeof seededProfile>>, overrides: Partial<DbSlimmingRequestRecord> = {}) {
   const now = Date.now();
   const request: DbSlimmingRequestRecord = {
     version: 1,
@@ -93,6 +94,11 @@ function schedule(f: Awaited<ReturnType<typeof seededProfile>>, overrides: Parti
     ...overrides,
   };
   writeDbSlimmingRequest(f.profile, request);
+  return request;
+}
+
+function schedule(f: Awaited<ReturnType<typeof seededProfile>>, overrides: Partial<DbSlimmingRequestRecord> = {}) {
+  const request = writeRequest(f, overrides);
   const record = createDbSlimmingReceipt(f.profile, {
     id: request.id,
     ownerId: f.ownerId,
@@ -399,4 +405,73 @@ test('the original window can cancel the startup job before the database is read
   assert.equal(startup.current(f.ownerId)?.jobId, null);
   const idle = await startup.cancelBeforeReady(live, new AbortController().signal, () => {}).catch((error: { code?: string }) => error.code);
   assert.deepEqual(idle, { cancelled: false });
+});
+
+function supervisedAndUnsupervised(t: ReturnType<typeof lifoCleanup>, ownerId: string) {
+  const live = { dataOwnerId: ownerId, ownerGeneration: 1 };
+  const supervised = createDbMaintenanceStartup({
+    handover: () => ({
+      resolveSuccessor: async () => undefined,
+      writerCheck: () => async () => {
+        throw new Error('Missing writer handover');
+      },
+    }),
+    readOwnerStamp: () => live,
+  });
+  const unsupervised = createDbMaintenanceStartup({ handover: () => null, readOwnerStamp: () => live });
+  t.after(() => {
+    supervised.dispose();
+    unsupervised.dispose();
+  });
+  return { supervised, unsupervised };
+}
+
+async function readerStart(
+  f: Awaited<ReturnType<typeof seededProfile>>,
+  startup: ReturnType<typeof createDbMaintenanceStartup>,
+) {
+  return startup.openDatabasePorts(f.ownerId).runStartupSlimming!({
+    userDataDir: f.profile,
+    dbFilePath: f.dbPath,
+    ownerId: f.ownerId,
+    leaseKind: 'reader',
+  });
+}
+
+test('a request whose schedule failed before writing a receipt is dropped by the supervised writer and nothing else', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-unclaimed');
+  const { supervised, unsupervised } = supervisedAndUnsupervised(t, f.ownerId);
+  const committed = writeRequest(f, { phase: 'committed' });
+
+  assert.equal(await openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
+  assert.deepEqual(readDbSlimmingRequest(f.profile), committed);
+
+  const request = writeRequest(f);
+  assert.equal(await openWith(f, unsupervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
+  assert.deepEqual(readDbSlimmingRequest(f.profile), request);
+  assert.deepEqual(await readerStart(f, supervised), { handled: false, originalDatabaseReady: true });
+  assert.deepEqual(readDbSlimmingRequest(f.profile), request);
+
+  assert.equal(await openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  assert.equal(readDbSlimmingResult(f.profile), null);
+  assert.equal(readDbSlimmingReceipt(f.profile, request.id).state, 'absent');
+});
+
+test('an unreadable request marker is discarded by the supervised writer instead of blocking every later schedule', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-invalid-marker');
+  const { supervised, unsupervised } = supervisedAndUnsupervised(t, f.ownerId);
+  const marker = dbSlimmingRequestPath(f.profile);
+  fs.writeFileSync(marker, '{"version":1,');
+
+  assert.equal(await openWith(f, unsupervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
+  assert.deepEqual(await readerStart(f, supervised), { handled: false, originalDatabaseReady: true });
+  assert.equal(fs.existsSync(marker), true);
+
+  assert.equal(await openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
+  assert.equal(fs.existsSync(marker), false);
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  assert.equal(readDbSlimmingResult(f.profile), null);
 });

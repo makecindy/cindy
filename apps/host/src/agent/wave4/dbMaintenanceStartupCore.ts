@@ -49,11 +49,13 @@ export function createDbMaintenanceStartup(options: DbMaintenanceStartupOptions)
         runMaintenance: options.runMaintenance,
       });
       active = controller;
-      const handover = options.handover() ?? unsupervised;
+      const supervised = options.handover();
+      const handover = supervised ?? unsupervised;
       return {
         runStartupSlimming: createDbSlimmingStartupHandoverGate({
           resolveSuccessor: handover.resolveSuccessor,
           writerCheck: handover.writerCheck,
+          discardUnclaimedRequests: supervised !== null,
           run: (args) => controller.runStartupSlimming(args),
         }),
       };
