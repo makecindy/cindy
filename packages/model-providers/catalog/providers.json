@@ -1566,7 +1566,8 @@
         {
           "id": "gemini-helium",
           "name": "Gemini Helium",
-          "contextWindow": 1048576
+          "contextWindow": 1048576,
+          "api": "google-generative-ai"
         },
         {
           "id": "gemini-4-hydrogen",
