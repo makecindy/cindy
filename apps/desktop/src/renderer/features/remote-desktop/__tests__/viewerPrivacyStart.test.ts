@@ -148,6 +148,30 @@ it('holds media and input through slow preferences and Windows privacy confirmat
   expect(f.ops().filter((op) => op === 'input')).toHaveLength(1);
 });
 
+it.each([true, false])('clears protected media on the current channel close before the next heartbeat (streaming=%s)', async (streaming) => {
+  const f = await setup();
+  expect(runtime.receive).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'init', epoch: 'lease-1', privacyActive: true,
+  }));
+  const channel = { epoch: 'lease-1', attemptId: 'video', type: 'channelClosed' };
+  runtime.post({ ...channel, type: 'iceConfig' });
+  if (streaming) runtime.post({ ...channel, type: 'streaming' });
+  runtime.receive.mockClear();
+  runtime.post({ ...channel, epoch: 'retired' });
+  runtime.post({ ...channel, attemptId: 'retired' });
+  expect(f.ops()).not.toContain('stop');
+  runtime.post(channel);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'stop', preserveFrame: false });
+  expect(state).toMatchObject({ status: 'stopped', ready: false, controlling: false });
+  runtime.post(channel);
+  runtime.post({ ...channel, type: 'streaming' });
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(f.ops().filter((op) => op === 'start')).toHaveLength(1);
+  expect(f.ops().filter((op) => op === 'stop')).toHaveLength(1);
+  expect(f.ops()).not.toContain('heartbeat');
+  expect(state.ready).toBe(false);
+});
+
 it('does not downgrade on an old host and permits an explicit ordinary connection', async () => {
   const f = await setup({ capable: false });
   await vi.advanceTimersByTimeAsync(10000);
@@ -160,8 +184,22 @@ it('does not downgrade on an old host and permits an explicit ordinary connectio
   expect(state.privacyStartUnsupported).toBe(false);
 });
 
-it('reports unsupported after enabling privacy from an ordinary Windows session even after frames presented', async () => {
-  const f = await setup({ protected: false, capable: false });
+it('ignores an unsupported privacy toggle without saving or stopping the ordinary session', async () => {
+  const save = vi.fn(async () => {});
+  const f = await setup({ protected: false, capable: false, save });
+  runtime.post({ type: 'streaming', epoch: 'lease-1' });
+  const count = runtime.receive.mock.calls.length;
+  await viewer.preference({ privacyScreen: true });
+  await flush();
+  expect(save).not.toHaveBeenCalled();
+  expect(f.ops()).toEqual(['capabilities', 'start']);
+  expect(runtime.receive.mock.calls.slice(count)).not.toContainEqual(expect.objectContaining({ type: 'stop' }));
+  expect(state).toMatchObject({ status: 'live', controlling: true, preferences: { privacyScreen: false } });
+});
+
+it('refuses to reconnect unprotected when the host loses support after the toggle', async () => {
+  const f = await setup({ protected: false });
+  f.caps.privacyScreenOnStart = false;
   runtime.post({ type: 'streaming', epoch: 'lease-1' });
   runtime.post({ type: 'framePresented', epoch: 'lease-1', displayRevision: 0 });
   await viewer.preference({ privacyScreen: true });
@@ -287,7 +325,7 @@ it.each([
 
 it('never retries an unsuccessful privacy upgrade as an ordinary session', async () => {
   const save = vi.fn(async () => {}).mockRejectedValueOnce(new Error('write failed'));
-  const f = await setup({ protected: false, capable: false, save });
+  const f = await setup({ protected: false, save });
   runtime.post({ type: 'streaming', epoch: 'lease-1' });
   await viewer.preference({ privacyScreen: true });
   expect(state).toMatchObject({ error: 'privacyStartFailed', privacyStartUnsupported: false });

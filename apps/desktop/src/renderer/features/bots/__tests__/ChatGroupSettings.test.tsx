@@ -1255,3 +1255,30 @@ it.each(['offline', 'control-off', 'unsupported', 'failed-then-retry', 'get-fail
     }
   },
 );
+
+it('confirms tightening org group joinScope to org_only and disables public address when active', async () => {
+  mocks.confirm.mockResolvedValueOnce(true);
+  const data = group(true);
+  data.orgName = 'Acme Corp';
+  data.supportsJoinControl = true;
+  data.joinScope = 'any';
+  data.joinVerification = 'open';
+  data.memberInvitePermission = 'all_members';
+  data.botInvitePermission = 'org_members';
+  data.publicAddress = 'acme-public';
+  data.members.push({ actorId: 'ext-1', botId: 'ext-1', name: 'Guest', avatar: '', avatarColor: '#000', status: 'active', actorKind: 'human', role: 'member', external: true });
+
+  renderAt(data, 'manage');
+  const scopeSelect = screen.getByRole('combobox', { name: key('joinScope') });
+  fireEvent.click(scopeSelect);
+  await act(async () => fireEvent.click(screen.getByRole('option', { name: key('joinScopeOrgOnly') })));
+  expect(mocks.confirm).toHaveBeenCalledOnce();
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: 'room',
+    action: expect.objectContaining({
+      type: 'update',
+      joinScope: 'org_only',
+      disablePublicAddress: true,
+    }),
+  }));
+});

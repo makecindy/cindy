@@ -30,13 +30,14 @@ sources:
   - "apps/mobile/src/device-link/videoRangeCache.ts"
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
+  - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-18
-verifiedRevision: 44dfa5752b35106f8b9f542aa79833186c92c0a6
+verifiedRevision: 19263e1eede78f7c6b54ecebbfd142dfa82f1498
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -62,7 +63,11 @@ If the task has linked pull requests (PRs), tap the rings above the message fiel
 
 Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads.
 
-Tap **⋮** on the right edge to open the menu. After editing the game on your computer, tap the circular arrow to reload it. Tap **×** to return to the card. If loading fails, check that Cindy is still running on your computer and tap **Reload webpage**. On older versions without a reload button, return to the card and tap **Play on phone** again.
+Games with a demo start playing automatically. Tap the game or **Play** to take over, then tap **For You** at the top to watch the demo again. For games without a demo, tap **Play** on the cover.
+
+Tap **×** at the top left to return to the Cindy card. After changing the code on your computer, tap the game title during the demo to open the details, then tap **Reload webpage**.
+
+The preview only shows your current game. Likes and follows stay local. If the TapTap Play interface is unavailable, the game opens directly with **×** at the top left and reload at the top right.
 
 ## Browse photos, videos, and documents
 

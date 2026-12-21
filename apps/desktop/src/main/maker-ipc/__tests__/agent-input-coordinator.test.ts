@@ -30,7 +30,8 @@ import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, r
 import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
-import type { AgentSessionHandle, InteractionDecision, SessionSendOptions } from '@cindy/maker-core';
+import { beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction } from '../interactionRouter.js';
+import type { AgentSessionHandle, InteractionDecision, InteractionRequest, SessionSendOptions } from '@cindy/maker-core';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
@@ -72,6 +73,9 @@ import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, perfor
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { createQueueReorderAdapter, createSessionQueueControlService } from '../sessionQueueControl.js';
+import { createSessionContextWindowBudgetReconcile } from '../sessionContextWindowBudgetReconcile.js';
+import { appliedContextWindowBudgets } from '../sessionContextWindowBudgetState.js';
 import { RemoteAccountReadUnavailable } from '../../subscription-accounts/remotePreflight.js';
 import { canRecoverUndeliveredOrcaReport } from '../../../shared/sharedTaskRecovery.js';
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
@@ -92,7 +96,7 @@ import { createProviderGroupRouter } from '../../provider-group/router.js';
 import type { ProviderGroupConfig } from '../../../shared/providerGroup.js';
 import { createAutomaticContinueEligibility } from '../automaticContinueEligibility.js';
 import { createBotModelSelectionCoordinator } from '../botModelSelectionCoordinator.js';
-import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
+import { acquireSendToSessionLock, hasSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../sendToSessionLock.js';
 import * as dbCurrent from '../../localDb/client/current.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
@@ -1056,11 +1060,11 @@ describe('private topic input admission', () => {
   it.each(['local', 'remote', 'during preparation', 'valid anchor'] as const)('admits input only while the open topic anchor is visible (%s)', async mode => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER, list_message_count INTEGER);
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
       CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
       CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, agent_meta TEXT, created_at INTEGER);
-      INSERT INTO sessions VALUES ('chat', 'bot', 'active', NULL, NULL), ('topic', 'bot', 'active', NULL, NULL);
+      INSERT INTO sessions (id, source, status, remote_host_id, cleared_at) VALUES ('chat', 'bot', 'active', NULL, NULL), ('topic', 'bot', 'active', NULL, NULL);
       INSERT INTO bot_profiles VALUES ('bot', 'active', 'chat');
       INSERT INTO bot_session_links VALUES ('chat', 'bot', 'canonical', NULL, NULL), ('topic', 'bot', 'thread', 'dm-thread:chat:anchor', NULL);
       INSERT INTO messages VALUES ('chat', 'anchor', 'assistant', NULL, NULL, 1);
@@ -1198,13 +1202,13 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     ]);
   });
 
-  it('returns pending for a shared ACP input right after enqueue and drops it after restart', async () => {
+  it('returns pending for a shared ACP input and preserves it after restart', async () => {
     const sid = 'shared-plugin-receipt';
     const sqlite = new Database(':memory:');
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
     setCurrentDbClient({
@@ -1241,9 +1245,11 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       const restarted = createHarness();
       restarted.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
       await restarted.coordinator.ensureQueueRestored(sid);
-      expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([
+        expect.objectContaining({ clientId: item.clientId, createOpts: task, sharedTaskAuthor: author }),
+      ]);
       await expect(readInputDeliveryReceipts(sid, [item.clientId])).resolves.toEqual([
-        { clientId: item.clientId, state: 'unknown' },
+        { clientId: item.clientId, state: 'pending' },
       ]);
     } finally {
       clearCurrentDbClient();
@@ -1291,7 +1297,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
     setCurrentDbClient({
@@ -6798,10 +6804,10 @@ describe('AgentInputCoordinator send transaction', () => {
       const next = new Database(':memory:');
       const initialise = (sqlite: Database.Database) => {
         sqlite.exec(`
-          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER, list_message_count INTEGER);
           CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
             tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER);
-          INSERT INTO sessions VALUES ('oversized-notice', 'active', NULL), ('other-task', 'active', NULL);
+          INSERT INTO sessions (id, status, cleared_at) VALUES ('oversized-notice', 'active', NULL), ('other-task', 'active', NULL);
           INSERT INTO messages VALUES ('old-row', 'oversized-notice', 'original', 'user', '"first input"',
             NULL, '{"sourceDevice":{"platform":"ios"}}', NULL, NULL, 100);
           INSERT INTO messages VALUES ('other-row', 'other-task', 'original', 'user', '"other prompt"',
@@ -8425,6 +8431,37 @@ describe('AgentInputCoordinator send transaction', () => {
       .toEqual(['original-client', 'original-client']);
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
     expect(mocks.createMessage).toHaveBeenCalledOnce();
+  });
+
+  it('preserves Pi queue order across a refused context switch and manual retry', async () => {
+    const h = createHarness();
+    h.setAgentKind('pi');
+    const sid = 'pi-model-reselection';
+    const ids = ['q-1', 'q-2', 'q-3'];
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockRejectedValueOnce(new Error('[MODEL_CONTEXT_USAGE_UNKNOWN] cannot verify usage'));
+    h.setRunning(true);
+    for (const id of ids) h.coordinator.enqueue(sid, makeItem(id, id));
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    const blocked = h.coordinator.getProjection(sid);
+    expect(blocked.recovery).toMatchObject({ kind: 'queue-head', clientId: ids[0] });
+    expect(blocked.pendingQueue.map(item => item.clientId)).toEqual(ids);
+    h.coordinator.refreshQueuedRoute(sid, { model: 'larger', providerId: 'same-source' });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    await h.coordinator.retryLastError(sid, ids[0]);
+    await flush();
+    for (let i = 1; i < ids.length; i++) {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+    }
+    expect(h.sendToAgent.mock.calls.slice(1).flatMap(call => queuedSendClientIds(call[3]))).toEqual(ids);
+    expect(mocks.createMessage).toHaveBeenCalledTimes(ids.length);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
   it('rolls back every pre-accept send failure to the queue head and retries by typed recovery', async () => {
@@ -11117,6 +11154,193 @@ describe('AgentInputCoordinator interaction-resolved wake', () => {
   });
 });
 
+describe('interactive view approval wakes pending input', () => {
+  function setupPageApprovals() {
+    const h = createHarness();
+    const sid = 'view-approval-session';
+    const session = { id: sid, setInteractionListener: vi.fn(), hasStartedClosing: vi.fn(() => false) };
+    const pageApprovalSessions = new Map();
+    const pending = new Map<string, (decision: InteractionDecision) => void>();
+    const settle = (id: string, decision: InteractionDecision) => pending.get(id)?.(decision);
+    const installDesktopInteractionListener = (target: Parameters<typeof installDesktopInteractionHandler>[0]) =>
+      installDesktopInteractionHandler(target, request =>
+        new Promise(resolve => {
+          pending.set(request.requestId, decision => {
+            pending.delete(request.requestId);
+            h.setPendingInteraction(pending.size > 0);
+            resolve(decision);
+          });
+          h.setPendingInteraction(true);
+        }), settle);
+    const maker = { getSession: vi.fn<() => typeof session | undefined>(() => session) };
+    const getCurrentDbClientSnapshot = vi.fn<() => object>(() => session);
+    const isAppSessionBoundaryPending = vi.fn(() => false);
+    const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('async (sessionId, request, signal) => {', source.indexOf('const pageApprovalSessions'));
+    const end = source.indexOf(', async (sessionId, serverId, toolName', start);
+    const bindings = { maker, getCurrentDbClientSnapshot, isAppSessionBoundaryPending, installDesktopInteractionListener,
+      pageApprovalSessions, requestHostInteraction, agentInputCoordinatorHolder: h.coordinator, log: { warn: vi.fn() } };
+    const approve = new Function(...Object.keys(bindings), transpileModule('return ' + source.slice(start, end).trim(), {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText)(
+      ...Object.values(bindings),
+    ) as (sessionId: string, request: InteractionRequest, signal: AbortSignal) => Promise<InteractionDecision>;
+    const open = (id: string, fromPage = true) => {
+      const controller = new AbortController();
+      const request: InteractionRequest = {
+        kind: 'permission', requestId: id, toolName: 'oa_view_data', input: {},
+        ...(fromPage ? { metadata: { mcpApp: { clientId: 'card' } } } : {}),
+      };
+      const result = fromPage ? approve(sid, request, controller.signal)
+        : requestHostInteraction(session, request, controller.signal);
+      return {
+        result,
+        finish: (outcome: 'allow' | 'deny' | 'unmount' | 'session_closed') => {
+          if (outcome === 'unmount') controller.abort();
+          else if (outcome === 'session_closed') settle(id, { kind: 'permission', behavior: 'deny', reason: outcome });
+          else settle(id, { kind: 'permission', behavior: outcome });
+          return result;
+        },
+      };
+    };
+    return { h, sid, session, open, maker, getCurrentDbClientSnapshot, isAppSessionBoundaryPending, pageApprovalSessions, pending };
+  }
+
+  it.each(['allow', 'deny', 'unmount'] as const)('sends the ordinary head once after the last approval ends (%s)', async outcome => {
+    const { h, sid, open, pageApprovalSessions } = setupPageApprovals();
+    const approvals = ['1', '2', '3', '4'].map(id => open(id));
+    h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
+    h.coordinator.enqueue(sid, makeItem('q-2', 'second'));
+    await flush();
+
+    for (const approval of approvals.slice(0, -1)) {
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-1', 'q-2']);
+      await approval.finish('allow');
+      await flush();
+    }
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    await approvals[3].finish(outcome);
+    await flush();
+    expect(pageApprovalSessions.size).toBe(0);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'first' });
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-2']);
+  });
+
+  it.each(['other approval', 'lock', 'paused', 'running', 'active turn', 'closing', 'closed', 'account changed', 'account switching'] as const)(
+    'keeps ordinary input queued when the last view approval ends (%s)', async boundary => {
+      const { h, sid, session, open, maker, getCurrentDbClientSnapshot, isAppSessionBoundaryPending } = setupPageApprovals();
+      if (boundary === 'active turn') {
+        h.coordinator.enqueue(sid, makeItem('active', 'already dispatched'));
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+        h.sendToAgent.mockClear();
+        h.setRunning(false);
+      }
+      const page = open('view');
+      const other = boundary === 'other approval' ? open('tool', false) : null;
+      h.coordinator.enqueue(sid, makeItem('q-1', 'queued'));
+      await flush();
+      if (boundary === 'lock') h.coordinator.setInteractionLock(sid, 'test-lock', true);
+      if (boundary === 'paused') h.coordinator.pausePendingQueueForRewind(sid);
+      if (boundary === 'running') h.setRunning(true);
+      if (boundary === 'closing') session.hasStartedClosing.mockReturnValue(true);
+      if (boundary === 'closed') {
+        maker.getSession.mockReturnValue(undefined);
+        h.coordinator.onSessionClosed(sid);
+      }
+      if (boundary === 'account changed') getCurrentDbClientSnapshot.mockReturnValue({});
+      if (boundary === 'account switching') isAppSessionBoundaryPending.mockReturnValue(true);
+
+      await page.finish('unmount');
+      await flush();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-1']);
+      await other?.finish('deny');
+    },
+  );
+
+  it.each(['allow', 'deny', 'unmount', 'session_closed'] as const)(
+    'handles page approval settlement without a live agent (%s)', async outcome => {
+      const { h, sid, open, maker, pageApprovalSessions } = setupPageApprovals();
+      maker.getSession.mockReturnValue(undefined);
+      const page = open('view');
+      h.coordinator.enqueue(sid, makeItem('q-1', 'queued'));
+      await flush();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+
+      const decision = await page.finish(outcome);
+      await flush();
+      expect(pageApprovalSessions.size).toBe(0);
+      if (outcome === 'session_closed') {
+        expect(decision).toMatchObject({ kind: 'permission', behavior: 'deny', reason: 'session_closed' });
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+        expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['q-1']);
+      } else {
+        expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each(['release', 'timeout'] as const)('clears the desktop approval on route %s before waking the queue', async ending => {
+    vi.useFakeTimers();
+    const { h, sid, session, open, pending } = setupPageApprovals();
+    const route = beginInteractionRoute(session, {
+      route: { sessionId: sid, turnId: 'desktop-turn', origin: { kind: 'desktop' }, interactionSurface: 'desktop', timeoutMs: 10 },
+    });
+    try {
+      const page = open('view');
+      h.coordinator.enqueue(sid, makeItem('q-1', 'queued'));
+      await flush();
+      expect(pending.has('view')).toBe(true);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+
+      if (ending === 'release') route.release();
+      else vi.advanceTimersByTime(10);
+      expect(pending.has('view')).toBe(false);
+      await expect(page.result).resolves.toEqual({
+        kind: 'permission', behavior: 'deny',
+        reason: ending === 'release' ? 'interaction_route_released' : 'interaction_timeout',
+      });
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    } finally {
+      route.release();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['onBotCapabilityRefreshReady', 'onInteractionResolved'] as const)(
+    'settles the approval and attempts both queue notifications when %s throws', async failingNotification => {
+      const { h, open, pageApprovalSessions } = setupPageApprovals();
+      const bot = vi.spyOn(h.coordinator, 'onBotCapabilityRefreshReady');
+      const ordinary = vi.spyOn(h.coordinator, 'onInteractionResolved');
+      (failingNotification === 'onBotCapabilityRefreshReady' ? bot : ordinary).mockImplementation(() => {
+        throw new Error('notification failed');
+      });
+
+      await expect(open('view').finish('allow')).resolves.toEqual({ kind: 'permission', behavior: 'allow' });
+      expect(pageApprovalSessions.size).toBe(0);
+      expect(bot).toHaveBeenCalledTimes(1);
+      expect(ordinary).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps the existing before-dispatch write check in the ordinary queue path', async () => {
+    const { h, sid, open } = setupPageApprovals();
+    const page = open('view');
+    h.beforeDispatchUserTurn.mockRejectedValueOnce(new Error('Private topic is unavailable'));
+    h.coordinator.enqueue(sid, makeItem('q-1', 'queued'));
+    await flush();
+    await page.finish('allow');
+    await flush();
+    expect(h.beforeDispatchUserTurn).toHaveBeenCalledTimes(1);
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+  });
+});
+
 describe('AgentInputCoordinator stop and drain boundaries', () => {
   it('reports vendor running and pending interactions as active rewind boundaries', () => {
     const h = createHarness();
@@ -13319,6 +13543,235 @@ describe('AgentInputCoordinator steer transaction', () => {
     }
   });
 
+  it.each(['released', 'paused', 'editing', 'generation', 'cancelled'])(
+    'stored steer waits for the last non-dispatch lock before stale FIFO recovery (%s)', async boundary => {
+      vi.useFakeTimers();
+      const sid = `stored-steer-lock-${boundary}`;
+      const budget = deferred<number>();
+      let applying: Promise<void> | undefined;
+      let releaseNext: (() => void) | undefined;
+      try {
+        const h = createHarness();
+        let generation = 0;
+        const live = {
+          isTurnRunning: () => false,
+          getTurnGeneration: () => generation,
+          capabilities: { sameTurnSteer: { supported: true } },
+        };
+        const adapter = createQueueReorderAdapter({
+          getLiveSession: () => live,
+          hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
+          getCoordinator: () => h.coordinator,
+        });
+        const control = createSessionQueueControlService({
+          getSnapshot: async () => ({ ...h.coordinator.getQueueControlSnapshot(sid), consumingClientIds: [] }),
+          steerQueuedMessage: adapter.steerStoredControlMessage,
+          moveQueuedMessage: adapter.moveStoredControlMessage,
+          replaceQueuedMessage: vi.fn(), removeQueuedMessage: vi.fn(),
+          holdQueuedMessage: vi.fn(), releaseQueueHold: vi.fn(),
+        });
+        h.coordinator.enqueue(sid, makeItem('active', 'active'));
+        await flush();
+        h.setLiveRunning(true);
+        h.setRunning(true);
+        h.coordinator.enqueue(sid, makeItem('head', 'first'));
+        h.coordinator.enqueue(sid, makeItem('tail', 'second'));
+        await flush();
+        h.setLiveRunning(false);
+        h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 0 });
+        h.reconcileTurnIdle.mockImplementation(() => {
+          h.setRunning(false);
+          h.setLiveRunning(null);
+          h.setTurnGeneration(1);
+          return true;
+        });
+        const { sessionContextWindowBudgetApplier } = createSessionContextWindowBudgetReconcile({
+          getMakerIfReady: () => ({ getSession: vi.fn().mockReturnValue(live) }),
+          readStoredSessionContextWindowBudget: () => budget.promise,
+          contextWindowBudgetChangesEffectiveWindow: vi.fn(),
+          getPendingCredentialSwitchTarget: vi.fn(), registerPendingCredentialSwitchForSession: vi.fn(),
+          runtimeMutationDeps: vi.fn(), log: { debug: vi.fn(), info: vi.fn() },
+        });
+        appliedContextWindowBudgets.set(sid, 8192);
+        applying = sessionContextWindowBudgetApplier(sid, { previous: null, next: 8192 });
+        await flush();
+        expect(hasSendToSessionLock(sid)).toBe(true);
+        const steer = () => control.steer({ sessionId: sid, queuedMessageId: 'tail', authorize: () => ({ ok: true }) });
+        for (const result of await Promise.all([steer(), steer()])) {
+          expect(result).toMatchObject({ ok: true, delivery: 'queued', reason: 'NO_ACTIVE_TURN' });
+        }
+        const next = acquireSendToSessionLock(sid);
+        budget.resolve(8192);
+        await applying;
+        releaseNext = await next;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+        if (boundary === 'paused') h.coordinator.setExecutionPaused(sid, true);
+        if (boundary === 'editing') h.coordinator.setEditLock(sid, 'head', true);
+        if (boundary === 'generation') h.setTurnGeneration(++generation);
+        if (boundary === 'cancelled') h.coordinator.remove(sid, 'tail');
+        releaseNext();
+        await sendToSessionLocks.get(sid);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(h.steerToAgent).not.toHaveBeenCalled();
+        if (boundary !== 'released' && boundary !== 'cancelled') {
+          expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+          return;
+        }
+        expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+          { type: 'user', content: 'active' }, { type: 'user', content: 'first' },
+        ]);
+        h.setObservedCurrentTurnTerminal({ kind: 'none' });
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done', undefined, undefined, {
+          sessionTurnGeneration: 1, sessionInstanceId: 'harness-session',
+        });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(h.sendToAgent).toHaveBeenCalledTimes(boundary === 'cancelled' ? 2 : 3);
+        if (boundary !== 'cancelled') expect(h.sendToAgent.mock.calls[2]?.[1]).toEqual({ type: 'user', content: 'second' });
+      } finally {
+        budget.resolve(8192);
+        releaseNext?.();
+        await applying;
+        appliedContextWindowBudgets.delete(sid);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('FB-1022 wakes the existing FIFO queue when stored steer finds the former live turn idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'stored-steer-lost-terminal';
+      const live = {
+        isTurnRunning: () => false,
+        getTurnGeneration: () => 0,
+        capabilities: { sameTurnSteer: { supported: true } },
+      };
+      const adapter = createQueueReorderAdapter({
+        getLiveSession: () => live,
+        hasSendToSessionLock: () => false,
+        getCoordinator: () => h.coordinator,
+      });
+
+      h.coordinator.enqueue(sid, makeItem('active', 'active'));
+      await flush();
+      h.setLiveRunning(true);
+      h.setRunning(true);
+      h.coordinator.enqueue(sid, makeItem('head', 'first queued'));
+      h.coordinator.enqueue(sid, makeItem('tail', 'second queued'));
+      await flush();
+      h.setLiveRunning(false);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 0 });
+      h.reconcileTurnIdle.mockImplementation(() => {
+        h.setRunning(false);
+        h.setLiveRunning(null);
+        h.setTurnGeneration(1);
+        return true;
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flush();
+      expect(h.coordinator.getProjection(sid).turnInProgress).toBe(true);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      await expect(adapter.steerStoredControlMessage(sid, 'tail')).resolves.toEqual({
+        kind: 'queued', reason: 'NO_ACTIVE_TURN',
+      });
+      await expect(adapter.steerStoredControlMessage(sid, 'tail')).resolves.toEqual({
+        kind: 'queued', reason: 'NO_ACTIVE_TURN',
+      });
+      await flush();
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(250);
+      await flush();
+      expect(h.reconcileTurnIdle).toHaveBeenCalledWith(sid);
+      expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+        { type: 'user', content: 'active' }, { type: 'user', content: 'first queued' },
+      ]);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['tail']);
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(h.abortSession).not.toHaveBeenCalled();
+      h.coordinator.onTurnEvent(sid, 'error', 'late terminal', undefined, {
+        sessionTurnGeneration: 0, sessionInstanceId: 'harness-session',
+      });
+      await flush();
+      expect(h.coordinator.getProjection(sid).error).toBeNull();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      h.setObservedCurrentTurnTerminal({ kind: 'none' });
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done', undefined, undefined, {
+        sessionTurnGeneration: 1, sessionInstanceId: 'harness-session',
+      });
+      await flush();
+      expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+        { type: 'user', content: 'active' }, { type: 'user', content: 'first queued' },
+        { type: 'user', content: 'second queued' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['live-running', 'execution-paused', 'edit-locked', 'unknown-live', 'missing-live', 'send-locked', 'interaction', 'closed-during-grace', 'live-resumes-during-grace', 'missing-client'])(
+    'FB-1022 preserves queue when stored steer sees idle but %s blocks delivery', async boundary => {
+      vi.useFakeTimers();
+      try {
+        const h = createHarness();
+        const sid = `stored-steer-${boundary}`;
+        const adapter = createQueueReorderAdapter({
+          getLiveSession: () => null,
+          hasSendToSessionLock: () => boundary === 'send-locked' ? deferred<void>().promise : false,
+          getCoordinator: () => h.coordinator,
+        });
+        h.coordinator.enqueue(sid, makeItem('active', 'active'));
+        await flush();
+        h.setLiveRunning(true);
+        h.coordinator.enqueue(sid, makeItem('head', 'first queued'));
+        h.coordinator.enqueue(sid, makeItem('tail', 'second queued'));
+        await flush();
+        if (boundary === 'execution-paused') h.coordinator.setExecutionPaused(sid, true);
+        if (boundary === 'edit-locked') h.coordinator.setEditLock(sid, 'head', true);
+        if (boundary !== 'live-running') {
+          h.setLiveRunning(false);
+          h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 0 });
+        }
+        if (boundary === 'unknown-live') h.setLiveRunning('unknown');
+        if (boundary === 'missing-live') h.setLiveSessionPresent(false);
+        if (boundary === 'interaction') h.setPendingInteraction(true);
+        h.reconcileTurnIdle.mockImplementation(() => {
+          h.setRunning(false);
+          return true;
+        });
+        const clientId = boundary === 'missing-client' ? 'missing' : 'tail';
+        await expect(adapter.steerStoredControlMessage(sid, clientId)).resolves.toEqual({
+          kind: 'queued', reason: 'NO_ACTIVE_TURN',
+        });
+        if (boundary === 'live-resumes-during-grace') {
+          await flush();
+          h.setLiveRunning(true);
+        }
+        if (boundary === 'closed-during-grace') {
+          await flush();
+          h.coordinator.onSessionClosed(sid);
+          h.setLiveSessionPresent(false);
+          h.setRunning(false);
+        }
+        await vi.advanceTimersByTimeAsync(1_000);
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+        expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['head', 'tail']);
+        expect(h.steerToAgent).not.toHaveBeenCalled();
+        expect(h.abortSession).not.toHaveBeenCalled();
+        if (boundary !== 'execution-paused' && boundary !== 'edit-locked') {
+          expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('does not treat a second immediate drain as confirmation of a lost terminal', async () => {
     vi.useFakeTimers();
     try {
@@ -13446,6 +13899,99 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(latestProjection(h.projections).pendingQueue.map((q) => q.clientId)).toEqual(['q-1']);
+  });
+
+  it.each(['preparing', 'dispatched'])('drains input queued while the first turn was %s if its done callback is lost', async (phase) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'queued-before-live-idle';
+      h.setTurnGeneration(7);
+      h.reconcileTurnIdle.mockReturnValue(true);
+      const ready = deferred<void>();
+      if (phase === 'preparing') h.beforeDispatchUserTurn.mockImplementationOnce(() => ready.promise);
+      h.coordinator.enqueue(sid, makeItem('first', 'first'));
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('second', 'second'));
+      await flush();
+      ready.resolve();
+      await flush();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+      h.setRunning(false);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 7 });
+      await vi.advanceTimersByTimeAsync(2_249);
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(['first', 'second']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    'normal-done', 'unknown', 'wrong-generation', 'replaced', 'no-terminal', 'error', 'idle-denied',
+    'pending-interaction', 'editing', 'held', 'paused', 'credential-switch', 'closed', 'cleared',
+  ])('rechecks a queued turn without bypassing the current boundary: %s', async (boundary) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = `queued-turn-${boundary}`;
+      h.setTurnGeneration(7);
+      h.reconcileTurnIdle.mockReturnValue(boundary !== 'idle-denied');
+      h.coordinator.enqueue(sid, makeItem('first', 'first'));
+      await flush();
+      h.coordinator.enqueue(sid, makeItem('second', 'second'));
+      await flush();
+      h.setRunning(false);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 7 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+
+      if (boundary === 'normal-done') h.coordinator.onTurnEvent(sid, 'done');
+      if (boundary === 'unknown') h.setLiveRunning('unknown');
+      if (boundary === 'wrong-generation') {
+        h.setRunning(true);
+        h.setLiveRunning(false);
+        h.setTurnGeneration(8);
+        h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 8 });
+      }
+      if (boundary === 'replaced') h.setTurnSessionIdentity({ instanceId: 'replacement' });
+      if (boundary === 'no-terminal') h.setObservedCurrentTurnTerminal({ kind: 'none' });
+      if (boundary === 'error') h.setObservedCurrentTurnTerminal({ kind: 'error', generation: 7 });
+      if (boundary === 'pending-interaction') h.setPendingInteraction(true);
+      if (boundary === 'editing') h.coordinator.setEditLock(sid, 'second', true);
+      if (boundary === 'held') h.coordinator.hold(sid, 'second');
+      if (boundary === 'paused') {
+        h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+        await flush();
+        expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      }
+      if (boundary === 'credential-switch') h.setHasPendingCredentialSwitch(() => true);
+      if (boundary === 'closed') h.coordinator.onSessionClosed(sid);
+      if (boundary === 'cleared') h.coordinator.clearSession(sid);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      if (boundary === 'idle-denied') expect(h.reconcileTurnIdle).toHaveBeenCalled();
+      else if (boundary === 'paused') {
+        expect(h.reconcileTurnIdle).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      } else expect(h.reconcileTurnIdle).not.toHaveBeenCalled();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(boundary === 'normal-done' ? ['first', 'second'] : ['first']);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId))
+        .toEqual(boundary === 'normal-done' || boundary === 'cleared' ? [] : ['second']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reclaims a leftover activeTurn when the live Session already observed the current terminal', async () => {
@@ -20283,7 +20829,7 @@ describe('Orca report durable recovery', () => {
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));',
-      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);',
     ].join('\n'));
     const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
     setCurrentDbClient(db, 'report-admission-test');

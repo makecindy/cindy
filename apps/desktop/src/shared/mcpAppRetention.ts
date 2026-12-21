@@ -9,39 +9,40 @@ import {
 
 const DESKTOP_PLUGIN_RETENTION_LIMIT = 2;
 
-export interface McpAppRetentionEntry extends McpAppRetentionOrder {
+export interface McpAppRetentionEntry<Owner = string> extends McpAppRetentionOrder {
   readonly viewId: string;
   readonly caller: string;
-  readonly owner: string;
+  readonly owner: Owner;
+  readonly mount?: object;
   readonly generation: number;
   readonly windowHidden: boolean;
   readonly expiresAt: number;
 }
 
-type RetentionView = Pick<McpAppRetentionEntry, 'viewId' | 'caller' | 'owner' | 'generation' | 'lastInteractionAt'>;
-type Pool = readonly McpAppRetentionEntry[];
+type RetentionView<Owner> = Pick<McpAppRetentionEntry<Owner>, 'viewId' | 'caller' | 'owner' | 'mount' | 'generation' | 'lastInteractionAt'>;
+type Pool<Owner = string> = readonly McpAppRetentionEntry<Owner>[];
 
-function entryFor(view: RetentionView, offscreenSince: number, windowHidden: boolean, resource: boolean): McpAppRetentionEntry {
+function entryFor<Owner>(view: RetentionView<Owner>, offscreenSince: number, windowHidden: boolean, resource: boolean): McpAppRetentionEntry<Owner> {
   const duration = !windowHidden ? MCP_APP_OFFSCREEN_KEEP_MS
     : resource ? MCP_APP_HIDDEN_PAGE_KEEP_MS : MCP_APP_HIDDEN_CARD_KEEP_MS;
   return { ...view, offscreenSince, expiresAt: offscreenSince + duration, windowHidden };
 }
 
-function insert(pool: Pool, entry: McpAppRetentionEntry, desktop: boolean) {
+function insert<Owner>(pool: Pool<Owner>, entry: McpAppRetentionEntry<Owner>, desktop: boolean) {
   let retained = [...pool, entry];
-  const evicted: McpAppRetentionEntry[] = [];
-  const evictOldest = (entries: Pool) => {
+  const evicted: McpAppRetentionEntry<Owner>[] = [];
+  const evictOldest = (entries: Pool<Owner>) => {
     const oldest = [...entries].sort(compareMcpAppRetention)[0];
     evicted.push(oldest);
     retained = retained.filter(item => item !== oldest);
   };
-  const sameWindow = retained.filter(item => item.caller === entry.caller);
+  const sameWindow = desktop ? retained.filter(item => item.caller === entry.caller) : retained;
   if (sameWindow.length > MCP_APP_WINDOW_RETENTION_LIMIT) evictOldest(sameWindow);
   if (desktop && retained.length > DESKTOP_PLUGIN_RETENTION_LIMIT) evictOldest(retained);
   return { retained, evicted };
 }
 
-function decideWindowRetention(pool: Pool, view: RetentionView, input: {
+function decideWindowRetention<Owner>(pool: Pool<Owner>, view: RetentionView<Owner>, input: {
   now: number;
   windowVisible: boolean;
   regionVisible: boolean;
@@ -52,7 +53,8 @@ function decideWindowRetention(pool: Pool, view: RetentionView, input: {
   eligible: boolean;
   resource: boolean;
 }) {
-  const existing = pool.find(item => item.viewId === view.viewId && item.caller === view.caller);
+  const existing = pool.find(item => item.viewId === view.viewId && item.caller === view.caller &&
+    item.owner === view.owner && item.mount === view.mount);
   const visible = input.windowVisible && input.regionVisible && input.intersecting;
   const hidden = !input.windowVisible && input.localPlugin && input.revealed && (input.wasVisible || !!existing);
   const canKeep = (input.wasVisible || !!existing) && input.eligible && input.regionVisible && !visible &&
@@ -71,7 +73,7 @@ function decideWindowRetention(pool: Pool, view: RetentionView, input: {
     offscreenBeforeHide: false };
 }
 
-function decideHostRetention(pool: Pool, view: RetentionView, input: {
+function decideHostRetention<Owner>(pool: Pool<Owner>, view: RetentionView<Owner>, input: {
   now: number;
   offscreenSince: number;
   windowHidden: boolean;
@@ -82,7 +84,7 @@ function decideHostRetention(pool: Pool, view: RetentionView, input: {
   resuming: boolean;
   closing: boolean;
   waitingForThisCaller: boolean;
-}): { retained: Pool; evicted: Pool; reply: 'keep-waiting' | 'evict' | 'resume' | 'invalid'; consumedWaiter: boolean } {
+}): { retained: Pool<Owner>; evicted: Pool<Owner>; reply: 'keep-waiting' | 'evict' | 'resume' | 'invalid'; consumedWaiter: boolean } {
   if (!view.caller.startsWith('renderer:') || !input.plugin || !input.suspended || input.resuming || input.closing)
     return { retained: pool, evicted: [], reply: 'resume', consumedWaiter: false };
   if (input.windowHidden && !input.hiddenSuspended)
@@ -104,21 +106,22 @@ function decideHostRetention(pool: Pool, view: RetentionView, input: {
 }
 
 type WindowRetentionInput = Parameters<typeof decideWindowRetention>[2];
+export type McpAppRetentionVisibility = Readonly<Omit<WindowRetentionInput, 'now'>>;
 type HostRetentionInput = Parameters<typeof decideHostRetention>[2];
 type RetentionInput = { layer: 'window' } & WindowRetentionInput | { layer: 'host' } & HostRetentionInput;
 
-export function decideMcpAppRetention(pool: Pool, view: RetentionView, input: { layer: 'window' } & WindowRetentionInput): ReturnType<typeof decideWindowRetention>;
-export function decideMcpAppRetention(pool: Pool, view: RetentionView, input: { layer: 'host' } & HostRetentionInput): ReturnType<typeof decideHostRetention>;
-export function decideMcpAppRetention(pool: Pool, view: RetentionView, input: RetentionInput) {
+export function decideMcpAppRetention(pool: Pool, view: RetentionView<string>, input: { layer: 'window' } & WindowRetentionInput): ReturnType<typeof decideWindowRetention<string>>;
+export function decideMcpAppRetention<Owner>(pool: Pool<Owner>, view: RetentionView<Owner>, input: { layer: 'host' } & HostRetentionInput): ReturnType<typeof decideHostRetention<Owner>>;
+export function decideMcpAppRetention(pool: Pool<unknown>, view: RetentionView<unknown>, input: RetentionInput) {
   return input.layer === 'window' ? decideWindowRetention(pool, view, input) : decideHostRetention(pool, view, input);
 }
 
-export function decideMcpAppViewSlot(pool: Pool, input: {
-  owner: string;
+export function decideMcpAppViewSlot<Owner>(pool: Pool<Owner>, input: {
+  owner: Owner;
   caller: string;
   mountedForCaller: number;
   waiting: boolean;
-}): { admission: 'open' | 'reject' | 'queue'; evict?: McpAppRetentionEntry } {
+}): { admission: 'open' | 'reject' | 'queue'; evict?: McpAppRetentionEntry<Owner> } {
   const limit = input.caller.startsWith('device:') ? 4 : 16;
   if (input.mountedForCaller < limit) return { admission: 'open' };
   if (!input.waiting) return { admission: 'reject' };

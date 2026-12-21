@@ -465,6 +465,14 @@ export class DeviceLinkEdge {
     return this.activeAgentNetSocket.pathTo(deviceId) ?? null;
   }
 
+  hasDirectDesktopFilePath(deviceId: string): boolean {
+    if (this.inboundLinks.get(deviceId)?.carrier !== 'primary' ||
+        (this.routedClient && this.routedClient.connectionFor(deviceId) !== this.routedClient) ||
+        this.getPeerPath(deviceId) !== 'direct') return false;
+    const route = this.activeAgentNetSocket?.peerSnapshot?.(deviceId);
+    return route?.pathPreference !== 'relay' && !route?.usesSharedRelay;
+  }
+
   notifyNetworkChanged(): void {
     this.activeAgentNetSocket?.networkChanged?.();
     if (this.routedClient) this.routedClient.legacyConnection()?.notifyNetworkChanged?.();

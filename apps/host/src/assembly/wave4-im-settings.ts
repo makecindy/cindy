@@ -11,14 +11,15 @@ declare module './family-ports.js' {
 
 function personal(channel: string, result: unknown) {
   const state = result as { status: { kind: string; reason?: string; appId?: string; code?: string };
-    appId?: string; ownerUserId?: string; botUsername?: string; saveErrorStatus?: object; saveTimedOut?: boolean };
+    appId?: string; ownerUserId?: string; botUsername?: string; lifecycleAnnouncement?: boolean; saveErrorStatus?: object;
+    saveTimedOut?: boolean };
   if (!state?.status?.kind) throwIpcError('PRECONDITION_FAILED', 'IM status unavailable');
   if (channel === 'feishuBot:clear') return { ok: true };
   const telegram = channel.startsWith('telegramBot:');
   const status = { ...state.status, ...(!telegram && state.appId && { appId: state.appId }) };
   return {
     status, ownerUserId: state.ownerUserId ?? null,
-    ...(telegram ? { botUsername: state.botUsername ?? null } : { lifecycleAnnouncement: false }),
+    ...(telegram ? { botUsername: state.botUsername ?? null } : { lifecycleAnnouncement: state.lifecycleAnnouncement === true }),
     ...(state.saveErrorStatus && { saveErrorStatus: state.saveErrorStatus }),
     ...(state.saveTimedOut && { saveTimedOut: true }),
   };
@@ -33,7 +34,7 @@ type TelegramView = {
 type DiscordError = { kind: 'error'; reason: string };
 type DiscordView = {
   status: { kind: string; appId?: string } | (DiscordError & { appId?: string });
-  ownerUserId: string | null; lifecycleAnnouncement: false; saveErrorStatus?: DiscordError;
+  ownerUserId: string | null; lifecycleAnnouncement: boolean; saveErrorStatus?: DiscordError;
 };
 const telegramStatus = { kind: required, appId: required, code: required } satisfies
   ResultFields<TelegramStatus>;
@@ -66,15 +67,17 @@ function laneFields(provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' 
       applications: optional, companionBotId: optional, enabled: required, url: required, status: required, lastError: required,
       available: required, capabilityPending: required, behaviorAvailable: optional, binding: required, bindings: optional,
       multiBindAvailable: optional, defaultWorkspace: required,
+      feishuGroupSettingsAvailable: optional, feishuGroupSettings: optional,
     } satisfies ResultFields<ProviderHookView>,
     [path + '.applications[]']: {
       appId: required, brand: required, appType: required, botName: required, organization: required, tenantName: optional,
     } satisfies ResultFields<NonNullable<ProviderHookView['applications']>[number]>,
     [path + '.binding']: providerBinding, [path + '.bindings[]']: providerBinding,
     [path + '.binding.workingDevice']: device, [path + '.bindings[].workingDevice']: device,
+    [path + '.feishuGroupSettings[*]']: { requireMention: required, alwaysUseThread: required, overrides: required },
   };
 }
-const hookFields = {
+export const hookFields = {
   result: { hook: required } satisfies ResultFields<{ hook: SlackHookView }>,
   'result.hook': {
     enabled: required, companionBotId: optional, lifecycleAnnouncement: required, url: required, workspaces: required,

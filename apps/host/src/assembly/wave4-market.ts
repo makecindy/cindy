@@ -1,6 +1,11 @@
-import type { MarketSource, MarketSourceSummary, PluginMarketDetail, PluginMarketItem, PluginMarketSnapshot,
-  PluginMarketPage, PluginReviewTarget, PluginMarketLocalIconResult } from '../../../desktop/src/shared/pluginMarket.js';
+import type { MarketSource, MarketSourceSummary, PluginMarketDetail, PluginMarketInstallResult, PluginMarketItem, PluginMarketSnapshot,
+  PluginMarketPage, PluginRemovalUserNotice, PluginReviewTarget, PluginMarketLocalIconResult } from '../../../desktop/src/shared/pluginMarket.js';
+import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { ShareContent } from '../../../desktop/src/shared/share.js';
+import {
+  MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
+  MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
+} from '../../../../packages/maker-shared/src/hostMarketInstallProtocol.js';
 import { bindMarketReadSources, type MarketReadSources } from '../agent/m7/marketReadSources.js';
 import type { LocalPluginShareSnapshot, MyPluginReviewResponse, PluginReviewsPage, PutMyPluginReviewResponse } from '@cindy/plugin-protocol';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -17,6 +22,7 @@ declare module './family-ports.js' {
 }
 
 const commands = [
+  'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
   'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:my-review',
   'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
@@ -79,11 +85,60 @@ const localShareSnapshotFields = {
   description: 'required', author: 'required', version: 'required', sha256: 'required',
   contentSha256: 'optional', sizeBytes: 'required', createdAt: 'required', icon: 'required',
 } as const satisfies ResultFields<LocalPluginShareSnapshot>;
+const approvalApprovedFields = {
+  state: 'required', revision: 'required',
+} as const satisfies ResultFields<Extract<InstalledGhost['approval'], { state: 'approved' }>>;
+const approvalLegacyFields = {
+  state: 'required',
+} as const satisfies ResultFields<Extract<InstalledGhost['approval'], { state: 'legacy-unapproved' }>>;
+const approvalInvalidFields = {
+  state: 'required', fingerprint: 'optional',
+} as const satisfies ResultFields<Extract<InstalledGhost['approval'], { state: 'invalid' }>>;
+const installedGhostFields = {
+  manifest: 'required', dir: 'required', namespace: 'optional', namespaceState: 'optional',
+  instanceKey: 'optional', enabled: 'required', approval: 'required', installedPackageSha256: 'optional',
+  approvedSkillRoot: 'optional', trust: 'optional', iconDataUrl: 'optional', builtin: 'optional',
+  installedAt: 'optional', updatedAt: 'optional', oauthScopeStale: 'optional',
+  oauthAuthorizationExpired: 'optional', navIconDataUrl: 'optional', navIconStaticDataUrl: 'optional',
+  navIconPlaybackDurationMs: 'optional', byokManagedBy: 'optional', byokBindingRequired: 'optional',
+  defaultSidebarPlacement: 'optional', organizationAdopted: 'optional', installationSource: 'optional',
+  publishingSource: 'optional', retirement: 'optional', taskCapabilityApproved: 'optional',
+  targetCapabilityApproved: 'optional', uiCapabilityApproved: 'optional', uiPromptSuppressed: 'optional',
+  delegationCapabilityApproved: 'optional', approvedControlPoints: 'optional', approvedAutoTools: 'optional',
+  observeCapabilityApproved: 'optional', companionsCapabilityApproved: 'optional',
+  approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
+  deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
+  approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
+} as const satisfies ResultFields<InstalledGhost>;
+const marketInstallResultFields = {
+  'plugin-market:install': {
+    result: { ghost: 'required', deferred: 'optional' } satisfies ResultFields<PluginMarketInstallResult>,
+    'result.ghost': installedGhostFields,
+    'result.ghost.approval|0': approvalApprovedFields,
+    'result.ghost.approval|1': approvalLegacyFields,
+    'result.ghost.approval|2': approvalInvalidFields,
+  },
+  'plugin-market:install-local-share': {
+    result: { ghost: 'required' } satisfies ResultFields<{ ghost: InstalledGhost }>,
+    'result.ghost': installedGhostFields,
+    'result.ghost.approval|0': approvalApprovedFields,
+    'result.ghost.approval|1': approvalLegacyFields,
+    'result.ghost.approval|2': approvalInvalidFields,
+  },
+} as const;
 
 export const wave4MarketFamily = {
   family: 'wave4-market',
   ports: { captureMarketRead: 'lazy', captureMarketOperation: 'lazy' },
+  nativeOwnerPushChannels: [
+    MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
+    MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL,
+  ],
   resultFields: {
+    'plugin-market:consume-removal-notice': {
+      result: { count: 'required', name: 'required' } satisfies ResultFields<PluginRemovalUserNotice>,
+    },
+    ...marketInstallResultFields,
     'plugin-market:snapshot': snapshot,
     'plugin-market:lookup': snapshot,
     'plugin-market:recommendations': { 'result[]': item, ...itemFields('result[]') },
@@ -154,6 +209,21 @@ export const wave4MarketFamily = {
     };
     return {
       ...Object.fromEntries(commands.map(channel => [channel, bind(channel)])),
+      'plugin-market:consume-removal-notice': (args, request) => {
+        if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
+        getHostDocumentLifetime(request);
+        return ctx.captureMarketOperation(request, 'plugin-market:consume-removal-notice')(args);
+      },
+      'plugin-market:install': (args, request) => {
+        if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
+        getHostDocumentLifetime(request);
+        return ctx.captureMarketOperation(request, 'plugin-market:install')(args);
+      },
+      'plugin-market:install-local-share': (args, request) => {
+        if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
+        getHostDocumentLifetime(request);
+        return ctx.captureMarketOperation(request, 'plugin-market:install-local-share')(args);
+      },
       'plugin-market:list-sources': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
         getHostDocumentLifetime(request);

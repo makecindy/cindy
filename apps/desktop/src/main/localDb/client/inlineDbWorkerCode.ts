@@ -15,7 +15,7 @@ import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartRecei
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
 import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
-import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
+import { isHostLeaseDatabaseName, isVerifiedHostLeaseSchema, scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
@@ -23,6 +23,7 @@ import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activ
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
+import { runChatCacheTransaction } from '../worker/opHandlers/chatCacheTx.js';
 import { runPluginUsageTransaction } from '../worker/opHandlers/pluginUsageTx.js';
 import { runPruneCompanionHotWindow } from '../worker/opHandlers/companionHotWindowPruneTx.js';
 import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportTx.js';
@@ -40,6 +41,8 @@ import { registerPluginPage, updatePluginPage } from '../worker/opHandlers/plugi
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../sharedTaskClosureSql.js';
 import { IDLE_ARCHIVE_GUARD_SQL } from '../../task-management/eligibility.js';
 import {
+  ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES,
+  compactStoredToolResult,
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
 } from '../worker/opHandlers/toolResultCompactionTx.js';
@@ -92,6 +95,8 @@ const reviewSourceLeaseToken = ${reviewSourceLeaseToken.toString()};
 const readReviewRunOwner = ${readReviewRunOwner.toString()};
 const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
 const planMessageDelete = ${planMessageDelete.toString()};
+const isHostLeaseDatabaseName = ${isHostLeaseDatabaseName.toString()};
+const isVerifiedHostLeaseSchema = ${isVerifiedHostLeaseSchema.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const admitWorkerTransaction = ${admitWorkerTransaction.toString()};
 const memberFenceVersion = ${memberFenceVersion.toString()};
@@ -112,7 +117,7 @@ const sanitizeToolResultDiagnostics = ${sanitizeToolResultDiagnostics.toString()
 const extractToolResultDiagnostics = ${extractToolResultDiagnostics.toString()};
 const projectToolResultPresentation = ${projectToolResultPresentation.toString()};
 const compactToolCardResultWithProjection = ${compactToolCardResultWithProjection.toString()};
-const compactToolCardResult = (text, limit, diagnostics) => compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation);
+const compactToolCardResult = (text, limit, diagnostics, preservePresentation) => compactToolCardResultWithProjection(text, limit, diagnostics, projectToolResultPresentation, preservePresentation);
 const createAutoReviewIntentProjection = ${createAutoReviewIntentProjection.toString()};
 const readAutoReviewProjection = ${readAutoReviewProjection.toString()};
 const batchAutoReviewProjection = ${batchAutoReviewProjection.toString()};
@@ -120,6 +125,8 @@ const CLOSE_SHARED_TASKS_FOR_SESSION_SQL = ${JSON.stringify(CLOSE_SHARED_TASKS_F
 const PROJECT_ARCHIVE_GUARD_SQL = ${JSON.stringify(PROJECT_ARCHIVE_GUARD_SQL)};
 const IDLE_ARCHIVE_GUARD_SQL = ${JSON.stringify(IDLE_ARCHIVE_GUARD_SQL)};
 const isBotGroupIdleArchiveEligible = ${isBotGroupIdleArchiveEligible.toString()};
+const ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES = ${ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES};
+const compactStoredToolResult = ${compactStoredToolResult.toString()};
 const runCompactSessionToolResultsExtended = ${runCompactSessionToolResultsExtended.toString()};
 const COMMITTED_SIDE_CHAT_WORKER_SQL = ${JSON.stringify(COMMITTED_SIDE_CHAT_WORKER_SQL)};
 const ORCA_WORKER_LINK_TEAM_SQL = ${JSON.stringify(ORCA_WORKER_LINK_TEAM_SQL)};
@@ -128,6 +135,7 @@ const SIDE_CHAT_CLOSE_TARGET_SQL = ${JSON.stringify(SIDE_CHAT_CLOSE_TARGET_SQL)}
 const ACTIVE_REMOTE_WORKER_PROXY_SQL = ${JSON.stringify(ACTIVE_REMOTE_WORKER_PROXY_SQL)};
 const ATTACHED_OWNED_REMOTE_WORKER_SQL = ${JSON.stringify(ATTACHED_OWNED_REMOTE_WORKER_SQL)};
 const activeRemoteWorkerArchiveError = ${activeRemoteWorkerArchiveError.toString()};
+const runChatCacheTransaction = ${runChatCacheTransaction.toString()};
 const runPluginUsageTransaction = ${runPluginUsageTransaction.toString()};
 const runPruneCompanionHotWindow = ${runPruneCompanionHotWindow.toString()};
 const runSessionImportTransaction = ${runSessionImportTransaction.toString()};
@@ -539,6 +547,7 @@ function readLocalWorktreeReferences() {
         readonly: true, fileMustExist: true,
         ...(workerData && workerData.nativeBinding ? { nativeBinding: workerData.nativeBinding } : {}),
       });
+      if (!isCurrent && isHostLeaseDatabaseName(path.basename(file)) && isVerifiedHostLeaseSchema(nextDb)) return;
       const references = nextDb.transaction(() => nextDb.prepare(worktreeReferenceQuery(nextDb)).all())();
       rows.push(...references.map((row) => ({ ...row, currentDatabase: isCurrent })));
     } catch (error) {
@@ -572,6 +581,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return readyDb.transaction(() => writeModelUsage(readyDb, request.args))();
     case 'usage.recordPiUsage':
       return recordPiUsage(readyDb, request.args, writeModelUsage);
+    case 'chatCache.execute':
+      return runChatCacheTransaction(readyDb, request.args);
     case 'authorization.readProjection':
       return readAutoReviewProjection(readyDb, request.args, createAutoReviewIntentProjection);
     case 'rewind.commit':
@@ -1006,12 +1017,17 @@ function messageInsert(readyDb, args) {
       ).run(id, clientId, sessionId, role, content, toolUseId, agentMeta, agentKind, createdAt).changes;
     }
     if (changes > 0 && (!payload.publication || payload.publication === 'publish' || payload.publication === 'rollback')) {
+      const rollback = payload.publication === 'rollback';
       if (role === 'user' || role === 'assistant') {
-        readyDb.prepare(
-          'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+        readyDb.prepare(rollback
+          ? 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = list_message_count + 1 WHERE id = ?',
         ).run(sessionId);
       } else {
-        readyDb.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+        readyDb.prepare(rollback
+          ? 'UPDATE sessions SET list_message_count = NULL WHERE id = ?'
+          : 'UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?',
+        ).run(sessionId);
       }
     }
     return { changes };
@@ -1073,7 +1089,13 @@ function messageLeaseMutate(readyDb, args) {
       throw Object.assign(new Error('unknown message.leaseMutate op: ' + op), { code: 'INVALID_ARGS' });
     }
     if (changes > 0) {
-      readyDb.prepare('UPDATE sessions SET list_message_count = NULL WHERE id = ?').run(sessionId);
+      if (op === 'insert') {
+        readyDb.prepare('UPDATE sessions SET list_message_count = list_message_count + ? WHERE id = ?').run(changes, sessionId);
+      } else {
+        readyDb.prepare(
+          'UPDATE sessions SET list_message_count = CASE WHEN list_message_count >= ? THEN list_message_count - ? END WHERE id = ?',
+        ).run(changes, changes, sessionId);
+      }
     }
     return { changes };
   })();
@@ -1291,7 +1313,7 @@ function messageDelete(readyDb, args) {
       }
     }
     const sessionResult = readyDb.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
+      "UPDATE sessions SET sdk_session_id = NULL, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?",
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error('Session 不存在: ' + sessionId), { code: 'NOT_FOUND' });
@@ -1539,6 +1561,7 @@ function compactSessionToolResults(readyDb, args) {
     || payload.afterRowid !== undefined
     || payload.maxScanRows !== undefined
     || payload.maxCompactRows !== undefined
+    || payload.minBytes !== undefined
     || payload.skipMessageScan === true
     || payload.pruneSubagentTranscripts === true
     || payload.maxDeleteTranscriptRows !== undefined;
@@ -1554,11 +1577,13 @@ function compactSessionToolResults(readyDb, args) {
         afterRowid: payload.afterRowid === undefined ? 0 : expectNumber(payload.afterRowid, 'afterRowid'),
         maxScanRows: Math.max(1, Math.min(2000, Math.floor(payload.maxScanRows === undefined ? 500 : expectNumber(payload.maxScanRows, 'maxScanRows')))),
         maxCompactRows: Math.max(1, Math.min(500, Math.floor(payload.maxCompactRows === undefined ? 100 : expectNumber(payload.maxCompactRows, 'maxCompactRows')))),
+        minBytes: payload.minBytes === undefined ? undefined : Math.max(0, Math.floor(expectNumber(payload.minBytes, 'minBytes'))),
         skipMessageScan: payload.skipMessageScan === true,
         pruneSubagentTranscripts: payload.pruneSubagentTranscripts === true,
         maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
       },
       extractToolResultDiagnostics,
+      compactToolCardResult,
     );
   }
   readyDb.function('tool_result_diagnostics', { deterministic: true }, content => {
@@ -1667,6 +1692,11 @@ function sessionImportShare(readyDb, args) {
       expectNumber(rawSession.createdAt, 'session.createdAt'),
       expectNumber(rawSession.updatedAt, 'session.updatedAt'),
     );
+    if (rawSession.shareOriginId != null) {
+      runSessionImportTransaction(readyDb, {
+        action: 'shareHandoff', sessionId, shareOriginId: rawSession.shareOriginId, now: rawSession.updatedAt,
+      });
+    }
     for (const rawMessage of rawMessages) {
       const m = asRecord(rawMessage, 'message');
       insertMessage.run(
@@ -2257,7 +2287,7 @@ function sessionTreeRehydrate(readyDb, args) {
       }
       upsert.run(row.id, row.clientId, sessionId, row.role, content, row.toolUseId, agentMeta, row.agentKind, row.createdAt);
     }
-    readyDb.prepare('UPDATE sessions SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?').run(contextTokens, contextWindow, now, sessionId);
+    readyDb.prepare("UPDATE sessions SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?").run(contextTokens, contextWindow, now, sessionId);
     return captured;
   })();
   return { messageCount: rows.length, hiddenClientIds };

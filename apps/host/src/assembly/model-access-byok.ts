@@ -11,13 +11,19 @@ declare module './family-ports.js' {
 }
 const status = 'model-access:byok-status';
 const retry = 'model-access:byok-retry';
+const groupQuota = 'model-access:byok-group-quota';
 const fields = { result: { state: 'required', providers: 'required' },
   'result.providers[]': { providerId: 'required', state: 'required' } } as const;
+const quotaFields = {
+  result: { organizationId: 'required', currency: 'required', consoleUsageUrl: 'required', groups: 'required' },
+  'result.groups[]': { accessGroupId: 'required', name: 'required', models: 'required', modelIds: 'required',
+    limit: 'required', spend: 'required', resetAt: 'required' },
+} as const;
 
 export const modelAccessByokFamily = {
   ports: { byok: 'lazy' },
   family: 'model-access-byok',
-  resultFields: { [status]: fields, [retry]: fields },
+  resultFields: { [status]: fields, [retry]: fields, [groupQuota]: quotaFields },
   replyChannels: [status, retry],
   replyScope: ctx => captureReplyIdentity(() => ctx.byok()?.identity),
   bind: ctx => {
@@ -34,6 +40,6 @@ export const modelAccessByokFamily = {
       if (!current() || !ctx.ownerIngress.isOwnerCurrent(request.owner)) throwIpcError('OWNER_CHANGED', 'Active account changed');
       return value;
     };
-    return { [status]: bindAction(false), [retry]: bindAction(true) };
+    return { [status]: bindAction(false), [retry]: bindAction(true), [groupQuota]: () => null };
   },
 } satisfies HostFamilyAssembly;

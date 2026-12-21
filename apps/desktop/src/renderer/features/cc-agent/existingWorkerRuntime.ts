@@ -400,7 +400,9 @@ export async function saveWorkerRuntime(
     const writeBinding = (request: Parameters<typeof window.electronAPI.modelGroups.bindSession>[0]) => deviceId
       ? window.electronAPI.deviceLink.invoke(deviceId, 'model-groups:bind-session', [request]) as Promise<ModelGroupBindSessionResult>
       : window.electronAPI.modelGroups.bindSession(request);
-    if (result.supportsDeferredSessionSelection && (!sameWorkerModelLocation(next, read.effective) || !!read.pending)) {
+    const changesSource = next.agentKind !== 'acp'
+      && (next.model !== read.effective.model || next.providerId !== read.effective.providerId);
+    if (result.supportsDeferredSessionSelection && (read.pending || changesSource || !sameWorkerModelLocation(next, read.effective))) {
       await check();
       const staged = await writeBinding({ sessionId, selection, deferSelection: context });
       if (!staged?.deferred) throw new Error('[PRECONDITION_FAILED]');

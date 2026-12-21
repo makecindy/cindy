@@ -7,6 +7,7 @@ import type { RemoteMessage } from '@/session/types';
 import {
   buildMessageLoadEarlierAction,
   buildSearchLoadEarlierAction,
+  computeMobileFocusViewportOffset,
   createMobileFollowEndPinState,
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
   evaluateMobileAnchorVerify,
@@ -41,6 +42,7 @@ import {
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
   MOBILE_MVCP_SETTLE_QUIET_MS,
   resolveMobileNearBottomOnScroll,
+  shouldAnimateMobileFocusScroll,
   shouldRepinMobileFollowOnViewportExpand,
   shouldUnpinMobileFollowOnDrag,
 } from '@/session/messageScroll';
@@ -802,5 +804,60 @@ describe('mobile mVCP settle quiet window', () => {
     expect(mobileMessageListKeysSignature(['u1', 'a1'])).not.toBe(
       mobileMessageListKeysSignature(['u1', 'a1', 'a2']),
     );
+  });
+});
+
+describe('mobile focus jump positioning helpers', () => {
+  it('places focused questions below top overlay chrome with bounded readable lead', () => {
+    expect(computeMobileFocusViewportOffset({
+      topOverlayHeight: 116,
+      bottomOverlayHeight: 96,
+      viewportHeight: 874,
+    })).toBe(164);
+    expect(computeMobileFocusViewportOffset({
+      topOverlayHeight: 88,
+      bottomOverlayHeight: 100,
+      viewportHeight: 388,
+    })).toBe(104);
+    expect(computeMobileFocusViewportOffset({
+      topOverlayHeight: 96,
+      bottomOverlayHeight: 132,
+      viewportHeight: 0,
+    })).toBe(112);
+  });
+
+  it('animates only short jumps to already-measured targets after reveal', () => {
+    expect(shouldAnimateMobileFocusScroll({
+      listRevealed: true,
+      initialRevealAnimating: false,
+      targetMeasured: true,
+      currentOffset: 1000,
+      estimatedTargetOffset: 400,
+      viewportHeight: 800,
+    })).toBe(true);
+    expect(shouldAnimateMobileFocusScroll({
+      listRevealed: true,
+      initialRevealAnimating: false,
+      targetMeasured: false,
+      currentOffset: 1000,
+      estimatedTargetOffset: 400,
+      viewportHeight: 800,
+    })).toBe(false);
+    expect(shouldAnimateMobileFocusScroll({
+      listRevealed: true,
+      initialRevealAnimating: false,
+      targetMeasured: true,
+      currentOffset: 3000,
+      estimatedTargetOffset: 400,
+      viewportHeight: 800,
+    })).toBe(false);
+    expect(shouldAnimateMobileFocusScroll({
+      listRevealed: false,
+      initialRevealAnimating: false,
+      targetMeasured: true,
+      currentOffset: 1000,
+      estimatedTargetOffset: 900,
+      viewportHeight: 800,
+    })).toBe(false);
   });
 });

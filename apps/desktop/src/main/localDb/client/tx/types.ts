@@ -503,6 +503,7 @@ export interface CompactSessionToolResultsArgs {
   afterRowid?: number;
   maxScanRows?: number;
   maxCompactRows?: number;
+  minBytes?: number;
   skipMessageScan?: boolean;
   pruneSubagentTranscripts?: boolean;
   maxDeleteTranscriptRows?: number;
@@ -528,6 +529,7 @@ export interface SessionImportShareSessionRow {
   permissionMode: string;
   providerId: string | null;
   status: string;
+  shareOriginId?: string;
   sdkSessionId: string | null;
   totalTokenUsage: number;
   totalCostUsd: number;

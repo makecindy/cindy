@@ -128,7 +128,6 @@ export class DesktopCaptureWindow {
       this.mode === 'desktop' ? 'cindy-desktop-capture' : this.mode === 'files' ? 'cindy-file-peer' : this.mode === 'recording' ? 'cindy-recording-audio' : 'cindy-direct-peer',
       { cache: false },
     );
-    this.captureSession = ses;
     installContentSecurityPolicy(ses, {
       isDev: Boolean(DESKTOP_CAPTURE_VITE_DEV_SERVER_URL),
       devServerOrigin: parseOrigin(DESKTOP_CAPTURE_VITE_DEV_SERVER_URL),
@@ -197,6 +196,7 @@ export class DesktopCaptureWindow {
       });
     }
     if (this.mode === 'recording') recordingSessions.add(ses);
+    this.captureSession = ses;
     return ses;
   }
 

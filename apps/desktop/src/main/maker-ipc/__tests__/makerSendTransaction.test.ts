@@ -425,7 +425,7 @@ describe('MCP App next-turn context', () => {
 
   it('adds the latest App context to the agent wire while keeping the persisted user message intact', async () => {
     const context =
-      '\n[MCP App context: external application data]\n{"draft":"updated"}\n[/MCP App context]';
+      '\n[Interactive view context: external application data]\n{"draft":"updated"}\n[/Interactive view context]';
     const consume = vi.fn();
     const read = vi
       .spyOn(mcpApps, 'mcpAppModelContext')
@@ -4748,14 +4748,18 @@ describe('maker SEND transaction', () => {
     const transaction = createMakerSendTransaction(deps);
 
     await expect(
-      transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'hello' }, undefined, { marker: true }),
+      transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'hello' }, undefined, {
+        marker: true,
+        sourceDevice: { deviceId: 'phone-1', platform: 'mobile' },
+      }),
     ).resolves.toMatchObject({ accepted: true });
 
     expect(events).toEqual(['materialize', 'normalize', 'send']);
     expect(materializeDirectSendOssAttachments).toHaveBeenCalledWith(
       'session-1',
       { type: 'user', content: 'hello' },
-      { marker: true },
+      { marker: true, sourceDevice: { deviceId: 'phone-1', platform: 'mobile' } },
+      'phone-1',
     );
   });
 
@@ -9106,7 +9110,11 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  it.each(['pi', 'claude-code'] as const)('validates a task choice and sends the same companion input despite an empty default chain (%s)', async (agentKind) => {
+  it.each([
+    ['pi', 128_000, 0],
+    ['pi', 24_000, 1],
+    ['claude-code', 1_000_000, 0],
+  ] as const)('validates a task choice and sends the same companion input despite an empty default chain (%s, %i)', async (agentKind, targetWindow, expectedContextUsageCalls) => {
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -9114,8 +9122,8 @@ describe('session-agent-switch handoff injection', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
     const id = 'empty-chain-task-choice';
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1_200 }));
     const currentWindow = agentKind === 'claude-code' ? 1_048_576 : 128_000;
-    const targetWindow = agentKind === 'claude-code' ? 1_000_000 : 128_000;
     const row = { id, status: 'active', source: 'bot', agentKind, sdkSessionId: 'native-history',
       model: 'old', providerId: 'source', contextTokens: 0, lastTurnEndedAt: Date.now(), fastMode: false, effort: 'high' };
     const target = { id: 'target', connected: true, agents: [agentKind], routing: { [agentKind]: {} },
@@ -9177,7 +9185,7 @@ describe('session-agent-switch handoff injection', () => {
       })).rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
       expect(row).toMatchObject({ model: 'old', providerId: 'source', sdkSessionId: 'native-history' });
       expect(runtime.setModel).not.toHaveBeenCalled();
-      target.models[agentKind][0]!.contextWindow = targetWindow;
+      target.models[agentKind][0]!.contextWindow = agentKind === 'pi' ? 128_000 : targetWindow;
       if (agentKind === 'claude-code') row.contextTokens = 320_000;
       target.connected = false;
       await expect(pick()).rejects.toThrow('unavailable');
@@ -9193,7 +9201,10 @@ describe('session-agent-switch handoff injection', () => {
       expect(runtime.send).not.toHaveBeenCalled();
       expect(deps.createDbMessage).not.toHaveBeenCalled();
       target.connected = true;
+      target.models[agentKind][0]!.contextWindow = targetWindow;
+      if (agentKind === 'pi') Object.assign(runtime, { getContextUsage });
       await expect(send()).resolves.toMatchObject({ accepted: true });
+      expect(getContextUsage).toHaveBeenCalledTimes(expectedContextUsageCalls);
       expect(row).toMatchObject({ model: 'next', providerId: 'target', sdkSessionId: 'native-history' });
       expect(pending.get(id)).toBeUndefined();
       expect(runtime.send).toHaveBeenCalledOnce();
@@ -9656,8 +9667,33 @@ describe('session-agent-switch handoff injection', () => {
       { persistUserMessage: { clientId: content, content } });
     const delivered = () => sessions.map(session =>
       vi.mocked(session.send).mock.calls.map(([message]) => (message as UserMessage).content));
-    return { send, row: () => row, sessions, deps, persisted, delivered };
+    return { send, row: () => row, sessions, deps, switchDeps, persisted, delivered };
   }
+
+  it('applies a pending Codex switch on send and consumes long failure history once', async () => {
+    const harness = silentSwitchSendHarness();
+    const output = 'x'.repeat(8_000);
+    harness.switchDeps.listMessagesForHandoff = async () => [
+      { role: 'user', content: 'Run checks', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 'a', content: { toolName: 'Bash', input: { command: 'check' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 'a', content: { exitCode: 1, output }, createdAt: 3 },
+      { role: 'tool_use', toolUseId: 'b', content: { toolName: 'Bash', input: { command: 'test' } }, createdAt: 4 },
+      { role: 'tool_result', toolUseId: 'b', content: { exitCode: 2, output: output + ' src/app.test.ts' }, createdAt: 5 },
+    ];
+    await performSessionAgentSwitch(harness.switchDeps, {
+      sessionId: 'session-1', targetAgentKind: 'codex', model: 'target-model', providerId: 'target-provider',
+    });
+    expect(harness.row().agentKind).toBe('pi');
+    await expect(harness.send('Continue')).resolves.toMatchObject({ accepted: true });
+    await expect(harness.send('Next')).resolves.toMatchObject({ accepted: true });
+    expect(harness.sessions.map(session => session.agentKind)).toEqual(['pi', 'codex']);
+    const [pi, codex] = harness.delivered();
+    expect(pi).toEqual([]);
+    expect(codex).toEqual([expect.stringContaining('Failed attempts:\n- check → exit 1\n- src/app.test.ts'), 'Next']);
+    expect(codex![0]).toContain('Continue');
+    expect(harness.persisted()).toEqual(['Continue', 'Next']);
+    expect(harness.deps.consumePendingHandoff).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
 
   const xdAuto = (agent: 'pi' | 'codex', silentSwitch?: boolean): XdGatewayModelInfo => ({
     id: 'auto', name: 'Auto', contextWindow: 128_000, availability: 'available', agents: [agent],

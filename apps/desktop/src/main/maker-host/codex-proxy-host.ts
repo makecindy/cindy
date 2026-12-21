@@ -38,7 +38,7 @@ import {
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { compactOversizedCodexExec, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
-import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools } from '@cindy/model-compat';
+import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
   isCodexModelUnavailableError,
@@ -55,6 +55,7 @@ import {
   createMissingReasoningItemRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
+  createResponsesCumulativeAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
   createThreadStripController,
   createImageGenerationIdRecoveryRule,
@@ -132,9 +133,12 @@ import {
   rewriteImplicitModelIdForRoute,
   rewriteProviderModelIdInBody,
   rewriteSessionModelIdForRoute,
+  rewriteRequestBodyModel,
 } from './provider-route.js';
 import type { CodexSubagentRouteSnapshot } from './codex-subagent-config.js';
 import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed, wasHostedSessionModelAccessRevoked } from './session-provider-store.js';
+import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import { isProviderModelRouteDisabled } from './model-route-availability.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
 import {
@@ -2551,6 +2555,25 @@ function isXdGatewayUpstream(upstreamBase: string | undefined): boolean {
   }
 }
 
+function createXdResponsesToolImageTransform(frozenAuthInjection?: CodexProxyAuthInjection): RequestTransform {
+  return (body, ctx) => {
+    if (ctx.method !== 'POST' || ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') !== '/responses'
+      || !isPlainObject(body) || !Array.isArray(body.input) || !isXdGatewayUpstream(ctx.upstreamBase)) return null;
+    const { providerId, routing, catalogModel } = responsesCompatibilityRoute(body, ctx, frozenAuthInjection);
+    if (providerId !== 'xd' || !routing || (routing.wireProtocol ?? 'openai-responses') !== 'openai-responses') return null;
+    const modelId = catalogModel.replace(/\[1m\]$/, '');
+    const models = getActiveCatalog().providers.find(provider => provider.id === 'xd')?.models.codex;
+    let model = models?.find(candidate => candidate.id === modelId);
+    if (!model) {
+      const bareId = stripCodexGatewayWirePrefix(modelId);
+      if (bareId !== modelId) model = models?.find(candidate => candidate.id === bareId);
+    }
+    const inputs = model?.modalities?.input;
+    if (inputs?.length !== 1 || inputs[0] !== 'text') return null;
+    return replaceResponsesToolResultImagesWithNotice(body);
+  };
+}
+
 function xdProviderClaimsWireModel(wireModel: string): boolean {
   if (!isXdGrokWireModel(wireModel)) return false;
   const { authoritative, models } = getXdGatewayModelAccessSnapshot();
@@ -3751,6 +3774,55 @@ function resolveCodexCustomProviderRoutingDecision(
       ?? (sessionId ? getSessionProvider(sessionId) : null);
     const authorizationModel = model === CODEX_AUTO_REVIEW_MODEL && guardianParentThreadIdFromHeaders(ctx.headers) && sessionId
       ? reviewerModelBySession.get(sessionId) ?? model : model;
+    const path = ctx.url.split('?', 1)[0];
+    if (sessionId && !guestSessionId && !guestProviderRouteForSession(sessionId)
+      && !subagentRoute && !headerValue(ctx.headers, 'x-openai-subagent') && ctx.method === 'POST'
+      && (path === '/images/generations' || path === '/images/edits')) {
+      const refusal = () => codexRouteFailure(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
+      if (wasHostedSessionModelAccessRevoked(sessionId)) return refusal();
+      if (explicitProviderId === 'openai' && hasHostedSessionModelAccess(sessionId)) {
+        const imageModel = subscriptionImageModelId(explicitProviderId);
+        const wireModel = 'gpt-image-2';
+        const access = captureHostedSessionModelAccess(sessionId);
+        const providerSignal = getSessionProviderSignal(sessionId);
+        const accountSignal = getSessionSubscriptionAccountSignal(sessionId);
+        const credentialRevision = getProviderRouteCredentialRevision(explicitProviderId);
+        const routing = getSessionRoutingDescriptor(sessionId, 'codex');
+        const current = (): boolean => {
+          if (!sourceHostAlive() || !access?.isCurrent() || providerSignal.aborted
+            || accountSignal?.aborted || getSessionSubscriptionAccountSignal(sessionId) !== accountSignal
+            || threadToSession.get(threadId) !== sessionId || getSessionProvider(sessionId) !== explicitProviderId
+            || guestProviderRouteForSession(sessionId) || readPoolExecutionRoute(sessionId)
+            || isProviderRouteMutationInProgress(explicitProviderId)
+            || getProviderRouteCredentialRevision(explicitProviderId) !== credentialRevision) return false;
+          try {
+            getSessionSubscriptionAccount(sessionId);
+            const provider = getActiveCatalog().providers.find(candidate => candidate.id === explicitProviderId);
+            return provider?.source === 'builtin' && provider.auth.method === 'oauth'
+              && provider.routing.codex?.authStrategy === 'oauth-passthrough'
+              && provider.routing.codex.upstream === routing?.upstream && !provider.routing.codex.disabled
+              && provider.imageModels?.some(candidate => candidate.id === imageModel && !candidate.disabled) === true
+              && !isProviderModelRouteDisabled(explicitProviderId, imageModel)
+              && access.allowsModel(explicitProviderId, imageModel)
+              && !providerSignal.aborted && !accountSignal?.aborted;
+          } catch { return false; }
+        };
+        if (authInjection !== 'oauth-bearer' || routing?.authStrategy !== 'oauth-passthrough'
+          || (requestModel !== wireModel && requestModel !== imageModel) || !current()) return refusal();
+        const route = resolveSessionRouteDecision(sessionId, 'codex', _readGatewayKey());
+        const guarded = (decision: RoutingDecision | null): RoutingDecision => {
+          if (!decision || !current()) return refusal();
+          if (decision.localHandler) return decision;
+          if (decision.upstreamOverride !== routing.upstream) return refusal();
+          return {
+            ...decision,
+            ...(requestModel === imageModel ? { transformRequestBody: rewriteRequestBodyModel(wireModel) } : {}),
+            dispatchGenerationValid: () => current() && (decision.dispatchGenerationValid?.() ?? true),
+          };
+        };
+        return route instanceof Promise ? route.then(guarded) : guarded(route);
+      }
+    }
     if (model && !hostedProviderOffersModel(sessionId, explicitProviderId, 'codex', authorizationModel)) {
       if (getActiveCatalog().providers.some((provider) => provider.id === explicitProviderId && provider.source === 'builtin')) {
         return codexRouteFailure(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
@@ -4014,6 +4086,7 @@ function createTransformRequestChain(
       enabled: () => true,
       strip: shortenOversizedResponsesItemIdsFromBody,
     }),
+    createXdResponsesToolImageTransform(frozenAuthInjection),
     createDeepSeekV41ReplayTransform(frozenAuthInjection),
     execFunctionAdapterTransform,
     createStrictGatewayHistoryCompatTransform(),
@@ -4911,7 +4984,7 @@ async function createCodexProxyHandle(
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
     debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
-    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, createCodexWebSearchDialectRecoveryRule()],
+    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, createResponsesCumulativeAudioRecoveryRule(), createCodexWebSearchDialectRecoveryRule()],
     logger: log,
     resolveOutboundProxy: resolveDesktopOutboundProxy,
     retryProvenWebSocketUpgrades: true,

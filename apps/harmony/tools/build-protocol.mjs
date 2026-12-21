@@ -148,6 +148,7 @@ const bundle = await build({
       export { isToolResultFailureLike } from './packages/maker-shared/src/messagePresentation.ts';
       export { tokenizeThinkingText } from './packages/maker-shared/src/thinkingText.ts';
       export { formatToolRowText, summarizeTodoCardPresentation } from './packages/maker-shared/src/messagePresentation.ts';
+      export { formatToolResultCompactionBytes, parseToolResultCompactionMarker } from './packages/maker-shared/src/toolResultCompaction.ts';
       export { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './apps/mobile/src/i18n/agentActionVerbKeys.ts';
       export { agentActionRow as englishTool } from './apps/mobile/src/i18n/locales/en/chat.json';
       export { normalizeAnnotationPoint, shouldAppendAnnotationPoint, drawAnnotationStrokes, summarizeAnnotationRegions, ANNOTATION_STROKE_COLOR } from './packages/maker-shared/src/imageAnnotation.ts';

@@ -111,6 +111,21 @@ describe('searching companion rooms', () => {
     expect(stopped).toMatchObject({ hits: [], failed: [], incomplete: true });
     expect(endless.calls).toHaveLength(10);
   });
+
+  it('keeps uploaded media attachments on search hits so partially uploaded mirrors can be matched', async () => {
+    const { api } = fakeApi(() => [roomRow('media', 1_000, {
+      content: [
+        { type: 'text', text: 'Agenda\n[附件: notes.pdf]' },
+        { type: 'media', mediaId: 'm1', caption: 'map.png' },
+      ],
+    })]);
+    const found = await searchCompanionRooms(api, [companion('a')], 'q');
+    expect(found.hits[0]).toMatchObject({
+      messageId: 'media',
+      text: 'Agenda\n[附件: notes.pdf]',
+      attachments: [{ mediaId: 'm1', name: 'map.png' }],
+    });
+  });
 });
 
 describe('reading companion room history for history tools', () => {

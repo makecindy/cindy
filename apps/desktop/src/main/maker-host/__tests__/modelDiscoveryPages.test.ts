@@ -106,6 +106,48 @@ describe('model list pagination', () => {
     expect(result).toMatchObject({ complete: true, models: [{ id: 'chat' }] });
   });
 
+  it('merges only declared OpenRouter image outputs and keeps the ordinary text quote', async () => {
+    const entry = (id: string, output: string[], prompt: string) => ({
+      id, architecture: { input_modalities: ['text', 'image'], output_modalities: output }, pricing: { prompt },
+    });
+    const read = vi.fn(async (url: string) => {
+      if (url.endsWith('=speech')) return { data: [entry('voice', ['speech'], '0')] };
+      if (url.endsWith('=image')) return { data: [entry('both', ['image'], '0')], next_cursor: 'next' };
+      return { data: [entry('pure', ['image'], '0'), entry('image-reader', ['text'], '0.000003')] };
+    });
+    const result = await collectModelDiscoveryPagesWithStatus({ data: [
+      entry('both', ['text'], '0.000002'), entry('image-reader', ['text'], '0.000003'),
+    ] }, openRouter, read);
+    expect(result.complete).toBe(true);
+    expect(read.mock.calls.map(([url]) => url)).toEqual([
+      openRouter + '?output_modalities=speech', openRouter + '?output_modalities=image',
+      openRouter + '?output_modalities=image&cursor=next',
+    ]);
+    expect(result.models?.map(model => model.id)).toEqual(['both', 'image-reader', 'voice', 'pure']);
+    expect(result.models?.[0]).toMatchObject({ discoveredCost: { input: 2 },
+      discoveredMetadata: { mode: 'image_generation', modalities: { output: ['text', 'image'] } } });
+    expect(result.models?.[1]).toMatchObject({ discoveredCost: { input: 3 }, discoveredMetadata: { modalities: { output: ['text'] } } });
+    expect(result.models?.[2]?.discoveredMetadata?.mode).toBe('audio_speech');
+    expect(result.models?.[3]?.discoveredMetadata?.mode).toBe('image_generation');
+    expect(result.models?.[3]?.discoveredCost).toBeUndefined();
+  });
+
+  it('keeps the ordinary and speech results when the image supplement fails', async () => {
+    const result = await collectModelDiscoveryPagesWithStatus({ data: ['ordinary'] },
+      'https://openrouter.ai/api/v1/models', async url => {
+        if (url.endsWith('=image')) throw new Error('offline');
+        return { data: [{ id: 'voice', architecture: { input_modalities: ['text'], output_modalities: ['speech'] } }] };
+      });
+    expect(result).toMatchObject({ complete: false, models: [{ id: 'ordinary' }, { id: 'voice' }] });
+  });
+
+  it.each(['https://openrouter.ai/api/v1/models?tenant=example', 'https://mirror.example/api/v1/models'])(
+    'keeps an explicitly scoped catalog at its configured endpoint: %s', async url => {
+      const fetch = vi.fn();
+      expect(await collectModelDiscoveryPages({ data: ['ordinary'] }, url, fetch)).toHaveLength(1);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
   it('treats a failed OpenRouter speech catalog as incomplete', async () => {
     const result = await collectModelDiscoveryPagesWithStatus({ data: ['one'] },
       'https://openrouter.ai/api/v1/models', async () => { throw new Error('offline'); });
