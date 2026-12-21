@@ -1,5 +1,11 @@
 import { admitProviderShareCommand, receivedProviderCatalogs, setReceivedShareNote } from './providerShareCommandsCore.js';
 import {
+  executeProviderShareReshareDecideCommand,
+  parseProviderShareReshareDecideCommand,
+  providerShareReshareControllerMatcher,
+  type ProviderShareReshareDecidePorts,
+} from './providerShareReshareDecideCore.js';
+import {
   executeProviderSharePureNodeCommand,
   isProviderSharePureNodeAction,
   isShareableProviderId,
@@ -122,10 +128,10 @@ import {
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
-  providerShareDirectoryRegion,
   refreshReceivedShares,
   resolveRemoteAgentTargetWhenReady,
   sendProviderShareRequest,
+  setReceivedShareCredentialConsent,
   getProviderShareRequest,
   startProviderShareGuest,
   stopProviderShareGuest,
@@ -140,7 +146,7 @@ import {
   invalidateProviderShareGuestPrefsCache,
   isProviderShareCredentialConsentSkipped,
 } from './providerShareGuestPrefs.js';
-import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
+import { parseProviderShareGuestRequestCommand } from './providerShareGuestRequestCore.js';
 import {
   applyLocalLinkRevocation,
   applyLocalMemberChange,
@@ -167,7 +173,6 @@ import {
   listProviderShareReshares,
   pruneProviderShareReshares,
   setProviderShareReshareEvents,
-  type ProviderShareResharePeer,
   type ProviderShareReshareEvents,
   type ProviderShareReshareRecord,
 } from './providerShareReshare.js';
@@ -304,17 +309,9 @@ function retryDirectForgets(): Promise<void> {
   return work;
 }
 
-function reshareControllerMatcher(record: ProviderShareResharePeer): (controller: string) => boolean {
-  return (controller) => {
-    const peer = parseProviderSharePeer(controller);
-    return peer?.role === 'guest' && peer.shareId === record.shareId && peer.memberId === record.memberId
-      && peer.deviceId === record.deviceId;
-  };
-}
-
 function abortReshares(records: readonly ProviderShareReshareRecord[]): void {
   for (const record of records) {
-    void abortProviderShareReshareRuns(reshareControllerMatcher(record), record.key).catch((error) => {
+    void abortProviderShareReshareRuns(providerShareReshareControllerMatcher(record), record.key).catch((error) => {
       log.warn('provider share reshare abort failed', { error: error instanceof Error ? error.message : String(error) });
     });
   }
@@ -327,6 +324,13 @@ function pruneReshares(match: (record: ProviderShareReshareRecord) => boolean): 
     log.warn('provider share reshare cleanup failed', { error: error instanceof Error ? error.message : String(error) });
   });
 }
+
+const reshareDecidePorts: ProviderShareReshareDecidePorts = {
+  decide: (id, decision, now, check) => decideProviderShareReshare(id, decision, now, check),
+  abort: (records) => abortReshares(records),
+  changed: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
+  now: () => Date.now(),
+};
 
 const reshareEvents: ProviderShareReshareEvents = {
   requested(records) {
@@ -730,11 +734,8 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       }
       return { action: 'set-member-note', memberId: text(value.memberId, 'memberId', 128), note: normalizeProviderShareMemberNote(value.note) };
     }
-    case 'reshare-decide': {
-      const decision = value.decision;
-      if (decision !== 'approve' && decision !== 'reject') throwIpcError('INVALID_PARAMS', 'Invalid decision');
-      return { action: 'reshare-decide', id: text(value.id, 'id', 64), decision };
-    }
+    case 'reshare-decide':
+      return parseProviderShareReshareDecideCommand(value);
     case 'retry-model-catalog': {
       const agentDeviceId = text(value.agentDeviceId, 'agentDeviceId', 128);
       if (!parseProviderShareAgentDeviceId(agentDeviceId)) throwIpcError('INVALID_PARAMS', 'Invalid shared provider');
@@ -756,15 +757,11 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
     }
     case 'preview':
     case 'send-request':
-      return { action: value.action, link: text(value.link, 'link', 4096) };
     case 'get-request':
     case 'withdraw':
-      return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
     case 'leave':
-      return { action: 'leave', memberId: text(value.memberId, 'memberId', 128) };
     case 'set-credential-consent':
-      if (typeof value.skip !== 'boolean') throwIpcError('INVALID_PARAMS', 'skip is required');
-      return { action: 'set-credential-consent', shareId: text(value.shareId, 'shareId', 128), skip: value.skip };
+      return parseProviderShareGuestRequestCommand(value);
     default:
       throwIpcError('INVALID_PARAMS', 'Unknown command');
   }
@@ -1082,12 +1079,7 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       return { ok: true };
     }
     case 'reshare-decide': {
-      const decided = await decideProviderShareReshare(command.id, command.decision, Date.now(), assertCurrent);
-      assertCurrent();
-      if (!decided) throwIpcError('NOT_FOUND', 'This request is no longer pending');
-      if (decided.previous === 'approved' && decided.record.state !== 'approved') abortReshares([decided.record]);
-      emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
-      return { ok: true };
+      return executeProviderShareReshareDecideCommand(command, reshareDecidePorts, assertCurrent);
     }
     case 'retry-model-catalog': {
       const previousSequence = providerShareReceivedChangeSequence();
@@ -1112,12 +1104,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'leave':
       await leaveProviderShare(command.memberId);
       return { ok: true };
-    case 'set-credential-consent': {
-      const share = findReceivedShare(command.shareId);
-      if (!share) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
-      await setProviderShareCredentialConsentFromIpc(command.shareId, providerShareDirectoryRegion(share), command.skip);
-      return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
-    }
+    case 'set-credential-consent':
+      return setReceivedShareCredentialConsent(command.shareId, command.skip);
   }
 }
 

@@ -43,6 +43,12 @@ import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import { createHostPluginOneshotTextPorts } from '../assembly/plugin-oneshot-text.js';
 import type { HostPluginOneshotAgent } from './pluginOneshotTextCore.js';
+import type { HostPluginEvaluation } from './pluginCindyEvaluateCore.js';
+import {
+  setPluginEventSink,
+  setPluginEventSubscriptions,
+} from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
+import { HOST_ROUTINE_EVENTS_NOT_READY } from './pluginRoutineEventsCore.js';
 import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
@@ -166,9 +172,12 @@ async function createRuntimeFixture(
     windowOpens?: boolean;
     media?: boolean;
     oneshot?: HostPluginOneshotAgent['requestUtilityText'];
+    textModels?: { fetch: typeof fetch; evaluate: HostPluginEvaluation['callEvaluate'] };
     search?: Omit<HostPluginCindySearchPorts, 'claims'>;
     pickPlatform?: HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>;
     workspace?: boolean;
+    routineEvents?: boolean;
+    onDemand?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -219,7 +228,7 @@ async function createRuntimeFixture(
     kind: 'chip',
     version: '1.0.0',
     entry: 'main.js',
-    launch: 'resident',
+    launch: opts.onDemand ? 'on-demand' : 'resident',
     card: {},
     mail: true,
     notify: true,
@@ -227,10 +236,11 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
-    ...(opts.media || opts.oneshot || opts.search
+    ...(opts.media || opts.oneshot || opts.textModels || opts.search
       ? { cindy: {
         ...(opts.media ? { media: ['deposit'] } : {}),
         ...(opts.oneshot ? { text: ['oneshot'] } : {}),
+        ...(opts.textModels ? { embed: ['text'], models: ['decisions', 'rerank'] } : {}),
         ...(opts.search ? { search: ['web'] } : {}),
       } }
       : {}),
@@ -238,6 +248,7 @@ async function createRuntimeFixture(
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
     ...(opts.pickPlatform ? { pick: true } : {}),
     ...(opts.workspace ? { workspace: true } : {}),
+    ...(opts.routineEvents ? { routineEvents: { events: [{ type: 'ticket.created', name: 'New ticket', fields: ['queue'] }] } } : {}),
     ...(opts.requiresCindyAccount ? { network: { hosts: ['example.invalid'], secrets: [{ key: 'tok', label: 'Tok', source: 'login-email', inject: { header: 'X-Email', format: '{value}' } }] } } : {}),
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>' });
   const installed = await manager.install(archive, {
@@ -305,6 +316,19 @@ async function createRuntimeFixture(
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish(channel, payload) { pushes.push({ channel, payload }); },
     ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
+    ...(opts.textModels ? { cindyTextModels: {
+      embed: {
+        config: () => ({ models: [{ id: 'text-embedding-3-small', label: 'Small', providerId: 'xd', supportsEdit: false }],
+          defaults: { standard: 'text-embedding-3-small', draft: 'text-embedding-3-small', best: 'text-embedding-3-small' } }),
+        gateway: () => ({ endpoint: 'https://gateway.fixture.invalid', credential: 'pipe-key', reportRejected() {} }),
+        isRouteDisabled: () => false,
+        fetch: opts.textModels.fetch,
+        usageRecorder: () => ({ observe: async () => {}, close() {} }),
+        modelAccess: { ready: () => true, transient: () => false },
+        inflightLimit: () => null,
+      },
+      evaluation: { callEvaluate: opts.textModels.evaluate, readEvaluationImageFile: async () => Buffer.alloc(0) },
+    } } : {}),
     ...(opts.oneshot ? { oneshotText: createHostPluginOneshotTextPorts({
       graph: () => oneshotGraph,
       modelAccess: () => null,
@@ -1975,6 +1999,39 @@ test('plugin oneshot text runs once on the Host with the saved plugin model and 
   }
 });
 
+test('plugin text vectors and decisions reach the Host services through the page pipe', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const evaluated: unknown[] = [];
+  const f = await createRuntimeFixture(t, { textModels: {
+    fetch: async (input, init) => {
+      const body = JSON.parse(String(init?.body)) as { input: string[] } & Record<string, unknown>;
+      posts.push({ url: String(input), body });
+      return new Response(JSON.stringify({ object: 'list', model: body.model, usage: { total_tokens: 3 },
+        data: body.input.map((_, index) => ({ object: 'embedding', index, embedding: [index, 1] })) }), { status: 200 });
+    },
+    evaluate: async request => { evaluated.push(request); return { ok: true, models: [] }; },
+  } });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+
+  const vectors = await page.send('send', { type: 'cindy-request', kind: 'embed_text', texts: ['a', 'b'] }) as Record<string, unknown>;
+  assert.equal(vectors.ok, true, JSON.stringify(vectors));
+  assert.deepEqual(vectors.embeddings, [[0, 1], [1, 1]]);
+  assert.deepEqual(posts.map(post => post.url), ['https://gateway.fixture.invalid/v1/embeddings']);
+
+  for (const payload of [{ kind: 'decisions', model: 'm', questions: {}, state: 'x' }, { kind: 'list_models', api: 'rerank' }]) {
+    const refused = await page.send('send', { type: 'cindy-request', ...payload }) as Record<string, unknown>;
+    assert.equal(refused.errorCode, 'PERMISSION_DENIED', 'the user has not approved model actions for this plugin');
+  }
+  assert.deepEqual(evaluated, [], 'unapproved model actions never reach the evaluation service');
+  for (const kind of ['gen_image', 'edit_video', 'query_job', 'media_request', 'search_web']) {
+    await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
+      `${kind} is not served by the text model package`);
+  }
+});
+
 function fakeSearchGateway() {
   const requests: Array<{ query: string; aborted: boolean; answer(): void }> = [];
   const receipts: unknown[] = [];
@@ -2353,4 +2410,42 @@ test('a hold during the pick dialog records nothing, and disabling the plugin ne
   assert.equal(signals[1]!.aborted, true, 'the Desktop request is cancelled when the plugin is retired');
   assert.equal((await abandoned).ok, false);
   assert.equal(isGhostPickedDir(f.id, target), false);
+});
+
+test('plugin routine events go through the page pipe to the shared event intake and stop while the profile is held', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { routineEvents: true, onDemand: true });
+  await f.runtime.reconcile();
+  assert.equal(browser.pages.length, 0, 'an on-demand plugin is not started before a routine needs it');
+  const loaded = browser.waitForPage(1);
+  setPluginEventSubscriptions(new Map([[f.id, [{ events: ['ticket.created'] }]]]));
+  t.after(() => setPluginEventSubscriptions(new Map()));
+  const page = await loaded;
+  const send = (payload: Record<string, unknown>) =>
+    page.send('send', { type: 'routine-request', ...payload }) as Promise<Record<string, unknown>>;
+  const publish = (id: string) => send({ action: 'publish', event: { id, type: 'ticket.created', occurredAt: 1, data: { queue: 'billing' } } });
+
+  assert.deepEqual(await send({ action: 'subscriptions' }), { ok: true, subscriptions: [{ events: ['ticket.created'] }] });
+  assert.deepEqual(await publish('evt-0'), { ok: false, message: HOST_ROUTINE_EVENTS_NOT_READY });
+  const seen: Array<[string, unknown]> = [];
+  const release = setPluginEventSink(async (plugin, event) => {
+    seen.push([plugin, event]);
+    return { accepted: 1, duplicate: false };
+  });
+  t.after(release);
+  assert.deepEqual(await publish('evt-1'), { ok: true, accepted: 1, duplicate: false });
+  assert.deepEqual(seen, [[f.id, { id: 'evt-1', type: 'ticket.created', occurredAt: 1, data: { queue: 'billing' } }]]);
+
+  const narrowed = [{ events: ['ticket.created'], filters: [{ field: 'queue', operator: 'equals' as const, value: 'billing' }] }];
+  setPluginEventSubscriptions(new Map([[f.id, narrowed]]));
+  await waitFor(() => browser.delivered.some(message => message.type === 'routine-subscriptions'), 'subscriptions pushed to the plugin');
+  assert.deepEqual(await send({ action: 'subscriptions' }), { ok: true, subscriptions: narrowed });
+
+  f.setHeld(true);
+  const held = await publish('evt-2');
+  assert.equal(held.ok, false);
+  assert.equal(seen.length, 1, 'a held profile takes no plugin event');
+  f.setHeld(false);
+  assert.deepEqual(await publish('evt-2'), { ok: true, accepted: 1, duplicate: false });
+  assert.equal(seen.length, 2);
 });

@@ -72,6 +72,7 @@ export async function listRecentHookSessions(
         eq(sessions.status, 'active'),
         isNull(sessions.remoteHostId),
         or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+        isNull(sessions.orcaRemoteLead),
         inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES),
         isNull(sessions.hiddenAt),
       ),

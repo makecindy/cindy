@@ -16,6 +16,7 @@ import type { VideoProviderRegistry } from '../../../desktop/src/main/cindy-prox
 import type { VideoSettlementObserver } from '../../../desktop/src/main/usage/gatewayVideoSettlementObservation.js';
 import type { GhostPipeModelResult, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { HostPluginImageCall, HostPluginImageCatalogSources, HostPluginImageOwner } from './pluginCindyImageCore.js';
+import type { HostPluginMediaRequestPorts } from './pluginCindyMediaRequestCore.js';
 
 export const HOST_CINDY_VIDEO_KINDS: ReadonlySet<string> = new Set(['gen_video', 'edit_video', 'query_job']);
 
@@ -51,6 +52,7 @@ export interface HostPluginCindyVideoPorts {
 
 export interface HostPluginCindyVideoService extends HostPluginCindyVideoPorts {
   settlement: { start(): void; stop(): void };
+  mediaRequests?: HostPluginMediaRequestPorts;
 }
 
 export function hostPluginVideoCatalog(
