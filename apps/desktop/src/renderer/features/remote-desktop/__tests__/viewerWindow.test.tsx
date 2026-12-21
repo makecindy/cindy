@@ -1613,7 +1613,22 @@ it('shows one-click multi-display window action only when host supports multiDis
   fireEvent.click(detachBtn);
   expect(lifecycle.openDisplay).toHaveBeenCalledWith('d2', undefined);
 
-  fireEvent.contextMenu(within(tablist).getByRole('tab', { name: 'Display 2' }));
+  const tab2Button = within(tablist).getByRole('tab', { name: 'Display 2' });
+  const tab2Container = tab2Button.closest('.remote-viewer-tab') as HTMLElement;
+  const captureSpy = vi.fn();
+  tab2Container.setPointerCapture = captureSpy;
+  fireEvent.pointerDown(tab2Button, { button: 0, pointerId: 7, clientX: 200, clientY: 20 });
+  expect(captureSpy).not.toHaveBeenCalled();
+  fireEvent.pointerUp(window, { button: 0, pointerId: 7, clientX: 200, clientY: 20 });
+  fireEvent.click(tab2Button);
+  expect(lifecycle.selectDisplay).toHaveBeenCalledWith('d2');
+
+  fireEvent.pointerDown(tab2Button, { button: 0, pointerId: 8, clientX: 200, clientY: 20 });
+  fireEvent.pointerMove(window, { pointerId: 8, clientX: 200, clientY: 80, screenX: 400, screenY: 160 });
+  expect(captureSpy).toHaveBeenCalledWith(8);
+  fireEvent.pointerCancel(window, { pointerId: 8 });
+
+  fireEvent.contextMenu(tab2Button);
   fireEvent.click(
     await screen.findByRole('menuitem', {
       name: i18n.t('remoteDesktop.viewer.detachToNewWindow'),

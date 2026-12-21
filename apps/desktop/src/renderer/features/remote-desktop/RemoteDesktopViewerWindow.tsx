@@ -394,10 +394,6 @@ export function RemoteDesktopViewerWindow() {
     setTabContextMenu(null);
     const targetEl = event.currentTarget;
     const pointerId = event.pointerId;
-    try {
-      targetEl.setPointerCapture?.(pointerId);
-    } catch {
-    }
     const startX = event.clientX;
     const startY = event.clientY;
     const mode: 'detach' | 'dock' = canDetachHere ? 'detach' : 'dock';
@@ -430,6 +426,10 @@ export function RemoteDesktopViewerWindow() {
           moveEvent.clientY < -8)
       ) {
         tornOff = true;
+        try {
+          targetEl.setPointerCapture?.(pointerId);
+        } catch {
+        }
       }
       if (tornOff) {
         const now = performance.now();
