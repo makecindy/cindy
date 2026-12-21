@@ -9,6 +9,7 @@ import { wireDeviceLinkSettingsObservation, type DeviceLinkSettingsObservationSe
 import { wireDevicesOrca, type DevicesOrcaServices } from './devices-orca.js';
 import { wireGroupChat, type GroupChatServices } from './group-chat.js';
 import { wireImConnections, type ImConnectionsServices } from './im-connections.js';
+import { wireImHookReads, type ImHookReadsServices } from './im-hook-reads.js';
 import { wireIm, type ImServices } from './im.js';
 import { wireLocalAgent, type LocalAgentWiringServices } from './local-agent.js';
 import { wirePluginOperations, type PluginOperationsServices } from './plugin-operations.js';
@@ -68,6 +69,7 @@ type HostWiringServices =
   & DeviceLinkSettingsObservationServices
   & DevicesOrcaServices
   & ImConnectionsServices
+  & ImHookReadsServices
   & PluginOperationsServices
   & SafeStorageServices
   & SessionHistoryOpsServices
@@ -116,6 +118,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireDeviceLinkSettingsObservation(ports),
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
+    ...wireImHookReads(ports),
     ...wireLocalAgent(ports),
     ...wirePluginOperations(ports),
     ...wirePluginTaskRecovery(ports),

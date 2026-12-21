@@ -354,6 +354,7 @@ src/assembly/hook-official-telegram-sync.test.ts	39192
 src/assembly/hook-shared-prefs-storage.test.ts	11701
 src/assembly/im-domain.test.ts	1711
 src/assembly/im-domestic-stage5.test.ts	1177
+src/assembly/im-hook-reads.test.ts	31000
 src/assembly/im-mount.test.ts	22923
 src/assembly/im-regional-close.test.ts	26407
 src/assembly/im-regional.test.ts	26440
