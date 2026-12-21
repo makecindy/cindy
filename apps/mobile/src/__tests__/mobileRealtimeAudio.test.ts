@@ -99,7 +99,7 @@ describe('mobileRealtimeAudio', () => {
   });
 
   it('uses the recorder for end cues only when the native package supports it', async () => {
-    const playDictationEndCue = vi.fn(async () => true);
+    const playDictationEndCue = vi.fn(async (): Promise<'played' | 'unowned' | 'skipped'> => 'played');
     const native: { playDictationEndCue?: typeof playDictationEndCue } = {};
     vi.mocked(requireNativeModule).mockReturnValue(native);
     const { requestNativeDictationEndCue } = await import('@/session/mobileRealtimeAudio');
@@ -111,12 +111,16 @@ describe('mobileRealtimeAudio', () => {
     expect(playDictationEndCue).toHaveBeenCalledExactlyOnceWith(wav);
     await Promise.resolve();
     expect(onDeclined).not.toHaveBeenCalled();
-    playDictationEndCue.mockResolvedValueOnce(false);
+    playDictationEndCue.mockResolvedValueOnce('unowned');
     expect(requestNativeDictationEndCue(wav, onDeclined)).toBe(true);
     await vi.waitFor(() => expect(onDeclined).toHaveBeenCalledTimes(1));
+    // A recorder that still owns the session must not be disturbed by the fallback player.
+    playDictationEndCue.mockResolvedValueOnce('skipped');
+    expect(requestNativeDictationEndCue(wav, onDeclined)).toBe(true);
     playDictationEndCue.mockRejectedValueOnce(new Error('recording session expired'));
     expect(requestNativeDictationEndCue(wav, onDeclined)).toBe(true);
-    await vi.waitFor(() => expect(onDeclined).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onDeclined).toHaveBeenCalledTimes(1);
   });
 
   it('coalesces concurrent native prewarm calls and allows a later prewarm', async () => {

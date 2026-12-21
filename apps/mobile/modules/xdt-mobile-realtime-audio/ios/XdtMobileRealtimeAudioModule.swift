@@ -159,13 +159,17 @@ public class XdtMobileRealtimeAudioModule: Module {
       }
     }
 
-    AsyncFunction("playDictationEndCue") { (wav: Data) -> Bool in
+    // "played": started on the recorder-owned session. "unowned": the recorder holds no session,
+    // so a separate player cannot disturb it. "skipped": the recorder still owns the session
+    // (capturing, mismatch, playback failure); another player could deactivate it, so stay silent.
+    AsyncFunction("playDictationEndCue") { (wav: Data) -> String in
       self.sessionStateQueue.sync {
-        guard self.ownsAudioSession, !self.ownedVoiceProcessing, !self.isCapturing,
+        guard self.ownsAudioSession else { return "unowned" }
+        guard !self.ownedVoiceProcessing, !self.isCapturing,
               self.sessionMatchesCaptureConfiguration(AVAudioSession.sharedInstance()),
-              let player = try? AVAudioPlayer(data: wav) else { return false }
+              let player = try? AVAudioPlayer(data: wav) else { return "skipped" }
         self.dictationEndPlayer = player
-        return player.play()
+        return player.play() ? "played" : "skipped"
       }
     }
 

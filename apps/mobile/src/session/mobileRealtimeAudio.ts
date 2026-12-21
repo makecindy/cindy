@@ -58,7 +58,7 @@ type NativeCaptureRouteChange = {
 type NativeRealtimeAudioModule = {
   supportsRouteDiagnostics?(): boolean;
   playDictationStartCue?(captureId: string): Promise<boolean>;
-  playDictationEndCue?(wav: Uint8Array): Promise<boolean>;
+  playDictationEndCue?(wav: Uint8Array): Promise<'played' | 'unowned' | 'skipped'>;
   start(options?: {
     sampleRate?: number;
     bufferSize?: number;
@@ -609,11 +609,12 @@ export function requestNativeDictationEndCue(wav: Uint8Array, onDeclined: () => 
   if (isE2eMockRealtimeAudioEnabled()) return false;
   const native = getNativeBinding()?.module;
   if (!native?.playDictationEndCue) return false;
-  // The native side declines (resolves false) when it does not own a matching audio session;
-  // a declined or failed cue must still be heard through the fallback player.
+  // Fall back to the separate player only when the recorder holds no audio session at all.
+  // While it still owns the session, a second player could deactivate it and break the next
+  // recording, so a skipped cue stays silent.
   void native.playDictationEndCue(wav).then(
-    (played) => { if (played !== true) onDeclined(); },
-    onDeclined,
+    (result) => { if (result === 'unowned') onDeclined(); },
+    () => undefined,
   );
   return true;
 }
