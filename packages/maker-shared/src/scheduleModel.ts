@@ -63,12 +63,20 @@ export interface SchedulePauseConfirmation {
   title: string;
 }
 
-const STATUS_RANK: Record<RemoteScheduleStatus, number> = {
+export const SCHEDULE_STATUS_RANK: Readonly<Record<RemoteScheduleStatus, number>> = {
   active: 0,
-  expired: 0,
   paused: 1,
+  expired: 2,
 };
 const LEGACY_SESSION_RUN_ID_PREFIX = 'legacy-session:';
+
+export function showsExpiredScheduleRetention(schedule: {
+  status: RemoteScheduleStatus;
+  source?: RemoteSchedule['source'] | 'bot';
+  projectConfigId?: string;
+}): boolean {
+  return schedule.status === 'expired' && (schedule.source ?? 'user') === 'user' && schedule.projectConfigId == null;
+}
 
 export function normalizeScheduleList(value: unknown): RemoteSchedule[] {
   if (!Array.isArray(value)) return [];
@@ -107,7 +115,7 @@ export function normalizeScheduleRuns(value: unknown): RemoteScheduleRun[] {
 
 export function sortSchedulesForMobile(list: readonly RemoteSchedule[]): RemoteSchedule[] {
   return [...list].sort((a, b) => {
-    const rank = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    const rank = SCHEDULE_STATUS_RANK[a.status] - SCHEDULE_STATUS_RANK[b.status];
     if (rank !== 0) return rank;
     const last = toMillis(b.lastFiredAt) - toMillis(a.lastFiredAt);
     if (last !== 0) return last;

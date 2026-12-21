@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { deleteExpiredScheduleBatch } from './expiredScheduleCleanupCore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { currentTemplateWrite, assertTemplateDelivery } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -1766,6 +1767,14 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .run();
     const changes = (result as unknown as { changes?: number }).changes;
     return typeof changes === 'number' ? changes : 0;
+  }
+
+  async pruneExpiredSchedules(cutoff: number, limit: number, excludeIds: readonly string[]): Promise<string[]> {
+    const db = this.getDb();
+    this.admitWrite();
+    const ids = await deleteExpiredScheduleBatch(db, cutoff, limit, excludeIds);
+    if (ids.length) this.bumpSidebarIndexCache();
+    return ids;
   }
 
   async pruneOldSkippedRuns(olderThanMs: number, keepPerSchedule = 50): Promise<number> {
