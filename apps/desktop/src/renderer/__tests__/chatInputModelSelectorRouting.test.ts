@@ -337,7 +337,8 @@ describe('ChatInput model source switching wiring', () => {
     );
 
     expect(selectorBlock).toContain('unifiedPanel={unifiedPanelActive}');
-    expect(selectorBlock).toContain('sessionEngineFilter={sessionEngineFilter}');
+    expect(selectorBlock).toContain('sessionEngineFilter={modelPickerSessionEngineFilter}');
+    expect(chatInputSource).toContain('...sessionEngineFilter,');
     expect(selectorBlock).toContain('!sessionId && unifiedPanelActive && onUnifiedDraftSelect');
     expect(selectorBlock).toContain('selectedFavoriteUid={effectiveSelectedFavoriteUid}');
     expect(selectorBlock).toContain('onSessionFavoriteAnchorChange={');
@@ -403,9 +404,9 @@ describe('ChatInput model source switching wiring', () => {
   });
 
   it('passes only the panel-resolved target fast into the cross-engine switch payload', () => {
-    const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
+    const start = chatInputSource.indexOf('const performCrossEngineSelect = useCallback(');
     expect(start).toBeGreaterThan(-1);
-    const block = chatInputSource.slice(start, chatInputSource.indexOf('}, [', start));
+    const block = chatInputSource.slice(start, chatInputSource.indexOf('const sessionEngineFilter = useMemo(', start));
     expect(block).toContain('performAgentSwitchRef.current(');
     expect(block).toContain('...(effort ? { effort } : {})');
     expect(block).toContain('...(fast !== undefined ? { fastMode: fast } : {})');
@@ -432,9 +433,9 @@ describe('ChatInput model source switching wiring', () => {
   });
 
   it('records the session favorite anchor from the transaction payload, only on success', () => {
-    const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
+    const start = chatInputSource.indexOf('const performCrossEngineSelect = useCallback(');
     expect(start).toBeGreaterThan(-1);
-    const block = chatInputSource.slice(start, chatInputSource.indexOf('}, [', start));
+    const block = chatInputSource.slice(start, chatInputSource.indexOf('const sessionEngineFilter = useMemo(', start));
     expect(block).toContain('favoriteUid = null,');
     expect(block).toContain('if (applied) {');
     expect(block).toContain('setSessionFavoriteAnchor(');
@@ -449,11 +450,11 @@ describe('ChatInput model source switching wiring', () => {
   });
 
   it('never uses the normalized row id as a send / memory id', () => {
-    const filterStart = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
+    const filterStart = chatInputSource.indexOf('const performCrossEngineSelect = useCallback(');
     expect(filterStart).toBeGreaterThan(-1);
     const filterBlock = chatInputSource.slice(
       filterStart,
-      chatInputSource.indexOf('}, [', filterStart),
+      chatInputSource.indexOf('const sessionEngineFilter = useMemo(', filterStart),
     );
     expect(filterBlock).toContain('performAgentSwitchRef.current(');
     expect(filterBlock).toContain('modelId,');

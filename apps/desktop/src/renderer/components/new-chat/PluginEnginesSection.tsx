@@ -88,9 +88,13 @@ export interface PluginEnginesPickerProps {
   engines: readonly PluginEngineChoice[];
   active: PluginEngineSelection | null;
   running?: PluginEngineSelection | null;
-  onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
+  onSelect(
+    selection: PluginEngineSelection,
+    options?: { onSwitchStaged?: (revision: number) => void },
+  ): void | boolean | Promise<boolean>;
   onSelectMerged?(selection: PluginEngineSelection, sourceRouteId: string): void | boolean | Promise<boolean>;
   onSelectEffort?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
+  onSelectConfigure?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
   readCatalogue?(): void;
 }
 
@@ -1513,7 +1517,9 @@ export function PluginEnginesSection({
     if (selectionInFlight.current) return false;
     selectionInFlight.current = true;
     try {
-      const handler = !dismiss && picker.onSelectEffort ? picker.onSelectEffort : picker.onSelect;
+      const handler = !dismiss
+        ? (picker.onSelectEffort ?? picker.onSelectConfigure ?? picker.onSelect)
+        : picker.onSelect;
       const selectionResult = handler(selection);
       const applied = typeof selectionResult === 'object' ? await selectionResult : selectionResult;
       if (applied !== false && dismiss && sectionRef.current) onPicked();
