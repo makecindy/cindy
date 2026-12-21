@@ -27,6 +27,7 @@ import { onDeviceLinkSettingChanged } from './settings-store.desktop.js';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import {
   executeMemberTokenLimitCommand,
+  executeOwnerTokenLimitCommand,
   parseMemberTokenLimitCommand,
   readOwnedMemberTokenLimitStatus,
 } from './providerShareMemberTokenLimitCore.js';
@@ -37,6 +38,8 @@ import {
 import {
   readMemberBudgetStatus,
   readMemberTokenLimitStatus,
+  readOwnerTokenLimitStatus,
+  supportsMemberBudget,
 } from './providerShareBudgetRuntime.js';
 import { providerFastPolicy } from '../maker-host/provider-fast-policy-store.js';
 import { notifySubscriptionFastPolicyChanged } from '../maker-host/subscription-fast-policy.js';
@@ -698,6 +701,8 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return parseProviderShareModelAccessCommand(value);
     case 'get-member-token-limit':
     case 'set-member-token-limit':
+    case 'get-owner-token-limit':
+    case 'set-owner-token-limit':
       return parseMemberTokenLimitCommand(value);
     case 'quota-account':
       if (!isShareableProviderId(value.providerId)) throwIpcError('INVALID_PARAMS', 'Invalid providerId');
@@ -916,6 +921,23 @@ const memberTokenLimitPorts = {
   },
 };
 
+const ownerTokenLimitPorts = {
+  requireRunning,
+  captureOwner: captureProviderManagementScope,
+  refreshHost: () => refreshProviderShareHost('management'),
+  preloadUsage: () => Promise.resolve(),
+  providerName: memberTokenLimitPorts.providerName,
+  readLimit: (providerId: string) => remoteModelAccess.read(providerId).ownerTokenLimit,
+  setLimit: (
+    providerId: string,
+    tokenLimit: import('../../shared/providerShareBudget.js').ProviderShareMemberTokenLimit | null,
+    assertScope: () => void,
+    assertOwner: () => void,
+  ) => remoteModelAccess.setOwnerTokenLimit(providerId, tokenLimit, assertScope, assertOwner),
+  readStatus: readOwnerTokenLimitStatus,
+  afterLimitSaved: memberTokenLimitPorts.afterLimitSaved,
+};
+
 const modelAccessPorts: ProviderShareModelAccessPorts = {
   captureOwner: () => captureProviderManagementScope(),
   member: {
@@ -959,6 +981,9 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'get-member-token-limit':
     case 'set-member-token-limit':
       return executeMemberTokenLimitCommand(command, assertCurrent, memberTokenLimitPorts);
+    case 'get-owner-token-limit':
+    case 'set-owner-token-limit':
+      return executeOwnerTokenLimitCommand(command, assertCurrent, ownerTokenLimitPorts);
     case 'get-visibility':
     case 'set-visibility':
     case 'get-credential-consent': {

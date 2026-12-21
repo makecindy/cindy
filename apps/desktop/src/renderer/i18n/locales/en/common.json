@@ -5597,6 +5597,8 @@
         "codexResetCredits": "{{count}} limit reset credits"
       },
       "localAccount": {
+        "usePi": "Use local Pi sign-in",
+        "piUnavailable": "The local Pi sign-in is no longer available. Sign in with Google to connect.",
         "useClaude": "Sign in with Claude Code",
         "unavailable": "The built-in Claude Code isn't ready yet. Try again shortly."
       },
@@ -15606,6 +15608,7 @@
       "generate": "Create buddy",
       "modelRequired": "Choose an available model above to continue.",
       "remoteDefaultModelRequired": "Set an available default buddy model on {{device}}, then try again.",
+      "remoteModelSyncRequired": "Model settings on {{device}} haven’t synced yet. Connect the desktop app and try again after it syncs.",
       "remoteCreateUnconfirmed": "Creation on {{device}} is unconfirmed. Retry to open the same buddy.",
       "modelFollowsDefault": "Follows the default buddy model.",
       "modelForThisBot": "This selection applies only to this buddy.",
@@ -29258,7 +29261,8 @@
       "markDone": "Mark as done",
       "markOpen": "Mark as open",
       "openTask": "Open session",
-      "recalled": "The sender withdrew this message."
+      "recalled": "The sender withdrew this message.",
+      "handleHere": "Handle on this computer"
     },
     "note": {
       "person": "Cindy will handle it in the session for {{name}}.",
@@ -29283,7 +29287,7 @@
       "minutes": "{{n}} min",
       "cap": "Auto limit per person",
       "capValue": "{{n}} per hour",
-      "hint": "Only this computer handles messages, and it changes only when you switch it. You can set what happens on arrival for each person."
+      "hint": "Replies return to the computer and session that sent the message."
     },
     "mode": {
       "person": "One session per person",
@@ -29329,6 +29333,7 @@
       "request": "Send request",
       "requested": "Request sent. Waiting for them to accept",
       "already": "You can already message each other",
+      "incoming": "Request received. Accept in Messages.",
       "self": "This is your own card code",
       "notFound": "No one has this card code",
       "hint": "Send this code to someone. After they send a request, accept it in Messages."

@@ -5535,6 +5535,8 @@
         "codexResetCredits": "限额重置券 {{count}} 张"
       },
       "localAccount": {
+        "usePi": "使用本机 Pi 登录",
+        "piUnavailable": "本机 Pi 的登录凭证已不可用。请使用 Google 账号登录。",
         "useClaude": "使用 Claude Code 登录",
         "unavailable": "内置的 Claude Code 尚未就绪，请稍后重试。"
       },
@@ -15534,6 +15536,7 @@
       "generate": "生成伙伴",
       "modelRequired": "请在上方选择可用模型后继续。",
       "remoteDefaultModelRequired": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+      "remoteModelSyncRequired": "「{{device}}」的模型设置尚未同步。请连接桌面客户端，同步后重试。",
       "remoteCreateUnconfirmed": "还未确认是否已在「{{device}}」创建。重试可打开同一位伙伴。",
       "modelFollowsDefault": "跟随伙伴默认模型。",
       "modelForThisBot": "此选择仅用于这位伙伴。",
@@ -29083,7 +29086,8 @@
       "markDone": "标为已处理",
       "markOpen": "标为未处理",
       "openTask": "打开任务",
-      "recalled": "这条消息已被对方撤回。"
+      "recalled": "这条消息已被对方撤回。",
+      "handleHere": "在这台电脑处理"
     },
     "note": {
       "person": "交给 Cindy 后，会放进 {{name}} 的任务里处理。",
@@ -29108,7 +29112,7 @@
       "minutes": "{{n}} 分钟",
       "cap": "每人自动处理上限",
       "capValue": "每小时 {{n}} 次",
-      "hint": "只有这台电脑会处理，要换只能手动换。每个人可以单独设置收到后怎么办。"
+      "hint": "发出的消息收到回复后，会自动回到原电脑和原任务。"
     },
     "mode": {
       "person": "每个人一条任务",
@@ -29154,6 +29158,7 @@
       "request": "申请加好友",
       "requested": "已申请，等对方同意",
       "already": "你们已经可以互相发消息",
+      "incoming": "对方已发来申请，请在消息中同意",
       "self": "这是你自己的名片码",
       "notFound": "没找到这个名片码",
       "hint": "把名片码发给对方，对方申请后你在消息里同意。"

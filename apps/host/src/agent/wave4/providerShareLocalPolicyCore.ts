@@ -119,6 +119,9 @@ export function createProviderShareLocalPolicy(sources: ProviderShareLocalPolicy
         scope.assertCurrent();
         if (isTokenLimitAction(action)) {
           const command = parseMemberTokenLimitCommand({ ...raw });
+          if (command.action === 'get-owner-token-limit' || command.action === 'set-owner-token-limit') {
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Owner token limits are unavailable on this computer');
+          }
           const member = requireMembers();
           if (command.action === 'get-member-token-limit') {
             return { result: await executeMemberTokenLimitCommand(command, () => scope.assertCurrent(), tokenLimitPorts(member)) };

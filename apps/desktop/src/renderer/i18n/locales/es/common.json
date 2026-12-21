@@ -5674,6 +5674,8 @@
         "codexResetCredits": "{{count}} créditos para restablecer el límite"
       },
       "localAccount": {
+        "usePi": "Usar la sesión local de Pi",
+        "piUnavailable": "La sesión local de Pi ya no está disponible. Inicia sesión con Google.",
         "useClaude": "Iniciar sesión con Claude Code",
         "unavailable": "El Claude Code integrado aún no está listo. Vuelve a intentarlo en breve."
       },
@@ -15745,6 +15747,7 @@
       "generate": "Crear amigo",
       "modelRequired": "Elige un modelo disponible arriba para continuar.",
       "remoteDefaultModelRequired": "Configura un modelo predeterminado disponible para los amigos en {{device}} y vuelve a intentarlo.",
+      "remoteModelSyncRequired": "La configuración de modelos de {{device}} aún no se ha sincronizado. Conecta la aplicación de escritorio y vuelve a intentarlo tras la sincronización.",
       "remoteCreateUnconfirmed": "No se ha confirmado la creación en {{device}}. Vuelve a intentarlo para abrir el mismo amigo.",
       "modelFollowsDefault": "Usa el modelo predeterminado para amigos.",
       "modelForThisBot": "Esta selección se aplica solo a este amigo.",
@@ -29606,7 +29609,8 @@
       "markDone": "Marcar como atendido",
       "markOpen": "Marcar como pendiente",
       "openTask": "Abrir tarea",
-      "recalled": "El remitente retiró este mensaje."
+      "recalled": "El remitente retiró este mensaje.",
+      "handleHere": "Atender en este ordenador"
     },
     "note": {
       "person": "Cindy lo atenderá en la tarea de {{name}}.",
@@ -29631,7 +29635,7 @@
       "minutes": "{{n}} min",
       "cap": "Límite automático por persona",
       "capValue": "{{n}} por hora",
-      "hint": "Solo este ordenador atiende los mensajes, y solo cambia si lo cambias tú. Puedes definir qué ocurre al llegar para cada persona."
+      "hint": "Las respuestas vuelven automáticamente al ordenador y a la tarea que enviaron el mensaje."
     },
     "mode": {
       "person": "Una tarea por persona",
@@ -29677,6 +29681,7 @@
       "request": "Enviar solicitud",
       "requested": "Solicitud enviada. A la espera de que acepte",
       "already": "Ya podéis enviaros mensajes",
+      "incoming": "Ha enviado una solicitud. Acéptala en Mensajes.",
       "self": "Este es tu propio código de tarjeta",
       "notFound": "Nadie tiene este código de tarjeta",
       "hint": "Envía este código a alguien. Cuando envíe la solicitud, acéptala en Mensajes."

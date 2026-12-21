@@ -5535,6 +5535,8 @@
         "codexResetCredits": "限額重設券 {{count}} 張"
       },
       "localAccount": {
+        "usePi": "使用本機 Pi 登入",
+        "piUnavailable": "本機 Pi 的登入憑證已無法使用。請使用 Google 帳號登入。",
         "useClaude": "使用 Claude Code 登入",
         "unavailable": "內建的 Claude Code 尚未就緒，請稍後重試。"
       },
@@ -15534,6 +15536,7 @@
       "generate": "產生夥伴",
       "modelRequired": "請在上方選擇可用模型後繼續。",
       "remoteDefaultModelRequired": "請先在「{{device}}」設定可用的夥伴預設模型，再試一次。",
+      "remoteModelSyncRequired": "「{{device}}」的模型設定尚未同步。請連接桌面用戶端，同步後再試。",
       "remoteCreateUnconfirmed": "尚未確認是否已在「{{device}}」建立。重試可開啟同一位夥伴。",
       "modelFollowsDefault": "跟隨夥伴預設模型。",
       "modelForThisBot": "此選擇僅用於這位夥伴。",
@@ -29080,7 +29083,8 @@
       "markDone": "標為已處理",
       "markOpen": "標為未處理",
       "openTask": "開啟任務",
-      "recalled": "這則訊息已被對方收回。"
+      "recalled": "這則訊息已被對方收回。",
+      "handleHere": "在這台電腦處理"
     },
     "note": {
       "person": "交給 Cindy 後，會放進 {{name}} 的任務裡處理。",
@@ -29105,7 +29109,7 @@
       "minutes": "{{n}} 分鐘",
       "cap": "每人自動處理上限",
       "capValue": "每小時 {{n}} 次",
-      "hint": "只有這台電腦會處理，要換只能手動換。每個人可以單獨設定收到後怎麼辦。"
+      "hint": "發出的訊息收到回覆後，會自動回到原電腦和原任務。"
     },
     "mode": {
       "person": "每個人一個任務",
@@ -29151,6 +29155,7 @@
       "request": "申請加好友",
       "requested": "已申請，等對方同意",
       "already": "你們已經可以互相傳訊息",
+      "incoming": "對方已送出申請，請在訊息中同意",
       "self": "這是你自己的名片碼",
       "notFound": "找不到這個名片碼",
       "hint": "把名片碼傳給對方，對方申請後你在訊息裡同意。"
