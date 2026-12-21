@@ -120,14 +120,17 @@ function stripInlineHtml(text: string): string {
 const speechParser = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).freeze();
 
 function stripHtmlOutsideCode(text: string): string {
-  if (!text.includes('<') || !text.includes('`')) return stripInlineHtml(text);
+  if (!text.includes('<')) return text;
+  if (!text.includes('`') && !text.includes('~~~')) return stripInlineHtml(text);
   let result = '';
   let start = 0;
-  visit(speechParser.parse(text), 'inlineCode', (node) => {
+  visit(speechParser.parse(text), ['inlineCode', 'code'], (node) => {
     const from = node.position?.start.offset;
     const to = node.position?.end.offset;
     if (from === undefined || to === undefined) return;
-    result += stripInlineHtml(text.slice(start, from)) + text.slice(from, to);
+    if (node.type === 'code' && !text.startsWith('```', from) && !text.startsWith('~~~', from)) return;
+    result += stripInlineHtml(text.slice(start, from));
+    if (node.type === 'inlineCode') result += text.slice(from, to);
     start = to;
   });
   return result + stripInlineHtml(text.slice(start));

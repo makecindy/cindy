@@ -152,7 +152,16 @@ it('uses the original block boundaries when a Markdown image or empty link disap
   expect(speechText('[see `Map<Key>`](details) ![chart](local)')).toBe('see Map<Key>');
 });
 
+it.each(['~~~', '```', '~~~~', '````'])('keeps prose between separate %s examples with incomplete HTML', fence => {
+  const example = (body: string) => [fence + 'text', body, fence].join('\n');
+  const opening = example('<!-- start');
+  const closing = example('finish -->');
+  expect(speechText([opening, 'Middle paragraph', closing].join('\n'))).toBe('Middle paragraph');
+  expect(speechText([opening, 'Use `Set<Key>` here.', closing, '<!-- private -->'].join('\n'))).toBe('Use Set<Key> here.');
+});
+
 it('reads prose and link labels without executing markup or speaking code/image URLs', () => {
+  expect(speechText('Start ```omitted``` <b>end</b>')).toBe('Start end');
   expect(
     speechText(
       '## **Hello**\n[world](https://example.test) ![image](https://image.test)\n```js\nsecretCode()\n```',
