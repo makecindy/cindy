@@ -789,6 +789,10 @@ type WritableDirRemovalLane = {
   tail: Promise<void>;
 };
 
+function isSessionReadOnly(session: Session | null): boolean {
+  return !!session && (!!session.taskMove || session.status === 'deleted' || isArchivedOrcaWorkerSession(session));
+}
+
 function sameDirectories(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((dir, index) => dir === right[index]);
 }
@@ -1274,7 +1278,7 @@ function CCAgentSessionContent({
     sessionId && sessionBase
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
-  const readOnly = readOnlyProp || !!session?.taskMove || session?.status === 'deleted' || !!session && isArchivedOrcaWorkerSession(session);
+  const readOnly = readOnlyProp || isSessionReadOnly(session);
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -4630,7 +4634,38 @@ function CCAgentSessionContent({
       if (hit.name === 'issue') {
         pendingIssueFilesRef.current = files && files.length > 0 ? files : undefined;
       }
+      const clearHandledBySender = hit.name === 'clear' && !remoteDeviceId && !isRemoteSession
+        && !window.electronAPI?.hostClientMode;
+      if (clearHandledBySender) {
+        const rejected = { handled: true, accepted: false, message };
+        const owner = { dataOwnerId, generation: dataOwnerGeneration };
+        if (!confirmedSessionId || readOnly || !isDataOwnerGenerationCurrent(owner)) return rejected;
+        let latest = sessionsStore.findById(confirmedSessionId);
+        if (!latest) {
+          let invalidated = false;
+          const unsubscribe = sessionsStore.subscribePatches((id, patch) => {
+            if (id !== confirmedSessionId) return;
+            if (patch.status === 'deleted' || patch.status === 'archived' || patch.taskMove || patch.remoteHostId) {
+              invalidated = true;
+            }
+          });
+          try {
+            latest = await sessionService.get(confirmedSessionId, { dataOwnerId, ownerGeneration: dataOwnerGeneration });
+          } catch {
+            return rejected;
+          } finally {
+            unsubscribe();
+          }
+          if (invalidated || latest?.id !== confirmedSessionId || !isDataOwnerGenerationCurrent(owner)
+            || sessionsStore.hasPendingStatusTransition(confirmedSessionId)) return rejected;
+          const refreshed = sessionsStore.findById(confirmedSessionId);
+          if (refreshed?.remoteHostId || isSessionReadOnly(refreshed)) return rejected;
+        }
+        if (getStickySessionDeviceId(confirmedSessionId) || latest.remoteHostId || isSessionReadOnly(latest)) return rejected;
+        clearSession();
+      }
       void dispatchCommand(hit, {
+        ...(clearHandledBySender ? { clearHandledBySender: true } : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(workingDir ? { workingDir } : {}),
         ...(args ? { args } : {}),
@@ -4642,6 +4677,11 @@ function CCAgentSessionContent({
     [
       preparePiRuntimeForDispatch,
       getHelpCommandsSnapshot,
+      clearSession,
+      confirmedSessionId,
+      readOnly,
+      dataOwnerId,
+      dataOwnerGeneration,
       isRemoteSession,
       agentDeviceId,
       session?.agentKind,

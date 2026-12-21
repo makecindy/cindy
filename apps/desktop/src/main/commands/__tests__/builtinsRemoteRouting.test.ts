@@ -2,12 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
   webContentsSend: vi.fn(),
+  senderSend: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: {
-    getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.webContentsSend } }],
+    getAllWindows: () => [
+      { isDestroyed: () => false, webContents: { id: 1, send: h.webContentsSend } },
+      { isDestroyed: () => false, webContents: { id: 2, send: h.senderSend } },
+    ],
   },
   webContents: { fromId: () => undefined },
 }));
@@ -45,6 +49,14 @@ function makeHarness(overrides?: {
 
 beforeEach(() => {
   h.webContentsSend.mockClear();
+  h.senderSend.mockClear();
+});
+
+it.each([true, false])('broadcasts /clear to other windows and skips only a sender that already cleared (%s)', async clearHandledBySender => {
+  const { registry } = makeHarness();
+  await registry.execute('clear', { sessionId: 'original', senderWebContentsId: 2, clearHandledBySender });
+  expect(sentPayloads()).toEqual([{ command: 'clear', sessionId: 'original' }]);
+  expect(h.senderSend).toHaveBeenCalledTimes(clearHandledBySender ? 0 : 1);
 });
 
 describe('/cindy-make composer entry', () => {

@@ -47,9 +47,10 @@ export interface DesktopCommandTriggeredPayload {
   learnRunId?: string;
 }
 
-function broadcastDesktopCommand(payload: DesktopCommandTriggeredPayload): void {
+function broadcastDesktopCommand(payload: DesktopCommandTriggeredPayload, excludeWebContentsId?: number): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
+    if (excludeWebContentsId !== undefined && win.webContents.id === excludeWebContentsId) continue;
     try {
       win.webContents.send(MAKER_PUSH.DESKTOP_COMMAND_TRIGGERED, payload);
     } catch {
@@ -235,7 +236,10 @@ export function registerBuiltinDesktopCommands(
     name: 'clear',
     description:
       'Clears the current session context in place — wipes its messages and state without creating or switching to a new session. The session stays in the sidebar.',
-    execute: (ctx) => broadcastDesktopCommand(buildPayload('clear', ctx)),
+    execute: (ctx) => broadcastDesktopCommand(
+      buildPayload('clear', ctx),
+      ctx.clearHandledBySender === true ? ctx.senderWebContentsId : undefined,
+    ),
   });
 
   registry.register({

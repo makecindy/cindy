@@ -7426,6 +7426,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       name: string,
       ctx: {
         sessionId?: string;
+        clearHandledBySender?: boolean;
         workingDir?: string;
         args?: string;
         deviceId?: string;

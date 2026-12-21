@@ -25,6 +25,7 @@ import i18n from '@/i18n';
 
 const h = vi.hoisted(() => ({
   owner: 'origin-view-owner',
+  localProviders: [] as unknown[],
   capabilities: { availableModels: [{ id: 'fixture-model', displayName: 'Fixture', contextWindow: 200000 }],
     permissionModes: [{ id: 'auto', displayName: 'Auto' }], effortLevels: [], hasFastMode: false },
   devices: [{ deviceId: 'new-home', name: 'New home', online: true, remoteControlEnabled: true, controlEnabled: true }],
@@ -38,7 +39,7 @@ vi.mock('@/hooks/useAgentCapabilities', async original => ({
   useAgentCapabilities: () => ({ capabilities: h.capabilities, loading: false, error: null }),
 }));
 vi.mock('@/hooks/useProviders', async original => ({
-  ...await original<typeof import('@/hooks/useProviders')>(), useProviders: () => ({ providers: [], loading: false }),
+  ...await original<typeof import('@/hooks/useProviders')>(), useProviders: () => ({ providers: h.localProviders, loading: false }),
 }));
 vi.mock('@/hooks/useDeviceProviders', async original => ({
   ...await original<typeof import('@/hooks/useDeviceProviders')>(),
@@ -301,6 +302,115 @@ it.each(['win32', 'darwin'])('focuses a loaded search hit with a pending session
     if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
     else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
     detail.resolve(row);
+    sessionsStore.reset();
+  }
+});
+
+it.each(['active task', 'archived worker'])('respects the original %s when Pi resolves /clear after switching tasks', async target => {
+  const original: Session = { ...session('Original'), id: 'clear-original', source: 'desktop', agentKind: 'pi' };
+  const other = { ...original, id: 'clear-other', title: 'Other' };
+  const worker = target === 'archived worker';
+  if (worker) original.orcaRole = 'worker';
+  h.localProviders.push({
+    id: 'fixture-pi', name: 'Fixture', source: 'user', connected: true, auth: { method: 'none' },
+    agents: ['pi'], routing: { pi: {} }, models: { pi: h.capabilities.availableModels },
+  });
+  const message = (id: string) => ({
+    id: id + '-message', clientId: id + '-user', sessionId: id, role: 'user', content: id, createdAt: original.createdAt,
+  });
+  installSessionViewApi({ platform: 'darwin', row: original, detail: Promise.resolve(original), message: message(original.id) });
+  const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  const { maker, localDb } = window.electronAPI;
+  const reload = Promise.withResolvers<void>();
+  const loading = vi.fn();
+  const clear = vi.fn(async (id: string) => maker.input.getProjection(id));
+  let saved = original;
+  const update = vi.fn(async (id: string, patch: Partial<Session>) => {
+    if (id === original.id) saved = { ...saved, ...patch };
+    return id === original.id ? saved : other;
+  });
+  Object.assign(localDb.sessions, {
+    list: async () => [saved, other],
+    get: async (id: string) => id === original.id ? saved : other,
+    update,
+  });
+  Object.assign(localDb.messages, { list: async (id: string) => id === original.id && saved.clearedAt ? [] : [message(id)] });
+  Object.assign(maker.input, { clearSession: clear });
+  const commands = new Set<Parameters<typeof maker.onDesktopCommandTriggered>[0]>();
+  Object.assign(maker, {
+    closeSession: async () => {},
+    listDesktopCommands: async () => ({ success: true, commands: [{ kind: 'desktop', name: 'clear', description: 'Clear' }] }),
+    listAgentCommands: async (_kind: string, options?: { forceReload?: boolean }) => {
+      if (options?.forceReload) {
+        loading();
+        await reload.promise;
+      }
+      return { success: true, commands: [], runtimeStatus: 'loaded' };
+    },
+    onDesktopCommandTriggered: (listener: Parameters<typeof maker.onDesktopCommandTriggered>[0]) => {
+      commands.add(listener);
+      return () => commands.delete(listener);
+    },
+    executeDesktopCommand: async (command: string, context: { sessionId: string; clearHandledBySender?: boolean }) => {
+      if (!context.clearHandledBySender) for (const listener of commands) listener({ command, sessionId: context.sessionId });
+      return { success: true };
+    },
+  });
+  const dispatch = vi.spyOn(maker, 'executeDesktopCommand');
+  const view = (id: string) => <ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter>
+      <CCAgentSessionView key={id} sessionIdProp={id} compact={worker} orcaMode={worker}
+        navigationMode={worker ? 'sidebar-embedded' : 'route-owner'} />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>;
+  sessionsStore.reset();
+  try {
+    await sessionsStore.ensureByFilter('active');
+    const { rerender, findByText } = render(view(original.id));
+    const user = userEvent.setup();
+    const clients = (id: string) => makerChatStore.getSnapshot(id).messages.map(row => row.clientId);
+    await waitFor(() => expect(clients(original.id)).toContain(message(original.id).clientId));
+    const editor = document.querySelector<HTMLElement>('[contenteditable="true"]')!;
+    await user.type(editor, '/clear');
+    await user.keyboard('{Enter}{Enter}');
+    await waitFor(() => expect(loading).toHaveBeenCalled());
+    rerender(view(other.id));
+    await waitFor(() => expect(clients(other.id)).toContain(message(other.id).clientId));
+    expect(clear).not.toHaveBeenCalled();
+    if (worker) {
+      expect(sessionsStore.findById(original.id)?.orcaRole).toBe('worker');
+      saved = { ...saved, status: 'archived' };
+      act(() => sessionsStore.patchLocal(original.id, { status: 'archived' }));
+      expect(sessionsStore.findById(original.id)).toBeNull();
+    }
+    await act(async () => reload.resolve());
+    if (worker) {
+      expect(clear).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(saved.clearedAt).toBeNull();
+      expect(clients(original.id)).toContain(message(original.id).clientId);
+      expect(clients(other.id)).toContain(message(other.id).clientId);
+      return;
+    }
+    await waitFor(() => expect(clear).toHaveBeenCalledExactlyOnceWith(original.id, expect.any(String)));
+    expect(update).toHaveBeenCalledWith(original.id, expect.objectContaining({ clearedAt: expect.any(String) }));
+    expect(clients(original.id)).toEqual([]);
+    expect(clients(other.id)).toContain(message(other.id).clientId);
+    makerChatStore.purgeSession(original.id);
+    rerender(view(original.id));
+    await findByText(i18n.t('settings.about.storage.dbSlimmingHistoryCleared'));
+    expect(clients(original.id)).toEqual([]);
+    expect(clear).toHaveBeenCalledTimes(1);
+  } finally {
+    reload.resolve();
+    dispatch.mockRestore();
+    cleanup();
+    h.localProviders.length = 0;
+    if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    makerChatStore.purgeSession(original.id);
+    makerChatStore.purgeSession(other.id);
     sessionsStore.reset();
   }
 });
