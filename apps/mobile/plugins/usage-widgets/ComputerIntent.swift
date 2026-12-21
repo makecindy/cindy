@@ -61,29 +61,30 @@ struct AccountQuery: EntityQuery {
 
   func entities(for identifiers: [String]) async throws -> [AccountEntity] {
     guard !identifiers.isEmpty else { return [] }
-    let sources = currentSources()
+    let snapshot = currentSnapshot()
+    let sources = snapshot.map { $0.groupedSources ?? $0.sources } ?? []
     return identifiers.map {
       let key = AccountKey(encoded: $0)
-      let found = key.locate(in: sources)
+      let found = key.locate(in: sources, accounts: snapshot?.sources ?? [])
       return AccountEntity(key: key, sourceLogo: found?.top.displayLogo,
                            subtitle: found.flatMap { $0.node.id == $0.top.id ? $0.top.pickerSubtitle : nil })
     }
   }
 
   func suggestedEntities() async throws -> [AccountEntity] {
-    currentSources().map {
+    let snapshot = currentSnapshot()
+    return (snapshot.map { $0.groupedSources ?? $0.sources } ?? []).map {
       AccountEntity(key: AccountKey(source: $0), sourceLogo: $0.displayLogo, subtitle: $0.pickerSubtitle)
     }
   }
 
-  private func currentSources() -> [WidgetSource] {
+  private func currentSnapshot() -> WidgetSnapshot? {
     #if os(iOS)
     let computer = config?.computer.id
     #else
     let computer: String? = nil
     #endif
-    guard let snapshot = WidgetState.load(computer: computer).snapshot else { return [] }
-    return snapshot.groupedSources ?? snapshot.sources
+    return WidgetState.load(computer: computer).snapshot
   }
 }
 

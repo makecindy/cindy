@@ -57,8 +57,8 @@ class WidgetSource(json: JSONObject) {
   val pickerSubtitle: String?
     get() = children.map { it.name }.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: countLabel
 
-  fun firstNode(matches: (WidgetSource) -> Boolean): WidgetSource? =
-    if (matches(this)) this else children.firstNotNullOfOrNull { it.firstNode(matches) }
+  fun nodes(matches: (WidgetSource) -> Boolean): List<WidgetSource> =
+    (if (matches(this)) listOf(this) else emptyList()) + children.flatMap { it.nodes(matches) }
 
   fun hiddenBy(ids: Set<String>): Boolean = id in ids || (children.isNotEmpty() && children.all { it.hiddenBy(ids) })
 }
@@ -153,26 +153,28 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
       return AccountKey(parts[0], parts.getOrNull(1)?.ifEmpty { null }, if (parts.size > 2) parts.drop(2).joinToString(SEPARATOR) else "")
     }
 
-    private fun locate(key: AccountKey, sources: List<WidgetSource>): Pair<WidgetSource, WidgetSource>? {
+    private fun matches(key: AccountKey, sources: List<WidgetSource>, accounts: List<WidgetSource>): List<Pair<WidgetSource, WidgetSource>> {
+      val knownAccount = accounts.any { it.id == key.id }
       val passes = listOf<(WidgetSource) -> Boolean>(
-        { it.id == key.id || it.sourceId == key.id },
+        { it.id == key.id || (knownAccount && it.sourceId == key.id) },
         { it.children.isEmpty() && it.logo == key.logo && it.name == key.name },
         { it.logo == key.logo && it.name == key.name },
       )
       for (pass in passes) {
-        for (top in sources) top.firstNode(pass)?.let { return top to it }
+        val found = sources.flatMap { top -> top.nodes(pass).map { top to it } }
+        if (found.isNotEmpty()) return found
       }
-      return null
+      return emptyList()
     }
 
-    fun matching(keys: List<String>, sources: List<WidgetSource>): List<WidgetSource> =
-      keys.mapNotNull { locate(decode(it), sources)?.first }.distinctBy { it.id }
+    fun matching(keys: List<String>, sources: List<WidgetSource>, accounts: List<WidgetSource>): List<WidgetSource> =
+      keys.mapNotNull { matches(decode(it), sources, accounts).firstOrNull()?.first }.distinctBy { it.id }
 
-    fun covers(encoded: String, source: WidgetSource, sources: List<WidgetSource>): Boolean =
-      locate(decode(encoded), sources)?.first?.id == source.id
+    fun covers(encoded: String, source: WidgetSource, sources: List<WidgetSource>, accounts: List<WidgetSource>): Boolean =
+      matches(decode(encoded), sources, accounts).firstOrNull()?.first?.id == source.id
 
-    fun hidden(keys: List<String>, sources: List<WidgetSource>): Set<String> {
-      val ids = keys.mapNotNull { locate(decode(it), sources)?.second?.id }.toSet()
+    fun hidden(keys: List<String>, sources: List<WidgetSource>, accounts: List<WidgetSource>): Set<String> {
+      val ids = keys.flatMap { key -> matches(decode(key), sources, accounts).map { it.second.id } }.toSet()
       return sources.filter { it.hiddenBy(ids) }.map { it.id }.toSet()
     }
   }
@@ -191,8 +193,8 @@ sealed class WidgetState {
     val overviewState = if (overview.isEmpty()) null else Snapshot(receivedAtMs, deviceName, snapshot.withSources(overview)) to 0
     if (pinned.isEmpty() && hidden.isEmpty()) return overviewState
     val sources = snapshot.groupedSources() ?: snapshot.sources
-    val hiddenIds = AccountKey.hidden(hidden, sources)
-    val first = AccountKey.matching(pinned, sources).filter { it.id !in hiddenIds }
+    val hiddenIds = AccountKey.hidden(hidden, sources, snapshot.sources)
+    val first = AccountKey.matching(pinned, sources, snapshot.sources).filter { it.id !in hiddenIds }
     val firstIds = first.map { it.id }.toSet()
     val shown = first + sources.filter { it.id !in hiddenIds && it.id !in firstIds }
     if ((first.isEmpty() && hiddenIds.isEmpty()) || shown.isEmpty()) return overviewState

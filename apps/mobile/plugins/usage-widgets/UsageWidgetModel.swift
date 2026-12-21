@@ -52,12 +52,8 @@ struct WidgetSource: Decodable, Identifiable {
 }
 
 extension WidgetSource {
-  func firstNode(where matches: (WidgetSource) -> Bool) -> WidgetSource? {
-    if matches(self) { return self }
-    for child in children ?? [] {
-      if let found = child.firstNode(where: matches) { return found }
-    }
-    return nil
+  func nodes(where matches: (WidgetSource) -> Bool) -> [WidgetSource] {
+    (matches(self) ? [self] : []) + (children ?? []).flatMap { $0.nodes(where: matches) }
   }
 
   func pruned(hiding hidden: Set<String>) -> WidgetSource? {
@@ -214,8 +210,9 @@ enum WidgetState: Decodable {
     let overview = snapshot.overviewSources
     let pinnedKeys = (pinned ?? []).map(AccountKey.init(encoded:))
     let hiddenKeys = (hidden ?? []).map(AccountKey.init(encoded:))
-    let sources = pinnedKeys.isEmpty && hiddenKeys.isEmpty ? [] : snapshot.groupedSources ?? snapshot.sources
-    var hiddenIDs = Set(hiddenKeys.compactMap { $0.locate(in: sources)?.node.id })
+    let accounts = snapshot.sources
+    let sources = pinnedKeys.isEmpty && hiddenKeys.isEmpty ? [] : snapshot.groupedSources ?? accounts
+    var hiddenIDs = Set(hiddenKeys.flatMap { $0.matches(in: sources, accounts: accounts).map(\.node.id) })
     var shown = sources.compactMap { $0.pruned(hiding: hiddenIDs) }
     if shown.isEmpty {
       hiddenIDs = []
@@ -223,7 +220,7 @@ enum WidgetState: Decodable {
     }
     var pinnedIDs: [String] = []
     for key in pinnedKeys {
-      if let top = key.locate(in: sources)?.top, !pinnedIDs.contains(top.id) { pinnedIDs.append(top.id) }
+      if let top = key.locate(in: sources, accounts: accounts)?.top, !pinnedIDs.contains(top.id) { pinnedIDs.append(top.id) }
     }
     let first = pinnedIDs.compactMap { id in shown.first(where: { $0.id == id }) }
     guard !first.isEmpty || !hiddenIDs.isEmpty else {
@@ -272,22 +269,26 @@ struct AccountKey {
 
   var encoded: String { [id, logo ?? "", name].joined(separator: String(Self.separator)) }
 
-  func locate(in sources: [WidgetSource]) -> (top: WidgetSource, node: WidgetSource)? {
+  func locate(in sources: [WidgetSource], accounts: [WidgetSource]) -> (top: WidgetSource, node: WidgetSource)? {
+    matches(in: sources, accounts: accounts).first
+  }
+
+  func matches(in sources: [WidgetSource], accounts: [WidgetSource]) -> [(top: WidgetSource, node: WidgetSource)] {
+    let knownAccount = accounts.contains(where: identifies)
     let passes: [(WidgetSource) -> Bool] = [
-      identifies,
+      { identifies($0) || (knownAccount && $0.sourceId == id) },
       { ($0.children ?? []).isEmpty && resembles($0) },
       resembles,
     ]
     for pass in passes {
-      for top in sources {
-        if let node = top.firstNode(where: pass) { return (top, node) }
-      }
+      let found = sources.flatMap { top in top.nodes(where: pass).map { (top: top, node: $0) } }
+      if !found.isEmpty { return found }
     }
-    return nil
+    return []
   }
 
   private func identifies(_ source: WidgetSource) -> Bool {
-    (source.id == id && (id.hasPrefix("share:") || resembles(source))) || source.sourceId == id
+    source.id == id && (id.hasPrefix("share:") || resembles(source))
   }
 
   private func resembles(_ source: WidgetSource) -> Bool {

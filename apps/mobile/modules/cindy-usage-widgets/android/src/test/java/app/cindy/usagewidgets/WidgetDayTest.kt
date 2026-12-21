@@ -56,8 +56,9 @@ class WidgetDayTest {
     assertEquals(listOf("a:k", "a:g"), shown(hidden = listOf(key("a", "codex", "alice"), key("b", "codex", "bob"))))
     assertEquals(listOf("p:codex", "a:k", "a:g"), shown(pinned = listOf(key("gone", "codex", "old"))))
     val picker = state.snapshotOrNull!!.pickerSources()
-    assertEquals(true, AccountKey.covers(key("b", "codex", "bob"), group, picker))
-    assertEquals(false, AccountKey.covers(key("k", "claude", "kim"), group, picker))
+    val accounts = state.snapshotOrNull!!.sources
+    assertEquals(true, AccountKey.covers(key("b", "codex", "bob"), group, picker, accounts))
+    assertEquals(false, AccountKey.covers(key("k", "claude", "kim"), group, picker, accounts))
 
     val legacy = WidgetState.parse(JSONObject("""{"kind":"snapshot","receivedAtMs":1,
       "snapshot":{"usage":{},"sources":[${flat.joinToString(",")}]}}"""))
@@ -85,6 +86,10 @@ class WidgetDayTest {
     assertEquals(listOf("r:smart", "m:g"), nested.shown(pinned = listOf(key("b", "codex", "bob"))))
     assertEquals(listOf("m:g", "r:smart"), nested.shown(hidden = listOf(key("a", "codex", "alice"))))
     assertEquals(listOf("m:g"), nested.shown(hidden = listOf(key("a", "codex", "alice"), key("b", "codex", "bob"))))
+
+    fun branch(model: String) = source("r:daily/$model", "OpenAI", "codex", ""","children":[${source("r:daily/$model/a", "alice", "codex", ""","sourceId":"a"""")}]""")
+    val repeated = state(flat, listOf(source("r:daily", "Daily", "route", ""","children":[${branch("spark")},${branch("astra")}]"""), member("g", "Grok", "grok")))
+    assertEquals(listOf("m:g"), repeated.shown(hidden = listOf(key("a", "codex", "alice"))))
 
     val sameName = state(
       listOf(source("c", "ChatGPT", "codex"), source("b", "bob", "codex"), source("g", "Grok", "grok")),

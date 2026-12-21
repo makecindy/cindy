@@ -166,16 +166,17 @@ class ComputerConfigActivity : Activity() {
       return box
     }
 
-    private fun sources(): List<WidgetSource> =
-      WidgetStore.loadState(ui, computer).snapshotOrNull?.pickerSources() ?: emptyList()
+    private fun snapshot(): WidgetSnapshot? = WidgetStore.loadState(ui, computer).snapshotOrNull
 
     private fun renderAccounts() {
       accountsBox.removeAllViews()
-      val sources = sources()
+      val snapshot = snapshot()
+      val sources = snapshot?.pickerSources() ?: emptyList()
+      val accounts = snapshot?.sources ?: emptyList()
       accountsBox.addView(header(text("configPinned")))
       pinned.forEachIndexed { index, encoded ->
         val key = AccountKey.decode(encoded)
-        val logo = AccountKey.matching(listOf(encoded), sources).firstOrNull()?.displayLogo
+        val logo = AccountKey.matching(listOf(encoded), sources, accounts).firstOrNull()?.displayLogo
           ?: widgetDisplayLogo(key.id, key.name, key.logo)
         accountsBox.addView(row(logo, key.name) {
           addView(glyphButton("↑", text("configMoveUp"), index > 0) { move(index, -1) })
@@ -186,7 +187,7 @@ class ComputerConfigActivity : Activity() {
           })
         })
       }
-      val pinnedIds = AccountKey.matching(pinned, sources).map { it.id }.toSet()
+      val pinnedIds = AccountKey.matching(pinned, sources, accounts).map { it.id }.toSet()
       val addable = sources.filter { it.id !in pinnedIds }
       if (pinned.size < MAX_PINNED && addable.isNotEmpty()) {
         accountsBox.addView(TextView(ui).apply {
@@ -203,7 +204,7 @@ class ComputerConfigActivity : Activity() {
 
       accountsBox.addView(header(text("configHidden")))
       if (sources.isEmpty()) accountsBox.addView(hint(text("noSources")))
-      val hiddenIds = AccountKey.hidden(hidden, sources)
+      val hiddenIds = AccountKey.hidden(hidden, sources, accounts)
       for (source in sources) {
         val switch = Switch(ui).apply {
           isChecked = source.id in hiddenIds
@@ -214,7 +215,7 @@ class ComputerConfigActivity : Activity() {
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(withAlpha(pal.plenty, 0.35f), pal.ink4),
           )
           setOnCheckedChangeListener { _, checked ->
-            hidden.removeAll { AccountKey.covers(it, source, sources) }
+            hidden.removeAll { AccountKey.covers(it, source, sources, accounts) }
             if (checked) hidden.add(AccountKey(source).encoded)
           }
         }
