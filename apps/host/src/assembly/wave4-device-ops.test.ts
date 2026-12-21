@@ -1,3 +1,6 @@
+import { AppShortcutStore, APP_SHORTCUTS_FILE_NAME } from '../../../desktop/src/main/app-shortcuts/AppShortcutStore.js';
+import { BrowserBackendController } from '../../../desktop/src/main/mcp-integrations/browser-backend/controller.js';
+import { createBrowserBackendSettingsStore } from '../../../desktop/src/main/browser-backend-settings-store.js';
 import { fork } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import assert from 'node:assert/strict';
@@ -33,7 +36,9 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
-import { batchTwoSources } from './wiring/services.js';
+import { readProfileSettings } from '../profile-settings.mjs';
+import { createLspSettingsOwner } from '../../../desktop/src/main/maker-host/lspSettingsOwnerCore.js';
+import { createSessionControlAdmission, batchTwoSources } from './wiring/services.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -1850,7 +1855,7 @@ test('setup a refusal while fetching an allowed Skill does not reuse the old app
 });
 
 
-async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-window' | 'v4-host' | 'wrong-root' | 'one-key' = 'host',
+async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-window' | 'v4-window' | 'v4-host' | 'v5-host' | 'wrong-root' | 'one-key' = 'host',
   options: { liveOwner?: boolean; market?: true } = {}) {
   const skillsRoot = path.join(os.homedir(), '.agents', 'skills');
   await fs.rm(path.join(skillsRoot, 'notes'), { recursive: true, force: true });
@@ -1865,7 +1870,8 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
     onConfirm: async () => {}, confirmAnswer: true, dropReply: false, onAnswer: async (_action: string) => {},
     onPack: async (_name: string) => {}, onInstalled: (_count: number) => {}, onDesktop: (_count: number) => {},
     beforeContinue: async () => {}, continued: 0, prepared: 0, fetched: [] as string[], downloads: 0,
-    beforeDownload: async () => {}, desktopInstalls: 0, desktopSettings: 0, sshKeys: 0, sshHosts: [] as string[],
+    endSession: () => {}, beforeDownload: async () => {}, desktopInstalls: 0, desktopSettings: 0,
+    sshKeys: 0, sshHosts: [] as string[],
     staleView: undefined as (() => Record<string, unknown>) | undefined,
     checklistDone: (_item: import('../../../desktop/src/shared/setupMigration.js').SetupMigrationChecklistItem): boolean | null => null };
   const listCustomizations = async () => {
@@ -1900,6 +1906,10 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       Object.assign(services, { account: { realm: 'global', authenticated: true }, accountUser: { id: 'synthetic-a' },
         agentGraph: { maker: { listCustomizations }, ensureSharedGlobalSkills: async () => { effects.prepared++; } },
         currentGateway: () => null });
+      const admission = createSessionControlAdmission((services as unknown as SharedWiringServices).admission, getActiveDataOwnerPushStamp, () => () => {});
+      effects.endSession = () => admission?.dispose();
+      t.after(effects.endSession);
+      Object.assign(services, { sessionControlAdmission: admission, hostLog: { info() {}, warn() {} } });
       services.hostMemorySettings = { profileDir: services.profileDir, getRuntime: () => null,
         readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
         profileHoldGeneration: () => 0, assertWritable() {} };
@@ -1915,12 +1925,12 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
         try { return await production(ports, source); } finally { stopped.resolve(); }
       };
       if (mode === 'absent') second.setupExecution = undefined;
-      if (mode === 'old-window') second.setupExecution = (ports, source) => production({ ...ports,
-        window: op => ports.window(op.action === 'handoff' ? { ...op, version: 1 } : op) }, source);
-      if (mode === 'v4-host') second.setupExecution = (ports, source) => production({ ...ports, async window(op) {
+      if (mode === 'old-window' || mode === 'v4-window') second.setupExecution = (ports, source) =>
+        production({ ...ports, window: op => ports.window(op.action === 'handoff' ? { ...op, version: mode === 'v4-window' ? 4 : 1 } : op) }, source);
+      if (mode === 'v4-host' || mode === 'v5-host') second.setupExecution = (ports, source) => production({ ...ports, async window(op) {
         if (op.action !== 'capabilities') return ports.window(op);
-        const reply = await ports.window({ action: 'capabilities' });
-        if (![1, 2, 3, 4].includes(reply?.setupHostExecution as number)) {
+        const reply = await ports.window(mode === 'v5-host' ? { action: 'capabilities', maxVersion: 5 } : { action: 'capabilities' });
+        if (!(mode === 'v5-host' ? [1, 2, 3, 4, 5] : [1, 2, 3, 4]).includes(reply?.setupHostExecution as number)) {
           throw Object.assign(new Error('Original window cannot hand migration to this service'), { code: 'PRECONDITION_FAILED' });
         }
         return reply;
@@ -2004,6 +2014,7 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
       return portable.applyPatch(...args);
     },
   });
+  const shortcuts = new AppShortcutStore({ getFilePath: () => path.join(f.profile, APP_SHORTCUTS_FILE_NAME), platform: 'darwin' });
   const providerOrder = counted(providerOrderPortableSettings);
   const quiet = { info() {}, warn() {} };
   const auxiliaryPreview = portableOverrideSettings(createOverrideSettingsFile({
@@ -2026,6 +2037,8 @@ async function hostExecution(t: TestContext, mode: 'host' | 'absent' | 'old-wind
         { id: 'collaboration', settings: counted(createCollaborationPortableSettings(f.profile, quiet)) },
         { id: 'silentStopAutoResume', settings: counted(portableOverrideSettings(createSilentStopAutoResumeSettingsFile(() => f.profile, quiet))) },
         { id: 'auxiliaryModels', settings: counted(auxiliaryPreview) },
+        ...['appearance', 'lspMode', 'browserBackend'].map(id => ({ id, settings: counted({ readCustomized: () => ({}), applyPatch: unused }) })),
+        { id: 'appShortcuts', samePlatformOnly: true, settings: counted(shortcuts.portableSettings()) },
         { id: 'providerOrder', settings: providerOrder },
         { id: 'silentEncryptedRetry', settings: counted(retry.silentEncryptedRetryPortableSettings) }],
       readState: () => store.readStrict(), writeState: unused,
@@ -3209,3 +3222,361 @@ test('attached viewer compensates a start that crossed a hold without delivering
   assert.equal(f.session.viewerCalls, 2);
   assert.deepEqual(f.session.viewerRequests[1], { op: 'stop', lease: 'held-lease', lockScreen: true });
 });
+
+const profileGroups = [
+  { id: 'appearance', values: { density: 1.12, motion: 0.5, wallpaperId: 'custom', customWallpaperUrl: 'local-only' } },
+  { id: 'lspMode', values: { enabled: true } },
+];
+
+async function applyProfileGroups(f: Awaited<ReturnType<typeof hostExecution>>, groups: ReturnType<typeof snapshot>['settings'] = profileGroups) {
+  f.session.value = snapshot({ settings: groups, transfer: 2 });
+  const plan = await f.a.plan();
+  const keys = groups.map(group => 'settings:' + group.id);
+  assert.deepEqual(plan.settings.map(item => item.key), keys);
+  return f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+}
+
+test('setup profile writers publish appearance and LSP on Host and preserve local choices on readback', async t => {
+  const f = await hostExecution(t);
+  const appearance = path.join(f.profile, 'appearance-settings.json');
+  await fs.writeFile(appearance, '{"motion":1.5}');
+  const events: string[] = [];
+  f.after(f.services.eventHub.subscribe((event: { type: string; domain?: string }) => {
+    if (event.type === 'appearance_changed' || event.domain === 'appearance') events.push(event.type);
+  }));
+  const result = await applyProfileGroups(f);
+  assert.deepEqual(result.results, profileGroups.map(group => ({ key: 'settings:' + group.id, outcome: 'done' })));
+  assert.deepEqual(await read(appearance), { density: 1.12, motion: 1.5 });
+  const saved = readProfileSettings({ dataDir: f.profile, ownerId: f.owner.dataOwnerId }).appearance;
+  assert.deepEqual([saved.density, saved.motion], [1.12, 1.5]);
+  assert.deepEqual(events, ['appearance_changed', 'settings_changed']);
+  const lsp = createLspSettingsOwner(() => f.profile, { info() {}, warn() {} }, 'host');
+  assert.deepEqual(lsp.readLspModeSettings(), { enabled: true });
+  assert.equal(f.effects.desktopSettings, 0);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  const again = await applyProfileGroups(f);
+  assert.deepEqual(again.results.map(item => item.outcome), ['skipped', 'skipped']);
+  assert.equal((await read(appearance)).density, 1.12);
+  assert.equal((await read(path.join(f.profile, 'lsp-mode-settings.json'))).enabled, true);
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers never fall back to Desktop on a version 4 handoff', async t => {
+  const f = await hostExecution(t, 'v4-window');
+  const result = await applyProfileGroups(f);
+  assert.deepEqual(result.results, profileGroups.map(group => ({ key: 'settings:' + group.id, outcome: 'skipped' })));
+  assert.equal(f.effects.desktopSettings, 0);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
+});
+
+test('setup profile writers report both unreadable settings without overwriting them', async t => {
+  const f = await hostExecution(t);
+  const files = ['appearance-settings.json', 'lsp-mode-settings.json'].map(name => path.join(f.profile, name));
+  for (const file of files) await fs.writeFile(file, '{');
+  const result = await applyProfileGroups(f);
+  assert.deepEqual(result.results.map(item => [item.key, item.outcome]), [['settings:appearance', 'failed'], ['settings:lspMode', 'failed']]);
+  for (const file of files) assert.equal(await fs.readFile(file, 'utf8'), '{');
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+for (const [id, name] of [['appearance', 'appearance-settings.json'], ['lspMode', 'lsp-mode-settings.json']]) {
+  test(`setup profile writers refuse ${id} if held at the locked window check`, async t => {
+    const f = await hostExecution(t);
+    const file = path.join(f.profile, name);
+    f.effects.onAnswer = async action => {
+      if (action === 'check' && sync.existsSync(file + '.lock')) f.hold();
+    };
+    await assert.rejects(applyProfileGroups(f, profileGroups.filter(group => group.id === id)));
+    await f.stopped();
+    assert.equal(f.state.held, true);
+    assert.equal(sync.existsSync(file), false);
+    assert.equal(f.writer().writer, 'host');
+    assert.equal(f.effects.desktopSettings, 0);
+  });
+}
+
+test('setup profile writers require exclusive LSP admission and continue unrelated settings', async t => {
+  const f = await hostExecution(t);
+  f.effects.endSession();
+  const result = await applyProfileGroups(f, [...profileGroups].reverse());
+  assert.deepEqual(result.results, [
+    { key: 'settings:lspMode', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+    { key: 'settings:appearance', outcome: 'done' },
+  ]);
+  assert.equal(sync.existsSync(path.join(f.profile, 'lsp-mode-settings.json')), false);
+  assert.equal((await read(path.join(f.profile, 'appearance-settings.json'))).density, 1.12);
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers return the role after a held receipt without replaying either write', async t => {
+  const f = await hostExecution(t);
+  f.effects.onAnswer = async action => {
+    if (action === 'finished') {
+      f.effects.onAnswer = async () => {};
+      f.hold();
+    }
+  };
+  await assert.rejects(applyProfileGroups(f));
+  await f.stopped();
+  assert.equal(f.writer().writer, 'host');
+  const files = ['appearance-settings.json', 'lsp-mode-settings.json'].map(name => path.join(f.profile, name));
+  const identity = () => files.map(file => sync.statSync(file, { bigint: true })).map(stat => [stat.ino, stat.mtimeNs]);
+  const saved = identity();
+  f.state.held = false;
+  f.restart();
+  const fresh = await f.window(3);
+  const plan = await fresh.plan();
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  const result = await fresh.apply({ planId: plan.planId, keys: plan.settings.map(item => item.key), approvedPluginKeys: [] });
+  assert.deepEqual(result.results.map(item => item.outcome), ['skipped', 'skipped']);
+  assert.deepEqual(identity(), saved);
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers skip a stale preview when Host already has local choices', async t => {
+  const f = await hostExecution(t);
+  const appearance = path.join(f.profile, 'appearance-settings.json');
+  const lsp = path.join(f.profile, 'lsp-mode-settings.json');
+  await fs.writeFile(appearance, '{"density":1.2,"motion":0}');
+  await fs.writeFile(lsp, '{"enabled":false}');
+  const result = await applyProfileGroups(f);
+  assert.deepEqual(result.results, profileGroups.map(group => ({ key: 'settings:' + group.id, outcome: 'skipped' })));
+  assert.deepEqual(await read(appearance), { density: 1.2, motion: 0 });
+  assert.deepEqual(await read(lsp), { enabled: false });
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers retain explicit default overrides and reject changes to a recorded target', async t => {
+  const f = await hostExecution(t);
+  const settings = [{ id: 'appearance', values: { density: 1 } }, { id: 'lspMode', values: { enabled: false } }];
+  const initial = await applyProfileGroups(f, settings);
+  assert.deepEqual(initial.results.map(item => item.outcome), ['done', 'done']);
+  const changed = await applyProfileGroups(f, [
+    { id: 'appearance', values: { density: 1.2 } }, { id: 'lspMode', values: { enabled: true } },
+  ]);
+  assert.deepEqual(changed.results, profileGroups.map(group => ({
+    key: 'settings:' + group.id, outcome: 'failed', code: 'PRECONDITION_FAILED',
+  })));
+  assert.deepEqual(await read(path.join(f.profile, 'appearance-settings.json')), { density: 1 });
+  assert.deepEqual(await read(path.join(f.profile, 'lsp-mode-settings.json')), { enabled: false });
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers keep a local custom wallpaper chosen after preview while applying density', async t => {
+  const f = await hostExecution(t);
+  const appearance = path.join(f.profile, 'appearance-settings.json');
+  const media = path.join(f.profile, 'custom-wallpaper.json');
+  const url = 'cindy-media://client-wallpaper/' + 'a'.repeat(64) + '.webp';
+  const wallpaper = JSON.stringify({ url });
+  let changed = false;
+  f.effects.onAnswer = async action => {
+    if (action !== 'check' || changed) return;
+    changed = true;
+    await fs.writeFile(media, wallpaper);
+    await fs.writeFile(appearance, '{"wallpaperId":"custom"}');
+  };
+  const answer = await applyProfileGroups(f, [{ id: 'appearance', values: { density: 1.1, wallpaperId: 'dune-dawn' } }]);
+  assert.equal(changed, true);
+  assert.deepEqual(answer.results, [{ key: 'settings:appearance', outcome: 'done' }]);
+  assert.deepEqual(await read(appearance), { wallpaperId: 'custom', density: 1.1 });
+  assert.equal(await fs.readFile(media, 'utf8'), wallpaper);
+  const saved = readProfileSettings({ dataDir: f.profile, ownerId: f.owner.dataOwnerId }).appearance;
+  assert.deepEqual([saved.wallpaperId, saved.customWallpaperUrl], ['custom', url]);
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+const browserGroup = [{ id: 'browserBackend', values: { kind: 'rsb-webview', useRealProfile: true } }];
+
+async function browserFixture(t: TestContext) {
+  const f = await hostExecution(t);
+  const settings = createBrowserBackendSettingsStore(() => f.profile);
+  const file = path.join(f.profile, 'browser-backend-settings.json');
+  const backend = (kind: 'external' | 'rsb-webview') => ({ kind, async call(): Promise<never> { throw Error('unexpected call'); }, async dispose() {} });
+  const controller = new BrowserBackendController({
+    initialKind: 'external', externalBackend: backend('external'), createRsbBackend: () => backend('rsb-webview'),
+    logger: { info() {}, warn() {} },
+  });
+  Object.assign(f.services, { setupBrowser: {
+    getHostBrowserBackendStore: settings.getHostBrowserBackendStore,
+    commitHostBrowserBackendKind: controller.setKind.bind(controller),
+    getActiveBrowserBackendKind: () => controller.kind,
+  } });
+  return { ...f, browserSettings: settings, browserFile: file, controller };
+}
+
+test('setup profile writers switch the live browser only after Host saves kind without transferring profile consent', async t => {
+  const f = await browserFixture(t);
+  assert.equal(f.browserSettings.readBrowserBackendSettings().kind, 'external');
+  const result = await applyProfileGroups(f, browserGroup);
+  assert.deepEqual(result.results, [{ key: 'settings:browserBackend', outcome: 'done' }]);
+  assert.equal(f.controller.kind, 'rsb-webview');
+  assert.deepEqual(await read(f.browserFile), { kind: 'rsb-webview' });
+  assert.deepEqual(f.browserSettings.readBrowserBackendSettings(), { kind: 'rsb-webview', useRealProfile: false });
+  assert.equal(f.writer().writer, 'desktop');
+  assert.deepEqual((await applyProfileGroups(f, browserGroup)).results.map(item => item.outcome), ['skipped']);
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers refuse unreadable browser settings and reject an unconfirmed result after repair', async t => {
+  const f = await browserFixture(t);
+  await fs.writeFile(f.browserFile, '{');
+  assert.equal((await applyProfileGroups(f, browserGroup)).results[0].outcome, 'failed');
+  assert.equal(await fs.readFile(f.browserFile, 'utf8'), '{');
+  await fs.writeFile(f.browserFile, '{"kind":"external","useRealProfile":true}');
+  assert.deepEqual((await applyProfileGroups(f, browserGroup)).results, [
+    { key: 'settings:browserBackend', outcome: 'failed', code: 'PRECONDITION_FAILED' },
+  ]);
+  assert.deepEqual(await read(f.browserFile), { kind: 'external', useRealProfile: true });
+  assert.equal(f.controller.kind, 'external');
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers preserve an explicit browser default and existing local consent', async t => {
+  const f = await browserFixture(t);
+  await fs.writeFile(f.browserFile, '{"kind":"external","useRealProfile":true}');
+  assert.equal((await applyProfileGroups(f, browserGroup)).results[0].outcome, 'skipped');
+  assert.deepEqual(await read(f.browserFile), { kind: 'external', useRealProfile: true });
+  assert.equal(f.controller.kind, 'external');
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers refuse a held browser switch while awaiting the original window under lock', async t => {
+  const f = await browserFixture(t);
+  f.effects.onAnswer = async action => {
+    if (action === 'check' && sync.existsSync(f.browserFile + '.lock')) f.hold();
+  };
+  await assert.rejects(applyProfileGroups(f, browserGroup));
+  await f.stopped();
+  assert.equal(f.state.held, true);
+  assert.equal(f.controller.kind, 'external');
+  assert.equal(sync.existsSync(f.browserFile), false);
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers do not switch the browser when a local edit overtakes publication', async t => {
+  const f = await browserFixture(t);
+  f.effects.onAnswer = async action => {
+    if (action === 'check' && sync.existsSync(f.browserFile + '.lock')) {
+      await fs.writeFile(f.browserFile, '{"kind":"external","useRealProfile":true}');
+    }
+  };
+  await assert.rejects(applyProfileGroups(f, browserGroup), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+  assert.deepEqual(await read(f.browserFile), { kind: 'external', useRealProfile: true });
+  assert.equal(f.controller.kind, 'external');
+  assert.equal(f.effects.desktopSettings, 0);
+});
+
+test('setup profile writers hand back to Desktop only for shortcuts after Host migrates the browser, appearance and LSP', async t => {
+  const f = await browserFixture(t);
+  const groups = [...profileGroups, ...browserGroup, { id: 'appShortcuts', values: { 'toggle-sidebar': null } }];
+  const result = await applyProfileGroups(f, groups);
+  assert.deepEqual(result.results, groups.map(group => ({ key: 'settings:' + group.id, outcome: 'done' })));
+  assert.equal(f.controller.kind, 'rsb-webview');
+  assert.deepEqual(await read(f.browserFile), { kind: 'rsb-webview' });
+  assert.deepEqual(await read(path.join(f.profile, APP_SHORTCUTS_FILE_NAME)), { version: 1, overrides: { 'toggle-sidebar': null } });
+  assert.deepEqual(readProfileSettings({ dataDir: f.profile, ownerId: f.owner.dataOwnerId }).appShortcuts.overrides, { 'toggle-sidebar': null });
+  assert.deepEqual([f.effects.desktopSettings, f.effects.continued], [1, 1]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+test('setup profile writers keep v5 and v6 on Host with one Desktop continuation for shortcuts, SSH and a local Skill', async t => {
+  const f = await browserFixture(t);
+  const settings = [...profileGroups, ...browserGroup, { id: 'collaboration', values: { workerSoftLimit: 3, workerHardLimit: 6 } },
+    { id: 'appShortcuts', values: { 'toggle-sidebar': null } }];
+  f.session.value = snapshot({ settings, sshHosts: [box], transfer: 2,
+    skills: [{ name: 'notes', version: null, enabled: true, catalogScope: null, origin: null }] });
+  const plan = await f.a.plan();
+  const keys = ['skill:notes', ...settings.map(group => 'settings:' + group.id), 'ssh:box'];
+  const answer = await f.a.apply({ planId: plan.planId, keys, approvedPluginKeys: [] });
+  assert.deepEqual(answer.results.map(item => [item.key, item.outcome]).sort(), keys.map(key => [key, 'done']).sort());
+  assert.deepEqual([f.effects.desktopSettings, f.effects.continued, f.effects.confirms], [1, 1, 1]);
+  assert.deepEqual([f.effects.sshKeys, f.effects.sshHosts, f.effects.archives, f.effects.desktop], [1, ['box'], 1, 1]);
+  assert.equal(f.installed(), true);
+  assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), { workerSoftLimit: 3, workerHardLimit: 6 });
+  assert.equal((await read(path.join(f.profile, 'appearance-settings.json'))).density, 1.12);
+  assert.deepEqual(await read(path.join(f.profile, 'lsp-mode-settings.json')), { enabled: true });
+  assert.deepEqual(await read(f.browserFile), { kind: 'rsb-webview' });
+  assert.equal(f.controller.kind, 'rsb-webview');
+  assert.deepEqual(readProfileSettings({ dataDir: f.profile, ownerId: f.owner.dataOwnerId }).appShortcuts.overrides, { 'toggle-sidebar': null });
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+async function mixedProfilePlan(f: Awaited<ReturnType<typeof hostExecution>>) {
+  const settings = [{ id: 'providerOrder', values: hostOrder }, ...profileGroups, ...browserGroup,
+    { id: 'windowBehavior', values: { limit: 3 } }];
+  f.session.value = snapshot({ skills: [marketNotes], settings, transfer: 2 });
+  const plan = await f.a.plan();
+  const keys = ['skill:notes', ...settings.map(item => 'settings:' + item.id)];
+  assert.deepEqual([...plan.skills, ...plan.settings].map(item => [item.key, item.state]), keys.map(key => [key, 'ready']));
+  return { planId: plan.planId, keys, approvedPluginKeys: [] };
+}
+
+test('setup profile writers skip unsupported settings without an offer from a v4 Host', async t => {
+  const f = await hostExecution(t, 'v4-host');
+  const groups = [...profileGroups, ...browserGroup];
+  const answer = await applyProfileGroups(f, groups);
+  assert.deepEqual(answer.results, groups.map(group => ({ key: 'settings:' + group.id, outcome: 'skipped' })));
+  assert.deepEqual([f.effects.desktopSettings, f.effects.continued], [0, 0]);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 0 });
+});
+
+test('setup profile writers keep mixed settings and a Skill on a v4 Host', async t => {
+  const f = await hostExecution(t, 'v4-host', { market: true });
+  const request = await mixedProfilePlan(f);
+  const answer = await f.a.apply(request);
+  assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls, f.effects.desktopSettings, f.effects.continued], [1, 0, 0, 1]);
+  assert.deepEqual(answer.results, request.keys.map(key => ({ key, outcome:
+    ['settings:appearance', 'settings:lspMode', 'settings:browserBackend'].includes(key) ? 'skipped' : 'done' })));
+  assert.deepEqual(await read(path.join(f.account, 'provider-order-prefs.json')), hostOrder);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 3 });
+  assert.equal(f.installed(), true);
+  for (const name of ['appearance', 'lsp-mode', 'browser-backend']) {
+    assert.equal(sync.existsSync(path.join(f.profile, name + '-settings.json')), false);
+  }
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+test('setup profile writers leave a mixed v4 settings-only request on Host without a Desktop continuation', async t => {
+  const f = await hostExecution(t, 'v4-host');
+  const answer = await applyProfileGroups(f, [...browserGroup, { id: 'silentEncryptedRetry', values: { enabled: false } }]);
+  assert.deepEqual(answer.results, [
+    { key: 'settings:silentEncryptedRetry', outcome: 'done' },
+    { key: 'settings:browserBackend', outcome: 'skipped' },
+  ]);
+  assert.deepEqual([f.effects.desktopSettings, f.effects.continued], [0, 0]);
+  assert.equal(f.retry.readSilentEncryptedRetrySettings().enabled, false);
+  assert.equal(sync.existsSync(path.join(f.profile, 'browser-backend-settings.json')), false);
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+test('setup profile writers never replay a mixed v4 Host offer after losing the receipt', async t => {
+  const f = await hostExecution(t, 'v4-host', { market: true });
+  const request = await mixedProfilePlan(f);
+  f.effects.dropReply = true;
+  await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'RESULT_UNKNOWN');
+  f.effects.dropReply = false;
+  await assert.rejects(f.a.apply(request), (error: unknown) => codeOf(error) === 'SETUP_PLAN_EXPIRED');
+  assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls, f.effects.desktopSettings, f.effects.continued], [1, 0, 0, 0]);
+  assert.deepEqual(await read(path.join(f.account, 'provider-order-prefs.json')), hostOrder);
+  assert.equal(f.installed(), true);
+  assert.deepEqual(f.openSettings().readStrict(), { limit: 1 });
+  assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+});
+
+for (const mode of ['v4-host', 'v5-host', 'host'] as const) {
+  test('setup profile writers preserve each generation in a combined request on ' + mode, async t => {
+    const f = await hostExecution(t, mode);
+    const groups = [{ id: 'providerOrder', values: hostOrder },
+      { id: 'collaboration', values: { workerSoftLimit: 3, workerHardLimit: 6 } }, ...profileGroups];
+    const result = await applyProfileGroups(f, groups);
+    assert.deepEqual(result.results.map(item => [item.key, item.outcome]).sort(), groups.map(group =>
+      ['settings:' + group.id, mode === 'host' || ['providerOrder', 'collaboration'].includes(group.id) ? 'done' : 'skipped']).sort());
+    assert.deepEqual([f.effects.desktopSettings, f.effects.continued], mode === 'v4-host' ? [1, 1] : [0, 0]);
+    assert.deepEqual(await read(path.join(f.account, 'provider-order-prefs.json')), hostOrder);
+    assert.deepEqual(await read(path.join(f.profile, 'collaboration-settings.json')), { workerSoftLimit: 3, workerHardLimit: 6 });
+    for (const name of ['appearance', 'lsp-mode']) {
+      assert.equal(sync.existsSync(path.join(f.profile, name + '-settings.json')), mode === 'host');
+    }
+    assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
+  });
+}
