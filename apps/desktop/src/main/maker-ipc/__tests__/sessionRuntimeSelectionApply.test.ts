@@ -431,7 +431,10 @@ describe('Pi account-pool model window selection', () => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    const getContextUsage = vi.fn(async () => ({ totalTokens: 1200 }));
+    const getContextUsage = vi.fn(async () => ({
+      totalTokens: 1200,
+      textEstimate: { method: 'text-heuristic', coversAllMessageContent: false, items: [] },
+    }));
     Object.assign(f.live, { getContextUsage });
     await expect(f.apply()).resolves.toMatchObject({ deferred: false });
     expect(getContextUsage).toHaveBeenCalledOnce();
@@ -440,11 +443,15 @@ describe('Pi account-pool model window selection', () => {
     expect(f.closeSession).not.toHaveBeenCalled();
   });
 
-  it('checks the recovered usage against the final Pi window before accepting the switch', async () => {
+  it.each([
+    { totalTokens: 110_000 },
+    { totalTokens: 0, textEstimate: { method: 'text-heuristic', coversAllMessageContent: true,
+      items: [{ source: 'native', tokens: 40_000 }, { source: 'messages', tokens: 70_000 }] } },
+  ])('checks the recovered usage against the final Pi window with totalTokens=$totalTokens', async usage => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 100_000 });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    Object.assign(f.live, { getContextUsage: async () => ({ totalTokens: 110_000 }) });
+    Object.assign(f.live, { getContextUsage: async () => usage });
     await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
     expect(f.live.setModel).toHaveBeenCalledOnce();
     expect(f.closeSession).toHaveBeenCalledOnce();
@@ -457,7 +464,7 @@ describe('Pi account-pool model window selection', () => {
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
     const getContextUsage = vi.fn(async () => ({
       totalTokens: 0,
-      textEstimate: { method: 'text-heuristic' as const, items: [{ source: 'messages', tokens: 1_200 }] },
+      textEstimate: { method: 'text-heuristic', coversAllMessageContent: true, items: [{ source: 'messages', tokens: 1_200 }] },
     }));
     Object.assign(f.live, { getContextUsage });
     await expect(f.apply()).resolves.toMatchObject({ deferred: false });
@@ -465,14 +472,31 @@ describe('Pi account-pool model window selection', () => {
     expect(f.live.setModel).toHaveBeenCalledOnce();
   });
 
-  it('keeps the Pi window guard when the text estimate is too close to the target', async () => {
+  it.each([false, undefined])('protects Pi history when text coverage is %s', async coversAllMessageContent => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
     Object.assign(f.live, {
       getContextUsage: async () => ({
         totalTokens: 0,
-        textEstimate: { method: 'text-heuristic' as const, items: [{ source: 'messages', tokens: 220_000 }] },
+        textEstimate: { method: 'text-heuristic', coversAllMessageContent, items: [{ source: 'messages', tokens: 1_200 }] },
+      }),
+    });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each([220_000, Number.NaN, -1])('rejects unsafe Pi estimates with a %s token item', async tokens => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, {
+      getContextUsage: async () => ({
+        totalTokens: 0,
+        textEstimate: { method: 'text-heuristic', coversAllMessageContent: true,
+          items: [{ source: 'native', tokens: 100 }, { source: 'messages', tokens }] },
       }),
     });
     await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });

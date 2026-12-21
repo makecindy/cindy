@@ -17,20 +17,27 @@ function estimate(text: string): number {
   return Math.ceil(units);
 }
 
-function contentText(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (!Array.isArray(value)) return '';
-  return value.map((part) => {
-    const block = record(part);
-    if (block?.type === 'text' && typeof block.text === 'string') return block.text;
-    if (block?.type === 'thinking' && typeof block.thinking === 'string') return block.thinking;
-    if (block?.type === 'toolCall') return JSON.stringify({ name: block.name, arguments: block.arguments });
-    return '';
-  }).filter(Boolean).join('\n');
-}
-
 export function estimatePiContext(messages: unknown, sources: PiPromptSource[]): ContextTextEstimate | undefined {
   if (!Array.isArray(messages)) return undefined;
+  let coversAllMessageContent = true;
+  const contentText = (message: RecordValue): string => {
+    const value = message.content;
+    if (typeof value === 'string') return value;
+    if (!Array.isArray(value)) {
+      if (value !== undefined || (message.role !== 'system' && typeof message.summary !== 'string')) {
+        coversAllMessageContent = false;
+      }
+      return '';
+    }
+    return value.map((part) => {
+      const block = record(part);
+      if (block?.type === 'text' && typeof block.text === 'string') return block.text;
+      if (block?.type === 'thinking' && typeof block.thinking === 'string') return block.thinking;
+      if (block?.type === 'toolCall') return JSON.stringify({ name: block.name, arguments: block.arguments });
+      coversAllMessageContent = false;
+      return '';
+    }).filter(Boolean).join('\n');
+  };
   const sections = new Map<string, string>();
   const tools = new Map<string, RecordValue>();
   const totals = new Map<string, number>();
@@ -41,14 +48,17 @@ export function estimatePiContext(messages: unknown, sources: PiPromptSource[]):
   const toolKey = (tool: RecordValue) => JSON.stringify([tool.namespace ?? '', tool.name]);
   for (const value of messages) {
     const message = record(value);
-    if (!message) continue;
+    if (!message) {
+      coversAllMessageContent = false;
+      continue;
+    }
     if (message.role !== 'system') {
-      add('messages', contentText(message.content));
+      add('messages', contentText(message));
       if (typeof message.summary === 'string') add('messages', message.summary);
       continue;
     }
     hasSystem = true;
-    add('native', contentText(message.content));
+    add('native', contentText(message));
     for (const [key, text] of Object.entries(record(message.sections) ?? {})) {
       if (text === null) sections.delete(key);
       else if (typeof text === 'string') sections.set(key, text);
@@ -83,7 +93,7 @@ export function estimatePiContext(messages: unknown, sources: PiPromptSource[]):
   }
   const order = ['delivery', 'host', 'plugins', 'memoryRules', 'memoryIndex', 'profile',
     'user', 'directories', 'native', 'skills', 'project', 'other', 'tools', 'messages'];
-  return { method: 'text-heuristic', items: order.flatMap(source => {
+  return { method: 'text-heuristic', coversAllMessageContent, items: order.flatMap(source => {
     const tokens = totals.get(source);
     return tokens === undefined ? [] : [{ source, tokens }];
   }) };

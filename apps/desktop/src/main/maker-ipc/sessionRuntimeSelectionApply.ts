@@ -1450,10 +1450,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            const contextTokensFromUsage = usage && Number.isFinite(usage.totalTokens) && usage.totalTokens > 0
-              ? usage.totalTokens
-              : usage?.textEstimate?.items.reduce((total, item) => total +
-                (Number.isFinite(item.tokens) && item.tokens > 0 ? item.tokens : 0), 0) ?? 0;
+            const estimate = usage?.textEstimate;
+            const contextTokensFromUsage = usage?.totalTokens === 0 && estimate?.coversAllMessageContent === true &&
+                estimate.items.every(item => Number.isSafeInteger(item.tokens) && item.tokens > 0)
+              ? estimate.items.reduce((total, item) => total + item.tokens, 0)
+              : usage?.totalTokens ?? 0;
             if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && contextTokensFromUsage > 0 &&
                 shouldSkipColdPiWindowRehydration({ contextTokens: contextTokensFromUsage, targetContextWindow: verifiedTargetWindow })) {
               verifiedPiContextTokens = contextTokensFromUsage;

@@ -1270,6 +1270,7 @@ describe('Pi context text diagnostics', () => {
       { role: 'user', content: [{ type: 'text', text: '你好' }, { type: 'image', data: 'a'.repeat(10000) }] },
     ];
     const result = estimatePiContext(messages, [{ source: 'host', text: 'host' }, { source: 'user', text: 'user' }]);
+    expect(result?.coversAllMessageContent).toBe(false);
     expect(result?.items).toEqual(expect.arrayContaining([
       { source: 'host', tokens: 1 }, { source: 'user', tokens: 1 },
       { source: 'skills', tokens: 1 }, { source: 'messages', tokens: 2 },
@@ -1277,6 +1278,24 @@ describe('Pi context text diagnostics', () => {
     expect(result?.items.some(item => item.source === 'project' || item.source === 'other')).toBe(false);
     const onlyCurrentTool = estimatePiContext([{ role: 'system', toolsAdded: [{ ...tool, description: 'updated' }] }], []);
     expect(result?.items.find(item => item.source === 'tools')).toEqual(onlyCurrentTool?.items[0]);
+  });
+
+  it('tracks omitted tool output without dropping the text diagnostics', () => {
+    const history = [
+      { role: 'system', sections: { preamble: 'abcd' } },
+      { role: 'compactionSummary', summary: '摘要' },
+      { role: 'user', content: 'test' },
+      { role: 'assistant', content: [{ type: 'toolCall', name: 'read', arguments: {} }] },
+    ];
+    const text = { type: 'text', text: 'done' };
+    const complete = estimatePiContext([...history, { role: 'toolResult', content: [text] }], []);
+    expect(complete?.coversAllMessageContent).toBe(true);
+    for (const omitted of [{ type: 'image', data: 'a' }, { type: 'unknown' }]) {
+      const partial = estimatePiContext([...history, { role: 'toolResult', content: [text, omitted] }], []);
+      expect(partial?.coversAllMessageContent).toBe(false);
+      expect(partial?.items).toEqual(complete?.items);
+    }
+    expect(estimatePiContext([...history, { role: 'bashExecution', output: 'unmeasured' }], [])?.coversAllMessageContent).toBe(false);
   });
 
   it('reports no breakdown without a native system snapshot and keeps checkpoint summaries', () => {
