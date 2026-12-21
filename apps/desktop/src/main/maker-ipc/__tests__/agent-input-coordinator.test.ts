@@ -21,7 +21,10 @@ import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-sourc
 import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from '../interactionTimeout.js';
 import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.desktop.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
-import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
+import { materializeQueuedOssAttachmentsDeferred, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
+import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
+import { rewriteOutboundMedia } from '../../device-link/outboundMedia.js';
+import { withSharedTaskMedia } from '../../device-link/sharedTaskMediaContext.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -1175,6 +1178,50 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       }
     },
   );
+
+  it.each(['file', 'image', 'text'] as const)('preserves shared %s input once through a busy host queue', async kind => {
+    const sid = 'shared-queue';
+    const h = createHarness();
+    h.setRunning(true);
+    const author = { sharedTaskId: 'share', sessionId: sid, memberId: 'member', accountId: 'guest', displayName: 'Guest' };
+    const item = makeItem('guest-input', kind === 'image' ? '' : 'Read this', { durableDelivery: true });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      sharedTask: { capture: { author, isCurrent: () => true, authorize: () => true }, task: item.createOpts },
+    });
+    if (kind !== 'text') {
+      const ext = kind === 'image' ? '.png' : '.pdf';
+      const name = `sample${ext}`;
+      const mimeType = kind === 'image' ? 'image/png' : 'application/pdf';
+      const path = buildAttachmentOssRef({ ossKey: `cindy/device-link/shared-task/share/u/${name}`, mimeType });
+      item.files = [{ id: 'upload', name, path, mimeType, ext, category: kind, size: 10 }];
+      item.persistedContent = JSON.stringify({ text: item.text, [kind === 'image' ? 'images' : 'files']:
+        kind === 'image' ? [{ url: path, mimeType }] : [{ name, path }] });
+      if (kind === 'image') item.chatMessage.images = [{ url: '/guest/preview.png', mimeType, originalName: name }];
+      else item.chatMessage.files = [{ name, path: '/guest/sample.pdf' }];
+      await expect(enqueue({}, sid, item)).rejects.toThrow(/PERMISSION_DENIED/);
+    }
+    const [, rewritten] = await withSharedTaskMedia('share', () =>
+      rewriteOutboundMedia('maker:input:enqueue', [sid, item]));
+    const { item: deferred } = await materializeQueuedOssAttachmentsDeferred(sid, rewritten, { deferRemoteOssMaterialization: true });
+    await enqueue({}, sid, deferred as AgentInputQueuedMessage);
+    await enqueue({}, sid, deferred as AgentInputQueuedMessage);
+    const { pendingQueue } = h.coordinator.getProjection(sid);
+    expect(pendingQueue).toHaveLength(1);
+    expect(pendingQueue[0].sharedTaskAuthor).toEqual(author);
+    expect(pendingQueue[0].files?.map(file => file.name)).toEqual(item.files?.map(file => file.name));
+    expect(pendingQueue[0].chatMessage.images).toBeUndefined();
+    expect(pendingQueue[0].chatMessage.files).toBeUndefined();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.setRunning(false);
+    h.coordinator.resume(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    const [, message, , options] = h.sendToAgent.mock.calls[0];
+    const content = typeof message === 'string' ? message : message.content;
+    const attachments = Array.isArray(content) ? content.filter(block => block.type === 'image' || block.type === 'file') : [];
+    expect(attachments.map(block => block.type)).toEqual(kind === 'text' ? [] : [kind]);
+    expect(options?.persistUserMessage).toMatchObject({ clientId: item.clientId, content: pendingQueue[0].persistedContent });
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
 
   it('enqueues shared ACP input on the host-owned route without a Worker Lead binding', async () => {
     const sid = 'shared-plugin-task';
