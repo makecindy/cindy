@@ -5,7 +5,8 @@ import { findLinkifyMatches } from './userMessageLinkify';
 import { providerErrorExplanation } from '@/utils/streamInterruptError';
 
 export function renderProviderErrorExplanation(error: string, summary: string, t: TFunction, sdkError?: string) {
-  const message = providerErrorExplanation(sdkError ?? error);
+  const message = providerErrorExplanation(sdkError ?? error)
+    ?? (sdkError === undefined ? null : providerErrorExplanation(error));
   if (!message) return null;
   const text = redactSensitiveText(message).replace(/(https?:\/\/)[^/\s?#]+@/gi, '$1[REDACTED]@');
   if (text === summary) return null;

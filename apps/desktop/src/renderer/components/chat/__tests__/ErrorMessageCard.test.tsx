@@ -192,6 +192,14 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText('image input exceeds the request body limit')).toBeTruthy();
   });
 
+  it('falls back to the message when sdkError has no provider explanation', () => {
+    render(createElement(ErrorMessageCard, {
+      message: 'API Error: 400 {"error":{"type":"invalid_request_error","message":"image input exceeds the request body limit"}}',
+      sdkError: 'invalid_request',
+    }));
+    expect(screen.getByText('image input exceeds the request body limit')).toBeTruthy();
+  });
+
   it('keeps unknown provider errors in details behind a localized summary', () => {
     const raw = 'OpenAI API error (400): invalid_prompt';
     render(createElement(ErrorMessageCard, { message: raw }));
