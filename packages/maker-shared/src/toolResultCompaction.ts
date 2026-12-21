@@ -115,6 +115,24 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
     }
     if (text.length > maxDiagnosticTextLength) return isError ? { isError: true } : undefined;
     if (!text.startsWith('{') && !text.startsWith('"')) return isError ? { isError: true } : undefined;
+    if (isError && text.startsWith('{')) {
+      const marker = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: ";
+      const at = text.indexOf(marker);
+      if (at > 0) {
+        const tail = text.slice(at + marker.length);
+        const hint = /\nIf your input does not match this schema, correct it and call the tool again\. If it matches, the error above has another cause\. If the corrected call fails the same way, call ToolSearch with query "select:[\w.-]+" to load the tool, then call it again\.$/.exec(tail);
+        if (!hint) return { isError: true };
+        try {
+          const schema = JSON.parse(tail.slice(0, hint.index));
+          const refusal = JSON.parse(text.slice(0, at));
+          if (schema?.type === 'object' && schema.properties && typeof schema.properties === 'object'
+            && !Array.isArray(schema.properties) && refusal?.ok === false && typeof refusal.errorCode === 'string') {
+            return sanitizeToolResultDiagnostics({ isError: true, ok: false, errorCode: refusal.errorCode });
+          }
+        } catch { return { isError: true }; }
+        return { isError: true };
+      }
+    }
     try { value = JSON.parse(text); } catch { return isError ? { isError: true } : undefined; }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return isError ? { isError: true } : undefined;

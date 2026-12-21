@@ -1,6 +1,6 @@
 import { copilotModelsUrl, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
-import { PI_REASONING_EFFORTS, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
+import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
 import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
@@ -526,6 +526,13 @@ export function buildPiNativeProvidersFromConfigs(
           (!bundledModel?.compat?.thinkingFormat || bundledModel.compat.thinkingFormat === 'openai') &&
           /^https:\/\/opencode\.ai\/(zen|inference)\/go\/v1\/?$/.test(modelBaseUrl ?? rt.baseUrl)
           ? resolved?.reasoningOffEffort : undefined;
+        const maxTokens =
+          resolved?.maxOutput ??
+          bundledModel?.maxTokens ??
+          discoveredVideoModelMaxOutput(m.id) ??
+          (m.selectedInterface?.wireModelId
+            ? discoveredVideoModelMaxOutput(m.selectedInterface.wireModelId)
+            : undefined);
         const spec: PiNativeModelSpec = {
           id: m.id,
           ...(m.selectedInterface ? { wireId: m.selectedInterface.wireModelId } : {}),
@@ -537,8 +544,7 @@ export function buildPiNativeProvidersFromConfigs(
             : modelBaseUrl && modelBaseUrl !== rt.baseUrl ? { baseUrl: modelBaseUrl } : {}),
           name: m.name ?? bundledModel?.name,
           contextWindow: m.contextWindow ?? bundledModel?.contextWindow,
-          ...(resolved?.maxOutput !== undefined || bundledModel?.maxTokens !== undefined
-            ? { maxTokens: resolved?.maxOutput ?? bundledModel?.maxTokens } : {}),
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
           ...(m.supportsImageInput !== undefined
             ? { input: (m.supportsImageInput ? ['text', 'image'] : ['text']) as Array<'text' | 'image'> }
             : bundledModel?.input ? { input: [...bundledModel.input] } : {}),

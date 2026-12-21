@@ -327,6 +327,7 @@ export function useEffortScrubGesture({
             setPreviewEffort(stopAt(nextPos));
             latestRef.current.onScrubMove?.(nextPos);
           } else if (Math.abs(dy) >= EFFORT_DRAG_START_PX && Math.abs(dy) > Math.abs(dx)) {
+            armClickSuppression();
             endGesture();
           }
           return;

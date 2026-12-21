@@ -84,6 +84,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 import { ImChatSettingsCard } from '../ImChatSettingsSection';
+import { ImPersonalBotLayout } from '../ImBotPageParts';
 
 const FOLLOWING: ImChatSettingsView = {
   chatId: 'oc_group1',
@@ -153,6 +154,24 @@ async function pick(combobox: HTMLElement, label: string | RegExp) {
   fireEvent.keyDown(combobox, { key: 'Enter' });
   fireEvent.click(await screen.findByRole('option', { name: label }));
 }
+
+it('交给伙伴时仍可设置本群审批和提问权限', async () => {
+  state.list.mockResolvedValue(listOf([
+    { ...FOLLOWING, chatId: '@dm', kind: 'dm', name: null },
+    FOLLOWING,
+  ]));
+  render(<ImPersonalBotLayout id="test" toCompanion receive={null} defaults={<div>默认模型</div>}
+    chats={<ImChatSettingsCard channel="feishu" companionId="companion-a" />} connection={null} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:项目群' }));
+  expect(screen.queryByText('默认模型')).toBeNull();
+  expect(screen.queryByText('settings.imBot.chats.dm.name')).toBeNull();
+  expect(screen.queryByTestId('model-trigger')).toBeNull();
+  await pick(await screen.findByRole('combobox', { name: 'settings.imBot.chats.permission.label' }),
+    'newChat.permissionSelector.modes.codex.ask.label');
+  await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', 'oc_group1', { permissionMode: 'ask' }, '项目群'));
+  fireEvent.click(await screen.findByRole('checkbox'));
+  await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', 'oc_group1', { members: true }, '项目群'));
+});
 
 it('改成完全访问前点名这个群确认, 取消不保存, 确认后保存并在行上写明', async () => {
   const permission = await openGroup();
@@ -247,6 +266,30 @@ it('打开就读完整列表, 私聊固定第一行: 跟随机器人自己的权
   await pick(permission, /permissionSelector\.modes\.codex\.auto/);
   await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', '@dm', { permissionMode: 'auto' }, null));
   expect(state.confirm).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['settings.imBot.chats.permission.followWith', 'widerConfirm', null],
+  [/bypassPermissions/, 'fullAccessConfirm', 'bypassPermissions'],
+] as const)('私聊切换权限（%s）时说明私聊范围，取消不保存', async (option, dialog, permissionMode) => {
+  const dm: ImChatSettingsView = { ...FOLLOWING, chatId: '@dm', kind: 'dm', name: null, avatarUrl: null, permissionMode: 'ask' };
+  state.list.mockResolvedValue({ ...listOf([dm]), channel: 'telegram' });
+  state.defaultsGet.mockResolvedValue({ ...(await state.defaultsGet()), permissionMode: 'bypassPermissions' });
+  await expandCard('telegram');
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:settings.imBot.chats.dm.name' }));
+  const permission = await screen.findByRole('combobox', { name: 'settings.imBot.chats.permission.label' });
+
+  state.confirm.mockResolvedValueOnce(false);
+  await pick(permission, option);
+  expect(state.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    description: `settings.imBot.chats.${dialog}.dmDescription`,
+    confirmVariant: 'destructive',
+  }));
+  expect(state.set).not.toHaveBeenCalled();
+
+  state.confirm.mockResolvedValueOnce(true);
+  await pick(permission, option);
+  await waitFor(() => expect(state.set).toHaveBeenCalledExactlyOnceWith('telegram', '@dm', { permissionMode }, null));
 });
 
 const PROJECT_ROUTE = {

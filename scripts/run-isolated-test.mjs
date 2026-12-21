@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { withNodeTestBudget } from "./shared/node-test-budget.mjs";
 import { resolvePnpmInvocation, resolveWindowsPnpmThroughCmd } from "./shared/pnpm-invocation.mjs";
 
 export const EXIT_ISOLATION_STOP = 78;
@@ -411,6 +412,7 @@ const HELP_TEXT = `Usage: node scripts/run-isolated-test.mjs [options] -- <comma
 Runs a test command in an isolated environment:
   - Fails closed (exit 78) if any GIT_* variable is inherited (use --scrub-git-env to strip instead)
   - Isolates HOME, TMPDIR, XDG_*, and NODE_COMPILE_CACHE under the sandbox directory
+  - Shares local node --test worker capacity with other tests and builds (CI and watch mode exempt)
   - Forces TSX_DISABLE_CACHE=1 to prevent shared /tmp/tsx-<uid> cache bloat
   - Strips heavy rebuildable assets (node_modules, offline-deps, deps.tar) on exit while keeping logs
 
@@ -428,7 +430,7 @@ Exit codes: the command's own code; 78 on isolation violation; 79 when the comma
 cleanup could not read some directories (reported on stderr and in the receipt)
 `;
 
-export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.env) {
+export async function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.env) {
   const options = parseCliArgs(argv);
   if (options.help) {
     process.stdout.write(HELP_TEXT);
@@ -439,6 +441,15 @@ export function runIsolatedCli(argv = process.argv.slice(2), baseEnv = process.e
     return EXIT_ISOLATION_STOP;
   }
 
+  if (options.strictGitEnv && findInheritedGitEnvKeys(baseEnv).length) {
+    return runSandbox(options, baseEnv);
+  }
+  return withNodeTestBudget(options.command, baseEnv, command =>
+    runSandbox({ ...options, command }, baseEnv),
+  );
+}
+
+function runSandbox(options, baseEnv) {
   let autoCreated = false;
   let sandboxRoot;
   if (options.sandbox) {
@@ -548,5 +559,5 @@ function isDirectInvocation() {
 }
 
 if (isDirectInvocation()) {
-  process.exit(runIsolatedCli());
+  process.exit(await runIsolatedCli());
 }

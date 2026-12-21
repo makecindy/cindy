@@ -20,8 +20,6 @@ import { presetDisplayName, type ProviderView } from '@cindy/model-providers';
 import { IMPORT_SOURCE_NAMES } from '@cindy/maker-shared/import-source-marks';
 import type { CompanionImportSource } from '@cindy/maker-shared/companion-import';
 
-import { ThemeBrandLockup } from '@/components/branding/ThemeBrandLockup';
-import { at, GuideCover } from '@/components/feature-intro/GuideCover';
 import { ImportSourceMark } from '@/components/icons/ImportSourceMark';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { hasProviderLogo, ProviderLogoMark, type ProviderLogoRouting } from '@/components/icons/ProviderLogoMark';
@@ -56,7 +54,6 @@ import { providerMonogram } from '@/lib/providerModels';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { cn } from '@/lib/utils';
-import { themeService } from '@/themes/theme-service';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { localCliDisplayName } from '../../../shared/localCliDetect';
 import {
@@ -85,6 +82,7 @@ import {
   type FirstRunGuideContext,
   type FirstRunGuideStepId,
 } from './firstRunGuideStore';
+import { Cindy3DOnboarding } from './Cindy3DOnboarding';
 
 const MODEL_ROWS = 3;
 const DETECTION_TIMEOUT_MS = 10000;
@@ -162,8 +160,6 @@ function FirstRunGuideBody({
   const { mode, user } = useAuth();
   const signInToCindy = useSignInToCindy();
   const onboarding = useProviderOnboarding({ loadPresets: true, dismissible: false, always: true });
-  const [theme, setTheme] = useState(() => themeService.getCurrentTheme());
-  useEffect(() => themeService.onDidChangeTheme(setTheme), []);
   const { confirm } = useConfirmDialog();
   const formatSize = useFormatSize();
   const { providers, loading: providersLoading } = useProviders();
@@ -958,7 +954,25 @@ function FirstRunGuideBody({
   }
 
   const last = steps !== null && index === steps.length - 1;
-  const upcoming = (steps ?? []).filter((id) => id !== 'intro' && id !== 'finish');
+  const cindy3dCopy = {
+    pages: [
+      { title: t('firstRunGuide.cindy3d.pages.welcome.title'), description: t('firstRunGuide.cindy3d.pages.welcome.description') },
+      { title: t('firstRunGuide.cindy3d.pages.team.title'), description: t('firstRunGuide.cindy3d.pages.team.description') },
+      { title: t('firstRunGuide.cindy3d.pages.remote.title'), description: t('firstRunGuide.cindy3d.pages.remote.description') },
+      { title: t('firstRunGuide.cindy3d.pages.game.title'), description: t('firstRunGuide.cindy3d.pages.game.description') },
+    ],
+    themeToLight: t('firstRunGuide.cindy3d.themeToLight'),
+    themeToDark: t('firstRunGuide.cindy3d.themeToDark'),
+    skip: t('firstRunGuide.cindy3d.skip'),
+    pagesLabel: t('firstRunGuide.cindy3d.pagesLabel'),
+    navigationLabel: t('firstRunGuide.cindy3d.navigationLabel'),
+    pageLabel: (page: number, title: string) => t('firstRunGuide.cindy3d.pageLabel', { page, title }),
+    next: t('firstRunGuide.cindy3d.next'),
+    start: t('firstRunGuide.cindy3d.start'),
+    demo: t('firstRunGuide.cindy3d.demo'),
+    stopDemo: t('firstRunGuide.cindy3d.stopDemo'),
+    back: t('firstRunGuide.cindy3d.back'),
+  };
   const closeButton = (
     <Dialog.Close asChild>
       <button
@@ -980,33 +994,12 @@ function FirstRunGuideBody({
           aria-describedby={undefined}
           onPointerDownOutside={(event) => event.preventDefault()}
           style={WINDOW_NO_DRAG_STYLE}
-          className="modal-panel fixed inset-0 z-modal m-auto flex h-[min(640px,88vh)] w-[min(640px,calc(100vw-32px))] flex-col overflow-hidden outline-none"
+          className={step === 'intro'
+            ? 'fixed inset-0 z-modal overflow-hidden outline-none'
+            : 'modal-panel fixed inset-0 z-modal m-auto flex h-[min(640px,88vh)] w-[min(640px,calc(100vw-32px))] flex-col overflow-hidden outline-none'}
         >
           {step === 'intro' ? (
-            <GuideCover
-              mark={<ThemeBrandLockup theme={theme} />}
-              title={t('firstRunGuide.title.new')}
-              lead={t('firstRunGuide.intro.lead')}
-              cards={([
-                ['work', (start: number) => <WorkVignette start={start} />],
-                ['connect', (start: number) => <ModelsVignette start={start} />],
-                ['continue', (start: number) => <DevicesVignette start={start} />],
-              ] as const).map(([point, scene]) => ({
-                id: point,
-                title: t(`firstRunGuide.intro.${point}.title`),
-                body: t(`firstRunGuide.intro.${point}.body`),
-                scene,
-              }))}
-              action={(
-                <Button variant="cta" size="lg" type="button" className="min-w-[168px]" onClick={goNext}>
-                  {t('firstRunGuide.intro.start')}
-                </Button>
-              )}
-              note={upcoming.length > 0
-                ? [t('firstRunGuide.intro.next'), ...upcoming.map((id) => t(`firstRunGuide.steps.${id}`))].join(' · ')
-                : undefined}
-              close={closeButton}
-            />
+            <Cindy3DOnboarding copy={cindy3dCopy} onSkip={closeFirstRunGuide} onComplete={goNext} />
           ) : (
             <>
               <div className="flex items-center justify-between gap-3 px-5 pb-3 pt-4">
@@ -1100,84 +1093,6 @@ function IconChip({ icon: Icon }: { icon: LucideIcon }) {
     <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)]" aria-hidden="true">
       <Icon size={18} strokeWidth={1.7} />
     </span>
-  );
-}
-
-function WorkVignette({ start }: { start: number }) {
-  const widths = ['w-[72%]', 'w-[52%]', 'w-[62%]'];
-  return (
-    <div className="flex w-[70%] flex-col gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--confirm-bg)] px-2.5 py-2.5">
-      {widths.map((width, row) => {
-        const written = start + row * 180;
-        const last = row === widths.length - 1;
-        const done = written + (last ? 380 : 120);
-        return (
-          <span key={row} className="flex items-center gap-2">
-            <span className="relative flex size-[11px] shrink-0 items-center justify-center">
-              {last ? (
-                <span className="first-run-pop absolute inset-0 flex" style={at(written)}>
-                  <span
-                    className="first-run-leave size-full rounded-full border-[1.5px] border-[var(--text-tertiary)]"
-                    style={at(done)}
-                  />
-                </span>
-              ) : null}
-              <span className="first-run-pop flex" style={at(done)}>
-                <Check size={11} strokeWidth={2.2} className="text-[var(--status-success)]" />
-              </span>
-            </span>
-            <span className={cn('first-run-draw h-1.5 rounded-full bg-[var(--border-default)]', width)} style={at(written)} />
-          </span>
-        );
-      })}
-    </div>
-  );
-}
-
-const COVER_MODEL_MARKS = ['anthropic', 'openai', 'deepseek'] as const;
-
-function ModelsVignette({ start }: { start: number }) {
-  const tile = 'first-run-pop flex size-8 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--confirm-bg)] text-[var(--text-primary)]';
-  return (
-    <div className="flex items-center gap-1.5">
-      {COVER_MODEL_MARKS.map((kind, position) => (
-        <span key={kind} className={tile} style={at(start + position * 100)}>
-          <ProviderLogoMark providerId={kind} logoKind={kind} size={15} />
-        </span>
-      ))}
-      <span className={tile} style={at(start + COVER_MODEL_MARKS.length * 100)}>
-        <KeyRound size={14} strokeWidth={1.8} />
-      </span>
-    </div>
-  );
-}
-
-function DevicesVignette({ start }: { start: number }) {
-  const screen = 'flex flex-col justify-center gap-1 rounded border border-[var(--text-tertiary)] bg-[var(--confirm-bg)]';
-  const lines = (widths: string[], from: number) => widths.map((width, position) => (
-    <span
-      key={position}
-      className={cn('first-run-draw h-1 rounded-full', width, position === 0 ? 'bg-[var(--text-tertiary)]' : 'bg-[var(--border-default)]')}
-      style={at(from + position * 60)}
-    />
-  ));
-  const travel = start + 300;
-  const phone = travel + 3 * 70;
-  return (
-    <div className="flex items-end gap-2">
-      <span className="first-run-pop flex flex-col items-center gap-0.5" style={at(start)}>
-        <span className={cn(screen, 'h-10 w-[62px] px-2')}>{lines(['w-[78%]', 'w-[52%]', 'w-[66%]'], start + 100)}</span>
-        <span className="h-[3px] w-[74px] rounded-full bg-[var(--text-tertiary)]" />
-      </span>
-      <span className="mb-5 flex items-center gap-1">
-        {[0, 1, 2].map((dot) => (
-          <span key={dot} className="first-run-pop size-1 rounded-full bg-[var(--text-tertiary)]" style={at(travel + dot * 70)} />
-        ))}
-      </span>
-      <span className={cn(screen, 'first-run-pop h-[46px] w-[26px] px-1.5')} style={at(phone)}>
-        {lines(['w-full', 'w-[58%]', 'w-[80%]'], phone + 120)}
-      </span>
-    </div>
   );
 }
 

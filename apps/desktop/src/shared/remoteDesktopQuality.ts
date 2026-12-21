@@ -6,9 +6,10 @@ export interface DesktopVideoProfile {
   startBitrateKbps: number;
   degradation: 'maintain-framerate' | 'maintain-resolution' | 'balanced';
   sharpWhenStill: boolean;
-  contentHint: '' | 'detail' | 'text';
+  contentHint: '' | 'motion' | 'detail' | 'text';
   jpegQuality: number;
   physicalMaxEdge: number;
+  captureMaxEdge: number;
   maxFrameBytes: number;
   windowsBitrate: 0 | 8_000_000 | 20_000_000;
 }
@@ -20,9 +21,10 @@ const PROFILES: Record<RemoteDesktopVideoSettings['quality'], DesktopVideoProfil
     startBitrateKbps: 4_000,
     degradation: 'balanced',
     sharpWhenStill: true,
-    contentHint: 'detail',
+    contentHint: 'motion',
     jpegQuality: 0.8,
     physicalMaxEdge: 2560,
+    captureMaxEdge: 2560,
     maxFrameBytes: 1_500_000,
     windowsBitrate: 8_000_000,
   },
@@ -32,9 +34,10 @@ const PROFILES: Record<RemoteDesktopVideoSettings['quality'], DesktopVideoProfil
     startBitrateKbps: 1_500,
     degradation: 'maintain-framerate',
     sharpWhenStill: true,
-    contentHint: '',
+    contentHint: 'motion',
     jpegQuality: 0.65,
     physicalMaxEdge: 0,
+    captureMaxEdge: 1920,
     maxFrameBytes: 1_000_000,
     windowsBitrate: 0,
   },
@@ -47,6 +50,7 @@ const PROFILES: Record<RemoteDesktopVideoSettings['quality'], DesktopVideoProfil
     contentHint: 'text',
     jpegQuality: 0.9,
     physicalMaxEdge: 3840,
+    captureMaxEdge: 3840,
     maxFrameBytes: 3_000_000,
     windowsBitrate: 20_000_000,
   },
@@ -129,6 +133,41 @@ export function desktopFrameChange(previous: Uint8ClampedArray, next: Uint8Clamp
       changed++;
   }
   return changed / (next.length / 4);
+}
+
+export function desktopScaleResolutionDownBy(
+  width: number,
+  height: number,
+  maxEdge: number,
+): number | undefined {
+  if (maxEdge <= 0 || width <= 0 || height <= 0) return undefined;
+  const longEdge = Math.max(width, height);
+  const shortEdge = Math.min(width, height);
+  if (longEdge <= maxEdge) return undefined;
+  const ceiling = Math.min(maxEdge, longEdge) & ~1;
+  if (ceiling < 2) return longEdge / maxEdge;
+  const minCandidate = Math.max(2, ceiling - 128);
+  let exact8: number | undefined;
+  let round8: number | undefined;
+  let exact2: number | undefined;
+  let round2: number | undefined;
+  for (let targetLong = ceiling; targetLong >= minCandidate; targetLong -= 2) {
+    const scaledShort = (shortEdge * targetLong) / longEdge;
+    const roundedShort = Math.round(scaledShort);
+    const flooredShort = Math.floor(scaledShort + 1e-6);
+    if (roundedShort < 2 || roundedShort % 2 !== 0) continue;
+    const scale = longEdge / targetLong;
+    if (targetLong % 8 === 0 && roundedShort % 8 === 0) {
+      if (flooredShort === roundedShort) {
+        exact8 ??= scale;
+        break;
+      }
+      round8 ??= scale;
+    }
+    if (flooredShort === roundedShort) exact2 ??= scale;
+    else round2 ??= scale;
+  }
+  return exact8 ?? round8 ?? exact2 ?? round2 ?? longEdge / ceiling;
 }
 
 export const DESKTOP_MOTION = { changedShare: 0.02, stillAfterMs: 1_000 } as const;

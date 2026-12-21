@@ -20,6 +20,7 @@ import {
   requiresAcpTransientRuntimeRebuild,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
+import { ProviderGroupCoolingError } from '../../../provider-group/failurePolicy';
 
 describe('overloadAutoRetry decision matrix', () => {
   it('stops retries and account changes for plugin action-required even if its prose describes quota or overload', () => {
@@ -732,6 +733,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
     ['subscription limited', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'), true, true],
     ['subscription login required', new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login'), true, true],
     ['remote provider group exhausted', new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] group exhausted'), true, false],
+    ['remote provider group cooling', new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 }), true, false],
+    ['remote provider group cooling with usageLimit flag', Object.assign(new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 }), { usageLimit: true }), true, false],
     ['plain unknown internal error', new Error('sqlite busy /private/path'), false, false],
     ['IPC PRECONDITION_FAILED', Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }), false, false],
     ['SESSION_CLOSED', Object.assign(new Error('session closed during prepare'), { code: 'SESSION_CLOSED' }), false, false],
@@ -741,6 +744,45 @@ describe('createChannelModelGroupOverloadFallback', () => {
   ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
     expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
     expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
+  });
+
+  it('recovers cold IM startup via Smart Routing or bot fallback when a provider group is cooling', () => {
+    const cooling = new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 });
+    expect(decideChannelFallbackRecovery({
+      errorData: cooling,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      fromStartupFailure: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      accountUnavailable: false,
+      locationUnavailable: false,
+      providerGroupExhausted: false,
+      cause: 'unavailable',
+    });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: cooling,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      accountUnavailable: false,
+      locationUnavailable: false,
+      providerGroupExhausted: false,
+      cause: 'unavailable',
+      allowBotFallback: true,
+    });
   });
 
   it('recovers Antigravity transient 404 and 400 with continuation-only bounded retries and blocks non-Antigravity or fresh first beats', () => {

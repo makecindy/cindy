@@ -454,14 +454,19 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             if (!result.engineReady) {
               const code = result.bootstrapError && parseAgentErrorCode(result.bootstrapError)?.code;
               const poolLimited = code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT';
+              const groupCooling = code === 'REMOTE_AGENT_GROUP_COOLING';
               if (committedGeneration === undefined || result.retryPending || groupRecovery?.manual ||
-                  (!poolLimited && code !== 'SUBSCRIPTION_ACCOUNT_LIMITED' && code !== 'SUBSCRIPTION_POOL_MODEL_LIMITED')) {
+                  (!poolLimited && !groupCooling && code !== 'SUBSCRIPTION_ACCOUNT_LIMITED' && code !== 'SUBSCRIPTION_POOL_MODEL_LIMITED')) {
                 return { session: runtimeSession, outcome: 'failed' };
               }
               expectedGeneration = committedGeneration;
               currentForFallback = selected;
               if (groupRecovery) {
-                groupRecovery = { ...groupRecovery, accountUnavailable: true, providerGroupExhausted: poolLimited || undefined };
+                groupRecovery = {
+                  ...groupRecovery,
+                  accountUnavailable: !groupCooling,
+                  providerGroupExhausted: poolLimited || undefined,
+                };
               }
               if (!isCurrent() || !sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch) ||
                   !canApplyAutomaticRuntimeSelection(sessionId, expectedGeneration)) {

@@ -13,6 +13,24 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
   ...await importOriginal<typeof import('@/theme/wallpaper')>(), useWallpaper: () => paper,
 }));
 const appLifecycle = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>(), warnings: new Set<() => void>() }));
+const trim = vi.hoisted(() => ({
+  platform: 'android',
+  available: false,
+  listener: undefined as ((event: { id: number }) => void) | undefined,
+  consumeTrim: vi.fn((_id: number) => true),
+  remove: vi.fn(),
+  release: vi.fn(() => ({ messageCacheMiBTotal: 1, evictedCount: 1 })),
+}));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) => name === 'CindyHistoryPressure' && trim.available ? {
+    addListener: (event: string, listener: typeof trim.listener) => {
+      expect(event).toBe('onHistoryTrim');
+      trim.listener = listener;
+      return { remove: trim.remove };
+    },
+    consumeTrim: trim.consumeTrim,
+  } : null,
+}));
 const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ connectionEpoch: 1, invoke: companionQueries.invoke }) }));
@@ -59,6 +77,7 @@ vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({
   PaneEdgeInsetProvider: ({ children }: any) => children, usePaneEdgeInset: () => 0 }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({
+  remoteSessionStore: { releaseIdleMessageCaches: trim.release },
   RemoteSessionStoreSubscriptionGate: ({ children, enabled }: { children: ReactNode; enabled: boolean }) =>
     <div data-store-gate={String(enabled)}>{children}</div>,
 }));
@@ -84,7 +103,7 @@ vi.mock('react-native', () => ({
       return { remove: () => appLifecycle.listeners.delete(listener) };
     },
   },
-  Platform: { OS: 'android', select: (values: Record<string, unknown>) => values.android ?? values.default },
+  Platform: { get OS() { return trim.platform; }, select: (values: Record<string, unknown>) => values.android ?? values.default },
   StyleSheet: { create: (styles: unknown) => styles },
   View: ({ children, pointerEvents, accessibilityElementsHidden, ref, style, onLayout }: {
     children: ReactNode; pointerEvents?: string; accessibilityElementsHidden?: boolean; ref: Ref<unknown>; style?: unknown; onLayout?: () => void;
@@ -170,6 +189,8 @@ describe('resident five-task message lists outside route lifetimes', () => {
     state.width = 390; state.height = 844;
     state.native = false; state.upgrade = false; paper.selected = 'none'; paper.appearance.visibility = 100;
     appLifecycle.currentState = 'active';
+    trim.platform = 'android'; trim.available = false; trim.listener = undefined;
+    trim.consumeTrim.mockReset(); trim.release.mockClear(); trim.remove.mockClear();
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
     companionQueries.pending = []; companionQueries.invoke.mockReset();
@@ -203,7 +224,9 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(container.querySelector('[data-task="a"]')?.textContent).toBe('fresh:0');
   });
 
-  it('releases both detached controllers and resident trees on a memory warning while keeping the current task', async () => {
+  it.each(['ios', 'android'])('keeps memory warnings working without the trim listener on %s', async platform => {
+    trim.platform = platform;
+    trim.available = platform === 'ios';
     state.native = true;
     await show('a');
     const release = mountHistory('a', 'old');
@@ -212,6 +235,7 @@ describe('resident five-task message lists outside route lifetimes', () => {
     await act(async () => release());
     expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
     expect(unmounts).toEqual([]);
+    expect(trim.listener).toBeUndefined();
     await act(async () => appLifecycle.warnings.forEach(listener => listener()));
     expect(unmounts).toEqual(['a']);
     expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
@@ -219,6 +243,55 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(mounts.get('b')).toBe(1);
     releaseActive();
   });
+  async function changeState(next: string) {
+    await act(async () => {
+      appLifecycle.currentState = next;
+      appLifecycle.listeners.forEach(listener => listener(next));
+    });
+  }
+
+  it('only trims detached histories on confirmed background pressure and ignores late events after removal', async () => {
+    trim.available = true;
+    await show('a');
+    const leave = mountHistory('a', 'old');
+    await show('b');
+    const active = mountHistory('b', 'current');
+    await act(async () => leave());
+    const notify = trim.listener!;
+    await changeState('background');
+    expect(trim.release).not.toHaveBeenCalled();
+    expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
+    trim.consumeTrim.mockReturnValueOnce(false);
+    await act(async () => notify({ id: 1 }));
+    expect(trim.release).not.toHaveBeenCalled();
+    await act(async () => { notify({ id: 2 }); notify({ id: 3 }); });
+    expect(trim.release).toHaveBeenCalledTimes(1);
+    expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+    expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
+    expect(unmounts).toEqual(['a']);
+    await act(async () => root.render(null));
+    expect(trim.remove).toHaveBeenCalledTimes(1);
+    notify({ id: 4 });
+    expect(trim.consumeTrim).toHaveBeenCalledTimes(3);
+    active();
+  });
+
+  it('waits for background state when native pressure arrives first and drops stale events on resume', async () => {
+    trim.available = true;
+    await show('a');
+    trim.listener!({ id: 1 });
+    expect(trim.release).not.toHaveBeenCalled();
+    await changeState('active');
+    await changeState('background');
+    expect(trim.consumeTrim).not.toHaveBeenCalled();
+    await changeState('active');
+    trim.listener!({ id: 2 });
+    expect(trim.release).not.toHaveBeenCalled();
+    await changeState('background');
+    expect(trim.consumeTrim).toHaveBeenCalledExactlyOnceWith(2);
+    expect(trim.release).toHaveBeenCalledTimes(1);
+  });
+
   it('exposes the task wallpaper through the active Android history only while visible', async () => {
     const clip = (id: string) => {
       const owner = container.querySelector(`[data-task="${id}"]`)!.closest<HTMLElement>('[aria-hidden]')!;

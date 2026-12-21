@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { withNodeTestBudget } from "../shared/node-test-budget.mjs";
+import { acquireLocalWorkBudget } from "../shared/local-work-budget.mjs";
 import {
   EXIT_ISOLATION_STOP,
   buildIsolatedEnv,
@@ -373,6 +375,89 @@ test("CLI still slims the sandbox and writes the receipt when Ctrl-C reaches the
     assert.equal(code, 130);
     assert.equal(fs.existsSync(path.join(sandbox, "home", "node_modules")), false);
     assert.equal(JSON.parse(fs.readFileSync(receiptPath, "utf8")).exitCode, 130);
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test("isolated node tests share local capacity with builds and release on failure", async () => {
+  const lockDir = makeTempDir("cindy-iso-budget-");
+  const acquire = options => acquireLocalWorkBudget({ ...options, lockDir, capacity: () => 4 });
+  const build = await acquire({ label: "build", requested: 2, env: {} });
+  try {
+    const cmd = [process.execPath, "--import", "tsx", "--test", "--test-concurrency", "4",
+      "--test-reporter=spec", "a.test.ts", "b.test.ts"];
+    await assert.rejects(withNodeTestBudget(cmd, {}, async args => {
+      assert.deepEqual(args, [...cmd.slice(0, 4), "--test-concurrency=1", ...cmd.slice(6)]);
+      assert.equal(fs.readdirSync(lockDir).length, 3);
+      throw new Error("failed run");
+    }, acquire), /failed run/);
+    assert.equal(fs.readdirSync(lockDir).length, 2);
+    assert.equal(cmd[4], "--test-concurrency");
+  } finally {
+    await build.release();
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+});
+
+test("node test worker limits respect file counts, explicit caps and the option terminator", async () => {
+  for (const [args, requested, actual] of [
+    [["--test", "one.mjs"], 1, ["--test", "--test-concurrency=1", "one.mjs"]],
+    [["--test-concurrency=2", "--test", "--", "*.test.js"], 2, ["--test-concurrency=1", "--test", "--", "*.test.js"]],
+    [["--require", "loader", "--test", "--test-concurrency=1"], 1, ["--require", "loader", "--test", "--test-concurrency=1"]],
+    [["--test-coverage-exclude", "fixtures/**", "--test", "--test-concurrency=3", "a.mjs", "b.mjs", "c.mjs"], 3, ["--test-coverage-exclude", "fixtures/**", "--test", "--test-concurrency=1", "a.mjs", "b.mjs", "c.mjs"]],
+  ]) {
+    let released = false;
+    const code = await withNodeTestBudget(["node", ...args], {}, command => {
+      assert.deepEqual(command, ["node", ...actual]);
+      return 23;
+    }, async options => {
+      assert.equal(options.requested, requested);
+      return { workers: 1, release: async () => { released = true; } };
+    });
+    assert.equal(code, 23);
+    assert.equal(released, true);
+  }
+});
+
+test("isolation leaves CI, nested tests, script arguments and invalid options to the original runner", async () => {
+  for (const [env, command] of [
+    [{ CI: "1" }, ["node", "--test"]],
+    [{ GITHUB_ACTIONS: "true" }, ["node", "--test"]],
+    [{ NODE_TEST_CONTEXT: "child-v8" }, ["node", "--test"]],
+    [{ VITEST_WORKER_ID: "2" }, ["node", "--test"]],
+    [{}, ["node", "tool.mjs", "--test"]],
+    [{}, ["node", "--", "--test"]],
+    [{}, ["pnpm", "--test"]],
+    [{}, ["node", "--test", "--watch"]],
+    [{}, ["node", "--test", "--watch-path=tests"]],
+    [{}, ["node", "--test", "--eval=1"]],
+    [{}, ["node", "--test", "--experimental-test-isolation", "none"]],
+    [{}, ["node", "--test", "--test-concurrency=0"]],
+    [{}, ["node", "--test", "--test-concurrency=1", "--test-concurrency=2"]],
+  ]) {
+    const result = await withNodeTestBudget(command, env, args => args, assert.fail);
+    assert.equal(result, command);
+  }
+});
+
+test("CLI budgets node tests before isolating CI and temporary directories", () => {
+  const sandbox = makeTempDir("cindy-iso-node-cli-");
+  try {
+    const file = path.join(sandbox, "example.test.mjs");
+    const receipt = path.join(sandbox, "receipt.json");
+    fs.writeFileSync(file, 'import assert from "node:assert/strict"; assert.equal(process.env.CI, "1");\n');
+    const env = { ...process.env, TMPDIR: sandbox, TEMP: sandbox, TMP: sandbox };
+    for (const key of ["CI", "GITHUB_ACTIONS", "NODE_TEST_CONTEXT", "VITEST_WORKER_ID"]) delete env[key];
+    const child = spawnSync(process.execPath, [
+      RUNNER_PATH, "--scrub-git-env", "--cleanup", "all", "--receipt", receipt,
+      "--", process.execPath, "--test", "--test-concurrency=8", file,
+    ], { encoding: "utf8", env, timeout: 30000 });
+    assert.equal(child.status, 0, child.stdout + child.stderr);
+    const summary = JSON.parse(fs.readFileSync(receipt, "utf8"));
+    assert.deepEqual(summary.command, [process.execPath, "--test", "--test-concurrency=1", file]);
+    assert.equal(fs.existsSync(summary.sandboxRoot), false);
+    assert.deepEqual(fs.readdirSync(path.join(sandbox, "cindy-work-v1-" + (process.getuid?.() ?? "local"))), []);
   } finally {
     fs.rmSync(sandbox, { recursive: true, force: true });
   }

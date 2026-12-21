@@ -6,7 +6,11 @@ import {
 } from '../../shared/providerShareCredentialConsent.js';
 import { isValidGhostGrantConfirmDecision } from '../cindy-brain/ghostGrantConfirmBridge.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
-import { normalizeAndStampAskUserDecision } from '@cindy/maker-shared/interaction';
+import {
+  hasPluginInstallAlwaysAllowForge,
+  isPluginInstallAlwaysAllowForge,
+  normalizeAndStampAskUserDecision,
+} from '@cindy/maker-shared/interaction';
 import type { PlanDecisionSource } from './sessionExecutionActions.js';
 import { runRegisteredSharedProviderTrustAction } from '../remote-agent/controller/sharedProviderTrustActions.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -125,4 +129,39 @@ export async function completeSharedProviderTrustDecision(input: {
     return false;
   }
   return true;
+}
+
+export function isPluginInstallAlwaysAllowDecision(decision: unknown): boolean {
+  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) return false;
+  const record = decision as Record<string, unknown>;
+  return record.kind === 'permission'
+    && record.behavior === 'allow'
+    && isPluginInstallAlwaysAllowForge(record.permissionUpdates);
+}
+
+export function assertPluginInstallAlwaysAllowDecisionOrigin(input: {
+  decision: unknown;
+  sharedTask: boolean;
+  assertTrustedLocalRenderer: () => void;
+  getPending: () => { sessionId: string; request: InteractionRequest } | undefined;
+}): void {
+  if (!isPluginInstallAlwaysAllowDecision(input.decision)) return;
+  if (input.sharedTask) {
+    throwIpcError('PERMISSION_DENIED', 'shared task guests cannot enable always-allow plugin install');
+  }
+  const deviceLinkContext = getDeviceLinkInvokeContext();
+  if (deviceLinkContext && isScopedPeer(deviceLinkContext.controllerDeviceId)) {
+    throwIpcError('PERMISSION_DENIED', 'scoped peers cannot enable always-allow plugin install');
+  }
+  if (!isDeviceLinkInvoke()) {
+    input.assertTrustedLocalRenderer();
+  }
+  const pending = input.getPending();
+  if (
+    pending?.request.kind !== 'permission' ||
+    pending.request.metadata?.hostOwnedConfirmation !== 'plugin_install' ||
+    !hasPluginInstallAlwaysAllowForge(pending.request.suggestions)
+  ) {
+    throwIpcError('INVALID_PARAMS', 'always-allow plugin install is not available for this request');
+  }
 }

@@ -1,3 +1,4 @@
+import type { SharedQuotaAccounts } from './mobileSharedQuota';
 import { useCallback, useMemo } from 'react';
 import { getCachedDeviceProviders } from '@/device-link/deviceProvidersCache';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
@@ -32,7 +33,7 @@ export function useSessionMixedBalance(
   const readable = (target: string | null, providerId: string) =>
     !(target && isProviderShareAgentDeviceId(target)) && (pools.get(balancePoolKey(target, providerId))?.accounts.length ?? 0) > 0;
   const probes = visible && scope && settled ? routeQuotaProbes(scope.payload, readable, scope.expandedRouteId) : [];
-  const calculate = useCallback((nowMs: number, readings: ReadonlyMap<string, number>) => {
+  const calculate = useCallback((nowMs: number, readings: ReadonlyMap<string, number>, sharedQuotaAccounts?: SharedQuotaAccounts) => {
     if (!scope) return { value: null, nextResetAtMs: null };
     const cachedProviders = getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })?.providers;
     const nameOf = (target: string | null, providerId: string) => {
@@ -56,6 +57,7 @@ export function useSessionMixedBalance(
       ...(scopedModel ? { model: scopedModel } : {}),
       expandedRouteId: scope.expandedRouteId,
       poolOf: (target, providerId) => pools.get(balancePoolKey(target, providerId)),
+      sharedQuotaAccounts,
       routeLeftOf: (target, providerId, accountId, modelId) => readings.get(routeQuotaReadingKey(target, providerId, accountId, modelId)) ?? null,
       isShare: isProviderShareAgentDeviceId,
       memberName: nameOf,
