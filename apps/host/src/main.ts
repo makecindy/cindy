@@ -388,6 +388,7 @@ import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text
 import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
 import { createHostPluginCindyTextModelPorts } from './assembly/plugin-cindy-text-models.js';
 import { createHostPluginCindySearchPorts } from './assembly/plugin-cindy-search.js';
+import { createHostPluginCindyVideoPorts } from './assembly/plugin-cindy-videos.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
@@ -1624,6 +1625,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     publish: status => {
       eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status });
       listProviders.noteCredentialStatus(status);
+      plugins?.noteModelAccessChanged();
     },
     onKeyChanged: () => agentGraph?.gatewayRestart.schedule(),
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -1972,7 +1974,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
     oneshotText: createHostPluginOneshotTextPorts({ graph: () => agentGraph, modelAccess: () => modelAccess,
       modelGroups: () => hostModelGroups, auxiliaryModels: () => hostAuxiliaryModels }),
-    cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess, holdGeneration: () => inputQueue.profileHoldGeneration() }),
+    cindyImages: createHostPluginCindyImagePorts({ modelAccess: () => modelAccess,
+      holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
+    cindyVideos: createHostPluginCindyVideoPorts({ modelAccess: () => modelAccess,
+      holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindyTextModels: createHostPluginCindyTextModelPorts({ graph: () => agentGraph, gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess, auxiliaryModels: () => hostAuxiliaryModels, pricing: () => usagePricing.getGatewayModelPricing(), holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),

@@ -27,17 +27,13 @@ import {
 } from './providerShareApprovalWindows.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { ProviderShareListContinuity, ProviderShareListUnavailableError, onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
-import { checkOwnedShareGuestAccess, observeOwnedShareAuthority, readOwnedShares, withdrawOwnedShares, type OwnedProviderShareGuestDenial,
+import { ownedSharePollDelay, revokeChangedShareMembers, checkOwnedShareGuestAccess, observeOwnedShareAuthority, readOwnedShares, withdrawOwnedShares, type OwnedProviderShareGuestDenial,
   type OwnedShareGuestAccessCheck, type OwnedShareSnapshotPorts, type ProviderShareGuestAccess } from './providerShareOwnedSnapshotCore.js';
 
 export { PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS } from './providerShareApprovalWindows.js';
 
 const log = createLogger('provider-share:host');
 
-const FAST_POLL_MS = 5_000;
-const SLOW_POLL_MS = 60_000;
-const GRACE_REFRESH_HEADROOM_MS = 15_000;
-const GRACE_REFRESH_MIN_DELAY_MS = FAST_POLL_MS;
 const HOT_AFTER_LINK_MS = 6 * 60_000;
 const ON_DEMAND_MIN_INTERVAL_MS = 5_000;
 export type { OwnedProviderShareGuestDenial, ProviderShareGuestAccess } from './providerShareOwnedSnapshotCore.js';
@@ -213,11 +209,7 @@ function schedule(rt: Runtime, reset = false): void {
     rt.timerDueAt = null;
     return;
   }
-  const baseDelay = rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS);
-  const nextExpiryMs = rt.continuity.nextExpiryMs(rt.unavailable);
-  const delay = nextExpiryMs !== undefined
-    ? Math.min(baseDelay, Math.max(GRACE_REFRESH_MIN_DELAY_MS, Math.floor(nextExpiryMs - GRACE_REFRESH_HEADROOM_MS)))
-    : baseDelay;
+  const delay = ownedSharePollDelay(rt, hot);
   const dueAt = performance.now() + delay;
   if (!reset && rt.timer && rt.timerDueAt !== null && rt.timerDueAt <= dueAt) return;
   if (rt.timer) clearTimeout(rt.timer);
@@ -237,18 +229,7 @@ function applySnapshot(rt: Runtime, next: ProviderShareOwned[], prepared = false
   if (changed) accessRevision++;
   rt.shares = next;
   rt.fetchedAt = Date.now();
-  for (const share of previous) {
-    for (const member of share.members) {
-      const after = next.find((item) => item.shareId === share.shareId)?.members.find((item) => item.memberId === member.memberId);
-      if (!after || after.joinedAt !== member.joinedAt) {
-        if (!prepared) rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, true);
-      }
-      else if (member.status === 'active' && after.status !== 'active'
-        && !rt.authorityRevokedMembers.has(JSON.stringify([share.shareId, member.memberId]))) {
-        rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
-      }
-    }
-  }
+  revokeChangedShareMembers(rt, previous, next, prepared);
   const now = Date.now();
   const pendingIds = new Set<string>();
   for (const share of next) {

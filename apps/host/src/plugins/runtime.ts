@@ -133,6 +133,7 @@ import { pluginTaskSourceSessionId, type HostPluginCindyImagePorts } from './plu
 import type { HostPluginCindyEmbedPorts } from './pluginCindyEmbedCore.js';
 import type { HostPluginEvaluation } from './pluginCindyEvaluateCore.js';
 import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
+import type { HostPluginCindyVideoService } from './pluginCindyVideoCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
@@ -186,6 +187,7 @@ interface PluginRuntimeOptions {
   oneshotText?: Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'>;
   cindyImages?: HostPluginCindyImagePorts;
   cindyTextModels?: { embed: HostPluginCindyEmbedPorts; evaluation: HostPluginEvaluation };
+  cindyVideos?: HostPluginCindyVideoService;
   cindySearch?: Omit<HostPluginCindySearchPorts, 'claims'>;
 }
 
@@ -764,6 +766,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         }),
       },
     } : {}),
+    ...(options.cindyVideos ? { videos: {
+      ...options.cindyVideos,
+      holdCall: (id: string, callId: string, budgetMs: number) => dispatcher.holdCall(id, callId, budgetMs),
+      releaseCall: (id: string, callId: string) => dispatcher.releaseCall(id, callId),
+    } } : {}),
     ...(options.cindySearch ? { search: {
       ...options.cindySearch,
       claims: {
@@ -1321,6 +1328,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ids = new Set([...known.keys(), ...Object.keys(runtime.listStates())]);
     const pause = { reason, signal: delivery.signal, cleanup: Promise.resolve<CleanupJob[]>([]), resuming: false };
     desktopPause = pause;
+    options.cindyVideos?.settlement.stop();
     taskOrigins.reset(false);
     track(marketInstalls.clear());
     clearDeferredRestarts();
@@ -1384,6 +1392,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         }
         restoring = null;
         taskOrigins.reset(true);
+        options.cindyVideos?.settlement.start();
         for (const push of recoveryCleanupPushes.splice(0)) {
           if (!isInstanceInstalled(push.id)) publish(push.channel, push.payload);
         }
@@ -1921,6 +1930,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   async function dispose() {
     closed = true;
+    options.cindyVideos?.settlement.stop();
     taskOrigins.reset(false);
     changeChecks.dispose();
     pluginPipe.close();
@@ -2027,6 +2037,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       });
     }
   }
+  options.cindyVideos?.settlement.start();
   return {
     noteDocumentFocus,
     nativeUi: { subscribe: nativeUi.subscribe },
@@ -2233,6 +2244,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     pauseForDesktop, resumeAfterDesktop,
     reconcileAfterMarketChange: () => reconcile(),
+    noteModelAccessChanged() {
+      if (!closed && !desktopPause && !restoring) options.cindyVideos?.settlement.start();
+    },
     onResumeAfterDesktop(listener: () => void) {
       if (closed) return () => {};
       resumeListeners.add(listener);
