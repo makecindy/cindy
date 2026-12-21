@@ -718,8 +718,10 @@ class NothingToWrite extends Error {}
 
 const PORTABLE_SETTINGS_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/;
 
+export type PortableSettingsFile<T> = Pick<OverrideSettingsFile<T>, 'readState' | 'invalidateIfChanged' | 'updateAtomic'>;
+
 export function portableOverrideSettings<T>(
-  file: OverrideSettingsFile<T> | (() => OverrideSettingsFile<T>),
+  file: PortableSettingsFile<T> | (() => PortableSettingsFile<T>),
   options: {
     omitKeys?: readonly string[];
     optionalKeys?: readonly string[];

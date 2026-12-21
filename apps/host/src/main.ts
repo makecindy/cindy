@@ -4019,6 +4019,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get hostSsh() { return hostSsh; },
   get mcpProviders() { return currentMcpProviders; },
   get orca() { return orca; },
+  get setupBrowser() { return platformTools?.browser ?? null; },
   get platformClient() { return platformClient; },
   get pluginGateway() { return pluginGateway; },
   get plugins() { return plugins; },

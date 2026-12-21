@@ -1,3 +1,4 @@
+import { setupProfileSnapshot } from './setupProfileSettingsCore.js';
 import { parseSetupSnapshot } from '@cindy/device-link';
 import { claimSetupApplyWriter, type SetupWriterBinding } from '../../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
 import type { SetupMigrationService } from '../../../../desktop/src/main/setup-migration/service.js';
@@ -39,7 +40,7 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
   ports.admission();
   const capabilities = await ports.window({ action: 'capabilities' });
   const version = capabilities?.setupHostExecution;
-  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 3 && version !== 2 && version !== 1) unsupported();
+  if (version !== SETUP_HOST_EXECUTION_VERSION && version !== 4 && version !== 3 && version !== 2 && version !== 1) unsupported();
   ports.admission();
   const offered = await ports.window({ action: 'handoff', planId, version,
     selection: SETUP_HOST_EXECUTION_SELECTION, root: ports.root, profile: ports.profile });
@@ -48,7 +49,7 @@ export async function runSetupHostExecution(ports: SetupHostExecutionPorts): Pro
       typeof name !== 'string' || !Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length ||
       keys.some(key => !isSetupHostExecutionKey(key)) || typeof continues !== 'boolean' ||
       (continues && version === 1) || (ports.source !== undefined && deviceId !== ports.source)) expired();
-  const snapshot = parseSetupSnapshot(offered!.snapshot);
+  const snapshot = setupProfileSnapshot(parseSetupSnapshot(offered!.snapshot));
   ports.accept?.(continues);
   const lease = await claimSetupApplyWriter(ports.root, ports.binding, token, ports.admission);
   const current = () => { ports.admission(); lease.assertCurrent(); };

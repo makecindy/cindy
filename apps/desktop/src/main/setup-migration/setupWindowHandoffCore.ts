@@ -4,11 +4,15 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import type { SetupMigrationProgress, SetupMigrationResult } from '../../shared/setupMigration.js';
 import type { createSetupApplyFence, SetupWriterBinding } from './setupApplyWriterCore.js';
 
-export const SETUP_HOST_EXECUTION_VERSION = 4;
+export const SETUP_HOST_EXECUTION_VERSION = 5;
 export const SETUP_HOST_EXECUTION_SELECTION = 'local-skills';
 export { SETUP_HOST_EXECUTION_CHANNEL };
 
+export const SETUP_PROFILE_WRITERS = ['appearance', 'lspMode', 'browserBackend'] as const;
+const PROFILE_WRITER_KEYS: ReadonlySet<string> = new Set(SETUP_PROFILE_WRITERS.map(id => `settings:${id}`));
+
 export const SETUP_HOST_SETTINGS_GROUPS = [
+  ...SETUP_PROFILE_WRITERS,
   'agentResource', 'compaction', 'gitSafety', 'modelCatalogOverrides', 'modelPriceOverrides',
   'modelVisibility', 'pluginEnginePrefs', 'providerOrder', 'sessionRuntimeFallback', 'silentEncryptedRetry',
   'subagentModels',
@@ -22,7 +26,7 @@ export function isSetupHostSkill(item: { state: string; localTransfer?: true },
 }
 
 export function isSetupHostSettingsKey(key: string, version: number = SETUP_HOST_EXECUTION_VERSION): boolean {
-  return version >= 4 && HOST_SETTINGS_KEYS.has(key);
+  return version >= (PROFILE_WRITER_KEYS.has(key) ? 5 : 4) && HOST_SETTINGS_KEYS.has(key);
 }
 
 export function isSetupHostSettings(item: { key: string; state: string },
@@ -62,6 +66,7 @@ export function createSetupWindowHandoff(input: {
   const { request } = input;
   if (!request.keys.length || new Set(request.keys).size !== request.keys.length ||
       request.keys.some(key => !isSetupHostExecutionKey(key))) expired();
+  const version = request.keys.some(key => PROFILE_WRITER_KEYS.has(key)) ? SETUP_HOST_EXECUTION_VERSION : 4;
   let offer: string | undefined;
   let finished: SetupMigrationResult[] | undefined;
   const offered = (op: Op) => {
@@ -74,9 +79,9 @@ export function createSetupWindowHandoff(input: {
       input.current();
       switch (op.action) {
         case 'capabilities':
-          return { setupHostExecution: SETUP_HOST_EXECUTION_VERSION };
+          return { setupHostExecution: version };
         case 'handoff': {
-          if (offer || op.planId !== request.planId || op.version !== SETUP_HOST_EXECUTION_VERSION ||
+          if (offer || op.planId !== request.planId || op.version !== version ||
               (request.keys.length > 1 && op.selection !== SETUP_HOST_EXECUTION_SELECTION)) expired();
           input.sameRoot(op.root, op.profile);
           input.current();
