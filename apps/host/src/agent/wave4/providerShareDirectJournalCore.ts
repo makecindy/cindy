@@ -12,7 +12,7 @@ type Receipt = Extract<RemoteAgentRequest, { op: 'direct-usage' }>;
 type Forget = Extract<RemoteAgentRequest, { op: 'forget' }>;
 type Guard = { check: Check; signal: AbortSignal };
 type Lease = Pick<Route, 'generation' | 'expiresAt' | 'linkedShareAgentNet'> & {
-  settleRegistration?(saved: boolean): void;
+  settleRegistration(saved: boolean): void;
 };
 
 export interface ShareDirectJournalScope {
@@ -60,6 +60,9 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
   const { ownerScope, ownerDeviceId, signal, transport, access, lifecycle } = scope;
   const queue = createShareDirectQueue();
   const retry = new Map<string, { failures: number; after: number }>();
+  const unregistered = new Map<string, { route: Route; owner: Check }>();
+  const disarmed = new Set<string>();
+  const generationKey = (route: Route) => JSON.stringify([directTaskKey(route), route.executorDeviceId, route.generation]);
   let reconciling: Promise<void> | undefined;
 
   function capture() {
@@ -105,7 +108,11 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
   }
 
   const rows = (store: Store) => store.listActiveDirectReceiptRoutes(ownerScope)
-    .filter(route => route.ownerDeviceId === ownerDeviceId);
+    .filter(route => route.ownerDeviceId === ownerDeviceId)
+    .map(route => {
+      if (!route.standbyOnly && disarmed.has(generationKey(route))) delete route.standbyLimit;
+      return route;
+    });
 
   function allowed(route: Route, store: Store) {
     if (route.ownerScope !== ownerScope || route.ownerDeviceId !== ownerDeviceId || !route.memberJoinedAt ||
@@ -213,6 +220,25 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     if (failed) throw failed.reason;
   }
 
+  async function withdrawUnregistered(key: string, guard: ReturnType<typeof capture>) {
+    const pending = unregistered.get(key);
+    if (!pending) return;
+    const { route, owner } = pending;
+    if (!Number.isFinite(route.expiresAt) || route.expiresAt > Date.now()) {
+      const check = () => { guard.check(); owner(); };
+      const pin = { ...guard, check };
+      const protectedPair = await transaction(pin, async store => {
+        requireCurrent(lifecycle.complete());
+        return rows(store).some(row => directPairKey(row) === directPairKey(route) &&
+          committed(store, row) && allowed(row, store));
+      });
+      if (protectedPair) return;
+      check();
+      await transport.revokePair(route, pin);
+    }
+    unregistered.delete(key);
+  }
+
   async function recover(previous: Route, provisional: Route, guard: ReturnType<typeof capture>) {
     const peer = providerShareGuestPeer(previous.shareId, previous.memberId, previous.guestDeviceId);
     const guest = lifecycle.captureExecutionGuest(peer);
@@ -224,6 +250,9 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     };
     const pin = { ...guard, check };
     check();
+    const key = directTaskKey(previous);
+    requireCurrent(!unregistered.has(key) && unregistered.size < 512);
+    const owner = scope.captureOwner();
     const lease = await transport.renew(previous, pin);
     const next: Route = {
       ...previous, generation: lease.generation, expiresAt: lease.expiresAt,
@@ -235,6 +264,7 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     let epoch: number;
     try {
       check();
+      requireCurrent(typeof lease.settleRegistration === 'function');
       requireCurrent(fresh && Number.isFinite(next.expiresAt) && next.expiresAt > Date.now());
       if (next.standbyLimit !== scope.standbyLimit(next)) {
         requireCurrent(!next.standbyOnly);
@@ -249,11 +279,14 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
         return cleanupEpoch;
       });
     } catch (error) {
-      if (lease.settleRegistration) lease.settleRegistration(registered);
-      else if (!registered && fresh) await revoke([], next, guard, previous);
+      if (typeof lease.settleRegistration === 'function') lease.settleRegistration(registered);
+      else if (!registered && fresh) {
+        unregistered.set(key, { route: next, owner });
+        await withdrawUnregistered(key, guard);
+      }
       throw error;
     }
-    lease.settleRegistration?.(true);
+    lease.settleRegistration(true);
     const admit = () => {
       check();
       requireCurrent(next.expiresAt > Date.now() && scope.targetAllowed(next) &&
@@ -313,6 +346,7 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
     } else if (current) {
       if (initial.standbyLimit !== undefined && initial.standbyLimit !== scope.standbyLimit(initial)) {
         await transport.disarm(initial, guard);
+        disarmed.add(generationKey(initial));
       }
       group.pop();
     } else {
@@ -333,12 +367,25 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
       transport?.revoke, transport?.revokePair, transport?.grant, transport?.renew, transport?.disarm,
     ].every(port => typeof port === 'function'));
     if (!lifecycle.complete()) return;
+    const failures: unknown[] = [];
+    for (const [key, { route }] of unregistered) {
+      guard.check();
+      try {
+        await queue.task(route, () => queue.pair(route, () => withdrawUnregistered(key, guard)));
+      } catch (error) {
+        guard.check();
+        failures.push(error);
+      }
+    }
     const groups = await transaction(guard, async store => {
       const byExecutor = new Map<string, Route>();
       const duplicates = new Set<string>();
       const previous = new Map<string, Route>();
       const latest = new Map<string, Route>();
-      for (const route of rows(store)) {
+      const active = rows(store);
+      const generations = new Set(active.map(generationKey));
+      for (const key of disarmed) if (!generations.has(key)) disarmed.delete(key);
+      for (const route of active) {
         const key = JSON.stringify([directTaskKey(route), route.executorDeviceId]);
         if (byExecutor.has(key)) duplicates.add(key);
         byExecutor.set(key, route);
@@ -357,7 +404,6 @@ export function createShareDirectJournalCore(scope: ShareDirectJournalScope) {
       }
       return work;
     });
-    const failures: unknown[] = [];
     for (const id of retry.keys()) if (!groups.has(id)) retry.delete(id);
     for (const [id, row] of groups) {
       guard.check();

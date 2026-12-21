@@ -31,6 +31,13 @@ async function fixture(t: TestContext) {
   };
   const state = { owner: 1, writer: 1, policy: 1, guest: 1, allowed: true, complete: true, executor: true };
   const calls: string[] = [];
+  const tickets = new Set<string>();
+  function issue(generation: string = randomUUID()) {
+    tickets.add(generation);
+    return { generation, expiresAt: Date.now() + 60_000, settleRegistration(saved: boolean) {
+      if (saved) tickets.delete(generation);
+    } };
+  }
   const controller = new AbortController();
   const capture = (key: 'owner' | 'writer' | 'guest') => {
     const current = state[key];
@@ -51,7 +58,7 @@ async function fixture(t: TestContext) {
     transport: {
       async renew() {
         calls.push('renew');
-        return { generation: randomUUID(), expiresAt: Date.now() + 60_000 };
+        return issue();
       },
       async grant(_, epoch) { calls.push('grant-' + epoch); },
       async revoke(r) { calls.push('revoke-' + r.generation); },
@@ -68,7 +75,7 @@ async function fixture(t: TestContext) {
   };
   const active = () => open().listActiveDirectReceiptRoutes(ownerScope);
   const tokens = () => open().memberTokenSnapshot(new Set([shareId]), providerId, memberId).models;
-  return { scope, route, state, receipt, calls, controller, open, save, active, tokens, ...createHostShareDirectJournal(scope) };
+  return { issue, tickets, scope, route, state, receipt, calls, controller, open, save, active, tokens, ...createHostShareDirectJournal(scope) };
 }
 
 test('journal assembly has no production importers or installed writer', () => {
@@ -337,7 +344,7 @@ test('a returned lease cannot reuse a previous grant generation', async t => {
   await f.save(f.route);
   const pending = { ...f.route, generation: randomUUID() };
   await f.save(pending, false);
-  f.scope.transport.renew = async () => f.route;
+  f.scope.transport.renew = async () => f.issue(f.route.generation);
   await assert.rejects(f.journal.reconcile());
   assert.deepEqual(f.calls, ['revoke-' + pending.generation]);
 });
@@ -368,7 +375,7 @@ for (const cause of ['write', 'reply', 'after commit'] as const) {
     const previous = { ...f.route, generation: randomUUID() };
     await f.save(previous, false);
     const issued = randomUUID();
-    f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+    f.scope.transport.renew = async () => f.issue(issued);
     f.scope.transport.grant = async () => {
       if (cause === 'reply') throw new Error('offline');
     };
@@ -412,7 +419,7 @@ test('no second grant is sent before recovering an offline compensation on resta
   const pending = { ...f.route, generation: randomUUID() };
   await f.save(pending, false);
   const issued = randomUUID();
-  f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+  f.scope.transport.renew = async () => f.issue(issued);
   f.scope.transport.grant = async () => { throw new Error('response lost'); };
   f.scope.transport.revoke = async r => {
     if (r.generation === issued) throw new Error('offline');
@@ -420,7 +427,7 @@ test('no second grant is sent before recovering an offline compensation on resta
   await assert.rejects(f.journal.reconcile());
   assert.ok(f.active().some(r => r.generation === issued && !r.committedAt));
   const restarted = createHostShareDirectJournal(f.scope);
-  f.scope.transport.renew = async () => ({ generation: randomUUID(), expiresAt: Date.now() + 60_000 });
+  f.scope.transport.renew = async () => f.issue();
   let granted = false;
   f.scope.transport.grant = async () => { granted = true; };
   await assert.rejects(restarted.journal.reconcile());
@@ -502,7 +509,7 @@ for (const reason of ['guest', 'executor', 'target', 'model', 'standby'] as cons
     await f.save(provisional, false);
     const issued = randomUUID();
     const pairs: string[] = [];
-    f.scope.transport.renew = async () => {
+    Object.assign(f.scope.transport, { async renew() {
       if (reason === 'guest') {
         f.state.guest++;
         f.scope.access.guestAccess = () => null;
@@ -512,7 +519,7 @@ for (const reason of ['guest', 'executor', 'target', 'model', 'standby'] as cons
       if (reason === 'model') f.scope.access.modelAllowed = () => false;
       if (reason === 'standby') f.scope.standbyLimit = () => 1;
       return { generation: issued, expiresAt: Date.now() + 60_000 };
-    };
+    } });
     f.scope.transport.revokePair = async row => { pairs.push(row.generation); };
     await assert.rejects(f.journal.reconcile());
     assert.deepEqual(pairs, [issued]);
@@ -527,7 +534,7 @@ test('failed renewal leaves a committed generation on the same pair authorized',
   const provisional = { ...f.route, generation: randomUUID() };
   await f.save(provisional, false);
   const issued = randomUUID();
-  f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+  f.scope.transport.renew = async () => f.issue(issued);
   f.scope.transport.grant = async () => { throw new Error('offline'); };
   await assert.rejects(f.journal.reconcile());
   assert.deepEqual(f.calls, ['revoke-' + provisional.generation, 'revoke-' + issued]);
@@ -636,7 +643,7 @@ test('failed recovery still revokes the issued pair when the original route lose
   await f.save(provisional, false);
   const issued = randomUUID();
   const pairs: string[] = [];
-  f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+  f.scope.transport.renew = async () => f.issue(issued);
   f.scope.transport.revokePair = async row => { pairs.push(row.generation); };
   f.scope.transport.grant = async () => { f.state.allowed = false; };
   await assert.rejects(f.journal.reconcile());
@@ -652,7 +659,7 @@ test('recovery protects a different session even if the original session lost it
   const provisional = { ...f.route, generation: randomUUID() };
   await f.save(provisional, false);
   const issued = randomUUID();
-  f.scope.transport.renew = async () => ({ generation: issued, expiresAt: Date.now() + 60_000 });
+  f.scope.transport.renew = async () => f.issue(issued);
   f.scope.transport.grant = async () => {
     f.scope.targetAllowed = row => row.sessionId === sibling.sessionId;
   };
@@ -678,7 +685,7 @@ test('the provisional generation may not be used as the renewed grant', async t 
   await f.save(f.route);
   const pending = { ...f.route, generation: randomUUID() };
   await f.save(pending, false);
-  f.scope.transport.renew = async () => pending;
+  f.scope.transport.renew = async () => f.issue(pending.generation);
   await assert.rejects(f.journal.reconcile());
   assert.deepEqual(f.calls, ['revoke-' + pending.generation]);
   assert.equal(f.active().length, 2);
@@ -717,10 +724,186 @@ test('renewed standby is checked again after registering and before sending', as
       await work(() => {});
       f.scope.standbyLimit = () => 1;
     };
-    return { generation: issued, expiresAt: Date.now() + 60_000 };
+    return f.issue(issued);
   };
   await assert.rejects(f.journal.reconcile());
   assert.ok(!f.calls.some(call => call.startsWith('grant-')));
   assert.ok(f.calls.includes('pair'));
   assert.ok(!f.active().some(row => row.generation === issued));
+});
+
+test('a renewal without a cleanup ticket cannot reach the executor or replace a live pairing', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const pending = { ...f.route, generation: randomUUID() };
+  await f.save(pending, false);
+  const generation = randomUUID();
+  Object.assign(f.scope.transport, { async renew() { return { generation, expiresAt: Date.now() + 60_000 }; } });
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.calls, ['revoke-' + pending.generation]);
+  assert.ok(!f.active().some(row => row.generation === generation));
+});
+
+test('a rejected registration leaves exactly one outstanding issuer ticket', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.save({ ...f.route, generation: randomUUID() }, false);
+  const generation = randomUUID();
+  f.scope.transport.renew = async () => {
+    f.state.allowed = false;
+    return f.issue(generation);
+  };
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual([...f.tickets], [generation]);
+  assert.ok(!f.calls.includes('pair'));
+});
+
+async function missingTicket(t: TestContext) {
+  const f = await fixture(t);
+  await f.save(f.route);
+  await f.save({ ...f.route, generation: randomUUID() }, false);
+  const generation: string = randomUUID();
+  const pairs: string[] = [];
+  Object.assign(f.scope.transport, { async renew() {
+    f.state.allowed = false;
+    return { generation, expiresAt: Date.now() + 60_000 };
+  } });
+  f.scope.transport.revokePair = async (row, guard) => {
+    guard.check();
+    pairs.push(row.generation);
+    if (pairs.length === 1) throw new Error('offline');
+  };
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(pairs, [generation]);
+  for (const row of f.active()) await f.open().markDirectReceiptRouteRevoked(row);
+  return { ...f, generation, pairs };
+}
+
+test('a failed fallback retries the precise unregistered generation without any remaining ledger row', async t => {
+  const f = await missingTicket(t);
+  await f.journal.reconcile();
+  await f.journal.reconcile();
+  assert.deepEqual(f.pairs, [f.generation, f.generation]);
+});
+
+test('an outstanding fallback cannot revoke through a replacement login', async t => {
+  const f = await missingTicket(t);
+  f.state.owner++;
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.pairs, [f.generation]);
+});
+
+test('an outstanding fallback waits for the writer before retrying', async t => {
+  const f = await missingTicket(t);
+  f.scope.captureWritable = () => () => { throw new Error('hold'); };
+  await assert.rejects(f.journal.reconcile(), /hold/);
+  assert.deepEqual(f.pairs, [f.generation]);
+  f.scope.captureWritable = () => () => {};
+  await f.journal.reconcile();
+  assert.deepEqual(f.pairs, [f.generation, f.generation]);
+});
+
+test('a replacement active session still protects its pair during a fallback retry', async t => {
+  const f = await missingTicket(t);
+  f.state.allowed = true;
+  const next = { ...f.route, generation: randomUUID() };
+  await f.save(next);
+  await f.journal.reconcile();
+  assert.deepEqual(f.pairs, [f.generation]);
+  await f.open().markDirectReceiptRouteRevoked(next);
+  await f.journal.reconcile();
+  assert.deepEqual(f.pairs, [f.generation, f.generation]);
+});
+
+test('disarming is acknowledged once and restore no longer advertises the old limit', async t => {
+  const f = await fixture(t);
+  await f.save({ ...f.route, standbyLimit: 3 });
+  await f.journal.reconcile();
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['disarm']);
+  f.scope.standbyLimit = () => 3;
+  const restored = await f.journal.restore(f.route);
+  assert.equal(restored?.generation, f.route.generation);
+  assert.equal(restored?.standbyLimit, undefined);
+});
+
+test('disarming tracks the generation without masking a replacement', async t => {
+  const f = await fixture(t);
+  await f.save({ ...f.route, standbyLimit: 3 });
+  await f.journal.reconcile();
+  const next = { ...f.route, generation: randomUUID(), standbyLimit: 3 };
+  await f.save(next);
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['disarm', 'disarm']);
+  assert.equal((await f.journal.restore(next))?.generation, next.generation);
+  assert.equal((await f.journal.restore(next))?.standbyLimit, undefined);
+});
+
+test('failed disarming is not acknowledged', async t => {
+  const f = await fixture(t);
+  await f.save({ ...f.route, standbyLimit: 3 });
+  f.scope.transport.disarm = async () => { throw new Error('offline'); };
+  await assert.rejects(f.journal.reconcile());
+  assert.equal((await f.journal.restore(f.route))?.standbyLimit, 3);
+});
+
+test('a disarmed standby cannot be rearmed by renewal after a policy round trip', async t => {
+  const f = await fixture(t);
+  const route = { ...f.route, standbyLimit: 3 };
+  await f.save(route);
+  await f.journal.reconcile();
+  f.scope.standbyLimit = () => 3;
+  await f.save({ ...route, generation: randomUUID() }, false);
+  const grants: Route[] = [];
+  f.scope.transport.grant = async row => { grants.push(row); };
+  await f.journal.reconcile();
+  assert.equal(grants.length, 1);
+  assert.equal(grants[0]?.standbyLimit, undefined);
+  assert.equal(f.tickets.size, 0);
+});
+
+test('a second fallback failure does not block unrelated withdrawals', async t => {
+  const f = await missingTicket(t);
+  const other = { ...f.route, sessionId: 'elsewhere', executorDeviceId: 'other', generation: randomUUID() };
+  await f.save(other);
+  f.scope.transport.revokePair = async row => {
+    f.pairs.push(row.generation);
+    if (row.generation === f.generation) throw new Error('offline');
+  };
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.pairs, [f.generation, f.generation, other.generation]);
+  assert.equal(f.active().length, 0);
+});
+
+test('fallback retries expire with their exact lease', async t => {
+  const f = await missingTicket(t);
+  const later = Date.now() + 120_000;
+  t.mock.method(Date, 'now', () => later);
+  await f.journal.reconcile();
+  assert.deepEqual(f.pairs, [f.generation]);
+});
+
+test('missing issuer tickets cannot cause the old generation to be compensated', async t => {
+  const f = await fixture(t);
+  await f.save(f.route);
+  const pending = { ...f.route, generation: randomUUID() };
+  await f.save(pending, false);
+  Object.assign(f.scope.transport, { async renew() {
+    f.state.allowed = false;
+    return f.route;
+  } });
+  await assert.rejects(f.journal.reconcile());
+  assert.deepEqual(f.calls, ['revoke-' + pending.generation]);
+});
+
+test('a disarm acknowledgement does not apply to another session', async t => {
+  const f = await fixture(t);
+  const first = { ...f.route, standbyLimit: 3 };
+  const second = { ...first, sessionId: 'task-2' };
+  await f.save(first);
+  await f.journal.reconcile();
+  await f.save(second);
+  assert.equal((await f.journal.restore(second))?.standbyLimit, 3);
+  await f.journal.reconcile();
+  assert.deepEqual(f.calls, ['disarm', 'disarm']);
 });
