@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { PROVIDER_SHARE_ACTIONABLE_CODES } from '../../../../desktop/src/main/device-link/providerShareListAuthority.js';
+import { RequestNotSentError } from '../../../../desktop/src/main/serverApiClient.js';
 import type { ShareOwnerHandle } from './providerShareLifecycleCore.js';
 import {
   createHostProviderShareOwnerWriteApi, hostProviderShareOwnerRuntime, type HostProviderShareOwnerWriteNetwork,
@@ -12,13 +13,21 @@ const endpoint = 'https://share.example';
 const auth = 'https://auth.example';
 const invitation = 'a'.repeat(43);
 
-function harness(reply: (path: string, init: { method?: string; body?: unknown }) => unknown | Promise<unknown>) {
+const open = () => undefined;
+
+function harness(reply: (path: string, init: { method?: string; body?: unknown }) => unknown | Promise<unknown>,
+  beforeSend?: (path: string) => Promise<void>) {
   const state = { owner: 'owner-a', held: false, hold: 0, legacy: true, captured: [] as string[], committed: [] as string[] };
   const calls: Array<{ path: string; base: string; method?: string; body?: unknown }> = [];
   const net: HostProviderShareOwnerWriteNetwork = {
     serverApi: (async (path: string, init: { method?: string; body?: unknown; baseUrl: () => string; beforeDispatch?: () => void }) => {
       const base = init.baseUrl();
-      init.beforeDispatch?.();
+      if (beforeSend) {
+        await beforeSend(path);
+        try { init.beforeDispatch?.(); } catch (error) { throw new RequestNotSentError(error); }
+      } else {
+        init.beforeDispatch?.();
+      }
       calls.push({ path, base, method: init.method, body: init.body });
       return reply(path, init);
     }) as unknown as HostProviderShareOwnerWriteNetwork['serverApi'],
@@ -56,13 +65,13 @@ test('an invalid identity card or a closed legacy route stops before the link re
   assert.equal(bad.calls.length, 1);
   const closed = harness(() => ({ memberId: 'member-a', status: 'paused' }));
   closed.state.legacy = false;
-  await assert.rejects(closed.api.setMember('member-a', 'pause'), (error: { code?: string }) => error.code === 'DEVICE_LINK_NOT_CONNECTED');
+  await assert.rejects(closed.api.setMember('member-a', 'pause', open), (error: { code?: string }) => error.code === 'DEVICE_LINK_NOT_CONNECTED');
   assert.equal(closed.calls.length, 0);
 });
 
 test('set-member captures the authority before the write and binds the proof to the write scope', async () => {
   const { api, state } = harness(() => ({ memberId: 'member-a', status: 'paused' }));
-  const result = await api.setMember('member-a', 'pause');
+  const result = await api.setMember('member-a', 'pause', open);
   assert.deepEqual([state.captured, state.committed], [['member-a@0'], ['paused']]);
   assert.equal(result.authorityCommit?.isCurrent(), true);
   state.held = true;
@@ -76,17 +85,38 @@ test('a profile hold or owner switch during set-member refuses and never commits
     let flip = () => undefined as void;
     const { api, state } = harness(() => { flip(); return { memberId: 'member-a', status: 'paused' }; });
     flip = () => change(state);
-    await assert.rejects(api.setMember('member-a', 'pause'), ProviderShareScopeChangedError);
+    await assert.rejects(api.setMember('member-a', 'pause', open), ProviderShareScopeChangedError);
     assert.deepEqual(state.committed, []);
+  }
+});
+
+test('a caller or write lease that lapses while the request waits for a token refresh or the outbound queue is not sent', async () => {
+  const card = { card: 'card-1' };
+  const link = { shareId: 'share-1', invitation, expiresAt: '2026-12-22T00:00:00.000Z', linkId: 'b'.repeat(64) };
+  const writes: Array<[string, (api: ReturnType<typeof harness>['api'], check: () => void) => Promise<unknown>]> = [
+    ['revoke', (api, check) => api.revokeLink('b'.repeat(64), check)],
+    ['approve', (api, check) => api.approve('request-a', check)],
+    ['reject', (api, check) => api.reject('request-a', check)],
+    ['member', (api, check) => api.setMember('member-a', 'pause', check)],
+    ['link', (api, check) => api.createLink({ providerId: 'openai', providerLabel: 'OpenAI', deviceName: 'Cindy' }, check)],
+  ];
+  for (const [name, write] of writes) {
+    let gone = false;
+    const f = harness(path => path === '/api/me/identity-card' ? card : name === 'member' ? { memberId: 'member-a', status: 'paused' } : link,
+      async path => { if (path.startsWith('/api/device-link/provider-shares')) { await Promise.resolve(); gone = true; } });
+    await assert.rejects(write(f.api, () => { if (gone) throw Object.assign(new Error('caller closed'), { code: 'PRECONDITION_FAILED' }); }),
+      (error: { code?: string }) => error.code === 'PRECONDITION_FAILED', name);
+    assert.ok(!f.calls.some(call => call.path.startsWith('/api/device-link/provider-shares')), name);
+    assert.deepEqual(f.state.committed, [], name);
   }
 });
 
 test('server refusals map to the same IPC codes as the desktop', async () => {
   const { api } = harness(() => { throw Object.assign(new Error('rate'), { code: 'RATE_LIMITED', status: 429, retryAt: 123 }); });
-  await assert.rejects(api.approve('request-a'), (error: { code?: string; statusCode?: number; retryAt?: number }) =>
+  await assert.rejects(api.approve('request-a', open), (error: { code?: string; statusCode?: number; retryAt?: number }) =>
     error.code === PROVIDER_SHARE_ACTIONABLE_CODES.RATE_LIMITED && error.statusCode === 429 && error.retryAt === 123);
   const offline = harness(() => { throw Object.assign(new Error('net'), { code: 'NETWORK_ERROR' }); });
-  await assert.rejects(offline.api.reject('request-a'), (error: { code?: string }) => error.code === 'DEVICE_LINK_NOT_CONNECTED');
+  await assert.rejects(offline.api.reject('request-a', open), (error: { code?: string }) => error.code === 'DEVICE_LINK_NOT_CONNECTED');
 });
 
 test('member writes resolve the provider from the complete snapshot and report vanished or changed members', () => {

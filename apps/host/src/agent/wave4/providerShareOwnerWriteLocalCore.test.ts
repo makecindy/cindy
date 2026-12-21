@@ -216,6 +216,28 @@ test('a caller that goes away while admission yields never reaches the server, i
   }
 });
 
+test('every server write hands the caller, lease and route check to the dispatch, not only to the pre-send check', async () => {
+  for (const raw of [
+    { action: 'revoke-link', linkId },
+    { action: 'approve', requestId: 'r1' },
+    { action: 'reject', requestId: 'r1' },
+    { action: 'set-member', memberId: 'm1', status: 'pause' },
+    { action: 'create-link', providerId: 'openai' },
+  ] as Array<Record<string, unknown>>) {
+    let gone = false;
+    const dispatch = (label: string, check?: () => void) => { gone = true; check?.(); return label; };
+    const f = harness({ api: {
+      createLink: async (_input, check) => { throw new Error(dispatch('create-link sent', check)); },
+      revokeLink: async (_id, check) => { throw new Error(dispatch('revoke sent', check)); },
+      approve: async (_id, check) => { throw new Error(dispatch('approve sent', check)); },
+      reject: async (_id, check) => { throw new Error(dispatch('reject sent', check)); },
+      setMember: async (_id, _status, check) => { throw new Error(dispatch('member sent', check)); },
+    } });
+    await assert.rejects(commit(f.local, raw, () => { if (gone) throwIpcErrorForTest('PRECONDITION_FAILED'); }),
+      code('PRECONDITION_FAILED'), JSON.stringify(raw));
+  }
+});
+
 test('approve admits against a refreshed complete snapshot, then writes, applies and refreshes in the desktop order', async () => {
   const { local, calls } = harness();
   assert.deepEqual(await commit(local, { action: 'approve', requestId: 'r1' }), { ok: true });

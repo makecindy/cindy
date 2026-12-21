@@ -3,6 +3,7 @@ import { ProviderShareScopeChangedError, createProviderShareApi } from '@cindy/d
 import {
   PROVIDER_SHARE_ACTIONABLE_CODES, rethrowProviderShareError,
 } from '../../../../desktop/src/main/device-link/providerShareListAuthority.js';
+import { RequestNotSentError } from '../../../../desktop/src/main/serverApiClient.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { createHostServerApi } from '../../server-api.js';
 import type { ShareOwnerHandle } from './providerShareLifecycleCore.js';
@@ -12,6 +13,7 @@ export const PROVIDER_SHARE_OWNER_WRITE_HOST_CORE_NOTES = {
   legacyOnly: '这里只有服务器旧路由；Agent-Net 路由、别名和加密专用由 providerShareOwnerWriteLocalCore 的 agentNet 端口拦下，4c-1 合入后再接。',
   memberChanges: 'Host 列表权威没有在途读取登记，成员变更后由 authorityCommit 把 invalidatedRevision 提前，在途旧读只会被判为不完整并保留本地已应用的快照。',
   identityCard: '旧路由建链和桌面一样先向账号服务取 share-link 身份卡，nonce 取 deviceId:providerId 的 sha256。',
+  dispatchCheck: '属主写请求带上 LocalCore 给的发起方/写入租约/路由检查，放进服务器客户端的 beforeDispatch，在令牌刷新和出站排队之后、真正发出前执行；被拦下时抛回检查本身的错误，而不是包成 REQUEST_NOT_SENT。',
 } as const;
 
 const SHARES_PATH = '/api/device-link/provider-shares';
@@ -43,21 +45,25 @@ export function createHostProviderShareOwnerWriteApi(net: HostProviderShareOwner
         && net.ownerScopeKey() === key && net.endpoint() === endpoint && net.profileHoldGeneration() === hold,
     };
   };
-  const send = <T>(path: string, scope: { isCurrent(): boolean }, base: () => string, init: { method?: string; body?: unknown; retryableRead?: boolean },
-    redacted: string[]) => {
+  const send = async <T>(path: string, scope: { isCurrent(): boolean }, base: () => string, init: { method?: string; body?: unknown; retryableRead?: boolean },
+    redacted: string[], beforeDispatch: () => void = () => undefined) => {
     const identity = net.ownerScopeKey();
     const assertCurrent = () => { if (!scope.isCurrent()) throw new ProviderShareScopeChangedError(); };
-    return net.serverApi<T>(path, {
-      method: init.method, body: init.body,
-      baseUrl: () => { assertCurrent(); return base(); },
-      beforeDispatch: assertCurrent,
-      authAdmission: () => !net.isProfileHeld() && net.ownerScopeKey() === identity && scope.isCurrent(),
-      timeoutMs: 15_000, ...(init.retryableRead ? { transientGatewayRetries: 1 as const } : {}),
-      cache: 'no-store', logLabel: path.startsWith(SHARES_PATH) ? SHARES_PATH : path,
-      redactErrorDetails: true, allowedRedactedErrorCodes: redacted,
-    });
+    try {
+      return await net.serverApi<T>(path, {
+        method: init.method, body: init.body,
+        baseUrl: () => { assertCurrent(); return base(); },
+        beforeDispatch: () => { assertCurrent(); beforeDispatch(); },
+        authAdmission: () => !net.isProfileHeld() && net.ownerScopeKey() === identity && scope.isCurrent(),
+        timeoutMs: 15_000, ...(init.retryableRead ? { transientGatewayRetries: 1 as const } : {}),
+        cache: 'no-store', logLabel: path.startsWith(SHARES_PATH) ? SHARES_PATH : path,
+        redactErrorDetails: true, allowedRedactedErrorCodes: redacted,
+      });
+    } catch (error) {
+      throw error instanceof RequestNotSentError && error.cause !== undefined ? error.cause : error;
+    }
   };
-  const legacy = createProviderShareApi({
+  const legacyApi = (beforeDispatch?: () => void) => createProviderShareApi({
     captureScope,
     async request(path, options) {
       try {
@@ -65,7 +71,7 @@ export function createHostProviderShareOwnerWriteApi(net: HostProviderShareOwner
         return await send<unknown>(path, options, () => net.endpoint(), {
           method: options.method, body: options.body,
           retryableRead: options.method === 'GET' || path === SHARES_PATH + '/preview',
-        }, ALLOWED_REDACTED_CODES);
+        }, ALLOWED_REDACTED_CODES, beforeDispatch);
       } catch (error) {
         rethrowProviderShareError(error);
       }
@@ -95,17 +101,17 @@ export function createHostProviderShareOwnerWriteApi(net: HostProviderShareOwner
       const card = await identityCard(input.providerId);
       if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
       assertCurrent();
-      return legacy.createLink({ ...input, identityCard: card });
+      return legacyApi(assertCurrent).createLink({ ...input, identityCard: card });
     },
-    revokeLink: linkId => legacy.revokeLink(linkId),
-    approve: requestId => legacy.approve(requestId),
-    reject: requestId => legacy.reject(requestId),
-    async setMember(memberId, status) {
+    revokeLink: (linkId, beforeDispatch) => legacyApi(beforeDispatch).revokeLink(linkId),
+    approve: (requestId, beforeDispatch) => legacyApi(beforeDispatch).approve(requestId),
+    reject: (requestId, beforeDispatch) => legacyApi(beforeDispatch).reject(requestId),
+    async setMember(memberId, status, beforeDispatch) {
       const scope = captureScope();
       const owner = net.owner();
       if (!owner) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider sharing is not ready');
       const commit = owner.captureMemberCommit(memberId);
-      const result = await legacy.setMember(memberId, status);
+      const result = await legacyApi(beforeDispatch).setMember(memberId, status);
       if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
       const proof = commit(result.status);
       return { ...result, authorityCommit: { ...proof,

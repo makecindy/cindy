@@ -24,7 +24,7 @@ type ProviderShareLocal = (registration: DocumentRegistration, action: string) =
 export const PROVIDER_SHARE_OWNER_WRITE_HOST_NOTES = {
   issuedLink: '桌面在 create-link 后登记剪贴板文本，Host 没有剪贴板；第 7 单切换时由桌面客户端在收到结果后登记。',
   ownedChanged: 'Host 上的属主变更推送由 providerGuestCatalog 在提交后统一调用 changed 发出，这里不重复发送。',
-  committedCleanup: '与桌面 executeProviderShareManagementCommand 一致：服务器写成功后的就地收回和刷新只核对属主运行时，不再要求发起方仍在；发起方和写入租约在每次发服务器请求前都核对一次（准入总要 await，哪怕 revoke-link 不刷新也会让出），回包前再核对一次。',
+  committedCleanup: '与桌面 executeProviderShareManagementCommand 一致：服务器写成功后的就地收回和刷新只核对属主运行时，不再要求发起方仍在；发起方、写入租约和路由在每次发服务器请求前都核对一次（准入总要 await，哪怕 revoke-link 不刷新也会让出），并随请求交给 Host 服务器客户端在真正发出那一刻（令牌刷新、出站排队之后）再核对一次；create-link 的检查同时用于取身份卡之后和建链请求发出前；回包前再核对一次。',
 } as const;
 
 export interface ProviderShareOwnerWriteRuntime {
@@ -38,12 +38,14 @@ export interface ProviderShareOwnerWriteRuntime {
   applyMemberChange: ProviderShareOwnerWritePorts['applyMemberChange'];
 }
 
+type WithDispatchCheck<F> = F extends (...args: infer A) => infer R ? (...args: [...A, beforeDispatch: () => void]) => R : never;
+
 export interface ProviderShareOwnerWriteApi {
   createLink: ProviderShareCreateLinkPorts['createLink'];
-  revokeLink: ProviderShareOwnerWritePorts['revokeLink'];
-  approve: ProviderShareOwnerWritePorts['approve'];
-  reject: ProviderShareOwnerWritePorts['reject'];
-  setMember: ProviderShareOwnerWritePorts['setMember'];
+  revokeLink: WithDispatchCheck<ProviderShareOwnerWritePorts['revokeLink']>;
+  approve: WithDispatchCheck<ProviderShareOwnerWritePorts['approve']>;
+  reject: WithDispatchCheck<ProviderShareOwnerWritePorts['reject']>;
+  setMember: WithDispatchCheck<ProviderShareOwnerWritePorts['setMember']>;
 }
 
 export type ProviderShareAliasCategory = 'invitations' | 'requests' | 'members';
@@ -144,10 +146,10 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
       createLink: (providerId, check) => createProviderShareLink(providerId, linkPorts(), check),
       clearRequestQuiet: providerId => requireWindows().clearRequestQuiet(providerId),
       issued: () => undefined,
-      revokeLink: linkId => server().revokeLink(linkId),
-      approve: requestId => server().approve(requestId),
-      reject: requestId => server().reject(requestId),
-      setMember: (memberId, status) => server().setMember(memberId, status),
+      revokeLink: linkId => server().revokeLink(linkId, beforeSend),
+      approve: requestId => server().approve(requestId, beforeSend),
+      reject: requestId => server().reject(requestId, beforeSend),
+      setMember: (memberId, status) => server().setMember(memberId, status, beforeSend),
       applyLinkRevocation: linkId => { assertCurrent(); owner.applyLinkRevocation(linkId); },
       applyRequestDecision: requestId => { assertCurrent(); owner.applyRequestDecision(requestId); },
       applyMemberChange: (memberId, status, proof) => { assertCurrent(); owner.applyMemberChange(memberId, status, proof); },
