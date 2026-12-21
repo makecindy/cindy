@@ -57,6 +57,7 @@ type Runtime = Pick<FullRuntime,
   readonly readPluginLastActivityAt?: FullRuntime['readPluginLastActivityAt'];
   readonly readPluginLastAutonomousActivityAt?: FullRuntime['readPluginLastAutonomousActivityAt'];
   readonly reconcileAfterMarketChange?: FullRuntime['reconcileAfterMarketChange'];
+  readonly onPluginUninstalled?: FullRuntime['onPluginUninstalled'];
   readonly onResumeAfterDesktop?: FullRuntime['onResumeAfterDesktop'];
   readonly publish?: FullRuntime['publish'];
   readonly identity?: FullRuntime['identity'];
@@ -304,6 +305,11 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
   const locale = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const service = new PluginMarketService(api, ledger, undefined, undefined, {
     endpoint,
+    onAttentionAvailability(owner, availability) {
+      if (closed || owner?.generation !== generation || owner.dataOwnerId !== dataOwnerId || owner.mode !== mode) return;
+      request().check();
+      removal?.service.noteAttentionAvailability(owner, availability);
+    },
     getAuthState: () => ({
       mode,
       dataOwnerId,

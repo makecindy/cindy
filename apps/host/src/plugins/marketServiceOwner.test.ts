@@ -7,6 +7,9 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
+import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -214,7 +217,7 @@ async function fixture(
   const commands = createHostMarketServiceOwner(ports);
   cleanup.after(() => commands.close());
   const target = () => commands['plugin-market:review-target'](open().request, { pluginId: id });
-  return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports, published };
+  return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports, published, lease };
 }
 
 test('the ten market commands read an admitted profile without ledger recovery or installation writes', async t => {
@@ -989,7 +992,7 @@ test('closing the market waits for the previous catalog writer and refuses new c
   await assert.rejects(async () => commands.withWriteLock(async () => {}));
 });
 
-test('reconcileServerRemovals keeps consent holds until the manual market install completes', async t => {
+async function heldUpdateFixture(t: TestContext) {
   const pkgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'market-attention-pkg-'));
   t.after(() => fs.rm(pkgDir, { recursive: true, force: true }));
   const nextReleaseId = 'c' + '2'.repeat(24);
@@ -998,11 +1001,12 @@ test('reconcileServerRemovals keeps consent holds until the manual market instal
     await writeTestCindyPackage(path.join(pkgDir, 'upgraded.cindy'), upgradedManifest, { 'main.js': '' }),
   );
   const upgradedSha = createHash('sha256').update(upgradedBytes).digest('hex');
-  const { commands, state, published } = await fixture(t, {
+  const f = await fixture(t, {
     install: true,
     downloadFetch: async () => new Response(upgradedBytes),
     urlOptions: () => ({ developmentObjectOrigin: 'https://objects.invalid' }),
   });
+  const { commands, state, published } = f;
   const upgradedPlugin = {
     id, ghostId, scope: 'public', publisherKind: 'official', namespace: null, organizationId: null, defaultInstall: false,
     name: upgradedManifest.name, description: null, author: null,
@@ -1013,7 +1017,7 @@ test('reconcileServerRemovals keeps consent holds until the manual market instal
   };
   state.after = (hop) => {
     if (hop.path === '/api/plugins/catalog' || hop.path === '/api/plugins') {
-      return Response.json({ schemaVersion: 2, plugins: [upgradedPlugin], nextCursor: null });
+      return Response.json({ schemaVersion: 2, plugins: [upgradedPlugin], nextCursor: null, counts: null });
     }
     if (hop.path === '/api/plugins/' + id) {
       return Response.json({
@@ -1046,6 +1050,52 @@ test('reconcileServerRemovals keeps consent holds until the manual market instal
   }]);
   assert.ok(published.some(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL));
 
+  return f;
+}
+
+test('foreground catalog failures and recovery update the background attention owner', async t => {
+  const { commands, state, open } = await heldUpdateFixture(t);
+  const healthy = state.after;
+  state.after = () => new Response(null, { status: 503 });
+  await commands['plugin-market:query'](open().request, { counts: false });
+  assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+  state.after = healthy;
+  const recovered = await commands['plugin-market:query'](open().request, { counts: false });
+  assert.equal(recovered.unavailableReason, null);
+  assert.equal(commands.listAutomaticUpdateAttention().length, 1);
+});
+
+test('successful Host market uninstall clears its consent hold and publishes the change', async t => {
+  const { commands, runtime, manager, lease, ledger, published } = await heldUpdateFixture(t);
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  } } as unknown as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, owner);
+  t.after(() => clearCurrentDbClient(db));
+  const lifecycle = createHostPluginLifecycle({ runtime, log, seedRoots: () => [], provisionIdentity: () => null,
+    packaged: true, admission: () => lease });
+  const [ghost] = manager.listReadOnly();
+  assert.ok(ghost);
+  const confirmed = {
+    owner: getActiveDataOwnerPushStamp(),
+    physicalId: installedGhostPhysicalRelId(ghost),
+    approval: ghostInstallApprovalToken(ghost.approval),
+    version: ghost.manifest.version,
+  };
+  const eventCount = () => published.filter(event => event.channel === MARKET_UPDATE_CONSENT_HOLDS_PUSH_CHANNEL).length;
+  const before = eventCount();
+  await assert.rejects(lifecycle.uninstallMarket(id, { ...confirmed, version: '0.0.0' }));
+  assert.equal(commands.listAutomaticUpdateAttention().length, 1);
+  assert.equal(eventCount(), before);
+  assert.deepEqual(await lifecycle.uninstallMarket(id, confirmed), { ok: true });
+  assert.equal(ledger.installationForPlugin({ ghostId, namespace: null })?.installed, false);
+  assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
+  assert.equal(eventCount(), before + 1);
+});
+
+test('reconcileServerRemovals keeps consent holds until the manual market install completes', async t => {
+  const { commands, state, published } = await heldUpdateFixture(t);
   state.active = false;
   assert.deepEqual(commands.listAutomaticUpdateAttention(), []);
   state.active = true;

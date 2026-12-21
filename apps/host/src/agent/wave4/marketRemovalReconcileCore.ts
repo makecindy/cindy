@@ -74,6 +74,7 @@ type Runtime = Pick<FullRuntime,
   readonly readPluginLastActivityAt?: FullRuntime['readPluginLastActivityAt'];
   readonly readPluginLastAutonomousActivityAt?: FullRuntime['readPluginLastAutonomousActivityAt'];
   readonly reconcileAfterMarketChange?: FullRuntime['reconcileAfterMarketChange'];
+  readonly onPluginUninstalled?: FullRuntime['onPluginUninstalled'];
   readonly onResumeAfterDesktop?: FullRuntime['onResumeAfterDesktop'];
   readonly publish?: FullRuntime['publish'];
   readonly identity?: FullRuntime['identity'];
@@ -699,6 +700,9 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     return running;
   }
 
+  const unsubscribeUninstall = runtime.onPluginUninstalled?.(runtimeId => {
+    if (isOwnerCurrent()) service.clearUninstalledPluginAttention(runtimeId);
+  });
   const unsubscribeResume = runtime.onResumeAfterDesktop?.(() => {
     void onWriteAuthorityResumed().catch(() => {});
   });
@@ -808,6 +812,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     idleGate.dispose();
     service.notifyIdleOwnerChanged();
     service.disposeIdleUpgradeGate();
+    unsubscribeUninstall?.();
     unsubscribeResume?.();
     unsubscribeIdle();
     scheduler?.dispose();

@@ -1612,6 +1612,20 @@ export class PluginMarketService {
     this.consentHoldsChangedListener?.();
   }
 
+  clearUninstalledPluginAttention(runtimeId: string): void {
+    let removed = false;
+    for (const [key, hold] of this.automaticUpgradeConsentHolds) {
+      if (hold.runtimeId === runtimeId) {
+        this.automaticUpgradeConsentHolds.delete(key);
+        removed = true;
+      }
+    }
+    if (removed) {
+      this.syncAttentionBusyWatcher();
+      this.consentHoldsChangedListener?.();
+    }
+  }
+
   private clearAutomaticUpgradeConsentHold(retryKey: string): void {
     if (this.automaticUpgradeConsentHolds.delete(retryKey)) {
       this.syncAttentionBusyWatcher();
@@ -1814,7 +1828,7 @@ export class PluginMarketService {
     });
   }
 
-  private noteAttentionAvailability(
+  noteAttentionAvailability(
     owner: ActiveAppSession | null,
     input: {
       unavailableCustomSourceNames?: readonly string[];
@@ -1824,6 +1838,7 @@ export class PluginMarketService {
     },
   ): void {
     if (!owner) return;
+    this.ports.onAttentionAvailability?.(owner, input);
     const unavailableCustom = input.customDiscovery
       ? input.customDiscovery.unavailableSourceNames
       : input.unavailableCustomSourceNames;

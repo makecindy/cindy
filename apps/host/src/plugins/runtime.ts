@@ -208,6 +208,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const known = new Map<string, string>();
   const suspended = new Set<string>();
   const deferredRestarts = new Set<string>();
+  const uninstallListeners = new Set<(runtimeId: string) => void>();
   const resumeListeners = new Set<() => void>();
   const marketInstalls = createMarketDeferredInstalls(tick => {
     const gated = () => {
@@ -1638,6 +1639,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             committed = true;
             suspended.delete(id);
             commitMarketRemoval?.();
+            for (const listener of uninstallListeners) {
+              try { listener(id); } catch { log.warn('plugin uninstall listener failed'); }
+            }
           };
           try {
             await options.manager.withInstallApprovalLock(installedGhostPhysicalRelId(target), async () => {
@@ -1896,6 +1900,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     stopPluginEngineActivity();
     lastInteractiveActivityAt.clear();
     lastAutonomousActivityAt.clear();
+    uninstallListeners.clear();
     resumeListeners.clear();
     cardDelivery.close();
     delivery.abort();
@@ -2199,6 +2204,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     pauseForDesktop, resumeAfterDesktop,
     reconcileAfterMarketChange: () => reconcile(),
+    onPluginUninstalled(listener: (runtimeId: string) => void) {
+      if (closed) return () => {};
+      uninstallListeners.add(listener);
+      return () => { uninstallListeners.delete(listener); };
+    },
     onResumeAfterDesktop(listener: () => void) {
       if (closed) return () => {};
       resumeListeners.add(listener);

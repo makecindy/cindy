@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginUpdateAttentionHold } from '../../../../../shared/pluginUpdateAttention';
@@ -200,6 +201,30 @@ describe('pluginUpdateAttentionStore', () => {
     holds = [{ ...customHold, contentKey: 'package-b' }];
     await act(async () => listeners.forEach(listener => listener()));
     expect(screen.getByTestId('attention').textContent).toBe('on');
+  });
+
+  it('reads on explicit secondary-window dismissal and refreshes the primary on a storage change', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    windowFlags.secondary = true;
+    const secondary = render(<AttentionProbe />);
+    expect(listUpdateAttention).not.toHaveBeenCalled();
+    await act(async () => ignorePluginUpdateAttention('local', 'owner-a', 1));
+    expect(listUpdateAttention).toHaveBeenCalledOnce();
+    expect(onUpdateConsentHoldsChanged).not.toHaveBeenCalled();
+    const key = localStorage.key(0)!;
+    const batch = localStorage.getItem(key)!;
+    expect(batch).toContain(holdA.contentKey);
+    secondary.unmount();
+    localStorage.clear();
+    windowFlags.secondary = false;
+    render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+    act(() => {
+      localStorage.setItem(key, batch);
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: batch, storageArea: localStorage }));
+    });
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+    expect(listUpdateAttention).toHaveBeenCalledTimes(2);
   });
 
   it('falls back to in-memory ignore when localStorage rejects writes while reads still succeed', async () => {

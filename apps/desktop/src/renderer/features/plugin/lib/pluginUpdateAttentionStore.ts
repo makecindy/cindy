@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useAuth } from '@/contexts/AuthContext';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
@@ -22,6 +23,7 @@ const memoryIgnoredBatchByStorageKey = new Map<string, string>();
 let snapshot: AttentionStoreSnapshot = { ownerKey: null, holds: [], revision: 0 };
 let activeConsumers = 0;
 let activeOwnerKey: string | null = null;
+let activeStorageKey: string | null = null;
 let unsubscribeIpc: (() => void) | null = null;
 let requestSequence = 0;
 
@@ -82,7 +84,15 @@ function loadForOwner(ownerKey: string): void {
   });
 }
 
-function attachConsumer(ownerKey: string): () => void {
+function onStorage(event: StorageEvent): void {
+  if (event.storageArea !== window.localStorage || (event.key !== null && event.key !== activeStorageKey)) return;
+  if (activeStorageKey) memoryIgnoredBatchByStorageKey.delete(activeStorageKey);
+  emit();
+}
+
+function attachConsumer(ownerKey: string, storageKey: string): () => void {
+  if (activeConsumers === 0) window.addEventListener('storage', onStorage);
+  activeStorageKey = storageKey;
   activeConsumers += 1;
   if (activeOwnerKey !== ownerKey) {
     activeOwnerKey = ownerKey;
@@ -104,6 +114,8 @@ function attachConsumer(ownerKey: string): () => void {
   return () => {
     activeConsumers = Math.max(0, activeConsumers - 1);
     if (activeConsumers === 0) {
+      window.removeEventListener('storage', onStorage);
+      activeStorageKey = null;
       requestSequence += 1;
       activeOwnerKey = null;
       unsubscribeIpc?.();
@@ -138,10 +150,11 @@ export function ignorePluginUpdateAttention(
     persist(snapshot.holds);
     return;
   }
-  if (isSecondaryWindow() || isSidebarWindow()) return;
+  if (isSidebarWindow()) return;
   const listUpdateAttention = window.electronAPI?.pluginMarket?.listUpdateAttention;
   if (!listUpdateAttention) return;
   void listUpdateAttention().then((holds) => {
+    if (!isDataOwnerGenerationCurrent({ dataOwnerId, generation: dataOwnerGeneration })) return;
     if (activeOwnerKey !== null && activeOwnerKey !== ownerKey) return;
     if (Array.isArray(holds)) persist(holds);
   }).catch(() => {
@@ -159,8 +172,8 @@ export function usePluginUpdateAttention(enabled = true): boolean {
 
   useEffect(() => {
     if (!enabled || suppressedWindow) return;
-    return attachConsumer(ownerKey);
-  }, [enabled, ownerKey, suppressedWindow]);
+    return attachConsumer(ownerKey, ignoredUpdateAttentionStorageKey(mode, dataOwnerId));
+  }, [enabled, ownerKey, mode, dataOwnerId, suppressedWindow]);
 
   if (!enabled || suppressedWindow) return false;
   const ignoredBatchKey = readIgnoredBatchKey(ignoredUpdateAttentionStorageKey(mode, dataOwnerId));
@@ -177,6 +190,8 @@ export const __testing = {
     requestSequence += 1;
     activeConsumers = 0;
     activeOwnerKey = null;
+    activeStorageKey = null;
+    window.removeEventListener('storage', onStorage);
     unsubscribeIpc?.();
     unsubscribeIpc = null;
     memoryIgnoredBatchByStorageKey.clear();
