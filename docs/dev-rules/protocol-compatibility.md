@@ -16,7 +16,7 @@
 
 - `RemoteDesktopCapabilities` 追加可选能力位 `multiDisplay?: true`（仅当被控端启用远程桌面、支持多路采集且物理显示器数 > 1 时声明；handoff 与 liveScreen 能力裁剪白名单不包含该字段）。`op: "start"` 追加可选字段 `multiDisplay?: true`（禁止与 `handoff` 或 `screen` 同时传入）。
 - 仅当被控端声明 `capabilities.multiDisplay === true` 时，新版控制端才展示「新窗口打开显示器」入口并在 `start` 请求中携带 `multiDisplay: true`，为同一被控主机的不同显示器并行持有独立租约与 WebRTC 会话；跨控制端互斥与抢占语义保持不变。
-- 滚动兼容：新版控制端连接未声明 `multiDisplay` 的旧被控端时不发送 `multiDisplay` 且隐藏多窗口入口，保持原有单窗口切换显示器流程；旧控制端连接新版被控端时忽略 `capabilities.multiDisplay` 且 `start` 不带 `multiDisplay`，被控端照旧走单租约逻辑。无新增中转帧、独立 IPC 通道或数据库迁移。
+- 滚动兼容：新版控制端连接未声明 `multiDisplay` 的旧被控端时不发送 `multiDisplay` 且隐藏多窗口入口，保持原有单窗口切换显示器流程；旧控制端连接新版被控端时忽略 `capabilities.multiDisplay` 且 `start` 不带 `multiDisplay`，被控端照旧走单租约逻辑。仅当被控端同时声明 `capabilities.channelRequests === true` 与 `capabilities.multiDisplay === true` 时，`switchDisplay` 才走既有 WebRTC 控制数据通道并在 `INVALID_REQUEST` 时自动回退信令转发，旧端不受影响。无新增中转帧、独立 IPC 通道或数据库迁移。
 
 ## 跨区供应商分享目录的只读核验
 

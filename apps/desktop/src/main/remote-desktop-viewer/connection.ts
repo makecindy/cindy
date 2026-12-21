@@ -100,6 +100,8 @@ export class RemoteViewerConnection {
         siblingDisplays?: string[];
         ownedDisplays?: string[];
         hasSiblingWindows?: boolean;
+        windowRole?: 'primary' | 'child';
+        dropTarget?: boolean;
         activateDisplayId?: string;
         activateDisplaySeq?: number;
         audioOwner?: boolean;
@@ -180,6 +182,8 @@ export class RemoteViewerConnection {
       ...(siblings?.siblingDisplays ? { siblingDisplays: siblings.siblingDisplays } : {}),
       ...(siblings?.ownedDisplays ? { ownedDisplays: siblings.ownedDisplays } : {}),
       ...(siblings?.hasSiblingWindows ? { hasSiblingWindows: true } : {}),
+      ...(siblings?.windowRole ? { windowRole: siblings.windowRole } : {}),
+      ...(siblings?.dropTarget ? { dropTarget: true } : {}),
       ...(siblings?.activateDisplayId && siblings.activateDisplaySeq
         ? {
             activateDisplayId: siblings.activateDisplayId,
@@ -729,6 +733,7 @@ export class RemoteViewerConnection {
       !this.deps.channel ||
       this.caps?.channelRequests !== true ||
       (request.op === 'heartbeat' && this.caps.signalingContinuity !== true) ||
+      (request.op === 'switchDisplay' && this.caps.multiDisplay !== true) ||
       !('lease' in request) ||
       request.lease !== this.lease ||
       !isRemoteDesktopChannelRequest(request)
@@ -752,6 +757,12 @@ export class RemoteViewerConnection {
       if (!this.deps.channel!(generation, id, request)) settle({ kind: 'relay' });
     });
     if (outcome.kind === 'result') return outcome.value;
+    if (
+      request.op === 'switchDisplay' &&
+      outcome.kind === 'error' &&
+      outcome.code === 'INVALID_REQUEST'
+    )
+      return relay();
     if (outcome.kind === 'error') throw new Error(outcome.code);
     return relay();
   }

@@ -148,6 +148,7 @@ type Entry = {
   inputCaptured: boolean;
   idleDisposeTimer: ReturnType<typeof setTimeout> | null;
   pendingPlacement: { sourceWindow: BrowserWindow | null; dropPoint?: PlacementDropPoint } | null;
+  role: 'primary' | 'child';
   ownedDisplayIds: Set<string> | null;
   pendingActivate: { displayId: string; seq: number } | null;
   lastGroupSignature: string;
@@ -156,7 +157,9 @@ type Entry = {
 export class RemoteDesktopViewerWindows {
   private entries = new Set<Entry>();
   private readonly audioOwners = new Map<string, Entry>();
+  private readonly closingEntries = new Set<Entry>();
   private activateSeq = 0;
+  private dropTargetEntry: Entry | null = null;
   private pluginViews: PluginLiveScreenViews | null = null;
   private embedded = new EmbeddedLiveScreens({
     owner: activeOwnerScopeKey,
@@ -233,16 +236,20 @@ export class RemoteDesktopViewerWindows {
   private normalizeGroupOwnership(deviceId: string, group = this.activeDesktopEntries(deviceId)): void {
     if (group.length === 0) return;
     if (group.length === 1) {
+      group[0]!.role = 'primary';
       group[0]!.ownedDisplayIds = null;
       return;
     }
-    const primaries = group.filter((item) => item.ownedDisplayIds === null);
-    if (primaries.length === 0) {
-      group[0]!.ownedDisplayIds = null;
-    } else if (primaries.length > 1) {
-      for (const extra of primaries.slice(1)) {
-        const activeId = extra.connection.activeDisplayId;
-        extra.ownedDisplayIds = activeId ? new Set([activeId]) : new Set<string>();
+    const primaries = group.filter((item) => item.role === 'primary');
+    const primary = primaries[0] ?? group[0]!;
+    primary.role = 'primary';
+    primary.ownedDisplayIds = null;
+    for (const member of group) {
+      if (member === primary) continue;
+      member.role = 'child';
+      if (member.ownedDisplayIds === null) {
+        const activeId = member.connection.activeDisplayId;
+        member.ownedDisplayIds = activeId ? new Set([activeId]) : new Set<string>();
       }
     }
   }
@@ -250,6 +257,8 @@ export class RemoteDesktopViewerWindows {
     siblingDisplays?: string[];
     ownedDisplays?: string[];
     hasSiblingWindows?: boolean;
+    windowRole?: 'primary' | 'child';
+    dropTarget?: boolean;
     activateDisplayId?: string;
     activateDisplaySeq?: number;
     audioOwner?: boolean;
@@ -259,10 +268,15 @@ export class RemoteDesktopViewerWindows {
     const group = this.activeDesktopEntries(target.deviceId);
     const owner = this.resolveAudioOwner(target.deviceId, group);
     const activate = entry.pendingActivate;
+    const dropTarget = this.dropTargetEntry === entry;
     if (group.length <= 1) {
-      return activate
-        ? { activateDisplayId: activate.displayId, activateDisplaySeq: activate.seq }
-        : {};
+      return {
+        windowRole: 'primary',
+        ...(dropTarget ? { dropTarget: true } : {}),
+        ...(activate
+          ? { activateDisplayId: activate.displayId, activateDisplaySeq: activate.seq }
+          : {}),
+      };
     }
     const siblingDisplays = [
       ...new Set(
@@ -280,6 +294,8 @@ export class RemoteDesktopViewerWindows {
       siblingDisplays,
       ...(ownedDisplays ? { ownedDisplays } : {}),
       hasSiblingWindows: true,
+      windowRole: entry.role,
+      ...(dropTarget ? { dropTarget: true } : {}),
       ...(activate
         ? { activateDisplayId: activate.displayId, activateDisplaySeq: activate.seq }
         : {}),
@@ -303,7 +319,7 @@ export class RemoteDesktopViewerWindows {
     for (const member of group) {
       const title = this.nativeTitleFor(member);
       const snapshot = member.connection.snapshot();
-      const signature = `${title}|${snapshot.audioOwner ?? true}|${snapshot.hasSiblingWindows ?? false}|${(snapshot.ownedDisplays ?? []).join(',')}|${(snapshot.siblingDisplays ?? []).join(',')}|${snapshot.activateDisplaySeq ?? 0}:${snapshot.activateDisplayId ?? ''}`;
+      const signature = `${title}|${snapshot.windowRole ?? 'primary'}|${snapshot.dropTarget ?? false}|${snapshot.audioOwner ?? true}|${snapshot.hasSiblingWindows ?? false}|${(snapshot.ownedDisplays ?? []).join(',')}|${(snapshot.siblingDisplays ?? []).join(',')}|${snapshot.activateDisplaySeq ?? 0}:${snapshot.activateDisplayId ?? ''}`;
       if (member.lastGroupSignature === signature) continue;
       member.lastGroupSignature = signature;
       const win = member.window;
@@ -511,12 +527,11 @@ export class RemoteDesktopViewerWindows {
       this.setInputCaptured(entry, false);
       entry.lastGroupSignature = '';
       entry.pendingActivate = null;
-      entry.ownedDisplayIds =
-        displayId && this.activeDesktopEntries(deviceId, entry).length > 0
-          ? new Set([displayId])
-          : null;
+      const openingChild = Boolean(displayId && this.activeDesktopEntries(deviceId, entry).length > 0);
+      entry.role = openingChild ? 'child' : 'primary';
+      entry.ownedDisplayIds = openingChild && displayId ? new Set([displayId]) : null;
       entry.connection.bind(normalized);
-      if (displayId && this.activeDesktopEntries(deviceId, entry).length > 0) {
+      if (openingChild) {
         const sibling = this.activeDesktopEntries(deviceId, entry)[0]!;
         entry.pendingPlacement = { sourceWindow: sibling.window };
       }
@@ -535,9 +550,11 @@ export class RemoteDesktopViewerWindows {
   ): Promise<void> {
     const deviceId = sourceEntry.connection.target?.deviceId;
     if (!deviceId || sourceEntry === targetEntry) return;
+    this.dropTargetEntry = null;
     const group = this.activeDesktopEntries(deviceId);
     const sourceOwned = this.ownedDisplaysFor(sourceEntry, group);
     const closingSource = sourceOwned.filter((id) => id !== displayId).length === 0;
+    if (closingSource && sourceEntry.role === 'primary') return;
     if (sourceEntry.ownedDisplayIds !== null) sourceEntry.ownedDisplayIds.delete(displayId);
     if (targetEntry.ownedDisplayIds !== null) targetEntry.ownedDisplayIds.add(displayId);
     if (closingSource) {
@@ -548,6 +565,7 @@ export class RemoteDesktopViewerWindows {
       }
       sourceEntry.ownedDisplayIds = null;
       sourceEntry.pendingActivate = null;
+      sourceEntry.role = 'primary';
       if (sourceEntry.window && !sourceEntry.window.isDestroyed()) {
         sourceEntry.controller.close(sourceEntry.window.webContents);
       }
@@ -557,6 +575,77 @@ export class RemoteDesktopViewerWindows {
     }
     this.syncPeerGroup(deviceId);
     targetEntry.controller.open(sender);
+  }
+  private async returnChildToPrimary(
+    childEntry: Entry,
+    focusPrimary: boolean,
+    sender?: WebContents,
+    activateDisplayId?: string,
+  ): Promise<void> {
+    const deviceId = childEntry.connection.target?.deviceId;
+    if (!deviceId || this.closingEntries.has(childEntry)) return;
+    if (this.dropTargetEntry === childEntry) this.dropTargetEntry = null;
+    const closeGen = childEntry.connection.generation;
+    const siblings = this.activeDesktopEntries(deviceId, childEntry);
+    const primary = siblings.find((item) => item.role === 'primary') ?? siblings[0] ?? null;
+    const displayId = activateDisplayId ?? childEntry.connection.activeDisplayId ?? undefined;
+    this.closingEntries.add(childEntry);
+    try {
+      try {
+        await childEntry.connection.closeAndWait(closeGen);
+      } catch {
+        await childEntry.connection.deactivate();
+      }
+      if (childEntry.connection.active) return;
+      childEntry.ownedDisplayIds = null;
+      childEntry.pendingActivate = null;
+      childEntry.role = 'primary';
+      if (childEntry.window && !childEntry.window.isDestroyed()) {
+        childEntry.controller.close(childEntry.window.webContents);
+      }
+      if (focusPrimary && primary) {
+        if (displayId) primary.pendingActivate = { displayId, seq: ++this.activateSeq };
+        this.syncPeerGroup(deviceId);
+        if (sender) primary.controller.open(sender);
+        else if (primary.window && !primary.window.isDestroyed()) primary.window.focus();
+        return;
+      }
+      this.syncPeerGroup(deviceId);
+    } finally {
+      this.closingEntries.delete(childEntry);
+    }
+  }
+  private handleDragHover(
+    event: IpcMainInvokeEvent,
+    generation: number,
+    dropPoint: PlacementDropPoint | null,
+  ): boolean {
+    const sourceEntry = this.entry(event);
+    try {
+      sourceEntry.connection.check(generation);
+    } catch {
+      if (this.dropTargetEntry) {
+        const previousDevice = this.dropTargetEntry.connection.target?.deviceId;
+        this.dropTargetEntry = null;
+        this.syncPeerGroup(previousDevice);
+      }
+      return false;
+    }
+    const sourceTarget = sourceEntry.connection.target;
+    if (!sourceTarget || sourceTarget.handoff || sourceTarget.screen) return false;
+    let nextTarget: Entry | null = null;
+    if (dropPoint) {
+      const group = this.activeDesktopEntries(sourceTarget.deviceId);
+      const sourceOwned = this.ownedDisplaysFor(sourceEntry, group);
+      if (sourceEntry.role === 'child' || sourceOwned.length > 1) {
+        nextTarget = this.findSiblingAtPoint(sourceTarget.deviceId, dropPoint, sourceEntry);
+      }
+    }
+    if (this.dropTargetEntry !== nextTarget) {
+      this.dropTargetEntry = nextTarget;
+      this.syncPeerGroup(sourceTarget.deviceId);
+    }
+    return Boolean(nextTarget);
   }
   private async openDisplay(
     event: IpcMainInvokeEvent,
@@ -583,9 +672,15 @@ export class RemoteDesktopViewerWindows {
     )
       throwIpcError('INVALID_PARAMS', 'Invalid display target');
     const sourceTarget = sourceEntry.connection.target!;
+    if (this.dropTargetEntry) {
+      this.dropTargetEntry = null;
+      this.syncPeerGroup(sourceTarget.deviceId);
+    }
+    const group = this.activeDesktopEntries(sourceTarget.deviceId);
+    const sourceOwned = this.ownedDisplaysFor(sourceEntry, group);
     if (dropPoint) {
       const targetSibling = this.findSiblingAtPoint(sourceTarget.deviceId, dropPoint, sourceEntry);
-      if (targetSibling) {
+      if (targetSibling && (sourceEntry.role === 'child' || sourceOwned.length > 1)) {
         await this.transferDisplayToWindow(
           sourceEntry,
           targetSibling,
@@ -596,8 +691,6 @@ export class RemoteDesktopViewerWindows {
         return;
       }
     }
-    const group = this.activeDesktopEntries(sourceTarget.deviceId);
-    const sourceOwned = this.ownedDisplaysFor(sourceEntry, group);
     if (sourceOwned.length <= 1 && sourceOwned.includes(normalizedDisplayId)) {
       if (dropPoint && sourceEntry.window && !sourceEntry.window.isDestroyed()) {
         this.moveWindowToPoint(sourceEntry.window, dropPoint);
@@ -623,17 +716,19 @@ export class RemoteDesktopViewerWindows {
     const entry =
       [...this.entries].find(
         (e) =>
+          !this.closingEntries.has(e) &&
           !e.connection.active &&
           e.connection.target?.deviceId === sourceTarget.deviceId &&
           !e.connection.target.handoff &&
           !e.connection.target.screen,
       ) ??
-      [...this.entries].find((e) => !e.connection.target) ??
+      [...this.entries].find((e) => !this.closingEntries.has(e) && !e.connection.target) ??
       this.create();
     this.clearIdleDisposeTimer(entry);
     this.setInputCaptured(entry, false);
     entry.lastGroupSignature = '';
     entry.pendingActivate = null;
+    entry.role = 'child';
     entry.ownedDisplayIds = new Set([normalizedDisplayId]);
     entry.connection.bind({
       deviceId: sourceTarget.deviceId,
@@ -667,17 +762,10 @@ export class RemoteDesktopViewerWindows {
     const group = this.activeDesktopEntries(sourceTarget.deviceId);
     const sourceOwned = this.ownedDisplaysFor(sourceEntry, group);
     if (sourceOwned.includes(normalizedDisplayId)) {
-      const targetSibling =
-        group.find((candidate) => candidate !== sourceEntry && candidate.ownedDisplayIds === null) ??
-        group.find((candidate) => candidate !== sourceEntry);
-      if (!targetSibling) return;
-      await this.transferDisplayToWindow(
-        sourceEntry,
-        targetSibling,
-        normalizedDisplayId,
-        event.sender,
-        true,
-      );
+      if (sourceEntry.role === 'child') {
+        await this.returnChildToPrimary(sourceEntry, true, event.sender, normalizedDisplayId);
+        return;
+      }
       return;
     }
     const sibling = group.find(
@@ -738,6 +826,8 @@ export class RemoteDesktopViewerWindows {
     this.pluginViews?.endAll();
     this.embedded.endAll();
     this.audioOwners.clear();
+    this.closingEntries.clear();
+    this.dropTargetEntry = null;
     const entries = [...this.entries];
     this.entries.clear();
     for (const e of entries) {
@@ -785,6 +875,17 @@ export class RemoteDesktopViewerWindows {
     if (!win || win.isDestroyed()) return;
     if (!entry.connection.active) {
       entry.controller.close(win.webContents);
+      return;
+    }
+    const target = entry.connection.target;
+    if (
+      entry.role === 'child' &&
+      target &&
+      !target.handoff &&
+      !target.screen &&
+      this.activeDesktopEntries(target.deviceId, entry).length > 0
+    ) {
+      void this.returnChildToPrimary(entry, false);
       return;
     }
     win.webContents.send(REMOTE_VIEWER.CLOSE_REQUESTED, entry.connection.generation);
@@ -860,6 +961,7 @@ export class RemoteDesktopViewerWindows {
       inputCaptured: false,
       idleDisposeTimer: null,
       pendingPlacement: null,
+      role: 'primary',
       ownedDisplayIds: null,
       pendingActivate: null,
       lastGroupSignature: '',
@@ -894,6 +996,8 @@ export class RemoteDesktopViewerWindows {
         if (active) {
           this.clearIdleDisposeTimer(entry);
         } else {
+          if (this.dropTargetEntry === entry) this.dropTargetEntry = null;
+          entry.role = 'primary';
           entry.ownedDisplayIds = null;
           entry.pendingActivate = null;
           this.setInputCaptured(entry, false);
@@ -1019,6 +1123,20 @@ export class RemoteDesktopViewerWindows {
           screenX?: unknown;
           screenY?: unknown;
         };
+        if (payload.action === 'dragHover') {
+          const dropPoint =
+            typeof payload.screenX === 'number' &&
+            Number.isFinite(payload.screenX) &&
+            typeof payload.screenY === 'number' &&
+            Number.isFinite(payload.screenY)
+              ? { screenX: payload.screenX, screenY: payload.screenY }
+              : null;
+          return this.handleDragHover(event, payload.generation, dropPoint);
+        }
+        if (payload.action === 'dragClear') {
+          this.handleDragHover(event, payload.generation, null);
+          return false;
+        }
         if (payload.action === 'mergeAll') {
           await this.mergeAllDisplays(event, payload.generation);
           return;
@@ -1069,8 +1187,31 @@ export class RemoteDesktopViewerWindows {
     ipcMain.handle(REMOTE_VIEWER.PRESENTED, (event) => {
       this.entry(event).controller.markPresentationReady(event.sender);
     });
-    ipcMain.handle(REMOTE_VIEWER.CLOSE, (event, generation) => {
+    ipcMain.handle(REMOTE_VIEWER.CLOSE, async (event, generation) => {
       const entry = this.entry(event);
+      if (generation !== entry.connection.generation) return;
+      const target = entry.connection.target;
+      if (entry.role === 'primary' && target && !target.handoff && !target.screen) {
+        this.dropTargetEntry = null;
+        const children = this.activeDesktopEntries(target.deviceId, entry);
+        if (children.length > 0) {
+          await Promise.all(
+            children.map(async (child) => {
+              try {
+                await child.connection.closeAndWait(child.connection.generation);
+              } catch {
+                await child.connection.deactivate();
+              }
+              child.ownedDisplayIds = null;
+              child.pendingActivate = null;
+              child.role = 'primary';
+              if (child.window && !child.window.isDestroyed()) {
+                child.controller.close(child.window.webContents);
+              }
+            }),
+          );
+        }
+      }
       if (generation !== entry.connection.generation) return;
       try {
         entry.connection.close(generation);

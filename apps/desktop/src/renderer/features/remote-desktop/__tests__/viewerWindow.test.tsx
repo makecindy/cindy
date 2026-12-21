@@ -32,6 +32,7 @@ const lifecycle = vi.hoisted(() => ({
   ),
   mergeDisplay: vi.fn(async (_displayId: string, _activate?: boolean) => {}),
   mergeAllDisplays: vi.fn(async () => {}),
+  dragDisplayHover: vi.fn(async (_pos: { screenX: number; screenY: number } | null) => false),
   settings: vi.fn(),
   connectionRoute: vi.fn(),
   preference: vi.fn(),
@@ -67,6 +68,7 @@ vi.mock('../viewerController', async (importOriginal) => ({
     detachDisplay = lifecycle.detachDisplay;
     mergeDisplay = lifecycle.mergeDisplay;
     mergeAllDisplays = lifecycle.mergeAllDisplays;
+    dragDisplayHover = lifecycle.dragDisplayHover;
     generation = 1;
     settings = lifecycle.settings;
     connectionRoute = lifecycle.connectionRoute;
@@ -1302,14 +1304,16 @@ it('shows a quick display switcher in the toolbar for multi-display desktop sess
   const tablist = within(toolbar as HTMLElement).getByRole('tablist', {
     name: i18n.t('remoteDesktop.display'),
   });
-  const firstTab = within(tablist).getByRole('tab', { name: 'Main 4K' }) as HTMLButtonElement;
+  const firstTab = within(tablist).getByRole('tab', {
+    name: i18n.t('remoteDesktop.displayNamed', { number: 1, name: 'Main 4K' }),
+  }) as HTMLButtonElement;
   const secondTab = within(tablist).getByRole('tab', {
     name: i18n.t('remoteDesktop.displayNumber', { number: 2 }),
   }) as HTMLButtonElement;
   expect(firstTab.getAttribute('aria-selected')).toBe('true');
   expect(secondTab.getAttribute('aria-selected')).toBe('false');
   expect(secondTab.disabled).toBe(false);
-  expect(secondTab.textContent).toBe('显示器 2');
+  expect(secondTab.textContent).toBe(i18n.t('remoteDesktop.displayNumber', { number: 2 }));
   fireEvent.click(secondTab);
   expect(lifecycle.selectDisplay).toHaveBeenCalledExactlyOnceWith('d2');
 
@@ -1607,39 +1611,60 @@ it('shows one-click multi-display window action only when host supports multiDis
   act(() =>
     lifecycle.update?.({
       ...baseSnapshot,
-      caps: { ...baseSnapshot.caps!, multiDisplay: true },
+      caps: {
+        ...baseSnapshot.caps!,
+        multiDisplay: true,
+        displays: [
+          { id: 'd1', name: 'DELL U2719D (1)', width: 2560, height: 1440 },
+          { id: 'd2', name: 'DELL U2719D (2)', width: 2560, height: 1440 },
+        ],
+      },
       siblingDisplays: ['d2'],
       hasSiblingWindows: true,
+      windowRole: 'primary',
+      dropTarget: true,
       audioOwner: false,
     }),
   );
   const window1Tabs = within(tablist).getAllByRole('tab');
   expect(window1Tabs).toHaveLength(1);
-  expect(window1Tabs[0]!.getAttribute('title')).toBe('Display 1');
-  const mergeWindow1Btn = screen.getByRole('button', {
-    name: i18n.t('remoteDesktop.viewer.mergeDisplayWindow', { display: 'Display 1' }),
-  });
-  fireEvent.click(mergeWindow1Btn);
-  expect(lifecycle.mergeDisplay).toHaveBeenCalledWith('d1', true);
+  expect(window1Tabs[0]!.getAttribute('title')).toBe(
+    i18n.t('remoteDesktop.displayNamed', { number: 1, name: 'DELL U2719D' }),
+  );
+  expect(
+    screen.queryByRole('button', { name: i18n.t('remoteDesktop.viewer.returnToMainWindow') }),
+  ).toBeNull();
+  expect(screen.getByText(i18n.t('remoteDesktop.viewer.dropToMergeSlot'))).toBeTruthy();
 
   act(() =>
     lifecycle.update?.({
       ...baseSnapshot,
       displayId: 'd2',
-      caps: { ...baseSnapshot.caps!, multiDisplay: true },
+      caps: {
+        ...baseSnapshot.caps!,
+        multiDisplay: true,
+        displays: [
+          { id: 'd1', name: 'DELL U2719D (1)', width: 2560, height: 1440 },
+          { id: 'd2', name: 'DELL U2719D (2)', width: 2560, height: 1440 },
+        ],
+      },
       ownedDisplays: ['d2'],
       siblingDisplays: ['d1'],
       hasSiblingWindows: true,
+      windowRole: 'child',
+      dropTarget: false,
       audioOwner: false,
     }),
   );
   const window2Tabs = within(tablist).getAllByRole('tab');
   expect(window2Tabs).toHaveLength(1);
-  expect(window2Tabs[0]!.getAttribute('title')).toBe('Display 2');
-  const mergeWindow2Btn = screen.getByRole('button', {
-    name: i18n.t('remoteDesktop.viewer.mergeDisplayWindow', { display: 'Display 2' }),
+  expect(window2Tabs[0]!.getAttribute('title')).toBe(
+    i18n.t('remoteDesktop.displayNamed', { number: 2, name: 'DELL U2719D' }),
+  );
+  const returnToMainBtn = screen.getByRole('button', {
+    name: i18n.t('remoteDesktop.viewer.returnToMainWindow'),
   });
-  fireEvent.click(mergeWindow2Btn);
+  fireEvent.click(returnToMainBtn);
   expect(lifecycle.mergeDisplay).toHaveBeenCalledWith('d2', true);
 
   fireEvent.click(

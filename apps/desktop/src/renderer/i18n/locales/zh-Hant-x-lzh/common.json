@@ -1421,6 +1421,7 @@
     "fit": "適視窗",
     "display": "顯示器",
     "displayNumber": "顯示器 {{number}}",
+    "displayNamed": "顯示器 {{number}} ({{name}})",
     "followWindow": "隨窗換屏",
     "moveWindowHere": "移此窗至本屏",
     "windowOnDisplay": "窗在 {{display}} · 前往",
@@ -1546,7 +1547,11 @@
       "splitPaneActive": "並列中",
       "dragToDetachHint": "釋手則新窗啟 {{display}}",
       "focusSingleDisplay": "專示此屏",
-      "resizeSplitView": "調並列之幅"
+      "resizeSplitView": "調並列之幅",
+      "confirmDisconnectAllHint": "並閉諸分屏之窗而止遠控，彼機諸器仍自運行。",
+      "returnToMainWindow": "合歸主窗",
+      "dropToMergeSlot": "釋手合入此窗",
+      "dragToMergeHint": "釋手合 {{display}} 入目標窗"
     },
     "settingUnsupported": "此機端尚不支援此設定",
     "privacyScreen": "連時啟隱私畫面",

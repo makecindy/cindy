@@ -2412,6 +2412,24 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     },
   } : undefined,
   switchInput: (id, lease) => input.switchDisplay(id, lease),
+  listDisplays: async () => {
+    const settings = readDeviceLinkSettings();
+    if (!settings.remoteDesktopEnabled || !settings.remoteControlEnabled) return [];
+    if (nativeWayland() && supportsLinuxDisplay()) return (await linuxMonitors()).map(linuxDisplay);
+    if (gnomeWayland()) return (await gnomeMonitors().catch(() => [])).map(gnomeDisplay);
+    if (wayland()) {
+      return [
+        {
+          id: WAYLAND_DISPLAY_ID,
+          name: '',
+          ...(nativeWayland()
+            ? waylandDesktopSize(screen.getAllDisplays())
+            : { width: 1280, height: 720 }),
+        },
+      ];
+    }
+    return desktopDisplayList(screen.getAllDisplays(), screen.getPrimaryDisplay?.()?.id);
+  },
   pauseVideo,
   resumeVideo,
   ...(process.platform === 'darwin' ||

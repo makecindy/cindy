@@ -1420,7 +1420,8 @@
     "zoomOut": "缩之",
     "fit": "适窗口",
     "display": "显示器",
-    "displayNumber": "显示器 {{number}}",
+    "displayNumber": "显示屏 {{number}}",
+    "displayNamed": "显示屏 {{number}} ({{name}})",
     "followWindow": "随窗换屏",
     "moveWindowHere": "移此窗至本屏",
     "windowOnDisplay": "窗在 {{display}} · 前往",
@@ -1546,7 +1547,11 @@
       "splitPaneActive": "并列中",
       "dragToDetachHint": "释手则新窗启 {{display}}",
       "focusSingleDisplay": "专示此屏",
-      "resizeSplitView": "调并列之幅"
+      "resizeSplitView": "调并列之幅",
+      "confirmDisconnectAllHint": "并闭诸分屏之窗而止远控，彼机诸器仍自运行。",
+      "returnToMainWindow": "合归主窗",
+      "dropToMergeSlot": "释手合入此窗",
+      "dragToMergeHint": "释手合 {{display}} 入目标窗"
     },
     "settingUnsupported": "此机端尚不支持此设置",
     "privacyScreen": "连时启隐私画面",

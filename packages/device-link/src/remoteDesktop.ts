@@ -829,6 +829,7 @@ export const REMOTE_DESKTOP_CHANNEL_OPS: ReadonlySet<string> = new Set([
   "editableClick",
   "moveWindowHere",
   "screenShape",
+  "switchDisplay",
 ]);
 export const REMOTE_DESKTOP_CHANNEL_MAX_ID_CHARS = 64;
 export const REMOTE_DESKTOP_CHANNEL_MAX_BYTES = 32_768;

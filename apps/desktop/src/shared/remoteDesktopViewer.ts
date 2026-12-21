@@ -102,6 +102,8 @@ export interface RemoteViewerState {
   siblingDisplays?: string[];
   ownedDisplays?: string[];
   hasSiblingWindows?: boolean;
+  windowRole?: 'primary' | 'child';
+  dropTarget?: boolean;
   activateDisplayId?: string;
   activateDisplaySeq?: number;
   audioOwner?: boolean;
@@ -231,4 +233,8 @@ export interface RemoteDesktopViewerApi {
   ): Promise<void>;
   mergeDisplay?(generation: number, displayId: string): Promise<void>;
   mergeAllDisplays?(generation: number): Promise<void>;
+  dragDisplayHover?(
+    generation: number,
+    position: { screenX: number; screenY: number } | null,
+  ): Promise<boolean>;
 }

@@ -1421,6 +1421,7 @@
     "fit": "適應視窗",
     "display": "顯示器",
     "displayNumber": "顯示器 {{number}}",
+    "displayNamed": "顯示器 {{number}} ({{name}})",
     "followWindow": "自動跟隨視窗切換螢幕",
     "moveWindowHere": "將目前的視窗移到此螢幕",
     "windowOnDisplay": "視窗在 {{display}} · 切換過去",
@@ -1546,7 +1547,11 @@
       "splitPaneActive": "並排中",
       "dragToDetachHint": "放開以在新視窗開啟 {{display}}",
       "focusSingleDisplay": "聚焦單一顯示器",
-      "resizeSplitView": "調整並排畫面比例"
+      "resizeSplitView": "調整並排畫面比例",
+      "confirmDisconnectAllHint": "將同時關閉所有已分離的螢幕視窗並結束遠端桌面連線，電腦上的應用程式仍會繼續執行。",
+      "returnToMainWindow": "合併回主視窗",
+      "dropToMergeSlot": "放開以合併至此視窗",
+      "dragToMergeHint": "放開以將 {{display}} 合併到目標視窗"
     },
     "settingUnsupported": "目前電腦端尚不支援此設定",
     "privacyScreen": "連線時開啟隱私畫面",

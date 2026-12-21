@@ -286,6 +286,43 @@ it('follows the remote window once, then respects a manual screen choice and mov
   expect(current.switchDisplay).toHaveBeenCalledTimes(2);
 });
 
+it('switches displays optimistically without flashing controlPending or losing control', async () => {
+  const current = await fixture(undefined, false, { caps: multiDisplayCaps });
+  present();
+  let resolveSwitch!: (value: {
+    lease: string;
+    display: (typeof multiDisplayCaps.displays)[number];
+    controlling: boolean;
+    videoKept: boolean;
+  }) => void;
+  current.switchDisplay.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveSwitch = resolve;
+      }),
+  );
+  controller.selectDisplay('two');
+  expect(snapshot).toMatchObject({
+    displayId: 'two',
+    controlling: true,
+    controlPending: false,
+    ready: true,
+  });
+  resolveSwitch({
+    lease: 'lease',
+    display: multiDisplayCaps.displays[1],
+    controlling: true,
+    videoKept: true,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({
+    displayId: 'two',
+    controlling: true,
+    controlPending: false,
+    ready: true,
+  });
+});
+
 it('waits for the new video attempt before accepting input on the switched display', async () => {
   const current = await fixture(undefined, false, { caps: multiDisplayCaps });
   const request = vi.spyOn(current.api, 'request');

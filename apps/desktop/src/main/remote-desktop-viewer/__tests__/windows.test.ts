@@ -991,6 +991,7 @@ it('opens sibling display windows, manages single audio owner, syncs preferences
   expect(state2.siblingDisplays).toEqual(['d1']);
   expect(state2.ownedDisplays).toEqual(['d2']);
   expect(state2.hasSiblingWindows).toBe(true);
+  expect(state2.windowRole).toBe('child');
 
   await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'capabilities' });
   await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
@@ -1000,30 +1001,50 @@ it('opens sibling display windows, manages single audio owner, syncs preferences
   expect(state1Updated.siblingDisplays).toEqual(['d2']);
   expect(state1Updated.ownedDisplays).toBeUndefined();
   expect(state1Updated.hasSiblingWindows).toBe(true);
+  expect(state1Updated.windowRole).toBe('primary');
 
   await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
   expect(fixture.windows).toHaveLength(2);
 
+  win2.emit('close', { preventDefault: vi.fn() });
+  await vi.waitFor(() => {
+    expect(win2.isVisible()).toBe(false);
+    expect(call(REMOTE_VIEWER.STATE, win1).siblingDisplays).toBeUndefined();
+  });
+  expect(win2.webContents.send).not.toHaveBeenCalledWith(
+    REMOTE_VIEWER.CLOSE_REQUESTED,
+    state2.generation,
+  );
+  const stopAfterChildClose = fixture.calls
+    .filter(([, , [req]]) => req.op === 'stop')
+    .map(([, , [req]]) => req);
+  expect(stopAfterChildClose).toEqual([{ op: 'stop', lease: 'lease-2' }]);
+  expect(call(REMOTE_VIEWER.STATE, win1).hasSiblingWindows).toBeUndefined();
+
+  await call(REMOTE_VIEWER.OPEN, win1, { generation: state1.generation, displayId: 'd2' });
+  call(REMOTE_VIEWER.READY, win2);
+  call(REMOTE_VIEWER.PRESENTED, win2);
+  const state2Again = call(REMOTE_VIEWER.STATE, win2);
+  await call(REMOTE_VIEWER.REQUEST, win2, state2Again.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win2, state2Again.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
+
+  win1.emit('close', { preventDefault: vi.fn() });
+  expect(win1.webContents.send).toHaveBeenCalledWith(
+    REMOTE_VIEWER.CLOSE_REQUESTED,
+    state1.generation,
+  );
+
   await call(REMOTE_VIEWER.CLOSE, win1, state1.generation);
-  const stopAfterFirstClose = fixture.calls
+  const stopAfterPrimaryClose = fixture.calls
     .filter(([, , [req]]) => req.op === 'stop')
     .map(([, , [req]]) => req);
-  expect(stopAfterFirstClose).toEqual([{ op: 'stop', lease: 'lease-1' }]);
-
-  const state2AfterFirstClose = call(REMOTE_VIEWER.STATE, win2);
-  expect(state2AfterFirstClose.siblingDisplays).toBeUndefined();
-  expect(state2AfterFirstClose.ownedDisplays).toBeUndefined();
-  expect(state2AfterFirstClose.hasSiblingWindows).toBeUndefined();
-  expect(state2AfterFirstClose.audioOwner).toBeUndefined();
-
-  await call(REMOTE_VIEWER.CLOSE, win2, state2.generation);
-  const stopAfterLastClose = fixture.calls
-    .filter(([, , [req]]) => req.op === 'stop')
-    .map(([, , [req]]) => req);
-  expect(stopAfterLastClose).toEqual([
-    { op: 'stop', lease: 'lease-1' },
-    { op: 'stop', lease: 'lease-2', lockScreen: true },
+  expect(stopAfterPrimaryClose).toEqual([
+    { op: 'stop', lease: 'lease-2' },
+    { op: 'stop', lease: 'lease-3' },
+    { op: 'stop', lease: 'lease-1', lockScreen: true },
   ]);
+  expect(call(REMOTE_VIEWER.STATE, win1).active).toBe(false);
+  expect(call(REMOTE_VIEWER.STATE, win2).active).toBe(false);
 });
 
 it('docks detached windows back via cross-window drop or merge without lockScreen', async () => {
@@ -1083,6 +1104,20 @@ it('docks detached windows back via cross-window drop or merge without lockScree
   await call(REMOTE_VIEWER.REQUEST, win2, state2.generation, { op: 'start', displayId: 'd2', multiDisplay: true });
 
   const win1Bounds = win1.getBounds();
+  const hoverHit = await call(REMOTE_VIEWER.OPEN, win2, {
+    generation: state2.generation,
+    action: 'dragHover',
+    screenX: win1Bounds.x + 120,
+    screenY: win1Bounds.y + 24,
+  });
+  expect(hoverHit).toBe(true);
+  expect(call(REMOTE_VIEWER.STATE, win1).dropTarget).toBe(true);
+  await call(REMOTE_VIEWER.OPEN, win2, {
+    generation: state2.generation,
+    action: 'dragClear',
+  });
+  expect(call(REMOTE_VIEWER.STATE, win1).dropTarget).toBeUndefined();
+
   await call(REMOTE_VIEWER.OPEN, win2, {
     generation: state2.generation,
     displayId: 'd2',

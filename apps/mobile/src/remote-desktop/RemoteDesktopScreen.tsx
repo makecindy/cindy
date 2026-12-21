@@ -851,6 +851,7 @@ export function RemoteDesktopSession({
         hostCaps?.deviceId !== deviceId ||
         hostCaps.value.channelRequests !== true ||
         (message.op === "heartbeat" && hostCaps.value.signalingContinuity !== true) ||
+        (message.op === "switchDisplay" && hostCaps.value.multiDisplay !== true) ||
         !("lease" in message) ||
         message.lease !== lease.lease ||
         !isRemoteDesktopChannelRequest(message)
@@ -858,7 +859,11 @@ export function RemoteDesktopSession({
         return relay();
       const outcome = await sendOverChannel(message, preSend);
       if (outcome.kind === "result") return outcome.value as T;
-      if (outcome.kind === "relay") return relay();
+      if (
+        outcome.kind === "relay" ||
+        (message.op === "switchDisplay" && outcome.code === "INVALID_REQUEST")
+      )
+        return relay();
       throw Object.assign(new Error(outcome.code), { code: outcome.code });
     },
     [deviceId, sendOverChannel],

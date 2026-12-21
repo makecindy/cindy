@@ -1433,6 +1433,7 @@
     "fit": "Fit to window",
     "display": "Display",
     "displayNumber": "Display {{number}}",
+    "displayNamed": "Display {{number}} ({{name}})",
     "followWindow": "Follow the active window",
     "moveWindowHere": "Move the active window here",
     "windowOnDisplay": "Window on {{display}} · Switch",
@@ -1558,7 +1559,11 @@
       "splitPaneActive": "Split",
       "dragToDetachHint": "Release to open {{display}} in a new window",
       "focusSingleDisplay": "Focus single display",
-      "resizeSplitView": "Resize split panes"
+      "resizeSplitView": "Resize split panes",
+      "confirmDisconnectAllHint": "This will close all separated display windows and end the remote desktop session. Apps on the computer will keep running.",
+      "returnToMainWindow": "Merge to main",
+      "dropToMergeSlot": "Drop to merge here",
+      "dragToMergeHint": "Release to merge {{display}} into target window"
     },
     "settingUnsupported": "This computer does not support this setting yet",
     "privacyScreen": "Privacy screen while connected",

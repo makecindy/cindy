@@ -1451,6 +1451,7 @@
     "fit": "Ajustar a la ventana",
     "display": "Pantalla",
     "displayNumber": "Pantalla {{number}}",
+    "displayNamed": "Pantalla {{number}} ({{name}})",
     "followWindow": "Seguir la ventana activa",
     "moveWindowHere": "Mover la ventana activa aquí",
     "windowOnDisplay": "Ventana en {{display}} · Cambiar",
@@ -1576,7 +1577,11 @@
       "splitPaneActive": "Dividida",
       "dragToDetachHint": "Suelta para abrir {{display}} en una ventana nueva",
       "focusSingleDisplay": "Enfocar una sola pantalla",
-      "resizeSplitView": "Ajustar división"
+      "resizeSplitView": "Ajustar división",
+      "confirmDisconnectAllHint": "Se cerrarán todas las ventanas de pantalla separadas y finalizará la conexión de escritorio remoto. Las aplicaciones seguirán ejecutándose.",
+      "returnToMainWindow": "Volver a la principal",
+      "dropToMergeSlot": "Suelta para unir aquí",
+      "dragToMergeHint": "Suelta para unir {{display}} en la ventana de destino"
     },
     "settingUnsupported": "Esta computadora aún no admite esta configuración",
     "privacyScreen": "Pantalla de privacidad durante la conexión",

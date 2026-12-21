@@ -1421,6 +1421,7 @@
     "fit": "ウィンドウに合わせる",
     "display": "ディスプレイ",
     "displayNumber": "ディスプレイ {{number}}",
+    "displayNamed": "ディスプレイ {{number}} ({{name}})",
     "followWindow": "アクティブなウインドウに追従",
     "moveWindowHere": "アクティブなウインドウをこの画面に移動",
     "windowOnDisplay": "ウインドウは {{display}} にあります · 切り替える",
@@ -1546,7 +1547,11 @@
       "splitPaneActive": "分割中",
       "dragToDetachHint": "離すと {{display}} を新しいウィンドウで開きます",
       "focusSingleDisplay": "単一ディスプレイに集中",
-      "resizeSplitView": "分割幅を調整"
+      "resizeSplitView": "分割幅を調整",
+      "confirmDisconnectAllHint": "分離されたすべてのディスプレイウィンドウを閉じてリモートデスクトップ接続を終了します。コンピュータ上のアプリは引き続き動作します。",
+      "returnToMainWindow": "メインに戻す",
+      "dropToMergeSlot": "ドロップして統合",
+      "dragToMergeHint": "離すと {{display}} をこのウィンドウに統合します"
     },
     "settingUnsupported": "このパソコンはまだこの設定に対応していません",
     "privacyScreen": "接続中にプライバシースクリーンを表示",

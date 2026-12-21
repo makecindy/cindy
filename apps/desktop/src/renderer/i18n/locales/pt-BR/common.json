@@ -1451,6 +1451,7 @@
     "fit": "Ajustar à janela",
     "display": "Tela",
     "displayNumber": "Tela {{number}}",
+    "displayNamed": "Tela {{number}} ({{name}})",
     "followWindow": "Seguir a janela ativa",
     "moveWindowHere": "Mover a janela ativa para cá",
     "windowOnDisplay": "Janela em {{display}} · Alternar",
@@ -1576,7 +1577,11 @@
       "splitPaneActive": "Dividida",
       "dragToDetachHint": "Solte para abrir {{display}} em uma nova janela",
       "focusSingleDisplay": "Focar tela única",
-      "resizeSplitView": "Redimensionar divisão"
+      "resizeSplitView": "Redimensionar divisão",
+      "confirmDisconnectAllHint": "Todas as janelas de tela separadas serão fechadas e a conexão da área de trabalho remota será encerrada. Os apps no computador continuarão em execução.",
+      "returnToMainWindow": "Voltar à principal",
+      "dropToMergeSlot": "Solte para juntar aqui",
+      "dragToMergeHint": "Solte para juntar {{display}} na janela de destino"
     },
     "settingUnsupported": "Este computador ainda não oferece suporte a esta configuração",
     "privacyScreen": "Tela de privacidade durante a conexão",

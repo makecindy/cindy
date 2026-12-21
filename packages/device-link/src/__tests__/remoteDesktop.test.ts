@@ -18,7 +18,7 @@ import type { DeviceView } from "../protocol";
 it("validates physical display switches and keeps window moves out of raw input", () => {
   const request = { op: "switchDisplay", lease: "lease", displayId: "2", serial: 42 };
   expect(parseRemoteDesktopRequest(request)).toEqual(request);
-  expect(isRemoteDesktopChannelRequest(parseRemoteDesktopRequest(request))).toBe(false);
+  expect(isRemoteDesktopChannelRequest(parseRemoteDesktopRequest(request))).toBe(true);
   for (const serial of [-1, 0.5, "42", Number.MAX_SAFE_INTEGER + 1])
     expect(() => parseRemoteDesktopRequest({ ...request, serial })).toThrow("INVALID_REQUEST");
   expect(() => parseRemoteDesktopRequest({ ...request, displayId: "" })).toThrow("INVALID_REQUEST");

@@ -67,6 +67,8 @@ export interface ViewerSnapshot {
   siblingDisplays?: string[];
   ownedDisplays?: string[];
   hasSiblingWindows?: boolean;
+  windowRole?: 'primary' | 'child';
+  dropTarget?: boolean;
   audioOwner?: boolean;
   followWindow?: boolean;
   windowTarget?: string | null;
@@ -257,6 +259,8 @@ export class DesktopViewerController {
   private lastWindowRequest: Size | null = null;
   private windowResizeTimer: ReturnType<typeof setTimeout> | null = null;
   private rememberedLease: string | null = null;
+  private displaySwitching = false;
+  private queuedDisplaySwitch: string | null = null;
   private credentialRetry: {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric';
     enabled?: boolean;
@@ -384,6 +388,7 @@ export class DesktopViewerController {
       this.streaming &&
       this.state.caps?.channelRequests === true &&
       (request.op !== 'heartbeat' || this.state.caps.signalingContinuity === true) &&
+      (request.op !== 'switchDisplay' || this.state.caps.multiDisplay === true) &&
       isRemoteDesktopChannelRequest(request) &&
       'lease' in request &&
       request.lease === lease.lease
@@ -483,6 +488,14 @@ export class DesktopViewerController {
       if (nextHasSiblings !== Boolean(this.state.hasSiblingWindows)) {
         patch.hasSiblingWindows = nextHasSiblings;
       }
+      const nextRole = scope.windowRole ?? 'primary';
+      if (nextRole !== (this.state.windowRole ?? 'primary')) {
+        patch.windowRole = nextRole;
+      }
+      const nextDropTarget = Boolean(scope.dropTarget);
+      if (nextDropTarget !== Boolean(this.state.dropTarget)) {
+        patch.dropTarget = nextDropTarget;
+      }
       const nextAudioOwner = scope.audioOwner ?? true;
       const audioOwnerChanged = nextAudioOwner !== this.state.audioOwner;
       if (audioOwnerChanged) patch.audioOwner = nextAudioOwner;
@@ -532,6 +545,8 @@ export class DesktopViewerController {
       siblingDisplays: scope.siblingDisplays ?? [],
       ownedDisplays: scope.ownedDisplays,
       hasSiblingWindows: Boolean(scope.hasSiblingWindows || scope.siblingDisplays?.length),
+      windowRole: scope.windowRole ?? 'primary',
+      dropTarget: Boolean(scope.dropTarget),
       audioOwner: scope.audioOwner ?? true,
       error: null,
       status: 'connecting',
@@ -561,6 +576,8 @@ export class DesktopViewerController {
     this.cancelWindowResize();
     this.lastWindowRequest = null;
     this.rememberedLease = null;
+    this.displaySwitching = false;
+    this.queuedDisplaySwitch = null;
     this.unlockAttempt = null;
     this.heartbeats = new DesktopHeartbeatHistory();
     this.lastRequestFailure = null;
@@ -918,6 +935,11 @@ export class DesktopViewerController {
     if (this.state.caps.windowDisplay || this.state.caps.multiDisplay) {
       if (this.state.caps.windowDisplay) this.setFollowWindow(false);
       if (this.state.controlling) {
+        if (this.displaySwitching) {
+          this.queuedDisplaySwitch = displayId;
+          this.publish({ displayId, displayChangeFailed: false });
+          return;
+        }
         void this.switchDisplay(displayId);
         return;
       }
@@ -990,6 +1012,16 @@ export class DesktopViewerController {
     this.releaseInput();
     await this.api.mergeAllDisplays(this.scope.generation);
   }
+  async dragDisplayHover(
+    position: { screenX: number; screenY: number } | null,
+  ): Promise<boolean> {
+    if (!this.api.dragDisplayHover || !this.scope.active || this.state.closing) return false;
+    try {
+      return (await this.api.dragDisplayHover(this.scope.generation, position)) === true;
+    } catch {
+      return false;
+    }
+  }
   setFollowWindow(enabled: boolean): void {
     this.showWindowHint(null);
     this.publish({ followWindow: enabled });
@@ -1015,10 +1047,12 @@ export class DesktopViewerController {
   }
   private async switchDisplay(displayId: string, serial?: number): Promise<void> {
     const lease = this.session.lease;
-    if (!lease || this.state.controlPending || this.state.closing) return;
+    if (!lease || this.state.controlPending || this.state.closing || this.displaySwitching) return;
+    const previousDisplayId = this.state.displayId;
+    this.displaySwitching = true;
     this.showWindowHint(null);
-    this.publish({ controlPending: true });
-    this.syncControl();
+    this.runtime.receive({ type: 'releaseInput' });
+    if (serial === undefined) this.publish({ displayId, displayChangeFailed: false });
     try {
       const next = await this.session.switchDisplay(displayId, serial);
       if (this.session.lease !== lease) return;
@@ -1031,18 +1065,23 @@ export class DesktopViewerController {
       this.cancelWindowResize();
       this.lastWindowRequest = null;
       this.media.displayChanged(next.videoKept);
+      const keepActiveId = this.queuedDisplaySwitch ?? displayId;
       this.publish({
-        displayId,
+        displayId: keepActiveId,
         fittedDisplay: null,
         displayChangeFailed: false,
         ...(!next.videoKept ? { ready: false, status: 'reconnecting', transport: '' as const } : {}),
       });
+      if (!next.videoKept) this.syncControl();
       this.applyDisplay(next.display, true, false, next.videoKept);
     } catch (error) {
       if (this.session.lease !== lease) return;
-      if (error instanceof Error && error.message === 'DESKTOP_DISPLAY_BUSY')
+      if (error instanceof Error && error.message === 'DESKTOP_DISPLAY_BUSY') {
+        if (serial === undefined && previousDisplayId && this.state.displayId === displayId) {
+          this.publish({ displayId: previousDisplayId });
+        }
         this.showWindowHint(displayId);
-      else if (
+      } else if (
         serial === undefined &&
         error instanceof Error &&
         error.message === 'DESKTOP_INPUT_UNSUPPORTED'
@@ -1050,9 +1089,18 @@ export class DesktopViewerController {
         this.reconnectDisplay(displayId);
       else this.fail(error, 'input');
     } finally {
-      if (this.session.lease === lease) {
-        this.publish({ controlPending: false });
-        this.syncControl();
+      this.displaySwitching = false;
+      const queued = this.queuedDisplaySwitch;
+      this.queuedDisplaySwitch = null;
+      if (
+        queued &&
+        this.session.lease === lease &&
+        !this.state.closing &&
+        this.state.controlling &&
+        !this.media.waitingForDisplay &&
+        queued !== this.session.lease.display.id
+      ) {
+        void this.switchDisplay(queued);
       }
     }
   }

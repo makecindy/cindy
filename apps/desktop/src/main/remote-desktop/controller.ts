@@ -184,6 +184,7 @@ export interface DesktopControllerDeps {
     notify(lease: string, target: RemoteWindowDisplay): void;
   };
   switchInput?(displayId: string, lease?: string): Promise<boolean>;
+  listDisplays?(): Promise<RemoteDesktopDisplay[]> | RemoteDesktopDisplay[];
   multiDisplay?: boolean;
   stopInput(lease?: string, displayId?: string): void;
   releaseInput?(): Promise<void>;
@@ -1339,9 +1340,16 @@ export class RemoteDesktopController {
       return request.serial === undefined || (hint?.serial === request.serial && hint.id === request.displayId);
     };
     if (!matches()) return null;
-    const caps = await this.deps.capabilities();
-    const display = caps.displays.find((item) => item.id === request.displayId);
-    if (!current() || !caps.enabled || !caps.canControl) throw new Error('DESKTOP_LEASE_EXPIRED');
+    let display: RemoteDesktopDisplay | undefined;
+    if (this.deps.listDisplays) {
+      const displays = await this.deps.listDisplays();
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      display = displays.find((item) => item.id === request.displayId);
+    } else {
+      const caps = await this.deps.capabilities();
+      if (!current() || !caps.enabled || !caps.canControl) throw new Error('DESKTOP_LEASE_EXPIRED');
+      display = caps.displays.find((item) => item.id === request.displayId);
+    }
     if (!matches()) return null;
     if (!display) throw new Error('DESKTOP_DISPLAY_BUSY');
     checkAvailable();

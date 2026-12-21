@@ -1451,6 +1451,7 @@
     "fit": "Ajuster à la fenêtre",
     "display": "Écran",
     "displayNumber": "Écran {{number}}",
+    "displayNamed": "Écran {{number}} ({{name}})",
     "followWindow": "Suivre la fenêtre active",
     "moveWindowHere": "Déplacer la fenêtre active ici",
     "windowOnDisplay": "Fenêtre sur {{display}} · Afficher",
@@ -1576,7 +1577,11 @@
       "splitPaneActive": "Scindé",
       "dragToDetachHint": "Relâchez pour ouvrir {{display}} dans une nouvelle fenêtre",
       "focusSingleDisplay": "Afficher un seul écran",
-      "resizeSplitView": "Redimensionner les volets"
+      "resizeSplitView": "Redimensionner les volets",
+      "confirmDisconnectAllHint": "Toutes les fenêtres d’écran séparées seront fermées et la connexion au bureau à distance prendra fin. Les applications continueront de fonctionner.",
+      "returnToMainWindow": "Ramener au principal",
+      "dropToMergeSlot": "Relâchez pour fusionner ici",
+      "dragToMergeHint": "Relâchez pour fusionner {{display}} dans la fenêtre cible"
     },
     "settingUnsupported": "Cet ordinateur ne prend pas encore en charge ce paramètre",
     "privacyScreen": "Écran de confidentialité pendant la connexion",

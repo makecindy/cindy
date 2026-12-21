@@ -238,6 +238,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let cancelDeferredMove: (() => void) | undefined;
   let interactiveBoostTimer: ReturnType<typeof setTimeout> | undefined;
   let applyEncoder: (() => Promise<boolean>) | null = null;
+  let boostForDisplaySwitch: (() => void) | null = null;
   const clearInteractiveBoost = (resetInput = true) => {
     if (resetInput) {
       primaryDown = false;
@@ -287,6 +288,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
     macPressure = undefined;
     cancelDeferredMove = undefined;
     applyEncoder = null;
+    boostForDisplaySwitch = null;
     exchanging = false;
     clearTimeout(firstFrameTimer);
     clearTimeout(disconnectedTimer);
@@ -449,12 +451,13 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         const current = generation;
         const owner = gpu;
         void owner
-          .resume()
+          .resume(120)
           .then((kept) => {
             if (current !== generation || owner !== gpu) return false;
             if (kept) {
               owner.refresh();
-              void applyEncoder?.();
+              if (boostForDisplaySwitch) boostForDisplaySwitch();
+              else void applyEncoder?.();
             }
             return kept;
           })
@@ -1372,6 +1375,21 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             clearInteractiveBoost(false);
             if (active) void tune();
           }, DESKTOP_INTERACTIVE_BOOST_MS);
+        };
+        boostForDisplaySwitch = () => {
+          if (current !== generation) return;
+          pressure?.release();
+          if (command.settings && !native && !background && !viewerHidden) {
+            interactiveBoost = true;
+            clearTimeout(interactiveBoostTimer);
+            interactiveBoostTimer = setTimeout(() => {
+              if (current !== generation) return;
+              const active = interactiveBoost || dragBitrateActive;
+              clearInteractiveBoost(false);
+              if (active) void tune();
+            }, DESKTOP_INTERACTIVE_BOOST_MS);
+          }
+          void tune();
         };
         let lastReliableSequence = -1;
         let lastMoveSequence = -1;

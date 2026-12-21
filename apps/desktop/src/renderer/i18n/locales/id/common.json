@@ -1433,6 +1433,7 @@
     "fit": "Sesuaikan dengan jendela",
     "display": "Monitor",
     "displayNumber": "Monitor {{number}}",
+    "displayNamed": "Monitor {{number}} ({{name}})",
     "followWindow": "Ikuti jendela aktif",
     "moveWindowHere": "Pindahkan jendela aktif ke sini",
     "windowOnDisplay": "Jendela di {{display}} · Beralih",
@@ -1558,7 +1559,11 @@
       "splitPaneActive": "Terpisah",
       "dragToDetachHint": "Lepaskan untuk membuka {{display}} di jendela baru",
       "focusSingleDisplay": "Fokus satu layar",
-      "resizeSplitView": "Ubah ukuran panel pisah"
+      "resizeSplitView": "Ubah ukuran panel pisah",
+      "confirmDisconnectAllHint": "Semua jendela layar yang dipisahkan akan ditutup dan koneksi desktop jarak jauh akan berakhir. Aplikasi di komputer akan tetap berjalan.",
+      "returnToMainWindow": "Gabung ke utama",
+      "dropToMergeSlot": "Lepaskan untuk gabung di sini",
+      "dragToMergeHint": "Lepaskan untuk menggabungkan {{display}} ke jendela tujuan"
     },
     "settingUnsupported": "Komputer ini belum mendukung pengaturan ini",
     "privacyScreen": "Penutup layar saat terhubung",

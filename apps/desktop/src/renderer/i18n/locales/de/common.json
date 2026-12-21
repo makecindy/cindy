@@ -1433,6 +1433,7 @@
     "fit": "An Fenster anpassen",
     "display": "Anzeige",
     "displayNumber": "Bildschirm {{number}}",
+    "displayNamed": "Bildschirm {{number}} ({{name}})",
     "followWindow": "Aktivem Fenster folgen",
     "moveWindowHere": "Aktives Fenster hierher verschieben",
     "windowOnDisplay": "Fenster auf {{display}} · Wechseln",
@@ -1558,7 +1559,11 @@
       "splitPaneActive": "Geteilt",
       "dragToDetachHint": "Loslassen, um {{display}} im neuen Fenster zu öffnen",
       "focusSingleDisplay": "Auf einzelnen Bildschirm fokussieren",
-      "resizeSplitView": "Geteilte Ansicht anpassen"
+      "resizeSplitView": "Geteilte Ansicht anpassen",
+      "confirmDisconnectAllHint": "Alle getrennten Bildschirmfenster werden geschlossen und die Remotedesktop-Verbindung wird beendet. Apps auf dem Computer laufen weiter.",
+      "returnToMainWindow": "Ins Hauptfenster",
+      "dropToMergeSlot": "Zum Zusammenführen loslassen",
+      "dragToMergeHint": "Loslassen, um {{display}} ins Zielfenster zu holen"
     },
     "settingUnsupported": "Dieser Computer unterstützt diese Einstellung noch nicht",
     "privacyScreen": "Sichtschutz während der Verbindung",

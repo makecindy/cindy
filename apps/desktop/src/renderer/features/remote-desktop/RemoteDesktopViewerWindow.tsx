@@ -55,7 +55,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tip } from '@/components/ui/tooltip';
 import { toast, ToastContainer } from '@/components/ui/toast';
 import { CustomResolution } from './CustomResolution';
-import { supportsWindowDisplay } from './displayChoices';
+import { formatRemoteDisplayLabel, supportsWindowDisplay } from './displayChoices';
 
 const TOOLBAR_REVEAL_EDGE = 8;
 const TOOLBAR_HIDE_MARGIN = 16;
@@ -119,6 +119,7 @@ export function RemoteDesktopViewerWindow() {
     displayId: string;
     label: string;
     mode: 'detach' | 'dock';
+    hoveringTarget: boolean;
     x: number;
     y: number;
   } | null>(null);
@@ -286,6 +287,7 @@ export function RemoteDesktopViewerWindow() {
         : 'remoteDesktop.connecting';
   const siblingDisplays = new Set(state?.siblingDisplays ?? []);
   const hasSiblingWindows = Boolean(state?.hasSiblingWindows || siblingDisplays.size > 0);
+  const isChildWindow = state?.windowRole === 'child' && hasSiblingWindows;
   const windowDisplay = desktop && !hasSiblingWindows && supportsWindowDisplay(state?.caps);
   const systemModes =
     desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
@@ -295,11 +297,11 @@ export function RemoteDesktopViewerWindow() {
     !state?.target?.handoff && !state?.target?.screen && (state?.caps?.displays.length ?? 0) > 1;
   const canMultiDisplay =
     desktop && multipleDisplays && state?.caps?.multiDisplay === true && Boolean(api.openDisplay);
-  const namedDisplays =
-    state?.caps?.displays.map((item, index) => ({
-      id: item.id,
-      label: item.name?.trim() || t('remoteDesktop.displayNumber', { number: index + 1 }),
-    })) ?? [];
+  const rawDisplays = state?.caps?.displays ?? [];
+  const namedDisplays = rawDisplays.map((item, index) => ({
+    id: item.id,
+    label: formatRemoteDisplayLabel(rawDisplays, index, (key, params) => t(key, params)),
+  }));
   const ownedDisplaySet = state?.ownedDisplays ? new Set(state.ownedDisplays) : null;
   const ownedDisplays = ownedDisplaySet
     ? namedDisplays.filter((item) => ownedDisplaySet.has(item.id))
@@ -365,7 +367,7 @@ export function RemoteDesktopViewerWindow() {
     label: string,
   ) => {
     const canDetachHere = visibleTabDisplays.length > 1;
-    const canDockHere = visibleTabDisplays.length === 1 && hasSiblingWindows;
+    const canDockHere = isChildWindow;
     if (
       event.button !== 0 ||
       !canMultiDisplay ||
@@ -379,11 +381,18 @@ export function RemoteDesktopViewerWindow() {
     const startY = event.clientY;
     const mode: 'detach' | 'dock' = canDetachHere ? 'detach' : 'dock';
     let tornOff = false;
+    let hoveringTarget = false;
+    let lastHoverSent = 0;
+    let activeDrag = true;
     const cleanup = () => {
+      activeDrag = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKey);
+    };
+    const clearDragHover = () => {
+      void controller.current?.dragDisplayHover(null);
     };
     const onMove = (moveEvent: PointerEvent) => {
       const dx = Math.abs(moveEvent.clientX - startX);
@@ -398,10 +407,22 @@ export function RemoteDesktopViewerWindow() {
         tornOff = true;
       }
       if (tornOff) {
+        const now = performance.now();
+        if (now - lastHoverSent >= 40) {
+          lastHoverSent = now;
+          void controller.current
+            ?.dragDisplayHover({ screenX: moveEvent.screenX, screenY: moveEvent.screenY })
+            .then((hit) => {
+              if (!activeDrag || hit === hoveringTarget) return;
+              hoveringTarget = hit;
+              setDragGhost((current) => (current ? { ...current, hoveringTarget: hit } : null));
+            });
+        }
         setDragGhost({
           displayId,
           label,
           mode,
+          hoveringTarget,
           x: moveEvent.clientX,
           y: moveEvent.clientY,
         });
@@ -409,6 +430,7 @@ export function RemoteDesktopViewerWindow() {
     };
     const onCancel = () => {
       cleanup();
+      clearDragHover();
       setDragGhost(null);
     };
     const onKey = (keyEvent: KeyboardEvent) => {
@@ -416,6 +438,7 @@ export function RemoteDesktopViewerWindow() {
     };
     const onUp = (upEvent: PointerEvent) => {
       cleanup();
+      clearDragHover();
       setDragGhost(null);
       if (!tornOff) return;
       suppressTabClickRef.current = displayId;
@@ -678,20 +701,16 @@ export function RemoteDesktopViewerWindow() {
               className="remote-viewer-tabs"
               role="tablist"
               aria-label={t('remoteDesktop.display')}
+              data-drop-target={state?.dropTarget || undefined}
             >
               {visibleTabDisplays.map((item) => {
                 const isPrimary = item.id === state?.displayId;
                 const canDetachTab = canMultiDisplay && visibleTabDisplays.length > 1;
-                const canDockTab =
-                  canMultiDisplay &&
-                  visibleTabDisplays.length === 1 &&
-                  hasSiblingWindows &&
-                  Boolean(api.mergeDisplay);
                 const canDragTab =
                   canMultiDisplay &&
                   Boolean(state?.ready) &&
                   !state?.closing &&
-                  (canDetachTab || canDockTab);
+                  (canDetachTab || isChildWindow);
                 return (
                   <div
                     key={item.id}
@@ -739,33 +758,35 @@ export function RemoteDesktopViewerWindow() {
                         </Tip>
                       </div>
                     )}
-                    {canDockTab && (
-                      <div className="remote-viewer-tab-actions">
-                        <Tip
-                          text={t('remoteDesktop.viewer.mergeDisplayWindow', { display: item.label })}
-                          side="bottom"
-                        >
-                          <button
-                            type="button"
-                            className="remote-viewer-tab-action"
-                            aria-label={t('remoteDesktop.viewer.mergeDisplayWindow', {
-                              display: item.label,
-                            })}
-                            disabled={!state?.ready || state.closing || state.controlPending}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              mergeDisplayWindow(item.id, true);
-                            }}
-                          >
-                            <ArrowDownLeft size={12} />
-                          </button>
-                        </Tip>
-                      </div>
-                    )}
                   </div>
                 );
               })}
+              {state?.dropTarget && (
+                <div className="remote-viewer-drop-slot" aria-live="polite">
+                  <ArrowDownLeft size={12} aria-hidden="true" />
+                  <span>{t('remoteDesktop.viewer.dropToMergeSlot')}</span>
+                </div>
+              )}
             </div>
+            {isChildWindow && canMultiDisplay && Boolean(api.mergeDisplay) && (
+              <Tip text={t('remoteDesktop.viewer.returnToMainWindow')} side="bottom">
+                <button
+                  type="button"
+                  className="remote-viewer-merge-pill"
+                  aria-label={t('remoteDesktop.viewer.returnToMainWindow')}
+                  disabled={!state?.ready || state.closing || state.controlPending}
+                  onClick={() => {
+                    const targetId = state?.displayId || visibleTabDisplays[0]?.id;
+                    if (targetId) mergeDisplayWindow(targetId, true);
+                  }}
+                >
+                  <ArrowDownLeft size={13} aria-hidden="true" />
+                  <span className="remote-viewer-merge-pill-label">
+                    {t('remoteDesktop.viewer.returnToMainWindow')}
+                  </span>
+                </button>
+              </Tip>
+            )}
             <div className="remote-viewer-toolbar-spacer" aria-hidden="true" />
           </>
         )}
@@ -1563,13 +1584,19 @@ export function RemoteDesktopViewerWindow() {
           <Monitor size={14} />
           <span>
             {t(
-              dragGhost.mode === 'dock'
-                ? 'remoteDesktop.viewer.mergeDisplayWindow'
-                : 'remoteDesktop.viewer.dragToDetachHint',
+              dragGhost.hoveringTarget
+                ? 'remoteDesktop.viewer.dragToMergeHint'
+                : dragGhost.mode === 'dock'
+                  ? 'remoteDesktop.viewer.mergeDisplayWindow'
+                  : 'remoteDesktop.viewer.dragToDetachHint',
               { display: dragGhost.label },
             )}
           </span>
-          {dragGhost.mode === 'dock' ? <ArrowDownLeft size={13} /> : <ArrowUpRight size={13} />}
+          {dragGhost.hoveringTarget || dragGhost.mode === 'dock' ? (
+            <ArrowDownLeft size={13} />
+          ) : (
+            <ArrowUpRight size={13} />
+          )}
         </div>
       )}
       <ToastContainer />
@@ -1580,8 +1607,10 @@ export function RemoteDesktopViewerWindow() {
         }}
         title={t('remoteDesktop.viewer.confirmDisconnect')}
         description={
-          t('remoteDesktop.viewer.confirmDisconnectHint') +
-          (state?.preferences.lockOnExit && state.caps?.lockOnExit && !hasSiblingWindows
+          (hasSiblingWindows
+            ? t('remoteDesktop.viewer.confirmDisconnectAllHint')
+            : t('remoteDesktop.viewer.confirmDisconnectHint')) +
+          (state?.preferences.lockOnExit && state.caps?.lockOnExit
             ? ` ${t(exitHintKey)}`
             : '')
         }
