@@ -266,7 +266,6 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   const serverApi = createHostServerApi({ token: () => accessToken, refresh: async () => false, invalidate: async () => {}, locale: () => 'zh-CN' });
 
   const hold = { held: false, generation: 1 };
-  // The Host write admission (assertHostIpcWritable) refuses while Desktop holds the profile and while owner writes drain.
   const admission = { draining: false };
   const writable = () => {
     if (hold.held) throw new Error('Profile held');
