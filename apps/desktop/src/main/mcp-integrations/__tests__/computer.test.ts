@@ -22,6 +22,7 @@ import { runPluginHostToolCall } from '../hostToolCaller.js';
 import { readComputerStatusForSettings } from '../../maker-ipc/computerStatusHandler.js';
 import '../../input-handoff/macDriver.js';
 import { probeWindowsInputTarget } from '../windowsSecureInput.js';
+import { createComputerRuntime } from '../computer.js';
 
 vi.mock('../windowsSecureInput.js', () => ({ probeWindowsInputTarget: vi.fn() }));
 
@@ -2978,6 +2979,33 @@ describe('computer mcp integration', () => {
       expect(transportCtorMock.mock.calls[0][0].args).toEqual(['mcp']);
       expect(mcpListToolsMock).toHaveBeenCalledTimes(1);
       expect(mcpCallToolMock.mock.calls.map(([tool]) => tool.name)).toContain('list_windows');
+    });
+
+    it('keeps the shared 10 second deadline for runtimes without the Desktop adapter', async () => {
+      const runtime = createComputerRuntime({
+        downloadEdition: 'dev',
+        getPath: () => os.tmpdir(),
+        powerMonitor: { on: vi.fn(), getSystemIdleTime: () => 3600, getSystemIdleState: () => 'active' },
+        outboundFetch: vi.fn(),
+        resolveOutboundProxy: vi.fn(),
+        isSecureTarget: vi.fn(),
+      });
+      const probe = createDeferred<string[]>();
+      const handshake = createDeferred<void>();
+      resolveCuaMcpArgsMock.mockReturnValueOnce(probe.promise);
+      mcpConnectMock.mockReturnValueOnce(handshake.promise);
+      try {
+        const outcome = Promise.allSettled([runtime.callComputerDriverTool('list_windows', {}, { sessionId })]);
+        await vi.advanceTimersByTimeAsync(3_000);
+        probe.resolve(['mcp']);
+        await vi.advanceTimersByTimeAsync(7_000);
+        expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+        expect(await outcome).toMatchObject([{ status: 'rejected', reason: { code: 'COMPUTER_DRIVER_ERROR' } }]);
+        expect(mcpCallToolMock).not.toHaveBeenCalled();
+      } finally {
+        handshake.resolve();
+        await runtime.dispose();
+      }
     });
 
     it('closes a stalled probe and ignores its late result', async () => {
