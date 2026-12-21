@@ -21,7 +21,7 @@ import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import {
   PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL, parseProviderShareAgentNetLinkRequest, parseProviderShareAgentNetLinkResponse,
-  type ProviderShareAgentNetLinkResponse, type ProviderShareAgentNetLinkRoute,
+  type ProviderShareAgentNetLinkResponse,
 } from '../../shared/providerShareAgentNetLink.js';
 import * as agentNetRuntime from './agentNetRuntime.js';
 import { agentNetRequiresEncryption, currentAgentNetClient, currentAgentNetExecutorCertificate,
@@ -33,15 +33,21 @@ import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { relayDataPath, secureStorageAvailable } from './selfHostedRelayConfig.js';
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
+import {
+  LINKED_SHARES_LIMITS, findHostedGuest, fitHostedVaultBudget as fitHostedVaultBudgetCore, hostedGuestKey, linkedRouteValid as routeValid,
+  linkedSeedValid as seedValid, linkedVaultValid as vaultValid, maxHostedGuestAt, sameLinkedRoute as sameRoute,
+  stripLinkedServerSlash as stripSlash, withHostedGuest, withPendingUnlink, withoutHostedGuests,
+  type HostedGuest, type HostedLink, type JoinedLink, type LinkRoute, type LinkedSharesVault as VaultFile,
+} from './agentNetLinkedSharesVaultCore.js';
 
 const log = createLogger('agent-net:linked-shares');
 
-const MAX_GUESTS_PER_SHARE = 512;
-const MAX_LINKS = 1024;
-const MAX_VAULT_BYTES = 2 * 1024 * 1024;
+const MAX_GUESTS_PER_SHARE = LINKED_SHARES_LIMITS.guestsPerShare;
+const MAX_LINKS = LINKED_SHARES_LIMITS.links;
+const MAX_VAULT_BYTES = LINKED_SHARES_LIMITS.vaultBytes;
 const AGENT_NET_HOT_SETTINGS_MAX_AGE_MS = 5_000;
-const GUEST_ACTIVITY_PERSIST_MS = 60 * 60_000;
-const GUEST_TOUCH_SAVE_COOLDOWN_MS = 5 * 60_000;
+const GUEST_ACTIVITY_PERSIST_MS = LINKED_SHARES_LIMITS.guestActivityPersistMs;
+const GUEST_TOUCH_SAVE_COOLDOWN_MS = LINKED_SHARES_LIMITS.guestTouchSaveCooldownMs;
 const UNSUPPORTED_COOLDOWN_MS = 30 * 60_000;
 const RECONNECT_CLEAR_FLOOR_MS = 60_000;
 const TRANSIENT_BACKOFF_LADDER_MS = [5_000, 10_000, 30_000, 60_000, 120_000, 300_000] as const;
@@ -86,11 +92,6 @@ function emitSocketState(event: LinkedShareSocketEvent): void {
   }
 }
 
-type LinkRoute = ProviderShareAgentNetLinkRoute;
-interface HostedGuest { memberId: string; deviceId: string; signingKey: string; transportKey: string; at: number }
-interface HostedLink { shareId: string; route: LinkRoute; guests: HostedGuest[]; pendingUnlink?: true }
-interface JoinedLink { shareId: string; memberId: string; seed: string; route: LinkRoute }
-interface VaultFile { version: 1; seed: string; hosted: HostedLink[]; joined: JoinedLink[] }
 interface CooldownEntry { until: number; kind: 'unsupported' | 'transient' | 'rate-limited'; failures: number }
 interface Live {
   link: JoinedLink;
@@ -141,34 +142,8 @@ const vaultFileWriteState = (file: string) => {
   return entry;
 };
 
-const ID = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
-const KEY = /^[A-Za-z0-9_-]{43}$/;
-const seedValid = (seed: unknown): seed is string => typeof seed === 'string' && /^[A-Za-z0-9_-]{43}$/.test(seed)
-  && Buffer.from(seed, 'base64url').toString('base64url') === seed;
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest();
 const short = (id: string) => id.slice(0, 8);
-const stripSlash = (value: string) => value.replace(/\/+$/, '');
-
-function routeValid(route: unknown): route is LinkRoute {
-  const r = route as LinkRoute | null;
-  try {
-    const url = new URL(r!.server);
-    const secure = url.protocol === 'https:' || url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-    return !!r && secure && !url.username && !url.password && !url.search && !url.hash && stripSlash(r.server) === r.server
-      && typeof r.networkId === 'string' && ID.test(r.networkId) && typeof r.rootPublicKey === 'string' && KEY.test(r.rootPublicKey)
-      && typeof r.hostDeviceId === 'string' && ID.test(r.hostDeviceId) && (r.region === 'cn' || r.region === 'global');
-  } catch { return false; }
-}
-function vaultValid(value: unknown): value is VaultFile {
-  const v = value as VaultFile | null;
-  return !!v && v.version === 1 && seedValid(v.seed) && Array.isArray(v.hosted) && Array.isArray(v.joined)
-    && v.hosted.length <= MAX_LINKS && v.joined.length <= MAX_LINKS
-    && v.hosted.every(h => !!h && ID.test(h.shareId) && routeValid(h.route) && Array.isArray(h.guests) && h.guests.length <= MAX_GUESTS_PER_SHARE
-      && (h.pendingUnlink === undefined || h.pendingUnlink === true)
-      && h.guests.every(g => !!g && ID.test(g.memberId) && ID.test(g.deviceId) && KEY.test(g.signingKey) && KEY.test(g.transportKey) && Number.isSafeInteger(g.at)))
-    && v.joined.every(j => !!j && ID.test(j.shareId) && ID.test(j.memberId) && seedValid(j.seed) && routeValid(j.route))
-    && new Set(v.hosted.map(h => h.shareId)).size === v.hosted.length && new Set(v.joined.map(j => j.shareId)).size === v.joined.length;
-}
 
 function readVault(file: string): VaultFile {
   if (!fs.existsSync(file)) return { version: 1, seed: randomBytes(32).toString('base64url'), hosted: [], joined: [] };
@@ -298,19 +273,6 @@ function hostAgentNetClient(): AgentNetClient | null {
     || api.identity.deviceId !== getDeviceId()) return null;
   return api;
 }
-const sameRoute = (a: LinkRoute | undefined, b: LinkRoute) => !!a && a.server === b.server && a.networkId === b.networkId
-  && a.rootPublicKey === b.rootPublicKey && a.hostDeviceId === b.hostDeviceId && a.region === b.region;
-const hostedGuestKey = (shareId: string, guest: Pick<HostedGuest, 'memberId' | 'deviceId'>) => `${shareId}\0${guest.memberId}\0${guest.deviceId}`;
-function maxHostedGuestAt(vault: VaultFile, exclude?: HostedGuest): number {
-  let maxAt = 0;
-  for (const h of vault.hosted) {
-    for (const g of h.guests) {
-      if (g !== exclude && g.at > maxAt) maxAt = g.at;
-    }
-  }
-  return maxAt;
-}
-
 function touchHostedGuest(s: State, shareId: string, guest: HostedGuest): void {
   const now = Date.now();
   const maxOtherAt = maxHostedGuestAt(s.vault, guest);
@@ -391,44 +353,8 @@ function fitHostedVaultBudget(
   vault: VaultFile,
   protectedShareId: string,
   protectedGuest: Pick<HostedGuest, 'memberId' | 'deviceId'>,
-): { vault: VaultFile; encrypted: string; evicted: Array<{ shareId: string; guest: HostedGuest }> } | null {
-  let encrypted = encryptVaultRaw(s, vault);
-  let bytes = Buffer.byteLength(encrypted, 'utf8');
-  if (bytes <= MAX_VAULT_BYTES) return { vault, encrypted, evicted: [] };
-
-  const hosted = vault.hosted.map(h => ({ ...h, guests: [...h.guests] }));
-  const candidates: Array<{ shareIndex: number; shareId: string; guest: HostedGuest }> = [];
-  for (let i = 0; i < hosted.length; i++) {
-    const h = hosted[i];
-    if (h.pendingUnlink) continue;
-    for (const g of h.guests) {
-      if (h.shareId === protectedShareId && g.memberId === protectedGuest.memberId && g.deviceId === protectedGuest.deviceId) continue;
-      candidates.push({ shareIndex: i, shareId: h.shareId, guest: g });
-    }
-  }
-  candidates.sort((a, b) => a.guest.at - b.guest.at);
-
-  const evicted: Array<{ shareId: string; guest: HostedGuest }> = [];
-  let cursor = 0;
-  while (bytes > MAX_VAULT_BYTES && cursor < candidates.length) {
-    const batch = Math.max(1, Math.min(candidates.length - cursor, Math.ceil((bytes - MAX_VAULT_BYTES) / 240)));
-    const droppedByShare = new Map<number, Set<HostedGuest>>();
-    for (let j = 0; j < batch; j++) {
-      const item = candidates[cursor++];
-      evicted.push({ shareId: item.shareId, guest: item.guest });
-      let set = droppedByShare.get(item.shareIndex);
-      if (!set) { set = new Set(); droppedByShare.set(item.shareIndex, set); }
-      set.add(item.guest);
-    }
-    for (const [shareIndex, drop] of droppedByShare) {
-      hosted[shareIndex].guests = hosted[shareIndex].guests.filter(g => !drop.has(g));
-    }
-    const candidateVault: VaultFile = { ...vault, hosted };
-    encrypted = encryptVaultRaw(s, candidateVault);
-    bytes = Buffer.byteLength(encrypted, 'utf8');
-  }
-  if (bytes > MAX_VAULT_BYTES) return null;
-  return { vault: { ...vault, hosted }, encrypted, evicted };
+) {
+  return fitHostedVaultBudgetCore(vault, candidate => encryptVaultRaw(s, candidate), protectedShareId, protectedGuest);
 }
 
 export async function handleProviderShareAgentNetLink(controller: string, raw: unknown): Promise<ProviderShareAgentNetLinkResponse> {
@@ -463,28 +389,10 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
     return { unavailable: 'link-failed' };
   }
   s.guard();
-  const previous = s.vault.hosted.find(h => h.shareId === peer.shareId);
-  const existingGuests = (sameRoute(previous?.route, route) ? previous!.guests : [])
-    .filter(g => !(g.memberId === peer.memberId && g.deviceId === peer.deviceId));
-  const maxAt = maxHostedGuestAt(s.vault);
-  const now = Date.now();
-  const newGuest: HostedGuest = {
-    memberId: peer.memberId, deviceId: peer.deviceId,
-    signingKey: request.signingKey, transportKey: request.transportKey,
-    at: now > maxAt ? now : Math.min(Number.MAX_SAFE_INTEGER, maxAt + 1),
-  };
-  let evicted: HostedGuest[] = [];
-  let retained: HostedGuest[];
-  if (existingGuests.length >= MAX_GUESTS_PER_SHARE) {
-    const ordered = [...existingGuests].sort((a, b) => a.at - b.at);
-    const dropCount = ordered.length - (MAX_GUESTS_PER_SHARE - 1);
-    evicted = ordered.slice(0, dropCount);
-    retained = [...ordered.slice(dropCount), newGuest];
-  } else {
-    retained = [...existingGuests, newGuest];
-  }
-  const hosted = [...s.vault.hosted.filter(h => h.shareId !== peer.shareId), { shareId: peer.shareId, route, guests: retained }];
-  if (hosted.length > MAX_LINKS) return { unavailable: 'link-failed' };
+  const merged = withHostedGuest(s.vault, { shareId: peer.shareId, memberId: peer.memberId, deviceId: peer.deviceId,
+    signingKey: request.signingKey, transportKey: request.transportKey }, route, Date.now());
+  if (!merged) return { unavailable: 'link-failed' };
+  const { hosted, evicted } = merged;
   const fitted = fitHostedVaultBudget(s, { ...s.vault, hosted }, peer.shareId, { memberId: peer.memberId, deviceId: peer.deviceId });
   if (!fitted) {
     log.warn('linked share vault size budget exceeded; refusing write to keep vault readable', {
@@ -532,8 +440,8 @@ export function linkedProviderShareAdmission(request: DelegationRequest): boolea
   const api = hostAgentNetClient();
   if (!api || hosted.route.networkId !== request.networkId || hosted.route.rootPublicKey !== api.rootPublicKey
     || hosted.route.hostDeviceId !== request.hostDeviceId || api.identity.deviceId !== request.hostDeviceId) return false;
-  const guest = hosted.guests.find(g => g.memberId === request.scope.memberId && g.deviceId === request.guestDeviceId
-    && g.signingKey === request.guestSigningKey && g.transportKey === request.guestTransportKey);
+  const guest = findHostedGuest(hosted, { memberId: request.scope.memberId, guestDeviceId: request.guestDeviceId,
+    guestSigningKey: request.guestSigningKey, guestTransportKey: request.guestTransportKey });
   if (!guest) return false;
   touchHostedGuest(s, hosted.shareId, guest);
   return true;
@@ -542,12 +450,7 @@ export function linkedProviderShareAdmission(request: DelegationRequest): boolea
 export function revokeLinkedProviderShareGuests(match: (controller: string) => boolean): void {
   let s: State;
   try { s = owner(); } catch { return; }
-  const removed: Array<{ shareId: string; memberId: string; deviceId: string }> = [];
-  const hosted = s.vault.hosted.map(h => ({ ...h, guests: h.guests.filter(g => {
-    const hit = match(providerShareGuestPeer(h.shareId, g.memberId, g.deviceId));
-    if (hit) removed.push({ shareId: h.shareId, memberId: g.memberId, deviceId: g.deviceId });
-    return !hit;
-  }) }));
+  const { hosted, removed } = withoutHostedGuests(s.vault, ref => match(providerShareGuestPeer(ref.shareId, ref.memberId, ref.deviceId)));
   if (!removed.length) return;
   for (const target of removed) invalidateHostDelegationForGuest(target.shareId, target.memberId, target.deviceId);
   try { save(s, { ...s.vault, hosted }); } catch (error) { log.warn(`could not save linked share revocation: ${String(error)}`); }
@@ -1019,9 +922,10 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
 export function reconcileLinkedProviderShares(owned: ReadonlyMap<string, ReadonlySet<string>>): void {
   let s: State;
   try { s = owner(); } catch { return; }
-  if (s.vault.hosted.some(h => !owned.has(h.shareId) && !h.pendingUnlink)) {
+  const pending = withPendingUnlink(s.vault, owned);
+  if (pending) {
     for (const h of s.vault.hosted) if (!owned.has(h.shareId)) invalidateHostDelegationsForShare(h.shareId);
-    try { save(s, { ...s.vault, hosted: s.vault.hosted.map(h => owned.has(h.shareId) || h.pendingUnlink ? h : { ...h, guests: [], pendingUnlink: true as const }) }); }
+    try { save(s, { ...s.vault, hosted: pending.hosted }); }
     catch (error) { log.warn(`could not save linked share cleanup: ${String(error)}`); return; }
   }
   const api = hostAgentNetClient(); if (!api) return;
