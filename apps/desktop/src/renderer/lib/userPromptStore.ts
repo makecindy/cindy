@@ -1,5 +1,4 @@
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { sha256 } from '@noble/hashes/sha256';
 import { createPersonalizationCache, type PromptSnapshot } from './personalizationCache';
 import { installUserPromptGate } from './userPromptGate';
 
@@ -38,7 +37,7 @@ async function legacyDigest(value: string): Promise<string> {
     bytes[index * 2] = unit & 255;
     bytes[index * 2 + 1] = unit >>> 8;
   }
-  return Array.from(sha256(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function storageKey(): string {

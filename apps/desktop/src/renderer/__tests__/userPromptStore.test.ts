@@ -148,6 +148,22 @@ describe('userPromptStore legacy migration', () => {
     try { expect(() => readLegacyUserPrompt()).toThrow('storage unavailable'); }
     finally { read.mockRestore(); }
   });
+
+  it('stamps the migrated marker with the UTF-16 code-unit SHA-256 of the legacy prompt', async () => {
+    const legacy = '自定义提示词 with emoji 😀 and ASCII';
+    localStorage.setItem('userPrompt.value', legacy);
+    setDataOwnerGeneration('owner-digest');
+    setUserPromptOwner('owner-digest');
+    await ensureUserPromptReady();
+    const bytes = new Uint8Array(legacy.length * 2);
+    for (let index = 0; index < legacy.length; index++) {
+      const unit = legacy.charCodeAt(index);
+      bytes[index * 2] = unit & 255;
+      bytes[index * 2 + 1] = unit >>> 8;
+    }
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+    expect(localStorage.getItem('userPrompt.value.owner-digest.migrated')).toBe(digest);
+  });
 });
 
 describe('userPromptStore conditional saves', () => {
