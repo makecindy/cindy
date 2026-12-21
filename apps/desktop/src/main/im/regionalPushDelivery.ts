@@ -11,6 +11,8 @@ export const DOCUMENT_SCOPED_IM_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   'feishuBot:registration-status',
 ]);
 
+export const WECHAT_AUTHORIZATION_PUSH_CHANNEL = 'wechatBot:authorization-url';
+
 export interface RegionalPushOwner {
   readonly dataOwnerId: string | null;
   readonly ownerGeneration: number;

@@ -8,6 +8,7 @@ import { createMessage, rewindPersistedUserMessageAfterClear } from '../localDb/
 import { getSessionRowSnapshot, getSessionFsSnapshot, touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import { wireSessionToIpc, isSessionInTurn, noteSilentStopUserSend, onSilentStopSettled, tryGetBotGroupChatService } from '../maker-ipc/register.js';
 import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton.js';
+import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 import { workingDirectoryRecovery } from '../maker-ipc/workingDirectoryRecovery.desktop.js';
 import { resolveWorkingDir } from './workdir-resolver';
 import { WorktreePool } from '../worktree';
@@ -47,6 +48,7 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
       createMessage: (...args) => createMessage(...args),
       rewindPersistedUserMessageAfterClear: (...args) => rewindPersistedUserMessageAfterClear(...args),
       getSessionRowSnapshot: (...args) => getSessionRowSnapshot(...args),
+      getLocalCodexRuntime: sessionId => getSessionRuntimeStartOverride(sessionId, 'codex'),
       getSessionFsSnapshot: (...args) => getSessionFsSnapshot(...args),
       touchUserSendInDb: (...args) => touchUserSendInDb(...args),
       wireSessionToIpc: (...args) => wireSessionToIpc(...args),

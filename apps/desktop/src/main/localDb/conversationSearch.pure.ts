@@ -6,68 +6,13 @@ import type {
   ConversationSearchSortBy,
 } from '../../shared/conversationSearch.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { fuzzyMatch, type FuzzyMatchResult } from '../../shared/fuzzyMatch.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
 
-const Bonus = {
-  WORD_BOUNDARY: 15,
-  CONSECUTIVE: 20,
-  EXACT_CASE: 1,
-  TRUE_PREFIX: 2,
-} as const;
-
-const NON_LETTER_NUMBER_RE = /[^\p{L}\p{N}]/u;
-
-function isWordBoundary(text: string, i: number): boolean {
-  if (i === 0) return true;
-  if (NON_LETTER_NUMBER_RE.test(text[i - 1])) return true;
-  const prev = text.charCodeAt(i - 1);
-  const curr = text.charCodeAt(i);
-  return prev >= 97 && prev <= 122 && curr >= 65 && curr <= 90;
-}
-
-export interface FuzzyTitleMatch {
-  score: number;
-  indices: number[];
-}
+export type FuzzyTitleMatch = FuzzyMatchResult;
 
 export function fuzzyTitleMatch(title: string, query: string): FuzzyTitleMatch | null {
-  const trimmed = query.trim();
-  if (!trimmed) return { score: 0, indices: [] };
-  if (!title) return null;
-
-  const tLower = title.toLowerCase();
-  const qLower = trimmed.toLowerCase();
-  const tLen = title.length;
-  const qLen = trimmed.length;
-  if (qLen > tLen) return null;
-
-  const indices: number[] = [];
-  let score = 0;
-  let lastMatchIdx = -2;
-  let ti = 0;
-
-  for (let qi = 0; qi < qLen; qi += 1) {
-    const qc = qLower.charCodeAt(qi);
-    while (ti < tLen && tLower.charCodeAt(ti) !== qc) ti += 1;
-    if (ti >= tLen) return null;
-
-    indices.push(ti);
-    let chScore = 1;
-    const consecutive = ti === lastMatchIdx + 1;
-    if (consecutive) chScore += Bonus.CONSECUTIVE;
-    else if (isWordBoundary(title, ti)) chScore += Bonus.WORD_BOUNDARY;
-    if (title.charCodeAt(ti) === trimmed.charCodeAt(qi)) chScore += Bonus.EXACT_CASE;
-    if (qi === 0) {
-      chScore *= 2;
-      if (ti === 0) chScore += Bonus.TRUE_PREFIX;
-    }
-    score += chScore;
-    lastMatchIdx = ti;
-    ti += 1;
-  }
-
-  score += 16 / (tLen + 16);
-  return { score, indices };
+  return fuzzyMatch(title, query.trim());
 }
 
 export interface MergeConversationSearchArgs {

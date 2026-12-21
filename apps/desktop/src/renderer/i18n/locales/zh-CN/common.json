@@ -14091,6 +14091,7 @@
         "cancel": "取消",
         "dismissFailed": "关闭记录",
         "scheduledToast": "已登记迁移，将在下次重启 Cindy 时执行",
+        "restartRefused": "这次没能重启 Cindy，迁移仍保留，可以稍后点「立即重启」再试",
         "cancelledToast": "已取消工作区迁移",
         "previewTitle": "准备迁移工作区",
         "previewSummary": "文件大小：{{size}}",
@@ -17886,7 +17887,10 @@
         "customTitle": "使用前须知",
         "customHint": "使用前需先申请，点击查看说明",
         "provider": "供应商：{{provider}}",
-        "destination": "将前往 {{domain}}"
+        "destination": "将前往 {{domain}}",
+        "pluginPreparation": "资格确认后，Cindy 会自动准备所需插件。首次使用可能还需下载工具并登录。",
+        "pluginPreparationMixed": "资格确认后，若使用配套插件，Cindy 会自动准备所需插件。首次使用可能还需下载工具并登录。",
+        "pluginSettingsLocked": "需先开通访问资格，开通后可配置配套插件。"
       },
       "hidden": "已隐藏",
       "modelListAria": "模型列表",
@@ -23298,6 +23302,7 @@
       }
     },
     "deadline": {
+      "retention": "到期 7 天后自动清理此自动化和运行记录，保留关联任务。如有未读的失败记录，会暂缓清理。",
       "label": "截止时间",
       "clear": "清除",
       "hint": "留空不限制。时间按 {{timezone}} 显示；到期后不再自动运行，已开始的运行会继续完成。",

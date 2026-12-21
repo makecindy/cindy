@@ -6,6 +6,7 @@
     "loading": "Cargando…",
     "count_one": "{{count}} pregunta",
     "count_other": "{{count}} preguntas",
+    "countMore": "{{count}}+ preguntas",
     "attachments_one": "{{count}} archivo adjunto",
     "attachments_other": "{{count}} archivos adjuntos",
     "count_many": "{{count}} preguntas",

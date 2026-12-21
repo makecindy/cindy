@@ -14091,6 +14091,7 @@
         "cancel": "取消",
         "dismissFailed": "關閉紀錄",
         "scheduledToast": "已登記遷移，將於下次重啟 Cindy 時執行",
+        "restartRefused": "這次沒能重新啟動 Cindy，遷移仍保留，可以稍後點「立即重新啟動」再試",
         "cancelledToast": "已取消工作區遷移",
         "previewTitle": "準備遷移工作區",
         "previewSummary": "檔案大小：{{size}}",
@@ -17886,7 +17887,10 @@
         "customTitle": "使用前須知",
         "customHint": "使用前需先申請，點選查看說明",
         "provider": "供應商：{{provider}}",
-        "destination": "將前往 {{domain}}"
+        "destination": "將前往 {{domain}}",
+        "pluginPreparation": "資格確認後，Cindy 會自動準備所需插件。首次使用可能還需下載工具並登入。",
+        "pluginPreparationMixed": "資格確認後，若使用配套插件，Cindy 會自動準備所需插件。首次使用可能還需下載工具並登入。",
+        "pluginSettingsLocked": "請先開通存取資格，再設定配套插件。"
       },
       "hidden": "已隱藏",
       "subscriptionDirectDisabled": {
@@ -23298,6 +23302,7 @@
       }
     },
     "deadline": {
+      "retention": "到期 7 天後自動清除此自動化和執行記錄，保留關聯任務。若有未讀的失敗記錄，會暫緩清理。",
       "label": "截止時間",
       "clear": "清除",
       "hint": "留空不限制。時間按 {{timezone}} 顯示；到期後不再自動執行，已開始的執行會繼續完成。",

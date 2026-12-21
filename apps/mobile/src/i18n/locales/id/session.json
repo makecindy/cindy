@@ -6,6 +6,7 @@
     "loading": "Memuat…",
     "count_one": "{{count}} pertanyaan",
     "count_other": "{{count}} pertanyaan",
+    "countMore": "{{count}}+ pertanyaan",
     "attachments_one": "{{count}} lampiran",
     "attachments_other": "{{count}} lampiran",
     "all": "Semua",

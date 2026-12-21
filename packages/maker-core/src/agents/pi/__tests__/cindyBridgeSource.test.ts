@@ -194,6 +194,45 @@ it('registers model routing only after the first selected RPC input', async () =
   expect(setModel).not.toHaveBeenCalled();
 });
 
+it('restores the routed model baseline and refreshes its window after resuming', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('let textOnlyTurnActive = false');
+  const end = source.indexOf('function currentPermissionState', start);
+  const handlers = new Map<string, (event: any, ctx: any) => any>();
+  const compiled = ts.transpileModule(source.slice(start, end)
+    + '\nconst runtime = installRuntimeModelControl(pi);\ninstallTextOnlyTurnPolicy(pi, runtime.prepare);',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const original = { provider: 'fixture', id: 'original', contextWindow: 1_000_000, maxTokens: 262_144 };
+  const replacement = { provider: 'fixture', id: 'replacement', contextWindow: 500_000, maxTokens: 65_536 };
+  const router = { provider: 'cindy-runtime-router', id: 'selected-task' };
+  const models = new Map([[`${original.provider}/${original.id}`, original], [`${replacement.provider}/${replacement.id}`, replacement]]);
+  const modelRegistry = {
+    find: (provider: string, modelId: string) => provider === router.provider && modelId === router.id
+      ? router : models.get(`${provider}/${modelId}`),
+  };
+  const setModel = vi.fn(async () => true);
+  const registerVirtualModel = vi.fn();
+  runInNewContext(compiled, { process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    randomBytes,
+    pi: { on: (name: string, handler: (event: any, ctx: any) => any) => handlers.set(name, handler),
+      setModel, registerVirtualModel, setThinkingLevel: vi.fn() } });
+  const input = handlers.get('input')!;
+  const sessionManager = { getBranch: () => [{ type: 'model_change', provider: original.provider, modelId: original.id }] };
+  const resumed = { isIdle: () => true, model: router, modelRegistry, sessionManager };
+  await input({ source: 'rpc', text: '[CINDY_MODEL_REQUEST]:runtime-token\nResumed input' }, resumed);
+  expect(registerVirtualModel).toHaveBeenLastCalledWith(expect.objectContaining({
+    contextWindow: original.contextWindow, maxTokens: original.maxTokens,
+  }));
+  await input({ source: 'rpc', text: '[CINDY_MODEL_REQUEST]:runtime-token\nSwitched input' }, {
+    ...resumed, model: replacement,
+  });
+  expect(registerVirtualModel).toHaveBeenLastCalledWith(expect.objectContaining({
+    contextWindow: replacement.contextWindow, maxTokens: replacement.maxTokens,
+  }));
+  await input({ source: 'rpc', text: 'Deselected input' }, { ...resumed, model: router });
+  expect(setModel).toHaveBeenLastCalledWith(replacement);
+});
+
 it('lets a shared user\'s Pi call only tools that Cindy extensions registered', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const gateStart = source.indexOf('function createCindyGuestToolGate');
@@ -3805,6 +3844,31 @@ it('removes hot-unmounted MCP servers from CindyMcpGateway without affecting sib
   expect(gateway.resolveCall({ server: 'cindy_helper', tool: 'list_tools', args: {} })).not.toBeNull();
 });
 
+it('closes late MCP connections after gateway disposal', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const closeActive = vi.fn(async () => {});
+  const closeLate = vi.fn(async () => {});
+  const gateway = new context.Gateway();
+  gateway.add('active', { close: closeActive, request: async () => ({ content: [] }) }, [{ name: 'list_tools', inputSchema: { type: 'object', properties: {} } }]);
+  gateway.dispose();
+  gateway.add('late', { close: closeLate, request: async () => ({ content: [] }) }, [{ name: 'read_thread', inputSchema: { type: 'object', properties: {} } }]);
+  expect(closeActive).toHaveBeenCalledTimes(1);
+  expect(closeLate).toHaveBeenCalledTimes(1);
+  expect(gateway.size).toBe(0);
+  expect(gateway.resolveCall({ server: 'late', tool: 'read_thread', args: {} })).toBeNull();
+});
+
 it('retries failed MCP server connects on subsequent mcp-sync instead of caching a failed fingerprint', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('const mcpServerFingerprints = new Map<string, string>();');
@@ -3820,8 +3884,9 @@ it('retries failed MCP server connects on subsequent mcp-sync instead of caching
       + `(globalThis as any).run = run;`,
     { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
   ).outputText;
+  const env: Record<string, string> = {};
   const sandbox: Record<string, any> = {
-    process: { env: {} },
+    process: { env },
     console: { error: () => {} },
     createHash,
   };
@@ -3850,7 +3915,7 @@ it('retries failed MCP server connects on subsequent mcp-sync instead of caching
     mcpGateway,
     connectServer,
     safeMcpFailure: (err: unknown) => String(err),
-    pi: {},
+    pi: { on: () => {} },
     cfg: { botMemoryFacade: false },
     token: 'tok-1',
     servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
@@ -3878,10 +3943,21 @@ it('retries failed MCP server connects on subsequent mcp-sync instead of caching
   expect(second).toEqual({ failedServers: [] });
   expect(slackAttempts).toBe(2);
   expect(added).toContain('cindy_slack');
+  expect(JSON.parse(env.CINDY_PI_MCP_BRIDGE!)).toEqual({
+    token: 'tok-1',
+    servers: [
+      { name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' },
+      { name: 'cindy_slack', url: 'http://127.0.0.1:9000/mcp/cindy_slack' },
+    ],
+  });
 
   await syncMcpGateway({
-    token: 'tok-1',
+    token: 'tok-2',
     servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
   }, {});
   expect(removed).toEqual(['cindy_slack']);
+  expect(JSON.parse(env.CINDY_PI_MCP_BRIDGE!)).toEqual({
+    token: 'tok-2',
+    servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
+  });
 });

@@ -50,6 +50,7 @@ import type { Session } from '@cindy/maker-core';
 import { GhostFsSlot } from '../../../desktop/src/main/cindy-brain/fsSlot.js';
 import { getGhostPickedDirectory, recordGhostPickedDir } from '../../../desktop/src/main/cindy-brain/pickGrantsStore.js';
 import { issueHostPickedDirectory, type HostPluginPickDialogs } from '../agent/wave4/pluginPickDialogsCore.js';
+import type { HostPluginWorkspaceRequests } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import { HostStorageService } from '../../../desktop/src/main/cindy-brain/storageService.js';
 import { createHostStorageProviders } from '../../../desktop/src/main/cindy-brain/storageProviders.js';
 import { GhostNotifySlot } from '../../../desktop/src/main/cindy-brain/notifySlot.js';
@@ -128,6 +129,9 @@ import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/se
 import { createHostPluginChangeChecks } from './pluginChangeChecksCore.js';
 import { createHostPluginCindyRequests } from './pluginCindyRequestCore.js';
 import type { HostPluginOneshotTextPorts } from './pluginOneshotTextCore.js';
+import { pluginTaskSourceSessionId, type HostPluginCindyImagePorts } from './pluginCindyImageCore.js';
+import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
+import type { HostPluginCindyVideoService } from './pluginCindyVideoCore.js';
 import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
 import { drainPendingLibraryGrantRevocations } from '../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import { createHostForgeInstallService } from './forgeInstallCore.js';
@@ -166,6 +170,7 @@ interface PluginRuntimeOptions {
   pluginWindowPrompts?: HostPluginWindowPrompts & {
     readonly windowOpens?: HostPluginWindowOpens;
     readonly pickDialogs?: HostPluginPickDialogs;
+    readonly workspaceRequests?: HostPluginWorkspaceRequests;
   };
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
@@ -178,6 +183,9 @@ interface PluginRuntimeOptions {
   assets?: Awaited<ReturnType<typeof prepareHostPluginAssets>>;
   scheduleDeferredRestartCheck?(check: () => void): () => void;
   oneshotText?: Omit<HostPluginOneshotTextPorts, 'pendingCallSignal'>;
+  cindyImages?: HostPluginCindyImagePorts;
+  cindyVideos?: HostPluginCindyVideoService;
+  cindySearch?: Omit<HostPluginCindySearchPorts, 'claims'>;
 }
 
 const DEFERRED_RESTART_CHECK_MS = 5_000;
@@ -605,6 +613,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       })
     : undefined;
   const disposeRuntimeHostServices = (id: string) => {
+    options.pluginWindowPrompts?.liveScreens?.invalidate(id);
     network.disposeGhost(id); fsSlot.disposePlugin(id);
     if (!desktopPause || closed) options.onPluginStopped?.(id);
   };
@@ -736,6 +745,26 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       ...options.oneshotText,
       pendingCallSignal: (id: string, callId: string) => dispatcher.getPendingCallSignal(id, callId),
     } } : {}),
+    ...(options.cindyImages ? { images: {
+      ...options.cindyImages,
+      sessionIdFor: (id: string, callId: string) => pluginTaskSourceSessionId(id, callId, {
+        pendingSession: (ghostId, pendingCallId) => dispatcher.pendingCallSessionIdFor(ghostId, pendingCallId),
+        callInfo: pendingCallId => cards.inFlightCallInfoOf(pendingCallId),
+      }),
+    } } : {}),
+    ...(options.cindyVideos ? { videos: {
+      ...options.cindyVideos,
+      holdCall: (id: string, callId: string, budgetMs: number) => dispatcher.holdCall(id, callId, budgetMs),
+      releaseCall: (id: string, callId: string) => dispatcher.releaseCall(id, callId),
+    } } : {}),
+    ...(options.cindySearch ? { search: {
+      ...options.cindySearch,
+      claims: {
+        claim: (...call: Parameters<GhostPipeDispatcher['claimPendingCall']>) => dispatcher.claimPendingCall(...call),
+        settle: (...call: Parameters<GhostPipeDispatcher['settlePendingCallClaim']>) => dispatcher.settlePendingCallClaim(...call),
+      },
+      pendingCallSignal: (id: string, callId: string) => dispatcher.getPendingCallSignal(id, callId),
+    } } : {}),
     log,
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
@@ -864,6 +893,31 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         depositDir: (id, dirAbs) => getDirDepositVault().deposit({ ghostId: id, dirAbs, workdirAbs: null, userGranted: true }),
         recordPickedDir: recordGhostPickedDir,
         issueDirectory: (id, dirAbs, assertCurrent) => issueHostPickedDirectory(options.profileDir, id, dirAbs, assertCurrent),
+      },
+    },
+    workspaceRequests: options.pluginWindowPrompts?.workspaceRequests && {
+      requests: options.pluginWindowPrompts.workspaceRequests,
+      call: {
+        getMutationTarget: id => (current() ? revision(getGhost(id)) || null : null),
+        callInfo: callId => (current() ? cards.inFlightCallInfoOf(callId) : null),
+        captureSessionAuthorization: (sessionId, instanceId) => {
+          const snapshot = current() ? resolveGhostFsSessionSnapshot(options.getSession, sessionId, instanceId) : null;
+          return snapshot && !snapshot.planModeEnabled && snapshot.permissionMode !== 'plan' ? snapshot.isCurrent ?? null : null;
+        },
+        reviewPermissionAction: async (sessionId, instanceId, action) => {
+          const session = current() ? options.getSession(sessionId) : undefined;
+          if (!session || session.instanceId !== instanceId) {
+            return { verdict: 'block', reason: 'The originating task instance is no longer active.' };
+          }
+          const decision = await session.reviewHostPermissionAction(action);
+          return current() && options.getSession(sessionId) === session
+            ? decision
+            : { verdict: 'block', reason: 'The task instance changed during review.' };
+        },
+        requestConfirmation: (sessionId, payload) => {
+          assertCurrent();
+          return options.requestFileConfirmation(sessionId, payload);
+        },
       },
     },
     cindyRequests,
@@ -1120,6 +1174,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   function isPluginBusy(id: string): boolean {
     return pluginPipe.isBusy(id)
+      || options.pluginWindowPrompts?.liveScreens?.busy(id) === true
       || cardDelivery.busy(id) || dispatcher.hasPendingCallsFor(id)
       || countRunningPluginEngineTurns(id) > 0
       || node.hasPendingRequestsFor(id)
@@ -1259,6 +1314,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ids = new Set([...known.keys(), ...Object.keys(runtime.listStates())]);
     const pause = { reason, signal: delivery.signal, cleanup: Promise.resolve<CleanupJob[]>([]), resuming: false };
     desktopPause = pause;
+    options.cindyVideos?.settlement.stop();
     taskOrigins.reset(false);
     track(marketInstalls.clear());
     clearDeferredRestarts();
@@ -1322,6 +1378,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         }
         restoring = null;
         taskOrigins.reset(true);
+        options.cindyVideos?.settlement.start();
         for (const push of recoveryCleanupPushes.splice(0)) {
           if (!isInstanceInstalled(push.id)) publish(push.channel, push.payload);
         }
@@ -1859,6 +1916,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   async function dispose() {
     closed = true;
+    options.cindyVideos?.settlement.stop();
     taskOrigins.reset(false);
     changeChecks.dispose();
     pluginPipe.close();
@@ -1965,6 +2023,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       });
     }
   }
+  options.cindyVideos?.settlement.start();
   return {
     noteDocumentFocus,
     nativeUi: { subscribe: nativeUi.subscribe },
@@ -2170,6 +2229,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     pauseForDesktop, resumeAfterDesktop,
     reconcileAfterMarketChange: () => reconcile(),
+    noteModelAccessChanged() {
+      if (!closed && !desktopPause && !restoring) options.cindyVideos?.settlement.start();
+    },
     onResumeAfterDesktop(listener: () => void) {
       if (closed) return () => {};
       resumeListeners.add(listener);

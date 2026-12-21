@@ -1,4 +1,4 @@
-import { matchesHostIpcOwnerStamp, SETUP_HOST_EXECUTION_CHANNEL } from '@cindy/maker-shared/host-ipc-registry';
+import { matchesHostIpcOwnerStamp, VIEWER_RELAY_IPC, SETUP_HOST_EXECUTION_CHANNEL } from '@cindy/maker-shared/host-ipc-registry';
 import type { AndroidAdbPreparationState, AndroidConnectedDevice, AndroidStatusSummary } from '@cindy/mcps';
 import type { SetupMigrationChecklistItem, SetupMigrationFirstRunGuide, SetupMigrationPlan,
   SetupMigrationPreviewSummary, SetupMigrationSource, SetupMigrationState } from '../../../desktop/src/shared/setupMigration.js';
@@ -47,7 +47,10 @@ export const wave4DeviceOpsFamily = {
     for (const name of channels) bindings[name] = deviceOperation(ctx, name);
     return bindings;
   },
-  nativeInternal: ctx => ({ [SETUP_HOST_EXECUTION_CHANNEL]: deviceOperation(ctx, SETUP_HOST_EXECUTION_CHANNEL) }),
+  nativeInternal: ctx => ({
+    [VIEWER_RELAY_IPC.channel]: deviceOperation(ctx, VIEWER_RELAY_IPC.channel),
+    [SETUP_HOST_EXECUTION_CHANNEL]: deviceOperation(ctx, SETUP_HOST_EXECUTION_CHANNEL),
+  }),
   replyChannels: channels,
   replyScope(ctx) {
     const owner = ctx.localDbAdmission.readOwnerStamp();

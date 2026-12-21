@@ -183,10 +183,14 @@ async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: str
   for (const [clientId, expiry] of intents) {
     assertQueueOwner(owner);
     const now = Date.now();
+    await writeSnapshotQuery(owner, owner.client.drizzle.update(sessions).set({ listMessageCount: null })
+      .where(eq(sessions.id, sessionId)), check);
     await writeSnapshotQuery(owner, owner.client.drizzle.insert(messages).values({
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
       content: expiry ? JSON.stringify({ state: 'expired', ...expiry }) : 'null', createdAt: now, rewindAt: now,
     }).onConflictDoNothing(), check);
+    await writeSnapshotQuery(owner, owner.client.drizzle.update(sessions).set({ listMessageCount: null })
+      .where(eq(sessions.id, sessionId)), check);
     intents.delete(clientId);
   }
   if (!intents.size) pendingCancellations.delete(key);
@@ -405,10 +409,18 @@ export function saveAgentInputQueueSnapshot(
         }), beforeCommit);
       const mergedIds = new Set(persistableItems.flatMap(item =>
         Array.isArray(item.mergedDeliveryClientIds) ? item.mergedDeliveryClientIds.filter(id => typeof id === 'string' && id !== item.clientId) : []));
+      if (mergedIds.size > 0) {
+        await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
+          .where(eq(sessions.id, sessionId)), beforeCommit);
+      }
       for (const clientId of mergedIds) {
         assertQueueOwner(owner);
         await writeSnapshotQuery(owner, db.insert(messages).values({ id: randomUUID(), sessionId, clientId,
           role: 'message_tombstone', content: 'null', createdAt: now, rewindAt: now }).onConflictDoNothing(), beforeCommit);
+      }
+      if (mergedIds.size > 0) {
+        await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
+          .where(eq(sessions.id, sessionId)), beforeCommit);
       }
     } catch (err) {
       log.warn('saveAgentInputQueueSnapshot failed', {
