@@ -642,6 +642,60 @@ it.each(['eligible', 'paused', 'archived', 'finished', 'manual-continue', 'runni
   } finally { h.close(); }
 });
 
+it.each(['unchanged', 'edited'] as const)('uses the PR watch dispatch revision when the schedule is %s', async mode => {
+  const h = createStorageHarness();
+  const now = 1_700_000_000_000;
+  const sessionId = 'task';
+  const url = 'https://github.com/o/r/pull/1';
+  const error = 'schedule route unavailable: remote invoke expired before dispatch';
+  const notify = vi.fn();
+  const scheduler = new Scheduler({
+    storage: h.storage, clock: { now: () => now }, generateId: () => 'pr-watch-run',
+    runner: { fire: async (schedule, ctx) => {
+      const dispatched = await h.storage.get(schedule.id);
+      expect(dispatched).toMatchObject({
+        lastFiredAt: now, updatedAt: schedule.updatedAt, scheduleRevision: schedule.scheduleRevision! + 1,
+      });
+      if (mode === 'edited') {
+        const edited = await scheduler.update(schedule.id, { intervalMs: 240_000 });
+        expect(edited.scheduleRevision).toBe(dispatched!.scheduleRevision! + 1);
+      }
+      await ctx.onPreRunHookCompleted?.({
+        status: 'passed', decision: 'run', exitCode: 0, checkSucceeded: true, durationMs: 1,
+        stdout: 'gate passed', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+      });
+      if (!await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error)) notify(ctx.runId, error);
+      throw new Error(error);
+    } },
+  });
+  try {
+    h.sqlite.exec("INSERT INTO sessions (id, title) VALUES ('task', 'PR follow-up')");
+    const schedule = await h.storage.insert(baseSchedule({
+      targetSessionId: sessionId, intervalMs: 300_000, createdAt: now, updatedAt: now, nextFireAt: now + 300_000,
+      prTrigger: { url, change: 'any' }, preRunHook: { command: 'gate' },
+    }));
+    await scheduler.start();
+    await scheduler.dispatchEvent(schedule.id, {
+      kind: 'watch', trigger: { kind: 'watch', source: 'pr-status', detail: url },
+      expectedSchedule: (await h.storage.get(schedule.id))!,
+    });
+    const [run] = await h.storage.listRuns(schedule.id);
+    expect(run).toMatchObject({ status: 'failed', triggerSource: 'pr-status', errorMsg: error });
+    if (mode === 'unchanged') {
+      expect(notify).not.toHaveBeenCalled();
+      expect(run.preRunHookResult?.transientQuiet).toBe(true);
+      expect(run.readAt).toBe(run.finishedAt);
+    } else {
+      expect(notify).toHaveBeenCalledExactlyOnceWith(run.id, error);
+      expect(run.preRunHookResult?.transientQuiet).toBeUndefined();
+      expect(run.readAt).toBeUndefined();
+    }
+  } finally {
+    await scheduler.stop();
+    h.close();
+  }
+});
+
 it.each(['quiet write readback', 'quiet rollback write', 'history lookup'] as const)(
   'keeps PR dispatch failures visible after a %s error', async fault => {
     const h = createStorageHarness();

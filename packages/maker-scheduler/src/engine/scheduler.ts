@@ -1661,7 +1661,7 @@ export class Scheduler extends EventEmitter {
             ? async (targetId, error) => {
               dispatchFailureSettlement = await this.tryQuietPrGateDispatchFailure(
                 schedule, runId, firedAt, targetId, error, lastNonHostPersistedHookResult,
-                timed, controller.signal, assertAgentContext,
+                timed, controller.signal, expectedScheduleRevision, assertAgentContext,
               );
               if (dispatchFailureSettlement === 'quiet') this.quietFailedRuns.add(runId);
               if (dispatchFailureSettlement === 'restore-notice') {
@@ -1903,7 +1903,8 @@ export class Scheduler extends EventEmitter {
 
   private async tryQuietPrGateDispatchFailure(
     schedule: Schedule, runId: string, firedAt: number, sessionId: string, errorMsg: string,
-    hook: PreRunHookRunResult | undefined, timed: boolean, signal: AbortSignal, assertCurrent?: () => void,
+    hook: PreRunHookRunResult | undefined, timed: boolean, signal: AbortSignal,
+    expectedScheduleRevision: Schedule['scheduleRevision'], assertCurrent?: () => void,
   ): Promise<'quiet' | 'restore-notice' | undefined> {
     if (hook?.decision !== 'run' || hook.checkSucceeded !== true || hook.automationHost?.hostOnly || signal.aborted
       || schedule.targetSessionId !== sessionId || schedulePrTriggers(schedule).length === 0
@@ -1916,7 +1917,7 @@ export class Scheduler extends EventEmitter {
       const interval = current?.intervalMs;
       const now = this.clock.now();
       if (!current || current.status !== 'active' || current.manual || !current.recurring
-        || current.targetSessionId !== sessionId || current.scheduleRevision !== schedule.scheduleRevision
+        || current.targetSessionId !== sessionId || current.scheduleRevision !== expectedScheduleRevision
         || current.updatedAt !== schedule.updatedAt || current.preRunHook?.command !== schedule.preRunHook?.command
         || interval === undefined || interval <= 0 || interval > 300_000
         || (!timed && current.nextFireAt === undefined)
