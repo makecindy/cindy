@@ -34,6 +34,30 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('reserves a bounded restart only after the remote session and disconnect grace period end', async () => {
+    const store = new VersionedDaemonStore(tmpRoot);
+    let active = true;
+    let now = 100;
+    const controller = new RemoteDaemonUpgradeController({
+      runningVersion: '1.0.0', store, requestRestart: vi.fn(), now: () => now, disconnectGraceMs: 200,
+      probes: { hasActiveRemoteDesktop: () => active },
+    });
+    await controller.init();
+    expect(controller.reserveIdleRestart()).toBe(false);
+    active = false;
+    expect(controller.reserveIdleRestart()).toBe(false);
+    now += 201;
+    expect(controller.reserveIdleRestart()).toBe(true);
+    expect(controller.reserveIdleRestart()).toBe(false);
+    expect(controller.getSnapshot().status).toBe('applying');
+    await expect(controller.stageUpgrade({ version: '2.0.0', sourceDir: tmpRoot, sha256: '0'.repeat(64) }))
+      .rejects.toThrow('CINDY_DAEMON_UPGRADING');
+    now += 15001;
+    expect(controller.isApplying).toBe(false);
+    controller.dispose();
+    expect(controller.reserveIdleRestart()).toBe(false);
+  });
+
   it('compares semantic versions monotonically including pre-releases', () => {
     expect(compareSemver('0.2.0', '0.1.9')).toBe(1);
     expect(compareSemver('0.1.0', '0.1.0')).toBe(0);
@@ -236,5 +260,22 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     expect(thirdBoot.rolledBack).toBe(true);
     expect(thirdBoot.restoredVersion).toBe('0.1.0');
     expect(await store.readActiveVersion()).toBe('0.1.0');
+
+    const restored = new VersionedDaemonStore(daemonRoot);
+    await restored.commitRunningVersion('0.1.0');
+    const retry = {
+      version: '0.2.0',
+      sourceDir: v2.dir,
+      expectedSha256: v2.sha256.toUpperCase(),
+      runningVersion: '0.1.0',
+    };
+    await expect(restored.stageVersion(retry)).rejects.toThrow('RELEASE_PREVIOUSLY_ROLLED_BACK');
+    expect((await restored.readUpgradeRecord()).stagedVersion).toBeNull();
+    expect(await restored.readActiveVersion()).toBe('0.1.0');
+
+    const repaired = await createReleasePayload(tmpRoot, '0.2.0', 'fixed');
+    await restored.stageVersion({ ...retry, expectedSha256: repaired.sha256 });
+    await restored.activateStagedVersion('0.1.0');
+    expect(await restored.readActiveVersion()).toBe('0.2.0');
   });
 });

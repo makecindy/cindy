@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginPublisherConfirmPayload } from '../../../../shared/pluginPublisher';
-import { audienceOf, audienceOverLimit, draftOf } from '../audience/audienceDraft';
+import { audienceOf, audienceOverLimit, draftOf } from '@cindy/plugin-protocol/audience-draft';
 import { PluginPublisherConfirmHost } from '../PluginPublisherConfirmHost';
 
 vi.mock('react-i18next', () => ({
@@ -66,6 +66,16 @@ function deliver(payload: PluginPublisherConfirmPayload) {
 }
 
 describe('PluginPublisherConfirmHost', () => {
+  it('dismisses the matching dialog when a phone has already answered', () => {
+    render(<PluginPublisherConfirmHost />);
+    deliver(request({ kind: 'locked' }));
+    act(() => push?.({ dismissed: 'other' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    act(() => push?.({ dismissed: 'request-1' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(resolveConfirm).not.toHaveBeenCalled();
+  });
+
   it('preselects what the user asked for and marks names it could not match', async () => {
     render(<PluginPublisherConfirmHost />);
     const dialog = deliver(request({

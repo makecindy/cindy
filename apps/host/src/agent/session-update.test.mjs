@@ -113,7 +113,7 @@ async function fixture(t, opts = {}) {
       return window(previous) !== window(next);
     },
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -515,7 +515,7 @@ function closeFixture(t) {
     resolveConfiguredContextWindow: () => null, readStoredSessionContextWindowBudget: () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });

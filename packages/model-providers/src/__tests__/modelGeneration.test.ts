@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { previousModelGenerations } from '../modelGeneration.js';
-import { buildUserProvider } from '../user-provider.js';
+import { buildUserProvider, DEFAULT_CUSTOM_CONTEXT_WINDOW } from '../user-provider.js';
 import { isChatEligible } from '../classification.js';
 import { BUNDLED_CATALOG } from '../builtin.js';
 import { providerModelGenerationRecord, providerModelRecord, providerPresetModelRecord, providerModelAdapterId } from '../providerModelCatalog.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
 import { mergeDiscoveredRuntimeModels } from '../modelMetadataLayers.js';
+import type { ModelRegistry } from '../modelAccessBean.js';
 import type { ProviderRuntimeModelConfig, ProviderWireProtocol } from '../types.js';
 
 const build = (models: ProviderRuntimeModelConfig[], wireProtocol: ProviderWireProtocol = 'openai-responses') => {
@@ -15,6 +16,65 @@ const build = (models: ProviderRuntimeModelConfig[], wireProtocol: ProviderWireP
   } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
 };
 const discovered = (id: string, metadata = {}) => mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [{ id, ...metadata }] })!);
+
+describe('bare model IDs on a custom connection', () => {
+  it.each(['anthropic-messages', 'openai-responses', 'openai-chat'] as const)(
+    'uses public limits from a matching registry reference on %s without rewriting the route', wire => {
+      const expected = [
+        { id: 'glm-5.1', contextWindow: 200000, efforts: [] },
+        { id: 'glm-5.2', contextWindow: 1000000, maxOutput: 131072, efforts: ['minimal', 'high', 'max'], defaultEffort: 'high' },
+        { id: 'kimi-k2.6', contextWindow: 262144, efforts: [] },
+        { id: 'qwen3.7-max', contextWindow: 992000, efforts: [] },
+        { id: 'qwen3.8-max', contextWindow: 983616, efforts: ['low', 'medium', 'high', 'xhigh'] },
+      ];
+      const saved = expected.flatMap(({ id }) => discovered(id));
+      const provider = build(saved, wire);
+      for (const agent of ['codex', 'pi', 'claude-code'] as const) {
+        expect(provider.models[agent]).toMatchObject(expected.map((model, i) => ({
+          ...model, name: model.id, contextWindowVerified: false, userModelConfig: saved[i],
+        })));
+        expect(provider.routing[agent]?.upstream).toBe('https://relay.example/v1');
+      }
+    },
+  );
+
+  it('keeps gateway declarations and saved settings ahead of public limits after reopening', () => {
+    const models = [
+      ...discovered('glm-5.2', { context_window: 64000, reasoning: { supportedEfforts: ['high'], defaultEffort: 'high' } }),
+      { ...discovered('qwen3.8-max')[0]!, contextWindow: 72000, reasoning: false },
+    ];
+    const reopened = build(JSON.parse(JSON.stringify(models)));
+    expect(reopened.models.codex).toMatchObject([
+      { id: 'glm-5.2', contextWindow: 64000, contextWindowVerified: true, efforts: ['high'] },
+      { id: 'qwen3.8-max', contextWindow: 72000, contextWindowExplicit: true, efforts: [], defaultEffort: null },
+    ]);
+  });
+
+  it('requires an unambiguous active reference and never imports supplier overrides', () => {
+    const id = 'fixture-bare';
+    const base = { id: 'vendor/' + id, aliases: [], defaults: { contextWindow: 96000, supportsFastMode: true } };
+    const entry = { id: 'supplier/' + id, name: 'Supplier', modelRef: base.id,
+      routes: [{ providerId: 'supplier', modelId: id, agents: ['codex' as const], defaults: { contextWindow: 12345 } }] };
+    const registry: ModelRegistry = { schemaVersion: 4, updatedAt: '2026-12-01T00:00:00Z', baseModels: [base], models: [entry] };
+    const project = (modelRegistry: ModelRegistry, model: ProviderRuntimeModelConfig = { id, name: id }) =>
+      buildUserProvider({ id: 'relay', name: 'Relay', runtimes: {
+        codex: { baseUrl: 'https://relay.example/v1', models: [model] },
+      } }, { modelRegistry }).models.codex![0]!;
+    expect(project(registry)).toMatchObject({ contextWindow: 96000, contextWindowVerified: false });
+    expect(project(registry).supportsFastMode).toBeUndefined();
+    expect(project(registry, { id, name: id, opaqueModelId: true }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({ ...registry, models: [] }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({ ...registry, models: [{ ...entry, status: 'retired' }] }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    const other = { ...base, id: 'other/' + id };
+    expect(project({ ...registry, baseModels: [base, other] }).contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    const conflict = { ...entry, id: 'second/model', modelRef: 'other/model',
+      routes: [{ ...entry.routes[0], providerId: 'second' }] };
+    expect(project({ ...registry, models: [entry, conflict], baseModels: [base, { ...other, id: conflict.modelRef }] })
+      .contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+    expect(project({ ...registry, baseModels: [base, { ...base, id: 'private/model', aliases: [id],
+      defaults: { contextWindow: 82000, supportsFastMode: false } }] }).contextWindow).toBe(82000);
+  });
+});
 
 describe('new model generation defaults', () => {
   it('imports future GPT generations across all engines without requiring the old model in the account', () => {
@@ -344,4 +404,12 @@ it('resolves inherited adapters only within a matching connection or explicit pr
   expect(providerModelAdapterId({ ...inherited, execution: { pi: { api: 'google-generative-ai' } } }, 'cloudflare-ai-gateway')).toBeUndefined();
   expect(inherited.execution.pi.headers).toBeUndefined();
   expect(inherited.cost).toBeUndefined();
+});
+
+it('compares normalized families while preserving stable version ties and suffixes', () => {
+  const ids = ['X-AI/GPT-02.01-sol', 'gpt-2-1-sol', 'Google/Gpt-1-sol', 'gpt-2-sol-extra', 'gpt-3-sol'];
+  expect(previousModelGenerations('OPENAI/GPT-3-sol', ids, id => id)).toEqual([
+    'Google/Gpt-1-sol', 'X-AI/GPT-02.01-sol', 'gpt-2-1-sol',
+  ]);
+  expect(previousModelGenerations('qwen/model-8b', ['model-7b', 'model-1.5x2b'], id => id)).toEqual([]);
 });

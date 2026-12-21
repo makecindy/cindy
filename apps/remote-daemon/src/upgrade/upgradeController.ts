@@ -44,6 +44,8 @@ export class RemoteDaemonUpgradeController {
   private lastBusyAt: number | null = null;
   private wasBusy = false;
   private applying = false;
+  private reservedUntil = 0;
+  private pendingStages = 0;
   private disposed = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -136,20 +138,27 @@ export class RemoteDaemonUpgradeController {
   }
 
   evaluateBlockReasons(): UpgradeBlockReason[] {
-    if (this.applying) return ['already-applying'];
+    if (this.isApplying) return ['already-applying'];
     if (!this.stagedVersion) return ['no-staged-update'];
 
     return this.sampleActivityBlockReasons();
   }
 
+  reserveIdleRestart(): boolean {
+    if (this.disposed || this.pendingStages > 0 || this.stagedVersion || this.isApplying ||
+        this.sampleActivityBlockReasons().length > 0) return false;
+    this.reservedUntil = this.now() + 15000;
+    return true;
+  }
+
   get isApplying(): boolean {
-    return this.applying;
+    return this.applying || this.now() < this.reservedUntil;
   }
 
   getSnapshot(): UpgradeStateSnapshot {
     const reasons = this.evaluateBlockReasons();
     let status: DaemonUpgradeStatus = 'idle';
-    if (this.applying) {
+    if (this.isApplying) {
       status = 'applying';
     } else if (this.stagedVersion) {
       status = 'staged-waiting-idle';
@@ -159,7 +168,7 @@ export class RemoteDaemonUpgradeController {
       stagedVersion: this.stagedVersion,
       previousVersion: this.previousVersion,
       status,
-      blockReasons: this.stagedVersion || this.applying ? reasons : [],
+      blockReasons: this.stagedVersion || this.isApplying ? reasons : [],
       stagedAt: this.stagedAt,
       lastBusyAt: this.lastBusyAt,
       disconnectGraceMs: this.disconnectGraceMs,
@@ -169,9 +178,8 @@ export class RemoteDaemonUpgradeController {
 
   async stageUpgrade(request: StageUpgradeRequest): Promise<UpgradeStateSnapshot> {
     const run = async (): Promise<UpgradeStateSnapshot> => {
-      if (this.applying) {
-        return this.getSnapshot();
-      }
+      if (this.applying) return this.getSnapshot();
+      if (this.isApplying) throw new Error('CINDY_DAEMON_UPGRADING');
       const nowMs = this.now();
       this.sampleBusyReasons();
       const record = await this.store.stageVersion({
@@ -191,7 +199,8 @@ export class RemoteDaemonUpgradeController {
       await this.tryApplyIfIdle();
       return this.getSnapshot();
     };
-    const next = this.stageChain.then(run, run);
+    this.pendingStages++;
+    const next = this.stageChain.then(run, run).finally(() => { this.pendingStages--; });
     this.stageChain = next.catch(() => {});
     return next;
   }

@@ -486,6 +486,7 @@ export function transferSplitFraction(
   fromIndex: number,
   toIndex: number,
   amount: number,
+  minFraction: number = MIN_SPLIT_CHILD_FRACTION,
 ): LayoutOpResult {
   if (!(Number.isFinite(amount) && amount !== 0)) {
     return { layout, applied: false, reason: 'amount must be a non-zero finite number' };
@@ -506,13 +507,13 @@ export function transferSplitFraction(
   }
   const from = split.children[fromIndex];
   const to = split.children[toIndex];
-  const floor = MIN_SPLIT_CHILD_FRACTION - FRACTION_TOLERANCE;
+  const floor = splitFractionFloor(minFraction);
   const shrunk = amount > 0 ? from.fraction - amount : to.fraction + amount;
   if (shrunk < floor) {
     return {
       layout,
       applied: false,
-      reason: `transfer would shrink a child below ${MIN_SPLIT_CHILD_FRACTION}`,
+      reason: `transfer would shrink a child below ${floor}`,
     };
   }
   from.fraction -= amount;
@@ -527,6 +528,7 @@ export function transferSplitFractionRelay(
   sources: number[],
   toIndex: number,
   amount: number,
+  minFraction: number = MIN_SPLIT_CHILD_FRACTION,
 ): LayoutOpResult {
   if (!(Number.isFinite(amount) && amount > 0)) {
     return { layout, applied: false, reason: 'amount must be a positive finite number' };
@@ -557,7 +559,7 @@ export function transferSplitFractionRelay(
   if (toIndex < 0 || toIndex >= bounds || sources.some((index) => index < 0 || index >= bounds)) {
     return { layout, applied: false, reason: 'child index out of range' };
   }
-  const floor = MIN_SPLIT_CHILD_FRACTION - FRACTION_TOLERANCE;
+  const floor = splitFractionFloor(minFraction);
   let remaining = amount;
   for (const index of sources) {
     if (remaining <= FRACTION_TOLERANCE) break;
@@ -577,6 +579,13 @@ export function transferSplitFractionRelay(
   split.children[toIndex].fraction += amount - remaining;
   normalizeSplitFractions(split);
   return finishOp(layout, next, 'transferSplitFractionRelay rejected');
+}
+
+function splitFractionFloor(minFraction: number): number {
+  const usable = Number.isFinite(minFraction) && minFraction > 0 && minFraction <= 1
+    ? minFraction
+    : MIN_SPLIT_CHILD_FRACTION;
+  return usable - FRACTION_TOLERANCE;
 }
 
 function findSplitById(node: LayoutNode, splitId: string): SplitNode | null {

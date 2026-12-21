@@ -1,3 +1,4 @@
+import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
 import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
@@ -533,11 +534,12 @@ export function SessionMenuSheet({
   }, [visible, quotaBucketTables, quotaStaleTick]);
 
   const [countdownTick, setCountdownTick] = useState(0);
+  const showLimitCountdown = visible && !messageOnly && view === 'info' && !menuUsage.account
+    && !!(accountUsage || quotaBucketTables.byLimitId || quotaBucketTables.appServerBuckets);
   useEffect(() => {
-    if (!visible) return undefined;
-    const timer = setInterval(() => setCountdownTick((tick) => tick + 1), 30_000);
-    return () => clearInterval(timer);
-  }, [visible]);
+    if (!showLimitCountdown) return;
+    return startForegroundInterval(() => setCountdownTick(tick => tick + 1), 30_000);
+  }, [showLimitCountdown]);
 
   const accountLimits = useMemo(() => {
     const now = Date.now();
@@ -730,6 +732,7 @@ export function SessionMenuSheet({
               <Text style={styles.openHeading}>{t('session.menu.openSection')}</Text>
               {Platform.OS === 'ios' ? (
                 <SessionDetailsNativeActions actions={openEntries.map((entry) => ({
+                  icon: entry.icon,
                   label: entry.label,
                   disabled: entry.disabled,
                   testID: `session.open.${entry.id}`,
@@ -758,13 +761,14 @@ export function SessionMenuSheet({
 
           {onOpenSideChats ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('session.sideChat.title'), onPress: onOpenSideChats, testID: 'session.sideChat.entry',
+              icon: MessageSquarePlus, label: t('session.sideChat.title'), onPress: onOpenSideChats, testID: 'session.sideChat.entry',
             }]} /> : <View style={styles.actionGroup}>
               <MenuActionRow icon={MessageSquarePlus} label={t('session.sideChat.title')} onPress={onOpenSideChats} testID="session.sideChat.entry" />
             </View>
           ) : null}
           {Platform.OS === 'ios' ? (
             <SessionDetailsNativeActions actions={listedActions.map(action => ({
+              icon: menuActionIcon(action, session),
               label: action.id === 'copyLink' ? copyLabel(action.label, 'copyLink', t('session.menu.linkCopied')) : action.label,
               disabled: action.disabled,
               testID: action.testID,
@@ -787,7 +791,7 @@ export function SessionMenuSheet({
 
           {!messageOnly && sessionAllowsProjectMove(session) ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('session.menu.moveToProject'), disabled: busy,
+              icon: Folder, label: t('session.menu.moveToProject'), disabled: busy,
               onPress: () => projectMove.open(session, onClose, tagDeviceId), testID: 'session.moveToProject',
             }]} /> : <View style={styles.actionGroup}>
               <MenuActionRow icon={Folder} label={t('session.menu.moveToProject')} disabled={busy}
@@ -797,7 +801,7 @@ export function SessionMenuSheet({
 
           {workerMode ? null : !messageOnly && isSharedTaskPeer(session.deviceLinkDeviceId) && onLeaveSharing ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('sharedTask.leave'), danger: true, disabled: leavingSharing,
+              icon: LogOut, label: t('sharedTask.leave'), danger: true, disabled: leavingSharing,
               onPress: onLeaveSharing, testID: 'session.leaveSharingButton',
             }]} /> : <View style={styles.actionGroup}>
               <MenuActionRow icon={LogOut} label={t('sharedTask.leave')} danger disabled={leavingSharing}
@@ -805,7 +809,7 @@ export function SessionMenuSheet({
             </View>
           ) : !messageOnly && onOpenSharing && !isSharedTaskPeer(session.deviceLinkDeviceId) ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('sharedTask.title'),
+              icon: Link2, label: t('sharedTask.title'),
               onPress: onOpenSharing,
               testID: 'session.sharingButton',
             }]} /> : <View style={styles.actionGroup}>
@@ -837,6 +841,7 @@ export function SessionMenuSheet({
                     key={action.id}
                     actions={[
                       {
+                        icon: menuActionIcon(action, session),
                         label: action.label,
                         disabled: action.disabled,
                         testID: action.testID,
@@ -859,7 +864,7 @@ export function SessionMenuSheet({
           {sideChatCloseMode && onCloseSideChat ? Platform.OS === 'ios' ? (
             <SessionDetailsNativeActions
               actions={[{
-                label: t('session.sideChat.close'),
+                icon: X, label: t('session.sideChat.close'),
                 testID: 'session.sideChat.close',
                 disabled: busy || sideChatClosing,
                 danger: true,
@@ -879,7 +884,7 @@ export function SessionMenuSheet({
             </View>
           ) : deleteAction ? Platform.OS === 'ios' ? (
               <SessionDetailsNativeActions
-                actions={[{ label: deleteAction.label, testID: deleteAction.testID, disabled: deleteAction.disabled, danger: true, onPress: () => handleAction(deleteAction) }]} />
+                actions={[{ icon: Trash2, label: deleteAction.label, testID: deleteAction.testID, disabled: deleteAction.disabled, danger: true, onPress: () => handleAction(deleteAction) }]} />
           ) : (
             <View style={styles.actionGroup}>
               <MenuActionRow
@@ -1276,7 +1281,7 @@ function WorkerMenuActions({
         {idle ? (
           <SessionDetailsNativeActions
             actions={[{
-              label: t('session.collab.idleAction'),
+              icon: CirclePause, label: t('session.collab.idleAction'),
               onPress: idle,
               testID: 'session.workerIdle',
             }]}
@@ -1285,7 +1290,7 @@ function WorkerMenuActions({
         {archive ? (
           <SessionDetailsNativeActions
             actions={[{
-              label: t('session.collab.archiveConfirm'),
+              icon: Archive, label: t('session.collab.archiveConfirm'),
               danger: true,
               onPress: archive,
               testID: 'session.workerArchive',

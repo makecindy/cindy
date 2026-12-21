@@ -159,6 +159,7 @@ type WecomRuntimeLease = {
 };
 export interface WecomIMOptions {
   captureOwnership?(botId: string): WecomRuntimeLease;
+  serializeRegistrationCommit?<T>(commit: () => Promise<T>): Promise<T>;
   clientFactory?: (options: WSClientOptions) => WSClient;
   now?: () => number;
   secretKeyPrefix?: string;
@@ -173,6 +174,10 @@ export interface WecomConfigState {
   ownerUserId: string | null;
   lifecycleAnnouncement: boolean;
   saveErrorStatus?: IMStatus;
+}
+
+export function createDefaultWecomWSClient(options: WSClientOptions): WSClient {
+  return new WSClient(options);
 }
 
 function createDrainableClient(factory: (options: WSClientOptions) => WSClient, options: WSClientOptions) {
@@ -533,6 +538,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     lease?.assertCurrent();
     this.cancelRegistrationInternal();
     const runId = this.registrationRunId;
+    const pending = new AbortController();
+    this.pendingRegistration = pending;
     this.registrationLease = lease;
     const accountScope = this.host.accountScope;
     const token = accountScope ? accountScope.capture() : NO_ACCOUNT_SCOPE;
@@ -554,6 +561,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         begin.interval,
         begin.expiresIn,
         token,
+        pending,
         lease,
       ));
       return {
@@ -579,6 +587,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     intervalSeconds: number,
     expiresInSeconds: number,
     accountToken: unknown,
+    pending: AbortController,
     lease?: WecomRuntimeLease,
   ): Promise<void> {
     const accountScope = this.host.accountScope;
@@ -599,9 +608,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const httpGetJson = this.host.httpGetJson ?? defaultWecomHttpGetJson;
     const deadline = this.now() + expiresInSeconds * 1_000;
     const intervalMs = Math.max(intervalSeconds, 1) * 1_000;
+    const pollSignal = lease ? AbortSignal.any([pending.signal, lease.signal]) : pending.signal;
 
     while (this.now() < deadline && isCurrent()) {
-      await delay(intervalMs);
+      await delay(intervalMs, pollSignal);
       if (!isCurrent()) return;
 
       let poll;
@@ -629,10 +639,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       }
       if (poll.status === "success") {
         try {
-          const pending = new AbortController();
-          this.pendingRegistration = pending;
           const registration = {
-            signal: lease ? AbortSignal.any([pending.signal, lease.signal]) : pending.signal,
+            signal: pollSignal,
             assertCurrent() {
               if (!isCurrent()) throw new Error("WECOM_REGISTRATION_CANCELLED");
             },
@@ -642,9 +650,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
               botId: poll.result.botId,
               secret: poll.result.secret,
             }, registration);
-          const state = accountScope
-            ? await accountScope.run(accountToken, apply)
-            : await apply();
+          const commit = () => {
+            if (!isCurrent()) throw new Error("WECOM_REGISTRATION_CANCELLED");
+            return accountScope ? accountScope.run(accountToken, apply) : apply();
+          };
+          const serialize = this.options.serializeRegistrationCommit;
+          const state = serialize ? await serialize(commit) : await commit();
           if (!isCurrent()) return;
           if (state.saveErrorStatus?.kind === "error") {
             broadcast({
@@ -1315,8 +1326,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.announcedOnline = false;
     this.setStatus({ kind: "connecting" });
 
-    const clientFactory =
-      this.options.clientFactory ?? ((options) => new WSClient(options));
+    const clientFactory = this.options.clientFactory ?? createDefaultWecomWSClient;
     const client = createDrainableClient(clientFactory, {
       botId,
       secret,
@@ -1593,6 +1603,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     record.pendingEventFrame = { frame, receivedAt: this.now() };
     const event: IMCardActionEvent = {
       actorId,
+      actorIsOwner: isOwner,
       channelName: this.name,
       senderId: record.lane,
       chatId: record.chatId,
@@ -2048,6 +2059,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
               isOwner: sender === "owner",
             },
           }
+        : body.chattype === "single" && sender === "owner" ? { verifiedOwnerRespondentId: body.from.userid }
         : {}),
       ...(quoted.replyContext ? { replyContext: quoted.replyContext } : {}),
     };
@@ -2423,10 +2435,19 @@ function clampStreamPreview(text: string): string {
   return `${chunks[0] ?? normalized.slice(0, 4_000)}\n\n…`;
 }
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
     timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 

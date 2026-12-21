@@ -2,9 +2,14 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 
 import { useGoalStatus } from '@/hooks/useGoalStatus';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { clearStickySessionOrigin } from '@/features/device-link/stickySessionOrigin';
+import type { Session } from '@/lib/ccAgent.types';
+import { toast } from '@/lib/toast';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -15,6 +20,117 @@ function goal(sessionId: string, objective: string): GoalStatusPayload {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('waiting goal controls', () => {
+  const waiting = { ...goal('A', 'Goal A'), waitingSince: 100, startedAt: 10, turnsUsed: 1 };
+
+  function mount(hostClientMode: boolean, resumeGoal = vi.fn()) {
+    let push!: (event: { sessionId: string; goal: GoalStatusPayload }) => void;
+    const maker = {
+      getGoalStatus: async (sessionId: string) => ({ ...waiting, sessionId }),
+      onGoalStatusChanged: (listener: typeof push) => {
+        push = listener;
+        return () => {};
+      },
+      resumeGoal,
+    };
+    vi.stubGlobal('window', { electronAPI: { hostClientMode, maker } });
+    const view = render(createElement(GoalIndicator, { sessionId: 'A' }));
+    return {
+      view,
+      resumeGoal,
+      update: (next: GoalStatusPayload) => act(() => push({ sessionId: 'A', goal: next })),
+    };
+  }
+
+  it('restricts Host goal resume to trusted local native renderers', () => {
+    expect(findHostIpcEntry('maker:goal:resume')).toMatchObject({
+      audience: ['local'],
+      nativeOnly: true,
+      sender: 'trusted-app-renderer',
+      access: 'write',
+      params: [{ type: 'string', nonBlank: true }],
+    });
+  });
+
+  it('offers the goal controls in the local client because the Host serves them', async () => {
+    for (const channel of ['maker:goal:resume', 'maker:goal:pause', 'maker:goal:clear', 'maker:goal:update']) {
+      expect(findHostIpcEntry(channel), channel).toBeDefined();
+    }
+    const { resumeGoal, update } = mount(true, vi.fn().mockResolvedValue({ ok: true }));
+    await act(async () => {});
+    expect(screen.getByText('goal.status.waiting')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'goal.clear' })).toBeTruthy();
+    expect(resumeGoal).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(resumeGoal).toHaveBeenCalledWith('A');
+    update({ ...waiting, waitingSince: null });
+    expect(screen.queryByRole('button', { name: 'goal.wake' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'goal.pause' })).toBeTruthy();
+    expect(screen.getByText('goal.status.active')).toBeTruthy();
+  });
+
+  it('keeps a remote client wake on the device tunnel', async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ ...waiting, sessionId: 'remote' })
+      .mockResolvedValue({ ok: true });
+    const resumeGoal = vi.fn();
+    vi.stubGlobal('window', {
+      electronAPI: { hostClientMode: true, maker: { resumeGoal }, deviceLink: { invoke } },
+    });
+    remoteProjectsStore.setDeviceSessions('peer', 'Mac', [{ id: 'remote' } as Session]);
+    try {
+      render(createElement(GoalIndicator, { sessionId: 'remote' }));
+      await act(async () => {});
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+      expect(invoke).toHaveBeenLastCalledWith('peer', 'maker:goal:resume', ['remote']);
+      expect(resumeGoal).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      remoteProjectsStore.removeDevice('peer');
+      clearStickySessionOrigin('remote');
+    }
+  });
+
+  it('serializes manual wake, reports a rejection, and allows retry until the status changes', async () => {
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error');
+    const gate = Promise.withResolvers<{ ok: boolean }>();
+    const { resumeGoal, update } = mount(
+      false,
+      vi.fn().mockReturnValueOnce(gate.promise).mockResolvedValue({ ok: true }),
+    );
+    await act(async () => {});
+    const wake = screen.getByRole('button', { name: 'goal.wake' });
+    fireEvent.click(wake);
+    fireEvent.click(wake);
+    expect(resumeGoal).toHaveBeenCalledTimes(1);
+    expect(resumeGoal).toHaveBeenCalledWith('A');
+    await act(async () => gate.reject(new Error('[UNSUPPORTED_CAPABILITY] unavailable')));
+    expect(error).toHaveBeenCalledWith('logic.errors.remoteCapabilityUnavailable');
+    await act(async () => fireEvent.click(wake));
+    expect(resumeGoal).toHaveBeenCalledTimes(2);
+    update({ ...waiting, waitingSince: null });
+    expect(screen.queryByRole('button', { name: 'goal.wake' })).toBeNull();
+  });
+
+  it('ignores a late failure after switching sessions and handles a negative result on the new task', async () => {
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error');
+    const gate = Promise.withResolvers<{ ok: boolean }>();
+    const { view } = mount(
+      false,
+      vi.fn().mockReturnValueOnce(gate.promise).mockResolvedValue({ ok: false }),
+    );
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'goal.wake' }));
+    view.rerender(createElement(GoalIndicator, { sessionId: 'B' }));
+    await act(async () => gate.reject(new Error('late')));
+    expect(error).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
+    expect(error).toHaveBeenCalledWith('ipcError.INTERNAL');
+  });
 });
 
 it('shows the blocked reason and removes it after recovery or switching tasks', async () => {
@@ -41,6 +157,7 @@ it('shows the blocked reason and removes it after recovery or switching tasks', 
         }),
         resumeGoal: async () => {
           push({ sessionId: 'A', goal: { ...blocked, status: 'active', lastReason: null } });
+          return { ok: true };
         },
       },
     },

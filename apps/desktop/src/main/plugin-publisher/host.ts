@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { app, type WebContents } from 'electron';
 
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -24,10 +25,12 @@ import {
   readContributionInstallation,
   releasePreparedContribution,
 } from '../plugin-contributions/prepared.js';
+import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
+import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { putLocalFile } from './putObject.js';
 import type { PluginPublisherConfirmBridge } from './confirmBridge.js';
 import type { PluginPublisherSourceBinding } from './orchestrator.js';
-import { createPluginPublisherRuntime, type PublisherRequester } from './publisherRuntimeCore.js';
+import { PLUGIN_PUBLISHER_CONFIRM_CHANNEL, createPluginPublisherRuntime, type PublisherRequester } from './publisherRuntimeCore.js';
 
 export {
   PLUGIN_PUBLISHER_CONFIRM_CHANNEL,
@@ -79,9 +82,9 @@ function requesterFor(contents: WebContents): PublisherRequester {
     send: (channel, payload) => contents.send(channel, payload),
     documentToken: () => contents.mainFrame,
     watchGone(cancel) {
-      contents.once('destroyed', cancel);
-      contents.on('render-process-gone', cancel);
-      contents.on('did-start-navigation', (details, _url, isSameDocument, isMainFrame) => {
+      onceWebContentsEvent(contents, 'destroyed', cancel);
+      onWebContentsEvent(contents, 'render-process-gone', cancel);
+      onWebContentsEvent(contents, 'did-start-navigation', (details, _url, isSameDocument, isMainFrame) => {
         if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isSameDocument)) cancel();
       });
     },
@@ -111,8 +114,21 @@ export function startPluginPublish(
   requester: WebContents | null = null,
   sourceBinding?: PluginPublisherSourceBinding,
   audienceHint?: PublisherAudienceHint,
+  task?: { sessionId: string; isCurrent(): boolean },
 ) {
-  return runtime.startPluginPublish(filePath, requester ? requesterFor(requester) : null, sourceBinding, audienceHint);
+  return runtime.startPluginPublish(filePath, requester ? requesterFor(requester) : null, sourceBinding, audienceHint, task && {
+    ...task,
+    mobile: ownerStamp => ({
+      sessionId: task.sessionId,
+      show: request => tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST,
+        { sessionId: task.sessionId, request, publisherConfirmation: true }, ownerStamp),
+      dismiss: requestId => {
+        sendToTrustedAppWindows(PLUGIN_PUBLISHER_CONFIRM_CHANNEL, { dismissed: requestId });
+        tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED,
+          { sessionId: task.sessionId, requestId, reason: 'resolved', publisherConfirmation: true }, ownerStamp);
+      },
+    }),
+  });
 }
 
 export async function startInstalledPluginPublish(

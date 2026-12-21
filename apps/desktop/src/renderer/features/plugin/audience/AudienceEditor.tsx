@@ -7,7 +7,7 @@ import { useWindowShown } from '@/hooks/useWindowVisible';
 import { cn } from '@/lib/utils';
 import type { AuthorDepartment, PluginAuthorRendererApi } from '../../../../shared/pluginAuthor';
 import type { PublisherAudienceUnresolved } from '../../../../shared/pluginPublisher';
-import { audienceOf, audienceOverLimit, draftItemCount, type AudienceDraft } from './audienceDraft';
+import { audienceOf, audienceOverLimit, draftItemCount, type AudienceDraft } from '@cindy/plugin-protocol/audience-draft';
 import { AudienceSelectionSummary } from './AudienceSelectionSummary';
 import { PluginAudiencePicker } from './PluginAudiencePicker';
 import { useOwnedRead, type OwnedRead } from '../team/useOwnedRead';

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SwipeableProps } from "@/platform/gestureHandler";
 import type { RemoteSession } from "@/session/types";
+import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { SwipeableSessionRow } from "@/session/SwipeableSessionRow.ios";
 import { createSwipeRowRegistry } from "@/session/swipeRowRegistry";
 
@@ -20,6 +21,7 @@ const runtime = vi.hoisted(() => ({
   reactions: new Set<() => void>(),
   styles: [] as Array<() => Record<string, unknown>>,
   pendingOnRN: null as Array<() => void> | null,
+  pressableStyles: {} as Record<string, unknown>,
 }));
 vi.mock("react-native", () => ({
   View: ({ children, onLayout }: { children?: React.ReactNode; onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void }) => {
@@ -30,16 +32,21 @@ vi.mock("react-native", () => ({
   Pressable: ({
     children,
     onPress,
+    style,
     testID,
   }: {
     children?: React.ReactNode;
     onPress?: () => void;
+    style?: unknown;
     testID?: string;
-  }) => (
-    <button onClick={onPress} data-testid={testID}>
-      {children}
-    </button>
-  ),
+  }) => {
+    if (testID) runtime.pressableStyles[testID] = style;
+    return (
+      <button onClick={onPress} data-testid={testID}>
+        {children}
+      </button>
+    );
+  },
   StyleSheet: { create: (value: unknown) => value },
   Dimensions: { get: () => ({ width: 900 }), addEventListener: () => ({ remove() {} }) },
 }));
@@ -194,7 +201,11 @@ function render(id: string, status: RemoteSession['status'] = "active") {
     ),
   );
 }
+function beginSwipe() {
+  act(() => runtime.props?.onSwipeableOpenStartDrag?.("left" as never));
+}
 function drag(value: number) {
+  if (!runtime.reactions.size) beginSwipe();
   runtime.translation.value = value;
   runtime.reactions.forEach((step) => step());
 }
@@ -207,6 +218,7 @@ beforeEach(() => {
   runtime.translation.value = 0;
   runtime.styles = [];
   runtime.pendingOnRN = null;
+  runtime.pressableStyles = {};
   controls.registry = createSwipeRowRegistry();
   vi.spyOn(controls.registry, "onRowClose");
   runtime.reactions.clear();
@@ -327,6 +339,7 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     ["readAction", "onMarkRead"],
   ] as const)("tapping %s only executes its own action", (button, action) => {
     render("a");
+    beginSwipe();
     act(() =>
       (
         host.querySelector(
@@ -342,14 +355,38 @@ describe("iOS swipe runtime contracts (mocked native boundary)", () => {
     ).not.toHaveBeenCalled();
     expect(runtime.close).toHaveBeenCalledOnce();
   });
+  it("defers both panels until dragging and keeps them ready for direction changes", () => {
+    render("a");
+    expect(runtime.reactions.size).toBe(0);
+    expect(host.querySelector("button")).toBeNull();
+    beginSwipe();
+    expect(runtime.reactions.size).toBeGreaterThan(0);
+    expect(host.querySelector('[data-testid="swipe.readAction"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="swipe.archiveAction"]')).not.toBeNull();
+    drag(100);
+    drag(-100);
+    expect(controls.onArchive).not.toHaveBeenCalled();
+    expect(controls.onMarkRead).not.toHaveBeenCalled();
+  });
   it("labels both stretched capsules with their action names", () => {
     render("a");
+    beginSwipe();
     const label = (button: string) =>
       host.querySelector(`[data-testid="swipe.${button}"] span`)?.textContent;
     expect(label("readAction")).toBe("session.row.markRead");
     expect(label("archiveAction")).toBe("archive");
     expect(host.querySelector('[data-testid="swipe.pinAction"] span')).toBeNull();
     expect(host.querySelector('[data-testid="swipe.optionsAction"] span')).toBeNull();
+  });
+  it("dims every revealed swipe action while pressed through the shared token", () => {
+    render("a");
+    beginSwipe();
+    for (const action of ["pinAction", "readAction", "optionsAction", "archiveAction"]) {
+      const style = runtime.pressableStyles[`swipe.${action}`] as (state: { pressed: boolean }) => unknown;
+      expect(style).toBeTypeOf("function");
+      expect(style({ pressed: true })).toContainEqual(mobileInteractionStyles.pressed);
+      expect(style({ pressed: false })).not.toContainEqual(mobileInteractionStyles.pressed);
+    }
   });
   it.each([200, -200])("stretches the primary action beside the secondary one before arming via transforms only: %s", (value) => {
     render("a");
@@ -481,6 +518,7 @@ it('uses snooze in the inbox secondary slot, while ordinary rows retain More', (
     <SwipeableSessionRow {...controls} onSnooze={onSnooze} inboxMode={inboxMode} session={session} testID="swipe">row</SwipeableSessionRow>,
   ));
   draw(true);
+  beginSwipe();
   act(() => (host.querySelector('[data-testid="swipe.optionsAction"]') as HTMLButtonElement).click());
   expect(onSnooze).toHaveBeenCalledWith(session);
   expect(controls.onShowOptions).not.toHaveBeenCalled();
@@ -513,6 +551,7 @@ it('hides right swipe actions and blocks full left swipe on inbox working rows w
       row
     </SwipeableSessionRow>,
   ));
+  beginSwipe();
   expect(host.querySelector('[data-testid="swipe.archiveAction"]')).not.toBeNull();
   expect(host.querySelector('[data-testid="swipe.optionsAction"]')).not.toBeNull();
 

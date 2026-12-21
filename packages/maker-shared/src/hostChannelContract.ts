@@ -879,3 +879,11 @@ export const HOST_MIGRATION_PROGRESS = {
   header: 'x-cindy-migration-binding',
   challenge: 'x-cindy-migration-document',
 } as const;
+
+export const HOST_WORKSPACE_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:bots:workspace-migration:startup-progress',
+  path: '/control/startup/workspace-migration',
+  bind: '/control/startup/workspace-migration/bind',
+  header: 'x-cindy-workspace-migration-binding',
+  challenge: 'x-cindy-workspace-migration-document',
+} as const;

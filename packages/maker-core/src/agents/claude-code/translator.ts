@@ -4,12 +4,15 @@ import { collectNativeToolMedia, type NativeToolMedia } from '@cindy/maker-share
 import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventData } from '../../types/events.js';
 import { normalizeWorkflowProgressEntries } from '@cindy/maker-shared/agent-task';
 import {
+  CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
+  normalizeRefusalCategory,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
@@ -32,6 +35,7 @@ import {
   llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import type { ClaudeSubagentTaskUsage } from '../base-agent.js';
+import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import type { UsageSegment, UsageTracker } from '../shared/usage-tracker.js';
 import { isModelAccessDenied } from './model-access-error.js';
 import { attachLiveGeneration, sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -69,11 +73,14 @@ export interface TurnState {
     errorStatus?: number | null;
     usageLimit?: boolean;
     modelAccessDenied?: boolean;
+    sessionLoginMismatch?: boolean;
     safetyRefusal?: boolean;
+    refusalFallbackError?: string;
     refusalCategory?: string;
     retryAttempt?: number;
     maxRetries?: number;
   } | null;
+  pendingRefusalFallback?: { model: string; category?: string } | null;
   pendingRefusal?: {
     category?: string;
     originalModel?: string;
@@ -146,6 +153,27 @@ export function newRuntimeState(): RuntimeState {
 }
 
 const CLAUDE_MAIN_USAGE_PARENT = '__main__';
+const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
+
+export function tagClaudeUsageSegment(
+  segment: UsageSegment,
+  turn: TurnState,
+  origin?: { parent: string; messageId: string },
+  includedInTurnTotal?: boolean,
+): UsageSegment {
+  const id = segment.id;
+  if (!id) return segment;
+  const parent = origin?.parent ?? (/^claude:\d+:/.test(id) ? sdkParent(id) : undefined);
+  if (!parent) return segment;
+  const messageId = origin?.messageId ?? turn.messageIdBySegment?.get(id);
+  return {
+    ...segment,
+    ...(parent !== CLAUDE_MAIN_USAGE_PARENT ? {
+      [MODEL_SUBAGENT_USAGE]: { childId: parent, includedInTurnTotal },
+    } : {}),
+    ...(messageId ? { [MODEL_REQUEST_SOURCE]: { agent: 'claude-code', messageId } } : {}),
+  };
+}
 
 function isMainUsageSegmentId(segmentId: string | undefined): boolean {
   return typeof segmentId === 'string' && segmentId.endsWith(`:${CLAUDE_MAIN_USAGE_PARENT}`);
@@ -277,7 +305,7 @@ function reconcileSettledProxyUsage(
   const uncertain = new Set<UsageSegment>();
   const retained = segments.filter(segment => {
     if (!segment.id || !segment.model || !ctx.turn.assistantOnlyUsage?.has(segment.id)) return true;
-    const parent = segment.id.slice(segment.id.indexOf(':', 'claude:'.length) + 1);
+    const parent = sdkParent(segment.id);
     const messageId = ctx.turn.messageIdBySegment?.get(segment.id);
     if (!messageId || ctx.turn.subagentTasks?.has(parent)) return true;
     const record = ledger.requests.get(requestFingerprint(parent, messageId, segment));
@@ -331,7 +359,7 @@ function mergeProxyUsage(
     if (!taskId) continue;
     soleParentByTask.set(taskId, soleParentByTask.has(taskId) ? undefined : parent);
   }
-  const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
+
   const anonymousParents = new Set(sdk.flatMap(s => s.id && !ctx.turn.messageIdBySegment?.has(s.id) ? [sdkParent(s.id)] : []));
   const anonymousOwners = new Set([...anonymousParents]
     .filter(parent => parent !== CLAUDE_MAIN_USAGE_PARENT)
@@ -417,6 +445,7 @@ function resetTurnState(turn: TurnState): void {
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
   turn.pendingRefusal = null;
+  turn.pendingRefusalFallback = null;
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
   turn.lastAssistantRequestId = undefined;
@@ -1011,6 +1040,11 @@ function handleSystem(
     retry_delay_ms?: number;
     error_status?: number | null;
     error?: string;
+    trigger?: string;
+    direction?: string;
+    scope?: string;
+    parent_tool_use_id?: string | null;
+    fallback_model?: string;
     original_model?: string;
     request_id?: string | null;
     api_refusal_category?: string | null;
@@ -1020,7 +1054,25 @@ function handleSystem(
   queue: EventQueue,
   ctx: TranslateContext,
 ): void {
+  if (msg.subtype === 'model_refusal_fallback') {
+    if (msg.parent_tool_use_id != null || (msg.scope !== undefined && msg.scope !== 'session')) return;
+    ctx.turn.pendingRefusalFallback = null;
+    if (
+      msg.trigger !== 'refusal' || msg.direction !== 'retry' ||
+      typeof msg.fallback_model !== 'string' || !msg.fallback_model.trim() ||
+      typeof msg.original_model !== 'string' || !msg.original_model.trim() ||
+      msg.original_model === msg.fallback_model
+    ) return;
+    ctx.turn.pendingRefusalFallback = {
+      model: msg.fallback_model,
+      category: normalizeRefusalCategory(msg.api_refusal_category),
+    };
+    ctx.turn.pendingRefusal = null;
+    ctx.turn.pendingApiError = null;
+    return;
+  }
   if (msg.subtype === 'model_refusal_no_fallback') {
+    ctx.turn.pendingRefusalFallback = null;
     const category =
       typeof msg.api_refusal_category === 'string' && msg.api_refusal_category.trim().length > 0
         ? msg.api_refusal_category.trim().toLowerCase()
@@ -1067,13 +1119,14 @@ function handleSystem(
   }
   if (msg.subtype === 'api_retry') {
     ctx.rt.generation.tokenSpeed.pause();
-    const retryParentId = (msg as { parent_tool_use_id?: unknown }).parent_tool_use_id;
+    const retryParentId = msg.parent_tool_use_id;
     const retryParentKey = typeof retryParentId === 'string' && retryParentId
       ? retryParentId
       : CLAUDE_MAIN_USAGE_PARENT;
     clearUsageSegmentRequestsForParent(ctx, retryParentKey);
     ctx.rt.activeUsageSegmentByParent.delete(retryParentKey);
     const previous = ctx.turn.pendingApiError;
+    if (retryParentId && (ctx.turn.pendingRefusalFallback || previous?.refusalFallbackError)) return;
     const hasAssistantEnvelope = previous?.agentMeta !== undefined;
     const sdkError = redactSensitiveText(hasAssistantEnvelope ? previous.sdkError : (msg.error || 'unknown'));
     const statusLabel = msg.error_status == null ? 'connection error' : `HTTP ${msg.error_status}`;
@@ -1086,10 +1139,12 @@ function handleSystem(
         : `SDK API request failed: ${sdkError} (${statusLabel}${retryLabel})`,
       sdkError,
       ...(hasAssistantEnvelope ? { agentMeta: previous.agentMeta } : {}),
+      ...(hasAssistantEnvelope && previous.sessionLoginMismatch ? { sessionLoginMismatch: true } : {}),
       modelAccessDenied: hasAssistantEnvelope
         ? previous.modelAccessDenied
         : isModelAccessDenied(msg.error ?? '', msg.error_status ?? undefined),
       ...(hasAssistantEnvelope && previous.safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(hasAssistantEnvelope && previous.refusalFallbackError ? { refusalFallbackError: previous.refusalFallbackError } : {}),
       ...(hasAssistantEnvelope && previous.refusalCategory ? { refusalCategory: previous.refusalCategory } : {}),
       errorStatus: msg.error_status,
       retryAttempt: msg.attempt,
@@ -1345,6 +1400,33 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
   ctx.turn.uiEmittedText += text;
 }
 
+const SESSION_LOGIN_REFUSAL = "Nothing was sent: this session can't continue on your current sign-in.";
+const SESSION_LOGIN_GUIDANCE = `${SESSION_LOGIN_REFUSAL} To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session`;
+const SESSION_LOGIN_REFUSALS = new Set([
+  SESSION_LOGIN_REFUSAL,
+  `${SESSION_LOGIN_GUIDANCE}.`,
+  `${SESSION_LOGIN_GUIDANCE}, or run /fork to continue in a copy. The copy sends this session's earlier messages with your current sign-in.`,
+]);
+const SESSION_LOGIN_MESSAGE = 'Claude Code cannot resume this session with the current sign-in. Use the original account or API key, or start a new session.';
+
+function isSessionLoginMismatch(
+  msg: {
+    error?: string; parent_tool_use_id?: string | null;
+    api_error?: unknown; api_error_params?: unknown; apiError?: unknown; apiErrorParams?: unknown;
+  },
+  text: string,
+): boolean {
+  if (msg.error !== 'invalid_request' || msg.parent_tool_use_id != null) return false;
+  const refusal = (msg.api_error_params as { refusal?: unknown } | null | undefined)?.refusal;
+  if (msg.api_error === 'stored_login_refused' && (refusal === 'session_owner' || refusal === 'session_owner_profile')) return true;
+  const params = msg.apiErrorParams;
+  if (msg.apiError !== undefined || params !== undefined) {
+    return msg.apiError === 'stored_login_refused' && typeof params === 'object' && params !== null
+      && 'refusal' in params && params.refusal === 'session_owner_profile';
+  }
+  return SESSION_LOGIN_REFUSALS.has(text);
+}
+
 function handleAssistant(
   msg: {
     message?: {
@@ -1366,6 +1448,10 @@ function handleAssistant(
     ctx.turn.lastAssistantRequestId = assistantMeta.requestId;
   }
 
+  const preserveMainFallback = msg.parent_tool_use_id != null &&
+    (ctx.turn.pendingRefusalFallback || ctx.turn.pendingApiError?.refusalFallbackError);
+  const fallback = msg.parent_tool_use_id == null ? ctx.turn.pendingRefusalFallback : null;
+  if (fallback) ctx.turn.pendingRefusalFallback = null;
   const stopDetails = msg.message?.stop_details;
   const stopDetailsIsRefusal =
     typeof stopDetails?.type === 'string' && stopDetails.type.trim().toLowerCase() === 'refusal';
@@ -1376,6 +1462,7 @@ function handleAssistant(
   const messageStopIsRefusal = isSafetyRefusalStopReason(msg.message?.stop_reason) || stopDetailsIsRefusal;
 
   if (msg.error) {
+    if (preserveMainFallback) return;
     const errorText = (msg.message?.content ?? [])
       .map((b) => {
         const blk = b as { type?: string; text?: string };
@@ -1384,26 +1471,45 @@ function handleAssistant(
       .filter(Boolean)
       .join('\n')
       .trim();
+    if (!messageStopIsRefusal && !ctx.turn.pendingRefusal && isSessionLoginMismatch(msg, errorText)) {
+      ctx.turn.pendingApiError = {
+        message: SESSION_LOGIN_MESSAGE,
+        sdkError: msg.error,
+        agentMeta: assistantMeta,
+        sessionLoginMismatch: true,
+      };
+      return;
+    }
     const errorMessage = errorText || `SDK error: ${msg.error}`;
     const errorSignals = extractNonSecretErrorSignals(errorMessage);
+    const fallbackUnavailable = fallback && msg.error === 'model_not_found' && (
+      assistantMeta.model === fallback.model ||
+      ((assistantMeta.model === '<synthetic>' || !assistantMeta.model) &&
+        errorText.startsWith(`There's an issue with the selected model (${fallback.model}).`))
+    );
     const safetyRefusal =
+      fallbackUnavailable ||
       messageStopIsRefusal ||
       ctx.turn.pendingRefusal != null ||
       isProviderSafetyRefusalError(errorMessage);
     const refusalCategory =
       stopDetailsCategory ??
+      (fallbackUnavailable ? fallback.category : undefined) ??
       ctx.turn.pendingRefusal?.category ??
       (safetyRefusal ? extractProviderSafetyRefusalCategory(errorMessage) : undefined);
     const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
     delete previousApiError.safetyRefusal;
+    delete previousApiError.refusalFallbackError;
     delete previousApiError.refusalCategory;
+    delete previousApiError.sessionLoginMismatch;
     ctx.turn.pendingApiError = {
       ...previousApiError,
-      message: redactSensitiveText(errorMessage),
+      message: fallbackUnavailable ? CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE : redactSensitiveText(errorMessage),
       sdkError: redactSensitiveText(msg.error),
       agentMeta: assistantMeta,
       modelAccessDenied: !safetyRefusal && isModelAccessDenied(errorMessage, errorSignals.errorStatus),
       ...(safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(fallbackUnavailable ? { refusalFallbackError: redactSensitiveText(errorMessage) } : {}),
       ...(refusalCategory ? { refusalCategory } : {}),
       ...(errorSignals.errorStatus !== undefined
         ? { errorStatus: errorSignals.errorStatus }
@@ -1413,7 +1519,7 @@ function handleAssistant(
     return;
   }
 
-  ctx.turn.pendingApiError = null;
+  if (!preserveMainFallback) ctx.turn.pendingApiError = null;
   const parentToolUseId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
     ? msg.parent_tool_use_id
     : undefined;
@@ -1952,6 +2058,7 @@ function handleResult(
   msg: {
     stop_reason?: string;
     is_error?: boolean;
+    errors?: string[];
     duration_ms?: number;
     duration_api_ms?: number;
     num_turns?: number;
@@ -1980,6 +2087,23 @@ function handleResult(
       interruptGeneration: ctx.turn.interruptGeneration,
     });
     return;
+  }
+  const sessionLoginMismatch = msg.is_error === true && ctx.turn.pendingApiError?.sessionLoginMismatch
+    && !isSafetyRefusalStopReason(msg.stop_reason);
+  const fallbackError = ctx.turn.pendingApiError?.refusalFallbackError;
+  const fallbackUnavailable = fallbackError !== undefined && (
+    msg.is_error === true || (typeof msg.result === 'string' && redactSensitiveText(msg.result.trim()) === fallbackError)
+  );
+  const fallbackStatus = fallbackUnavailable && typeof msg.result === 'string'
+    ? extractNonSecretErrorSignals(msg.result).errorStatus
+    : undefined;
+  if (sessionLoginMismatch || fallbackUnavailable) {
+    const message = sessionLoginMismatch ? SESSION_LOGIN_MESSAGE : CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE;
+    msg = {
+      ...msg,
+      ...(msg.result !== undefined ? { result: message } : {}),
+      ...(msg.errors !== undefined ? { errors: [message] } : {}),
+    };
   }
   const finalText = (typeof msg.result === 'string' && msg.result.length > 0)
     ? msg.result
@@ -2365,6 +2489,10 @@ function handleResult(
       type: 'error',
       data: {
         message: refusalMessage,
+        ...(fallbackUnavailable ? {
+          sdkError: ctx.turn.pendingApiError?.sdkError,
+          errorStatus: fallbackStatus ?? ctx.turn.pendingApiError?.errorStatus,
+        } : {}),
         isTerminal: true,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
         ...(refusalCategory ? { refusalCategory } : {}),
@@ -2372,12 +2500,24 @@ function handleResult(
       source: 'claude-code',
     });
   }
-  if (msg.is_error && !ctx.turn.interruptRequested) {
+  if (sessionLoginMismatch && !ctx.turn.interruptRequested) {
+    queue.push({
+      type: 'error',
+      data: {
+        message: SESSION_LOGIN_MESSAGE,
+        sdkError: 'invalid_request',
+        reason: CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
+        isTerminal: true,
+      },
+      source: 'claude-code',
+      agentMeta: ctx.turn.pendingApiError?.agentMeta,
+    });
+  } else if (msg.is_error && !ctx.turn.interruptRequested) {
     const pendingApiError = ctx.turn.pendingApiError;
     const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
     const resultSignals = extractNonSecretErrorSignals(rawResult);
     const errDetail = redactSensitiveText(rawResult);
-    const errorStatus = resultSignals.errorStatus ?? pendingApiError?.errorStatus;
+    const errorStatus = fallbackStatus ?? resultSignals.errorStatus ?? pendingApiError?.errorStatus;
     const isSafetyRefusal =
       isRefusalStop ||
       pendingApiError?.safetyRefusal === true ||
@@ -2495,10 +2635,16 @@ function handleResult(
               : stripInternalWebCitations(msg.result),
         }
       : msg;
+  const settled = reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage);
   const resultWithUsageSegments = {
     ...safeResult,
     requestUsage: ctx.tracker.getRequestMetering(),
-    ...reconcileSettledProxyUsage(ctx, turnUsageSegments, usageSegmentsComplete, origins, msg.modelUsage),
+    ...settled,
+    usageSegments: settled.usageSegments.map(segment => {
+      const origin = segment.id ? origins.get(segment.id) : undefined;
+      const includedInTurnTotal = segmentsMatchResult ? true : sdkOnlyTotal ? !origin : undefined;
+      return tagClaudeUsageSegment(segment, ctx.turn, origin, includedInTurnTotal);
+    }),
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };

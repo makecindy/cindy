@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 const data = 'window.__uiPage.ctx.data';
+const longDeviceName = 'iMac Studio Engineering 2026';
 const device = (deviceId, name, patch = {}) => ({
   deviceId,
   name,
@@ -89,7 +90,7 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
           ...three,
           device('cloud', 'Cloud computer'),
           device('ci', 'Build machine'),
-          device('imac', 'iMac'),
+          device('imac', longDeviceName),
           device('win', 'Windows test machine', { status: 'rejected' }),
           device('cloud2', 'Cloud computer 2'),
         ],
@@ -137,6 +138,20 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
         'Mac Studio',
         'Home PC',
       ]);
+      const studio = labels.getByRole('button', { name: 'Mac Studio' });
+      const unread = await ui.t('agentIsland.native.summaryUnread');
+      assert.equal(await studio.getAttribute('aria-description'), unread);
+      await labels.getByRole('button', { name: 'MacBook Pro' }).focus();
+      await page.keyboard.press('Tab');
+      assert.ok(await studio.evaluate((el) => el === document.activeElement));
+      await page.getByRole('tooltip').filter({ hasText: unread }).waitFor({ timeout: 2500 });
+      await page.keyboard.press('Tab');
+      const offline = await ui.t('ccAgent.sidebar.deviceGroup.offline');
+      await page.getByRole('tooltip').filter({ hasText: offline }).waitFor({ timeout: 2500 });
+      await ui.capture('offline-keyboard');
+      await studio.hover();
+      await page.getByRole('tooltip').filter({ hasText: unread }).waitFor();
+      await ui.capture('unread-result');
       await labels.getByRole('button', { name: local }).click();
       assert.equal(
         await labels.getByRole('button', { name: local }).getAttribute('aria-pressed'),
@@ -169,5 +184,23 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
     );
     assert.equal(await menu.getByRole('menuitem').count(), 5);
     await ui.capture('more-devices');
+    const imac = menu.getByRole('menuitem', { name: longDeviceName });
+    const name = imac.getByText(longDeviceName, { exact: true });
+    const nameWidths = () => name.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    const before = await nameWidths();
+    assert.ok(before[0] <= before[1], 'device name fits at rest');
+    const error = await ui.t('agentIsland.native.error');
+    assert.equal(await imac.getAttribute('aria-description'), error);
+    await imac.hover();
+    await page.getByRole('tooltip').filter({ hasText: error }).waitFor();
+    await ui.capture('error-in-menu');
+    const after = await nameWidths();
+    assert.ok(after[0] <= after[1], `highlighted name needs ${after[0]}px, has ${after[1]}px`);
+    await menu.getByRole('menuitem', { name: 'Cloud computer', exact: true }).hover();
+    await page.getByRole('tooltip').waitFor({ state: 'hidden', timeout: 2500 });
+    await page.keyboard.press('ArrowDown');
+    assert.ok(await imac.evaluate((el) => el === document.activeElement));
+    await page.getByRole('tooltip').filter({ hasText: error }).waitFor({ timeout: 2500 });
+    assert.deepEqual(await nameWidths(), before);
   },
 };

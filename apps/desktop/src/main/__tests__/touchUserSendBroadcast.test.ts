@@ -112,6 +112,7 @@ import {
   persistSessionFields,
   applyAgentSwitchToSessionRow,
   broadcastSessionPatched,
+  setSessionSnoozePatchedListener,
 } from '../localDb/ipc/sessions.js';
 import { setSessionRuntimeProjector } from '../localDb/mapper';
 import { dbToMakerAgentKind, makerToDbAgentKind } from '../../shared/agentKindConversion';
@@ -492,6 +493,19 @@ describe('clearSessionContextInDb 广播 sessions:patched(device-link /clear 收
     expect(backgroundTurnPredatesSessionClear(sessionId, requestedAt - 1)).toBe(true);
     expect(backgroundTurnPredatesSessionClear(sessionId, requestedAt + 1)).toBe(false);
     noteSessionClearBoundary(sessionId, null);
+  });
+
+  it('notifies the session patched listener on clearedAt so companion cloud uploads the clear boundary', async () => {
+    const notified: string[] = [];
+    setSessionSnoozePatchedListener((sessionId) => { notified.push(sessionId); });
+    try {
+      const atMs = 1_700_000_789_000;
+      h.selectResults.push([{ clearedAt: atMs, updatedAt: atMs }]);
+      await clearSessionContextInDb('sess-clear-cloud', atMs);
+      expect(notified).toEqual(['sess-clear-cloud']);
+    } finally {
+      setSessionSnoozePatchedListener(null);
+    }
   });
 });
 

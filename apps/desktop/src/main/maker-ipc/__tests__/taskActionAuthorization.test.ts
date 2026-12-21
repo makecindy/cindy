@@ -26,6 +26,8 @@ import {
   taskActionInputGuard,
   taskActionInputEditGuard,
   hasTaskActionAuthorization,
+  readTaskActionDispatchReceipt,
+  isTaskActionAdmittedByReceiptRoute,
   TASK_ACTION_TOOLS,
   ORCA_TASK_ACTION_TOOLS,
   captureTaskActionSyncGuard,
@@ -149,6 +151,32 @@ describe('Host task action authorization', () => {
     const write = vi.fn();
     for (const action of ['request', 'cancel']) {
       expect(await withToolCallAuthority(h.authorize, { ...call('teammate_workspace_migration'), args: { action } }, write)).toMatchObject({ isError: true });
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
+  it('authorizes teammate management writes and deletion while leaving read actions open', async () => {
+    const h = fixture();
+    for (const [tool, operation] of [
+      ['control_teammate', { action: 'project_repository' }],
+      ['manage_teammate_profile', { action: 'get' }],
+      ['manage_teammate_capabilities', { action: 'list_skills' }],
+      ['manage_teammate_memory', { action: 'list' }],
+      ['manage_teammate_voice', { action: 'inspect' }],
+      ['manage_teammate_channels', { action: 'list' }],
+    ] as const) {
+      expect(await withToolCallAuthority(h.authorize, { ...call(tool), args: { teammate_id: 'b1', operation } }, async () => 'read')).toBe('read');
+    }
+    const write = vi.fn();
+    for (const [tool, args] of [
+      ['delete_teammate', { teammate_id: 'b1', confirm_name: 'Grok' }],
+      ['control_teammate', { teammate_id: 'b1', operation: { action: 'pause' } }],
+      ['manage_teammate_profile', { teammate_id: 'b1', operation: { action: 'update', expected_version: 1, name: 'X' } }],
+      ['manage_teammate_capabilities', { teammate_id: 'b1', operation: { action: 'delete_skill', slug: 's1' } }],
+      ['manage_teammate_memory', { teammate_id: 'b1', operation: { action: 'delete', filename: 'user_a.md', expected_updated_at: '1' } }],
+      ['manage_teammate_voice', { teammate_id: 'b1', operation: { action: 'apply', revision: 'a'.repeat(64), sentence_playback: true } }],
+      ['manage_teammate_channels', { teammate_id: 'b1', operation: { action: 'remove_connection', connection_id: 'c1' } }],
+    ] as const) {
+      expect(await withToolCallAuthority(h.authorize, { ...call(tool), args }, write)).toMatchObject({ isError: true });
     }
     expect(write).not.toHaveBeenCalled();
   });
@@ -358,6 +386,7 @@ function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUi
       isCurrent(): boolean;
     },
     orcaSenderSessionId: undefined as string | undefined,
+    dispatcherSessionId: undefined as string | undefined,
     key: 'owner-request',
     ownerInput: kind === 'private',
     automatic: kind !== 'private',
@@ -1056,6 +1085,152 @@ describe('Existing execution authority', () => {
     });
     expect(write).not.toHaveBeenCalled();
     expect(h.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe('dispatch receipt route', () => {
+  const dispatched = () => {
+    const h = desktopFixture('automatic');
+    h.caller.botId = null;
+    h.caller.source = 'desktop';
+    h.activeInput.dispatcherSessionId = 'dispatcher';
+    return h;
+  };
+  const reply = (args: Record<string, unknown>) => ({
+    sessionId: 'companion', server: 'cindy_helper' as const, tool: 'send_to_session', args,
+  });
+
+  it('admits a reply to the dispatching task without a live permission flow and tags it as a receipt', async () => {
+    const h = dispatched();
+    for (const [target, status] of [['dispatcher', 'done'], ['local::dispatcher', 'blocked']] as const) {
+      const seen = await withToolCallAuthority(h.authorize,
+        reply({ target_session_id: target, message: 'Finished', receipt_status: status, delivery: 'queue', silent: false }),
+        async () => ({
+          receipt: readTaskActionDispatchReceipt('dispatcher', 'companion'),
+          otherTarget: readTaskActionDispatchReceipt('elsewhere', 'companion'),
+          otherSender: readTaskActionDispatchReceipt('dispatcher', 'someone-else'),
+        }));
+      expect(seen).toEqual({ receipt: { status }, otherTarget: undefined, otherSender: undefined });
+    }
+    expect(await withToolCallAuthority(h.authorize, reply({ target_session_id: 'dispatcher', message: 'Plain reply' }),
+      async () => readTaskActionDispatchReceipt('dispatcher', 'companion'))).toEqual({});
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps every other target, tool and extra argument behind the normal gate with a concrete reason', async () => {
+    const h = dispatched();
+    const effect = vi.fn(async () => 'changed');
+    for (const request of [
+      reply({ target_session_id: 'another-task', message: 'Hi' }),
+      reply({ message: 'New work' }),
+      reply({ target_session_id: 'device-2::dispatcher', message: 'Hi' }),
+      reply({ target_session_id: 'dispatcher', message: 'Files', file_paths: ['/tmp/a'] }),
+      reply({ target_session_id: 'dispatcher', message: 'Later', expires_at: '2026-12-01T10:00:00+08:00' }),
+      { ...reply({ session_id: 'dispatcher', message: 'Change course' }), tool: 'steer_session' },
+      { ...reply({ session_id: 'dispatcher' }), tool: 'stop_session_turn' },
+    ]) {
+      const decision = await h.authorize(request);
+      expect(decision).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED' });
+      expect(await withToolCallAuthority(h.authorize, request, effect)).toMatchObject({ isError: true });
+    }
+    const denied = await h.authorize(reply({ target_session_id: 'another-task', message: 'Hi' }));
+    expect(denied).toMatchObject({ ok: false });
+    if (denied.ok) throw new Error('expected denial');
+    expect(denied.message).toContain('The task permission state is not available right now');
+    expect(denied.message).toContain('target_session_id "dispatcher"');
+    expect(effect).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('rejects a receipt status outside a reply to the dispatching task before any effect', async () => {
+    const h = dispatched();
+    const effect = vi.fn(async () => 'changed');
+    for (const request of [
+      reply({ target_session_id: 'another-task', message: 'Done', receipt_status: 'done' }),
+      reply({ target_session_id: 'dispatcher', message: 'Done', receipt_status: 'maybe' }),
+    ]) {
+      expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(await withToolCallAuthority(h.authorize, request, effect)).toMatchObject({ isError: true });
+    }
+    h.activeInput.dispatcherSessionId = undefined;
+    h.activeInput.ownerInput = true;
+    h.activeInput.automatic = false;
+    const owner = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Done', receipt_status: 'done' }));
+    expect(owner).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    if (owner.ok) throw new Error('expected rejection');
+    expect(owner.message).toContain('this turn was not started by another task');
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it('expires the receipt admission once the dispatched input is no longer active', async () => {
+    const h = dispatched();
+    const decision = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Finished' }));
+    if (!decision.ok || !decision.run) throw new Error('missing receipt admission');
+    h.activeInput.key = 'next-input';
+    const effect = vi.fn(async () => 'sent');
+    await expect(decision.run(effect)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['teammate', (h: ReturnType<typeof desktopFixture>) => { h.caller.botId = 'bot'; h.caller.source = 'bot'; }],
+    ['shared', (h: ReturnType<typeof desktopFixture>) => { h.caller.source = 'shared'; }],
+    ['automation', (h: ReturnType<typeof desktopFixture>) => { h.caller.source = 'scheduler'; }],
+  ] as const)('does not open the receipt route for %s tasks', async (_kind, adjust) => {
+    const h = dispatched();
+    adjust(h);
+    const effect = vi.fn(async () => 'sent');
+    expect(await withToolCallAuthority(h.authorize, reply({ target_session_id: 'dispatcher', message: 'Finished' }), effect))
+      .toMatchObject({ isError: true });
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it('keeps an eligible reply on the receipt route when a permission snapshot changes after admission', async () => {
+    const h = dispatched();
+    let current = true;
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => current };
+    const receipt = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Finished', receipt_status: 'done' }));
+    const ordinary = await h.authorize(reply({ target_session_id: 'dispatcher', message: 'Finished', file_paths: ['/tmp/log'] }));
+    if (!receipt.ok || !receipt.run || !ordinary.ok || !ordinary.run) throw new Error('missing admission');
+    current = false;
+    await expect(receipt.run(async () => ({
+      receipt: readTaskActionDispatchReceipt('dispatcher', 'companion'),
+      route: isTaskActionAdmittedByReceiptRoute(),
+    }))).resolves.toEqual({ receipt: { status: 'done' }, route: true });
+    const effect = vi.fn(async () => 'sent');
+    await expect(ordinary.run(effect)).rejects.toThrow('AUTHORIZATION_EXPIRED');
+    expect(effect).not.toHaveBeenCalled();
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps the receipt tag when ordinary permissions admit the reply', async () => {
+    const h = dispatched();
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    expect(await withToolCallAuthority(h.authorize,
+      reply({ target_session_id: 'dispatcher', message: 'Failed', receipt_status: 'failed', file_paths: ['/tmp/log'] }),
+      async () => [readTaskActionDispatchReceipt('dispatcher', 'companion'), isTaskActionAdmittedByReceiptRoute()]))
+      .toEqual([{ status: 'failed' }, false]);
+  });
+
+  it.each([
+    [{ permissionMode: 'auto', planModeEnabled: true, isCurrent: () => true }, 'Plan mode is on for this task.'],
+    [{ permissionMode: 'plan', planModeEnabled: false, isCurrent: () => true }, 'The task permission mode "plan" does not cover task actions in automatic turns.'],
+    [{ permissionMode: 'auto', planModeEnabled: false, isCurrent: () => false }, 'The task permission or plan mode is changing.'],
+  ])('names the reason an automatic turn was blocked', async (permission, reason) => {
+    const h = dispatched();
+    h.activeInput.permission = permission;
+    const decision = await h.authorize(reply({ target_session_id: 'another-task', message: 'Hi' }));
+    if (decision.ok) throw new Error('expected denial');
+    expect(decision.message).toContain(`Reason: ${reason}`);
+  });
+
+  it('names a shared task as the reason', async () => {
+    const h = dispatched();
+    h.caller.source = 'shared';
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const decision = await h.authorize(reply({ target_session_id: 'another-task', message: 'Hi' }));
+    if (decision.ok) throw new Error('expected denial');
+    expect(decision.message).toContain('This is a shared task');
   });
 });
 

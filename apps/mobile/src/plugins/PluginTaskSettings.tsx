@@ -27,9 +27,11 @@ import {
   useHostModelGroupsPayload,
 } from "@/session/hostModelGroups";
 import {
-  normalizeMobileAgentCapabilities,
-  type MobileAgentCapabilities,
-} from "@/session/agentCapabilities";
+  buildAgentCapabilitiesCacheKey,
+  getCachedAgentCapabilities,
+} from "@/session/agentCapabilitiesCache";
+import { loadMobileAgentCapabilities } from "@/session/loadMobileAgentCapabilities";
+import type { MobileAgentCapabilities } from "@/session/agentCapabilities";
 import {
   findPluginEngine,
   isPluginEngineEffort,
@@ -63,15 +65,15 @@ export function PluginTaskSettings({
   pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
-    { invoke } = useDeviceLinkActions(),
+    { invoke, openLink } = useDeviceLinkActions(),
     { colors } = useTheme(),
     styles = useThemedStyles(makeStyles);
-  const maker = useMobileMakerTransport(deviceId),
-    providers = useDeviceProviders(deviceId);
   const [preferences, setPreferences] = useState<PluginTaskPreferences>();
   const [error, setError] = useState(false),
     [picker, setPicker] = useState(false),
     [busy, setBusy] = useState(false);
+  const maker = useMobileMakerTransport(deviceId),
+    providers = useDeviceProviders(deviceId, picker);
   const [capabilities, setCapabilities] =
     useState<MobileAgentCapabilities | null>(null);
   const { slot } = usePluginManagementSlot();
@@ -128,18 +130,23 @@ export function PluginTaskSettings({
   useEffect(() => {
     let cancelled = false;
     if (!picker) return;
-    setCapabilities(null);
-    void maker
-      .getCapabilities(agent)
-      .then((raw) => {
-        if (!cancelled && current())
-          setCapabilities(normalizeMobileAgentCapabilities(raw));
+    const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+    if (cached) setCapabilities(cached);
+    void loadMobileAgentCapabilities({
+      deviceId,
+      agentKind: agent,
+      openLink,
+      getCapabilities: (kind) => maker.getCapabilities(kind as typeof agent),
+      isCurrent: () => !cancelled && current(),
+    })
+      .then((result) => {
+        if (!cancelled && current()) setCapabilities(result);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [picker, maker, agent]);
+  }, [deviceId, openLink, picker, maker, agent]);
   const save = async (patch: Record<string, unknown>) => {
     if (!preferences || !current()) return false;
     const token = slot.tryAcquire("task-settings", who);
@@ -429,13 +436,13 @@ export function PluginTaskSettings({
           },
           agents: ["claude-code", "codex", "pi"],
           ...(taskModelGroupOptions ? { modelGroups: taskModelGroupOptions } : {}),
-          loadCapabilities: async (kind) => {
-            const caps = normalizeMobileAgentCapabilities(
-              await maker.getCapabilities(kind),
-            );
-            if (!caps) throw new Error("CAPABILITIES_UNAVAILABLE");
-            return caps;
-          },
+          loadCapabilities: (kind, isOpen) => loadMobileAgentCapabilities({
+            deviceId,
+            agentKind: kind,
+            openLink,
+            getCapabilities: (targetKind) => maker.getCapabilities(targetKind as typeof kind),
+            isCurrent: () => isOpen() && current(),
+          }),
           onSelect: async (value, source) => {
             const result = await save({
               model: {

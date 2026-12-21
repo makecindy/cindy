@@ -10,12 +10,12 @@ import {
 import {
   classifyChatPathLinkTarget,
   findBareFilePathMatch,
-  resolveChatAbsPath,
-  toWorkdirRel,
 } from '@/session/chatPathCandidate';
 import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session/sessionLinks';
 import i18n from 'i18next';
 import { createMarkdownRegexSearch } from './markdownRegexSearch';
+import { isMobileMarkdownImageDirectUrl, normalizeImageUrlScheme, SAFE_IMAGE_SRC_RE } from './markdownImageSource';
+export { isMobileMarkdownImageDirectUrl, mobileMarkdownImageUrlForWorkdir, mobileMarkdownManagedImagePreviewUrl } from './markdownImageSource';
 
 export type MobileMarkdownInlineMark = 'strong' | 'emphasis' | 'strikethrough';
 
@@ -462,6 +462,15 @@ export function parseMobileMarkdownDocument(
         header,
         rows,
       }, tableStart, table.endIndex + 1);
+      const followingLine = lines[index + 1];
+      if (!inHtmlComment && index + 2 < lines.length && followingLine?.trim() && !followingLine.includes('|')) {
+        checkpoints.push({
+          charOffset: lineEndOffset(index),
+          lineIndex: lineNumber(index + 1),
+          blockCount: blockNumber(),
+          ...(listIndents.length ? { listIndents: [...listIndents] } : {}),
+        });
+      }
       continue;
     }
 
@@ -697,65 +706,6 @@ export function collectMobileMarkdownImages(
   };
   visitBlocks(parseMobileMarkdown(input, options?.allowLocalHtmlImages ? { allowLocalHtmlImages: true } : undefined));
   return images;
-}
-
-export function mobileMarkdownImageUrlForWorkdir(
-  url: string,
-  workdir?: string,
-  cacheKey?: string,
-  remoteHostId?: string,
-  sessionId?: string,
-): string | null {
-  if (SAFE_IMAGE_SRC_RE.test(url)) {
-    const normalized = normalizeImageUrlScheme(url);
-    if (!normalized.startsWith('xdt-file://')) return normalized;
-    try {
-      const parsed = new URL(normalized);
-      if (!parsed.searchParams.get('path')) return null;
-      parsed.searchParams.delete('v');
-      if (remoteHostId) {
-        if (!workdir || !sessionId) return null;
-        parsed.searchParams.delete('sessionId');
-        parsed.searchParams.delete('remoteHostId');
-        parsed.searchParams.delete('workdir');
-        parsed.searchParams.set('sessionId', sessionId);
-        parsed.searchParams.set('remoteHostId', remoteHostId);
-        parsed.searchParams.set('workdir', workdir);
-      } else {
-        parsed.searchParams.delete('sessionId');
-        parsed.searchParams.delete('remoteHostId');
-        parsed.searchParams.delete('workdir');
-      }
-      if (cacheKey) parsed.searchParams.set('v', cacheKey);
-      return parsed.toString();
-    } catch {
-      return null;
-    }
-  }
-  if (!workdir || !classifyChatPathLinkTarget(url)) return null;
-  const absPath = resolveChatAbsPath(url, workdir);
-  const base = `xdt-file://open?path=${encodeURIComponent(absPath)}`;
-  if (remoteHostId && !sessionId) return null;
-  const sshContext = remoteHostId && sessionId
-    ? `&sessionId=${encodeURIComponent(sessionId)}&remoteHostId=${encodeURIComponent(remoteHostId)}&workdir=${encodeURIComponent(workdir)}`
-    : '';
-  const version = cacheKey ? `&v=${encodeURIComponent(cacheKey)}` : '';
-  return `${base}${sshContext}${version}`;
-}
-
-export function mobileMarkdownManagedImagePreviewUrl(
-  url: string, workdir?: string, cacheKey?: string, remoteHostId?: string, sessionId?: string,
-): string | null {
-  const resolved = mobileMarkdownImageUrlForWorkdir(url, workdir, cacheKey, remoteHostId, sessionId);
-  if (!resolved || isMobileMarkdownImageDirectUrl(resolved)) return null;
-  if (!resolved.startsWith('xdt-file://')) return resolved;
-  if (!workdir) return null;
-  const parsed = new URL(resolved);
-  const file = parsed.searchParams.get('path');
-  if (!file || toWorkdirRel(workdir, file) === null) return null;
-  parsed.searchParams.delete('baseDir');
-  parsed.searchParams.set('baseDir', workdir);
-  return parsed.toString();
 }
 
 export type MobileMarkdownTextRunBlock =
@@ -1460,7 +1410,7 @@ function buildMarkdownLinkLabelStarts(input: string): Map<number, number> {
 }
 
 const MARKDOWN_LINK_CLOSE_RE_SOURCE =
-  `\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov))\\)`;
+  `\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov)|cindy-attachment://[A-Za-z0-9][A-Za-z0-9._:-]{0,127})\\)`;
 
 function matchMarkdownLink(
   input: string,
@@ -1571,12 +1521,6 @@ function matchRegex(
 const HTML_IMG_TAG_RE = /<img(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"'])*\/?>/gi;
 const HTML_IMG_ATTR_RE = /([A-Za-z_:][A-Za-z0-9:._-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const SAFE_IMAGE_DIMENSION_RE = /^\d{1,4}$/;
-const SAFE_IMAGE_SRC_RE = /^(?:https?|xdt-image|xdt-file|cindy-media):\/\//i;
-
-export function isMobileMarkdownImageDirectUrl(url: string): boolean {
-  return /^https?:\/\//i.test(url);
-}
-
 const NON_IMG_HTML_TAG_RE = /<\/?(?!img[\s/>])[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s[^<>]*)?\/?>/i;
 const HTML_IMG_HINT_RE = /<img/i;
 
@@ -1722,10 +1666,6 @@ function parseHtmlImgTag(tag: string, allowLocalHtmlImages = false): MobileMarkd
   const height = attrs.get('height');
   if (height && SAFE_IMAGE_DIMENSION_RE.test(height)) inline.height = Number(height);
   return inline;
-}
-
-function normalizeImageUrlScheme(url: string): string {
-  return url.replace(/^(https?|xdt-image|xdt-file|cindy-media):\/\//i, (matched) => matched.toLowerCase());
 }
 
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(((?:https?|xdt-image|xdt-file|cindy-media):\/\/(?:[^()\s]|\([^()\s]*\))+)\)/gi;

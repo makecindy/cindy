@@ -21,7 +21,7 @@ import {
   subscribeDockedKeyboardHeights,
 } from "@/session/keyboardOverlap";
 
-export function useComposerDockKeyboardHeight() {
+export function useComposerDockKeyboardHeight(enabled = true) {
   const keyboard = useAnimatedKeyboard();
   const adaptive = useContext(GeometryContext);
   const windowDimensions = useWindowDimensions();
@@ -38,6 +38,7 @@ export function useComposerDockKeyboardHeight() {
   }, [windowOverlap]);
 
   useLayoutEffect(() => {
+    if (!enabled) return;
     const viewport = { width: viewportWidth, height: viewportHeight };
     loadDockedKeyboardHeights();
     const overlap = (frame: KeyboardMetrics | undefined) =>
@@ -70,7 +71,7 @@ export function useComposerDockKeyboardHeight() {
       }),
       Keyboard.addListener("keyboardDidShow", (event) => {
         if (isForeignKeyboardEvent(event) || hiding) return;
-        if (isOffscreenOrEmptyKeyboardFrame(event.endCoordinates, viewport)) {
+        if (isOffscreenOrEmptyKeyboardFrame(event.endCoordinates, viewport, overlapRef.current)) {
           shown = false;
           lastFrame = undefined;
           settledHeight.value = 0;
@@ -111,9 +112,10 @@ export function useComposerDockKeyboardHeight() {
       unsubscribe();
       for (const subscription of subscriptions) subscription.remove();
     };
-  }, [settledHeight, viewportWidth, viewportHeight]);
+  }, [enabled, settledHeight, viewportWidth, viewportHeight]);
 
   return useDerivedValue(() => {
+    if (!enabled) return 0;
     const moving =
       keyboard.state.value === KeyboardState.OPENING ||
       keyboard.state.value === KeyboardState.CLOSING;

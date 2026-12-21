@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 
@@ -84,13 +85,14 @@ interface UseCCAgentChatReturn {
   unsentInputs?: SessionChatState['unsentInputs'];
   steeringQueueClientIds: string[];
   steerUnsupported: boolean;
+  queueHoldPerMessage: boolean;
   queuePaused: boolean;
   queueEditLocks: string[];
   queueInteractionLocks: string[];
   queueAbortPending: boolean;
   queueExpanded: boolean;
   setQueueExpanded: (expanded: boolean) => void;
-  setQueueHold: (clientId: string | null) => void;
+  setQueueHold: (clientId: string | null, releaseClientId?: string) => void;
   resumeQueue: () => void;
   moveQueueItem: (clientId: string, targetIndex: number) => void;
   setQueueInteractionLock: (lockId: string, locked: boolean) => void;
@@ -155,7 +157,10 @@ interface UseCCAgentChatReturn {
   clearSession: () => void;
   clearError: () => Promise<boolean>;
   cancelUsageLimitWait: () => void;
-  retryLastError: (confirmedRecoveryClientId?: string) => Promise<void>;
+  retryLastError: (
+    confirmedRecoveryClientId?: string,
+    expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  ) => Promise<void>;
   continueAfterSilentStop: () => void;
   insertSystemCard: (
     cardType: 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'cmd' | 'learn',
@@ -165,7 +170,9 @@ interface UseCCAgentChatReturn {
   updateSystemCardData: (clientId: string, patch: Record<string, unknown>) => void;
   error: string | null;
   usageLimitRecovery: UsageLimitRecoveryHint | null;
+  errorSourceProviderId?: string;
   errorReason: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ChatMessage['reconnectHandoff'];
   toolLoop: ToolLoopErrorDetails | null;
   outputLimit: OutputLimitDetails | null;
@@ -572,11 +579,14 @@ export function useCCAgentChat(
     makerChatStore.continueAfterSilentStop(sessionId);
   }, [sessionId]);
 
-  const retryLastError = useCallback((confirmedRecoveryClientId?: string) => {
+  const retryLastError = useCallback((
+    confirmedRecoveryClientId?: string,
+    expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  ) => {
     if (!sessionId) return Promise.resolve();
     return makerChatStore.retryLastError(
       sessionId,
-      undefined,
+      expected,
       confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
     );
   }, [sessionId]);
@@ -824,9 +834,9 @@ export function useCCAgentChat(
   }, [sessionId]);
 
   const setQueueHold = useCallback(
-    (clientId: string | null) => {
+    (clientId: string | null, releaseClientId?: string) => {
       if (!sessionId) return;
-      makerChatStore.setQueueHold(sessionId, clientId);
+      makerChatStore.setQueueHold(sessionId, clientId, releaseClientId);
     },
     [sessionId],
   );
@@ -837,10 +847,10 @@ export function useCCAgentChat(
       makerChatStore.moveQueueItem(
         sessionId,
         clientId,
-        clampReorderAcrossStop(lightState.pendingQueue, clientId, targetIndex),
+        clampReorderAcrossStop(lightState.pendingQueue, clientId, targetIndex, lightState.queueHoldPerMessage),
       );
     },
-    [sessionId, lightState.pendingQueue],
+    [sessionId, lightState.pendingQueue, lightState.queueHoldPerMessage],
   );
 
   const setQueueInteractionLock = useCallback(
@@ -887,6 +897,7 @@ export function useCCAgentChat(
     unsentInputs: lightState.unsentInputs,
     steeringQueueClientIds: lightState.steeringQueueClientIds,
     steerUnsupported: lightState.steerUnsupported,
+    queueHoldPerMessage: lightState.queueHoldPerMessage,
     queuePaused: lightState.queuePaused,
     queueEditLocks: lightState.queueEditLocks,
     queueInteractionLocks: lightState.queueInteractionLocks,
@@ -915,6 +926,7 @@ export function useCCAgentChat(
     updateSystemCardData,
     error: lightState.error ?? lightState.recoverableError,
     usageLimitRecovery: lightState.error ? (lightState.usageLimitRecovery ?? null) : null,
+    errorSourceProviderId: lightState.error ? lightState.errorSourceProviderId : undefined,
     errorReason:
       lightState.error != null
         ? (lightState.errorReason ?? null)
@@ -922,6 +934,7 @@ export function useCCAgentChat(
           ? (lightState.errorReason ?? null)
           : null,
     reconnectHandoff: lightState.error ? lightState.reconnectHandoff : undefined,
+    actionRequired: lightState.error ? lightState.actionRequired : undefined,
     toolLoop: lightState.error ? (lightState.toolLoop ?? null) : null,
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,

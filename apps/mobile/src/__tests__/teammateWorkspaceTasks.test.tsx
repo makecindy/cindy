@@ -337,6 +337,44 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
 });
 
 describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
+  it.each(['list', 'icons'] as const)('expands all 22 tasks and returns to three in %s mode', async mode => {
+    const sessions = Array.from({ length: 22 }, (_, index) =>
+      makeSession({ id: `task-${index}`, title: `Task ${index}` }),
+    );
+    const summary = classifyMobileTeammateTasks(sessions, {
+      runningSessionIds: new Set<string>(), getLiveActivity: () => null,
+    }, Date.now());
+    const onOpenTask = vi.fn();
+    await act(async () => root.render(mode === 'list'
+      ? el(HomeTeammateNestedTasks, {
+          teammateKey: 'cindy', summary, expanded: true, lastPartner: true, onOpenTask,
+        })
+      : el(HomeTeammatesStripActiveTasks, {
+          entries: summary.sidebarTasks.map(item => ({
+            teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1',
+            avatar: undefined, online: true, item,
+          })),
+          expanded: true, onToggleExpand: vi.fn(), onOpenTask,
+        })));
+    const rowPrefix = mode === 'list' ? 'home.teammateTask.' : 'home.teammatesStripTask.';
+    const moreId = mode === 'list' ? 'home.teammateTasksMore.cindy' : 'home.teammatesStripTasksMore';
+    const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>(`[data-testid^="${rowPrefix}"]`));
+    const more = container.querySelector<HTMLButtonElement>(`[data-testid="${moreId}"]`)!;
+    expect(rows()).toHaveLength(3);
+    const previewLabel = more.textContent;
+    await act(async () => more.click());
+    expect(rows().map(row => row.dataset.testid)).toEqual(
+      summary.sidebarTasks.map(item => `${rowPrefix}${item.session.id}`),
+    );
+    expect(previewLabel).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
+    expect(more.textContent).toBe(i18n.t('devices.glance.showLess'));
+    await act(async () => rows()[21]!.click());
+    expect(onOpenTask).toHaveBeenCalledWith(summary.sidebarTasks[21]!.session);
+    await act(async () => more.click());
+    expect(rows()).toHaveLength(3);
+    expect(more.textContent).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
+  });
+
   it.each([
     ['zh-CN', 0, 0, null],
     ['zh-CN', 1, 0, '1 个任务'],

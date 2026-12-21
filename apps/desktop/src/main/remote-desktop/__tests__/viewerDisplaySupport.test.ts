@@ -49,7 +49,9 @@ it.each(['grim', 'hyprctl', 'python3', 'linux-viewer-display.py', null])(
     mocks.accessSync.mockImplementation((file: string) => {
       if (missing && file.endsWith(missing)) throw new Error('missing dependency');
     });
-    const { viewerDisplaySupported, createViewerDisplay } = await import('../viewerDisplay');
+    const { viewerDisplaySupported, createViewerDisplay, viewerDisplayDeps } =
+      await import('../viewerDisplay');
+    expect(viewerDisplayDeps).toEqual({ createViewerDisplay });
     expect(await viewerDisplaySupported()).toBe(missing === null);
     if (missing) {
       await expect(createViewerDisplay('wayland-portal', () => true, vi.fn())).rejects.toThrow(
@@ -108,7 +110,9 @@ it.each(['unplugged', 'cancelled', 'timeout'] as const)(
 );
 
 it('probes an existing binary once across concurrent capability requests', async () => {
-  const { viewerDisplaySupported } = await import('../viewerDisplay');
+  const { viewerDisplaySupported, createViewerDisplay, viewerDisplayDeps } =
+    await import('../viewerDisplay');
+  expect(viewerDisplayDeps).toEqual({ createViewerDisplay });
   expect(await Promise.all([viewerDisplaySupported(), viewerDisplaySupported()])).toEqual([
     true,
     true,
@@ -155,8 +159,9 @@ it.each([true, false])(
 
 it('does no helper work for Windows builds', async () => {
   vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-  const { viewerDisplaySupported } = await import('../viewerDisplay');
+  const { viewerDisplaySupported, viewerDisplayDeps } = await import('../viewerDisplay');
   expect(await viewerDisplaySupported()).toBe(false);
+  expect(viewerDisplayDeps).not.toHaveProperty('createViewerDisplay');
   expect(mocks.exec).not.toHaveBeenCalled();
   expect(mocks.access).not.toHaveBeenCalled();
 });

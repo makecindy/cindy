@@ -98,6 +98,26 @@ describe('help ask core', () => {
     expect(maker.oneShot).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['feishu-bot', 'integrations'])('explains Feishu group access when help routes to %s alone', async (topic) => {
+    const { value, maker } = ports();
+    maker.oneShot.mockResolvedValueOnce(topic);
+    await createHelpAsk(value)({
+      messages: [{ role: 'user', content: 'Why can’t other members ask my Feishu bot questions?' }],
+      locale: 'en',
+    });
+
+    const prompt = vi.mocked(value.requestUtilityText).mock.calls[1]?.[0];
+    expect(prompt).toContain('When messages arrive');
+    expect(prompt).toContain('Start new sessions');
+    expect(prompt).toMatch(/buddy[^\n]*(?:hides[^\n]*Groups and DMs|Groups and DMs[^\n]*hidden)/i);
+    expect(prompt).toContain('Members can ask too');
+    expect(prompt).toMatch(/buddy[^\n]*only the bound user/i);
+    if (topic === 'feishu-bot') {
+      expect(prompt).toContain('`im:chat:read`');
+      expect(prompt).toContain('`im:chat:readonly`');
+    }
+  });
+
   it('never falls back to the session agent for a custom chain', async () => {
     const { value, maker } = ports({ readAuxiliaryChain: () => ({ source: 'custom', snapshot: 'chain-1' }) });
     await expect(createHelpAsk(value)(question)).resolves.toEqual({ kind: 'no-answer' });

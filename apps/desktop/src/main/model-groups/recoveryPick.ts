@@ -15,6 +15,10 @@ import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
 type RecoverySource = Pick<ModelGroupCandidate, 'agentKind' | 'providerId'> & { agentDeviceId?: string | null };
 
+export function isModelGroupRecoverySource(source: string | null | undefined): boolean {
+  return source !== 'review';
+}
+
 export function recoveryContext(
   binding: ModelGroupSessionBinding | null,
   current: { effort?: string | null; fastMode?: boolean | 'ultrafast' | null },

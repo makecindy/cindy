@@ -8,6 +8,7 @@ import type { CustomMcpListContext, CustomMcpListResult } from '../../../../shar
 import { beginProvidersRefresh, commitProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import type { ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
+import { companionWindowBootRoute } from '../companionChatTarget';
 
 vi.mock('@/components/settings/avatarCropImage', () => ({
   loadAvatarSource: async () => ({ bitmap: { close() {} }, size: { width: 800, height: 400 } }),
@@ -78,7 +79,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useParams: () => mocks.params,
-    useLocation: () => ({ state: mocks.locationState }),
+    useLocation: () => ({ state: mocks.locationState, search: mocks.initialSearch }),
     useNavigate: () => mocks.navigate,
     useSearchParams: () => {
       const [params, setParams] = useState(() => new URLSearchParams(mocks.initialSearch));
@@ -601,6 +602,23 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByTestId('model-selector')).toBeNull();
     expect(createCanonicalSession).not.toHaveBeenCalled();
     expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  });
+
+  it('preserves a consumed source visit through the actual local window landing redirect', async () => {
+    const existing = bot();
+    mocks.profiles = [existing];
+    mocks.params = { botId: existing.id };
+    const target = '/bots/bot-1?partnerTaskDoneVisit=%22fixture-owner%22';
+    const boot = companionWindowBootRoute(target);
+    expect(boot).toBe(target);
+    mocks.initialSearch = boot!.slice(boot!.indexOf('?'));
+    mocks.locationState = { botDirectEntry: true };
+    mocks.readSession.mockResolvedValue({ id: existing.canonicalSessionId, status: 'active', source: 'bot' });
+    render(<BotsHomeView />);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith(
+      '/bots/bot-1/session/bot-1-chat?partnerTaskDoneVisit=%22fixture-owner%22',
+      { replace: true, state: mocks.locationState },
+    ));
   });
 
   it('preserves the source message jump when opening the canonical buddy task', async () => {

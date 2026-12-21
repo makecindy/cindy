@@ -50,7 +50,7 @@ function supportedApi(api: string | undefined) {
 export function createProviderFetchSources(ports: Ports) {
   type Operation = { id?: string; controller: AbortController };
   const operations = new WeakMap<object, Map<string, Operation>>();
-  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; verify(): void }>();
+  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void }>();
 
   function capture(caller: HostIpcHandlerContext) {
     const document = ports.document(caller);
@@ -75,7 +75,7 @@ export function createProviderFetchSources(ports: Ports) {
     return { original, identity: document.identity, slots, admit, reply };
   }
 
-  function begin(caller: HostIpcHandlerContext, slot: string, id?: string, savedId?: string) {
+  function begin(caller: HostIpcHandlerContext, slot: string, id?: string, savedId?: string, discoverOpenRouterImages = true) {
     const doc = capture(caller);
     const previous = doc.slots.get(slot);
     if (previous && slot === 'connection') throwIpcError('PRECONDITION_FAILED', 'Connection test already running');
@@ -116,7 +116,7 @@ export function createProviderFetchSources(ports: Ports) {
       originals.set(key, value);
       return true;
     }, remove: refused } });
-    const models = createProviderModelFetch({ ...oauth, outboundFetch: outbound });
+    const models = createProviderModelFetch({ ...oauth, outboundFetch: outbound }, discoverOpenRouterImages);
     const release = () => { if (doc.slots.get(slot) === op) doc.slots.delete(slot); };
     caller.onReplyFinished?.(release);
     const finish = () => { if (!caller.onReplyFinished) release(); };
@@ -124,21 +124,21 @@ export function createProviderFetchSources(ports: Ports) {
   }
 
   return {
-    async detect(caller: HostIpcHandlerContext, input: (Spec & { requestId: string }) | { requestId: string; cancel: true }) {
+    async detect(caller: HostIpcHandlerContext, input: (Spec & { requestId: string }) | { requestId: string; cancel: true }, discoverOpenRouterImages = true) {
       if ('cancel' in input) {
         const previous = capture(caller).slots.get('detect');
         if (previous?.id === input.requestId) previous.controller.abort();
         return { candidates: [], reason: 'insufficient_evidence' as const };
       }
       if (input.savedProviderId || input.authMethod === 'oauth') throwIpcError('INVALID_PARAMS', 'Expected an unsaved provider endpoint');
-      const request = begin(caller, 'detect', input.requestId);
+      const request = begin(caller, 'detect', input.requestId, undefined, discoverOpenRouterImages);
       try {
         return await detectProviderForDocument(input, request.signal, { outbound: request.outbound, catalog: request.models.fetchProviderModels }, request.admit, request.reply);
       } finally { request.finish(); }
     },
-    async modelsFetch(caller: HostIpcHandlerContext, input: Spec) {
+    async modelsFetch(caller: HostIpcHandlerContext, input: Spec, discoverOpenRouterImages = true) {
       const id = input.savedProviderId;
-      const request = begin(caller, JSON.stringify(['models', id ?? input.baseUrl, input.agent]), undefined, id);
+      const request = begin(caller, JSON.stringify(['models', id ?? input.baseUrl, input.agent]), undefined, id, discoverOpenRouterImages);
       try {
         const saved = id ? provider(id) : undefined;
         const route = saved?.routing[input.agent];
@@ -159,7 +159,10 @@ export function createProviderFetchSources(ports: Ports) {
         const verify = () => { request.doc.original(); request.verifyConfig(); };
         bindModelSourceSnapshot(result.models, storedCustomProviderId(id), () => { try { verify(); return true; } catch { return false; } });
         const receipt = randomUUID();
-        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, verify });
+        for (const [key, ticket] of receipts) {
+          if (ticket.identity === request.doc.identity && ticket.id === id && ticket.agent === input.agent) receipts.delete(key);
+        }
+        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, consumed: false, verify });
         if (receipts.size > 64) receipts.delete(receipts.keys().next().value!);
         return { ...result, listingReceipt: receipt };
       } finally { request.finish(); }
@@ -167,9 +170,10 @@ export function createProviderFetchSources(ports: Ports) {
     consumeListingReceipt(caller: HostIpcHandlerContext, receipt: string, id: string, agent: AgentKind) {
       const doc = capture(caller);
       const ticket = receipts.get(receipt);
-      if (!ticket || ticket.identity !== doc.identity || ticket.id !== id || ticket.agent !== agent) refused();
+      if (!ticket || ticket.consumed || ticket.identity !== doc.identity || ticket.id !== id || ticket.agent !== agent) refused();
       ticket.verify();
-      receipts.delete(receipt);
+      ticket.consumed = true;
+      return () => { ticket.consumed = false; };
     },
     async testConnection(caller: HostIpcHandlerContext, input: ProviderConnectionTestRequest) {
       if (input.kind === 'cancel') {

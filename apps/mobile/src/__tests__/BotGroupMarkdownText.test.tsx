@@ -24,7 +24,10 @@ vi.mock('react-native', async () => {
     View: host('div'),
     ScrollView: host('section'),
     Text: host('span'),
-    Pressable: ({ children, onPress, disabled, testID }: any) => React.createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children),
+    Pressable: ({ children, onPress, onLongPress, disabled, testID, style, accessibilityRole }: any) => React.createElement('button', {
+      onClick: onPress, onContextMenu: onLongPress, disabled, 'data-testid': testID,
+      'data-role': accessibilityRole, 'data-style': JSON.stringify(flat(typeof style === 'function' ? style({ pressed: false }) : style)),
+    }, children),
     Switch: () => null,
     Modal: ({ children }: any) => React.createElement('div', {}, children),
     Alert: { alert: () => undefined },
@@ -469,6 +472,75 @@ it.each([['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'd
   } finally { Platform.OS = 'ios'; }
 });
 
+it.each(['light', 'dark'] as const)('layers mixed mention runs without changing %s text selection', async mode => {
+  theme.mode = mode;
+  const self = { botId: 'self', name: '林知远 · 星河团队', avatar: '', avatarColor: '', status: 'active' as const };
+  const mention = '@' + self.name;
+  const mentionLabels = ['所有人', '所有伙伴', self.name];
+  const mentions = { all: true, allBots: true, botIds: ['self'] };
+  const context = { members: [self], mentions, serverBacked: true,
+    allLabels: ['所有人'], allBotsLabels: ['所有伙伴'], labels: mentionLabels, selfMemberId: 'self', onPress: vi.fn() };
+  const content = '@所有人 ' + mention + ' @所有伙伴';
+  const colors = palettes[mode];
+  const coloredRuns = () => Array.from(node.querySelectorAll('span[data-style]'), span => ({
+    text: span.textContent,
+    style: JSON.parse(span.getAttribute('data-style')!),
+  })).filter(run => run.style.backgroundColor);
+
+  await act(async () => root.render(createElement(BotGroupUserText, { content, mentionLabels, mentionContext: context })));
+  expect(node.textContent).toBe(content);
+  expect(node.querySelector('[data-uitextview="root"]')?.getAttribute('data-selectable')).toBe('true');
+  expect(coloredRuns()).toEqual([
+    { text: '@所有人', style: { color: colors.groupMentionText, backgroundColor: colors.groupMentionText + '24', fontWeight: '500' } },
+    { text: mention, style: { color: colors.groupMentionSelfForeground, backgroundColor: colors.groupMentionSelfBackground, fontWeight: '500' } },
+  ]);
+
+  await act(async () => root.render(createElement(BotGroupUserText, { content, mentionLabels, mentionContext: {
+    ...context, selfMemberId: undefined,
+  } })));
+  expect(coloredRuns().map(run => run.text)).toEqual(['@所有人']);
+
+  await act(async () => root.render(createElement(BotGroupMarkdownText, {
+    authorKind: 'user',
+    content: [content, '@**' + self.name + '**', '> ' + mention, '`' + mention + '`', '[' + mention + '](https://example.test)'].join('\n\n'),
+    mentionContext: context,
+    selectable: false,
+  })));
+  const coloredBadges = Array.from(node.querySelectorAll('div[data-style], button[data-style]'), el => ({
+    tag: el.tagName.toLowerCase(),
+    role: el.getAttribute('data-role'),
+    text: el.textContent,
+    style: JSON.parse(el.getAttribute('data-style')!),
+  })).filter(run => run.style.backgroundColor);
+  expect(coloredBadges.map(run => ({
+    tag: run.tag,
+    role: run.role,
+    text: run.text,
+    backgroundColor: run.style.backgroundColor,
+    borderRadius: run.style.borderRadius,
+    paddingHorizontal: run.style.paddingHorizontal,
+  }))).toEqual([
+    { tag: 'div', role: null, text: '@所有人', backgroundColor: colors.groupMentionText + '24', borderRadius: 4, paddingHorizontal: 5 },
+    { tag: 'button', role: 'link', text: mention, backgroundColor: colors.groupMentionSelfBackground, borderRadius: 4, paddingHorizontal: 5 },
+  ]);
+  expect(coloredRuns().filter(run => run.style.backgroundColor !== 'transparent')).toEqual([]);
+  expect(node.querySelector('[data-uitextview]')).toBeNull();
+
+  const spanishLabels = ['Todos', 'Todos los amigos', self.name];
+  await act(async () => root.render(createElement(BotGroupUserText, {
+    content: '@Todos @Todos los amigos ' + mention,
+    mentionLabels: spanishLabels,
+    mentionContext: { ...context, allLabels: ['Todos'], allBotsLabels: ['Todos los amigos'], labels: spanishLabels },
+  })));
+  expect(coloredRuns().map(run => run.text)).toEqual(['@Todos', mention]);
+
+  await act(async () => root.render(createElement(BotGroupUserText, { content: mention, mentionLabels, mentionContext: {
+    ...context, mentions: { all: false, botIds: [] },
+  } })));
+  expect(coloredRuns()).toEqual([]);
+  expect(node.querySelector('[data-role="link"]')?.textContent).toBe(mention);
+});
+
 it('reads 「@伙伴名 (所属用户)」 in a sent message as my own companion', () => {
   const mine = { botId: 'mine', actorKind: 'bot' as const, isOwned: true, ownerName: 'Me', name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
   const groupCindy = { botId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
@@ -598,4 +670,24 @@ it.each([
       labels: members.map(member => member.name), serverBacked: true, onPress: vi.fn() },
   })));
   expect([...node.querySelectorAll('[data-role="link"]')].map(link => link.textContent)).toEqual(expected);
+});
+
+it('opens matching inline cindy-attachment links and leaves unknown attachment ids non-interactive', async () => {
+  const onOpenInlineAttachment = vi.fn();
+  const validId = '60000000-0000-4000-8000-000000000001';
+  const missingId = '60000000-0000-4000-8000-999999999999';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, {
+    content: `[查看](cindy-attachment://${validId}) · [无效](cindy-attachment://${missingId})`,
+    authorKind: 'bot',
+    richContent: true,
+    inlineAttachmentIds: new Set([validId]),
+    onOpenInlineAttachment,
+  })));
+  const buttons = [...node.querySelectorAll('[data-role="button"]')];
+  expect(buttons.map(el => el.textContent)).toEqual(['查看']);
+  await act(async () => {
+    buttons[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(onOpenInlineAttachment).toHaveBeenCalledWith(validId);
+  expect(node.textContent).toContain('无效');
 });

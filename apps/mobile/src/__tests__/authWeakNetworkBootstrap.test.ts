@@ -225,7 +225,7 @@ it('re-registers the restored owner after an account-switch rollback', () => {
       'utf8',
     ).replace(/\r\n/g, '\n');
     const registrationStart = source.indexOf(
-      'if (!auth.initialized || !auth.isAuthenticated || !pushAccountId) return;',
+      'if (!auth.initialized || !auth.isAuthenticated || !pushAccountId)',
     );
     const registrationEnd = source.indexOf(
       'if (!auth.initialized || !auth.isAuthenticated) return;',

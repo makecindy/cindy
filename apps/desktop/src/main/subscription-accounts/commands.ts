@@ -1,8 +1,10 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   isAccountProviderIdShape,
   isPluginEngineProviderIdShape,
   isSubscriptionPoolProviderIdShape,
+  isSwitchableAccountIdentity,
   isSubscriptionProvider,
   type PluginEngineSessionAccountQuery,
   type SubscriptionAccountCommand,
@@ -118,7 +120,6 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (value.action === 'create' && (isSubscriptionProvider(providerId) || isPluginEngineProviderIdShape(providerId)) && validLoginKey)
     return { action: 'create', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'place' && accountIdValid(accountId)
-    && (accountId !== 'default' || isPluginEngineProviderIdShape(providerId))
     && (value.target === null || isAccountProviderIdShape(value.target)))
     return { action: 'place', providerId, accountId, target: value.target };
   if (value.action === 'merge' && isAccountProviderIdShape(value.target) && value.target !== providerId)
@@ -129,6 +130,14 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     return { action: 'add', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'cancel' && validLoginKey)
     return { action: 'cancel', providerId, loginKey };
+  if (value.action === 'accept-sign-in' && localSettings && isPluginEngineProviderIdShape(providerId)
+    && isAntigravityProviderId(providerId) && accountIdValid(accountId)) {
+    const { previousIdentity, signedInIdentity } = value;
+    if (!isSwitchableAccountIdentity(previousIdentity) || !isSwitchableAccountIdentity(signedInIdentity)
+      || previousIdentity.toLowerCase() === signedInIdentity.toLowerCase())
+      throwIpcError('INVALID_PARAMS', 'Invalid account switch');
+    return { action: 'accept-sign-in', providerId, accountId, previousIdentity, signedInIdentity };
+  }
   if (value.action === 'login' && accountIdValid(accountId) && validLoginKey)
     return { action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'token-login' && accountIdValid(accountId) && validLoginKey)

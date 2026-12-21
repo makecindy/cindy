@@ -9,6 +9,7 @@ import {
   type AppShortcutId,
   type AppShortcutOverrides,
 } from '../../../src/shared/appShortcuts';
+import { EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS } from '../../../src/shared/waylandGlobalShortcuts';
 
 const noop = () => {};
 
@@ -62,6 +63,7 @@ export const getAppShortcutOverrides = () => overrides;
 export const getAppShortcutGlobalFailures = (): AppShortcutId[] => [];
 export const getAppShortcutPlatform = () => 'darwin';
 export const getAppShortcutLinuxX11 = () => false;
+export const getWaylandGlobalShortcutsStatus = () => EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS;
 export const subscribeAppShortcuts = (cb: () => void) => {
   listeners.add(cb);
   return () => listeners.delete(cb);

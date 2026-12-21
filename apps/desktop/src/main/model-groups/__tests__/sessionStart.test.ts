@@ -63,6 +63,20 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(calls.writeNote).toHaveBeenCalledOnce();
   });
 
+  it('binds the requested task effort even when this source resolved it to another tier', async () => {
+    const { value, calls } = ports(routed('desk-2'));
+    const start = createModelGroupSessionStart(value);
+    const context = { effort: 'xhigh', taskEffort: true as const };
+    const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved', context });
+    expect(prepared?.route?.effort).toBe('high');
+    expect(calls.resolve).toEqual([{ selection: { type: 'route', id: 'daily' }, context }]);
+    start.attach('task-1', prepared!.token);
+    expect(calls.bind).toHaveBeenCalledExactlyOnceWith(
+      'task-1', { type: 'route', id: 'daily' }, 'codex\u0000openai-work\u0000gpt-astra\u0000desk-2',
+      { taskEffort: true, taskEffortLevel: 'xhigh' },
+    );
+  });
+
   it('names the computer or account the inner group or pool assigned, only for a local source', async () => {
     const run = async (result: ModelGroupResolveResult, innerChoice: ModelGroupSessionStartPorts['innerChoice']) => {
       const { value, calls } = ports(result);
@@ -156,5 +170,10 @@ describe('a mode picks the first source of a new task and is settled when its fi
       locationName,
       t,
     )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Gemini 4 Neon', sourceName: 'Google Gemini', agentDeviceId: 'share:remote-1' },
+      () => 'Google Gemini · Bob',
+      t,
+    )).toBe('Gemini 4 Neon · Google Gemini · Bob');
   });
 });

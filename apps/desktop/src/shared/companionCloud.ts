@@ -21,6 +21,7 @@ export interface CompanionCloudActor {
   arrivalNotices?: CompanionArrivalNoticeKind[];
   profileFailure?: BotProfileSourceFailure;
   needsModelSetup?: boolean;
+  localPrunedBefore?: number;
 }
 
 export interface CompanionCloudSnapshot {
@@ -138,3 +139,48 @@ export interface CompanionHomeChoices {
   targets: CompanionTransferTarget[];
   thisComputer?: 'REMOTE_CONTROL_OFF';
 }
+
+export interface CompanionProfileConfigSkill {
+  slug: string;
+  name: string;
+  description: string;
+  body: string;
+  enabled: boolean;
+}
+
+export interface CompanionProfileConfigCapabilities {
+  skills?: string[];
+  skillMode?: 'inherit' | 'allowlist';
+  skillsExcluded?: string[];
+  toolsets?: string[];
+  toolsetMode?: 'inherit' | 'allowlist';
+  mcpServers?: string[];
+  mcpMode?: 'inherit' | 'allowlist';
+  mcpServerNames?: Record<string, string>;
+  memory?: boolean;
+  inputHandoff?: boolean;
+  allowSchedulerFollow?: boolean;
+  systemSkillsOff?: string[];
+  gender?: string;
+}
+
+export interface CompanionProfileConfigSnapshot {
+  name: string;
+  description: string;
+  identitySource: string;
+  userContextSource: string;
+  avatar?: string;
+  avatarImageBase64?: string;
+  skills: CompanionProfileConfigSkill[];
+  capabilities: CompanionProfileConfigCapabilities;
+}
+
+export type CompanionProfileConfigFailureCode =
+  | 'NOT_ENABLED'
+  | 'PROFILE_SNAPSHOT_MISSING'
+  | 'CINDY_IDENTITY_BLOCKED'
+  | 'FAILED';
+
+export type CompanionProfileConfigResult =
+  | { ok: true; snapshot: CompanionProfileConfigSnapshot }
+  | { ok: false; code: CompanionProfileConfigFailureCode };
