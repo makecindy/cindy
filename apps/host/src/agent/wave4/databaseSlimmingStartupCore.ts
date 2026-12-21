@@ -58,6 +58,7 @@ export interface HostDbSlimmingWorkerHandle {
   postMessage(message: DbSlimmingProcessCommand): void;
   on(event: 'message', listener: (message: unknown) => void): void;
   on(event: 'exit', listener: (code: number | null) => void): void;
+  on(event: 'close', listener: (code: number | null) => void): void;
   on(event: 'error', listener: (...args: unknown[]) => void): void;
   kill(): boolean;
   disconnect?(): void;
@@ -179,7 +180,10 @@ function forwardedNodeLoaderArgv(argv: readonly string[]): string[] {
   return out;
 }
 
-export function forkHostDbSlimmingWorker(entry: string = hostRuntimeLayout().dbSlimmingWorker): HostDbSlimmingWorkerHandle {
+export function forkHostDbSlimmingWorker(
+  entry: string = hostRuntimeLayout().dbSlimmingWorker,
+  execPath: string = process.execPath,
+): HostDbSlimmingWorkerHandle {
   const env: NodeJS.ProcessEnv = {};
   for (const key of [
     'PATH',
@@ -203,27 +207,34 @@ export function forkHostDbSlimmingWorker(entry: string = hostRuntimeLayout().dbS
   const nativeBinding = resolveBetterSqliteNativeBinding();
   if (nativeBinding) env[BETTER_SQLITE_NATIVE_BINDING_ENV] = nativeBinding;
   const loaderArgv = forwardedNodeLoaderArgv(process.execArgv);
-  const child = spawn(process.execPath, [...loaderArgv, entry], {
+  const child = spawn(execPath, [...loaderArgv, entry], {
     cwd: process.cwd(),
     env,
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   });
+  let spawned = typeof child.pid === 'number';
+  child.once('spawn', () => {
+    spawned = true;
+  });
   const handle: HostDbSlimmingWorkerHandle = {
     postMessage(message) {
       child.send(message);
     },
-    on(event: 'message' | 'exit' | 'error', listener: (...args: never[]) => void) {
+    on(event: 'message' | 'exit' | 'close' | 'error', listener: (...args: never[]) => void) {
       if (event === 'message') {
         child.on('message', listener as (message: unknown) => void);
       } else if (event === 'exit') {
         child.on('exit', listener as (code: number | null) => void);
+      } else if (event === 'close') {
+        child.on('close', listener as (code: number | null) => void);
       } else {
         child.on('error', listener as (...args: unknown[]) => void);
       }
     },
     kill() {
       if (child.exitCode !== null || child.signalCode !== null) return true;
+      if (!spawned && child.pid === undefined) return false;
       return child.kill('SIGKILL');
     },
     disconnect() {
@@ -261,9 +272,11 @@ export function runHostDbSlimmingInWorker(
   try {
     child = fork();
   } catch (error) {
-    throw new HostDbSlimmingWorkerStartupError('database cleanup process could not start', {
-      cause: error,
-    });
+    return Promise.reject(
+      new HostDbSlimmingWorkerStartupError('database cleanup process could not start', {
+        cause: error,
+      }),
+    );
   }
 
   return new Promise((resolve, reject) => {
@@ -569,7 +582,8 @@ export function runHostDbSlimmingInWorker(
         new Error(`database cleanup process error: ${args.map(String).join(' ')}`),
       );
     });
-    child.on('exit', (code) => {
+    const onTerminated = (code: number | null): void => {
+      if (exited) return;
       exited = true;
       confirmTermination();
       if (pendingOutcome !== null) {
@@ -594,7 +608,9 @@ export function runHostDbSlimmingInWorker(
         return;
       }
       if (!settled) fail(new Error(`database cleanup process exited with code ${code}`));
-    });
+    };
+    child.on('exit', onTerminated);
+    child.on('close', onTerminated);
 
     options.authoritySignal?.addEventListener('abort', onAuthorityAbort, { once: true });
     options.signal?.addEventListener('abort', cancel, { once: true });
