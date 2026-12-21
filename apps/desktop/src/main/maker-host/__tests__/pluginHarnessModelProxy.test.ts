@@ -60,7 +60,22 @@ describe('pluginHarnessModelProxy', () => {
       await expect(resolve()).resolves.toMatchObject({
         protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
       });
+      const explicitDefaultPath = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: '2026-12-21T12:00:00.000Z',
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
+            profile.id === 'minimax-cn-anthropic-messages'
+              ? { ...profile, requestPath: '/v1/messages' }
+              : profile,
+          ),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(explicitDefaultPath), { authorityCatalog: explicitDefaultPath });
       const liveRoute = await resolve();
+      expect(liveRoute.requestPath).toBeUndefined();
+      expect(liveRoute.maxOutputTokens).toBe(131_072);
       const differentRoute = {
         ...registryOnly,
         modelRegistry: {

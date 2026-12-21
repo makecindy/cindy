@@ -235,7 +235,7 @@ function allowedInferencePath(protocol: Exclude<GhostHarnessModelProtocol, 'goog
 }
 
 function resolveUpstreamEndpointUrl(
-  route: PluginHarnessModelProxyRoute,
+  route: Pick<PluginHarnessModelProxyRoute, 'protocol' | 'upstreamBaseUrl' | 'requestPath'>,
   incomingPath: string,
   baseUrlOverride?: string,
 ): string {
@@ -741,9 +741,15 @@ function miniMaxRegistryProxyLimits(
   });
   const projectedTarget = resolveCustomRuntimeTarget(projected, agent, upstreamModelId);
   if (!projectedTarget || projectedTarget.protocol !== protocol || projectedTarget.baseUrl !== baseUrl
-      || projectedTarget.requestPath !== requestPath) {
+      || protocol === 'google-generative-ai') {
     return {};
   }
+  const incomingPath = allowedInferencePath(protocol);
+  const endpoint = resolveUpstreamEndpointUrl({ protocol, upstreamBaseUrl: baseUrl, requestPath }, incomingPath);
+  const projectedEndpoint = resolveUpstreamEndpointUrl({
+    protocol, upstreamBaseUrl: baseUrl, requestPath: projectedTarget.requestPath,
+  }, incomingPath);
+  if (endpoint !== projectedEndpoint) return {};
   return hostModelProxyLimits(projected.models[agent]?.find(model => model.id === upstreamModelId));
 }
 
