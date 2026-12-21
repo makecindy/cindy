@@ -2171,6 +2171,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const refreshedRuntimeOverride = !schedule.model?.trim()
           ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId, row.providerId)
           : null;
+        inheritedHeartbeatRuntimeOverride = refreshedRuntimeOverride !== null;
         heartbeatRuntime = this.followedCodexRuntime(schedule, row, row.providerId ?? null);
         heartbeatModel = refreshedRuntimeOverride?.model ?? heartbeatRuntime?.model ?? meta?.model;
         heartbeatEffort = refreshedRuntimeOverride?.effort
@@ -4943,10 +4944,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (live.agentKind === 'pi') {
       setSessionFastMode(live.id, queuedFastMode ?? baseline.fastMode ?? false);
     }
+    const inheritedRuntimeOverride = !schedule.model?.trim() && !resolvedSelection
+      ? matchingSessionRuntimeOverride(live.id, live.agentKind, live.agentDeviceId, nextProviderId)
+      : null;
+    const persistEffort = effortChanged && effortApplied && !inheritedRuntimeOverride;
     if (
       resolvedSelection ||
       (modelChanged && modelApplied) ||
-      (effortChanged && effortApplied) ||
+      persistEffort ||
       (queuedFastMode !== undefined && fastModeApplied) ||
       applyProviderId
     ) {
@@ -4956,7 +4961,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         {
           permissionMode: null,
           model: modelChanged && modelApplied ? targetModel : undefined,
-          effort: effortChanged && effortApplied ? reconciledEffort : undefined,
+          effort: persistEffort ? reconciledEffort : undefined,
           fastMode: fastModeApplied ? queuedFastMode : undefined,
           providerId: applyProviderId ?? undefined,
         },

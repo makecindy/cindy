@@ -2,8 +2,8 @@ import { activeOwnerScopeKey, onAppSessionCommitted, onAppSessionInvalidated, on
 import { onCurrentDbClientInstalled } from '../../../desktop/src/main/localDb/client/current.js';
 import { createHostProviderGroupRuntime } from '../agent/provider-group-runtime.js';
 import {
-  createProviderGroupHostRuntime, type ProviderGroupHostRuntimeSources, type ProviderGroupHostScope, type ProviderGroupShareSources,
-  type ProviderGroupWriterSlot,
+  createProviderGroupHostRuntime, type ProviderGroupCutoverSources, type ProviderGroupHostRuntimeSources, type ProviderGroupHostScope,
+  type ProviderGroupSharePorts, type ProviderGroupWriterSlot,
 } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
 import { createHostOpenAiAccountSources, type HostOpenAiAccountSourcesOptions } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
 import { createHostProviderGroupCommand } from './provider-group-command.js';
@@ -17,7 +17,8 @@ export interface ProviderGroupWiringSources {
   readonly runtime: ProviderGroupHostRuntimeSources['runtime'];
   readonly command: ProviderGroupHostRuntimeSources['command'];
   readonly accounts: HostOpenAiAccountSourcesOptions;
-  share(lifetime: AbortSignal): ProviderGroupShareSources;
+  readonly share: ProviderGroupSharePorts;
+  cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   onChanged?(listener: () => void): () => void;
 }
 
@@ -53,7 +54,8 @@ export function wireProviderGroup(services: ProviderGroupWiringServices) {
     runtime: group.runtime,
     command: group.command,
     accounts: () => createHostOpenAiAccountSources(group.accounts),
-    share: lifetime => group.share(lifetime),
+    share: group.share,
+    cutover: lifetime => group.cutover(lifetime),
     createRuntime: createHostProviderGroupRuntime,
     createCommand: createHostProviderGroupCommand,
     warn: code => services.hostLog.warn('provider group owner', { code }),
