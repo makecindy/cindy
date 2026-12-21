@@ -150,6 +150,7 @@ export class WakeWordService {
 
   setPaused(reason: string, paused: boolean): void {
     const changed = paused ? !this.paused.has(reason) : this.paused.delete(reason);
+    if (changed && paused && reason !== 'voice-call') this.revokeWakeResume();
     if (paused && reason === 'account') {
       this.resumeAccountGeneration = null;
       this.generation += 1;
@@ -202,7 +203,8 @@ export class WakeWordService {
     return (
       epoch !== undefined &&
       epoch === this.wakeResumeEpoch &&
-      (epoch === this.captureEpoch || this.paused.has('voice-call'))
+      (epoch === this.captureEpoch ||
+        (this.paused.size === 1 && this.paused.has('voice-call')))
     );
   }
 
@@ -643,10 +645,11 @@ function delay(ms: number): Promise<void> {
 }
 
 function sanitizeDiagnostic(raw: string): string {
-  const redacted = redact(raw)
+  const masked = raw
     .replace(UNC_PATH_RE, '<path>')
     .replace(WINDOWS_DRIVE_PATH_RE, '<path>')
     .replace(POSIX_ABS_PATH_RE, '<path>');
+  const redacted = redact(masked);
   const normalized = redacted.replace(/\s+/g, ' ').trim();
   if (normalized.length <= MAX_DIAGNOSTIC_CHARS) return normalized;
   return `${normalized.slice(0, MAX_DIAGNOSTIC_CHARS - 1)}…`;

@@ -136,7 +136,7 @@ export function CompanionVoicePanel(props: Props) {
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   recordRef.current = state.callRecord;
-  const start = useCallback(async () => {
+  const start = useCallback(async (wakeEpoch?: number) => {
     if (!latest.current.open) return;
     const version = ++launchVersion.current;
     setLoading(true);
@@ -162,7 +162,7 @@ export function CompanionVoicePanel(props: Props) {
         return;
       }
       controller.setBlocked(false);
-      await controller.start(selection, sentencePlayback, openingGreeting, latest.current.wakeEpoch);
+      await controller.start(selection, sentencePlayback, openingGreeting, wakeEpoch);
       if (version === launchVersion.current && latest.current.open && !latest.current.blocked)
         controller.retryUnsent();
     } catch {
@@ -175,7 +175,8 @@ export function CompanionVoicePanel(props: Props) {
   useEffect(() => {
     if (!props.open) return;
     titleRef.current?.focus();
-    void start();
+    const wakeEpoch = latest.current.wakeEpoch;
+    void start(wakeEpoch);
     return () => {
       ++launchVersion.current;
       controller.end(latest.current.open ? 'view_cleanup' : 'view_closed');

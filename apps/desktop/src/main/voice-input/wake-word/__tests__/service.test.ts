@@ -749,6 +749,23 @@ describe('WakeWordService', () => {
     expect(service.isWakeResumeAuthorized(reactivated)).toBe(false);
   });
 
+  it('revokes authorization when an external pause is added and only exempts a lone call pause', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const epoch = service.getStatus().epoch;
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    service.setPaused('voice-call', true);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(true);
+    service.setPaused('screen-lock', true);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
+    service.setPaused('screen-lock', false);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
+  });
+
   it('excludes cloud-shadowed companions from wake targets', async () => {
     const service = new WakeWordService();
     m.dbClient = fakeDbClient(async () => [
@@ -858,6 +875,26 @@ describe('WakeWordService', () => {
     const logged = (warning?.[1] as { error?: string } | undefined)?.error ?? '';
     expect(logged).toContain('canonical lookup failed at <path>');
     for (const fragment of ['Alpha', 'PrivateRepo', '客户甲', '私有项目', 'share dir', 'sessions.db'])
+      expect(logged).not.toContain(fragment);
+  });
+
+  it('masks a Windows home path before the username redaction splits it', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    m.ensure = async () => {
+      throw new Error('canonical lookup failed at C:\\Users\\Alice\\Client Alpha\\PrivateRepo\\sessions.db');
+    };
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    m.logWarn.mockClear();
+
+    m.detected?.('wake_bot-1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const warning = m.logWarn.mock.calls.find(([message]) => message === 'wake word trigger failed');
+    const logged = (warning?.[1] as { error?: string } | undefined)?.error ?? '';
+    expect(logged).toContain('canonical lookup failed at <path>');
+    for (const fragment of ['Alice', 'Client Alpha', 'PrivateRepo', 'sessions.db'])
       expect(logged).not.toContain(fragment);
   });
 
