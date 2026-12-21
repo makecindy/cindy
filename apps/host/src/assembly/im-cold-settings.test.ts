@@ -1039,9 +1039,9 @@ test('Host lists, saves and reads back chat settings on all five channels and re
   for (const channel of ['wecom', 'dingtalk'] as const) {
     const refused = await f.primaryDoc.call('maker:im-chat-settings:list', [channel, { refresh: false, summary: false }]);
     assert.equal(refused.body.error?.code, 'PRECONDITION_FAILED');
-    assert.match(refused.body.error?.message ?? '', /REGIONAL_IM_NOT_HELD/);
+    assert.match(refused.body.error?.message ?? '', /IM_REGIONAL_HANDOVER_REQUIRED/);
     const write = await f.primaryDoc.call('maker:im-chat-settings:set', [channel, CHATS[channel], { members: true }, null]);
-    assert.match(write.body.error?.message ?? '', /REGIONAL_IM_NOT_HELD/);
+    assert.match(write.body.error?.message ?? '', /IM_REGIONAL_HANDOVER_REQUIRED/);
     assert.equal(fileBytes(channel), null);
   }
   await activeRegionalClaim(context, f.profile);
@@ -1127,7 +1127,7 @@ test('a chat settings write refuses when the writer is lost just before the file
   const dingBefore = fileBytes('dingtalk');
   releaseClaimOnRecheck = true;
   const regionalLost = await f.primaryDoc.call('maker:im-chat-settings:set', ['dingtalk', CHATS.dingtalk, { members: true }, null]);
-  assert.match(regionalLost.body.error?.message ?? '', /REGIONAL_IM_NOT_HELD/);
+  assert.match(regionalLost.body.error?.message ?? '', /IM_REGIONAL_HANDOVER_REQUIRED/);
   assert.equal(botIdCalls, 2);
   assert.equal(fileBytes('dingtalk'), dingBefore);
 });

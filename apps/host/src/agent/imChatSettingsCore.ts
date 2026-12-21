@@ -31,8 +31,6 @@ export type ImChatSettingsScope = Pick<ImColdSettingsScope, 'profileDir' | 'owne
 const MAX_NAME_LENGTH = 200;
 const sourceChecks = new WeakMap<ImChatSource, () => void>();
 
-export const REGIONAL_IM_NOT_HELD = 'REGIONAL_IM_NOT_HELD';
-
 function isRegionalChannel(channel: ImChatSettingsChannel): boolean {
   return channel === 'wecom' || channel === 'dingtalk';
 }
@@ -49,7 +47,7 @@ export function registerHostImChatSource(
 }
 
 function unavailable(channel: ImChatSettingsChannel): never {
-  if (isRegionalChannel(channel)) throwIpcError('PRECONDITION_FAILED', REGIONAL_IM_NOT_HELD);
+  if (isRegionalChannel(channel)) throwIpcError('PRECONDITION_FAILED', 'IM_REGIONAL_HANDOVER_REQUIRED');
   throwIpcError('PRECONDITION_FAILED', 'Personal IM runtime is unavailable');
 }
 
