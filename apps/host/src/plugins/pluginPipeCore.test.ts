@@ -48,6 +48,7 @@ import {
   setPluginEventSubscriptions,
 } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
 import { HOST_ROUTINE_EVENTS_NOT_READY } from './pluginRoutineEventsCore.js';
+import type { HostPluginCindySearchPorts } from './pluginCindySearchCore.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginRuntime } from './runtime.js';
 
@@ -170,6 +171,7 @@ async function createRuntimeFixture(
     windowOpens?: boolean;
     media?: boolean;
     oneshot?: HostPluginOneshotAgent['requestUtilityText'];
+    search?: Omit<HostPluginCindySearchPorts, 'claims'>;
     pickPlatform?: HostPluginPickPlatform & Partial<HostPluginWorkspacePlatform>;
     workspace?: boolean;
     routineEvents?: boolean;
@@ -232,8 +234,12 @@ async function createRuntimeFixture(
     panel: { html: 'panel.html' },
     subscribe: { topics: ['session', 'turn'] },
     tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
-    ...(opts.media || opts.oneshot
-      ? { cindy: { ...(opts.media ? { media: ['deposit'] } : {}), ...(opts.oneshot ? { text: ['oneshot'] } : {}) } }
+    ...(opts.media || opts.oneshot || opts.search
+      ? { cindy: {
+        ...(opts.media ? { media: ['deposit'] } : {}),
+        ...(opts.oneshot ? { text: ['oneshot'] } : {}),
+        ...(opts.search ? { search: ['web'] } : {}),
+      } }
       : {}),
     ...(opts.changeChecks ? { agent: { checks: true } } : {}),
     ...(opts.windowOpens ? { agent: { schedule: true }, taskView: { html: 'panel.html' }, preview: { hosts: ['example.test'] } } : {}),
@@ -313,6 +319,7 @@ async function createRuntimeFixture(
       modelGroups: () => ({ localRouteCandidatesInPickOrder: () => [] }),
       auxiliaryModels: () => ({ hasOneshotProviderCredential: () => true }),
     }) } : {}),
+    ...(opts.search ? { cindySearch: opts.search } : {}),
   });
   cleanup.after(() => runtime.close());
   const windowPushes: Array<{ document: string; channel: string; payload: Record<string, unknown> }> = [];
@@ -1974,6 +1981,106 @@ test('plugin oneshot text runs once on the Host with the saved plugin model and 
     await assert.rejects(page.send('send', { type: 'cindy-request', kind, prompt: 'x' }), /UNSUPPORTED_CAPABILITY/,
       `${kind} is not served by the oneshot package`);
   }
+});
+
+function fakeSearchGateway() {
+  const requests: Array<{ query: string; aborted: boolean; answer(): void }> = [];
+  const receipts: unknown[] = [];
+  const state = { writable: true, holds: 0 };
+  const ports: Omit<HostPluginCindySearchPorts, 'claims'> = {
+    gateway: () => ({ endpoint: 'https://gateway.invalid/litellm', credential: 'sk-pipe', reportRejected: () => {} }),
+    fetch: (_input, init) => new Promise<Response>((resolve, reject) => {
+      const query = (JSON.parse(String(init?.body)) as { messages: { content: string }[] }).messages[0]!.content;
+      const request = {
+        query,
+        aborted: false,
+        answer: () => resolve(new Response(JSON.stringify({
+          id: 'msg_pipe', type: 'message', role: 'assistant', model: 'cindy/web-search',
+          content: [
+            { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [
+              { type: 'web_search_result', url: 'https://example.com/pipe', title: 'Pipe', encrypted_content: 'p' },
+            ] },
+            { type: 'text', text: `https://example.com/pipe | ${query}` },
+          ],
+          usage: { input_tokens: 10, output_tokens: 5, server_tool_use: { web_search_requests: 1 } },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })),
+      };
+      const signal = init?.signal;
+      if (signal?.aborted) return reject(new DOMException('aborted', 'AbortError'));
+      signal?.addEventListener('abort', () => { request.aborted = true; reject(new DOMException('aborted', 'AbortError')); }, { once: true });
+      requests.push(request);
+    }),
+    modelAccess: { ready: () => true, transient: () => false },
+    inflightLimit: () => null,
+    captureWriter: () => {
+      if (!state.writable) throw new Error(HOLD_MESSAGE);
+      const holds = state.holds;
+      return () => { if (!state.writable || state.holds !== holds) throw new Error(HOLD_MESSAGE); };
+    },
+    usageRecorder: () => Object.assign(async (...receipt: unknown[]) => { receipts.push(receipt[0]); }, { close() {} }),
+    livenessPollMs: 10,
+  };
+  return { requests, receipts, state, ports };
+}
+
+test('plugin search_web runs through the Host plugin pipe and nothing arrives late after a cancelled call or lost write access', { timeout: 30_000 }, async t => {
+  const browser = installSandboxSubstitute(t);
+  const gateway = fakeSearchGateway();
+  const f = await createRuntimeFixture(t, {
+    assertWritable: () => { if (!gateway.state.writable) throw new Error(HOLD_MESSAGE); },
+    search: gateway.ports,
+  });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const toolCalls = () => browser.delivered.filter(item => item.type === 'tool-call');
+  const startCall = async (signal?: AbortSignal) => {
+    const before = toolCalls().length;
+    const done = f.runtime.callTool({ ghostId: f.id, tool: 'echo', args: {}, sessionId: 'sess-active', timeoutMs: 20_000,
+      ...(signal ? { signal } : {}) } as never);
+    await waitFor(() => toolCalls().length > before, 'the tool call to reach the plugin');
+    return { callId: toolCalls()[before]!.callId!, done };
+  };
+  const search = (callId: string, query: string) => page.send('send',
+    { type: 'cindy-request', kind: 'search_web', provider: 'cindy', query, callId, callerTool: 'echo' }) as Promise<Record<string, unknown>>;
+
+  const first = await startCall();
+  const found = search(first.callId, 'through the pipe');
+  await waitFor(() => gateway.requests.length === 1, 'the search to reach the gateway');
+  gateway.requests[0]!.answer();
+  assert.deepEqual(await found, { ok: true, provider: 'cindy',
+    results: [{ title: 'Pipe', url: 'https://example.com/pipe', snippet: 'through the pipe' }] });
+  assert.equal(gateway.receipts.length, 1);
+  await page.send('send', { type: 'tool-result', callId: first.callId, ok: true, result: 'done' });
+  await first.done;
+
+  const cancel = new AbortController();
+  const second = await startCall(cancel.signal);
+  const cancelled = search(second.callId, 'cancelled call');
+  await waitFor(() => gateway.requests.length === 2, 'the second search to reach the gateway');
+  cancel.abort();
+  const dropped = await cancelled;
+  assert.equal(gateway.requests[1]!.aborted, true, 'cancelling the tool call aborts the gateway request');
+  assert.equal(dropped.ok, false);
+  assert.match(String(dropped.message), /原工具调用已取消/);
+  const settled = await second.done as { ok: boolean; errorCode?: string };
+  assert.equal(settled.errorCode, 'CANCELLED');
+
+  const third = await startCall();
+  const lost = search(third.callId, 'write lost');
+  await waitFor(() => gateway.requests.length === 3, 'the third search to reach the gateway');
+  gateway.state.writable = false;
+  const refused = await lost;
+  assert.equal(gateway.requests[2]!.aborted, true, 'losing write access aborts the gateway request');
+  assert.equal(refused.ok, false);
+  assert.match(String(refused.message), /本机资料曾交给桌面端处理/);
+  await assert.rejects(search(third.callId, 'while held'), /PLUGIN_PAGE_UNAVAILABLE/,
+    'the pipe refuses a new search while the Host cannot write');
+  assert.equal(gateway.requests.length, 3);
+  assert.equal(gateway.receipts.length, 1, 'only the search that finished records usage');
+  gateway.state.writable = true;
+  await page.send('send', { type: 'tool-result', callId: third.callId, ok: true, result: 'done' });
+  await third.done;
 });
 
 test('plugin oneshot text applies an unmigrated legacy model pin like Desktop without rewriting either preference file', { timeout: 30_000 }, async t => {
