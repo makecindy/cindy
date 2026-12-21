@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CodexThreadLocations } from '../codex-thread-locations';
+import { canLinkFile } from './codexAuthTestFs.js';
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -161,7 +162,7 @@ describe('native thread locations across accounts', () => {
     ).toBeUndefined();
   });
 
-  it('skips rewriting an unchanged location index while still updating changed, damaged, or symlinked entries', async () => {
+  it('skips rewriting an unchanged location index while still updating changed or damaged entries', async () => {
     const { root, locations } = await fixture();
     const home = path.join(root, 'account-a');
     const rollout = path.join(home, 'sessions', '2026', '12', '21', 'rollout.jsonl');
@@ -187,14 +188,23 @@ describe('native thread locations across accounts', () => {
     await fs.writeFile(indexFile, '{corrupted');
     await locations.record('thread-noop', archived, home);
     expect(await locations.readStorage('thread-noop')).toEqual({ historyHome: home, sqliteHome: home, rolloutPath: archived });
+  });
 
+  it.skipIf(!canLinkFile)('replaces a symlinked location index even when its target has matching contents', async () => {
+    const { root, locations } = await fixture();
+    const home = path.join(root, 'account-a');
+    const archived = path.join(home, 'archived_sessions', 'rollout.jsonl');
+    const indexFile = path.join(root, 'owner', 'locations', 'thread-linked.json');
     const externalTarget = path.join(root, 'external-location.json');
-    await fs.writeFile(externalTarget, JSON.stringify({ threadId: 'thread-noop', path: archived, sqliteHome: home }));
-    await fs.rm(indexFile);
-    await fs.symlink(externalTarget, indexFile);
-    await locations.record('thread-noop', archived, home);
-    expect((await fs.lstat(indexFile)).isFile()).toBe(true);
-    expect((await fs.lstat(indexFile)).isSymbolicLink()).toBe(false);
+    await locations.record('thread-linked', archived, home);
+    await fs.rename(indexFile, externalTarget);
+    await fs.symlink(externalTarget, indexFile, 'file');
+
+    await locations.record('thread-linked', archived, home);
+
+    const stat = await fs.lstat(indexFile);
+    expect(stat.isFile()).toBe(true);
+    expect(stat.isSymbolicLink()).toBe(false);
   });
 
   it('still runs recovery owner check when skipping an unchanged location record', async () => {
