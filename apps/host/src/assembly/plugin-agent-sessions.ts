@@ -3,20 +3,23 @@ import { remoteSessionCreationSchema } from '../../../desktop/src/shared/remoteS
 import type { createHostSessionHandoff } from '../agent/session-handoff.js';
 import type { HostPluginAgentTaskSessions } from '../plugins/pluginAgentRequestCore.js';
 
-export type HostPluginAgentHandoff = Pick<ReturnType<typeof createHostSessionHandoff>, 'create'>;
+export type HostPluginAgentHandoff = Pick<ReturnType<typeof createHostSessionHandoff>, 'create' | 'createOnLocalProvider'>;
 
 const ROUTE_CODES = new Set(['PROVIDER_ROUTE_UNAVAILABLE', 'UNSUPPORTED_CAPABILITY', 'BUDGET_MODEL_REQUIRES_API_MODE']);
 
 export function createHostPluginAgentTaskSessions(deps: { handoff(): HostPluginAgentHandoff | null }): HostPluginAgentTaskSessions {
   return {
-    async create(input, guard) {
+    ready: () => deps.handoff() !== null,
+    async create(input, providerId, guard) {
       const handoff = deps.handoff();
       if (!handoff) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Task creation is not ready on this Host.' };
       const parsed = remoteSessionCreationSchema.safeParse(input);
       if (!parsed.success) {
         return { ok: false, errorCode: 'SESSION_UNAVAILABLE', message: 'This task cannot start a new task on this Host.' };
       }
-      const created = await handoff.create(randomUUID(), parsed.data, () => guard());
+      const created = providerId
+        ? await handoff.createOnLocalProvider(randomUUID(), parsed.data, providerId, () => guard())
+        : await handoff.create(randomUUID(), parsed.data, () => guard());
       if (created.ok) return { ok: true, sessionId: created.targetSessionId };
       return {
         ok: false,

@@ -59,7 +59,9 @@ export type HostPluginErrandSessionRow = GhostErrandSessionRow & { remoteHostId:
 type Failure = { ok: false; errorCode: string; message: string };
 
 export interface HostPluginAgentTaskSessions {
-  create(input: RemoteSessionCreation, guard: () => Promise<void>): Promise<{ ok: true; sessionId: string } | Failure>;
+  ready(): boolean;
+  create(input: RemoteSessionCreation, providerId: string | null, guard: () => Promise<void>):
+    Promise<{ ok: true; sessionId: string } | Failure>;
 }
 
 export interface HostPluginErrandStore {
@@ -340,7 +342,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
       projectDir: dialogue ? null : source.projectDir ?? null,
       ...(!dialogue && source.workingDir ? { workingDir: source.workingDir } : {}),
       permissionMode: permissionModeOrAsk(source.permissionMode),
-    }, async () => writable(ctx));
+    }, source.providerId ?? null, async () => writable(ctx));
     if (!created.ok) {
       writable(ctx);
       return created;
@@ -360,7 +362,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     const ctx = agentCalls.get(request.ghostId);
     if (!ctx) return { ok: false, errorCode: 'HOST_NOT_READY', message: NOT_READY };
     const sessions = ports.taskSessions;
-    if (request.mode === 'fork' || (request.mode === 'new' && !sessions)) {
+    if (request.mode === 'fork' || (request.mode === 'new' && !sessions?.ready())) {
       return { ok: false, errorCode: 'HOST_NOT_READY', message: request.mode === 'fork' ? UNSUPPORTED_FORK : NOT_READY };
     }
     try {
@@ -518,7 +520,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
     async handleAgentRequest(id, payload, call) {
       const ghost = ports.getGhost(id);
       if (ghost?.enabled && ghost.manifest.agent && isRecord(payload) && payload.type === 'agent-request'
-        && (payload.mode === 'fork' || (payload.mode === 'new' && !ports.taskSessions))) {
+        && (payload.mode === 'fork' || (payload.mode === 'new' && !ports.taskSessions?.ready()))) {
         return { ok: false, errorCode: 'HOST_NOT_READY', message: payload.mode === 'fork' ? UNSUPPORTED_FORK : NOT_READY };
       }
       if (agentCalls.has(id)) {

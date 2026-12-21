@@ -51,6 +51,7 @@ const call = 'agent-card';
 const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return log; } };
 const HOLD_MESSAGE = 'HOST_PROFILE_IN_USE_BY_DESKTOP: agent hold';
 const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false } as const;
+const OWN_PROVIDER = 'own-anthropic';
 type CardAction = Extract<GhostPipeEventPush, { name: 'card-action' }>;
 type FakeMaker = ReturnType<typeof createFakeMaker>;
 type LiveSession = NonNullable<ReturnType<FakeMaker['getSession']>> & {
@@ -70,8 +71,9 @@ function catalog() {
     routing: { 'claude-code': { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never },
     models: { 'claude-code': [model(route.model, { supportsFastMode: true })] },
   };
-  const value = { providers: [provider] } as Catalog;
-  return { value, views: buildRegistry(value, { xd: true }, {}, { disabledModels: {}, disabledProviders: {} }) };
+  const own: Provider = { ...provider, id: OWN_PROVIDER, name: 'Own Anthropic' };
+  const value = { providers: [provider, own] } as Catalog;
+  return { value, views: buildRegistry(value, { xd: true, [OWN_PROVIDER]: true }, {}, { disabledModels: {}, disabledProviders: {} }) };
 }
 
 async function migratedDb(file: string) {
@@ -121,7 +123,7 @@ async function setup(t: TestContext) {
   const id = installedGhostStoragePart(ghost);
 
   const state = {
-    held: false, writable: true, generation: 1, ownerId: LOCAL_DATA_OWNER_ID as string,
+    held: false, writable: true, generation: 1, ownerId: LOCAL_DATA_OWNER_ID as string, handoffWired: true,
     duringRoute: undefined as (() => void) | undefined,
     duringLookup: undefined as (() => void) | undefined,
     duringProviders: undefined as (() => void | Promise<void>) | undefined,
@@ -138,7 +140,7 @@ async function setup(t: TestContext) {
     loadQueueSnapshot: loadAgentInputQueueSnapshotState,
     getPersistedClientIds: getPersistedInputClientIds,
     async admitLocalRoute(opts: { providerId?: string; model?: string }) {
-      assert.equal(opts.providerId, route.providerId);
+      assert.ok(opts.providerId === route.providerId || opts.providerId === OWN_PROVIDER, opts.providerId);
       assert.equal(opts.model, route.model);
     },
     getMaker: () => maker,
@@ -180,7 +182,7 @@ async function setup(t: TestContext) {
   const sent: CardAction[] = [];
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId: LOCAL_DATA_OWNER_ID, manager, log: log as never, isProfileHeld: () => state.held,
-    agentTaskHandoff: () => handoff,
+    agentTaskHandoff: () => (state.handoffWired ? handoff : null),
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
     credentials: { read: () => null, write() {}, remove: () => true },
     getLoginEmail: () => null,
@@ -254,9 +256,9 @@ async function setup(t: TestContext) {
   }).receiver;
   cleanup.after(() => card.pending.clear());
 
-  async function task(title = 'Card task') {
+  async function task(title = 'Card task', providerId: string = route.providerId) {
     return createPluginTaskSession({
-      ghostId: id, title, agentKind: route.agentKind, model: route.model, providerId: route.providerId,
+      ghostId: id, title, agentKind: route.agentKind, model: route.model, providerId,
       effort: route.effort, fastMode: route.fastMode, permissionMode: 'plan',
     });
   }
@@ -439,6 +441,40 @@ test('a card click starts one new task with the card task settings through the H
   const replay = await f.agent({ userActionToken: token, mode: 'new' }) as { ok: boolean; errorCode?: string };
   assert.deepEqual([replay.ok, replay.errorCode], [false, 'TOKEN_EXPIRED']);
   assert.deepEqual(f.sessionIds(), [source, fresh].sort());
+});
+
+for (const provider of [OWN_PROVIDER, route.providerId]) {
+  test(`a new task keeps the card task provider ${provider}`, async t => {
+    const f = await setup(t);
+    const source = await f.task('Card task', provider);
+    const result = await f.agent({ userActionToken: await f.click(source), mode: 'new' }) as { ok: boolean; sessionId: string };
+    assert.equal(result.ok, true);
+    assert.deepEqual(f.db.prepare('SELECT provider_id AS provider FROM sessions WHERE id = ?').get(result.sessionId), { provider });
+  });
+}
+
+test('a new task whose card task provider is gone is refused instead of moved to another provider', async t => {
+  const f = await setup(t);
+  const source = await f.task('Retired provider', 'retired-provider');
+  const refused = await f.agent({ userActionToken: await f.click(source), mode: 'new' }) as {
+    ok: boolean; errorCode?: string; message?: string };
+  assert.deepEqual([refused.ok, refused.errorCode], [false, 'SESSION_UNAVAILABLE']);
+  assert.match(refused.message!, /retired-provider/);
+  assert.deepEqual(f.sessionIds(), [source]);
+  assert.deepEqual([f.broadcasts, f.sends], [[], []]);
+});
+
+test('a new task request waits for the Host task service without spending the card token', async t => {
+  const f = await setup(t);
+  const source = await f.task();
+  const token = await f.click(source);
+  f.state.handoffWired = false;
+  const early = await f.agent({ userActionToken: token, mode: 'new' }) as { ok: boolean; errorCode?: string };
+  assert.deepEqual([early.ok, early.errorCode], [false, 'HOST_NOT_READY']);
+  assert.deepEqual(f.sessionIds(), [source]);
+  f.state.handoffWired = true;
+  const later = await f.agent({ userActionToken: token, mode: 'new' }) as { ok: boolean; disposition?: string };
+  assert.deepEqual([later.ok, later.disposition], [true, 'created']);
 });
 
 test('hold, owner change, write handover and plugin replacement never create a new task', async t => {
