@@ -68,10 +68,12 @@ function Toolbar() {
   </main>;
 }
 
+const orcaWorkflows = { projectLabel: async () => ({ name: '界面示例', path: '/demo/layout' }) };
+
 void mountPage({
-  host: {
+  host: ({ case: scene }) => scene !== 'pending-model' ? { localDb: { orcaWorkflows } } : {
     localDb: {
-      orcaWorkflows: { projectLabel: async () => ({ name: '界面示例', path: '/demo/layout' }) },
+      orcaWorkflows,
       sessions: { get: async () => ({
         id: 'demo-task', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'lead', workingDir: member.projectPath,
         agentKind: 'codex', model: member.modelId, effort: 'high', permissionMode: 'auto',
