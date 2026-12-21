@@ -533,10 +533,11 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
   });
 
   it.each([
-    [0, undefined, 0],
-    [320_000, undefined, 320_000],
-    [320_000, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, 320_000],
-  ] as const)('still reports measured context (%i tokens) when stopping after API usage (%s)', async (inputTokens, stopUsage, expectedContextTokens) => {
+    [0, 0, undefined, 0],
+    [320_000, 0, undefined, 320_000],
+    [320_000, 0, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, 320_000],
+    [300_000, 20_000, { input_tokens: 0, output_tokens: 0 }, 320_000],
+  ] as const)('still reports measured context (%i input + %i cached tokens) after stop', async (inputTokens, cacheReadTokens, stopUsage, expectedContextTokens) => {
     const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
       resumeSessionId: 'fb-1008-resumed',
       resolveModelContextLimit: () => 1_048_576,
@@ -549,7 +550,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       });
       stream.emit({
         type: 'stream_event',
-        event: { type: 'message_delta', usage: { input_tokens: inputTokens, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+        event: { type: 'message_delta', usage: { input_tokens: inputTokens, output_tokens: 1, cache_read_input_tokens: cacheReadTokens, cache_creation_input_tokens: 0 } },
       });
       await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'measured usage');
       await handle.requestGracefulStop?.();
