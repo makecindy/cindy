@@ -36,7 +36,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 
-import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER, supportsRemoteProviderInvocation } from '../../shared/piGoogleAiUltra.js';
 import { canWriteReasoningOverride, isReasoningOverride, type ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import type { LocalCliDetection } from '../../shared/localCliDetect.js';
 import type {
@@ -1158,6 +1158,9 @@ export function registerProviderHandlers(
     const provider = providers.find((item) => item.id === value.providerId);
     if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${value.providerId}"`);
     if (provider.subscriptionPoolAlias) throwIpcError('PRECONDITION_FAILED', 'provider is merged into an account pool');
+    if (value.enabled && !supportsRemoteProviderInvocation(provider.id)) {
+      throwIpcError('PRECONDITION_FAILED', 'provider does not support remote access');
+    }
     assertProviderMutationOwner(ownerAtIngress, 'active account changed before persisting remote provider access');
     try {
       await deps.setRemoteProviderInvocationEnabled(value.providerId, value.enabled);

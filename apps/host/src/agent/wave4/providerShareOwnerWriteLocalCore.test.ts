@@ -98,6 +98,26 @@ test('only the dormant Host assembly loads the owner write port and it stays out
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 });
 
+test('refuses share link creation for local-only Google AI Ultra even when remoteInvocationAllowed is stubbed true', async () => {
+  const ultraProvider = { id: 'google-ai-ultra', name: 'Google AI Ultra (Pi)', connected: true, agents: ['pi'], auth: { method: 'oauth' } } as unknown as ProviderView;
+  const { local, calls } = harness({
+    link: {
+      remoteControlEnabled: () => true,
+      remoteInvocationAllowed: () => true,
+      pluginEngineOffered: () => false,
+      pluginEngineView: () => undefined,
+      listProviders: async () => [ultraProvider],
+      deviceId: () => 'device-1',
+      linkFor: invitation => `https://share.example/${invitation}`,
+    },
+  });
+  await assert.rejects(
+    commit(local, { action: 'create-link', providerId: 'google-ai-ultra' }),
+    code('PRECONDITION_FAILED'),
+  );
+  assert.deepEqual(calls, []);
+});
+
 test('writes always return a commit and leave other actions to the next port', async () => {
   const { local, calls } = harness();
   assert.equal(local(registration, 'owned'), undefined);

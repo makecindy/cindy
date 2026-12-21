@@ -2242,4 +2242,48 @@ describe('provider tasks in use', () => {
       rect.mockRestore();
     }
   });
+
+  it('hides remote access and sharing controls for local-only Google AI Ultra', async () => {
+    const previousDeviceLink = window.electronAPI.deviceLink;
+    Object.assign(window.electronAPI, {
+      deviceLink: {
+        ...previousDeviceLink,
+        getState: vi.fn(async () => ({ remoteControlEnabled: true })),
+      },
+    });
+    providersState.providers = [
+      makeProvider('google-ai-ultra', {
+        name: 'Google AI Ultra (Pi)',
+        connected: true,
+        agents: ['pi'],
+        remoteInvocationEnabled: false,
+      }),
+    ];
+    try {
+      renderAt('?tab=providers&connect=google-ai-ultra');
+      await screen.findByTestId('provider-detail-identity');
+      await waitFor(() => expect(window.electronAPI.deviceLink.getState).toHaveBeenCalled());
+      expect(screen.queryByTestId('provider-remote-access')).toBeNull();
+    } finally {
+      cleanup();
+    }
+
+    providersState.providers = [
+      makeProvider('google-ai-ultra', {
+        name: 'Google AI Ultra (Pi)',
+        connected: true,
+        agents: ['pi'],
+        remoteInvocationEnabled: true,
+      }),
+    ];
+    try {
+      renderAt('?tab=providers&connect=google-ai-ultra');
+      const row = await screen.findByTestId('provider-remote-access');
+      const toggle = within(row).getByRole('switch') as HTMLButtonElement;
+      expect(toggle.disabled).toBe(false);
+    } finally {
+      Object.assign(window.electronAPI, { deviceLink: previousDeviceLink });
+      cleanup();
+    }
+  });
 });

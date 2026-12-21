@@ -19,6 +19,7 @@ import type {
 } from '../../../desktop/src/shared/modelPriceOverride.js';
 import type { ModelPriceQuote } from '../../../desktop/src/shared/regionalMoney.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
+import { supportsRemoteProviderInvocation } from '../../../desktop/src/shared/piGoogleAiUltra.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import {
@@ -1006,6 +1007,9 @@ export function makerModelSettingsIpcBindings(
       if (!provider) throwIpcError('INVALID_PARAMS', `unknown providerId "${value.providerId}"`);
       if (provider.subscriptionPoolAlias) {
         throwIpcError('PRECONDITION_FAILED', 'provider is merged into an account pool');
+      }
+      if (value.enabled && !supportsRemoteProviderInvocation(provider.id)) {
+        throwIpcError('PRECONDITION_FAILED', 'provider does not support remote access');
       }
       try {
         await deps.setRemoteProviderInvocationEnabled(value.providerId, value.enabled);

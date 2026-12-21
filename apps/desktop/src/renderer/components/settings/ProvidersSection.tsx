@@ -1,4 +1,4 @@
-import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER, supportsRemoteProviderInvocation } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
 import { duplicateSubscriptionProviders, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
@@ -292,9 +292,10 @@ function RemoteProviderAccessRow({
         />
         <Switch data-setting-id={providersSettings.sharing.id}
           checked={enabled}
-          disabled={busy || !remoteControlEnabled || poolName !== undefined}
+          disabled={busy || !remoteControlEnabled || poolName !== undefined || (!supportsRemoteProviderInvocation(provider.id) && !enabled)}
           aria-label={t('settings.providers.detail.remoteAccess.ariaLabel')}
           onCheckedChange={(next) => {
+            if (next && !supportsRemoteProviderInvocation(provider.id)) return;
             const previous = enabled;
             setEnabled(next);
             setBusy(true);
@@ -4252,8 +4253,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     ((!effectiveSelected.suspended &&
                     effectiveSelected.connected &&
                     effectiveSelected.agents.length > 0 &&
-                    effectiveSelected.remoteInvocationEnabled !== undefined) ||
-                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id))) && (
+                    effectiveSelected.remoteInvocationEnabled !== undefined &&
+                    supportsRemoteProviderInvocation(effectiveSelected.id)) ||
+                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id)) ||
+                    (!supportsRemoteProviderInvocation(effectiveSelected.id) &&
+                      (effectiveSelected.remoteInvocationEnabled === true ||
+                        ownedShares.get(null)?.has(effectiveSelected.id) ||
+                        (pendingShareCounts.get(effectiveSelected.id) ?? 0) > 0 ||
+                        Boolean(providerGroups.groups[effectiveSelected.id])))) && (
                       <RemoteProviderAccessRow
                         key={effectiveSelected.id}
                         provider={effectiveSelected}
